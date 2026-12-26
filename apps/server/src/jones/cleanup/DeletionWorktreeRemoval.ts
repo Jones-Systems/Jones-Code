@@ -63,6 +63,19 @@ export interface DeletionWorktreeRemovalObservationV1 {
   readonly observedAt: string;
 }
 
+/** Whether a folder is at the target's path and Git still lists it there on the target's branch. */
+export const stillHoldsWorktree = (
+  { registration, filesystem }: DeletionWorktreeReadbackV1,
+  target: DeletionWorktreeRemovalTargetV1,
+): boolean =>
+  filesystem.status === "present" &&
+  registration.status === "complete" &&
+  registration.entries.some(
+    ({ path, branch }) =>
+      path === target.path &&
+      branch === (target.branch === null ? null : `refs/heads/${target.branch}`),
+  );
+
 export class DeletionWorktreeRemovalPreconditionError extends Schema.TaggedError<DeletionWorktreeRemovalPreconditionError>()(
   "DeletionWorktreeRemovalPreconditionError",
   { reason: Schema.String, cause: Schema.optional(Schema.Defect()) },

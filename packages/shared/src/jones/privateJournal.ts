@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
+import { dropScratchName } from "./nativeWriterFence.ts";
 
 export async function ownedDirectory(directory: string, privateMode = true): Promise<void> {
   await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -85,6 +86,47 @@ export async function replacePrivateJson(
     await NodeFSP.unlink(temporary).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
+  }
+}
+
+/**
+ * Gives a new file its name only once it is complete, so a full disk or a power cut never leaves a
+ * part of it there. Fails with EEXIST when the name is taken.
+ *
+ * The update helper clears away what an interrupted write leaves beside a record. This holds no
+ * activation lock, so that can also happen to a write that is still going on. Then it starts again.
+ */
+export async function publishPrivateFile(
+  file: string,
+  content: string,
+  mode = 0o600,
+  attempts = 3,
+): Promise<void> {
+  dropScratchName(file);
+  // Said before anything is written, so a full disk does not hide it.
+  if (NodeFS.lstatSync(file, { throwIfNoEntry: false }))
+    throw Object.assign(new Error(`EEXIST: ${file} is there already`), { code: "EEXIST" });
+  const scratch = `${file}.${NodeCrypto.randomBytes(16).toString("hex")}`;
+  const output = await NodeFSP.open(scratch, "wx", mode);
+  try {
+    try {
+      await output.writeFile(content);
+      await output.sync();
+    } finally {
+      await output.close();
+    }
+    await NodeFSP.link(scratch, file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || attempts === 1) throw error;
+    return await publishPrivateFile(file, content, mode, attempts - 1);
+  } finally {
+    await NodeFSP.rm(scratch, { force: true });
+  }
+  const directory = await NodeFSP.open(NodePath.dirname(file), "r");
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
   }
 }
 

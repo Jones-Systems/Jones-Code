@@ -7,17 +7,19 @@ import {
 import { expect, it } from "vite-plus/test";
 import { agentSettingsPolicy, isProjectSetting } from "./AgentSettingsPolicy.ts";
 
-it("explicitly classifies all 111 server fields and requires a patch schema for every writable field", () => {
+it("explicitly classifies all 113 server fields and requires a patch schema for every writable field", () => {
   expect(Object.keys(agentSettingsPolicy).sort()).toEqual(
     Object.keys(ServerSettings.fields).sort(),
   );
   const entries = Object.entries(agentSettingsPolicy);
-  expect(entries.filter(([, access]) => access === "read_write")).toHaveLength(82);
+  expect(entries.filter(([, access]) => access === "read_write")).toHaveLength(83);
   expect(entries.filter(([, access]) => access === "read_only").map(([key]) => key)).toEqual([
     "defaultProjectScripts",
     "defaultRuntimeMode",
     "observability",
     "projectScriptOverrides",
+    // Which browser program a computer runs stays with its owner.
+    "serverBrowserUseInstalledChrome",
     "storageCleanup",
     "worktreeCleanup",
   ]);

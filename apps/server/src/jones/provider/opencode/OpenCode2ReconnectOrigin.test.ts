@@ -122,6 +122,7 @@ const sessionInfo = {
   location: { directory: WORK },
 };
 
+const browserRule = { action: "browser", resource: "*", effect: "deny" };
 const automationRules = ["create", "update", "pause", "resume", "delete"].map((name) => ({
   action: `automation_${name}`,
   resource: "*",
@@ -146,6 +147,7 @@ const entries: ReadonlyArray<ProviderReplayEntry> = [
     permissions: [
       ...sessionInfo.permissions,
       { action: "t3u-*", resource: "*", effect: "deny" },
+      browserRule,
       ...automationRules,
     ],
   }),
@@ -186,13 +188,16 @@ const entries: ReadonlyArray<ProviderReplayEntry> = [
 
 const runAcrossReconnect = (lend: "same" | "replacement") =>
   Effect.gen(function* () {
-    const server = yield* replayServer({
-      provider: OPENCODE_PROVIDER,
-      protocol: OPENCODE2_HTTP_PROTOCOL,
-      version: "2.0.18",
-      scenario: `opencode2-reconnect-origin-${lend}`,
-      entries,
-    });
+    const server = yield* replayServer(
+      {
+        provider: OPENCODE_PROVIDER,
+        protocol: OPENCODE2_HTTP_PROTOCOL,
+        version: "2.0.18",
+        scenario: `opencode2-reconnect-origin-${lend}`,
+        entries,
+      },
+      { processExit: Effect.never },
+    );
     let sessionBorrows = 0;
     // A replacement lends a distinct connection on reconnect, as a restarted server does.
     const lending = OpenCode2Server.OpenCode2Server.of({
@@ -402,7 +407,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
     { action: "t3-code-c26f2f1fb6fbbcc2_*", resource: "*", effect: "allow" },
     { action: "t3u-*", resource: "*", effect: "deny" },
   ];
-  const mcpRules = [...externalMcpRules, ...automationRules];
+  const mcpRules = [...externalMcpRules, browserRule, ...automationRules];
   const externalT3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...externalMcpRules];
   const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
   const TITLE = "Prime check";
@@ -820,6 +825,34 @@ describe("OpenCode2 adapter legacy session runtime", () => {
   });
 
   it.layer(Layer.merge(McpProviderSessions.layer, NodeCrypto.layer))("OpenCode2 adapter", (it) => {
+    it.effect(
+      "proves a resume was unapplied only when session.get reports the exact session missing",
+      () =>
+        Effect.gen(function* () {
+          const source = providerThread(yield* DateTime.now);
+          for (const missingSessionId of ["ses_other", SESSION]) {
+            const runtime = yield* openCode2ReplayRuntime([
+              ...opening,
+              out("session.get", { sessionID: SESSION }),
+              reply("session.get", {
+                status: 404,
+                body: {
+                  _tag: "SessionNotFoundError",
+                  sessionID: missingSessionId,
+                  message: "Session not found",
+                },
+              }),
+            ]);
+            const error = yield* runtime.resumeThread({ providerThread: source }).pipe(Effect.flip);
+            assert.strictEqual(error._tag, "ProviderAdapterResumeThreadError");
+            assert.strictEqual(
+              ProviderAdapter.isUnappliedSourceResume(error, source),
+              missingSessionId === SESSION,
+            );
+          }
+        }),
+    );
+
     // OpenCode types an empty balance as provider.quota too, but answers it with
     // HTTP 402 and it never resets. Usage windows and budgets arrive as 429.
 
@@ -1949,6 +1982,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
                 { action: "t3-code-*", resource: "*", effect: "deny" },
                 { action: "t3-code-7c81f4ba96860743_*", resource: "*", effect: "allow" },
                 { action: "t3u-*", resource: "*", effect: "deny" },
+                browserRule,
                 ...automationRules,
               ],
             }),

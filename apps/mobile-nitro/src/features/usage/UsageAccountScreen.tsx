@@ -12,12 +12,13 @@ import type {
 import {
   collectLimitAccounts,
   collectLimitPools,
+  isResetStillOffered,
   paceRemainingPercent,
   remainingPercent,
   usageLimitDisplayPercent,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
-import { resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+import { resetChangedText, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
 import { msg } from "gt-i18n";
 import { type ReactNode, useState } from "react";
 import { useRoute } from "nitro-ui-navigation";
@@ -96,22 +97,31 @@ export function ResetCredits(props: {
     environmentSession.sessionStateAtom(props.environmentId),
     (result) => sessionHasScope(result, AuthProvidersManageScope),
   );
-  const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<
+    (ResetCreditChoice & { readonly environmentId: EnvironmentId }) | null
+  >(null);
   const [status, setStatus] = useState<string | null>(null);
 
-  const redeem = async (choice: ResetCreditChoice) => {
-    if (!readEnvironmentScope(props.environmentId, AuthProvidersManageScope)) return;
+  const redeem = async (choice: NonNullable<typeof confirming>) => {
+    const { environmentId, input } = choice;
+    if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
     setConfirming(null);
-    setBusy(true);
+    // Jones: the question can have been open for long, and another computer can hold a reset by now.
+    const everywhere = appAtomRegistry.get(environmentPresentations.presentationsWithProvidersAtom);
+    if (!isResetStillOffered(everywhere, choice)) {
+      setStatus(resetChangedText(mNow));
+      return;
+    }
+    setBusyKey(choice.key);
     setStatus(null);
     const result = await runAtomCommand(
       appAtomRegistry,
       serverEnvironment.consumeResetCredit,
-      { environmentId: props.environmentId, input: choice.input },
+      { environmentId, input },
       { reportFailure: false },
     );
-    setBusy(false);
+    setBusyKey(null);
     setStatus(
       result._tag === "Success"
         ? (result.value.warning ?? mNow(OUTCOME_TEXT[result.value.outcome]))
@@ -127,29 +137,29 @@ export function ResetCredits(props: {
             <Text fontSize={12} color={theme.tertiary} numberOfLines={0} layout={{ flexShrink: 1 }}>
               {choice.summary}
             </Text>
-            {choice.availableCount > 0 && confirming !== choice.key ? (
+            {choice.availableCount > 0 && confirming?.key !== choice.key ? (
               <PillButton
                 label={
-                  busy
+                  busyKey === choice.key
                     ? m(msg({ context: "reset credit is being used" })`Using…`)
                     : choice.actionLabel
                 }
-                disabled={busy || !canManage}
-                onPress={() => setConfirming(choice.key)}
+                disabled={busyKey !== null || !canManage}
+                onPress={() => setConfirming({ ...choice, environmentId: props.environmentId })}
               />
             ) : null}
           </View>
-          {confirming === choice.key ? (
+          {confirming?.key === choice.key ? (
             <View layout={{ gap: 8 }}>
               <Text fontSize={14} fontWeight="medium" color={theme.foreground}>
                 {m(msg("Use a reset credit?"))}
               </Text>
               <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
-                {choice.confirmDescription}
+                {confirming.confirmDescription}
               </Text>
               <View layout={{ flexDirection: "row", gap: 8 }}>
                 <PillButton label={m(msg("Cancel"))} onPress={() => setConfirming(null)} />
-                <PillButton label={m(msg("Use credit"))} onPress={() => void redeem(choice)} />
+                <PillButton label={m(msg("Use credit"))} onPress={() => void redeem(confirming)} />
               </View>
             </View>
           ) : null}
@@ -182,7 +192,7 @@ export function UsageAccountScreen() {
     presentations,
     environmentIds === null ? null : new Set(environmentIds.map((id) => EnvironmentId.make(id))),
   );
-  const accounts = collectLimitAccounts(selected);
+  const accounts = collectLimitAccounts(selected, presentations);
   const account = accounts.find((candidate) => candidate.key === accountKey);
   const pool = collectLimitPools(accounts, now)
     .find((candidate) => candidate.driver === account?.driver)

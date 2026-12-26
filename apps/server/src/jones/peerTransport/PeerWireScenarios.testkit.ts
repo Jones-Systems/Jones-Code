@@ -453,6 +453,35 @@ export const scenarios: ReadonlyArray<Scenario> = [
     ],
   },
   {
+    name: "provider-usage-limits-unreported",
+    summary:
+      "A provider without a name or usage limits, such as a disabled one, sends null for them; the caller still reads every provider.",
+    steps: [
+      {
+        note: "One provider reports usage and one reports none.",
+        tool: "t3_provider_usage_limits",
+        arguments: {},
+        handler: [
+          ok({
+            ...usage(false),
+            providers: [
+              ...usage(false).providers,
+              {
+                instanceId: "pi",
+                driver: "pi",
+                displayName: null,
+                enabled: false,
+                status: "disabled",
+                usageLimits: null,
+                canConsumeResetCredit: false,
+              },
+            ],
+          }),
+        ],
+      },
+    ],
+  },
+  {
     name: "version-mismatch",
     summary:
       "Mixed versions: an older protocol is refused at initialize; an older result shape and a newer failure code are reported, not guessed; an older receiver without a tool answers Unknown tool.",

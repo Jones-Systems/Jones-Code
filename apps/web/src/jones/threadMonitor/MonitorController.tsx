@@ -4,7 +4,9 @@ import {
   seedUserInputDraftAnswers,
   derivePendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type {
+  ThreadMonitorDetail,
   ThreadMonitorPublisherFrame,
   ThreadMonitorTheme,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
@@ -120,6 +122,34 @@ function observeMonitorList(checkDelivery: () => void) {
       stop();
     },
   };
+}
+
+const DETAIL_STREAM_COALESCE_MS = 75;
+
+function sameDetailContent(left: ThreadMonitorDetail, right: ThreadMonitorDetail): boolean {
+  return (
+    left.publisherGeneration === right.publisherGeneration &&
+    left.environmentId === right.environmentId &&
+    left.environmentEpoch === right.environmentEpoch &&
+    left.threadId === right.threadId &&
+    left.selectionId === right.selectionId &&
+    left.unavailableReason === right.unavailableReason &&
+    Equal.equals(left.request, right.request) &&
+    Equal.equals(left.plan, right.plan) &&
+    Equal.equals(left.entries, right.entries)
+  );
+}
+
+function sameRuntimeRequestIdSet(
+  left: ReadonlySet<RuntimeRequestId> | undefined,
+  right: ReadonlySet<RuntimeRequestId> | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined || left.size !== right.size) return false;
+  for (const id of left) {
+    if (!right.has(id)) return false;
+  }
+  return true;
 }
 
 const readMonitorSelection = () => monitorStore.selection;
@@ -399,6 +429,64 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
     const atom = environmentThreadDetails.stateAtom(selection);
     const unmount = appAtomRegistry.mount(atom);
     let released = false;
+    let lastPublished: ThreadMonitorDetail | null = null;
+    let lastStateStatus: string | null = null;
+    let lastThreadStatusKey: string | null = null;
+    let lastPendingDecisionIds: ReadonlySet<RuntimeRequestId> | undefined;
+    let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+    type PendingDetail = {
+      readonly detail: ThreadMonitorDetail;
+      readonly pendingRequests: ReturnType<typeof derivePendingThreadRequests> | null;
+      readonly pendingDecisionIds: ReadonlySet<RuntimeRequestId> | undefined;
+      readonly stateStatus: string;
+      readonly threadStatusKey: string;
+    };
+    let pending: PendingDetail | null = null;
+
+    const cancelCoalesce = () => {
+      if (coalesceTimer !== null) {
+        clearTimeout(coalesceTimer);
+        coalesceTimer = null;
+      }
+      pending = null;
+    };
+
+    const commitDetail = (candidate: PendingDetail) => {
+      if (
+        released ||
+        !monitorStore.fence.accepts(selection) ||
+        monitorStore.selection?.selectionId !== selection.selectionId
+      ) {
+        return;
+      }
+      const stamped: ThreadMonitorDetail = {
+        ...candidate.detail,
+        revision: monitorStore.nextDetailRevision(),
+      };
+      lastPublished = stamped;
+      lastStateStatus = candidate.stateStatus;
+      lastThreadStatusKey = candidate.threadStatusKey;
+      lastPendingDecisionIds = candidate.pendingDecisionIds;
+      monitorStore.setDetail(stamped, candidate.pendingDecisionIds);
+      const request = candidate.pendingRequests?.userInputs[0];
+      if (request && !monitorStore.drafts.has(monitorDraftKey(selection, request.requestId))) {
+        const seeded = seedUserInputDraftAnswers(request.questions, {});
+        const answers = Object.fromEntries(
+          Object.entries(seeded).flatMap(([id, answer]) =>
+            answer.customAnswer === undefined ? [] : [[id, answer.customAnswer]],
+          ),
+        );
+        const draft = {
+          ...monitorStore.draft(selection, request.requestId),
+          revision: 1,
+          answers,
+        };
+        monitorStore.edit(draft);
+        void transport.current?.({ type: "draft", draft }).catch(() => undefined);
+      }
+      void transport.current?.({ type: "detail", detail: stamped }).catch(() => undefined);
+    };
+
     const update = () => {
       if (
         released ||
@@ -424,7 +512,7 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
       const detail = projectMonitorDetail({
         selection,
         projection,
-        revision: monitorStore.nextDetailRevision(),
+        revision: (lastPublished?.revision ?? 0) + 1,
         unavailableReason: reason,
         planUnavailableReason:
           reason ??
@@ -435,29 +523,55 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
       });
       const pendingRequests =
         projection && reason === null ? derivePendingThreadRequests(projection) : null;
-      monitorStore.setDetail(
-        detail,
-        projection && reason === null ? pendingDecisionRequestIds(projection) : undefined,
-      );
-      if (projection && reason === null) {
-        const request = pendingRequests?.userInputs[0];
-        if (request && !monitorStore.drafts.has(monitorDraftKey(selection, request.requestId))) {
-          const seeded = seedUserInputDraftAnswers(request.questions, {});
-          const answers = Object.fromEntries(
-            Object.entries(seeded).flatMap(([id, answer]) =>
-              answer.customAnswer === undefined ? [] : [[id, answer.customAnswer]],
-            ),
-          );
-          const draft = {
-            ...monitorStore.draft(selection, request.requestId),
-            revision: 1,
-            answers,
-          };
-          monitorStore.edit(draft);
-          void transport.current?.({ type: "draft", draft }).catch(() => undefined);
+      const pendingDecisionIds =
+        projection && reason === null ? pendingDecisionRequestIds(projection) : undefined;
+      const threadStatusKey = thread
+        ? `${thread.status}:${thread.activityRunStatus ?? ""}:${thread.deletedAt !== null}`
+        : "missing";
+
+      if (lastPublished !== null && sameDetailContent(lastPublished, detail)) {
+        cancelCoalesce();
+        lastStateStatus = state.status;
+        lastThreadStatusKey = threadStatusKey;
+        if (!sameRuntimeRequestIdSet(lastPendingDecisionIds, pendingDecisionIds)) {
+          lastPendingDecisionIds = pendingDecisionIds;
+          monitorStore.setDetail(lastPublished, pendingDecisionIds);
         }
+        return;
       }
-      void transport.current?.({ type: "detail", detail }).catch(() => undefined);
+
+      const candidate: PendingDetail = {
+        detail,
+        pendingRequests,
+        pendingDecisionIds,
+        stateStatus: state.status,
+        threadStatusKey,
+      };
+      const immediate =
+        lastPublished === null ||
+        state.status !== lastStateStatus ||
+        threadStatusKey !== lastThreadStatusKey ||
+        detail.unavailableReason !== lastPublished.unavailableReason ||
+        !Equal.equals(detail.request, lastPublished.request) ||
+        !Equal.equals(detail.plan, lastPublished.plan) ||
+        !sameRuntimeRequestIdSet(lastPendingDecisionIds, pendingDecisionIds);
+
+      if (immediate) {
+        cancelCoalesce();
+        commitDetail(candidate);
+        return;
+      }
+
+      pending = candidate;
+      if (coalesceTimer === null) {
+        coalesceTimer = setTimeout(() => {
+          coalesceTimer = null;
+          if (released || pending === null) return;
+          const next = pending;
+          pending = null;
+          commitDetail(next);
+        }, DETAIL_STREAM_COALESCE_MS);
+      }
     };
     const unsubscribe = appAtomRegistry.subscribe(atom, update);
     const stopInputs = appAtomRegistry.subscribe(monitorInputsAtom, update);
@@ -465,6 +579,7 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
     return monitorStore.bindDetailRelease(() => {
       if (released) return;
       released = true;
+      cancelCoalesce();
       stopInputs();
       unsubscribe();
       unmount();

@@ -53,7 +53,7 @@ export class ProviderInstanceRegistry extends Context.Service<
     ) => ProviderInstance | ServerProvider | undefined;
     readonly accountRoutingPolicyStore?: Pick<
       ReturnType<typeof makeRoutingPolicyStore>,
-      "evaluate"
+      "evaluate" | "links"
     >;
     readonly listInstances: Effect.Effect<ReadonlyArray<ProviderInstance>>;
     readonly listUnavailable: Effect.Effect<ReadonlyArray<ServerProvider>>;

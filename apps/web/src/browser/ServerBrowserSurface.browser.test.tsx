@@ -6,6 +6,7 @@ import type {
   PreviewStreamEvents,
   PreviewStreamInput,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
+import { createRef } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -35,7 +36,7 @@ vi.mock(import("~/state/previewStream"), async (original) => ({
   usePreviewStreamAccess: () => mocks.access as never,
 }));
 
-import { ServerBrowserSurface } from "./ServerBrowserSurface";
+import { ServerBrowserSurface, type ServerBrowserHandle } from "./ServerBrowserSurface";
 
 function setup() {
   mocks.sent.length = 0;
@@ -44,25 +45,35 @@ function setup() {
   mocks.setFrameCap.mockReset().mockReturnValue(true);
   mocks.stopClient.mockReset();
   mocks.createClient.mockReset().mockImplementation(() => ({
-    send: (input: PreviewStreamInput) => mocks.sent.push(input),
+    send: (input: PreviewStreamInput) => {
+      mocks.sent.push(input);
+      return true;
+    },
     setPaused: mocks.setPaused,
     setFrameCap: mocks.setFrameCap,
     stop: mocks.stopClient,
   }));
 }
 
-async function renderSurface(controller: PreviewStreamControl["controller"]) {
+async function renderSurface(
+  controller: PreviewStreamControl["controller"],
+  followSize = false,
+  privateSignIn = false,
+) {
   const container = document.createElement("div");
   container.style.cssText = "width: 400px; height: 300px; display: flex;";
   await using stack = new AsyncDisposableStack();
+  const ref = createRef<ServerBrowserHandle>();
   const screen = stack.use(
     await render(
       <ServerBrowserSurface
+        ref={ref}
         environmentId={EnvironmentId.make("environment-copy")}
         threadId="thread-copy"
         tabId="tab-copy"
         visible
-        followSize={false}
+        followSize={followSize}
+        privateSignIn={privateSignIn}
         className="flex-1"
       />,
       { container },
@@ -70,6 +81,10 @@ async function renderSurface(controller: PreviewStreamControl["controller"]) {
   );
   await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalled());
   const handlers = mocks.createClient.mock.calls.at(-1)![1];
+  await act(() => {
+    handlers.onConnectedChange(true);
+    mocks.painted?.();
+  });
   await act(() =>
     handlers.onControl?.({ canOperate: true, controller, generation: 1, dialog: null }),
   );
@@ -77,7 +92,7 @@ async function renderSurface(controller: PreviewStreamControl["controller"]) {
   const input = container.querySelector("textarea")!;
   const canvas = container.querySelector("canvas")!;
   stack.move();
-  return { screen, input, canvas };
+  return { screen, input, canvas, ref };
 }
 
 const keys = () => mocks.sent.filter((input) => input.type === "key");
@@ -145,6 +160,117 @@ describe("ServerBrowserSurface page copies without the async clipboard", () => {
 });
 
 describe("ServerBrowserSurface frames", () => {
+  it("waits for a grant to reload a crashed page before paint and preserves its agent viewport", async () => {
+    setup();
+    const { screen, ref } = await renderSurface("agent");
+    await using _screen = screen;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    const agent = { canOperate: true, controller: "agent", generation: 2, dialog: null } as const;
+    await act(() => {
+      handlers.onConnectedChange(false);
+      handlers.onConnectedChange(true);
+      handlers.onViewport({ width: 1280, height: 800 });
+      handlers.onControl?.(agent);
+    });
+    const result = ref.current!.reload();
+    expect(mocks.sent).toEqual([{ type: "takeControl" }]);
+    await act(() => handlers.onControl?.({ ...agent, controller: "you", generation: 3 }));
+    expect(await result).toBe(true);
+    expect(mocks.sent).toEqual([{ type: "takeControl" }, { type: "reload" }]);
+    expect(ref.current!.endPrivateSignIn()).toBe(false);
+    await act(() =>
+      handlers.onControl?.({ ...agent, controller: "you", generation: 3, phase: "idle" }),
+    );
+    expect(ref.current!.endPrivateSignIn()).toBe(true);
+    expect(mocks.sent.at(-1)).toEqual({ type: "endPrivateSignIn" });
+    await act(() =>
+      handlers.onControl?.({
+        ...agent,
+        controller: "you",
+        generation: 3,
+        phase: "releasing-navigation",
+      }),
+    );
+    expect(ref.current!.cancelRelease()).toBe(true);
+    expect(mocks.sent.at(-1)).toEqual({ type: "cancelRelease" });
+  });
+
+  it.each(["auth", "challenge", "pdf"] as const)(
+    "suspends first-frame warnings during %s and re-arms after dismissal",
+    async (mode) => {
+      setup();
+      const container = document.createElement("div");
+      container.style.cssText = "width: 400px; height: 300px; display: flex;";
+      const onStreamState = vi.fn();
+      const onNoFrames = vi.fn();
+      const view = (pdf: boolean) => (
+        <ServerBrowserSurface
+          environmentId={EnvironmentId.make("environment-frames")}
+          threadId="thread-frames"
+          tabId="tab-frames"
+          visible
+          followSize={false}
+          pdfUrl={pdf ? "data:application/pdf," : null}
+          onStreamState={onStreamState}
+          onNoFrames={onNoFrames}
+          className="flex-1"
+        />
+      );
+      await using screen = await render(view(false), { container });
+      await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalled());
+      const handlers = mocks.createClient.mock.calls.at(-1)![1];
+      const control = {
+        canOperate: true,
+        controller: "agent",
+        generation: 1,
+        dialog: null,
+      } as const;
+      using _timers = fakeTimers();
+      await act(() => handlers.onConnectedChange(true));
+      expect(onStreamState).toHaveBeenLastCalledWith("waiting");
+      await act(() => vi.advanceTimersByTime(5_000));
+      if (mode === "pdf") await screen.rerender(view(true));
+      else
+        await act(() =>
+          handlers.onControl?.({
+            ...control,
+            dialog: {
+              type: mode === "auth" ? "auth" : "prompt",
+              ...(mode === "challenge" ? { authChallengeId: "challenge" } : {}),
+              message: "Sign in",
+              defaultValue: "",
+            },
+          }),
+        );
+      await act(() => vi.advanceTimersByTime(15_000));
+      expect(onNoFrames).not.toHaveBeenCalled();
+      expect(onStreamState).toHaveBeenLastCalledWith("presenting");
+      expect(onStreamState).not.toHaveBeenCalledWith("stale");
+      expect(onStreamState).not.toHaveBeenCalledWith("stalled");
+      if (mode === "pdf") await screen.rerender(view(false));
+      else await act(() => handlers.onControl?.(control));
+      await act(() => vi.advanceTimersByTime(9_999));
+      expect(onNoFrames).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTime(1));
+      expect(onStreamState).toHaveBeenLastCalledWith("stalled");
+      expect(onNoFrames).toHaveBeenCalledOnce();
+      await act(() => mocks.painted?.());
+      expect(onStreamState).toHaveBeenLastCalledWith("fresh");
+      const canvas = container.querySelector("canvas")!;
+      expect(getComputedStyle(canvas).opacity).toBe("1");
+      await act(() => handlers.onConnectedChange(false));
+      expect(onStreamState).toHaveBeenLastCalledWith("disconnected");
+      expect(Number(getComputedStyle(canvas).opacity)).toBeLessThan(1);
+      await act(() => handlers.onConnectedChange(true));
+      expect(onStreamState).toHaveBeenLastCalledWith("refreshing");
+      await act(() => vi.advanceTimersByTime(10_000));
+      expect(onStreamState).toHaveBeenLastCalledWith("stale");
+      await act(() => mocks.painted?.());
+      expect(getComputedStyle(canvas).opacity).toBe("1");
+      expect(mocks.createClient).toHaveBeenCalledOnce();
+    },
+  );
+
   it("reports a connected stream that never delivers a frame until one arrives", async () => {
     setup();
     const onNoFrames = vi.fn();
@@ -176,6 +302,43 @@ describe("ServerBrowserSurface frames", () => {
 
     await act(() => mocks.painted?.());
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("blocks stale pixels and typing and re-arms the watchdog after a successful paint", async () => {
+    setup();
+    const { screen, input, canvas } = await renderSurface("you");
+    await using _screen = screen;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    using _timers = fakeTimers();
+    await act(() => {
+      handlers.onConnectedChange(false);
+      handlers.onConnectedChange(true);
+      handlers.onViewport({ width: 1280, height: 800 });
+      handlers.onControl?.({ canOperate: true, controller: "you", generation: 2, dialog: null });
+    });
+    expect(input.disabled).toBe(true);
+    const rect = canvas.getBoundingClientRect();
+    canvas.setPointerCapture = () => undefined;
+    const press = () =>
+      canvas.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          buttons: 1,
+          pointerType: "mouse",
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+        }),
+      );
+    press();
+    input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "a", code: "KeyA" }));
+    expect(mocks.sent).toEqual([]);
+    await act(() => vi.advanceTimersByTime(10_000));
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    await act(() => mocks.painted?.());
+    expect(input.disabled).toBe(false);
+    press();
+    expect(mocks.sent.at(-1)).toMatchObject({ type: "mouse", action: "down" });
   });
 
   it("pauses frame streaming while document.hidden is true without detaching the viewer", async () => {
@@ -540,5 +703,145 @@ describe("ServerBrowserSurface frame cap", () => {
     ];
     expect(second.maxWidth).toBeGreaterThan(first.maxWidth);
     expect(second.maxHeight).toBeGreaterThan(first.maxHeight);
+  });
+});
+
+describe("ServerBrowserSurface taking control", () => {
+  const actions = () =>
+    mocks.sent
+      .filter((input) => input.type !== "resize")
+      .map((input) => (input.type === "mouse" ? input.action : input.type));
+  const watch = async (
+    controller: PreviewStreamControl["controller"],
+    wider = 0,
+    privateSignIn = false,
+  ) => {
+    setup();
+    const surface = await renderSurface(controller, true, privateSignIn);
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    // The control bar has just changed the panel's size; wait until that is measured.
+    const panel = surface.canvas.parentElement!.getBoundingClientRect();
+    const size = { width: Math.round(panel.width), height: Math.round(panel.height) };
+    await vi.waitFor(() => expect(mocks.sent.at(-1)).toEqual({ type: "resize", ...size }));
+    await act(() => {
+      handlers.onViewport({ ...size, width: size.width + wider } as never);
+      mocks.painted?.();
+    });
+    const control = (next: PreviewStreamControl["controller"]) =>
+      act(() =>
+        handlers.onControl?.({ canOperate: true, controller: next, generation: 2, dialog: null }),
+      );
+    return { ...surface, control };
+  };
+
+  it("does not take control while a person only looks", async () => {
+    const { screen, canvas } = await watch("agent");
+    await using _screen = screen;
+    await userEvent.hover(canvas);
+    canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: 40, bubbles: true }));
+    expect(actions()).toEqual([]);
+  });
+
+  it("a press takes over an agent's tab without clicking its page", async () => {
+    const { screen, canvas, input, control } = await watch("agent");
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual(["takeControl"]);
+    await control("you");
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
+    expect(actions()).toEqual(["takeControl"]);
+    await userEvent.click(canvas);
+    expect(actions()).toEqual(expect.arrayContaining(["down", "up"]));
+  });
+
+  it("a press in a tab no agent owns takes control and then clicks the page once", async () => {
+    const { screen, canvas, control } = await watch("unclaimed");
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual(["takeControl"]);
+    await control("you");
+    expect(actions()).toEqual(["takeControl", "move", "down", "up"]);
+  });
+
+  it("captures the pointer while control changes so the canvas receives its release", async () => {
+    const { screen, canvas, control } = await watch("unclaimed");
+    await using _screen = screen;
+    using capture = vi.spyOn(canvas, "setPointerCapture");
+    await userEvent.click(canvas);
+    await control("you");
+    expect(capture).toHaveBeenCalledOnce();
+    expect(actions()).toEqual(["takeControl", "move", "down", "up"]);
+  });
+
+  it("a press that will resize the page only takes control", async () => {
+    const { screen, canvas, control } = await watch("unclaimed", 200);
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    await control("you");
+    expect(actions()).not.toContain("down");
+  });
+
+  it("a press never takes a tab from another viewer", async () => {
+    const { screen, canvas } = await watch("another-viewer");
+    await using _screen = screen;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual([]);
+  });
+
+  /** A chat box that has focus, as when a person was just writing to the agent. */
+  const focusChatBox = () => {
+    const chatBox = document.createElement("textarea");
+    document.body.append(chatBox);
+    chatBox.focus();
+    return Object.assign(chatBox, { [Symbol.dispose]: () => chatBox.remove() });
+  };
+  const typed = () =>
+    keys().flatMap((input) => (input.type === "key" && input.action === "down" ? input.key : []));
+
+  it("a press in a private tab takes typing from the chat box and sends it after the click", async () => {
+    const { screen, canvas, input, control } = await watch("unclaimed", 0, true);
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    await userEvent.keyboard("ab");
+    expect(chatBox.value).toBe("");
+    expect(actions()).toEqual(["takeControl"]);
+    await control("you");
+    await userEvent.keyboard("c");
+    expect(document.activeElement).toBe(input);
+    expect(actions().slice(0, 4)).toEqual(["takeControl", "move", "down", "up"]);
+    expect(typed()).toEqual(["a", "b", "c"]);
+  });
+
+  it("a press in a private tab leaves a person who goes back to the chat box there", async () => {
+    const { screen, canvas, control } = await watch("unclaimed", 0, true);
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    await userEvent.click(chatBox);
+    await control("you");
+    await userEvent.keyboard("hi");
+    expect(chatBox.value).toBe("hi");
+    expect(typed()).toEqual([]);
+  });
+
+  it("a press in a private tab that cannot take control still leaves the chat box", async () => {
+    const { screen, canvas } = await watch("another-viewer", 0, true);
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    await userEvent.keyboard("ab");
+    expect(chatBox.value).toBe("");
+    expect(actions()).toEqual([]);
+  });
+
+  it("a press in a tab that is not private leaves focus alone until control arrives", async () => {
+    const { screen, canvas, input, control } = await watch("unclaimed");
+    await using _screen = screen;
+    using chatBox = focusChatBox();
+    await userEvent.click(canvas);
+    expect(document.activeElement).toBe(chatBox);
+    await control("you");
+    await vi.waitFor(() => expect(document.activeElement).toBe(input));
   });
 });

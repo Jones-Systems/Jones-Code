@@ -1,5 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Synchronous canonical hashes bind persisted private identities, matching LegacyBootstrap and CheckoutProtocol.
 import * as NodeCrypto from "node:crypto";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -56,6 +57,7 @@ export const mergeThread = Effect.fn("LegacyMetadata.mergeThread")(function* (
   thread: RecordedAppThread,
   retained: { readonly identity: ThreadIdentity; readonly metadata: ThreadMetadata } | undefined,
 ) {
+  yield* Effect.annotateCurrentSpan(routineSpan);
   if (retained === undefined) return thread;
   const { identity, metadata } = retained;
   if (
@@ -72,6 +74,7 @@ export const mergeRun = Effect.fn("LegacyMetadata.mergeRun")(function* (
   run: RecordedRun,
   retained: { readonly identity: RunIdentity; readonly metadata: RunMetadata } | undefined,
 ) {
+  yield* Effect.annotateCurrentSpan(routineSpan);
   if (retained === undefined) return run;
   const { identity, metadata } = retained;
   if (

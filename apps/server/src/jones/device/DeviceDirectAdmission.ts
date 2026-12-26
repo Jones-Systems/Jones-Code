@@ -111,6 +111,7 @@ export const openDirectAdmission = Effect.fn("DeviceDirectAdmission.open")(funct
     });
   });
   server.on("connection", (socket) => {
+    socket.on("error", () => socket.destroy());
     sockets.add(socket);
     const deadline = setTimeout(() => socket.destroy(), 5000);
     socket.once("close", () => {

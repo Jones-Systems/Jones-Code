@@ -31,7 +31,7 @@ import {
   threadId,
 } from "../orchestration/queuedRuns.testkit.ts";
 import { AttentionInbox, layer as inboxLayer } from "./AttentionInboxService.ts";
-import { START_FAILURES_SQL } from "./startFailures.ts";
+import { START_FAILURES_SQL, THREAD_START_FAILURES_SQL } from "./startFailures.ts";
 
 const layer = harness("start-failures");
 const environmentId = EnvironmentId.make("env-1");
@@ -301,5 +301,10 @@ it.live("reads threads from the active index and everything else by key", () =>
     const scans = plan.map((row) => row.detail).filter((detail) => detail.startsWith("SCAN"));
     assert.lengthOf(scans, 1, plan.map((row) => row.detail).join("\n"));
     assert.include(scans[0], "orchestration_v2_projection_threads_active_shell_idx");
+    const named = yield* sql.unsafe<{ readonly detail: string }>(
+      `EXPLAIN QUERY PLAN ${THREAD_START_FAILURES_SQL}`,
+      ["[]"],
+    );
+    for (const { detail } of named) assert.notMatch(detail, /^SCAN (?!json_each)/);
   }).pipe(Effect.provide(layer)),
 );

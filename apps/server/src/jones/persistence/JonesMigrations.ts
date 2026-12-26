@@ -131,6 +131,14 @@ import JonesMigration0199 from "./Migrations/199_JonesThreadChecklistsMulti.ts";
 import JonesMigration0200 from "./Migrations/200_JonesWorkstreamDescriptions.ts";
 import JonesMigration0201 from "./Migrations/201_JonesReactiveAccountLimits.ts";
 import JonesMigration0202 from "./Migrations/202_JonesSidebarProfiles.ts";
+import JonesMigration0205 from "./Migrations/205_JonesRemoteDelegationKeyIndexes.ts";
+import JonesMigration0206 from "./Migrations/206_JonesDispatcherRecoveries.ts";
+import JonesMigration0207 from "./Migrations/207_JonesDispatcherRuns.ts";
+import JonesMigration0208 from "./Migrations/208_JonesScheduledTaskMainStatus.ts";
+import JonesMigration0212 from "./Migrations/212_JonesClaudeBillingReadings.ts";
+import JonesMigration0213 from "./Migrations/213_JonesClaudeAccountLinks.ts";
+import JonesMigration0216 from "./Migrations/216_JonesSelfSettlementAnswers.ts";
+import JonesMigration0217 from "./Migrations/217_JonesThreadChecklistDetails.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -236,6 +244,14 @@ export const jonesMigrationEntries = [
   [200, "WorkstreamDescriptions", JonesMigration0200],
   [201, "ReactiveAccountLimits", JonesMigration0201],
   [202, "SidebarProfiles", JonesMigration0202],
+  [205, "RemoteDelegationKeyIndexes", JonesMigration0205],
+  [206, "DispatcherRecoveries", JonesMigration0206],
+  [207, "DispatcherRuns", JonesMigration0207],
+  [208, "ScheduledTaskMainStatus", JonesMigration0208],
+  [212, "ClaudeBillingReadings", JonesMigration0212],
+  [213, "ClaudeAccountLinks", JonesMigration0213],
+  [216, "SelfSettlementAnswers", JonesMigration0216],
+  [217, "ThreadChecklistDetails", JonesMigration0217],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

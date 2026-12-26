@@ -125,3 +125,80 @@ it.skipIf(electron === undefined && !isCi)(
     }
   },
 );
+
+// A Mac server and its launcher run in the same Electron over the update bytes they clean up.
+const serverCleanup = String.raw`
+const { modules, home, reservation, launcherVersion } = JSON.parse(process.env.JONES_ASAR_FIXTURE);
+const none = async () => [];
+Promise.all(modules.map((url) => import(url))).then(async ([storage, retention]) => {
+  await storage.releaseStageStorage(home, reservation);
+  const consumers = { processes: none, services: none, commands: none };
+  const now = Date.now() + 2 * 24 * 60 * 60 * 1000;
+  const input = { baseDir: home, launcherVersion, consumers, now, log: console.error };
+  await (await retention.runRuntimeRetention(input)).removal;
+});
+`;
+
+it.skipIf(electron === undefined && !isCi)(
+  "frees a dropped server update's slot and removes an unused build under Electron run-as-node",
+  async () => {
+    const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-asar-server-"));
+    try {
+      const home = await NodeFSP.realpath(root);
+      const version = (run: number) => `0.0.1-preview.20261225.${run}`;
+      const handle = "11111111-1111-4111-8111-111111111111";
+      const slots = NodePath.join(home, "runtime", "jones-stage-storage");
+      const unused = NodePath.join(home, "runtime", "versions", version(1));
+      const write = (path: string, value: unknown) =>
+        NodeFSP.writeFile(NodePath.join(home, path), JSON.stringify(value), { mode: 0o600 });
+      await NodeFSP.mkdir(NodePath.join(slots, handle), { recursive: true, mode: 0o700 });
+      await NodeFSP.mkdir(NodePath.join(home, "userdata"));
+      await writeScratch(NodePath.join(slots, handle, "payload"));
+      await writeScratch(unused);
+      await NodeFSP.writeFile(NodePath.join(unused, ".install-complete"), version(1));
+      const { dev, ino } = await NodeFSP.lstat(NodePath.join(slots, handle));
+      const reservation = { handle, version: version(2), mode: "private" };
+      await write(`runtime/jones-stage-storage/${handle}.json`, {
+        schema: 1,
+        ...reservation,
+        allocation: { device: String(dev), inode: String(ino) },
+      });
+      await write("userdata/settings.json", { storageCleanup: { installRetention: "retire" } });
+      await write("runtime/service-state.json", {
+        protocol: 4,
+        activeVersion: version(4),
+        update: {
+          id: handle,
+          fromVersion: version(3),
+          targetVersion: version(4),
+          status: "committed",
+        },
+      });
+      const result = NodeChildProcess.spawnSync(electron ?? "", ["-e", serverCleanup], {
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: "1",
+          JONES_ASAR_FIXTURE: JSON.stringify({
+            modules: [
+              new URL("../../../../server/src/jones/cloud/stageStorage.ts", import.meta.url).href,
+              new URL(
+                "../../../../server/src/jones/cloud/runtimeStagingRetention.ts",
+                import.meta.url,
+              ).href,
+            ],
+            home,
+            reservation,
+            launcherVersion: version(4),
+          }),
+        },
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      expect(result.stderr).toContain(`Old builds: removed ${version(1)}.`);
+      expect(await NodeFSP.readdir(slots)).toEqual([]);
+      expect(await NodeFSP.readdir(NodePath.dirname(unused))).toEqual([]);
+    } finally {
+      await NodeFSP.rm(root, { recursive: true, force: true });
+    }
+  },
+);

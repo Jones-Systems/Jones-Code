@@ -361,3 +361,8 @@
   [data-personal-group-header][data-personal-group-layout="compact"] {
   min-height: max(3.25rem, calc(var(--jones-board-header-icon-size, 26px) + 8px));
 }
+
+/* A drag that scrolls the sidebar needs real card heights; estimates make the list jump. */
+[data-jones-drag-scrolling] [data-jones-sidebar-card] {
+  content-visibility: visible;
+}

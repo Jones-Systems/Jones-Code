@@ -31,7 +31,13 @@ Reported source-thread context appears in expanded details only.
 
 Approvals default to 1 day where the server explicitly marks the request grantable.
 Choose This request only to omit the grant. Scheduled and unrelated operations stay
-once. Duration, Deny and Approve use compact controls; dropdowns show the complete
+once. So does a request that screening found risky or malicious, or could not finish
+screening: it needs its own decision even while a timed approval is active, and the
+server refuses a duration for it. A bulk approval offers durations only when every
+selected request accepts one. When a timed approval has ended, the thread's next message
+raises a card again. A standard one says that the approval ended and may be approved for
+a new period; a risky one keeps its screening reason. Revoked access stays in **Blocked**
+without a card. Duration, Deny and Approve use compact controls; dropdowns show the complete
 selected value and placeholder. A duration selection in the access detail pane is
 local until Update access or Restore access is pressed. Expiry is receiver-returned.
 Revoke sits at the bottom-right. Pending access without a destination offers revoke
@@ -43,18 +49,32 @@ requests. For a single approval, select the title or **Request** to review its
 exact binding. For multiple approvals, **Requests** opens the receiver's inbox
 and each row has its own **Request** link. When more than three are pending,
 the footer also opens the inbox. Hover or focus a row while another request
-arrives. The new layout waits until both pointer and focus leave. A resolved
-row stays in place with its actions disabled during that interval, showing its
-observed outcome (such as Message delivered, Message not delivered, Delivery
-unknown · do not resend, or Denied) and clearing pre-decision evaluator warnings
-instead of hiding the outcome behind a generic resolved placeholder.
+arrives. The new layout waits until both pointer and focus leave.
+
+The heading says what is asked. A message to a thread that is known to be idle reads
+**Paused: needs your approval to continue**, with when the thread started and when the
+request arrived. If the thread is working, or its state is unknown, the heading is
+**Needs your approval**. A new launch reads **Needs your approval to start**. The
+screening reason appears above the sender's message, both as plain text. Select the
+title or **Request** for the full text. Unfinished screening says so and is never
+worded as a finding.
+
+A decision replaces the duration, Deny and Approve controls at once with a short
+outcome, such as **Approved: continuing** or **Denied**. The row stays at least as tall
+as it was, so the rows below do not move up. It closes after four seconds, even under
+the pointer or keyboard focus. Delivery is reported only once the
+receiver confirms it. Failed and unknown outcomes stay until dismissed, and a failure
+that arrives after the card closed raises it again.
 
 Thread creation results have their own notification per receiver. Subscription
 starts at the current feed head. A solo healthy started thread uses a compact
 two-line layout with the project icon (project name in its tooltip), truncated
 title, short machine route (`Mini → Laptop` with each machine's icon), personal
 workstream chip or **Unassigned**, and compact live status; delegated subagents
-append the **SUB** tag and a quiet clickable parent-thread line below. Select an
+append the **SUB** tag and a quiet clickable parent-thread line below. It says whether
+approval was needed and closes after eight seconds, unless it is hovered or focused.
+It does not return after a reload, reconnect or later result. In a mixed notification
+only the healthy rows leave. Select an
 available thread's title to open it, or the inline arrow to open the exact
 request. Failed, unconfirmed, deleted, warning, or multi-result toasts show a
 compact header with counts and **Request** / **Requests** link. A width toggle

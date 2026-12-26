@@ -1,5 +1,7 @@
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+import { secondTick } from "@t3tools/client-runtime/clock";
 import * as DateTime from "effect/DateTime";
+import { Profiler } from "react";
 import {
   __setClientSettingsForTests,
   __resetClientSettingsPersistenceForTests,
@@ -306,6 +308,38 @@ describe.each(["current", "legacy"] as const)("%s activity window selection", (l
     },
   );
 
+  it("renders when a snooze ends, not on every second before that", async () => {
+    await using _fixture = await setupTest();
+    using _timers = fakeTimers();
+    vi.setSystemTime(new Date("2026-10-17T15:00:00.000Z"));
+    const snoozed = {
+      ...thread,
+      hasPendingUserInput: true,
+      pendingUserInputAt: visited,
+      snoozedAt: completed,
+      snoozedUntil: "2026-10-17T15:00:20.500Z",
+    };
+    const onRender = vi.fn();
+    await act(async () =>
+      root.rerender(
+        <Profiler id="selection" onRender={onRender}>
+          <Selection threads={[snoozed]} layout={layout} filter="input" selected={null} />
+        </Profiler>,
+      ),
+    );
+    expect(visible()).toEqual([]);
+
+    onRender.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(onRender, "renders while nothing changed").not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(visible()).toEqual([key(thread)]);
+  });
+
   it("updates settings, includes read Done, preserves All and Hide working, then expires the active row", async () => {
     await using _fixture = await setupTest();
     using _timers = fakeTimers();
@@ -560,5 +594,27 @@ describe("sidebar profile state", () => {
       expect(session().newThreadWorkstreamId ?? null).toBeNull();
       expect(readDraftProfileId(draftId)).toBe("home");
     });
+  });
+
+  it("does not subscribe to secondTick when no thread has a snooze wake deadline", async () => {
+    await using _fixture = await setupTest();
+    const secondSpy = vi.spyOn(secondTick, "subscribe");
+    try {
+      await render({ layout: "current", threads: [thread], filter: "all", selected: null });
+      expect(secondSpy).not.toHaveBeenCalled();
+
+      await render({
+        threads: [
+          {
+            ...thread,
+            snoozedAt: completed,
+            snoozedUntil: "2099-01-01T00:00:00.000Z",
+          },
+        ],
+      });
+      expect(secondSpy).toHaveBeenCalled();
+    } finally {
+      secondSpy.mockRestore();
+    }
   });
 });

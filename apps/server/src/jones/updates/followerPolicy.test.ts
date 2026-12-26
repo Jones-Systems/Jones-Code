@@ -80,6 +80,16 @@ describe("automatic activation decision", () => {
     });
   });
 
+  it("waits for a repository being cloned, whatever kind of work older clients know", () => {
+    expect(automaticActivationDecision({ ...quiet, work: { ...idle, activeClones: 1 } })).toEqual(
+      expect.objectContaining({
+        ready: false,
+        blockers: [{ kind: "process-effect", count: 1 }],
+        reason: "Waiting for repositories being cloned (1) to finish.",
+      }),
+    );
+  });
+
   it("holds for running work but not for restart-survivable questions or held queues", () => {
     const work: HostWorkSnapshot = {
       ...idle,

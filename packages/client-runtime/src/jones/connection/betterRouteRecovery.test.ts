@@ -778,6 +778,35 @@ describe("EnvironmentSupervisor wake recovery", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect.each(["activate", "resume"] as const)(
+    "opening the app retries a long backoff at once without lengthening it (%s)",
+    (wake) =>
+      Effect.gen(function* () {
+        const h = yield* start(failedProbe, Effect.fail(unavailable()));
+        yield* TestClock.adjust("70 seconds");
+        const waiting = yield* h.state;
+        expect(waiting).toMatchObject({ phase: "backoff", attempt: 6, retryAt: 126_000 });
+        // The host is still down, so each wake costs one attempt and the retry keeps its time.
+        yield* h[wake];
+        yield* TestClock.adjust("36 seconds");
+        expect(yield* h.state).toEqual({ ...waiting, attempt: 7 });
+        yield* h[wake];
+        yield* TestClock.adjust("1 millis");
+        expect(yield* h.state).toEqual({ ...waiting, attempt: 8 });
+        // Only 20 seconds are left now, so another wake waits them out.
+        yield* h[wake];
+        yield* TestClock.adjust("1 millis");
+        expect(yield* h.state).toEqual({ ...waiting, attempt: 8 });
+        // The two extra attempts did not climb the ladder: the next delay is still 128 seconds.
+        yield* TestClock.setTime(126_000);
+        expect(yield* h.state).toEqual({ ...waiting, attempt: 9, retryAt: 254_000 });
+        h.restore();
+        yield* h[wake];
+        yield* TestClock.adjust("1 millis");
+        expect((yield* h.state).phase).toBe("connected");
+      }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect.each(["silent", "failed"] as const)(
     "limits replacement across repeated wakes with a %s probe",
     (kind) =>

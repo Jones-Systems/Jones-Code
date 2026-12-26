@@ -1,0 +1,17 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "database-log-disk-warning",
+  "jonesOwnedPaths": ["apps/server/src/jones/resourceTelemetry/DatabaseLog.ts"],
+  "hookPaths": ["apps/server/src/resourceTelemetry/HostResources.test.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/resourceTelemetry/HostResources.ts",
+      "to": "apps/server/src/jones/resourceTelemetry/DatabaseLog.ts"
+    },
+    {
+      "from": "apps/server/src/resourceTelemetry/HostResources.test.ts",
+      "to": "apps/server/src/jones/resourceTelemetry/DatabaseLog.ts"
+    }
+  ]
+}

@@ -18,6 +18,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -138,8 +139,23 @@ const layerAnalytics = Layer.succeed(
   AnalyticsService.AnalyticsService,
   makeTestAnalytics(() => Effect.succeed(true)),
 );
-const makeLayerTest = (getHostname: Effect.Effect<string | null> = Effect.succeed("env.t3.test")) =>
+const makeLayerTest = (
+  getHostname: Effect.Effect<string | null> = Effect.succeed("env.t3.test"),
+  /** What guests' own commands go through. */
+  aroundDispatch: (
+    dispatch: Orchestrator.OrchestratorV2["Service"]["dispatch"],
+  ) => Orchestrator.OrchestratorV2["Service"]["dispatch"] = (dispatch) => dispatch,
+) =>
   GuestShareService.layer.pipe(
+    Layer.provide(
+      Layer.effect(
+        Orchestrator.OrchestratorV2,
+        Effect.map(Orchestrator.OrchestratorV2, (orchestrator) => ({
+          ...orchestrator,
+          dispatch: aroundDispatch(orchestrator.dispatch),
+        })),
+      ),
+    ),
     Layer.provideMerge(
       CommandOutputHub.layer.pipe(
         Layer.provideMerge(layerOrchestration.pipe(Layer.provide(layerCleanup))),
@@ -504,6 +520,77 @@ it.effect("ends an open guest stream when the link expires", () =>
     yield* TestClock.adjust("25 hours");
     const received = Array.from(yield* Fiber.join(collecting));
     assert.equal(received.at(-1)?.type, "ended");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+/** A computer that sleeps: its timers stop while the time of day goes on. */
+const sleepingComputer = Effect.gen(function* () {
+  const clock = yield* Clock.Clock;
+  let slept = 0;
+  const now = () => clock.currentTimeMillisUnsafe() + slept;
+  return {
+    clock: {
+      ...clock,
+      sleep: (duration: Parameters<typeof clock.sleep>[0]) => clock.sleep(duration),
+      currentTimeMillisUnsafe: now,
+      currentTimeMillis: Effect.sync(now),
+    },
+    sleep: (milliseconds: number) =>
+      Effect.sync(() => {
+        slept += milliseconds;
+      }),
+  };
+});
+
+it.effect("sends a guest nothing after a sleep that outlasted the link", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, credential } = yield* shareThread;
+    const commandOutputs = yield* CommandOutputHub.CommandOutputHub;
+    const { token: session } = yield* guestShares.redeem({ credential, name: "Sam" });
+    const command = yield* writeItem("item:running", {
+      type: "command_execution",
+      status: "running",
+      input: "ls /work/src",
+      output: "before-sleep\n",
+    });
+    const computer = yield* sleepingComputer;
+    const events: Array<GuestStreamEvent> = [];
+    const frames: Array<string> = [];
+    const page = yield* (yield* guestShares.stream(session)).pipe(
+      Stream.runForEach((event) => Effect.sync(() => events.push(event))),
+      Effect.provideService(Clock.Clock, computer.clock),
+      Effect.forkChild,
+    );
+    const output = yield* (yield* guestShares.commandOutput(session, command)).pipe(
+      Stream.runForEach((frame) => Effect.sync(() => frames.push(frame.text))),
+      Effect.provideService(Clock.Clock, computer.clock),
+      Effect.forkChild,
+    );
+    yield* TestClock.adjust("1 minute");
+    const received = events.length;
+    assert.isAbove(received, 0);
+    assert.isTrue(frames.some((text) => text.includes("before-sleep")));
+
+    yield* computer.sleep(GUEST_SHARE_TTL_MS);
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("rename-after-sleep"),
+      threadId,
+      title: "SECRET_AFTER_EXPIRY",
+    });
+    yield* commandOutputs.append({ threadId, itemId: command, chunk: "SECRET_AFTER_EXPIRY\n" });
+    yield* TestClock.adjust("1 second");
+    assert.deepEqual(
+      events.slice(received).filter((event) => event.type !== "ended"),
+      [],
+    );
+    assert.isFalse(frames.some((text) => text.includes("SECRET_AFTER_EXPIRY")));
+
+    // With nothing to send, both still end soon after the computer wakes.
+    yield* TestClock.adjust("30 seconds");
+    assert.isDefined(page.pollUnsafe());
+    assert.isDefined(output.pollUnsafe());
+    assert.equal(events.at(-1)?.type, "ended");
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -1010,6 +1097,44 @@ it.effect("deletes a waiting message's files when the owner dismisses it or stop
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
+it.effect("keeps a waiting message's files when the guest leaves as it is stored", () =>
+  Effect.gen(function* () {
+    const stored = yield* Deferred.make<void>();
+    const answered = yield* Deferred.make<void>();
+    yield* Effect.gen(function* () {
+      const { guestShares, session, shareId } = yield* joinedGuest;
+      const submitting = yield* guestShares
+        .submit(session, { shareId, text: "See this" }, yield* uploadsOf([png("a.png")]))
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(stored);
+      // Closing the page cancels the request.
+      const leaving = yield* Fiber.interrupt(submitting).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(answered, undefined);
+      yield* Fiber.join(leaving);
+      const [message] = yield* waitingMessages;
+      const file = yield* Effect.exit(
+        guestShares.attachment(session, message!.attachments![0]!.id),
+      );
+      assert.isTrue(Exit.isSuccess(file), "the file the waiting message shows still opens");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        makeLayerTest(
+          undefined,
+          (dispatch) => (command) =>
+            command.type === "thread.guest-message.submit"
+              ? dispatch(command).pipe(
+                  Effect.tap(() => Deferred.succeed(stored, undefined)),
+                  Effect.tap(() => Deferred.await(answered)),
+                )
+              : dispatch(command),
+        ),
+      ),
+    );
+  }),
+);
+
 it.effect("sends a guest's files as the guest's message and keeps them the guest's to load", () =>
   Effect.gen(function* () {
     const { orchestrator, guestShares, session, shareId } = yield* joinedGuest;
@@ -1072,6 +1197,45 @@ it.effect("sends a guest's files as the guest's message and keeps them the guest
     }
     assert.isFalse((yield* waitingMessages).some((next) => next.id === message!.id));
     assert.equal((yield* guestShares.attachment(session, copied.id)).attachment.id, copied.id);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("stores a message once when its page has to send it again", () =>
+  Effect.gen(function* () {
+    const { orchestrator, guestShares, session, shareId } = yield* joinedGuest;
+    const send = Effect.fn(function* (submissionId: string) {
+      const uploads = yield* uploadsOf([png("a.png")]);
+      yield* guestShares.submit(session, { shareId, text: "See this", submissionId }, uploads);
+    });
+    yield* send("first");
+    const files = yield* storedFiles;
+    const [message] = yield* waitingMessages;
+    // Again after a lost answer, and twice at once from a gateway that also retries.
+    yield* send("first");
+    yield* Effect.all([send("first"), send("first")], { concurrency: "unbounded" });
+    assert.deepEqual(yield* waitingMessages, [message!]);
+    // Its own file still opens, and the copies are gone.
+    assert.deepEqual(yield* storedFiles, files);
+    yield* guestShares.attachment(session, message!.attachments![0]!.id);
+
+    // The same words under another ID were sent on purpose.
+    yield* send("second");
+    yield* send("third");
+    assert.lengthOf(yield* waitingMessages, 3);
+
+    // A refused message is not lost: it can be sent again once the owner has answered.
+    assert.equal((yield* Effect.flip(send("fourth"))).reason, "busy");
+    yield* orchestrator.dispatch({
+      type: "thread.guest-message.dismiss",
+      commandId: CommandId.make("dismiss-one"),
+      threadId,
+      guestMessageId: message!.id,
+    });
+    yield* send("fourth");
+    assert.lengthOf(yield* waitingMessages, 4);
+    // Sending one the owner already answered does not ask them again.
+    yield* send("first");
+    assert.lengthOf(yield* waitingMessages, 4);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 

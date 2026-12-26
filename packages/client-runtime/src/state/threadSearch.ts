@@ -145,6 +145,8 @@ export interface ThreadSearchResultsState {
    * environment failing beside another that answered still counts as an answer.
    */
   readonly failed: boolean;
+  /** Some environments failed to answer beside others that did, so matches there are missing. */
+  readonly incomplete: boolean;
   /** Rows of matching older settled threads, which shells that omit them do not hold. */
   readonly rows: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
@@ -283,7 +285,13 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
     Atom.make((get): ThreadSearchResultsState => {
       const parsedKey = parseThreadSearchKey(key);
       if (Option.isNone(parsedKey)) {
-        return { matches: [], isLoading: false, failed: false, rows: EMPTY_SEARCH_ROWS };
+        return {
+          matches: [],
+          isLoading: false,
+          failed: false,
+          incomplete: false,
+          rows: EMPTY_SEARCH_ROWS,
+        };
       }
 
       const [environmentIds, query, scope = {}] = parsedKey.value;
@@ -338,6 +346,7 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         matches,
         isLoading,
         failed: asked > 0 && failures === asked,
+        incomplete: failures > 0 && failures < asked,
         rows: rows.length === 0 ? EMPTY_SEARCH_ROWS : rows,
       };
     }).pipe(Atom.withLabel(`${options.labelPrefix}:${key}`)),

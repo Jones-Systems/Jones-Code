@@ -16,7 +16,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type { ProjectSearchContentsInput } from "@t3tools/contracts/project";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { parseIgnoreFile } from "../../workspace/IgnorePatterns.ts";
-import { canPrefilterWholeWord } from "./contentSearchWords.ts";
+import { canPrefilterWholeWord, gitGrepQuery } from "./contentSearchWords.ts";
 import type { FinderToken } from "../serverParallelism/computeContract.ts";
 import { isKey, type Bootstrap, type Operation } from "../serverCompute/protocol.ts";
 import {
@@ -149,6 +149,15 @@ export class SearchGitProbe extends Context.Service<SearchGitProbe, SearchGitPro
   "t3/jones/workspace/SearchGitProbe",
 ) {}
 
+// Git versions that ignore GIT_NO_LAZY_FETCH still enforce the protocol allowlist.
+const probeGitEnv = {
+  LC_ALL: "C",
+  LANG: "C",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_ALLOW_PROTOCOL: "",
+};
+
 const probeFailureOf = (cause: unknown) =>
   isProbeFailure(cause) ? cause : probeFailure("process-failed", cause);
 
@@ -193,7 +202,6 @@ const listOversizedGrepExcludes = Effect.fn("SearchGitProbe.listOversizedGrepExc
       cwd,
       args: [
         "--no-pager",
-        "--no-lazy-fetch",
         "--no-optional-locks",
         "-c",
         "core.fsmonitor=false",
@@ -205,7 +213,7 @@ const listOversizedGrepExcludes = Effect.fn("SearchGitProbe.listOversizedGrepExc
           ? ["--exclude-standard"]
           : ["--", ...input.reincludedPaths.map((path) => `:(literal)${path}`)]),
       ],
-      env: { LC_ALL: "C", LANG: "C", GIT_TERMINAL_PROMPT: "0" },
+      env: probeGitEnv,
       allowNonZeroExit: true,
       timeoutMs: Math.max(1, Math.min(30_000, Math.floor(remainingMs))),
       maxOutputBytes: 0,
@@ -298,13 +306,7 @@ export function probeCommand(
   oversizedExcludes: ReadonlyArray<string> = [],
 ): VcsProcess.VcsProcessInput {
   validateInput(input);
-  const prefix = [
-    "--no-pager",
-    "--no-lazy-fetch",
-    "--no-optional-locks",
-    "-c",
-    "core.fsmonitor=false",
-  ];
+  const prefix = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false"];
   const grep = input.kind === "grep";
   const args =
     input.kind === "ignoredPaths"
@@ -365,7 +367,7 @@ export function probeCommand(
     cwd,
     args: [...prefix, ...args],
     ...(input.kind === "ignoredCandidates" ? { stdin: `${input.paths.join("\0")}\0` } : {}),
-    env: { LC_ALL: "C", LANG: "C", GIT_TERMINAL_PROMPT: "0" },
+    env: probeGitEnv,
     allowNonZeroExit: true,
     timeoutMs: Math.max(1, Math.min(grep ? 30_000 : 10_000, Math.floor(remainingMs))),
     maxOutputBytes: grep
@@ -391,14 +393,15 @@ export const make = Effect.gen(function* () {
     for (const relative of paths) {
       const segments = relative.split("/");
       const target = path.join(root, ...segments);
-      if (
-        path.relative(root, target).split(path.sep).join("/") !== relative ||
-        (yield* fs.realPath(target)) !== target
-      )
+      if (path.relative(root, target).split(path.sep).join("/") !== relative)
         return yield* Effect.fail(probeFailure("protocol"));
+      // The worker lists links too, and files change after it read them. Those are not its fault,
+      // and a protocol failure would make it end itself.
+      if ((yield* fs.realPath(target)) !== target)
+        return yield* Effect.fail(probeFailure("process-failed"));
       const entry = yield* fs.stat(target);
       if (entry.type !== "File" && entry.type !== "Directory")
-        return yield* Effect.fail(probeFailure("protocol"));
+        return yield* Effect.fail(probeFailure("process-failed"));
       let included = false;
       for (let depth = segments.length - 1; depth >= 0; depth--) {
         const directory = path.join(root, ...segments.slice(0, depth));
@@ -427,7 +430,7 @@ export const make = Effect.gen(function* () {
           break;
         }
       }
-      if (!included) return yield* Effect.fail(probeFailure("protocol"));
+      if (!included) return yield* Effect.fail(probeFailure("process-failed"));
     }
   });
   const scope = yield* Effect.scope;
@@ -572,24 +575,24 @@ export const make = Effect.gen(function* () {
       if (all.reduce((n, c) => n + c.descriptorBytes, 0) + descriptorBytes > L.descriptorBytes)
         throw probeFailure("oversize");
       if (descriptor.kind === "grep") {
-        const input = lease.input as {
-          query?: string;
-          caseSensitive?: boolean;
-          useRegex?: boolean;
-        };
+        if (owner.kind !== "foreground" || lease.operation !== "searchContents")
+          throw probeFailure("protocol");
+        const input = lease.input as Omit<ProjectSearchContentsInput, "cwd">;
+        const asks = (query: ReturnType<typeof gitGrepQuery>) =>
+          descriptor.pattern === query.pattern &&
+          descriptor.regexMode === query.regexMode &&
+          descriptor.ignoreCase === query.ignoreCase;
         if (
-          owner.kind !== "foreground" ||
-          lease.operation !== "searchContents" ||
-          descriptor.pattern !== input.query ||
-          descriptor.ignoreCase !== !input.caseSensitive ||
-          (descriptor.regexMode && !input.useRegex) ||
+          // A regex git rejects is searched as text.
+          !(asks(gitGrepQuery(input)) || asks(gitGrepQuery({ ...input, useRegex: false }))) ||
           (descriptor.onlyMatching && !descriptor.regexMode)
         )
           throw probeFailure("protocol");
       } else if (descriptor.kind === "ignoredPaths") {
         if (
           owner.kind !== "foreground" ||
-          !["open", "refresh", "refreshContent"].includes(lease.operation)
+          // A content search reloads the ignored paths when it adopts a refreshed index.
+          !["open", "refresh", "refreshContent", "searchContents"].includes(lease.operation)
         )
           throw probeFailure("protocol");
       } else if (owner.kind !== "scan") throw probeFailure("protocol");

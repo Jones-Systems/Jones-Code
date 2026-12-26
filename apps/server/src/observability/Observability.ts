@@ -55,9 +55,8 @@ export const layer = Layer.unwrap(
               durationMs: stats.durationMs,
             }),
         });
-        // Jones: slow and failed spans also go to a small file that outlives main rotation.
+        // Jones: slow spans and failed spans also go to small files that outlive main rotation.
         const sink = yield* SlowSpanLog.withSlowSpanLog(mainSink, {
-          filePath: SlowSpanLog.slowSpanLogPath(config.serverTracePath),
           batchWindowMs: config.traceBatchWindowMs,
         });
         const delegate =

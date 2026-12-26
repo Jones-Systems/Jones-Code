@@ -8,7 +8,6 @@ const LINUX_GATES = {
   test_mobile: "test_mobile",
   test_client_runtime: "test_client_runtime",
   test_server: "test_server",
-  "transfer-report": "test_server",
   rust: "rust",
   release_smoke: "release_smoke",
 };

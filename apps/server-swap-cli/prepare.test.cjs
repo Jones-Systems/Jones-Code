@@ -285,6 +285,16 @@ test("separate staged native runtime metadata survives prepare and finalize", (t
   assert.equal(fs.existsSync(path.join(f.request.home, "runtime/service-state.json")), false);
 });
 
+test("a launcher on either side needs both version files", (t) => {
+  for (const side of ["source", "target"]) {
+    const f = fixture(t, "jones", "t3", true);
+    delete f.request.runtimeState;
+    f.request[side === "source" ? "target" : "source"].argv[1] = "--no-browser";
+    assert.throws(f.prepare, side === "source" ? /no runtimeState/ : /service-state\.json/);
+    assert.equal(fs.existsSync(f.preparationPath), false);
+  }
+});
+
 test("native same-version payload reuse remains unsupported", (t) => {
   const f = fixture(t, "jones", "t3", true);
   f.request.target = { ...f.request.source, distribution: "t3" };

@@ -14,6 +14,7 @@ import {
   ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
 import type { SecretReference } from "@t3tools/contracts/secretReference";
+import type { PullRequestWatchUnavailableIssue } from "@t3tools/contracts/jones/pullRequestCheckObservation";
 import type { ServerConfigIssue } from "@t3tools/contracts/server";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -66,7 +67,10 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
-import { makeProviderContinuity } from "./jones/settingsHealth/ProviderContinuity.ts";
+import {
+  makeProviderContinuity,
+  readableProviders,
+} from "./jones/settingsHealth/ProviderContinuity.ts";
 import {
   makeSettingsFileHealth,
   type SettingsChange,
@@ -329,6 +333,7 @@ const NULLABLE_MODEL_SELECTION_KEYS = [
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
   "speechPostProcessingModelSelection",
+  "dispatcherDefaultModelSelection",
 ] as const satisfies ReadonlyArray<keyof ServerSettings>;
 
 const PROJECT_MODEL_SELECTION_KEYS = [
@@ -486,12 +491,16 @@ export class ServerSettingsService extends Context.Service<
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
 
-    /** Problems with the settings file as of the last load, for clients' config issues. */
+    /** Config issues delivered with settings, including problems with the settings file. */
     readonly issues?: Effect.Effect<ReadonlyArray<ServerConfigIssue>>;
 
+    /** Publishes the watcher warning without waiting for a settings write or reload. */
+    readonly setPullRequestWatchIssue?: (
+      issue: PullRequestWatchUnavailableIssue | null,
+    ) => Effect.Effect<void>;
+
     /**
-     * `subscribeChanges`, with the settings file's issues as they stood when each change was
-     * published, so a slow consumer never pairs one revision's settings with another's health.
+     * Config updates carry the issues as they stood at publication, including issue-only changes.
      */
     readonly subscribeChangesWithIssues?: Effect.Effect<
       Stream.Stream<SettingsChange>,
@@ -640,8 +649,13 @@ function decodeSettingsFile(
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const decoded = decodePersistedServerSettings(raw, managed);
-  if (decoded.settingsFileTrusted) return decoded;
-  return { ...decoded, settings: unreadableSettings(managed) };
+  if (decoded.settingsFileTrusted) return { ...decoded, providersRead: true };
+  const providers = raw === undefined ? undefined : readableProviders(raw, managed);
+  return {
+    ...decoded,
+    settings: { ...unreadableSettings(managed), ...providers },
+    providersRead: providers !== undefined,
+  };
 }
 
 /**
@@ -665,6 +679,7 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 type ServerSettingsFileReport =
+  | { readonly _tag: "Unreadable"; readonly settingsPath: string; readonly reason: string }
   | { readonly _tag: "Rejected"; readonly settingsPath: string; readonly reason: string }
   | {
       readonly _tag: "SkippedProviderInstances";
@@ -672,15 +687,19 @@ type ServerSettingsFileReport =
       readonly skippedProviderInstanceIds: ReadonlyArray<string>;
     };
 
-/** Why the server rejected the settings file or skipped invalid providerInstances keys on load. */
+/** Report read errors, rejected settings and skipped provider instances. A missing file is normal. */
 export const readServerSettingsFileReport = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
-  const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
-  if (Option.isNone(raw)) return Option.none<ServerSettingsFileReport>();
+  const raw = yield* Effect.result(fs.readFileString(settingsPath));
+  if (raw._tag === "Failure") {
+    const reason = raw.failure.reason._tag;
+    if (reason === "NotFound") return Option.none<ServerSettingsFileReport>();
+    return Option.some<ServerSettingsFileReport>({ _tag: "Unreadable", settingsPath, reason });
+  }
   // Jones decodes through ServerSettingsPersistence, which reports the failure as `cause`.
-  const { cause, skippedProviderInstances } = decodeSettingsFile(raw.value, managed);
+  const { cause, skippedProviderInstances } = decodeSettingsFile(raw.success, managed);
   if (cause !== undefined) {
     const squashed = Cause.squash(cause);
     return Option.some<ServerSettingsFileReport>({
@@ -1066,12 +1085,26 @@ const make = Effect.gen(function* () {
 
   const settingsHealth = makeSettingsFileHealth(settingsPath);
   const providerContinuity = makeProviderContinuity();
-  // Every change carries the file's issues as they stand when it is published.
+  let pullRequestWatchIssue: PullRequestWatchUnavailableIssue | null = null;
+  const withWatchIssue = (issues: ReadonlyArray<ServerConfigIssue>) =>
+    pullRequestWatchIssue === null ? issues : [...issues, pullRequestWatchIssue];
   const emitChange = (settings: ServerSettings) =>
-    settingsHealth.publishedIssues.pipe(
-      Effect.flatMap((issues) => PubSub.publish(changesPubSub, { settings, issues })),
-      Effect.asVoid,
+    Effect.map(settingsHealth.publishedIssues, (issues) => {
+      PubSub.publishUnsafe(changesPubSub, { settings, issues: withWatchIssue(issues) });
+    });
+  const settingsRevisions = (changes: Stream.Stream<SettingsChange>) =>
+    Stream.filter(changes, (change) => "settings" in change).pipe(
+      Stream.map(({ settings }) => settings),
     );
+  const setPullRequestWatchIssue = Effect.fn("serverSettings.setPullRequestWatchIssue")(
+    (issue: PullRequestWatchUnavailableIssue | null) =>
+      Effect.sync(() => {
+        if (pullRequestWatchIssue?.message === issue?.message) return;
+        // Keep state and publication in order without waiting for a settings save or reload.
+        pullRequestWatchIssue = issue;
+        PubSub.publishUnsafe(changesPubSub, { pullRequestWatchIssue: issue });
+      }),
+  );
   // Set once the watcher's revalidation exists; a read that recovers an unreadable file runs it.
   let publishRecovery: Effect.Effect<void> = Effect.void;
 
@@ -1327,7 +1360,11 @@ const make = Effect.gen(function* () {
     }
     // A file that cannot be trusted keeps the provider accounts the server was running on.
     return {
-      settings: yield* providerContinuity.settle(migrated, settingsFileTrusted),
+      settings: yield* providerContinuity.settle(
+        migrated,
+        settingsFileTrusted,
+        decoded.providersRead,
+      ),
       parseFailure,
       skippedProviderInstances,
     };
@@ -2013,16 +2050,15 @@ const make = Effect.gen(function* () {
           Effect.succeed(applyProjectSettingsOverridesUpdate(current, projectId, update)),
       ),
     withSettingsSnapshot,
-    issues: settingsHealth.issues,
+    issues: Effect.map(settingsHealth.issues, withWatchIssue),
+    setPullRequestWatchIssue,
     getSettingsForClients,
     get streamChanges() {
-      return Stream.fromPubSub(changesPubSub).pipe(Stream.map((change) => change.settings));
+      return settingsRevisions(Stream.fromPubSub(changesPubSub));
     },
     get subscribeChanges() {
       return PubSub.subscribe(changesPubSub).pipe(
-        Effect.map((subscription) =>
-          Stream.fromSubscription(subscription).pipe(Stream.map((change) => change.settings)),
-        ),
+        Effect.map((subscription) => settingsRevisions(Stream.fromSubscription(subscription))),
       );
     },
     get subscribeChangesWithIssues() {

@@ -111,7 +111,10 @@ export function applyUsageLimitsUpdate(input: {
     const next: ServerProviderUsageWindow = {
       ...window,
       usedPercent: clampPercent(window.usedPercent),
-      ...(window.resetsAt === undefined && existing?.resetsAt !== undefined
+      // A reset that has passed belongs to the previous window, not the usage just reported.
+      ...(window.resetsAt === undefined &&
+      existing?.resetsAt !== undefined &&
+      Date.parse(existing.resetsAt) > Date.parse(input.checkedAt)
         ? { resetsAt: existing.resetsAt }
         : {}),
       ...(window.windowDurationMins === undefined && existing?.windowDurationMins !== undefined
@@ -146,6 +149,7 @@ function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageW
     a.kind === b.kind &&
     a.label === b.label &&
     a.usedPercent === b.usedPercent &&
+    a.overageAllowed === b.overageAllowed &&
     (a.modelIds === b.modelIds ||
       (a.modelIds !== undefined &&
         b.modelIds !== undefined &&

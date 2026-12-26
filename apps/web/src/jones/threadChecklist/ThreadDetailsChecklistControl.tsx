@@ -20,11 +20,11 @@ export function ThreadDetailsChecklistControlView(props: {
   readonly onOpen: () => void;
 }) {
   const gt = useGT();
-  const { total, done, waiting, blocked } = props.summary;
+  const { total, done, needsYou, waiting, blocked } = props.summary;
   const checklistCount = props.checklistCount ?? 1;
   const hasItems = total > 0;
   const allDone = hasItems && done === total;
-  const hasAttention = blocked > 0 || waiting > 0;
+  const hasAttention = needsYou > 0 || blocked > 0 || waiting > 0;
 
   const tooltipParts: Array<string> = [];
   if (checklistCount > 1) {
@@ -32,6 +32,7 @@ export function ThreadDetailsChecklistControlView(props: {
   }
   if (hasItems) {
     tooltipParts.push(gt`${{ done }} of ${{ total }} completed`);
+    if (needsYou > 0) tooltipParts.push(gt`${{ needsYou }} need your input`);
     if (blocked > 0) tooltipParts.push(gt`${{ blocked }} blocked`);
     if (waiting > 0) tooltipParts.push(gt`${{ waiting }} waiting`);
     tooltipParts.push(gt`Open checklist in side panel.`);
@@ -76,7 +77,7 @@ export function ThreadDetailsChecklistControlView(props: {
             aria-hidden
             className={cn(
               "ml-auto size-1.5 shrink-0 rounded-full",
-              blocked > 0 ? "bg-destructive" : "bg-warning",
+              needsYou > 0 ? "bg-warning" : blocked > 0 ? "bg-destructive" : "bg-info",
             )}
           />
         ) : null}

@@ -5,6 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const os = require("node:os");
 const { readHostProcess } = require("./host-process.mjs");
+const { quote } = require("./transport.cjs");
 
 function insist(condition, message) {
   if (!condition) throw new Error(message);
@@ -105,6 +106,9 @@ function readJson(file) {
   regular(file);
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
+const IDENTITY = "userdata/environment-id";
+// A server writes this when it starts and deletes it when it stops cleanly.
+const RUNTIME_RECORD = "userdata/server-runtime.json";
 const STATE_FILES = [
   "userdata/state.sqlite",
   "userdata/state.sqlite-wal",
@@ -114,11 +118,21 @@ const STATE_FILES = [
   "userdata/statev2.sqlite-shm",
   "userdata/settings.json",
   "userdata/keybindings.json",
-  "userdata/server-runtime.json",
-  "userdata/environment-id",
+  RUNTIME_RECORD,
+  IDENTITY,
   "userdata/anonymous-id",
   "runtime/service-state.json",
 ];
+const runsLauncher = (release) =>
+  release.argv.some(
+    (arg) => arg === "__service-launcher" || /service[-]?Launcher|service-launcher/.test(arg),
+  );
+// What keeps a plan from being started. A swap that an earlier version of this tool began on such a
+// plan can still be finished or closed.
+const launcherGap = (p) =>
+  runsLauncher(p.source) && !p.runtimeState
+    ? "The previous release starts through a launcher, and this plan has no runtimeState, so nothing would show whether its server updates itself during the swap. Make a new plan with both version files in it"
+    : undefined;
 function bindingDigest(plan) {
   const {
     schema,
@@ -284,11 +298,8 @@ function validatePlan(input) {
         p.source.config.sha256,
       "Selected drop-in original hash must equal source config artifact",
     );
-  const targetLauncher = p.target.argv.some(
-    (arg) => arg === "__service-launcher" || /service[-]?Launcher|service-launcher/.test(arg),
-  );
   insist(
-    !targetLauncher || p.runtimeState,
+    !runsLauncher(p.target) || p.runtimeState,
     "Native launcher target requires a qualified service-state.json transition",
   );
   if (p.runtimeState) {
@@ -376,10 +387,14 @@ function verifyHost(p) {
     fs.realpathSync(p.home) === p.home && fs.statSync(p.home).uid === p.uid,
     "State home must be canonical and owned by the operator",
   );
+  const identity = path.join(p.home, IDENTITY);
   insist(
-    fs.readFileSync(path.join(p.home, "userdata/environment-id"), "utf8").trim() ===
-      p.environmentId,
-    "State environment ID mismatch",
+    fs.existsSync(identity),
+    `The identity file ${identity} is missing. Put it back: \`printf '%s\\n' ${quote(p.environmentId)} > ${quote(identity)}\`. Then repeat the command`,
+  );
+  insist(
+    fs.readFileSync(identity, "utf8").trim() === p.environmentId,
+    `State environment ID mismatch: ${identity} does not hold ${p.environmentId}, which the plan names`,
   );
 }
 function verifyPayload(release) {
@@ -466,7 +481,11 @@ module.exports = {
   writeJson,
   readJson,
   syncDirectory,
+  IDENTITY,
+  RUNTIME_RECORD,
   STATE_FILES,
+  runsLauncher,
+  launcherGap,
   bindingDigest,
   validatePlan,
   loadPlan,

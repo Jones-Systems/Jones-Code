@@ -110,10 +110,12 @@ requests use the highest-ranked reachable dispatcher with a healthy binding.
 Previously submitted requests keep their original environment and thread.
 Dictate or paste a request, then tap **Send**. The Dispatcher sends follow-ups
 to the thread that owns the work and can launch a visible thread for an
-independent job. That destination reports progress and results. The mobile
-preamble preserves existing destination settings and uses Gemini Mode for new
-destinations. If the destination has no available Gemini provider, dispatch
-waits.
+independent job. That destination reports progress and results. The server adds
+its current routing rules to every request, so an older phone build follows them
+too. Phone requests keep existing destination settings and use Gemini Mode for
+new destinations, holding dispatch when no Gemini model is available. The phone
+adds only the request ID, reply context, answer and receipt formats, image
+handover, and a short fallback for servers that send no rules.
 
 After at least one completed run, a server can rotate its binding when the
 Dispatcher reaches 100,000 context tokens or is 24 hours old. Rotation waits for

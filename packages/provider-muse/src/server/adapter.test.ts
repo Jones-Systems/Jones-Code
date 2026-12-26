@@ -15,7 +15,7 @@ import { MUSE_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
@@ -235,23 +235,28 @@ describe("MuseAdapter", () => {
           runtimePolicy: { runtimeMode: "full-access", cwd: null },
           initialNativeThreadId: "missing-session",
         });
-        fake.queueResponse(
-          "session/resume",
-          new MspError({ code: -32000, message: "Saved session is absent", data: { kind } }),
-        );
-        yield* assertFails(
-          harness.ensureThread({
-            existingProviderThread: {
-              ...allocated,
-              nativeThreadRef: {
-                driver: MUSE_DRIVER,
-                nativeId: "missing-session",
-                strength: "strong",
-              },
-            },
-          }),
+        const source: OrchestrationV2ProviderThread = {
+          ...allocated,
+          providerSessionId: harness.session.providerSessionId,
+          nativeThreadRef: { driver: MUSE_DRIVER, nativeId: "missing-session", strength: "strong" },
+        };
+        const queueMissing = () =>
+          fake.queueResponse(
+            "session/resume",
+            new MspError({ code: -32000, message: "Saved session is absent", data: { kind } }),
+          );
+        queueMissing();
+        yield* assertFails(harness.ensureThread({ existingProviderThread: source }));
+        queueMissing();
+        const error = yield* harness.session
+          .resumeThread({ providerThread: source })
+          .pipe(Effect.flip);
+        assert.strictEqual(
+          ProviderAdapter.isUnappliedSourceResume(error, source),
+          kind === "sessionNotFound",
         );
         assert.strictEqual(fake.closeCount(), 0);
+        assert.isFalse(fake.calls.some((call) => call.method === "turn/start"));
 
         const thread = yield* harness.ensureThread({ existingProviderThread: allocated });
         assert.strictEqual(thread.currentProviderThread().id, allocated.id);
@@ -265,6 +270,10 @@ describe("MuseAdapter", () => {
         assert.strictEqual(admitted.params.reasoningEffort, "max");
         yield* fake.emit("turn/completed", { turnId: admitted.commandId, terminal: "completed" });
         assert.strictEqual((yield* turn.awaitTerminal()).status, "completed");
+        assert.lengthOf(
+          fake.calls.filter((call) => call.method === "turn/start"),
+          1,
+        );
       }
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
@@ -997,7 +1006,7 @@ describe("MuseAdapter", () => {
       }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
-  it.effect("keeps the command and description when Muse only sends the result", () =>
+  it.effect("keeps the command and description as Muse revises streamed output", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
       const { harness, thread } = yield* openMuse(fake);
@@ -1013,9 +1022,19 @@ describe("MuseAdapter", () => {
           args: JSON.stringify({ command: "pwd", description: "Show working directory" }),
         },
       });
+      const append = (delta: string) =>
+        fake.emit("item/delta", { turnId, itemId: "shell", field: "output", delta });
+      yield* append("/old");
+      yield* fake.emit("item/updated", {
+        turnId,
+        item: { ...item, revision: 2, status: "inProgress", visibleOutput: "/work" },
+      });
+      yield* append("space");
+      // Cross the periodic flush before completion can remove a dirty item.
+      yield* TestClock.adjust("1 second");
       yield* fake.emit("item/completed", {
         turnId,
-        item: { ...item, revision: 2, status: "completed", visibleOutput: "/workspace" },
+        item: { ...item, revision: 3, status: "completed", visibleOutput: "/workspace" },
       });
       const { turnItem } = yield* harness.awaitEventOf(
         "turn_item.updated",
@@ -1027,6 +1046,21 @@ describe("MuseAdapter", () => {
         description: "Show working directory",
         output: "/workspace",
       });
+      const frames = harness.eventsOf("command_output.delta");
+      assert.deepEqual(
+        frames.map(({ chunk, replace }) => [chunk, replace]),
+        [
+          ["/old", true],
+          ["/work", true],
+          ["space", undefined],
+        ],
+      );
+      assert.equal(frames.at(-1)?.snapshot?.(), "/workspace");
+      // Only the three provider revisions are stored, never the chunks between them.
+      assert.lengthOf(
+        harness.eventsOf("turn_item.updated").filter((event) => event.turnItem.id === turnItem.id),
+        3,
+      );
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 

@@ -1,10 +1,14 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
-import { act, render } from "../../../test/render";
+import { act, render as renderTest } from "../../../test/render";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
+const render: typeof renderTest = (ui, options) =>
+  renderTest(<AppAtomRegistryProvider>{ui}</AppAtomRegistryProvider>, options);
 import { makeThreadFixture } from "../../test-fixtures";
 import type { SidebarThreadSummary } from "../../types";
 import { NonSortableThreadRow } from "../../components/sidebar/SidebarThreadRow";
@@ -19,6 +23,24 @@ const state = vi.hoisted(() => ({
   displayLabel: "Mini",
   present: true,
 }));
+const presentationValue = () =>
+  state.present
+    ? {
+        label: "Original Mac",
+        displayLabel: state.displayLabel,
+        entry: { target: { label: "Original Mac" } },
+        serverConfig: {
+          settings: { environmentIcon: null, deviceDisplayName: state.displayLabel },
+          environment: { label: "Original Mac", platform: { machine: undefined } },
+        },
+      }
+    : null;
+const presentationAtom = Atom.make<ReturnType<typeof presentationValue>>(presentationValue()).pipe(
+  Atom.keepAlive,
+);
+const syncPresentation = () => {
+  appAtomRegistry.set(presentationAtom, presentationValue());
+};
 const officeId = EnvironmentId.make("environment-badge-office-fixture");
 const labId = EnvironmentId.make("environment-badge-lab-fixture");
 const badgeEnvironments = [
@@ -45,18 +67,18 @@ vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
   useEnvironments: () => ({ environments: badgeEnvironments }),
   useEnvironmentMachines: () => badgeMachineKinds,
-  useEnvironment: () =>
-    state.present
-      ? {
-          label: "Original Mac",
-          displayLabel: state.displayLabel,
-          serverConfig: {
-            settings: { environmentIcon: null },
-            environment: { label: "Original Mac" },
-          },
-        }
-      : null,
+  useEnvironment: () => presentationValue(),
 }));
+vi.mock("../../state/presentation", async (original) => {
+  const actual = await original<typeof import("../../state/presentation")>();
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      presentationAtom: () => presentationAtom,
+    },
+  };
+});
 vi.mock("@dnd-kit/sortable", async (original) => ({
   ...(await original<typeof import("@dnd-kit/sortable")>()),
   useSortable: () => {
@@ -153,20 +175,26 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
     expect(indicator.getAttribute("aria-label")).toContain("/synthetic/worktree");
     expect(indicator.getAttribute("aria-label")).toContain("feature/attached");
     state.displayLabel = "Office";
+    syncPresentation();
     state.live = { ...thread, title: "Latest live title" };
     await screen.rerender(
-      <ul>
-        <NonSortableThreadRow {...props} thread={{ ...thread }} />
-      </ul>,
+      <AppAtomRegistryProvider>
+        <ul>
+          <NonSortableThreadRow {...props} thread={{ ...thread }} />
+        </ul>
+      </AppAtomRegistryProvider>,
     );
     expect(screen.container.textContent).toContain("Latest live title");
     expect(screen.container.textContent).toContain("Office");
     state.live = { ...thread, branch: null, worktreePath: null };
     state.displayLabel = "Mini";
+    syncPresentation();
     await screen.rerender(
-      <ul>
-        <NonSortableThreadRow {...props} />
-      </ul>,
+      <AppAtomRegistryProvider>
+        <ul>
+          <NonSortableThreadRow {...props} />
+        </ul>
+      </AppAtomRegistryProvider>,
     );
     expect(
       screen.container.querySelector(`[data-testid="thread-worktree-${thread.id}"]`),
@@ -177,14 +205,17 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
       screen.container.querySelector<HTMLElement>('[data-testid="sidebar-row-card"]')!.click(),
     );
     state.present = false;
+    syncPresentation();
     await screen.rerender(
-      <ul>
-        <NonSortableThreadRow
-          {...props}
-          environmentLabel="Unrecognized host"
-          environmentMachine="cloud"
-        />
-      </ul>,
+      <AppAtomRegistryProvider>
+        <ul>
+          <NonSortableThreadRow
+            {...props}
+            environmentLabel="Unrecognized host"
+            environmentMachine="cloud"
+          />
+        </ul>
+      </AppAtomRegistryProvider>,
     );
     expect(screen.container.textContent).toContain("Unrecognized host");
     expect(
@@ -197,7 +228,9 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
     });
   } finally {
     state.live = null;
+    state.displayLabel = "Mini";
     state.present = true;
+    syncPresentation();
   }
 });
 
@@ -226,6 +259,7 @@ it("applies badge display and fill independently to same-named environments and 
   const badge = (name: "office" | "lab", field: "icon" | "label") =>
     page.getByTestId(name).element().querySelector<SVGSVGElement>(`[data-jones-device-${field}]`);
   state.present = false;
+  syncPresentation();
   try {
     {
       await using screen = await render(
@@ -269,6 +303,7 @@ it("applies badge display and fill independently to same-named environments and 
       .toHaveTextContent("Use default");
   } finally {
     state.present = true;
+    syncPresentation();
     for (const environmentId of [officeId, labId]) {
       localStorage.removeItem(`jones:thread-board-environment-badge:v1:${environmentId}`);
     }

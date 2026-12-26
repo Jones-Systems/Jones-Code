@@ -154,6 +154,10 @@
       "to": "packages/shared/src/jones/sqliteReaders/admission.ts"
     },
     {
+      "from": "packages/shared/src/nodeSqliteClient.ts",
+      "to": "packages/shared/src/jones/sqliteReaders/outsideReader.ts"
+    },
+    {
       "from": "apps/server/src/persistence/Sqlite.ts",
       "to": "packages/shared/src/jones/sqliteReaderContracts.ts"
     },

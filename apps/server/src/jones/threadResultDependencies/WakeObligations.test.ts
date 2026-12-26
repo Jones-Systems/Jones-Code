@@ -20,6 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as Reactor from "./DependencyReactor.ts";
 import * as Watch from "./RequestWatch.ts";
 import * as Probe from "../startRefusal/Probe.ts";
@@ -360,6 +361,7 @@ it.effect(
         }),
         Layer.mock(Watch.RequestWatch)({ observe: () => unexpected("observe") }),
         Layer.mock(Forwarding.PeerForwarding)({ call: () => unexpected("forward") }),
+        Layer.mock(PeerLinks.PeerLinks)({}),
         NodeCrypto.layer,
       );
       for (let restart = 0; restart < 2; restart++) {
@@ -426,6 +428,7 @@ it.effect("an accepted start releases a held wake after its first read fails", (
       }),
       Layer.mock(Watch.RequestWatch)({ observe: () => Effect.never }),
       Layer.mock(Forwarding.PeerForwarding)({ call: () => Effect.never }),
+      Layer.mock(PeerLinks.PeerLinks)({}),
       Layer.succeed(Probe.Probe, { open: () => Effect.succeed(true) }),
       NodeCrypto.layer,
     );

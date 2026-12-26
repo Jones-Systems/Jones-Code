@@ -21,6 +21,7 @@ import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 import { useThreadPicks } from "../modelPicker/ModelPicker.tsx";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
 import { useMessages } from "../../i18n/messages.ts";
+import { environmentPresentations } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { OpenLink } from "../../ui/OpenLink.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -52,6 +53,7 @@ export function ComposerUsageLimits(props: {
   const theme = useTheme();
   const m = useMessages();
   const picks = useThreadPicks(props.threadRef);
+  const everywhere = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
   const report =
     picks.selection && picks.config
       ? collectProviderUsageLimits(
@@ -60,6 +62,7 @@ export function ComposerUsageLimits(props: {
           picks.config.usageLimitSources ?? [],
           props.openedAt,
           picks.selection.model,
+          everywhere,
         )
       : null;
   const now = report ? Date.parse(report.createdAt) : props.openedAt;
@@ -191,7 +194,7 @@ function AccountLimits(props: {
       ) : null}
       {resetCreditInput && account.limits.resetCredits ? (
         <ResetCredits
-          environmentId={props.environmentId}
+          environmentId={account.resetCreditEnvironmentId ?? props.environmentId}
           input={resetCreditInput}
           credits={account.limits.resetCredits}
           now={now}

@@ -7,6 +7,7 @@ import {
 import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore } from "../../composerDraftStore";
+import { useGutterTerminals } from "../../jones/popoutThreads/gutterTerminals";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import type { TerminalContextSelection } from "../../lib/terminalContext";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
@@ -39,8 +40,8 @@ interface ChatTerminalDrawersProps {
 
 /**
  * Keeps terminal drawers mounted for recently open threads, so switching back to one finds its
- * sessions as they were. A terminal has one view: a thread in its own window is mounted there
- * only, so the main window drops its drawer and a pop-out keeps no drawer but its own.
+ * sessions as they were. A terminal has one view: a thread in its own window or in a gutter is
+ * mounted there only, so the main chat drops its drawer and a pop-out keeps no drawer but its own.
  */
 export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
   const { activeThreadKey } = props;
@@ -72,12 +73,15 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
   const poppedOutThreadKeys = useThreadPopoutStore(
     useShallow((state) => state.popouts.map((popout) => popout.key)),
   );
+  const { inGutter, gutterThreadKeys } = useGutterTerminals(activeThreadKey);
   const existingOpenTerminalThreadKeys = (() => {
-    if (!inMainWindow) return [];
+    if (!inMainWindow || inGutter) return [];
     const existingThreadKeys = new Set<string>([...serverThreadKeys, ...draftThreadKeys]);
     return openTerminalThreadKeys.filter(
       (nextThreadKey) =>
-        existingThreadKeys.has(nextThreadKey) && !poppedOutThreadKeys.includes(nextThreadKey),
+        existingThreadKeys.has(nextThreadKey) &&
+        !poppedOutThreadKeys.includes(nextThreadKey) &&
+        !gutterThreadKeys.includes(nextThreadKey),
     );
   })();
   const reconciledMountedTerminalThreadKeys = reconcileMountedTerminalThreadIds({

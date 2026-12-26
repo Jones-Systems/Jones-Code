@@ -93,6 +93,11 @@ export function createPreviewEnvironmentAtoms<R, E>(
       scheduler: lifecycleScheduler,
       concurrency: lifecycleConcurrency,
     }),
+    // Unserialized: a slow open in the thread must not hold up a person who ends private sign-in.
+    setPrivateSignIn: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:set-private-sign-in",
+      tag: "preview.setPrivateSignIn",
+    }),
     clearProfile: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:clear-profile",
       tag: WS_METHODS.previewClearProfile,

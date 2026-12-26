@@ -30,6 +30,44 @@ export interface DeviceMediaRendererLifetime {
   readonly subscribe: (dispose: () => void) => () => void;
 }
 
+type RendererStopped = "destroyed" | "render-process-gone";
+type RendererNavigation = (
+  event: Electron.Event,
+  url: string,
+  isInPlace: boolean,
+  isMainFrame: boolean,
+) => void;
+
+export function rendererLifetime(renderer: {
+  isDestroyed(): boolean;
+  once(event: RendererStopped, stop: () => void): void;
+  on(event: "did-start-navigation", navigate: RendererNavigation): void;
+  removeListener(event: RendererStopped, stop: () => void): void;
+  removeListener(event: "did-start-navigation", navigate: RendererNavigation): void;
+}): DeviceMediaRendererLifetime {
+  let disposed = false;
+  return {
+    isDisposed: () => disposed || renderer.isDestroyed(),
+    subscribe: (dispose) => {
+      const stop = () => {
+        disposed = true;
+        dispose();
+      };
+      const navigate: RendererNavigation = (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) stop();
+      };
+      renderer.once("destroyed", stop);
+      renderer.once("render-process-gone", stop);
+      renderer.on("did-start-navigation", navigate);
+      return () => {
+        renderer.removeListener("destroyed", stop);
+        renderer.removeListener("render-process-gone", stop);
+        renderer.removeListener("did-start-navigation", navigate);
+      };
+    },
+  };
+}
+
 export class DesktopDeviceMediaTunnel extends Context.Service<
   DesktopDeviceMediaTunnel,
   {

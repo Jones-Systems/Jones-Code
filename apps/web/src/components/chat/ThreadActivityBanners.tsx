@@ -299,7 +299,7 @@ function backgroundWorkNowItem(
         ) : (
           task.label
         ),
-      activity: subagent?.progress?.replace(/\s+/gu, " ").trim() || null,
+      activity: task.note ?? (subagent?.progress?.replace(/\s+/gu, " ").trim() || null),
       startedAtMs: item?.startedAt ? DateTime.toEpochMillis(item.startedAt) : null,
       updatedAtMs: subagent ? DateTime.toEpochMillis(subagent.updatedAt) : 0,
     };
@@ -334,7 +334,8 @@ function backgroundWorkNowItem(
         )}
       </>
     ) : (
-      presentation.title
+      // A narrow line cuts off its end, so the reason comes before the task's name.
+      (presentation.note ?? presentation.title)
     ),
     description: forUser ? (
       compactBackgroundWorkLabels(rows, resolve).map((row, index) => (
@@ -344,7 +345,11 @@ function backgroundWorkNowItem(
         </Fragment>
       ))
     ) : only ? (
-      only.activity
+      presentation.note === null ? (
+        only.activity
+      ) : (
+        only.label
+      )
     ) : newest ? (
       <>
         {newest.label}: {newest.activity}

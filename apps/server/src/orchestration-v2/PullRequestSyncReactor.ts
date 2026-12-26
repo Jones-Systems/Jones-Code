@@ -12,6 +12,9 @@ import type {
   ThreadPullRequestStack,
 } from "@t3tools/contracts/threadPullRequest";
 import { canonicalizeGitCafePullRequestUrl } from "@t3tools/source-control-definitions/registry";
+import { keepRunning } from "../jones/liveness/keepRunning.ts";
+import { requestedLookup, sweepGroupKey } from "../jones/pullRequestSweep/requestedLookup.ts";
+import { bounded } from "../jones/pullRequestWatch/bounded.ts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import {
@@ -31,6 +34,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
@@ -57,6 +61,9 @@ export const QUIET_SYNC_INTERVAL_MS = 5 * 60 * 1_000;
 const CLOSED_FINAL_AFTER_MS = 24 * 60 * 60 * 1_000;
 // A link whose host read failed waits a sweep, then twice as long after each further failure.
 const FAILED_READ_BACKOFF_MS = 60 * 1_000;
+// Sweeps run one at a time, so one that hangs would hold up every later one. A sweep that lasts
+// this long is given up on.
+const SWEEP_LIMIT_MS = 5 * 60 * 1_000;
 
 // Where a shell starts a command, past `NAME=value` assignments and wrappers like `timeout 60`.
 // A create command anywhere else, as in `echo "gh pr create"`, is text, not a command that runs.
@@ -455,6 +462,14 @@ function stacksEqual(
   );
 }
 
+/** A stack the host returned for group `key`, to compare with the layers its siblings hold. */
+interface ReadStack {
+  readonly key: string;
+  readonly projectId: string;
+  readonly stackKey: string;
+  readonly stack: ThreadPullRequestStack;
+}
+
 /** Stack ids are unique only within a repository, e.g. GitHub's fallback to the stack number. */
 function nativeStackKeyOf(link: ThreadPullRequestLink, stack: ThreadPullRequestStack): string {
   const key = normalizeThreadPullRequestKey(link);
@@ -525,7 +540,12 @@ export const make = Effect.gen(function* () {
   // linking dozens of pull requests) is read together and shares the summary batches.
   let requestedSweepQueued = false;
   const retryStacks = new Set<string>();
+  // Stacks a requested sweep read. It loads only the requested pull requests, so the next full
+  // sweep looks for other members that still hold an older layer list.
+  const stacksToCompare = new Map<string, ReadStack>();
   const failedReads = new Map<string, { readonly retryAtMs: number; readonly backoffMs: number }>();
+  // Groups being read now. The ones left when a sweep is given up on are what it hung on.
+  const reading = new Set<string>();
   // Group keys the host answered not-found for, or this server cannot read (no CLI, signed out,
   // unsupported host); they are read on the slow cadence until a read succeeds.
   const missing = new Set<string>();
@@ -559,27 +579,82 @@ export const make = Effect.gen(function* () {
     return sinceLastMs >= SLOW_SYNC_INTERVAL_MS;
   };
 
+  const backOff = (key: string, nowMs: number, atLeastMs = FAILED_READ_BACKOFF_MS) => {
+    const doubledMs = (failedReads.get(key)?.backoffMs ?? 0) * 2;
+    const backoffMs = Math.min(Math.max(doubledMs, atLeastMs), SLOW_SYNC_INTERVAL_MS);
+    failedReads.set(key, { retryAtMs: nowMs + backoffMs, backoffMs });
+  };
+
   // Handlers do not run in a fiber that is itself being stopped, so an interrupt seen here came
   // from shared work and must not end the loop.
   const logSkipped = (message: string, fields: Record<string, unknown>) => () =>
     Effect.logWarning(message, fields);
 
+  // New upper layers leave older members' fields unchanged; differing layer lists need a stack read.
+  // Only flag siblings in the same project: different credentials can yield lists that never agree.
+  const flagStaleSiblings = (
+    { key, projectId, stackKey, stack: fetched }: ReadStack,
+    groups: ReadonlyMap<string, ReadonlyArray<LinkEntry>>,
+    groupsByProjectStack: ReadonlyMap<string, ReadonlySet<string>>,
+    stacksReadThisSweep?: ReadonlyMap<string, ThreadPullRequestStack | null>,
+  ) => {
+    const siblingKeys = groupsByProjectStack.get(`${projectId}\0${stackKey}`);
+    if (siblingKeys === undefined) return;
+    for (const siblingKey of siblingKeys) {
+      if (siblingKey === key) continue;
+      const siblingEntries = groups.get(siblingKey);
+      if (siblingEntries === undefined) continue;
+      const readThisSweep = stacksReadThisSweep?.get(siblingKey);
+      const stale = siblingEntries.some(({ link }) => {
+        const stack = readThisSweep === undefined ? link.stack : readThisSweep;
+        return (
+          stack !== null &&
+          nativeStackKeyOf(link, stack) === stackKey &&
+          !sameLayerNumbers(stack, fetched)
+        );
+      });
+      if (stale) retryStacks.add(siblingKey);
+    }
+  };
+
   const sweep = Effect.fn("PullRequestSyncReactor.sweep")(function* (scope: "all" | "requested") {
+    const lookup = scope === "all" ? undefined : requestedLookup(pendingRequests, requested);
+    // A full sweep that ran first already took these requests.
+    if (lookup?.keys.size === 0) return;
     const threads = yield* projections
-      .getThreadsWithPullRequests()
+      .getThreadsWithPullRequests(
+        undefined,
+        lookup === undefined ? undefined : { pullRequestNumbers: lookup.numbers },
+      )
       .pipe(scope === "all" ? backgroundRead : interactiveRead);
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const nowIso = DateTime.formatIso(now);
 
     const groups = new Map<string, Array<LinkEntry>>();
+    const groupsByProjectStack = new Map<string, Set<string>>();
+    const indexStackGroup = (projectId: string, stackKey: string, groupKey: string) => {
+      const composite = `${projectId}\0${stackKey}`;
+      let members = groupsByProjectStack.get(composite);
+      if (members === undefined) {
+        members = new Set();
+        groupsByProjectStack.set(composite, members);
+      }
+      members.add(groupKey);
+    };
     for (const thread of threads) {
       for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
+        const pullRequestKey = threadPullRequestKeyOf(link);
+        // Threads bring their other links along; those groups would be missing other threads.
+        if (lookup !== undefined && !lookup.keys.has(pullRequestKey)) continue;
         // Reads depend on the project's checkout and credentials, including their failures.
-        const key = `${thread.projectId}\0${threadPullRequestKeyOf(link)}`;
+        const key = sweepGroupKey(thread.projectId, pullRequestKey);
         const entries = groups.get(key) ?? [];
         entries.push({ thread, link });
         groups.set(key, entries);
+        if (link.stack !== null) {
+          indexStackGroup(thread.projectId, nativeStackKeyOf(link, link.stack), key);
+        }
       }
     }
 
@@ -591,13 +666,22 @@ export const make = Effect.gen(function* () {
       const failed = failedReads.get(key);
       if (failed !== undefined) failedReads.set(key, { ...failed, retryAtMs: nowMs });
     }
-    pendingRequests.clear();
+    // A request that arrived during a lookup was not part of it, and waits for its own sweep.
+    if (lookup === undefined) pendingRequests.clear();
+    else for (const key of lookup.keys) pendingRequests.delete(key);
 
-    for (const key of lastSyncedAt.keys()) if (!groups.has(key)) lastSyncedAt.delete(key);
-    for (const key of retryStacks) if (!groups.has(key)) retryStacks.delete(key);
-    for (const key of failedReads.keys()) if (!groups.has(key)) failedReads.delete(key);
-    for (const key of missing) if (!groups.has(key)) missing.delete(key);
-    for (const key of requested.keys()) if (!groups.has(key)) requested.delete(key);
+    const isGone = (key: string) => !groups.has(key) && (lookup?.covers(key) ?? true);
+    for (const key of lastSyncedAt.keys()) if (isGone(key)) lastSyncedAt.delete(key);
+    for (const key of retryStacks) if (isGone(key)) retryStacks.delete(key);
+    for (const key of failedReads.keys()) if (isGone(key)) failedReads.delete(key);
+    for (const key of missing) if (isGone(key)) missing.delete(key);
+    for (const key of requested.keys()) if (isGone(key)) requested.delete(key);
+    if (lookup === undefined) {
+      for (const read of stacksToCompare.values()) {
+        flagStaleSiblings(read, groups, groupsByProjectStack);
+      }
+      stacksToCompare.clear();
+    }
 
     const linkedThisSweep = new Set<string>();
     // Fresh stack reads by group, so a member flagged by a sibling is compared against what the
@@ -714,6 +798,7 @@ export const make = Effect.gen(function* () {
       if (!invalidated && retryStacks.has(key) && !knownUnstacked) {
         yield* pullRequests.invalidate({ reference: ref });
       }
+      const stackRetried = retryStacks.has(key);
       // The retry this read answers is consumed before the read, not after it: a sibling may
       // flag this group again while the read is in flight, and that flag must survive to the
       // next sweep because the answer below may predate the sibling's layers.
@@ -738,31 +823,26 @@ export const make = Effect.gen(function* () {
                       }).pipe(Effect.as(null)),
               ),
             );
-      if (needsStack) {
-        if (fetchedStack === null) {
-          retryStacks.add(key);
-          return;
-        }
+      if (needsStack && fetchedStack === null) {
+        retryStacks.add(key);
+        // The summary's answer is still true, so save it beside the layers already known. Only a
+        // merge or close waits for one retry: it can settle the thread, which then gets no links.
+        if (summary.state !== "open" && !stackRetried) return;
+      }
+      if (needsStack && fetchedStack !== null) {
         const fetched = fetchedStack.stack;
         stacksReadThisSweep.set(key, fetched);
-        // New upper layers leave older members' fields unchanged; differing layer lists need a stack read.
-        // Only flag siblings in the same project: different credentials can yield lists that never agree.
         if (fetched !== null) {
-          const fetchedKey = nativeStackKeyOf(first.link, fetched);
-          for (const [siblingKey, siblingEntries] of groups) {
-            if (siblingKey === key) continue;
-            if (siblingEntries[0]!.thread.projectId !== first.thread.projectId) continue;
-            const readThisSweep = stacksReadThisSweep.get(siblingKey);
-            const stale = siblingEntries.some(({ link }) => {
-              const stack = readThisSweep === undefined ? link.stack : readThisSweep;
-              return (
-                stack !== null &&
-                nativeStackKeyOf(link, stack) === fetchedKey &&
-                !sameLayerNumbers(stack, fetched)
-              );
-            });
-            if (stale) retryStacks.add(siblingKey);
-          }
+          const read: ReadStack = {
+            key,
+            projectId: first.thread.projectId,
+            stackKey: nativeStackKeyOf(first.link, fetched),
+            stack: fetched,
+          };
+          indexStackGroup(read.projectId, read.stackKey, key);
+          flagStaleSiblings(read, groups, groupsByProjectStack, stacksReadThisSweep);
+          if (lookup !== undefined)
+            stacksToCompare.set(`${read.projectId}\0${read.stackKey}`, read);
         }
       }
       // The host answered, so the cadence clock ticks even if a dispatch below is rejected.
@@ -788,18 +868,16 @@ export const make = Effect.gen(function* () {
 
     const skips = new Map<string, { count: number; readonly key: string }>();
     const readGroup = (key: string, entries: ReadonlyArray<LinkEntry>, pauseKey: string) =>
-      syncGroup(key, entries).pipe(
+      Effect.sync(() => reading.add(key)).pipe(
+        Effect.andThen(syncGroup(key, entries)),
+        Effect.tap(() => Effect.sync(() => reading.delete(key))),
         Effect.catchCause((cause) => {
+          reading.delete(key);
           const retryAt = rateLimitRetryAt(cause);
           if (retryAt !== undefined) {
             pausedUntil.set(pauseKey, Math.max(retryAt, pausedUntil.get(pauseKey) ?? 0));
           } else {
-            const previous = failedReads.get(key);
-            const backoffMs =
-              previous === undefined
-                ? FAILED_READ_BACKOFF_MS
-                : Math.min(previous.backoffMs * 2, SLOW_SYNC_INTERVAL_MS);
-            failedReads.set(key, { retryAtMs: nowMs + backoffMs, backoffMs });
+            backOff(key, nowMs);
           }
           const reason = skipReason(cause);
           const skip = skips.get(reason);
@@ -871,11 +949,25 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  // What the sweep hung on waits at least as long as it held the others up.
+  const giveUpOnSweep = Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const hung = [...reading];
+    reading.clear();
+    for (const key of hung) backOff(key, nowMs, SWEEP_LIMIT_MS);
+    yield* Effect.logWarning("pull request sync sweep timed out", {
+      limitMs: SWEEP_LIMIT_MS,
+      reading: hung.length,
+      keys: hung.slice(0, 5),
+    });
+  });
+
   const worker = yield* makeDrainableWorker((scope: "all" | "requested") =>
     Effect.suspend(() => {
       if (scope === "requested") requestedSweepQueued = false;
-      return pullRequests.withSharedProjectReads(sweep(scope));
+      return bounded(pullRequests.withSharedProjectReads(sweep(scope)), SWEEP_LIMIT_MS);
     }).pipe(
+      Effect.flatMap((swept) => (Option.isSome(swept) ? Effect.void : giveUpOnSweep)),
       Effect.provideService(VcsProcess.Background, true),
       Effect.catchCause(logSkipped("pull request sync sweep failed", {})),
     ),
@@ -910,7 +1002,7 @@ export const make = Effect.gen(function* () {
       for (const link of unsynced) {
         if (
           thread !== undefined &&
-          missing.has(`${thread.projectId}\0${threadPullRequestKeyOf(link)}`)
+          missing.has(sweepGroupKey(thread.projectId, threadPullRequestKeyOf(link)))
         ) {
           continue;
         }
@@ -994,12 +1086,13 @@ export const make = Effect.gen(function* () {
       yield* pullRequests.subscribeStateChanges,
       yield* git.subscribePullRequestStateChanges,
     );
-    yield* forkParked(
-      Stream.runForEach(stateChanges, requestSync).pipe(
-        Effect.catchCause(logSkipped("pull request state change stream failed", {})),
-      ),
+    yield* keepRunning(
+      "pull-request-sync.state-changes",
+      Stream.runForEach(stateChanges, requestSync),
+      forkParked,
     );
-    yield* forkParked(
+    yield* keepRunning(
+      "pull-request-sync.events",
       Stream.runForEach(events, (event) => {
         switch (event.type) {
           case "thread.pull-request-link-updated":
@@ -1043,7 +1136,8 @@ export const make = Effect.gen(function* () {
           default:
             return Effect.void;
         }
-      }).pipe(Effect.catchCause(logSkipped("pull request sync event stream failed", {}))),
+      }),
+      forkParked,
     );
     yield* forkParked(
       Effect.gen(function* () {

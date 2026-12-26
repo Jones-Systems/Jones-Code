@@ -100,6 +100,10 @@ export function fakeProfileServer(
     snapshot,
     profileOf: (kind: "workstream" | "thread", id: string) =>
       members.get(`${kind}:${id}`)?.profileId ?? null,
+    workstreamsIn: (profileId: string) =>
+      [...members.values()]
+        .filter((row) => row.kind === "workstream" && row.profileId === profileId)
+        .map((row) => row.id),
     names: () =>
       [...profiles.values()].filter((row) => row.deletedAt === null).map((row) => row.name),
     rejectWrites: (value: boolean) => {

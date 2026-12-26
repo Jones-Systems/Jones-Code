@@ -26,6 +26,7 @@ function reasonForText(value: unknown) {
     case "Codex cannot admit a thread to an unconfirmed or replaced runtime.":
       return "runtime_unconfirmed_or_replaced";
     case "Codex cannot admit a thread while a native start is unconfirmed.":
+      return "earlier_native_start_unconfirmed";
     case "Codex startup has an unconfirmed native effect for this conversation; another admission is not safe.":
       return "native_start_unconfirmed";
     case "An original native load still owns unpublished or uncertain work.":
@@ -92,6 +93,18 @@ export function classifyProviderRuntimeBindingFailure(input: unknown) {
     current = dataProperty(current, "cause");
   }
   return fallback ?? "unclassified";
+}
+
+/** The next step for a start that Codex left unconfirmed, or that an earlier one blocked. */
+export function nativeStartFailureMessage(input: unknown): string | undefined {
+  switch (classifyProviderRuntimeBindingFailure(input)) {
+    case "native_start_unconfirmed":
+      return "Codex did not confirm this start, so it may have gone through. Check this thread for new activity before you send the message again. If there is none, continue in a new thread.";
+    case "earlier_native_start_unconfirmed":
+      return "Codex did not start this turn because an earlier start in the same Codex session is still unconfirmed. Nothing from this turn was sent. Send the message again. If it is refused again, use a new thread.";
+    default:
+      return undefined;
+  }
 }
 
 export function providerRuntimeBindingFailureCode(input: unknown): string | undefined {

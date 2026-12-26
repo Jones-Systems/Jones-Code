@@ -221,7 +221,9 @@ export const voiceInputAtom = Atom.make((get) => {
     publishAudioLevels: (levels) => audioLevels.set(levels),
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),
   });
-  get.subscribe(voiceRouteAtom, () => {
+  get.mount(voiceRouteAtom);
+  // The route also changes with the connection, and a dropped one must not lose the recording.
+  get.subscribe(voiceGrantAtom, () => {
     if (!session.getSnapshot().rawAudio) session.controller.cancel();
   });
   get.subscribe(rawAudioChoiceAtom, (enabled) => {

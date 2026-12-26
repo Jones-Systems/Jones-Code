@@ -3,12 +3,14 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   RoutingLaunchSelection,
+  AccountRoutingDropReason,
   AccountRoutingUpdateInput,
   AccountRoutingAgentUpdateInput,
   AccountRoutingPreview,
 } from "./accountRouting.ts";
 import { ModelSelection } from "../modelSelection.ts";
 import { OrchestratorMcpTarget } from "../orchestratorMcp.ts";
+import { ProviderInstanceId } from "../providerInstance.ts";
 import { ExecutionEnvironmentCapabilities } from "../environment.ts";
 import { OrchestrationV2ThreadLaunchInput } from "../orchestrationV2.ts";
 
@@ -148,6 +150,17 @@ it("round-trips preview drop reasons without needing an unverified account key",
   };
   expect(decodePreview(preview)).toEqual(preview);
   expect(decodeLegacyPreview(preview)).not.toHaveProperty("candidateDrops");
+  const drop = { instanceId: "claude_umich", reason: "identityUnverified" };
+  const detailed = { ...drop, detail: "a reason added later" };
+  expect(decodePreview({ ...preview, candidateDrops: [detailed] }).candidateDrops).toEqual([
+    detailed,
+  ]);
+  // Clients from before `detail` read the reason they know and ignore the rest.
+  const earlierDrop = Schema.Struct({
+    instanceId: ProviderInstanceId,
+    reason: AccountRoutingDropReason,
+  });
+  expect(Schema.decodeUnknownSync(earlierDrop)(detailed)).toEqual(drop);
   const billingSafety = [
     {
       instanceId: "alias",
@@ -158,6 +171,9 @@ it("round-trips preview drop reasons without needing an unverified account key",
     },
   ];
   expect(decodePreview({ ...preview, billingSafety }).billingSafety).toEqual(billingSafety);
+  // A server that learns billing from Claude adds its decision. One that attests omits it.
+  const decided = [{ ...billingSafety[0], decision: "reported_off" }];
+  expect(decodePreview({ ...preview, billingSafety: decided }).billingSafety).toEqual(decided);
   expect(decodeLegacyPreview({ ...preview, billingSafety })).not.toHaveProperty("billingSafety");
   expect(() =>
     decodePreview({ ...preview, billingSafety: [{ ...billingSafety[0], status: "invalid" }] }),

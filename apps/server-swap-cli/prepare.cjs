@@ -58,6 +58,7 @@ function verifyInputs(plan) {
     F.verifyPayload(plan[side]);
     F.verifyArtifact(plan[side].config);
   }
+  F.insist(!F.launcherGap(plan), F.launcherGap(plan));
   F.verifyRuntimeState(plan);
   if (plan.service.fragment) F.verifyArtifact(plan.service.fragment);
   for (const dropIn of plan.service.dropIns) F.verifyArtifact(dropIn);

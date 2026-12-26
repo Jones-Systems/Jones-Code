@@ -2,14 +2,19 @@
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import "~/index.css";
 
+import { useState } from "react";
+import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 vi.mock(import("~/hooks/useThreadRouteTarget"), () => ({
   useThreadRouteTarget: () => null,
 }));
 
+import { makeWorkspaceFileDropHandlers } from "~/components/chat/workspaceFileDrop";
 import { ToastProvider, toastManager } from "~/components/ui/toast";
+import { showContextMenuFallback } from "~/contextMenuFallback";
+import { useThreadPopoutStore, type ThreadPopout } from "~/threadPopoutStore";
 
 let root: Screen;
 let container: HTMLDivElement;
@@ -275,5 +280,320 @@ describe("stacked toast height and hover transitions", () => {
     } finally {
       await act(async () => toastManager.close());
     }
+  });
+});
+
+const panel = (doc: Document = document) =>
+  doc.querySelector('[data-slot="toast-expandable-panel"]');
+
+function place<K extends "button" | "iframe" | "div">(tag: K, css: string) {
+  const element = document.createElement(tag);
+  element.style.cssText = `position:fixed;${css}`;
+  document.body.append(element);
+  return Object.assign(element, { [Symbol.dispose]: () => element.remove() });
+}
+
+const OUTSIDE = "left:8px;bottom:8px;width:120px;height:60px;";
+
+function PortaledPopup() {
+  const [picked, setPicked] = useState(0);
+  return createPortal(
+    <button
+      style={{ position: "fixed", left: 8, bottom: 80, pointerEvents: "auto" }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={() => setPicked((count) => count + 1)}
+    >
+      Popup {picked}
+    </button>,
+    document.body,
+  );
+}
+
+async function addNotice(collapseOnOutsidePress = true) {
+  const onClose = vi.fn();
+  await act(async () => {
+    toastManager.add({
+      title: "2 threads settled",
+      description: "Settled threads",
+      timeout: 0,
+      data: {
+        explicitDismissOnly: true,
+        onClose,
+        expandableContent: (
+          <>
+            <a href="#settled-link">Settled link</a>
+            <div style={{ height: 900 }}>Notes</div>
+            <PortaledPopup />
+          </>
+        ),
+        expandableDescriptionTrigger: true,
+        expandableCollapseOnOutsidePress: collapseOnOutsidePress,
+      },
+    });
+  });
+  return onClose;
+}
+const expandNotice = () => page.getByRole("button", { name: "Show details" }).click();
+/**
+ * A collapse waits for the press to finish. The browser delivers a later real hover after that, once
+ * the toast has stopped moving, so a wrong collapse shows by then.
+ */
+const settle = (target: Element = closeButton()) => userEvent.hover(target);
+
+describe("collapse on an outside press", () => {
+  it("closes only the panel, after the press has done its own job", async () => {
+    await using _fixture = await setupTest();
+    using outside = place("button", OUTSIDE);
+    const seen: string[] = [];
+    for (const type of ["pointerdown", "click"] as const) {
+      outside.addEventListener(type, (event) => {
+        seen.push(`${type}:${event.defaultPrevented}:${panel() !== null}`);
+        event.stopPropagation();
+      });
+    }
+    const onClose = await addNotice();
+    await expandNotice();
+    await userEvent.click(outside);
+    await expect.poll(() => panel()).toBeNull();
+    expect(seen).toEqual(["pointerdown:false:true", "click:false:true"]);
+    expect(document.activeElement).toBe(outside);
+    expect(closeButton()).not.toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("ignores secondary presses and toasts that did not ask for it", async () => {
+    await using _fixture = await setupTest();
+    using outside = place("button", OUTSIDE);
+    await addNotice();
+    await expandNotice();
+    await userEvent.click(outside, { button: "right" });
+    await settle();
+    expect(panel()).not.toBeNull();
+    await act(async () => toastManager.close());
+    await expect.poll(() => closeButton()).toBeNull();
+
+    await addNotice(false);
+    await page.getByText("2 threads settled").click();
+    expect(panel()).toBeNull();
+    await expandNotice();
+    await userEvent.click(outside);
+    await settle();
+    expect(panel()).not.toBeNull();
+  });
+
+  it("stays open for presses, scrolling and popups that belong to the toast", async () => {
+    await using _fixture = await setupTest();
+    await addNotice();
+    await expandNotice();
+    await page.getByText("2 threads settled").click();
+    await page.getByText("Settled link").click();
+    await userEvent.wheel(panel()!, { delta: { y: 200 } });
+    await expect.poll(() => panel()!.scrollTop).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Popup 0" }).click();
+    await expect.element(page.getByRole("button", { name: "Popup 1" })).toBeVisible();
+    // The web fallback for context menus is plain DOM, outside React's tree.
+    const link = page.getByText("Settled link");
+    link.element().addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      void showContextMenuFallback([{ id: "copy", label: "Copy link" }], { x: 8, y: 8 });
+    });
+    await link.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Copy link" }).click();
+    await expect.poll(() => document.querySelector("[data-context-menu]")).toBeNull();
+    await settle();
+    expect(panel()).not.toBeNull();
+  });
+
+  it("lets one click reach the toast stacked behind it", async () => {
+    await using _fixture = await setupTest();
+    const onBehind = vi.fn();
+    await act(async () => {
+      toastManager.add({
+        title: "Behind",
+        timeout: 0,
+        data: { secondaryActionProps: { children: "Behind action", onClick: onBehind } },
+      });
+    });
+    await addNotice();
+    await expandNotice();
+    await page.getByRole("button", { name: "Behind action" }).click();
+    expect(onBehind).toHaveBeenCalledTimes(1);
+    await expect.poll(() => panel()).toBeNull();
+  });
+
+  it("closes for a click in an embedded page but not for a switch to another app", async () => {
+    await using _fixture = await setupTest();
+    using frame = place("iframe", OUTSIDE);
+    await addNotice();
+    await expandNotice();
+    window.dispatchEvent(new Event("blur"));
+    await settle();
+    expect(panel()).not.toBeNull();
+    await userEvent.click(frame);
+    await expect.poll(() => panel()).toBeNull();
+    expect(document.activeElement).toBe(frame);
+  });
+
+  it("opens the closed card from anywhere on it, except its dismiss button", async () => {
+    await using _fixture = await setupTest();
+    const onClose = await addNotice();
+    const titleBox = () => page.getByText("2 threads settled").element().getBoundingClientRect();
+    const closedHeight = titleBox().height;
+    const card = closeButton().closest<HTMLElement>("[data-position]")!;
+    // Top left corner, beside the title.
+    await userEvent.click(card, { position: { x: 4, y: 14 } });
+    await expect.poll(() => panel()).not.toBeNull();
+    expect(titleBox().height).toBe(closedHeight);
+
+    const trigger = document.querySelector<HTMLElement>('[aria-label="Hide details"]')!;
+    trigger.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(panel()).toBeNull();
+    await userEvent.keyboard(" ");
+    expect(panel()).not.toBeNull();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(closeButton());
+    await expect.poll(() => closeButton()).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("listens only while the panel is open", async () => {
+    await using _fixture = await setupTest();
+    const active = new Set<unknown>();
+    const { addEventListener, removeEventListener } = window;
+    const add = vi.spyOn(window, "addEventListener").mockImplementation(function (
+      this: Window,
+      ...args: Parameters<Window["addEventListener"]>
+    ) {
+      if (args[0] === "pointercancel") active.add(args[1]);
+      addEventListener.apply(window, args);
+    });
+    const remove = vi.spyOn(window, "removeEventListener").mockImplementation(function (
+      this: Window,
+      ...args: Parameters<Window["removeEventListener"]>
+    ) {
+      active.delete(args[1]);
+      removeEventListener.apply(window, args);
+    });
+    try {
+      await addNotice();
+      expect(active.size).toBe(0);
+      await expandNotice();
+      expect(active.size).toBe(1);
+      await page.getByRole("button", { name: "Hide details" }).click();
+      expect(active.size).toBe(0);
+    } finally {
+      add.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
+  it("watches the pop-out window that shows the toast", async () => {
+    await using _fixture = await setupTest();
+    using frame = place("iframe", "inset:0;width:600px;height:600px;");
+    const view = frame.contentWindow!;
+    const popups = view.document.body;
+    const popout = { key: "popout", window: view, popups } as unknown as ThreadPopout;
+    try {
+      await act(async () =>
+        useThreadPopoutStore.setState({ popouts: [popout], workingKey: "popout" }),
+      );
+      await addNotice();
+      const trigger = () => popups.querySelector<HTMLElement>('[aria-label="Show details"]');
+      await expect.poll(trigger).not.toBeNull();
+      await act(async () => trigger()!.click());
+      expect(panel(view.document)).not.toBeNull();
+      const press = (target: Element) => {
+        for (const type of ["pointerdown", "pointerup"]) {
+          target.dispatchEvent(
+            new PointerEvent(type, { bubbles: true, composed: true, isPrimary: true }),
+          );
+        }
+      };
+      press(panel(view.document)!);
+      press(document.body);
+      await settle(frame);
+      expect(panel(view.document)).not.toBeNull();
+      press(popups);
+      await expect.poll(() => panel(view.document)).toBeNull();
+    } finally {
+      await act(async () => useThreadPopoutStore.setState({ popouts: [], workingKey: null }));
+    }
+  });
+});
+
+describe("files dragged over a toast", () => {
+  /** A real OS-style drag, which Chromium hit-tests, at a point in this test's frame. */
+  async function drag(type: "dragEnter" | "dragOver" | "drop" | "dragCancel", at: DOMRect) {
+    const frame = window.frameElement!.getBoundingClientRect();
+    const scale = frame.width / window.innerWidth;
+    await cdp().send("Input.dispatchDragEvent", {
+      type,
+      x: frame.x + (at.x + at.width / 2) * scale,
+      y: frame.y + (at.y + at.height / 2) * scale,
+      data: { items: [], files: ["/synthetic/screenshot.png"], dragOperationsMask: 1 },
+    });
+  }
+  function chatUnderToasts() {
+    const chat = place("div", "inset:0;");
+    const host = { setDragActive: vi.fn(), addFiles: vi.fn(), addFolders: vi.fn() };
+    const handlers = makeWorkspaceFileDropHandlers(host);
+    const on = (type: string, handler: (event: never) => void) =>
+      chat.addEventListener(type, handler as unknown as EventListener);
+    on("dragenter", handlers.onDragEnter);
+    on("dragover", handlers.onDragOver);
+    on("dragleave", handlers.onDragLeave);
+    on("drop", handlers.onDrop);
+    return { chat, host };
+  }
+  const viewport = () => document.querySelector('[data-slot="toast-viewport"]')!;
+  const hit = (at: DOMRect) =>
+    document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2)!;
+
+  it("drops them on the chat underneath, then takes the pointer again", async () => {
+    await using _fixture = await setupTest();
+    const { chat, host } = chatUnderToasts();
+    using _chat = chat;
+    await addNotice();
+    await expandNotice();
+    await settle();
+    const at = panel()!.getBoundingClientRect();
+    expect(viewport().contains(hit(at))).toBe(true);
+    await drag("dragEnter", at);
+    await drag("dragOver", at);
+    await drag("dragOver", at);
+    await expect.poll(() => host.setDragActive.mock.lastCall).toEqual([true]);
+    expect(hit(at)).toBe(chat);
+    await drag("drop", at);
+    await expect.poll(() => host.setDragActive.mock.lastCall).toEqual([false]);
+    expect(host.addFiles.mock.calls.flat(2)).toMatchObject([{ name: "screenshot.png" }]);
+    expect(viewport().contains(hit(at))).toBe(true);
+    expect(panel()).not.toBeNull();
+  });
+
+  it("clears after a cancelled drag, a drag out of the window and a silent end", async () => {
+    await using _fixture = await setupTest();
+    await addNotice();
+    const marked = () => viewport().hasAttribute("data-file-drag");
+    const fire = (type: string, types: string[] = ["Files"]) => {
+      const event = new DragEvent(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", { value: { types } });
+      document.body.dispatchEvent(event);
+    };
+    fire("dragenter", ["text/plain"]);
+    expect(marked()).toBe(false);
+    for (const end of ["dragend", "dragleave", "drop"]) {
+      fire("dragover");
+      expect(marked()).toBe(true);
+      fire(end);
+      expect(marked(), end).toBe(false);
+    }
+    fire("dragenter");
+    document.body.dispatchEvent(
+      new DragEvent("dragleave", { bubbles: true, relatedTarget: closeButton() }),
+    );
+    expect(marked()).toBe(true);
+    document.body.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+    expect(marked()).toBe(false);
   });
 });

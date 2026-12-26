@@ -52,7 +52,13 @@ const make = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
   const random = yield* SecureRandom.SecureRandom;
   const digest = yield* Digest.Digest;
-  const pending = new Map<string, { readonly verifier: string; readonly expiresAt: number }>();
+  interface PendingSignIn {
+    readonly verifier: string;
+    readonly expiresAt: number;
+    /** Its code went to OpenRouter, which has not answered yet. */
+    readonly exchanging?: true;
+  }
+  const pending = new Map<string, PendingSignIn>();
   // How finished sign-ins ended, kept as long as a sign-in could still be waited on.
   const outcomes = new Map<
     string,
@@ -90,10 +96,8 @@ const make = Effect.gen(function* () {
     return { authorizationUrl: url.toString(), state };
   });
 
-  const exchange = Effect.fnUntraced(function* (state: string, code: string) {
-    const entry = pending.get(state);
-    pending.delete(state);
-    if (!entry || entry.expiresAt <= (yield* Clock.currentTimeMillis))
+  const exchange = Effect.fnUntraced(function* (entry: PendingSignIn, code: string) {
+    if (entry.expiresAt <= (yield* Clock.currentTimeMillis))
       return yield* new OpenRouterSignInError({ reason: "expired" });
     const response = yield* http
       .execute(
@@ -125,14 +129,20 @@ const make = Effect.gen(function* () {
   });
 
   const finish = Effect.fn("OpenRouterSignIn.finish")(function* (state: string, code: string) {
-    const known = pending.has(state);
-    const result = yield* exchange(state, code).pipe(Effect.result);
+    const entry = pending.get(state);
     // A replayed or unknown state must not overwrite how the real sign-in ended.
-    if (known)
-      outcomes.set(state, {
-        status: result._tag === "Success" ? "signed-in" : result.failure.reason,
-        expiresAt: (yield* Clock.currentTimeMillis) + Duration.toMillis(SIGN_IN_LIFETIME),
-      });
+    if (!entry || entry.exchanging) return yield* new OpenRouterSignInError({ reason: "expired" });
+    // Kept until OpenRouter answers, so coming back before then does not read as expired.
+    pending.set(state, { ...entry, exchanging: true });
+    const result = yield* exchange(entry, code).pipe(
+      Effect.result,
+      Effect.onInterrupt(() => Effect.sync(() => pending.delete(state))),
+    );
+    outcomes.set(state, {
+      status: result._tag === "Success" ? "signed-in" : result.failure.reason,
+      expiresAt: (yield* Clock.currentTimeMillis) + Duration.toMillis(SIGN_IN_LIFETIME),
+    });
+    pending.delete(state);
     if (result._tag === "Failure") return yield* result.failure;
   });
 

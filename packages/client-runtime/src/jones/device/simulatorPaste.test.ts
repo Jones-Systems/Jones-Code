@@ -171,3 +171,22 @@ it("still sends Android text as typed input", async () => {
   expect(sockets[0]!.send.mock.calls).toEqual([['{"type":"text","text":"text"}']]);
   client.stop();
 });
+
+it("reports when an Android paste cannot be sent", async () => {
+  const { client, sockets } = setup({ platform: "android" });
+  client.start();
+  await vi.advanceTimersByTimeAsync(0);
+  const socket = sockets[0]!;
+  try {
+    expect(await client.sendText("🙂".repeat(75 * 64 + 1))).toBe("too-long");
+    expect(socket.send).not.toHaveBeenCalled();
+    socket.send.mockImplementationOnce(() => {
+      socket.readyState = 3;
+    });
+    expect(await client.sendText("🙂".repeat(76))).toBe("disconnected");
+    expect(socket.send).toHaveBeenCalledOnce();
+    expect(await client.sendText("text")).toBe("disconnected");
+  } finally {
+    client.stop();
+  }
+});

@@ -79,6 +79,19 @@ describe("terminalUiStateStore actions", () => {
     ).toEqual(["term-2", "term-1"]);
   });
 
+  it("shows a terminal another device opens with the ID of one closed here", () => {
+    const store = useTerminalUiStateStore.getState();
+    store.newTerminal(THREAD_REF, "term-1");
+    store.newTerminal(THREAD_REF, "term-2");
+    store.reconcileTerminalIds(THREAD_REF, ["term-1", "term-2"], "manager-1");
+    store.closeTerminal(THREAD_REF, "term-1");
+    store.reconcileTerminalIds(THREAD_REF, ["term-2"], "manager-1");
+
+    store.reconcileTerminalIds(THREAD_REF, ["term-1", "term-2"], "manager-1");
+
+    expect(layout().terminalIds).toEqual(["term-2", "term-1"]);
+  });
+
   it("drops terminals the server stops reporting but keeps ones it has not reported yet", () => {
     const store = useTerminalUiStateStore.getState();
     store.setTerminalOpen(THREAD_REF, true);

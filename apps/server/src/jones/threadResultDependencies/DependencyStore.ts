@@ -7,6 +7,8 @@ import type {
   ThreadResultObservation,
 } from "@t3tools/contracts/jones/threadResultDependency";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -56,6 +58,9 @@ interface DependencyRow {
   wake_message_id: string | null;
   notified: number;
 }
+interface DependencyRowWithHold extends DependencyRow {
+  wake_hold_state?: WakeHoldState | null;
+}
 interface RequestRow {
   request_id: string;
   target_thread_id: string;
@@ -74,7 +79,7 @@ interface RequestRow {
 }
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
-const dependency = (row: DependencyRow): Dependency => ({
+const dependency = (row: DependencyRowWithHold): Dependency => ({
   dependencyId: row.dependency_id,
   waiterThreadId: ThreadId.make(row.waiter_thread_id),
   waiterRunId: row.waiter_run_id === null ? null : RunId.make(row.waiter_run_id),
@@ -93,6 +98,7 @@ const dependency = (row: DependencyRow): Dependency => ({
   forwardedRequestKey: row.forwarded_request_key,
   wakeMessageId: row.wake_message_id === null ? null : MessageId.make(row.wake_message_id),
   notified: row.notified === 1,
+  ...(row.wake_hold_state == null ? {} : { wakeHold: row.wake_hold_state }),
 });
 const request = (row: RequestRow): ThreadResultRequest => ({
   requestId: row.request_id,
@@ -122,22 +128,33 @@ export function makeDependencyStore(
 ) {
   const wakes = makeWakeObligations(sql, tables);
   const scopedStops = makeTaskStopStore(sql);
-  const hydrate = Effect.fnUntraced(function* (row: DependencyRow) {
-    const wakeHold = yield* wakes.holdState(row.dependency_id, row.generation);
-    return { ...dependency(row), ...(wakeHold === undefined ? {} : { wakeHold }) };
-  });
-  const available = tables("jones_thread_result_dependencies");
+  const selectWithHold = Effect.fnUntraced(function* (where: Statement.Fragment) {
+    const hasHolds = yield* wakes.available;
+    const rows = hasHolds
+      ? yield* sql<DependencyRowWithHold>`SELECT d.*, h.state AS wake_hold_state
+          FROM jones_thread_result_dependencies d
+          LEFT JOIN jones_peer_wake_holds h
+            ON h.dependency_id = d.dependency_id AND h.generation = d.generation
+          WHERE ${where}`
+      : yield* sql<DependencyRowWithHold>`SELECT d.*
+          FROM jones_thread_result_dependencies d
+          WHERE ${where}`;
+    return rows.map(dependency);
+  }, NodeSqliteClient.readOnly);
+  const available = tables("jones_thread_result_dependencies").pipe(NodeSqliteClient.readOnly);
   // Shell cursors include project events. The legacy V2 ledger is not the
   // application high-water mark and cannot qualify quiet reconnect refreshes.
   const sequence = sql<{ sequence: number }>`SELECT COALESCE(MAX(sequence), 0) AS sequence
     FROM orchestration_events INDEXED BY idx_orchestration_events_application_high_water
     WHERE aggregate_kind = 'project' OR (application_event_version = 2 AND aggregate_kind = 'thread')`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows[0]!.sequence),
   );
   const waiterGeneration = (threadId: ThreadId) =>
     sql<{
       generation: number;
     }>`SELECT generation FROM jones_thread_result_fences WHERE origin_environment_id = 'local-waiter' AND operation_id = ${threadId}`.pipe(
+      NodeSqliteClient.readOnly,
       Effect.map((rows) => rows[0]?.generation ?? 0),
     );
   // The active shell index needs the same waiter states as the shell roster.
@@ -154,12 +171,31 @@ export function makeDependencyStore(
       ),
     );
   const dependencies = Effect.fn("DependencyStore.dependencies")(function* (threadId?: ThreadId) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
     if (!(yield* available)) return [];
-    return yield* Effect.forEach(
-      yield* threadId === undefined
-        ? sql<DependencyRow>`SELECT d.* FROM jones_thread_result_dependencies d WHERE state != 'released' AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id = d.waiter_thread_id)`
-        : sql<DependencyRow>`SELECT d.* FROM jones_thread_result_dependencies d WHERE waiter_thread_id = ${threadId} AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id = d.waiter_thread_id)`,
-      hydrate,
+    return yield* selectWithHold(
+      threadId === undefined
+        ? sql`d.state != 'released' AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id = d.waiter_thread_id)`
+        : sql`d.waiter_thread_id = ${threadId} AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id = d.waiter_thread_id)`,
+    );
+  });
+  const dependenciesForThreads = Effect.fn("DependencyStore.dependenciesForThreads")(function* (
+    threadIds: ReadonlyArray<ThreadId>,
+    options?: { readonly activeOnly?: boolean },
+  ) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
+    const uniqueIds = [...new Set(threadIds)];
+    if (uniqueIds.length === 0 || !(yield* available)) return [];
+    const threadFilter =
+      uniqueIds.length === 1
+        ? sql`d.waiter_thread_id = ${uniqueIds[0]}`
+        : sql`d.waiter_thread_id IN (SELECT value FROM json_each(${encodeJson(uniqueIds)}))`;
+    const stateFilter =
+      options?.activeOnly === true
+        ? sql`AND d.state IN ('sending', 'awaiting', 'resolved')`
+        : sql``;
+    return yield* selectWithHold(
+      sql`${threadFilter} ${stateFilter} AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id = d.waiter_thread_id)`,
     );
   });
   const requests = Effect.fn("DependencyStore.requests")(function* (threadId: ThreadId) {
@@ -167,14 +203,12 @@ export function makeDependencyStore(
     return (yield* sql<RequestRow>`SELECT r.* FROM jones_thread_result_requests r WHERE target_thread_id = ${threadId} AND EXISTS (SELECT 1 FROM orchestration_v2_projection_threads t WHERE t.thread_id = r.target_thread_id)`).map(
       request,
     );
-  });
+  }, NodeSqliteClient.readOnly);
   const get = (id: string) =>
-    sql<DependencyRow>`SELECT * FROM jones_thread_result_dependencies WHERE dependency_id = ${id}`.pipe(
-      Effect.flatMap((rows) => Effect.forEach(rows, hydrate)),
-      Effect.map((rows) => rows[0]),
-    );
+    selectWithHold(sql`d.dependency_id = ${id}`).pipe(Effect.map((rows) => rows[0]));
   const requestByOperation = (origin: string, operation: string) =>
     sql<RequestRow>`SELECT * FROM jones_thread_result_requests WHERE origin_environment_id = ${origin} AND operation_id = ${operation}`.pipe(
+      NodeSqliteClient.readOnly,
       Effect.map((rows) => (rows[0] ? request(rows[0]) : undefined)),
     );
   // Shared by the named duty reads below; planning never changes persisted wake state.
@@ -193,26 +227,40 @@ export function makeDependencyStore(
           );
     const owed = yield* requests(threadId);
     const wakeRuns = new Map<string, { status: string }>();
-    for (const item of outgoing) {
-      if (item.state !== "delivered" || item.wakeMessageId === null) continue;
+    const wakeMessageIds = [
+      ...new Set(
+        outgoing.flatMap((item) =>
+          item.state === "delivered" && item.wakeMessageId !== null ? [item.wakeMessageId] : [],
+        ),
+      ),
+    ];
+    if (wakeMessageIds.length > 0) {
       const rows = yield* sql<{
+        message_id: string;
         run_id: string;
         message_thread_id: string;
         run_thread_id: string;
         status: string;
-      }>`SELECT r.run_id, m.thread_id AS message_thread_id, r.thread_id AS run_thread_id, r.status
-        FROM orchestration_v2_projection_messages m JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id WHERE m.message_id = ${item.wakeMessageId}`;
-      const wake = rows[0];
-      if (wake && wake.message_thread_id === threadId && wake.run_thread_id === threadId)
-        wakeRuns.set(item.wakeMessageId, {
-          status:
-            wake.status === "queued" &&
-            wake.message_thread_id === threadId &&
-            wake.run_thread_id === threadId &&
-            cancelledRunIds.has(RunId.make(wake.run_id))
-              ? "cancelled"
-              : wake.status,
-        });
+      }>`SELECT m.message_id, r.run_id, m.thread_id AS message_thread_id, r.thread_id AS run_thread_id, r.status
+        FROM orchestration_v2_projection_messages m
+        JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id
+        WHERE m.message_id IN (SELECT value FROM json_each(${encodeJson(wakeMessageIds)}))`.pipe(
+        NodeSqliteClient.readOnly,
+      );
+      for (const wake of rows) {
+        if (
+          wake.message_thread_id === threadId &&
+          wake.run_thread_id === threadId &&
+          !wakeRuns.has(wake.message_id)
+        ) {
+          wakeRuns.set(wake.message_id, {
+            status:
+              wake.status === "queued" && cancelledRunIds.has(RunId.make(wake.run_id))
+                ? "cancelled"
+                : wake.status,
+          });
+        }
+      }
     }
     return forThread(outgoing, owed, wakeRuns);
   });
@@ -236,9 +284,10 @@ export function makeDependencyStore(
     }>`SELECT DISTINCT waiter_thread_id AS thread_id FROM jones_thread_result_dependencies WHERE changed_sequence >= ${afterSequence}
       UNION SELECT DISTINCT target_thread_id AS thread_id FROM jones_thread_result_requests WHERE changed_sequence >= ${afterSequence}`;
     return rows.map((row) => ThreadId.make(row.thread_id));
-  });
+  }, NodeSqliteClient.readOnly);
   const fenced = (origin: string, operation: string) =>
     sql`SELECT 1 FROM jones_thread_result_fences WHERE origin_environment_id = ${origin} AND operation_id = ${operation}`.pipe(
+      NodeSqliteClient.readOnly,
       Effect.map((rows) => rows.length > 0),
     );
   const fence = Effect.fn("DependencyStore.fence")(function* (origin: string, operation: string) {
@@ -547,6 +596,7 @@ export function makeDependencyStore(
     waiterGeneration,
     prune,
     dependencies,
+    dependenciesForThreads,
     pendingWaiterExists,
     requests,
     get,

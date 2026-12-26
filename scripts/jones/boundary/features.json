@@ -4,6 +4,20 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "simulator-apps",
+      "tests": [
+        "apps/server/src/jones/device/installedSimulatorApps.test.ts",
+        "packages/client-runtime/src/jones/device/installedApps.test.ts",
+        "apps/server/src/device/DeviceService.test.ts",
+        "apps/server/src/device/SshDeviceHost.test.ts",
+        "packages/client-runtime/src/device/stream.test.ts",
+        "packages/client-runtime/src/jones/device/mediaRoute.test.ts",
+        "apps/web/src/jones/device/SimulatorAppPicker.browser.test.tsx",
+        "apps/mobile/src/features/devices/device-stream.browser.test.ts"
+      ],
+      "scope": "List installed user apps on demand and launch them on the selected iOS simulator. Keep manual SSH control available after failed agent startup and recover interrupted input without replaying gestures."
+    },
+    {
       "id": "routing-index",
       "tests": [
         "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",
@@ -13,9 +27,10 @@
         "apps/mobile/src/jones/mobileOrchestrator/draft.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/preambleCadence.test.ts",
         "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
-        "apps/server/src/provider/AgentContextBudget.test.ts"
+        "apps/server/src/provider/AgentContextBudget.test.ts",
+        "apps/server/src/mcp/toolkits/core.test.ts"
       ],
-      "scope": "Search eligible unsettled main threads by routing metadata and owner excerpts, hydrate the winning page, and guide Dispatcher turns to verify one target before sending."
+      "scope": "Find the main thread a request belongs to, here or in a linked environment. A query weighs routing metadata and a bounded amount of owner and forwarded request text by word rarity, marks settled matches, and leaves out Dispatcher threads and the caller. A linked server that cannot search settled threads is refused. The winning page is hydrated, and Dispatcher turns are guided to verify one target before sending. The shared t3_thread_search tool gains an allProjects flag, two small edits to its existing schema and handler."
     },
     {
       "id": "attachment-upload-recovery",
@@ -170,10 +185,11 @@
         "apps/server/src/jones/orchestration-sync-597f909c/AntigravityAdapterV2.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ClaudeAdapterV2.test.ts"
       ],
-      "scope": "Separates Claude identity, billing safety and allowance. The configured fleet launcher and its local receiver bind an owner-attested token identity to native account metadata. The policy store rechecks account-bound 30-day billing attestations before a Claude prompt. Native usage rejection temporarily blocks all aliases of the selected account. The Antigravity driver registers isolated signed-in OAuth profiles with unknown allowance and the ACP adapter rechecks the profile at startup. The shared registry and provider adapters expose the hooks into Jones-owned routing."
+      "scope": "Separates Claude identity, billing safety and allowance. The configured fleet launcher and its local receiver bind an owner-attested token identity to native account metadata, or name the account themselves where that metadata is missing. Each verified full record saves which receipt key goes with it, so what blocks the account under one key still blocks it when the record appears or is lost. Each Claude process reports its extra usage state on every turn, and the Claude adapter saves the latest reading under the account that process was verified to use, checking again after a failed verification. An off reading counts only for the key it was saved under, and a newer live check answers an on reading only for an account it proves. Selection, preview, the check before a prompt and the running-worker check share one billing decision, which no saved owner attestation affects. Native usage rejection temporarily blocks all aliases of the selected account. The Antigravity driver registers isolated signed-in OAuth profiles with unknown allowance and the ACP adapter rechecks the profile at startup. The shared registry and provider adapters expose the hooks into Jones-owned routing."
     },
     {
       "id": "ingress-provenance-guard-holds",
+      "scope": "GuardHoldService owns expiry, idempotent requests, thread-only inspection and cancellation. Additive MCP detail fields and the settlement worker read unexpired IDs. Server composition supplies the guard service before settlement starts. The sweep reads in the background. Thread organization passes explicit owner selection through ThreadManagementService. EventSink checks unexpired holds in the writer transaction for autonomous agent, automatic, guarded and self-settlement. Owner-selected and manual UI settlement remain available. Cancellation and resolution sample expiry after acquiring the writer.",
       "tests": [
         "packages/contracts/src/jones/ingressProvenance.test.ts",
         "packages/contracts/src/jones/destructiveGuardHold.test.ts",
@@ -187,6 +203,11 @@
         "apps/server/src/jones/destructiveGuardHold/GuardHoldService.test.ts",
         "apps/server/src/jones/destructiveGuardHold/resolution.test.ts",
         "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
+        "apps/server/src/jones/mcp/delegationComposition.test.ts",
+        "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
+        "apps/server/src/jones/workMode/Settlement.test.ts",
+        "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
         "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
         "apps/server/src/jones/attentionInbox/startFailures.test.ts",
         "apps/server/src/jones/attentionInbox/ws.test.ts",
@@ -231,23 +252,40 @@
         "apps/web/src/jones/popoutThreads/threadPaneDrop.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/WorkstreamGutter.browser.test.tsx"
       ],
-      "scope": "Up to two threads pop out beside the main chat, one per slot (left and right), kept in browser-local storage as tagged thread slots with no contract change; a corrupt or unknown saved slot empties that slot alone. Focus Mode shows them in its gutters, where the inline right panel takes the right gutter and the right pop-out is unmounted, not hidden, while the slot and its composer draft stay. Outside Focus Mode no pop-out dock is mounted and the plain standard UI is shown; on desktop, leaving Focus Mode pops out visible unparked thread gutters into upstream desktop pop-out windows and re-entering Focus Mode closes those detached windows so they return to their gutters, while closing a detached window outside Focus Mode clears its slot (app reload/unmount preserves slots). A gutter whose thread is already open in a desktop pop-out window parks with Bring back here / Show window actions instead of mounting a duplicate chat, and explicitly placing a popped-out thread into an active gutter reclaims its window. Both thread and Workstream slots remain persisted in browser-local storage so re-entering Focus Mode restores them. A pop-out whose thread is the main chat's is parked without a second composer; parked, windowed, loading, unreachable and missing panes show a centred notice that stays a drop target. Live panes use the thread header's project, title, actions menu, Details, terminal and right panel controls. Window controls, Focus Mode and host status stay in the main workspace. The pane keeps its open-in-main and close buttons, header drop target and desktop window drag area. Notices show the inactive breadcrumb. Each pane hosts its own terminal and panel. Transcript diff and shell requests still open the thread in the main view. Thread Details stays open until toggled, beside the chat or above it when narrow. The slot remembers the open thread in memory, independently of the main view. Entry points are the thread context menus and the command palette. A thread dragged out of a sidebar also reaches a pane through the existing thread-context drop protocol, unchanged and with the composers and the question footer keeping every drop that lands on them: an empty Focus Mode gutter opens it, an occupied pop-out's header or transcript swaps it in, and the main chat's transcript (not the margins beside its centered composer, not drafts, Settings overlays or side chats) navigates the main route to it; the first thread of a multiple drag is used, no thread ever lands in two places, and the right panel is never a target. One document-level marker, set while a thread drag is in flight, lets styles outline empty gutters and make the composer overlay catch the pointer so its margins take no drop. A Workstream header dragged onto a Focus Mode gutter opens a Workstream workspace there, kept as a Workstream-tagged slot with no contract change and an independent per-field sanitize: the Workstream's own collapsible sidebar (the sidebar's card, color tint, Option C status pill above the card with a filter kept per slot and Workstream, a picker opposite it that swaps the gutter's Workstream without assigning threads, and real thread rows whose titles wrap to two lines) beside the live chat of the thread picked in it, which defaults to the Workstream's top thread, under the pop-out top bar. Picking a row changes only that gutter and never the main view; the next and previous thread shortcuts step the gutter under the mouse, a Workstream gutter through its own rows and a thread gutter through the sidebar's, and the main chat otherwise; a thread the main view, the other gutter, or a desktop pop-out window shows keeps its chat parked while the sidebar stays usable; its rows drag like the sidebar's own, by the chat title's pointer gesture: onto another row to reorder through the mounted sidebar's guarded placement, onto another Workstream gutter to join it, and onto a composer, pane or main chat as any dragged thread, while a member dropped on its own Workstream pane is picked there instead of replacing the Workstream; dropping the same Workstream in the other gutter swaps the two; a closed, deleted or empty Workstream shows a notice that still takes a drop. Both thread and Workstream slots exist only in Focus Mode gutters: the store keeps them when leaving Focus Mode, and the Workstream sidebar docks beside the chat from 540px or slides over it below. A live pane the user is not attending to (no mouse or pen over it, no focus inside it, and no touch since one landed elsewhere) holds its own thread's transcript reads while its loaded detail is live and a run is active with nothing pending for the user, showing a Working pill, and catches up in one update when the run ends, the thread asks for an approval, an answer or a subagent request, or the user attends to the pane; other threads shown in the pane and the main chat stay live."
+      "scope": "Up to two threads pop out beside the main chat, one per slot (left and right), kept in browser-local storage as tagged thread slots with no contract change; a corrupt or unknown saved slot empties that slot alone. Focus Mode shows them in its gutters, where the inline right panel takes the right gutter and the right pop-out is unmounted, not hidden, while the slot and its composer draft stay. Outside Focus Mode no pop-out dock is mounted and the plain standard UI is shown; on desktop, leaving Focus Mode pops out visible unparked thread gutters into upstream desktop pop-out windows and re-entering Focus Mode closes those detached windows so they return to their gutters, while closing a detached window outside Focus Mode clears its slot (app reload/unmount preserves slots). A gutter whose thread is already open in a desktop pop-out window parks with Bring back here / Show window actions instead of mounting a duplicate chat, and explicitly placing a popped-out thread into an active gutter reclaims its window. Both thread and Workstream slots remain persisted in browser-local storage so re-entering Focus Mode restores them. A pop-out whose thread is the main chat's is parked without a second composer; parked, windowed, loading, unreachable and missing panes show a centred notice that stays a drop target. Live panes use the thread header's project, title, actions menu, Details, terminal and right panel controls. Window controls, Focus Mode and host status stay in the main workspace. The pane keeps its open-in-main and close buttons, header drop target and desktop window drag area. Notices show the inactive breadcrumb. Each pane hosts its own terminal and panel. Transcript diff and shell requests still open the thread in the main view. Thread Details stays open until toggled, beside the chat or above it when narrow. The slot remembers the open thread in memory, independently of the main view. Entry points are the thread context menus and the command palette. A thread dragged out of a sidebar also reaches a pane through the existing thread-context drop protocol, unchanged and with the composers and the question footer keeping every drop that lands on them: an empty Focus Mode gutter opens it, an occupied pop-out's header or transcript swaps it in, and the main chat's transcript (not the margins beside its centered composer, not drafts, Settings overlays or side chats) navigates the main route to it; the first thread of a multiple drag is used, no thread ever lands in two places, and the right panel is never a target. One document-level marker, set while a thread drag is in flight, lets styles outline empty gutters and make the composer overlay catch the pointer so its margins take no drop. A Workstream header dragged onto a Focus Mode gutter opens a Workstream workspace there, kept as a Workstream-tagged slot with no contract change and an independent per-field sanitize: the Workstream's own collapsible sidebar (the sidebar's card, color tint, Option C status pill above the card with a filter kept per slot and Workstream, a picker opposite it that swaps the gutter's Workstream without assigning threads, and real thread rows whose titles wrap to two lines) beside the live chat of the thread picked in it, which defaults to the Workstream's top thread, under the pop-out top bar. Picking a row changes only that gutter and never the main view; the next and previous thread shortcuts step the gutter under the mouse, a Workstream gutter through its own rows and a thread gutter through the sidebar's, and the main chat otherwise; a thread the main view, the other gutter, or a desktop pop-out window shows keeps its chat parked while the sidebar stays usable; its rows drag like the sidebar's own, by the chat title's pointer gesture: onto another row to reorder through the mounted sidebar's guarded placement, onto another Workstream gutter to join it, and onto a composer, pane or main chat as any dragged thread, while a member dropped on its own Workstream pane is picked there instead of replacing the Workstream; dropping the same Workstream in the other gutter swaps the two; a closed, deleted or empty Workstream shows a notice that still takes a drop. Both thread and Workstream slots exist only in Focus Mode gutters: the store keeps them when leaving Focus Mode, and the Workstream sidebar docks beside the chat from 540px or slides over it below. A live pane the user is not attending to (no mouse or pen over it, no focus inside it, and no touch since one landed elsewhere) holds its own thread's transcript reads while its loaded detail is live and a run is active with nothing pending for the user, showing a Working pill, and catches up in one update when the run ends, the thread asks for an approval, an answer or a subagent request, or the user attends to the pane; other threads shown in the pane and the main chat stay live. After ten seconds held, the pane also drops its Git status, tracked-repository status and local-server subscriptions, keeping their last values, so server polling that no other reader needs stops; it resubscribes when the hold ends, and refreshes the checkout once after a pause of 30 seconds or more."
+    },
+    {
+      "id": "watched-mains",
+      "tests": [
+        "packages/contracts/src/jones/mainStatus.test.ts",
+        "packages/client-runtime/src/jones/repoFreshness.test.ts",
+        "apps/server/src/jones/scheduledTasks/scheduledTaskEdits.test.ts",
+        "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
+        "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ],
+      "scope": "A scheduled task's gate script can report its repository's main branch as one JSON line on stdout. The server validates the line, keeps the latest status per task in Jones migration 208's table and adds it to the scheduled-task list clients already subscribe to. A gate that stops reporting turns the stored status unknown, and no report changes whether the agent starts. Web and mobile share one model that merges every computer's watchers, never calls a stale or disconnected main green, and lists the mains from one icon in the Dispatcher card. The ScheduledTaskService hook records after the gate finishes and attaches statuses when listing. The upstream task contract carries one optional field."
     },
     {
       "id": "first-party-dispatcher",
       "tests": [
         "packages/contracts/src/jones/dispatcher.test.ts",
+        "packages/contracts/src/jones/dispatcherSettings.test.ts",
+        "packages/shared/src/jones/dispatcherSettings.test.ts",
         "packages/shared/src/agentAwareness.test.ts",
         "packages/shared/src/dispatcherFailoverOrder.test.ts",
         "infra/relay/stories/AgentActivityAndPush.story.ts",
         "infra/relay/stories/jones/DispatcherDegradation.story.ts",
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
+        "apps/server/src/jones/dispatcher/failureRecovery.test.ts",
         "apps/server/src/jones/dispatcher/DispatcherRunTelemetry.test.ts",
-        "apps/server/src/jones/dispatcher/failoverOrderStore.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
         "packages/contracts/src/settings.test.ts",
         "apps/desktop/src/ipc/methods/notificationBadge.test.ts",
+        "apps/web/src/jones/pendingSends/steerHandoff.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
         "apps/web/src/jones/dispatcher/useDispatcherHosts.browser.test.tsx",
@@ -260,13 +298,15 @@
         "packages/shared/src/toolOutput.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts",
+        "packages/client-runtime/src/jones/messageOrigins.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts"
       ],
-      "scope": "Server-owned Dispatcher binding, read-only per-run MCP telemetry, and automatic rotation after a completed run when context or age reaches its threshold. EventSink revalidates the bound thread and its duties before accepting the replacement with the same project and model selection. Runtime startup owns one committed-event observer. MCP tool spans forward observations before result compaction."
+      "scope": "Server-owned Dispatcher binding, read-only per-run MCP telemetry, and automatic rotation after a completed run when context or age reaches its threshold. EventSink revalidates the bound thread and its duties before accepting the replacement in the same project. A new Dispatcher uses the model its caller names, then the environment's Dispatcher default while that provider is ready, then the previous thread's model. Runtime startup owns one committed-event observer. MCP tool spans forward observations before result compaction."
     },
     {
       "id": "superwhisper-capture",
@@ -280,10 +320,12 @@
         "apps/web/src/jones/superwhisper/draftRetention.test.ts",
         "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
         "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx",
+        "apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx",
         "apps/desktop/src/jones/superwhisper/recordingTimeline.test.ts",
+        "apps/desktop/src/jones/superwhisper/superwhisperSession.test.ts",
         "packages/contracts/src/jones/superwhisper.test.ts"
       ],
-      "scope": "macOS Desktop Superwhisper recording capture between the separate dictation mic and theme-colored Send action, or with plain Enter in an empty composer while a recording is under way, with durable new-thread draft retention (preserving Workstream, checkout/worktree settings, model, modes, and attachments across navigation, reload, and cancellation), symlink-safe recordings folder watching with LLM post-processing and 500ms stability gating, multi-arm FIFO folder isolation, live completion-time detached dispatch to local or linked environments, and question-card capture where one recording answers several questions of a request: timed words split it at the press on each question, cards share one submission path with arriving recordings, no path sends while a recording is active, and the pop-out window reaches the main window's recorder through a same-origin relay."
+      "scope": "macOS Desktop Superwhisper recording capture between the separate dictation mic and theme-colored Send action, or with plain Enter and nothing typed while a recording is under way (which attaches the open thread or question, or says why it could not and sends nothing), with durable new-thread draft retention (preserving Workstream, checkout/worktree settings, model, modes, and attachments across navigation, reload, and cancellation), remembered per-chat composer cursor/selection insertion across leaving and returning to a thread before sending the merged message, symlink-safe recordings folder watching with LLM post-processing and 500ms stability gating, multi-arm FIFO folder isolation, live completion-time detached dispatch to local or linked environments, and question-card capture where one recording answers several questions of a request: timed words split it at the press on each question, cards share one submission path with arriving recordings, no path sends while a recording is active, and the pop-out window reaches the main window's recorder through a same-origin relay."
     },
     {
       "id": "provider-recovery-deadlines",
@@ -296,9 +338,10 @@
         "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
         "packages/provider-cursor/src/server/adapter.test.ts",
         "apps/server/src/jones/provider/opencode/OpenCode2ReconnectOrigin.test.ts",
-        "packages/provider-cursor/src/jones/adapterSuite.test.ts"
+        "packages/provider-cursor/src/jones/adapterSuite.test.ts",
+        "packages/provider-opencode/src/server/jones/adapterSuite.test.ts"
       ],
-      "scope": "OpenCode v2 preserves slow owned-server recovery and quarantines timed-out processes through the existing process owner while cleanup and exit confirmation are pending. The owner lock is never held while a process's cleanup runs or its exit is awaited, including a failed startup attempt's, which the runtime hands to the owner's detached retirement instead of closing inline; locked-database retries wait for that retirement off the lock. Clearing the active process, fencing replacements and forking its cleanup form one uninterruptible step on every path. A retired process settles only once its scope has closed and its exit signal has resolved, even when the cleanup failed; a failed cleanup with no exit signal keeps fencing. Fence keys cover the provider instance, shared by its OpenCode 1 and 2 servers, and each OpenCode data, state and config directory, shared across instances. Owner shutdown starts no new process and waits, within the same bound, for its retired processes to settle; past the bound it logs the unconfirmed cleanup, and the fence still keeps a rebuilt owner from starting beside that process until it settles. Cursor bounds send acknowledgements, run silence and callback drain during teardown while allowing quiet foreground tools. Once session close returns, no further delta, startup phase or run result reaches that run's callbacks, even after a callback that blocked uninterruptibly resumes. The owner, fence and process runner harnesses exercise stalled process and failed-start finalization through the production runtime, failed termination, unconfirmed cleanup, shared-directory and cross-generation fencing, borrower interruption at every step of dead-process replacement, and blocked NDJSON callback delivery during shutdown."
+      "scope": "OpenCode v1 reads what its event stream missed after the SDK reopens it, so a turn that ended in between still ends with its text, and closes the session when it cannot read that, when the server stays away for a minute, or when the owned server exits. OpenCode v2 preserves slow owned-server recovery and quarantines timed-out processes through the existing process owner while cleanup and exit confirmation are pending. The owner lock is never held while a process's cleanup runs or its exit is awaited, including a failed startup attempt's, which the runtime hands to the owner's detached retirement instead of closing inline; locked-database retries wait for that retirement off the lock. Clearing the active process, fencing replacements and forking its cleanup form one uninterruptible step on every path. A retired process settles only once its scope has closed and its exit signal has resolved, even when the cleanup failed; a failed cleanup with no exit signal keeps fencing. Fence keys cover the provider instance, shared by its OpenCode 1 and 2 servers, and each OpenCode data, state and config directory, shared across instances. Owner shutdown starts no new process and waits, within the same bound, for its retired processes to settle; past the bound it logs the unconfirmed cleanup, and the fence still keeps a rebuilt owner from starting beside that process until it settles. Cursor bounds send acknowledgements, run silence and callback drain during teardown while allowing quiet foreground tools. Once session close returns, no further delta, startup phase or run result reaches that run's callbacks, even after a callback that blocked uninterruptibly resumes. The owner, fence and process runner harnesses exercise stalled process and failed-start finalization through the production runtime, failed termination, unconfirmed cleanup, shared-directory and cross-generation fencing, borrower interruption at every step of dead-process replacement, and blocked NDJSON callback delivery during shutdown."
     },
     {
       "id": "codex-model-observability",
@@ -348,7 +391,7 @@
         "packages/client-runtime/src/jones/historyMirror/state.test.ts",
         "apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx"
       ],
-      "scope": "A source environment that grants a linked mirror (off by default) serves bounded, redacted thread history pages, tombstones and an inventory over peer-link routes. The mirror keeps them in a separate per-source SQLite replica outside qualified backups, purges on revocation, unlink or lease expiry, and answers thread list, search and read with read-only provenance only when the source is unreachable. A third peer reads a mirror only with a short-lived ticket the source signed for it. Settings → Connections shows the controls only for a server that advertises the mirror: inbound grants (sync and offline read, retention, excluded projects), each linked environment's mirror state with sync and purge, and the offline mirror route a third peer uses. `t3 jones history-mirror` drives the same eight RPCs from the CLI over the running server's authenticated /ws route, as a short-lived session holding only the scopes each command needs; RpcAuthorization still checks every call and the CLI never opens the server database."
+      "scope": "A source environment that grants a linked mirror (off by default) serves bounded, redacted thread history pages, tombstones and an inventory over peer-link routes. The mirror keeps them in a separate per-source SQLite replica outside qualified backups, purges on revocation, unlink or lease expiry, and answers thread list, search and read with read-only provenance only when the source is unreachable. A mirror that says it can apply them gets per-thread message deltas; a digest of the whole exported window decides whether a delta is applied or the thread is fetched whole. The mirror writes only rows that differ, in short transactions with the event loop free in between, and records what each sync cost in history-mirror-syncs.ndjson and in its status. A third peer reads a mirror only with a short-lived ticket the source signed for it. Settings → Connections shows the controls only for a server that advertises the mirror: inbound grants (sync and offline read, retention, excluded projects), each linked environment's mirror state with sync and purge, and the offline mirror route a third peer uses. `t3 jones history-mirror` drives the same eight RPCs from the CLI over the running server's authenticated /ws route, as a short-lived session holding only the scopes each command needs; RpcAuthorization still checks every call and the CLI never opens the server database."
     },
     {
       "id": "workspace-inspection",
@@ -516,6 +559,7 @@
         "apps/mobile/src/reactCompilerCoverage.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/clarificationReply.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/composeLayout.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts",
@@ -538,7 +582,7 @@
         "apps/mobile/src/features/layout/workspace/workspace-tabs-state.test.ts",
         "apps/mobile/app.config.test.ts"
       ],
-      "scope": "The native Orchestrator uses the shared composer, dictation, navigation and explicit scoped dispatcher selection. The compact iOS tab bar registers Orchestrator so iPhone users can open it. The dispatcher modal owns its safe-area layout so its list remains visible on iOS. Sends use the ordinary durable outbox, inherit untouched desktop settings, and restore unsent text and images under their original environment and dispatcher. Images pasted into the editor travel with the dispatcher message. The prompt tells the dispatcher to reference the original images when the destination needs them and apply the mobile council-first posture. Clarification cards open a focused sheet with the original message, dispatcher questions and a separate saved draft per request. Supported replies use the exact existing native request. Fully selectable prompts accept literal choices directly or submit one complete batch. Checkout recovery binds to its recorded message. Failed commands preserve selections and show an inline error; unconfirmed commands retain their request and command identity for retry in the app session. Open dispatcher remains available for mixed, custom and non-resumable prompts. On iOS, direct thread opens from the Composer and its notices use a swipe-back card that preserves the Composer and any still-open clarification or answer. Queued messages retain a device-local enqueue order. A fresh, unissued slot request without attachments can move once to the next healthy dispatcher while its original host is offline. The outbox and accepted recovery record retain the original host and thread. Issued requests replay on their original host with the same prepared command and message IDs. Unissued requests can be moved back to a dispatcher draft. A finished receipt that proves the destination was unreachable before send offers a confirmed fresh start on the fallback host. Dispatcher requests preserve the v1 envelope and refresh the full preamble every 25 owner requests, with a bounded device-local anchor for paged history. The outbox rechecks short requests before issuance, and retry retains the routing ID and answer binding. Clarification replies retain a native request and command identity in mobile preferences and drain independently of the message queue. The app startup hook installs their delivery worker. Existing outbox and draft persistence hooks assign queue order and transfer attachment ownership durably. The compose view keeps the composer above the keyboard with the dispatcher's status in a bounded scroll region above it. A persisted draft handoff avoids duplicate sends after restart. The Android bridge reuses the iOS reset-generation and native snapshot contract to keep delayed edits from overwriting restored or submitted drafts. The authoritative message run follows queue-to-steer reassignment. Request keys preserve confirmed routing and correlate tool results, with existing work-log reads for compacted results. Ambiguous clarifications open the dispatcher for an answer. Accepted dispatcher submissions retain their original recovery record across app restarts. The failure notice checks routing evidence on the original dispatcher and permits retry only for proven pre-start failures. The dispatcher picker can create an idle chat and confirms creation and preference persistence before switching. Input uses native requests. Done excludes settled, active and queued threads and sorts by recorded completion within three hours. Both queues support event-scoped Hide and Restore with a collapsed Hidden shelf. The mobile preferences store preserves hides for known runs and direct requests. Child request rollup hides last for the session. The existing owner-controlled iOS profile can build through a manual GitHub Actions workflow. The optional outbox origin is device-local and the common parser exposes existing tool evidence. Completed answers show their verified thread title in a bounded Markdown sheet. Each answer reply keeps its own draft and is restored with the same answer context when moved from the outbox or rejected. Wire and database contracts are unchanged."
+      "scope": "The native Orchestrator uses the shared composer, dictation, navigation and explicit scoped dispatcher selection. The compact iOS tab bar registers Orchestrator so iPhone users can open it. The dispatcher modal owns its safe-area layout so its list remains visible on iOS. Sends use the ordinary durable outbox, inherit untouched desktop settings, and restore unsent text and images under their original environment and dispatcher. Images pasted into the editor travel with the dispatcher message. The prompt tells the dispatcher to reference the original images when the destination needs them; the server note owns routing rules and destination threads own design councils. Clarification cards open a focused sheet with the original message, dispatcher questions and a separate saved draft per request. Supported replies use the exact existing native request. Fully selectable prompts accept literal choices directly or submit one complete batch. Checkout recovery binds to its recorded message. Failed commands preserve selections and show an inline error; unconfirmed commands retain their request and command identity for retry in the app session. Open dispatcher remains available for mixed, custom and non-resumable prompts. On iOS, direct thread opens from the Composer and its notices use a swipe-back card that preserves the Composer and any still-open clarification or answer. Queued messages retain a device-local enqueue order. A fresh, unissued slot request without attachments can move once to the next healthy dispatcher while its original host is offline. The outbox and accepted recovery record retain the original host and thread. Issued requests replay on their original host with the same prepared command and message IDs. Unissued requests can be moved back to a dispatcher draft. A finished receipt that proves the destination was unreachable before send offers a confirmed fresh start on the fallback host. Dispatcher requests preserve the v1 envelope and refresh the full preamble every 25 owner requests, with a bounded device-local anchor for paged history. The outbox rechecks short requests before issuance, and retry retains the routing ID and answer binding. Clarification replies retain a native request and command identity in mobile preferences and drain independently of the message queue. The app startup hook installs their delivery worker. Existing outbox and draft persistence hooks assign queue order and transfer attachment ownership durably. The compose view keeps the composer above the keyboard with the dispatcher's status in a bounded scroll region above it. A persisted draft handoff avoids duplicate sends after restart. The Android bridge reuses the iOS reset-generation and native snapshot contract to keep delayed edits from overwriting restored or submitted drafts. The authoritative message run follows queue-to-steer reassignment. Request keys preserve confirmed routing and correlate tool results, with existing work-log reads for compacted results. Ambiguous clarifications open the dispatcher for an answer. Accepted dispatcher submissions retain their original recovery record across app restarts. The failure notice checks routing evidence on the original dispatcher and permits retry only for proven pre-start failures. The dispatcher picker can create an idle chat and confirms creation and preference persistence before switching. Input uses native requests. Done excludes settled, active and queued threads and sorts by recorded completion within three hours. Both queues support event-scoped Hide and Restore with a collapsed Hidden shelf. The mobile preferences store preserves hides for known runs and direct requests. Child request rollup hides last for the session. The existing owner-controlled iOS profile can build through a manual GitHub Actions workflow. The optional outbox origin is device-local and the common parser exposes existing tool evidence. Completed answers show their verified thread title in a bounded Markdown sheet. Each answer reply keeps its own draft and is restored with the same answer context when moved from the outbox or rejected. Wire and database contracts are unchanged."
     },
     {
       "id": "thread-title-drag",
@@ -776,7 +820,7 @@
         "apps/server/src/jones/workspaceRetirement/TargetPresence.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts"
       ],
-      "scope": "Owner-confirmed single-checkout MCP retirement and native receipt readback, bound scheduler writes, project registration claims through settings and event commit (the shared ProjectService test exercises the real settings and event sink), C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. Manual unsettle and next-turn recreation retain their existing owners."
+      "scope": "Owner-confirmed single-checkout MCP retirement and native receipt readback, bound scheduler writes, project registration claims through settings and event commit (the shared ProjectService test exercises the real settings and event sink), C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. A child settled in its live parent's checkout has no script duty: its intent closes as not applicable without marking the checkout removable. Uncertain intents wait with a growing delay, and completed ones wait for complete host evidence. Manual unsettle and next-turn recreation retain their existing owners."
     },
     {
       "id": "workspace-retirement-qualification",
@@ -885,11 +929,11 @@
     {
       "id": "word-ci-trace",
       "tests": [
-        "apps/web/src/jones/wordCiTrace.test.ts",
         "apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx",
-        "apps/web/src/jones/filePreview/wordOpenTrace.test.ts"
+        "apps/web/src/jones/filePreview/wordOpenTrace.test.ts",
+        "apps/web/src/components/files/AttachmentFilePreview.office.browser.test.tsx"
       ],
-      "scope": "Bounded POST_INITIAL native tracing qualification for the existing 100-page Word case. A Jones-owned server custom-command helper owns recorder, independent 15s watchdog, bounded stream/packet and failure cleanup. Test metadata retains original target-worker trace events and diagnostic marker/object association after disposal and assertion failure. Request timing stays separate and unattributed without native association. Shared worker edits only extend traceOpen diagnostic phase IDs/marks; false-by-default production behavior is unchanged. Existing fixtures, case order/concurrency, assertions, test/hook/RPC deadlines, worker termination, RTF/EPUB/ODS and CI upload policy are preserved. No performance acceptance or repair claim. Resource/compile dependency and CPU-versus-waiting attribution remain unqualified; ROOT owns ordinary Web2 interpretation."
+      "scope": "Worker open phases for the 60- and 100-page Word cases. A document worker that the integration fixture names posts phase names and timings from boot, never document contents, and the test prints them in its timeout messages. Workers without that name do not trace, so production behavior is unchanged. The Chromium trace recorder that once stored a packet as test metadata was removed because nothing read it. Existing fixtures, assertions, deadlines, worker termination and CI upload policy are preserved. No performance acceptance claim."
     },
     {
       "id": "pull-request-check-observation",
@@ -912,7 +956,12 @@
         "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/CodexAdapterV2.test.ts"
       ],
-      "scope": "Jones-owned same-head REST observation and completion classification distinguish complete enumeration from required-set knowledge. The exact existing Jones-Code github.com/main CI Check policy is bound explicitly; all other targets retain unknown gate completeness. Shared API/provider/service/cache hooks preserve optional metadata. The GitHub provider reuses a complete same-head workflow enumeration to project unfinished rows through the shared decoder helper, with the existing fallback for incomplete evidence. The provider session uses durable watch evidence to tell goals when the watcher owes a wake. The reactor releases goal waits even if the first read is already terminal or the PR merged while checks were running. Codex reuses its existing session-local goal hold and gives precedence to explicit Pause and Stop. Shared runtime harness cases verify the live projection and watcher dispatch, and the existing Codex replay covers native yield and resumption. The merge policy stays the same. watchSupervision.ts keeps the reactor's loops running on a private ReactorRegistry: every completed sweep is a beat, a five-minute check restarts a sweep loop with an overdue beat, and rereads a watch still waiting on checks its synced snapshot says finished. Three failed repairs end the affected watches with one failed notice per thread. Time the machine slept does not count. hostReads.ts bounds each host read and turns an interrupt inherited from shared work into an ordinary failed read. PullRequestSyncReactor.ts treats the same inherited interrupt as a failed read instead of ending its loops."
+      "scope": "Jones-owned same-head REST observation and completion classification distinguish complete enumeration from required-set knowledge. The exact existing Jones-Code github.com/main CI Check policy is bound explicitly; all other targets retain unknown gate completeness. Shared API/provider/service/cache hooks preserve optional metadata. The GitHub provider reuses a complete same-head workflow enumeration to project unfinished rows through the shared decoder helper, with the existing fallback for incomplete evidence. The provider session uses durable watch evidence to tell goals when the watcher owes a wake. The reactor releases goal waits even if the first read is already terminal or the PR merged while checks were running. Codex reuses its existing session-local goal hold and gives precedence to explicit Pause and Stop. Shared runtime harness cases verify the live projection and watcher dispatch, and the existing Codex replay covers native yield and resumption. The merge policy stays the same. watchSupervision.ts keeps the reactor's loops running on a private ReactorRegistry: every completed sweep is a beat, a five-minute check restarts a sweep loop with an overdue beat, and rereads a watch still waiting on checks its synced snapshot says finished. Three failed repairs end the affected watches with one failed notice per thread. Time the machine slept does not count. hostReads.ts bounds each host read and turns an interrupt inherited from shared work into an ordinary failed read. PullRequestSyncReactor.ts treats the same inherited interrupt as a failed read instead of ending its loops. It gives up on a sweep after five minutes and backs off the links it hung on."
+    },
+    {
+      "id": "pull-request-sweep-lookup",
+      "tests": ["apps/server/src/orchestration-v2/PullRequestSyncReactor.test.ts"],
+      "scope": "A pull request sweep asked for by number reads only the threads linked to those numbers, and only the exact pull requests asked for. The number filter is one optional clause on the existing linked-thread query, over the existing index. Requests that arrive while the lookup runs stay pending, and a comparison with stack members the sweep did not load waits for the next full sweep, which already owned that refresh."
     },
     {
       "id": "anonymous-checkout",
@@ -1197,6 +1246,11 @@
       "scope": "Retained integration, history, authentication or updater coverage after retirement of the Workstreams registry runtime. The listed tests retain their non-retired assertions."
     },
     {
+      "id": "static-file-containment",
+      "tests": ["apps/server/src/http.test.ts"],
+      "scope": "Static assets and SPA fallback stay under the canonical frontend root. The HTTP harness exercises descriptor identity, aliased roots and handle-free packaged assets."
+    },
+    {
       "id": "browser-api-cors-write-methods",
       "tests": ["apps/server/src/jones/httpCors.test.ts", "apps/server/src/http.test.ts"],
       "scope": "The shared browser CORS middleware uses Jones route classification to allow PUT for remote admission, fleet updates, and voice review settings, plus PUT and PATCH for tokenized webhooks. Integration tests cover wildcard and credentialed dev CORS and keep the default method list for unrelated paths."
@@ -1307,9 +1361,10 @@
         "apps/web/src/jones/settings/providerOrder.test.ts",
         "apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx",
         "packages/client-runtime/src/state/serverConfigProjection.test.ts",
+        "packages/shared/src/jones/providerInstanceOrder.test.ts",
         "apps/mobile/src/jones/modelOptions/providerOptions.test.ts"
       ],
-      "scope": "Settings drag and keyboard reordering moves custom provider instances within their driver while pinning defaults and preserving configuration values. A small panel hook mounts Jones-owned sortable rows. The accepted shared projection edit compares key order while reusing unchanged children; its existing integration tests cover live and reconnect order updates without duplicating projection machinery. Web and desktop share the renderer and persist through the existing settings patch without schema changes."
+      "scope": "Settings drag and keyboard reordering moves custom provider instances within their driver while pinning defaults and preserving configuration values. A small panel hook mounts Jones-owned sortable rows. The accepted shared projection edit compares key order while reusing unchanged children; its existing integration tests cover live and reconnect order updates without duplicating projection machinery. Web and desktop share the renderer and persist through the settings patch. A drag sends only the new order (setProviderInstanceOrder in contracts settings.ts), which the shared serverSettings.ts applies to the server's own list, so an account changed elsewhere is kept. An older server drops that key or refuses it; the client then sends the whole list."
     },
     {
       "id": "provider-restart-identity",
@@ -1367,7 +1422,7 @@
         "apps/web/src/jones/hostStatus/useHeaderControlsClearance.browser.test.tsx",
         "apps/server/src/hostStatus/http.test.ts"
       ],
-      "scope": "The collapsed slow request warning names each affected environment using its outstanding requests, independently of telemetry. Host status badges discover a registered connected gateway with configured VPS telemetry using shared HTTP authentication. Gateway selection survives thread switches and temporary disconnection; explicit removal clears selection and old samples. Host chips retain both readings through measured spacing, individual name reductions, diagonal and vertical layouts; the title keeps priority and expansion restores full detail. Header clearance follows the measured fixed controls so telemetry stays outside their hit targets. Hover and focus expose one semantic bullet per CPU, available/total RAM, Mac swap I/O and optional single-filesystem free/total storage reading; old collectors retain CPU and RAM without storage. Fresh gateway readings tolerate the same five-second future clock skew as the server and survive transient transport failures only until their original thirty-second expiry; explicit per-host unavailable responses replace retained values."
+      "scope": "The collapsed slow request warning names each affected environment using its outstanding requests, independently of telemetry. Host status badges discover a registered connected gateway with configured VPS telemetry using shared HTTP authentication. Gateway selection survives thread switches and temporary disconnection; explicit removal clears selection and old samples. CPU readings stay green through 100%, turn yellow through 200% and red above, judged from the shown number. Host chips retain both readings through measured spacing, individual name reductions, diagonal and vertical layouts; the title keeps priority and expansion restores full detail. Header clearance follows the measured fixed controls so telemetry stays outside their hit targets. Hover and focus expose one semantic bullet per CPU, available/total RAM, Mac swap I/O and optional single-filesystem free/total storage reading; old collectors retain CPU and RAM without storage. Fresh gateway readings tolerate the same five-second future clock skew as the server and survive transient transport failures only until their original thirty-second expiry; explicit per-host unavailable responses replace retained values."
     },
     {
       "id": "desktop-background-preparation",
@@ -2168,7 +2223,6 @@
         "apps/server/src/jones/workMode/WorkMode.test.ts",
         "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/jones/updates/desktopInstall.test.ts",
-        "apps/server/src/jones/cloud/shutdownBudget.test.ts",
         "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
         "apps/desktop/src/jones/updates/jonesQuitPreparation.test.ts",
         "apps/desktop/src/jones/updates/jonesNativePreparation.test.ts",
@@ -2194,13 +2248,10 @@
         "apps/server/src/orchestration-v2/ServerUpdateContinuationPreparation.test.ts",
         "apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts",
         "apps/server/src/orchestration-v2/EffectOutboxEnqueue.test.ts",
-        "apps/desktop/src/jones/updates/jonesColdBackendCustody.test.ts",
         "apps/desktop/src/backend/DesktopBackendManager.test.ts",
         "apps/desktop/src/backend/DesktopBackendConfiguration.test.ts",
         "apps/desktop/scripts/main-process-bundle.test.mjs",
         "apps/desktop/src/jones/updates/jonesNativeStartup.test.ts",
-        "apps/desktop/src/jones/updates/jonesColdDarwinLayout.test.ts",
-        "scripts/jones/updates/cold-darwin-native-fixture.node-test.mjs",
         "apps/server/src/entrypoint.test.ts",
         "scripts/jones/updates/native-fixture-support.node-test.mjs",
         "apps/server/src/jones/cloud/stoppedServerOwnership.test.ts",
@@ -2213,7 +2264,7 @@
         "packages/shared/src/jones/jonesActions.test.ts",
         "packages/contracts/src/jones/environmentHttpGroups.test.ts",
         "apps/server/src/jones/updates/http.test.ts",
-        "packages/contracts/src/jones/environmentIdentity.test.ts",
+        "packages/contracts/src/environment.test.ts",
         "packages/contracts/src/jones/ipcUpdateReports.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -2355,6 +2406,7 @@
         "packages/client-runtime/src/state/pullRequests.test.ts",
         "apps/web/src/jones/pullRequestReads/useLiveRefresh.test.ts",
         "apps/web/src/state/query.test.ts",
+        "apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx",
         "apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx",
         "apps/web/src/jones/pullRequestReads/PullRequestReadPauseBanner.test.tsx",
         "packages/source-control-github/src/jones/qualifiedHeadDiscovery.test.ts",
@@ -2362,7 +2414,7 @@
         "packages/client-runtime/src/jones/pullRequestReadCompatibility.test.ts",
         "apps/server/src/vcs/GitVcsDriver.test.ts"
       ],
-      "scope": "Typed PR read pauses terminate alternate routing; bounded qualified-head REST discovery preserves shared cooldown; PR focus reuse and held-data pause presentation. Shared contract/service/router/hook edits are small extensions of existing mechanisms; integration tests retain existing private harnesses."
+      "scope": "Typed PR read pauses terminate alternate routing; bounded qualified-head REST discovery preserves shared cooldown; PR focus reuse and held-data pause presentation. Unsent line comment text in the Code tab stays with its file when a push or another view closes the composer. Shared contract/service/router/hook edits are small extensions of existing mechanisms; integration tests retain existing private harnesses."
     },
     {
       "id": "ordinary-checkout-lifecycle",
@@ -2427,7 +2479,6 @@
         "packages/contracts/src/threadCorpusProtocol.test.ts",
         "apps/server/src/orchestration-v2/http.test.ts",
         "packages/client-runtime/src/jones/threadShellCompatibility.test.ts",
-        "packages/contracts/src/jones/environmentIdentity.test.ts",
         "packages/contracts/src/jones/threadMessageMetadata.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/ThreadMetadataMcpService.test.ts"
       ],
@@ -2447,9 +2498,10 @@
       "tests": [
         "apps/server/src/jones/liveness/ReactorRegistry.test.ts",
         "apps/server/src/jones/liveness/LivenessHealthSnapshot.test.ts",
-        "apps/server/src/jones/liveness/liveness.prop.test.ts"
+        "apps/server/src/jones/liveness/liveness.prop.test.ts",
+        "apps/server/src/orchestration-v2/BackgroundCompaction.test.ts"
       ],
-      "scope": "Reactor liveness. apps/server/src/jones/liveness/ReactorRegistry.ts registers each long-running reactor by id with the obligation kinds it serves, its mode, beat interval and restart policy, and forks its loop through an injectable seam that defaults to forkParked. A duplicate or invalid registration fails closed and starts nothing. Beats update in-memory Ref state only, never SQLite. A reactor is stale with server-internal recovery code RC-16 once more than three beat intervals pass without a sign of life, or when the clock or its recorded times cannot be trusted. Supervised reactors restart in place with backoff doubling from 1 s to a 60 s cap, and restart(id, reason) replaces a hung loop at once without waiting for it; both log a warning with the time since the last sign of life; a process reactor whose loop ends reports failed with RC-16 and is not restarted. assertBooted checks that every reactor an obligation source requires was registered and started, and later sweeps keep checking it; a missing one is an RC-16 finding whose kinds are unknown. LivenessHealthSnapshot.ts builds a deterministic snapshot that is health check stale, never healthy, when the sweep is missing, older than 30 s or timed after the read, and adds kinds liveness cannot vouch for to thread-wait coverage. The t3.thread-wait/v1 RecoveryCode union is unchanged. The pull request watch reactor supervises its own loops with a private registry (see pull-request-check-observation). Nothing in server.ts registers, beats, sweeps or reads a shared one yet."
+      "scope": "Reactor liveness. apps/server/src/jones/liveness/ReactorRegistry.ts registers each long-running reactor by id with the obligation kinds it serves, its mode, beat interval and restart policy, and forks its loop through an injectable seam that defaults to forkParked. A duplicate or invalid registration fails closed and starts nothing. Beats update in-memory Ref state only, never SQLite. A reactor is stale with server-internal recovery code RC-16 once more than three beat intervals pass without a sign of life, or when the clock or its recorded times cannot be trusted. Supervised reactors restart in place with backoff doubling from 1 s to a 60 s cap, and restart(id, reason) replaces a hung loop at once without waiting for it; both log a warning with the time since the last sign of life; a process reactor whose loop ends reports failed with RC-16 and is not restarted. assertBooted checks that every reactor an obligation source requires was registered and started, and later sweeps keep checking it; a missing one is an RC-16 finding whose kinds are unknown. LivenessHealthSnapshot.ts builds a deterministic snapshot that is health check stale, never healthy, when the sweep is missing, older than 30 s or timed after the read, and adds kinds liveness cannot vouch for to thread-wait coverage. The t3.thread-wait/v1 RecoveryCode union is unchanged. The pull request watch reactor supervises its own loops with a private registry (see pull-request-check-observation). keepRunning.ts gives one loop such a private registry, so an interrupt it inherits from shared work costs it one run and only closing its scope ends it. The provider auto-updater, legacy terminal cleanup in EffectWorker.ts, the history mirror workers and the background compaction event stream use it. mainThreadActivity.ts keeps the longest named stretch of synchronous work, which the EventLoopMonitor hook adds to a stall it mostly fills. Nothing in server.ts registers, beats, sweeps or reads a shared one yet."
     },
     {
       "id": "progress-tripwire",
@@ -2534,6 +2586,7 @@
         "apps/mobile/src/jones/settlementNotifications/navigation.test.ts",
         "apps/server/src/jones/settlementOrigins/SettlementOrigins.test.ts",
         "apps/server/src/jones/settlementOrigins/http.test.ts",
+        "apps/server/src/jones/mcp/delegationComposition.test.ts",
         "packages/client-runtime/src/jones/settlementNotifications/fetchSettlementOrigins.test.ts",
         "packages/contracts/src/jones/settlementOrigins.test.ts",
         "packages/contracts/src/jones/environmentHttpGroups.test.ts",
@@ -2549,7 +2602,7 @@
         "packages/client-runtime/src/jones/settlementNotifications/threadEvidence.test.ts",
         "apps/server/src/jones/persistence/Migrations/SparseLedgerMigrations.test.ts"
       ],
-      "scope": "Persistent device-local settlement inbox from confirmed active and archived shell snapshots. First-use silent baseline, supported offline catch-up, exact-ID clicked dismissals, unbounded pending and acknowledgement retention, commutative merge and serialized inbox-before-baseline writes. Capability-gated server origin evidence suppresses manual app settlements across clients; only validated client origins are silent, with bounded conservative fallback and classification-gated baseline persistence. Web/desktop and native mobile hooks share the core; explicit-dismiss toast behavior prevents Escape/swipe removal. Subagent lineage suppresses new arrivals and tombstones saved child entries after a confirmed shell observation, including additive web storage, cross-tab and delayed classification merges; top-level threads, forks and unknown offline entries remain. No provider/focus exclusions, baseline GC or server history claims. Deferred self-settlement project items are stored atomically in sparse Jones rows keyed by the original acceptance; exact settlement identity resolves plain-text bullets without changing upstream payloads. Web and desktop settlement lists opt into a viewport-bounded 30-rem scroll pane and intrinsic width for single-thread notes and the expanded aggregate. Both clients render expanded multiline Markdown with project icons, saved Workstream labels and independent row collapse. The shared renderer can focus the Workstream sidebar and open Files on the settled thread through an optional ChatMarkdown callback. Mobile displays saved Workstream labels and uses its native Markdown renderer and viewport-limited list."
+      "scope": "Persistent device-local settlement inbox from confirmed active and archived shell snapshots. First-use silent baseline, supported offline catch-up, exact-ID clicked dismissals, unbounded pending and acknowledgement retention, commutative merge and serialized inbox-before-baseline writes. Capability-gated server origin evidence suppresses manual app settlements across clients; only validated client origins are silent, with bounded conservative fallback and classification-gated baseline persistence. Web/desktop and native mobile hooks share the core; explicit-dismiss toast behavior prevents Escape/swipe removal. Subagent lineage suppresses new arrivals and tombstones saved child entries after a confirmed shell observation, including additive web storage, cross-tab and delayed classification merges; top-level threads, forks and unknown offline entries remain. No provider/focus exclusions, baseline GC or server history claims. Deferred self-settlement project items are stored atomically in sparse Jones rows keyed by the original acceptance; exact settlement identity resolves plain-text bullets without changing upstream payloads. Web and desktop settlement lists opt into a viewport-bounded 30-rem scroll pane and intrinsic width for single-thread notes and the expanded aggregate. A press outside the expanded aggregate minimizes it without acknowledging entries, and its closed card reopens it. Files dragged over toasts reach the drop target underneath. Both clients render expanded multiline Markdown with project icons, saved Workstream labels and independent row collapse. The shared renderer can focus the Workstream sidebar and open Files on the settled thread through an optional ChatMarkdown callback. Mobile displays saved Workstream labels and uses its native Markdown renderer and viewport-limited list."
     },
     {
       "id": "delegated-task-workspace",
@@ -2570,7 +2623,7 @@
         "apps/server/src/jones/mcp/delegationComposition.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts"
       ],
-      "scope": "delegate_task accepts an optional workspaceStrategy (new worktree from a named base/branch, or an existing project worktree), exclusive with legacy isolation, so delegated children, including same-provider Claude sessions, keep app-owned subagent lineage, task_status, task_cancel and completion wake instead of being launched as unlinked top-level threads. Existing-worktree admission matches t3_thread_launch; named bases use ThreadLaunchService.checkWorktreeBase; accepted retries replay without re-validation. An optional projectId selects another registered project: it requires workspaceStrategy, validates the base or worktree and provider enablement against the target project, keeps parent mode clamps, and is carried on delegated_task.request (optional, so earlier commands decode unchanged) so the decider rejects missing workspace or missing/deleted target projects before any event and binds the child thread to the target project with lineage to the parent. Same-project commands are unchanged; thread.created.record keeps its same-project rule. App-owned delegated existing-worktree preparation, identified by subagent lineage plus the parent's app_owned task record, observes setup completion without publishing setup-tracker snapshots: synchronous setup holds provider release, while async setup releases the provider and remains cancellable. Stop (task_cancel) closes its setup terminal without removing the checkout, including cancellation after async release; top-level existing-worktree launches are unchanged. No persisted-event schema change, migration, keepalive change or retroactive relinking. Injected orchestration instructions and delegate_task/create_threads/orchestrator_capabilities/t3_thread_launch descriptions reserve top-level launches for user-requested standalone conversations. New first-message dispatch on a replayed create_threads result independently enforces current runtime and interaction ceilings under the target lock; accepted first-message receipts retain replay behavior."
+      "scope": "delegate_task accepts an optional workspaceStrategy (new worktree from a named base/branch, or an existing project worktree), exclusive with legacy isolation, so delegated children, including same-provider Claude sessions, keep app-owned subagent lineage, task_status, task_cancel and completion wake instead of being launched as unlinked top-level threads. Existing-worktree admission matches t3_thread_launch; named bases use ThreadLaunchService.checkWorktreeBase; accepted retries replay without re-validation. An optional projectId selects another registered project: it requires workspaceStrategy, validates the base or worktree and provider enablement against the target project, keeps parent mode clamps, and is carried on delegated_task.request (optional, so earlier commands decode unchanged) so the decider rejects missing workspace or missing/deleted target projects before any event and binds the child thread to the target project with lineage to the parent. Same-project commands are unchanged; thread.created.record keeps its same-project rule. App-owned delegated existing-worktree preparation, identified by subagent lineage plus the parent's app_owned task record, observes setup completion without publishing setup-tracker snapshots: synchronous setup holds provider release, while async setup releases the provider and remains cancellable. Stop (task_cancel) closes its setup terminal without removing the checkout, including cancellation after async release; top-level existing-worktree launches are unchanged. No persisted-event schema change, migration, keepalive change or retroactive relinking. Injected orchestration instructions and delegate_task/create_threads/orchestrator_capabilities/t3_thread_launch descriptions reserve top-level launches for user-requested standalone conversations. New first-message dispatch on a replayed create_threads result independently enforces current runtime and interaction ceilings under the target lock; accepted first-message receipts retain replay behavior. A conversation without a checkout may call tools that only ask, show, message or link (user responses, secret cards, HTML pages, send_to_user, PR and issue links, PR watches, t3_thread_send), and may delegate into a linked worktree of its own; the project folder, the main checkout, the worktree it is attaching and any existing worktree in another environment still answer attach_required."
     },
     {
       "id": "scheduled-task-model-settings",
@@ -2585,7 +2638,7 @@
         "apps/server/src/jones/scheduledTasks/scheduledTaskRestartAndSave.test.ts",
         "apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx"
       ],
-      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. The shared scheduled-task contract carries optional model-edit intent so other settings edits can preserve the stored selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses, the web settings browser test, and the mobile draft and route tests. The mobile route case uses the upstream screen harness to verify the save payload."
+      "scope": "Agents can read and edit the saved model and explicit options for an existing new-thread task using the existing authenticated scheduler tools. The update validates options against the selected provider catalog and compares the saved task identity before changing only its model selection. The shared scheduled-task contract carries optional model-edit intent so other settings edits can preserve the stored selection. Coverage uses the existing MCP tool and SQLite scheduler harnesses, the web settings browser test, and the mobile draft and route tests. The mobile route case uses the upstream screen harness to verify the save payload. Full-access agents can also set, replace or clear a task's gate script through schedule_task, and list_scheduled_tasks shows it. Narrower callers, webhook tasks and linked environments without the capability are refused before a save."
     },
     {
       "id": "scheduled-wake-coalescing",
@@ -2819,7 +2872,7 @@
         "packages/contracts/src/jones/remoteFollowUpReceipt.test.ts",
         "apps/server/src/jones/orchestration-sync-597f909c/ThreadLaunchService.test.ts"
       ],
-      "scope": "Jones-owned durable remote delegation intent and peer monitoring integrate with the imported remote service. Reservation precedes remote launch; acknowledged child binding, cancellation debt and completion survive reconnect/restart. Shared orchestration commands and event emission remain with their existing owner to preserve atomic event projection and replay. Existing service/orchestrator tests remain in the real delegation harness instead of duplicating its projection, wake and stop machinery. ThreadManagementService keeps pending owner input nonterminal until the request resolves and wakes the existing long poll; ProviderRuntimeRecoveryService preserves unbound remote reservations during local provider recovery. Their existing integration tests exercise those shared lifecycle owners. PeerForwarding retains its existing test harness with the synthetic lifecycle dependencies required by the composed remote service. Final reply assembly is Jones-owned and validates exact-run text continuations before publishing a complete result. Additive, versioned question observations and exact-original-run child progress use Jones-owned contracts and sparse storage. Existing MCP, thread-management and reactor harnesses cover parent wake, restart, cancellation and unchanged original results. Unsupported peer observations remain explicit. New launches negotiate the versioned observation capability before any remote launch attempt. Followers negotiate named work settlement through the bounded peer wait and retain an exact run and restart-chain wait on older peers. Existing legacy terminal tasks reconcile complete exact-run results after one bounded wait; unsupported nonterminal work fails visibly through existing Stop debt. Lost launch receipts preserve their pending intent and admission with a stable reconciliation notice, never fabricated no-effect. Launch forwarding uses the persisted intent creation time across retries and restarts without applying it to other calls. Remote delegation state stays bounded: finished intent, observation and admission rows are pruned after a thirty day retention window. Recorded launch and follow-up intents keep their request and Stop identities while their projected task exists. Versioned peer tools qualify cancelled launches from their durable creation and original-message receipts and persist exact key fences. Linked task Stop records run-owned control and fan-out only, validates the captured generation, and leaves debt on incompatible or replaced links. Public whole-thread Stop retains its semantics. Startup recovery processes only open work, stored rows are schema-validated, a claim left dispatching by a stopped process is closed with a recorded failure, and the peer monitor never holds a permit across a long poll. The existing delivery integration suite exercises linked result custody against the real projection owner. Durable follow-up receipt fixtures cover late held responses and exact pre-dispatch refusals. Owning follower, startup scan and subscription retry non-interruption failures, including defects; observation re-arms open work without replacing completion gates. The shared MCP toolkit registers a caller-owned read-only delegation lookup. The origin reads exact reservation evidence in one snapshot and negotiates receiver reads on the saved link generation. Shared optional wire fields report typed wait reasons and verified lookup keys. The retained peer harness covers transport, immediate runless holds and admission classification. Origin lookup treats a saved exact first-hold denial as proof of no effect whether the intent settled as denied or, after a racing cancel, as stopped."
+      "scope": "Jones-owned durable remote delegation intent and peer monitoring integrate with the imported remote service. Reservation precedes remote launch; acknowledged child binding, cancellation debt and completion survive reconnect/restart. Shared orchestration commands and event emission remain with their existing owner to preserve atomic event projection and replay. Existing service/orchestrator tests remain in the real delegation harness instead of duplicating its projection, wake and stop machinery. ThreadManagementService keeps pending owner input nonterminal until the request resolves and wakes the existing long poll; ProviderRuntimeRecoveryService preserves unbound remote reservations during local provider recovery. Their existing integration tests exercise those shared lifecycle owners. PeerForwarding retains its existing test harness with the synthetic lifecycle dependencies required by the composed remote service. Final reply assembly is Jones-owned and validates exact-run text continuations before publishing a complete result. Additive, versioned question observations and exact-original-run child progress use Jones-owned contracts and sparse storage. Existing MCP, thread-management and reactor harnesses cover parent wake, restart, cancellation and unchanged original results. Unsupported peer observations remain explicit. New launches negotiate the versioned observation capability before any remote launch attempt. Followers negotiate named work settlement through the bounded peer wait and retain an exact run and restart-chain wait on older peers. Existing legacy terminal tasks reconcile complete exact-run results after one bounded wait; unsupported nonterminal work fails visibly through existing Stop debt. Lost launch receipts preserve their pending intent and admission with a stable reconciliation notice, never fabricated no-effect. Launch forwarding uses the persisted intent creation time across retries and restarts without applying it to other calls. Remote delegation state stays bounded: finished intent, observation and admission rows are pruned after a thirty day retention window. Recorded launch and follow-up intents keep their request and Stop identities while their projected task exists. Versioned peer tools qualify cancelled launches from their durable creation and original-message receipts and persist exact key fences. Linked task Stop records run-owned control and fan-out only, validates the captured generation, and leaves debt on incompatible or replaced links. Public whole-thread Stop retains its semantics. Reading and completing an open task follows a renewed link to the same environment. Startup recovery processes only open work, stored rows are schema-validated, a claim left dispatching by a stopped process is closed with a recorded failure, and the peer monitor never holds a permit across a long poll. The existing delivery integration suite exercises linked result custody against the real projection owner. Durable follow-up receipt fixtures cover late held responses and exact pre-dispatch refusals. Owning follower, startup scan and subscription retry non-interruption failures, including defects; observation re-arms open work without replacing completion gates. The shared MCP toolkit registers a caller-owned read-only delegation lookup. The origin reads exact reservation evidence in one snapshot and negotiates receiver reads on the saved link generation. Shared optional wire fields report typed wait reasons and verified lookup keys. The retained peer harness covers transport, immediate runless holds and admission classification. Origin lookup treats a saved exact first-hold denial as proof of no effect whether the intent settled as denied or, after a racing cancel, as stopped."
     },
     {
       "id": "peer-transport",
@@ -2834,10 +2887,10 @@
         "apps/server/src/peer/RemoteDelegation.test.ts",
         "apps/server/src/jones/remoteDelegation/RemoteDelegationMocked.test.ts",
         "apps/server/src/jones/peerTransport/RequestContextSender.test.ts",
-        "apps/server/src/jones/peerTransport/LinkedRequestContextTransport.test.ts",
+        "apps/server/src/jones/peerTransport/LinkedRequestContext.test.ts",
         "apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts"
       ],
-      "scope": "Jones-owned peer MCP transport preserves the imported client interface through a thin construction hook. Covers no mutation replay after 404, generation-safe session eviction, redirect refusal, JSON-RPC/SSE validation, structured results and typed failures. Jones tests are colocated with the extracted transport. A cancellable deadline covers headers and complete body consumption without replaying uncertain calls. Authenticated linked origin is separate from local caller authority and preserves bounded literal identifiers; forwarding negotiates receiver incoming-message policy before sends. Receiver authentication and central dispatch remain small shared hooks. Concurrent cold callers share bounded service-scoped initialization while retaining independent cancellation. Link secret identity fences initialization, dispatch, publication and both successful and failed outcome reports; obsolete links cannot overwrite or evict successors. Descriptor reads coalesce only while in flight. PeerStatus shares listing probes, reuses only recent successful listing status and prefers a verified route with bounded fallback. PeerLinks retains live identity checks, uses a reader for current generation and delegates generation-fenced outcome checkpoints and mirror wakes. New Jones tests use the existing link, SQL, authentication and actual MCP HTTP/session harnesses to cover relinking, lifecycle cleanup and independent per-call limits/origins. The existing PeerLinks test-support exception is retained; no mutation replay or schema change. Screened forwarding enriches optional sender context through a Jones helper and fits the additive header within an aggregate UTF-8 budget. Existing strict origin bytes, initialization and no-replay behavior remain covered, including a real paired OAuth link. Seeded property tests cover envelope decoding totality, SSE framing, failure classification, honest delivery disposition and the context header budget."
+      "scope": "Jones-owned peer MCP transport preserves the imported client interface through a thin construction hook. Covers no mutation replay after 404, generation-safe session eviction, redirect refusal, JSON-RPC/SSE validation, structured results and typed failures. Jones tests are colocated with the extracted transport. A cancellable deadline covers headers and complete body consumption without replaying uncertain calls. Authenticated linked origin is separate from local caller authority and preserves bounded literal identifiers; forwarding negotiates receiver incoming-message policy before sends. Receiver authentication and central dispatch remain small shared hooks. Concurrent cold callers share bounded service-scoped initialization while retaining independent cancellation. Link secret identity fences initialization, dispatch, publication and both successful and failed outcome reports; obsolete links cannot overwrite or evict successors. Peer capabilities asked for before each named wait are kept per link generation while the peer's session lasts, and dropped on a new session, a lost connection or a refused link. Descriptor reads coalesce only while in flight. PeerStatus shares listing probes, reuses only recent successful listing status and prefers a verified route with bounded fallback. PeerLinks retains live identity checks, uses a reader for current generation and delegates generation-fenced outcome checkpoints and mirror wakes. New Jones tests use the existing link, SQL, authentication and actual MCP HTTP/session harnesses to cover relinking, lifecycle cleanup and independent per-call limits/origins. The existing PeerLinks test-support exception is retained; no mutation replay or schema change. Screened forwarding enriches optional sender context through a Jones helper and fits the additive header within an aggregate UTF-8 budget. Existing strict origin bytes, initialization and no-replay behavior remain covered, including a real paired OAuth link. Seeded property tests cover envelope decoding totality, SSE framing, failure classification, honest delivery disposition and the context header budget."
     },
     {
       "id": "peer-two-tier-decode",
@@ -3252,9 +3305,10 @@
         "apps/web/src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx",
         "apps/web/src/jones/repoFreshness/repoFreshness.browser.test.tsx",
         "packages/client-runtime/src/jones/repoFreshness.test.ts",
-        "packages/contracts/src/jones/repoFreshness.test.ts"
+        "packages/contracts/src/jones/repoFreshness.test.ts",
+        "packages/shared/src/jones/repoFreshnessCadence.test.ts"
       ],
-      "scope": "Optional repository freshness capabilities preserve mixed-version clients. The renderer's project and thread controls read project status and edit cadence. The root notification subscribes to per-environment local default-branch health, groups incidents, persists dismissals, and clears rows after verified recovery. Freshness reads use orchestration read scope and live actions require source-control write scope."
+      "scope": "Optional repository freshness capabilities preserve mixed-version clients. The renderer's project and thread controls read project status and edit cadence. A cadence change names only that value, so the server keeps the project's other settings; an older server gets its own whole entry back. The root notification subscribes to per-environment local default-branch health, groups incidents, persists dismissals, and clears rows after verified recovery. Freshness reads use orchestration read scope and live actions require source-control write scope."
     },
     {
       "id": "vcs-cache-efficiency",
@@ -3290,10 +3344,7 @@
     },
     {
       "id": "pr-cache-scope-locks",
-      "tests": [
-        "apps/server/src/pullRequest/PullRequestReadCache.test.ts",
-        "apps/server/src/jones/pullRequest/pullRequestScopeLocks.test.ts"
-      ],
+      "tests": ["apps/server/src/pullRequest/PullRequestReadCache.test.ts"],
       "scope": "Concurrent sorted shared scope reads and exclusive invalidation avoid waiting for unrelated lookups while preserving revision ordering, persistence, cancellation and fairness. Jones lock helper has a narrow cache import; small shared cache edits retain private revision state, and colocated integration tests reuse the existing filesystem/fault harness."
     },
     {
@@ -3779,14 +3830,30 @@
       "scope": "Use native XCTest pixels for Simlock iOS simulator screenshots. The device toolkit gives the CLI density flags and reports the PNG's pixel dimensions. The shared host adapter and MCP toolkit own capture and response formatting. The existing integration fixtures cover platform-specific arguments and invalid dimensions."
     },
     {
+      "id": "device-open-cleanup",
+      "tests": [
+        "apps/server/src/jones/device/DeviceServiceDirectLifecycle.test.ts",
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts"
+      ],
+      "scope": "Roll back a new device claim or a freshly allocated lease if opening the device or preparing its agent launcher fails. DeviceService owns the lifecycle lock and identity checks. The device_open handler extends that lifetime through launcher setup."
+    },
+    {
       "id": "serve-sim-isolation",
       "tests": ["apps/server/src/jones/device/serveSimIsolation.test.ts"],
-      "scope": "Give each server's device hub a private serve-sim state folder and turn off serve-sim's clipboard-reader injection, so hubs of two servers on one Mac cannot stop each other or remove each other's simulator-wide settings. LocalDeviceHost.ts and sshDeviceScript.ts add the settings where they already spawn the hub. No change to hub reuse, hub records or hubs already running."
+      "scope": "Give each server's device hub a private serve-sim state folder and turn off serve-sim's clipboard-reader injection, so hubs of two servers on one Mac cannot stop each other or remove each other's simulator-wide settings. Local and SSH Mac hubs preload a per-simulator gesture guard and pose synchronization and retain each hub’s video size across captures. SshDeviceHost replaces an iOS-only hub when Android tools become available."
     },
     {
       "id": "ssh-recorded-process-identity",
       "tests": ["apps/server/src/jones/device/recordedProcess.test.ts"],
       "scope": "Prove that the PID in an SSH host's hub, agent daemon or direct gateway record is still the helper that wrote it before reusing or signalling it, using its command line and start time. sshDeviceScript.ts calls the generated checks where it already read those records. No change to local device hosts, record formats or agent-device's own retirement."
+    },
+    {
+      "id": "simulator-boot-queue",
+      "tests": [
+        "apps/server/src/jones/device/unlistedSimulators.test.ts",
+        "scripts/jones/mobile/boot-simulator.node-test.mjs"
+      ],
+      "scope": "Start iOS simulators through the build-gate queue of the Mac that owns them, for device_open, the Device panel and the showcase runner. A bounded wait ends in a typed DeviceBootWaitingError, and a caller that goes away leaves the queue. DeviceHubOperations.boot, the two host constructors and the device.open RPC hold the hooks; clients opt in to the new error. The gate owns its rules and limits. Android, physical devices and hosts without an enforcing gate keep the hub boot."
     },
     {
       "id": "unlisted-simulators",
@@ -3941,7 +4008,7 @@
         "apps/mobile/src/jones/threadResultDependencies/presentation.test.ts",
         "packages/client-runtime/src/state/threads-sync.test.ts"
       ],
-      "scope": "Explicit correlated cross-thread result requests persist sender waiting and receiver answer duties independently of foreground completion. Jones-owned storage, transaction fences and event-driven local/remote observation preserve multiple dependencies and release semantics. Additive opt-in shell refreshes retain replay ordering, persistence and producer isolation for shared web, desktop and mobile consumers; no ordinary message or navigation link creates a wait. The existing shell-sync test harness is the upstream-test exception for actual subscription and persistence behavior. MCP registration and production reuse one memoized request watcher and dependency bus; existing core and peer fixtures add only their missing Orchestrator port. New Jones composition regressions cover standalone durable fences and EventSink/MCP bus identity and publication. Production acquires the scoped dependency worker, fences observation eagerly and parks reconciliation until recovery activation, then resumes saved replies and follows new local or remote answers. Startup regressions verify no wake admission or peer calls before activation, survival through real runtime recovery, monitor clearance, unanswered waits and no duplicate delivery after reacquisition. Web/desktop banners include all same-thread shell work, with applied global detail sequence metadata protecting freshness-aware terminal precedence."
+      "scope": "Explicit correlated cross-thread result requests persist sender waiting and receiver answer duties independently of foreground completion. Jones-owned storage, transaction fences and event-driven local/remote observation preserve multiple dependencies and release semantics. Additive opt-in shell refreshes retain replay ordering, persistence and producer isolation for shared web, desktop and mobile consumers; no ordinary message or navigation link creates a wait. The existing shell-sync test harness is the upstream-test exception for actual subscription and persistence behavior. MCP registration and production reuse one memoized request watcher and dependency bus; existing core and peer fixtures add only their missing Orchestrator port. New Jones composition regressions cover standalone durable fences and EventSink/MCP bus identity and publication. Production acquires the scoped dependency worker, fences observation eagerly and parks reconciliation until recovery activation, then resumes saved replies and follows new local or remote answers. Startup regressions verify no wake admission or peer calls before activation, survival through real runtime recovery, monitor clearance, unanswered waits and no duplicate delivery after reacquisition. A remote wait whose stored link has expired stays owed and retries until the computer is linked again; a refusal of an unexpired link and a forgotten link stay final. Web/desktop banners include all same-thread shell work, with applied global detail sequence metadata protecting freshness-aware terminal precedence."
     },
     {
       "id": "optimistic-send-feedback",
@@ -4048,6 +4115,8 @@
         "packages/shared/src/jones/sqliteReaders/admission.test.ts",
         "packages/shared/src/jones/sqliteReaders/checkpoint.test.ts",
         "packages/shared/src/jones/sqliteReaders/lifecycle.test.ts",
+        "packages/shared/src/jones/sqliteReaders/outsideReader.test.ts",
+        "packages/shared/src/jones/sqliteLostTransaction.test.ts",
         "packages/shared/src/nodeSqliteClient.test.ts",
         "scripts/jones/ci/server-parallel-observer-control.node-test.mjs",
         "scripts/jones/serverParallelism/buildIdentity.node-test.mjs",
@@ -4262,6 +4331,16 @@
       "scope": "Typed native checkpoint place/get/cancel-pending through the existing fixed Fleet controller client. Original caller identity, bounded process uncertainty and exact native receipt attribution; no new queue, installation or activation."
     },
     {
+      "id": "idle-page-save-limits",
+      "tests": [
+        "packages/client-runtime/src/jones/shellPublication/batchedPublication.test.ts",
+        "packages/client-runtime/src/state/idleThreadPages.test.ts",
+        "apps/mobile/src/jones/threadVisits/tracker.test.ts",
+        "apps/web/src/jones/desktopKeepAlive/selection.test.ts"
+      ],
+      "scope": "Background saves of finished threads run only for pinned, recently opened or waiting threads, and never on a connection known to be cellular or data-limited. The check runs right before each download, a connection that becomes metered interrupts it, and skipped pages retry on the next unmetered connection. Phones skip a connection they cannot name unless the system reports it neither expensive nor constrained. The expo-network patch reports both; older native builds omit them and rely on the connection type. The upstream saver keeps its cap and settled or snoozed rules."
+    },
+    {
       "id": "private-synthetic-presentation",
       "tests": [
         "apps/server/src/jones/testing/SyntheticPresentation.test.ts",
@@ -4269,6 +4348,11 @@
         "apps/server/src/jones/ws/privateReplay.test.ts"
       ],
       "scope": "Optional default-absent in-process presentation fixture capability after launcher trial preparation and before activation/readiness. Exact source/private-home/current-database/descriptor/collision/once-only guards and atomic real projection transaction; task-only factory/payloads remain outside production. No event log, receipt, outbox, live callback, provider execution or public fixture selector. Actual UI use additionally requires unchanged consumer inertness and all actual reader-root isolation proof."
+    },
+    {
+      "id": "resume-after-merging",
+      "tests": ["apps/server/src/jones/ws/privateReplay.test.ts"],
+      "scope": "A thread resume counts missed events after superseded streaming updates merge, using the upstream merge rule on a few extracted fields, so a long streamed gap replays instead of sending the whole first page. The upstream raw payload and replay limits are unchanged, and a gap that still ends in a snapshot never decodes event bodies. The ws.ts hook replaces only the stored-event count."
     },
     {
       "id": "image-panel-controls",
@@ -4329,12 +4413,13 @@
         "apps/desktop/src/jones/updates/stagingJobs.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
+        "apps/server/src/jones/cloud/runtimeStagingRetention.test.ts",
         "apps/server/src/jones/updates/installCopies.test.ts",
         "apps/server/src/jones/updates/installDoctorFindings.test.ts",
         "packages/contracts/src/settings.test.ts",
         "apps/web/src/components/settings/StorageSettings.browser.test.tsx"
       ],
-      "scope": "C10 manual-install transitive recovery closure, exact-plan retention under the existing activation/admission/startup lock, per-candidate identity and generation comparison, durable intent and held partial effects. Retained external app bundles and launcher generations remain held for unknown consumers. Shared settings/schema/UI edits add propose-default and explicit retire plus optional capability negotiation. The small launcher hooks only publish bounded proposals under launcher ownership and the staging lock. No next-install admission relaxation or runtime adoption. R1 adds bounded external bundle retirement only for launched manual receipts strictly older than the intact newest rollback pair and outside every material pin, with a durable per-receipt audit sidecar instead of a receipt rewrite; their database copies retire through the existing exact-plan database route. Automatic post-start GC approves only the helper-published plan by SHA-256 and only under explicit retire; holds and failures are recorded diagnostics. Finished history that names vanished installs no longer blocks, a stopped cleanup resumes only under retire, and databases that later rollbacks set aside join the exact plan while earlier ones and unregistered recovery folders stay uncovered. Cleanup runs in the background after the window opens and holds the helper for one command at a time. An optional capability and one read-only RPC report the last check in Maintenance settings; the small shared hooks only register it. Native disk preflight reports free space, live database, candidate app and clone/copy budgets with a plain-English capacity warning. Protocol fixtures use real source functions and CLI contention with synthetic native boundaries; Node/Python source evidence is distinct from packaged macOS acceptance."
+      "scope": "C10 manual-install transitive recovery closure, exact-plan retention under the existing activation/admission/startup lock, per-candidate identity and generation comparison, durable intent and held partial effects. Retained external app bundles remain held for unknown consumers. Shared settings/schema/UI edits add propose-default and explicit retire plus optional capability negotiation. The small launcher hooks review installed server builds under launcher ownership and the staging lock: they write a plan, and only under explicit retire move builds with no recorded, configured or running user out of versions, recheck processes, then delete them. Any unreadable user keeps every build. No next-install admission relaxation or runtime adoption. R1 adds bounded external bundle retirement only for launched manual receipts strictly older than the intact newest rollback pair and outside every material pin, with a durable per-receipt audit sidecar instead of a receipt rewrite; their database copies retire through the existing exact-plan database route. Automatic post-start GC approves only the helper-published plan by SHA-256 and only under explicit retire; holds and failures are recorded diagnostics. Finished history that names vanished installs no longer blocks, a stopped cleanup resumes only under retire, and databases that later rollbacks set aside join the exact plan while earlier ones and unregistered recovery folders stay uncovered. Cleanup runs in the background after the window opens and holds the helper for one command at a time. An optional capability and one read-only RPC report the last check in Maintenance settings; the small shared hooks only register it. Native disk preflight reports free space, live database, candidate app and clone/copy budgets with a plain-English capacity warning. Protocol fixtures use real source functions and CLI contention with synthetic native boundaries; Node/Python source evidence is distinct from packaged macOS acceptance."
     },
     {
       "id": "conversation-workspace",
@@ -4536,7 +4621,7 @@
     {
       "id": "active-workspace-handoff",
       "tests": ["apps/server/src/jones/orchestration/ActiveWorkspaceHandoff.test.ts"],
-      "scope": "A workspace metadata change records the existing run.interrupt before detaching a live session owned by a running run. Handoff interruption requires a live session at planning and control; its existing session-release permit remains held through confirmed native control and durable settlement. A genuine stream failure that removes the session before planning or control retains failure settlement and the provider_failure queue hold. Explicit Stop and subagent control retain their existing behavior. These shared-file hooks use existing private orchestrator, effect-worker and session lifecycle machinery rather than duplicate it. The Jones-owned fake-provider integration exercises actual handoff, session removal, ingestion and continuation, including failure before planning, before control and after lease acquisition. A separate per-runtime outcome permit orders observed stream-failure ownership before release waits against handoff settlement admission after control; settlement rechecks captured runtime identity and the current run-attempt binding. Deterministic fixtures establish this transition only, not historical cause or live native qualification."
+      "scope": "A workspace metadata change records the existing run.interrupt before detaching a live session owned by a running run. Handoff interruption requires a live session at planning and control; its existing session-release permit remains held through confirmed native control and durable settlement. A genuine stream failure that removes the session before planning or control retains failure settlement and the provider_failure queue hold. Explicit Stop and subagent control retain their existing behavior. These shared-file hooks use existing private orchestrator, effect-worker and session lifecycle machinery rather than duplicate it. The Jones-owned fake-provider integration exercises actual handoff, session removal, ingestion and continuation, including failure before planning, before control and after lease acquisition. A separate per-runtime outcome permit orders observed stream-failure ownership before release waits against handoff settlement admission after control; settlement rechecks captured runtime identity and the current run-attempt binding. Deterministic fixtures establish this transition only, not historical cause or live native qualification. A workspace interruption is not a Stop: the ended run keeps its delegated-completion cohort open, and the readers that settle, reoffer or restart delegated work distinguish the two through WorkspaceInterrupt. A delegated result declined or left unread by the interrupted run is requeued, at planning and at commit. An accepted Stop still disposes the cohort, survives a later attach, and cancels the handoff's follow-up, which is checked under the thread's dispatch lock."
     },
     {
       "id": "preparation-history-reconciliation",
@@ -4617,6 +4702,11 @@
       "scope": "Elapsed timer rows reuse the same typed activity label, preserving startup wording until native activity is confirmed. A synthetic active-run-26/later-queued-run-27 sidebar regression expects Connecting; this does not identify the screenshot client version or its data path. Shared client presentation distinguishes local message dispatch from accepted provider startup and confirmed active work, preserving runless activity, Zen answer previews, compaction and workspace preparation. Web/desktop and mobile use small renderer hooks; the existing full timeline browser harness retains a Jones regression because it owns virtualization and projection updates. Mobile reuses its existing optional activity label and cache. The shared ChatView busy-state edit preserves the activity slot during server startup; the small mobile icon edit distinguishes startup from thinking without duplicating the work-log renderer. No wire, persistence, provider execution or transport changes. Run scheduling becomes running before provider dispatch, so the current-attempt summary separately records native output/work evidence. Shell-only summaries retain unknown activity as startup. Existing execution-summary and mobile visibility fixtures retain integration coverage to prove production propagation and confirmed Zen previews."
     },
     {
+      "id": "launch-failure-message",
+      "tests": ["apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"],
+      "scope": "A failed workspace preparation shows its stage, a reviewed reason and the next step instead of the outer dispatch error. Unknown inner causes show only their error type names. Text from any other cause is redacted. The failure class, code, retry policy and stored shape are unchanged."
+    },
+    {
       "id": "start-failure-message",
       "tests": [
         "apps/server/src/jones/provider/startFailureMessage.test.ts",
@@ -4624,6 +4714,14 @@
         "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts"
       ],
       "scope": "Provider start failures preserve nonblank nested error and string messages. Blank RuntimeUseError messages use the reviewed diagnostic code to supply safe refusal text. Other blank causes use the app-authored start error text. The ProviderTurnStartService hooks select the message and fill only a null failure.code with one of 42 reviewed reasons or a fixed fallback, without exposing raw reasons or causes. The upstream service test stays in the private integration harness to prove safe text and classification, failed run and attempt, and zero native dispatch. No wire, persistence, provider execution or transport behavior changes."
+    },
+    {
+      "id": "launch-failure-log",
+      "tests": [
+        "apps/server/src/jones/provider/startFailureDiagnostics.test.ts",
+        "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"
+      ],
+      "scope": "A launch that fails before its agent starts logs its stage, a reviewed cause code and the error types. Unrecognized text is never logged. The saved failure, its code, client messages, retry policy and persistence are unchanged."
     },
     {
       "id": "storage-cleanup-results",
@@ -4702,7 +4800,7 @@
         "apps/web/src/jones/devicePresentation/SidebarDevice.browser.test.tsx",
         "apps/web/src/jones/sidebarAppearance/sidebarAppearanceWorkstreams.browser.test.tsx"
       ],
-      "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens. Color bars can collapse and expand Workstreams. Thread badges can override display and fill independently by environment ID."
+      "scope": "Device-local sidebar appearance preferences with Selected/Original presets and a Jones Code Appearance settings page. Board-only controls adjust card and section outlines, tint, backgrounds, typography, sizing, and adaptive or fixed filter spacing. Shared sidebar hooks mount the host and launcher and expose semantic card slots. Lifted cards copy allowlisted attributes and variables. The renderer uses existing sidebar context, Workstream color persistence, and theme tokens. Color bars can collapse and expand Workstreams. Thread badges can override display and fill independently by environment ID. Sidebar thread status icons default to the earlier outlined glyphs, sizes and amber Woke instead of upstream's filled set and blue Woke (#55647, #56991); a Status icons setting switches to Filled, which follows upstream. SidebarThreadRow selects the style through hooks in TopStatusIcon, the Woke status color and the snooze button's Woke alarm."
     },
     {
       "id": "subagent-thread-links",
@@ -4757,10 +4855,7 @@
     },
     {
       "id": "history-navigation-focus",
-      "tests": [
-        "apps/web/src/jones/navigation/historyShortcutFocus.test.ts",
-        "apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"
-      ],
+      "tests": ["apps/web/src/jones/navigation/historyShortcutFocus.browser.test.tsx"],
       "scope": "A thread entered through a back or forward shortcut keeps the current focus instead of focusing its composer, so the next Command-arrow press navigates again. Other thread entry still focuses the composer, and typing still reaches it through type-to-focus. The shell marks the shortcut and the thread-open focus hook consumes it once within a short window."
     },
     {
@@ -4771,7 +4866,7 @@
         "apps/server/src/jones/usageLimitRecovery/Store.test.ts",
         "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts"
       ],
-      "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure. The recovery store and integration suites cover durable obligations, generation claims, settlement holds, Stop, and restart."
+      "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure. The recovery store and integration suites cover durable obligations, generation claims, settlement holds, Stop, and restart. A later run that a provider answered closes every recovery the thread worked past, live or at startup, unless an admitted resume has not ended or messages still wait for the limited account."
     },
     {
       "id": "codex-undecodable-lifecycle",
@@ -4848,7 +4943,7 @@
         "packages/provider-core/src/server/jones/usageIdentityFence.test.ts",
         "packages/provider-opencode/src/server/versionProbe.test.ts"
       ],
-      "scope": "A provider refresh that is interrupted between claiming the shared full-refresh lane and forking its worker no longer strands every later refresh: the claim and the fork happen together, so the lane is always owned by a worker that settles it. Automatic account routing keeps every verified observation that finished before its 45 s deadline and chooses among them, but only accepts an account whose allowance is verified eligible; otherwise it reports that verification is unavailable instead of discarding finished work or guessing. A late Claude usage probe cannot replace a newer verified snapshot: each snapshot carries an identity epoch, and a probe that began before the account identity changed is dropped unless it names every identity field the current account knows. Full provider checks also drop results when a concurrent usage refresh advances the identity epoch. An accepted Claude snapshot commits its staged capabilities cache, model routes and usage-bucket names. Failed refreshes retain OAuth usage only while the authenticated usage scope matches. Reset credits require a nonempty matching organization before and after the read. The OpenCode `--version` probe requires exit code 0 and reads stdout and stderr through the shared version parser, so a failing wrapper's version text is not trusted. The ProviderRegistry interruption case runs against a stepped scheduler that advances one fiber operation at a time."
+      "scope": "A provider refresh that is interrupted between claiming the shared full-refresh lane and forking its worker no longer strands every later refresh: the claim and the fork happen together, so the lane is always owned by a worker that settles it. Automatic account routing keeps every verified observation that finished before its 45 s deadline and chooses among them, but only accepts an account whose allowance is verified eligible; otherwise it reports that verification is unavailable instead of discarding finished work or guessing. A late Claude usage probe cannot replace a newer verified snapshot: each snapshot carries an identity epoch, and a probe that began before the account identity changed is dropped unless it names every identity field the current account knows. Full provider checks also drop results when a concurrent usage refresh advances the identity epoch. An accepted Claude snapshot commits its staged capabilities cache, model routes and usage-bucket names. Failed refreshes retain OAuth usage only while the authenticated usage scope matches. Reset credits require a nonempty matching organization before and after the read. A fleet Claude launcher whose setup token cannot report usage shows the windows of its verified usage companion instead, read at most once per five minutes and never when usage access is off; reset credits are not read for it. The OpenCode `--version` probe requires exit code 0 and reads stdout and stderr through the shared version parser, so a failing wrapper's version text is not trusted. The ProviderRegistry interruption case runs against a stepped scheduler that advances one fiber operation at a time."
     },
     {
       "id": "claude-start-refusal",
@@ -4901,6 +4996,11 @@
         "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"
       ],
       "scope": "A thread start in a project records its root checkout's recovery facts (linked worktree or main checkout, common Git directory, branch, HEAD, origin URL) in a sparse Jones-owned table keyed by project id, at most once per project every ten minutes. When the registered root is missing, the start recreates it under the root's workspace lease before any session opens: a worktree of the recorded repository on its branch, its remote branch, its recorded HEAD or the default branch; otherwise a clone of the recorded origin or the project's repository identity remote. It records the attempt before any Git side effect, never writes over an occupied path, never deletes anything, and posts a thread notice saying what it restored from or why it failed. A failure leaves the existing missing-workspace error in place. The same lease-protected helper (`ensureProjectRoot`) also runs before any Git read of the root by a worktree launch (delegated task, thread launch, client strategy resolution) or a worktree handoff, which happen before a turn exists; each is one call in ThreadLaunchService.ts or WorktreeMcpService.ts, discards the notice and, like a turn start, records facts for a present root. WorktreeMcpService.test.ts gains one describe block and two harness options (project root, durable handoff mock); this accepted shared-test exception reuses its large harness instead of copying it. Workspace retirement also refuses a registered project root reached through a symlinked spelling; storage cleanup already refuses project checkouts."
+    },
+    {
+      "id": "mobile-settings-skipped-computers",
+      "tests": ["apps/mobile/src/features/settings/SettingsServerControlsRouteScreen.test.tsx"],
+      "scope": "A mobile Server Controls page writes only to the connected, loaded computers in its scope and keeps no delayed write for the others. While a computer in scope is offline or still loading, the page counts the connected ones and names each one that will not be changed; after a save it says how many computers confirmed the write and names each one that was skipped. A failed write is not counted as saved, and a skipped computer that connects later is not written to and is no longer called offline. With every computer in scope ready, neither notice appears. The tests stay in the upstream-owned screen suite because its harness mounts the page and the mobile suite has no room for another test file."
     },
     {
       "id": "settings-file-health",
@@ -4970,7 +5070,8 @@
         "apps/server/src/jones/provider/opencode/OpenCode2ReconnectOrigin.test.ts",
         "packages/provider-acp/src/jones/adapterOriginComposition.test.ts",
         "packages/provider-cursor/src/jones/adapterOriginComposition.test.ts",
-        "packages/provider-muse/src/jones/adapterSuite.test.ts"
+        "packages/provider-muse/src/jones/adapterSuite.test.ts",
+        "packages/provider-core/src/server/jones/nativeStartFailure.test.ts"
       ]
     },
     {
@@ -5008,11 +5109,12 @@
     },
     {
       "id": "host-start-admission",
-      "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, reserved control/owner lanes, per-environment MCP/RPC controls, and Settings UI. Seeded property tests cover vm_stat parsing, swap-rate arithmetic, policy bounds and a stateful reference model of lanes, cooldown, idempotency, cancellation and liveness.",
+      "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, host load hold for new agents on Linux and macOS, reserved control/owner lanes, per-environment MCP/RPC controls, and Settings UI. Seeded property tests cover vm_stat parsing, swap-rate arithmetic, policy bounds and a stateful reference model of lanes, cooldown, idempotency, cancellation and liveness.",
       "tests": [
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts",
         "apps/server/src/jones/hostAdmission/tools.test.ts",
+        "apps/web/src/jones/settings/WorkstreamAutoRouteSettings.browser.test.tsx",
         "packages/contracts/src/jones/hostStartAdmission.test.ts"
       ]
     },
@@ -5043,6 +5145,11 @@
       "id": "laptop-manual-install-staging",
       "tests": ["scripts/jones/updates/stage-laptop-manual-install.test.ts"],
       "scope": "Standalone operator script stages a manual Laptop install from a verified Mac desktop artifact: descriptor, checksum, DMG and strict signature checks; helper materialized from the artifact's exact source commit; hash-bound plan built with that helper's own app digest and bundle identity. It prints the helper's inspect and apply commands and never stops, installs or launches anything. The test runs the materialized helper's real manual-install inspect against synthetic apps. No product entry point, helper, updater or installation change."
+    },
+    {
+      "id": "laptop-update-rescue",
+      "tests": ["scripts/jones/updates/rescue-laptop-update.test.ts"],
+      "scope": "Standalone owner script gets the Mac app back after a desktop update was cut off. It shows its plan by default and acts only with --apply. It reuses the checks and file operations of the intact update helper already on the Mac, under the activation lock and the writer leases, marks a recorded update finished, undoes any other one, and deletes nothing. The test runs the real helper to each stop point in made-up homes with synthetic apps and Mac commands, then opens the result through the real startup check. It does not qualify signing, open-file checks or activation on a real Mac."
     },
     {
       "id": "macos-install-rehearsal-lab",
@@ -5084,7 +5191,7 @@
     },
     {
       "id": "owner-ui-choices",
-      "scope": "Provisional owner UI choices from the upstream sync: Cmd+Enter send-and-advance follows the visible Jones Workstream order without wrapping; Navigation entries cover the Jones sidebar destinations and Restore device defaults resets the Jones board appearance; Settings → Tools manages MCP servers with the Labs MCP gateway off. A packaged Jones desktop installs SSH remotes through the host-managed runtime.",
+      "scope": "Provisional owner UI choices from the upstream sync: Cmd+Enter send-and-advance follows the visible Jones Workstream order without wrapping; Navigation entries cover the Jones sidebar destinations and Restore device defaults resets the Jones board appearance; Settings → Tools manages MCP servers with the Labs MCP gateway off. A packaged Jones desktop installs SSH remotes through the host-managed runtime. Web provider icons keep the small Jones account-initials badge on the logo's corner instead of the larger upstream tab (#35777, #57299, #57307); ProviderInstanceIcon renders it through one hook.",
       "tests": [
         "apps/web/src/jones/navigation/navigationEntries.test.ts",
         "apps/web/src/components/sidebar/mainAppLocation.test.ts",
@@ -5142,6 +5249,7 @@
         "packages/client-runtime/src/jones/attentionNotifications/answerDraftStore.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/attentionFocusScope.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/attentionInbox.test.ts",
+        "packages/client-runtime/src/jones/sync/sessionResubscribe.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/destructiveBatch.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/dismissedNotificationsStore.test.ts",
         "packages/client-runtime/src/jones/attentionNotifications/guardHold.test.ts",
@@ -5161,7 +5269,7 @@
         "apps/desktop/src/jones/attentionPanel/manager.test.ts",
         "apps/desktop/src/jones/attentionPanel/policy.test.ts"
       ],
-      "scope": "Questions an agent is blocked on appear in one notification stack (dock, always-on-top desktop pop-out, or in-page floating panel) next to the thread's own card. Every surface answers through the thread's own question panel and shares one draft per request, so an answer given anywhere closes the OS notification and leaves a copyable tombstone elsewhere. Destructive holds get a selective checklist card. Client-only: no contract or server change."
+      "scope": "Questions an agent is blocked on appear in one notification stack (dock, always-on-top desktop pop-out, or in-page floating panel) next to the thread's own card. Every surface answers through the thread's own question panel and shares one draft per request, so an answer given anywhere closes the OS notification and leaves a copyable tombstone elsewhere. Destructive holds remain visible in the originating composer independently of dock dismissal. The stack and inline panel share revision-scoped checklist drafts, retry failed inbox streams and use a scoped list while the inbox is unavailable. The RPC hook exposes the existing per-attempt mapper so a stopped producer can invalidate its snapshot during same-session backoff. Pop-out leases keep scoped queries in the coordinator queue across navigation. Selection, note and lease edits merge independently across windows. An inbox omission alone cannot discard a checklist. Only a successful scoped read begun with the current draft can retire a missing hold on a known unarchived thread."
     },
     {
       "id": "scheduled-task-timing-reliability",
@@ -5333,9 +5441,25 @@
       "scope": "Linux HostResources memory bounds the server cgroup by its own memory.max and every capped ancestor below the cgroup root (or the container root cgroup), taking the tightest total and headroom so an uncapped service under a capped slice reports the slice limit its memory PSI already reflects. Reclaimable page cache excludes shmem/tmpfs, file_dirty and file_writeback. Agents in a slice outside the server cgroup keep host memory."
     },
     {
+      "id": "database-log-disk-warning",
+      "tests": [
+        "apps/server/src/resourceTelemetry/HostResources.test.ts",
+        "apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx"
+      ],
+      "scope": "The host-pressure sample also reads the size of the database's write-ahead log. While the log is at least 256 MiB and the disk could not take it back, disk pressure is severe and carries the optional databaseLog with that disk's free space. Another short disk, or a log its own disk can take back, never sends it. Web and desktop then show one sidebar footer icon naming the computer, the log size, the free space and what to do; it clears with the sample. General host-pressure notices stay unmounted. Older clients ignore the field and older servers omit it. Nothing holds or refuses database work."
+    },
+    {
       "id": "slow-span-log",
       "tests": ["apps/server/src/jones/resourceTelemetry/ProcessAttribution.test.ts"],
-      "scope": "The server trace sink also writes spans lasting at least one second, and spans that end in failure, to a separate rotating slow-spans.ndjson (2 MiB, 3 files) beside the server trace, so slow starts and stalls stay attributable after the main trace rotates. The main trace's format, size and rotation are unchanged."
+      "scope": "The server trace sink also writes spans lasting at least one second to a rotating slow-spans.ndjson (2 MiB, 3 backups) and spans that end in failure to a rotating failed-spans.ndjson (4 MB, 4 backups), both beside the server trace, so slow starts, stalls and failed starts stay attributable after the main trace rotates. The server's trace diagnostics also read the failed-span log and count a failure once when both files hold it. The main trace's format, size and rotation are unchanged."
+    },
+    {
+      "id": "preview-secret-ref-guard",
+      "tests": [
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts",
+        "apps/server/src/mcp/toolkits/preview/handlers.test.ts"
+      ],
+      "scope": "Preview and device tools refuse a request_secret handle (secretRef) anywhere in their input before any browser or device sees it, without repeating it. The shared preview handlers keep two small hooks into the Jones guard: one in invoke, and one before preview_act decodes its input, whose errors can quote a field. Device tools use one hook in the shared MCP server's argument check, which runs before their input is decoded. No tool, schema or wire change."
     },
     {
       "id": "boolean-option-values",
@@ -5347,6 +5471,41 @@
         "apps/server/src/jones/remoteDelegation/RemoteDelegationMocked.test.ts"
       ],
       "scope": "MCP and ACP callers whose tool calls send a boolean model option such as fastMode or ultracode as the text \"true\" or \"false\" have it read as the boolean where the model's descriptor declares a boolean. validateModelOptions applies it for local delegate_task, t3_thread_launch and create_threads, and on the destination of a remote delegate_task; the scheduled-task model edit, the account router's candidate admission and t3_thread_configure apply it too. Any other text, such as \"maybe\", \"1\" or \"True\", is still refused, and select options keep their text. The source of a remote task forwards options unchanged, because the destination's catalog decides them. No wire schema, tool description, persisted event or stored selection decoding changes."
+    },
+    {
+      "id": "mobile-nitro-saved-drafts",
+      "tests": [
+        "apps/mobile-nitro/src/jones/savedDrafts/deletedThread.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts",
+        "apps/mobile-nitro/src/jones/savedDrafts/savedComputers.test.ts"
+      ],
+      "scope": "Files attached to a thread's draft in the trial phone app are saved with the draft and restored after a restart. draftFiles.ts is their only place in memory; composerDrafts.ts reads and saves it together with the text, so nothing moves or saves one without the other. deletedThreadDrafts.ts drops the draft of a thread its server no longer has, and restored files upload only after that check or with a send. composerDrafts.ts deletes a draft's files in one place, after a save that worked and only when no draft names them. sendKeptMessage.ts keeps a sent message in the saved drafts until its server answers and sends the same message again under the same ID; an edited draft gets a new one. Nothing is sent until the saved drafts are on disk, and otherwise the message stays in the composer. Review comments leave their own file only once the draft or outbox entry that carries them is saved; a restart in between drops the copy by context ID. Only computers in the saved connection catalog (readSavedComputers in connection/storage.ts) have drafts, files and review comments: composerDrafts.ts and reviewComments.ts check it when they read and before each save, and a removal also ends running imports. A catalog that cannot be read removes nothing. Hooks: App.tsx, Composer.tsx, composerAttachments.ts, composerDrafts.ts, reviewComments.ts, newChat.ts, threadOutbox.ts, connection/storage.ts and sendMessage in threads.ts. A failed read of the trial phone app's saved message drafts or review comments no longer lets the next edit overwrite the file. The accepted-shared composerDrafts.ts and reviewComments.ts write only after a read has succeeded and read again on the next use; newChat.ts restores unsent new chats only once the drafts were read."
+    },
+    {
+      "id": "phone-sign-out",
+      "tests": [
+        "apps/mobile-nitro/src/jones/signOut/signOut.test.ts",
+        "apps/mobile/src/features/cloud/CloudAuthProvider.test.ts"
+      ],
+      "scope": "Signing out on either phone app is cleaned up by the account that leaves. Its last token and any registration on its way are taken before the next account starts, late answers for it are ignored, and only this phone's own data is waited for. An iPhone turns its own pushes off at once and removes the alerts already shown, which needs no connection; Android already drops pushes of an account that is not configured. Work an account left waiting is dropped, nothing registers while signed out, and the next sign-in always registers again. The trial phone app says so when an account's servers could not be removed. Hooks: cloud.ts, pushRegistration.ts and the T3Platform native module (unregisterForPushNotifications) in apps/mobile-nitro; cloudAccountService.ts and remoteRegistration.ts (jones/signOut/nativePushes.ts) in apps/mobile."
+    },
+    {
+      "id": "phone-git-shown-branch",
+      "tests": [
+        "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts",
+        "apps/mobile/src/features/threads/git/GitConfirmSheet.test.tsx"
+      ],
+      "scope": "A Git action started on either phone app sends the branch it showed as expectedBranch, so the server refuses it when the checkout has moved to another branch. After \"Feature branch & continue\" it sends the branch created for it. Servers that predate the field ignore it. Hooks: threadGit.ts in apps/mobile-nitro; ThreadGitControls.tsx, GitOverviewSheet.tsx, GitConfirmSheet.tsx and use-selected-thread-git-actions.ts in apps/mobile."
+    },
+    {
+      "id": "web-client-writes",
+      "tests": [
+        "apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx",
+        "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
+        "apps/web/src/jones/filePreview/workspacePdfSession.browser.test.tsx"
+      ],
+      "scope": "Adding a ChatGPT account creates only that account instead of sending back a copy of the whole provider list. A device setting that could not be stored shows an error. A browser reload asks first while typed file text is not saved. A diff comment names its file by its repository, so it is not placed on or sent about another repository's file. Hooks: AddCodexAccountDialog.tsx, useSettings.ts, fileSaveSessions.ts, projectFilesQueryState.ts, DiffPanel.tsx and AnnotatableCodeView.tsx."
     },
     {
       "id": "pending-input-priority",
@@ -5397,7 +5556,7 @@
         "packages/client-runtime/src/jones/device/streamDiagnostics.test.ts",
         "apps/web/src/jones/device/DeviceStreamView.reconnect.browser.test.tsx"
       ],
-      "scope": "Recovers the AVCC video at once from a client decoder overload, with a bounded rate and without reporting a lost connection, and drops drag positions a newer one replaced. The shared stream client keeps small hooks into both modules; its network backoff, transports and input formats are unchanged. An opt-in overlay, switched in the device Tools panel, shows local stream counters."
+      "scope": "Recovers AVCC and SEMU video at once from a client decoder overload, with a bounded rate and without reporting a lost connection, and drops drag positions a newer one replaced. The shared stream client keeps small hooks into both modules; its network backoff, transports and input formats are unchanged. An opt-in overlay, switched in the device Tools panel, shows local stream counters."
     },
     {
       "id": "simulator-paste",
@@ -5418,7 +5577,101 @@
         "apps/web/src/jones/device/SimulatorVideoSize.browser.test.tsx",
         "apps/web/src/jones/device/DeviceStreamView.touch.browser.test.tsx"
       ],
-      "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
+      "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel and refreshes the current choice while open. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
+    },
+    {
+      "id": "browser-session-ui",
+      "tests": [
+        "apps/web/src/browser/ElectronBrowserHost.browser.test.tsx",
+        "apps/web/src/browser/ServerBrowserSurface.browser.test.tsx",
+        "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+        "apps/web/src/components/preview/agentOpenedPreviews.test.ts",
+        "apps/web/src/components/preview/openPreviewSession.test.ts",
+        "apps/web/src/reopenClosedView.test.ts",
+        "packages/client-runtime/src/preview/serverBrowserStream.test.ts"
+      ],
+      "scope": "Remote tabs open on their owning host. Desktop loopback tunnels identify the local browser and offer a copy on the server. The session bar combines host, profile, privacy and control. The stream surface gates input on a fresh frame and waits for control before navigation. Mobile menus receive ownership before paint. Additive stream fields keep older servers usable. Link, popup and reopen tests exercise desktop routing. Session and stream tests share the existing preview, renderer and socket fixtures to stay within the test file budget."
+    },
+    {
+      "id": "preview-private-sign-in",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/mcp/toolkits/previewControls/handlers.test.ts",
+        "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+        "apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx"
+      ],
+      "scope": "A person, or an agent that asks them, makes a server browser tab private for a sign-in. PrivateSignIn owns the rules; ServerBrowser carries the hooks because every read of a page passes through it. While private, every agent operation in every thread is refused before any page work, a status or tab list says only that the tab is private, console, network and download details are not kept for agents, a running recording is discarded, and pop-ups and links opened from the tab are private too. Only a person's release or closing the tab ends it; a lost viewer or crashed page leaves it private, and a server restart closes the tab. After release the agent needs a fresh snapshot. The preview.setPrivateSignIn RPC, the previewPrivateSignIn capability and the optional privateSignIn and openerTabId fields are additive, so older clients keep working and end privacy with Release control. Nothing is stored. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. It covers T3 browser tools, not shell access on the same computer."
+    },
+    {
+      "id": "browser-handoff-resilience",
+      "tests": [
+        "apps/server/src/cli/browser.test.ts",
+        "apps/server/src/preview/ServerBrowser.test.ts"
+      ],
+      "scope": "Server browser control drains interactive input and reports uncertain submissions. A disconnect hold protects active viewers. Thread and profile selection, diagnostic snapshots and strict browser CLI receipts keep actions on the intended tab. The shared browser CLI and ServerBrowser suites cover the command, HTTP, broker and viewer handoff paths."
+    },
+    {
+      "id": "preview-tab-handoff",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/mcp/PreviewAutomationBroker.test.ts",
+        "apps/web/src/browser/ServerBrowserSurface.browser.test.tsx",
+        "apps/web/src/components/preview/agentOpenedPreviews.test.ts",
+        "apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx"
+      ],
+      "scope": "After a person releases a server browser tab, or closes or disconnects their viewer, the thread's current agent continues in that tab once it has taken a new snapshot, and a later agent session of the same thread inherits a tab whose session's MCP credential was revoked. TabHandoff owns these rules; ServerBrowser and SessionControl carry the hooks because tab ownership and its queue live there. Blocked actions say who has control and what frees the tab. A status call never picks the tab the next action uses: this ports upstream #64484 and is stricter than it for status. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. Browser shows a tab an agent keeps hidden before it opens a blank one, a parent thread lists the browser tabs of its delegated children, looking at a tab again does not take control while a press on the page does, and a popup shows where its opener is shown. No agent gains another thread's tab, and no stored data, wire schema or installed runtime changes."
+    },
+    {
+      "id": "routine-trace-spans",
+      "tests": ["apps/server/src/jones/runtime/RuntimeCensus.test.ts"],
+      "scope": "Marks 20 high-frequency spans with the upstream t3.trace.routine attribute, so the local trace file leaves out their healthy, short, event-free runs apart from the usual 1 in 256 sample. Failures, slow runs and the OTLP exporter are unchanged. The shared adapters, outbox and projection store carry one annotation per span and no other behavior change."
+    },
+    {
+      "id": "antigravity-mcp-discovery-parity",
+      "tests": ["apps/server/src/provider/antigravityAuthSupport.test.ts"],
+      "scope": "Settings MCP discovery reads the Antigravity user file each T3-managed profile links or copies (~/.gemini/config/mcp_config.json, under USERPROFILE on Windows). Servers named only in the older ~/.gemini/antigravity/mcp_config.json, which no T3 profile loads, stay listed with that file as their source so they can still be added; the loaded file wins for a shared name. Discovery stays read-only. The accepted-shared edit to AgentMcpServers.ts reuses the driver's user-home rule."
+    },
+    {
+      "id": "browser-engine",
+      "tests": [
+        "apps/server/src/preview/ServerBrowserContexts.test.ts",
+        "apps/web/src/jones/browserEngine/BrowserEngineSettings.browser.test.tsx",
+        "apps/server/src/preview/Manager.test.ts",
+        "apps/server/src/policy/ManagedPolicy.test.ts",
+        "apps/server/src/jones/settings/AgentSettingsPolicy.test.ts"
+      ],
+      "scope": "An opt-in, macOS-only server setting draws server browser tabs with the installed Google Chrome, hidden and with its own profile folders. The Jones pool plugs into the upstream contexts provider and reuses the upstream launch. ServerBrowser keeps two optional hooks: the engine name for a tab, and a screencast restart for the first frame Chrome leaves out. Manager stores the engine name in the tab snapshot, and the right-panel tooltip shows it."
+    },
+    {
+      "id": "renderer-profile",
+      "tests": [
+        "apps/desktop/src/jones/rendererProfile/RendererProfiler.test.ts",
+        "apps/server/src/jones/cli/settings.test.ts",
+        "apps/server/src/jones/performance/v2Workload.test.ts"
+      ],
+      "scope": "`t3 app profile` records a CPU profile of the running desktop app's main window over the existing owner-only app control socket. The desktop attaches Electron's in-process debugger for at most 60 seconds, always detaches it, and saves call frames and timings only to an owner-only file. The web build keeps function names when it minifies, because packaged apps ship no source maps. Opening a project with `t3 app` is unchanged. The shared `FeedbackReport.ts` command list names `t3 app profile`, so agent feedback can report on it."
+    },
+    {
+      "id": "preview-durable-downloads",
+      "tests": [
+        "apps/server/src/preview/ServerBrowser.test.ts",
+        "apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts",
+        "packages/shared/src/toolOutput.test.ts"
+      ],
+      "scope": "preview_save_download copies a finished server browser download into its thread's attachments, where it outlives the tab and the server, and preview_status gives each download an id and says which are running or failed. The Jones module owns the file checks, the copy and the unfinished list. ServerBrowser keeps small hooks that report a download's progress and pass the save through its existing ownership, human-control and queue rules. A new tool name, rather than a preview_act action, lets the attachment cleanup of deleted threads and step retention, which select stored files by tool name, treat a saved download like a recording. The status downloads list gains optional fields and makes path, sizeBytes and completedAt optional for unfinished entries. Nothing is saved automatically, and no stored event or table changes. The ServerBrowser cases stay in the upstream test because its fake browser is not exported."
+    },
+    {
+      "id": "native-client-build-limits",
+      "tests": ["scripts/mobile-native-client.test.ts"],
+      "scope": "Local native client builds use a third of the logical CPUs, between one and six jobs, at low priority. T3_NATIVE_CLIENT_JOBS cannot exceed six. xcodebuild also gets single-threaded whole-module Swift compiles, because Xcode sizes those by CPU count and ignores -jobs. The xcodebuild nested in the expo-modules-jsi script phase drops the environment, so a pnpm patch reads its cap (two jobs at most) from a build setting and leaves other builds unchanged. Gradle gets the same worker cap and a low-priority daemon. All heavy build commands start in runBuildTool. The cases stay in the upstream test because they run the upstream command path. Fingerprints, cache keys and output are unchanged."
+    },
+    {
+      "id": "bounded-start-reads",
+      "tests": [
+        "apps/server/src/jones/nativeCreation/NativeStartAdmission.test.ts",
+        "apps/server/src/jones/codexFailover/CodexFailover.test.ts"
+      ],
+      "scope": "The repeated provider-start check reads only the thread, run, attempt and provider thread it compares, and the Codex failover owner lookup reads the thread row and its one task before any provider threads. Authority decisions and failover ownership rules are unchanged. Tests count statements and returned rows on short and long histories."
     }
   ]
 }

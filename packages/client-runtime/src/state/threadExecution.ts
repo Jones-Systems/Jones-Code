@@ -14,6 +14,8 @@ import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   latestProviderTurnForAttempt,
+  ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE,
+  OrchestrationV2DispatchCommandError,
   orchestrationV2RunWorkStartedAt,
   WORKSPACE_MISSING_ERROR_CODE,
   type OrchestrationV2NotificationSource,
@@ -42,6 +44,7 @@ import {
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
 
 import {
   threadRuntimeIsActive,
@@ -56,6 +59,7 @@ import { commandDisplayText } from "../work-log/commandLabel.ts";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
 import { hasThreadProviderActivity } from "../jones/threadActivityLabel.ts";
 import { isProviderLimitNotice } from "../jones/providerLimitNotice.ts";
+import { remoteMatchNote } from "../jones/remoteMatchNote.ts";
 import { mSource, msg, plural, part, type Msg } from "gt-i18n";
 import { markedTextEnglish } from "../errors/translatable.ts";
 import type { M } from "gt-i18n";
@@ -869,12 +873,16 @@ export interface PendingBackgroundWorkItem {
   readonly childThreadId: ThreadId | undefined;
   /** Only the user can finish it, such as unlocking a phone; listed first. */
   readonly needsUserAction: boolean;
+  /** Why it still waits, when its own progress does not say so plainly. */
+  readonly note: string | null;
 }
 
 export interface PendingBackgroundWorkPresentation {
   readonly title: string;
   readonly items: ReadonlyArray<PendingBackgroundWorkItem>;
   readonly waiting: boolean;
+  /** The only item's note, for a line with room for one text. */
+  readonly note: string | null;
 }
 
 function joinWithAnd(parts: ReadonlyArray<string>, resolve: M): string {
@@ -1028,6 +1036,7 @@ export function presentPendingBackgroundWork(
             : label,
         childThreadId: task.kind === "subagent" ? task.childThreadId : undefined,
         needsUserAction: task.needsUserAction === true,
+        note: remoteMatchNote(task, resolve),
       };
     })
     // `map` returned a new array; Hermes has no `toSorted`.
@@ -1045,7 +1054,7 @@ export function presentPendingBackgroundWork(
         ? resolve(msg`Waiting · ${{ label: only.label }}`)
         : resolve(msg`Running · ${{ label: only.label }}`)
       : backgroundWorkSingleTitle(only.kind, waiting, resolve);
-    return { title, items, waiting };
+    return { title, items, waiting, note: only.note };
   }
   const counts = new Map<BackgroundWorkKind, number>();
   for (const item of items) counts.set(item.kind, (counts.get(item.kind) ?? 0) + 1);
@@ -1057,6 +1066,7 @@ export function presentPendingBackgroundWork(
     title: waiting ? resolve(msg`Waiting on ${{ groups }}`) : resolve(msg`Running ${{ groups }}`),
     items,
     waiting,
+    note: null,
   };
 }
 
@@ -1092,6 +1102,25 @@ export function splitPendingBackgroundWork(
       resolve,
     ),
   };
+}
+
+const isDispatchCommandError = Schema.is(OrchestrationV2DispatchCommandError);
+
+/** Whether the server rejected a command until the thread's background work is stopped. */
+export function isBackgroundWorkRefusal(error: unknown): boolean {
+  return (
+    isDispatchCommandError(error) && error.code === ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE
+  );
+}
+
+/** The latest run when background work refused it, which only Stop or the work's end clears. */
+export function backgroundWorkRefusedRunId(
+  thread: Pick<EnvironmentThreadShell, "latestRun" | "runtime"> | null,
+): RunId | null {
+  return thread?.runtime?.status === "failed" &&
+    thread.runtime.lastErrorCode === ORCHESTRATION_V2_BACKGROUND_WORK_RUNNING_CODE
+    ? (thread.latestRun?.runId ?? null)
+    : null;
 }
 
 function backgroundWorkSingleTitle(kind: BackgroundWorkKind, waiting: boolean, resolve: M): string {

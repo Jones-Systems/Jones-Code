@@ -216,6 +216,13 @@ export const JonesInstallPlanLaptopOperation = Schema.Struct({
     }),
   ),
   worker: Schema.optionalKey(Schema.Struct({ pid: Schema.Number, processGroup: Schema.Number })), // held-exit proof after restart
+  expectedCopy: Schema.optionalKey(
+    Schema.Struct({
+      handle: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+      artifactSha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+      installedGeneration: TrimmedNonEmptyString,
+    }),
+  ),
   result: Schema.optionalKey(
     Schema.Struct({
       status: Schema.Literals([

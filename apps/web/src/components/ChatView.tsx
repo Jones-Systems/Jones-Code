@@ -387,6 +387,7 @@ import {
   resolveProviderMentionSkillsForCwd,
   resolveProvidersForCwd,
 } from "@t3tools/client-runtime/providerSkills";
+import { usePausedWhileHeld } from "../state/threadUpdateHold";
 import { vcsEnvironment } from "../state/vcs";
 import {
   type EnvironmentPresentation,
@@ -497,10 +498,7 @@ import {
   latestProviderTurnTokenUsage,
   resumeCompactionAvailableAtMs,
 } from "@t3tools/client-runtime/state/context-window";
-import {
-  MOBILE_COMPOSER_VIEW_TRANSITION_NAME,
-  MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME,
-} from "./chat/draftHeroTransition";
+import { MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME } from "./chat/draftHeroTransition";
 import {
   buildLocalDraftThread,
   deriveCommittedServerUserMessageIds,
@@ -512,7 +510,6 @@ import {
   resolveThreadMetadataUpdateForNextTurn,
   resolveSendEnvMode,
   startNewThreadForProject,
-  codexArtifactTemplatePromptToAppend,
   shouldRefocusComposerOnWindowFocus,
   hasCompactableConversation,
 } from "./ChatView.logic";
@@ -565,7 +562,10 @@ const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
 ]);
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
 const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
-import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
+import {
+  codexArtifactTemplatePromptToAppend,
+  type CodexArtifactTemplate,
+} from "@t3tools/shared/codexArtifactTemplates";
 import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -824,7 +824,10 @@ export default function ChatView(props: ChatViewProps) {
     () => (syncingPrimaryThread ? holdBrowserTraceUploads() : undefined),
     [syncingPrimaryThread],
   );
-  const threadDetailLoading = threadSyncPhase === "loading";
+  const threadLoadError =
+    threadSyncPhase === "failed" && serverProjection === null ? threadSyncError : null;
+  // After a failed load the detail is still missing, and a send would treat the thread as empty.
+  const threadDetailLoading = threadSyncPhase === "loading" || threadLoadError !== null;
   const sendBlockedByThreadDetail =
     threadDetailLoading &&
     (serverThreadShell !== null ||
@@ -967,7 +970,7 @@ export default function ChatView(props: ChatViewProps) {
   const branchToolbarRef = useRef<BranchToolbarHandle>(null);
   const citeAssistantText = (
     citation: AssistantCitation,
-    sourceAnchor: AssistantCitationSourceAnchor,
+    sourceAnchor?: AssistantCitationSourceAnchor,
   ) => {
     const inserted = composerRef.current?.citeAssistantText(citation, sourceAnchor) ?? false;
     if (!inserted) {
@@ -2151,7 +2154,8 @@ export default function ChatView(props: ChatViewProps) {
   const threadWorkspace = { detailRef: routeThreadDetailRef, visit: workspaceVisit };
   const gitStatusQuery = {
     data: useThreadChatGitStatus(environmentId, gitStatusCwd, threadWorkspace),
-    refresh: useEnvironmentQueryRefresh(gitStatusAtom).refresh,
+    refresh: useEnvironmentQueryRefresh(usePausedWhileHeld(gitStatusAtom, routeThreadDetailRef))
+      .refresh,
   };
   // A checkout, reset or pull changes files without a workspace mutation, so Files also keys on
   // Git's HEAD commit, or on its branch from a server that does not send the commit.
@@ -3006,6 +3010,7 @@ export default function ChatView(props: ChatViewProps) {
     isServerThread && supportsThreadChecklists(serverConfig?.environment);
   const {
     activateRightPanelSurfaceStable,
+    addBrowserOrAgentTabStable,
     addChecklistSurfaceStable,
     addDeviceSurfaceStable,
     addDiffSurfaceStable,
@@ -3015,7 +3020,6 @@ export default function ChatView(props: ChatViewProps) {
     addSubagentsSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
-    createBrowserSurface,
     createBrowserSurfaceStable,
     duplicateBrowserSurfaceStable,
     keepFileSurfaceStable,
@@ -4317,6 +4321,8 @@ export default function ChatView(props: ChatViewProps) {
       originTitle={originLink?.title ?? null}
       originDescription={originLink?.description ?? null}
       onOpenOrigin={openOriginStable}
+      originThreadEnvironmentId={originRef?.environmentId}
+      originThreadId={originRef?.threadId}
       showHostStatus={!popout}
       rightPanelOpen={!popout && inlineRightPanelOwnsTitleBar}
       titlebarControlsElement={titlebarControlsElement}
@@ -4588,7 +4594,7 @@ export default function ChatView(props: ChatViewProps) {
                   footer={timelineFooter}
                   footerStatus={
                     shownThreadSyncPhase === null ? null : (
-                      <ThreadSyncStatus phase={shownThreadSyncPhase} />
+                      <ThreadSyncStatus phase={shownThreadSyncPhase} loadError={threadLoadError} />
                     )
                   }
                   listRef={legendListRef}
@@ -4705,12 +4711,12 @@ export default function ChatView(props: ChatViewProps) {
                   ) : null}
                   <div
                     ref={draftHeroComposerAnchorRef}
-                    className="relative z-10"
-                    style={
-                      forceExpandedMobileComposer
-                        ? { viewTransitionName: MOBILE_COMPOSER_VIEW_TRANSITION_NAME }
-                        : undefined
-                    }
+                    className={cn(
+                      "relative z-10",
+                      // Only while the transition runs: the name stops the glass inside from blurring.
+                      forceExpandedMobileComposer &&
+                        "in-data-[mobile-composer-route-transition=true]:[view-transition-name:t3-mobile-composer]",
+                    )}
                   >
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}
@@ -4847,12 +4853,14 @@ export default function ChatView(props: ChatViewProps) {
                                         : isRevertingCheckpoint
                                           ? gt`Rewinding conversation`
                                           : feedbackUploading
-                                            ? "Sending feedback"
-                                            : sendBlockedByThreadDetail
-                                              ? "Messages loading"
-                                              : worktreeSetupBlocksSend
-                                                ? gt`Preparing worktree`
-                                                : projectCloneSendBlockReason))
+                                            ? gt`Sending feedback`
+                                            : threadLoadError !== null
+                                              ? gt`Could not load conversation`
+                                              : sendBlockedByThreadDetail
+                                                ? gt`Messages loading`
+                                                : worktreeSetupBlocksSend
+                                                  ? gt`Preparing worktree`
+                                                  : projectCloneSendBlockReason))
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}
@@ -5303,7 +5311,7 @@ export default function ChatView(props: ChatViewProps) {
           onCloseAllSurfaces={closeAllRightPanelSurfacesStable}
           onMoveSurfaces={moveRightPanelSurfacesStable}
           onCopyFilePath={copyRightPanelFilePathStable}
-          onAddBrowser={() => createBrowserSurface()}
+          onAddBrowser={addBrowserOrAgentTabStable}
           onAddBrowserInProfile={createBrowserSurfaceStable}
           onDuplicateBrowser={duplicateBrowserSurfaceStable}
           onAddTerminal={addTerminalSurfaceStable}
@@ -5346,7 +5354,6 @@ export default function ChatView(props: ChatViewProps) {
       (parentPanel && scopedThreadKey(parentPanel.hostRef) !== activeThreadKey) ? null : (
         <ThreadFilePreviewDialogHost
           threadRef={activeThreadRef}
-          panelOnThreadPage={embedded}
           workspaceRoot={activeWorkspaceRoot}
           projectName={activeProject?.title ?? null}
           projectId={activeProject?.id}

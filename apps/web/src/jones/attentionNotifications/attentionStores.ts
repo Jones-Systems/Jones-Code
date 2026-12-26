@@ -9,8 +9,11 @@ import {
   type AnswerSurface,
   type AttentionFocusScope,
   type DismissedNotificationsStore,
+  initialDestructiveSelection,
+  type DestructiveBatchView,
+  type DestructiveSelection,
 } from "@t3tools/client-runtime/jones/attention-notifications";
-import { useEffect, useId, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 
 import { readLocalAnswerDraft } from "./answerDraftBridge";
 
@@ -21,6 +24,33 @@ let focusScope: AttentionFocusScope | null = null;
 /** The window's answer drafts, mirrored to the same app's other windows. */
 export function getAnswerDraftStore(): AnswerDraftStore {
   return (answerDrafts ??= createAnswerDraftStore({ readLocalDraft: readLocalAnswerDraft }));
+}
+
+/** A real hold uses the shared window store. Standalone cards keep their own local state. */
+export function useGuardDraft(batch: DestructiveBatchView, key: string | undefined) {
+  const store = getAnswerDraftStore();
+  const [initial, setLocal] = useState(() => ({
+    selection: initialDestructiveSelection(batch.items),
+    note: "",
+  }));
+  const saved = useSyncExternalStore(
+    store.subscribe,
+    () => (key === undefined ? undefined : store.get(key)?.guardDraft),
+    () => undefined,
+  );
+  const update = (patch: Partial<typeof initial>) => {
+    if (key === undefined) setLocal((current) => ({ ...current, ...patch }));
+    else store.setGuardDraft(key, patch, initial.selection);
+  };
+  return {
+    selection: saved?.selection ?? initial.selection,
+    note: saved?.note ?? initial.note,
+    setNote: (note: string) => update({ note }),
+    setSelection: (change: (current: DestructiveSelection) => DestructiveSelection) => {
+      const latest = key === undefined ? undefined : store.get(key)?.guardDraft?.selection;
+      update({ selection: change(latest ?? initial.selection) });
+    },
+  };
 }
 
 /** Requests hidden from the notification stack; the requests themselves stay pending. */
@@ -94,7 +124,7 @@ let draftsSnapshot: {
 } | null = null;
 
 /** Every draft by key, rebuilt only when the store changes so the snapshot stays stable. */
-function readDrafts(): ReadonlyMap<string, AnswerDraftEntry> {
+export function readDrafts(): ReadonlyMap<string, AnswerDraftEntry> {
   const store = getAnswerDraftStore();
   const version = store.version();
   if (

@@ -150,11 +150,22 @@ it.layer(layerTest)("ClaudeDriver evaluator capability", (it) => {
         expect(query).not.toHaveBeenCalled();
         expect(result.selection).toMatchObject({
           _tag: "Failure",
-          failure: { code: "no_verified_account" },
+          failure: {
+            code: "no_verified_account",
+            message: expect.stringMatching(
+              /claudeAgent: Usage access is off\..*Settings → Providers/,
+            ),
+          },
         });
         expect(result.preview).toMatchObject({
           eligible: false,
-          candidateDrops: [{ instanceId: instance.instanceId, reason: "identityUnverified" }],
+          candidateDrops: [
+            {
+              instanceId: instance.instanceId,
+              reason: "identityUnverified",
+              detail: "usageAccessOff",
+            },
+          ],
         });
         expect(result.advisory).not.toHaveProperty("routingStale");
         expect(refusal).toMatchObject({

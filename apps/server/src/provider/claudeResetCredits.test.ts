@@ -111,11 +111,10 @@ const decodeClaimBody = Schema.decodeEffect(ClaimBody);
 const consume = (client: HttpClient.HttpClient, ids = { grantId: "grant_a", requestId: "r-1" }) =>
   Effect.gen(function* () {
     const login = yield* writeLogin;
-    return yield* ClaudeResetCredits.consumeClaudeResetCredit({
-      ...login,
-      version: "2.1.0",
-      ...ids,
-    }).pipe(
+    return yield* ClaudeResetCredits.readClaudeResetAccount(login).pipe(
+      Effect.flatMap((account) =>
+        ClaudeResetCredits.consumeClaudeResetCredit({ account, version: "2.1.0", ...ids }),
+      ),
       Effect.provideService(HostProcess.Platform, "linux"),
       Effect.provideService(HttpClient.HttpClient, client),
       Effect.result,

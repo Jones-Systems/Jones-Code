@@ -1,4 +1,4 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useRef, useSyncExternalStore, use } from "react";
 import { useSyncExternalStoreWithSelector } from "use-sync-external-store/with-selector";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -50,7 +50,7 @@ import { primaryServerSettingsAtom, serverEnvironment } from "~/state/server";
 import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useTheme } from "./useTheme";
-import { type M, useMessages, msg } from "gt-react";
+import { getMessages, type M, useMessages, msg } from "gt-react";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 
@@ -231,6 +231,17 @@ export function persistClientSettingsPatch(
     console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} persist failed`, {
       operation: "persist",
       ...safeErrorLogAttributes(error),
+    });
+    // The control already shows the new value, so without a word it looks saved.
+    return getMessages().then((m) => {
+      toastManager.add({
+        id: "client-settings-not-saved",
+        type: "error",
+        title: m(msg("Setting not saved")),
+        description: m(
+          msg("This device could not store the change, so it will not last past a restart."),
+        ),
+      });
     });
   });
 }
@@ -460,7 +471,17 @@ export function useUpdateEnvironmentModelPreferences(environmentId: EnvironmentI
       });
       return;
     }
-    return save({ environmentId, input: { patch: prepared } });
+    const result = await save({ environmentId, input: { patch: prepared } });
+    if (AsyncResult.isFailure(result) && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: m(msg("Model preferences not saved")),
+        description:
+          error instanceof Error ? (errorDisplayMessage(error, m) ?? error.message) : undefined,
+      });
+    }
+    return result;
   };
 }
 

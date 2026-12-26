@@ -121,11 +121,6 @@ export async function revalidateDispatcherPreamble(
   }
   const request = readOrchestratorRequest(target.text);
   return request
-    ? orchestratorRequest(
-        request.text,
-        request.id,
-        undefined,
-        recoverOrchestratorAnswerReply(target.text),
-      )
+    ? orchestratorRequest(request.text, request.id, recoverOrchestratorAnswerReply(target.text))
     : target.text;
 }

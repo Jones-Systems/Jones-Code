@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
    migrate them to Story or real in-memory layers before adding cases. */
 import * as ThreadMetadataReads from "../../../jones/orchestration/threadMetadataReads.ts";
+import * as SettlementOrigins from "../../../jones/settlementOrigins/SettlementOrigins.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
@@ -409,6 +410,7 @@ const makeControlToolkit = (
     > = [];
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
+      Layer.mock(SettlementOrigins.SettlementOrigins)({}),
       Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({}),
       Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
       Layer.mock(ThreadSearch.ThreadSearch)({}),

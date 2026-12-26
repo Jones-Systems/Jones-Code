@@ -1,3 +1,7 @@
+import {
+  ReviewPartlyPostedError,
+  replayReview,
+} from "@t3tools/source-control-core/jones/reviewReplay";
 import { isCommitSha } from "@t3tools/source-control-core/server/pullRequestUtils";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -117,7 +121,12 @@ export type BitbucketPullRequestApiError =
   | BitbucketPullRequestReadError
   | BitbucketViewerUnavailableError
   | BitbucketRepositoryUnsupportedError
-  | BitbucketDiffCommitError;
+  | BitbucketDiffCommitError
+  | ReviewPartlyPostedError;
+
+const decodePostedComment = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id: Schema.Int })),
+);
 
 function isRepositoryPermissionUnavailableError(error: BitbucketPullRequestApiError): boolean {
   return (
@@ -175,8 +184,8 @@ export class BitbucketPullRequestApi extends Context.Service<
       readonly limit: number;
       readonly query?: string | undefined;
       readonly cursor?: ProviderListCursor | undefined;
-      /** Matched against the login a row shows, which is the nickname or else the display name. */
-      readonly author?: string | undefined;
+      /** Narrows to pull requests the signed-in account wrote or is a reviewer on. */
+      readonly viewerAs?: "author" | "reviewer" | undefined;
       readonly draft?: boolean | undefined;
     }) => Effect.Effect<BitbucketPullRequestBatch, BitbucketPullRequestApiError>;
 
@@ -358,9 +367,10 @@ function searchFilter(query: string): string {
   return `(title ~ "${literal}" OR description ~ "${literal}")`;
 }
 
-function authorFilter(login: string): string {
-  const literal = filterLiteral(login);
-  return `(author.nickname = "${literal}" OR author.display_name = "${literal}")`;
+// Bitbucket cannot filter on `display_name`, and `nickname` matches only the signed-in account.
+function viewerFilter(role: "author" | "reviewer", account: string): string {
+  const field = account.startsWith("{") ? "uuid" : "account_id";
+  return `${role === "author" ? "author" : "reviewers"}.${field} = "${filterLiteral(account)}"`;
 }
 
 /**
@@ -801,28 +811,33 @@ export const make = Effect.gen(function* () {
     }),
 
     listPullRequests: Effect.fn("BitbucketPullRequestApi.listPullRequests")(function (input) {
-      return withRepository(input.repository, (path) => {
-        const search = input.query?.trim() ?? "";
-        // Exclude already-sent IDs in the boundary millisecond before applying the page limit.
-        const predicates = [
-          ...(search.length === 0 ? [] : [searchFilter(search)]),
-          ...(input.author === undefined ? [] : [authorFilter(input.author)]),
-          ...(input.draft === undefined ? [] : [`draft = ${input.draft}`]),
-          ...(input.cursor === undefined ? [] : [updatedBeforeFilter(input.cursor.updatedBefore)]),
-          ...(input.cursor?.seenAt ?? []).map((number) => `id != ${number}`),
-        ];
-        return listPage({
-          // Listings omit reviewers needed by `viewerReviewRequested`.
-          url: `${path}/pullrequests?${stateParams(input.state)
-            .map((state) => `state=${state}`)
-            .join("&")}&pagelen=${MAX_PAGE_SIZE}&sort=-updated_on&fields=%2Bvalues.reviewers${
-            predicates.length === 0 ? "" : `&q=${encodeURIComponent(predicates.join(" AND "))}`
-          }`,
-          limit: input.limit,
-          page: 1,
-          collected: [],
-        });
-      });
+      return withRepository(input.repository, (path) =>
+        Effect.gen(function* () {
+          const viewerAs = input.viewerAs;
+          const search = input.query?.trim() ?? "";
+          // Exclude already-sent IDs in the boundary millisecond before applying the page limit.
+          const predicates = [
+            ...(viewerAs === undefined ? [] : [viewerFilter(viewerAs, yield* viewerAccount)]),
+            ...(search.length === 0 ? [] : [searchFilter(search)]),
+            ...(input.draft === undefined ? [] : [`draft = ${input.draft}`]),
+            ...(input.cursor === undefined
+              ? []
+              : [updatedBeforeFilter(input.cursor.updatedBefore)]),
+            ...(input.cursor?.seenAt ?? []).map((number) => `id != ${number}`),
+          ];
+          return yield* listPage({
+            // Listings omit reviewers needed by `viewerReviewRequested`.
+            url: `${path}/pullrequests?${stateParams(input.state)
+              .map((state) => `state=${state}`)
+              .join("&")}&pagelen=${MAX_PAGE_SIZE}&sort=-updated_on&fields=%2Bvalues.reviewers${
+              predicates.length === 0 ? "" : `&q=${encodeURIComponent(predicates.join(" AND "))}`
+            }`,
+            limit: input.limit,
+            page: 1,
+            collected: [],
+          });
+        }),
+      );
     }),
 
     getPullRequest: Effect.fn("BitbucketPullRequestApi.getPullRequest")(function (input) {
@@ -1113,42 +1128,52 @@ export const make = Effect.gen(function* () {
     }),
 
     submitReview: Effect.fn("BitbucketPullRequestApi.submitReview")(function (input) {
-      return withRepository(input.repository, (path) =>
-        Effect.gen(function* () {
-          const pullRequest = `${path}/pullrequests/${input.number}`;
-          // A partially failed review must not leave an approval.
-          yield* Effect.forEach(
-            input.comments,
-            (comment) =>
-              bitbucket.request({
-                method: "POST",
-                url: `${pullRequest}/comments`,
-                body: JSON.stringify({
-                  content: { raw: comment.body },
-                  inline: {
-                    path: comment.path,
-                    ...bitbucketReviewPosition(comment.position),
-                  },
-                }),
-              }),
-            { discard: true },
-          );
-          if (input.body.trim().length > 0) {
-            yield* bitbucket.request({
-              method: "POST",
-              url: `${pullRequest}/comments`,
+      return withRepository(input.repository, (path) => {
+        const pullRequest = `${path}/pullrequests/${input.number}`;
+        return replayReview({
+          host: "Bitbucket",
+          post: Effect.fnUntraced(function* (posted) {
+            const postComment = (body: string) =>
+              bitbucket.request({ method: "POST", url: `${pullRequest}/comments`, body }).pipe(
+                Effect.map((answer) =>
+                  posted(
+                    Option.match(decodePostedComment(answer.body), {
+                      onNone: () => null,
+                      onSome: ({ id }) => id,
+                    }),
+                  ),
+                ),
+              );
+            // A partially failed review must not leave an approval.
+            yield* Effect.forEach(
+              input.comments,
+              (comment) =>
+                postComment(
+                  JSON.stringify({
+                    content: { raw: comment.body },
+                    inline: {
+                      path: comment.path,
+                      ...bitbucketReviewPosition(comment.position),
+                    },
+                  }),
+                ),
+              { discard: true },
+            );
+            if (input.body.trim().length > 0) {
               // oxlint-disable-next-line effecttsgo/global-json-in-effect -- serializes a fixed literal request body from an already typed string
-              body: JSON.stringify({ content: { raw: input.body } }),
-            });
-          }
-          if (input.verdict === "approve") {
-            yield* bitbucket.request({ method: "POST", url: `${pullRequest}/approve` });
-          }
-          if (input.verdict === "request-changes") {
-            yield* bitbucket.request({ method: "POST", url: `${pullRequest}/request-changes` });
-          }
-        }),
-      );
+              yield* postComment(JSON.stringify({ content: { raw: input.body } }));
+            }
+            if (input.verdict === "approve") {
+              yield* bitbucket.request({ method: "POST", url: `${pullRequest}/approve` });
+            }
+            if (input.verdict === "request-changes") {
+              yield* bitbucket.request({ method: "POST", url: `${pullRequest}/request-changes` });
+            }
+          }),
+          remove: (id) =>
+            bitbucket.request({ method: "DELETE", url: `${pullRequest}/comments/${id}` }),
+        });
+      });
     }),
 
     replyToComment: Effect.fn("BitbucketPullRequestApi.replyToComment")(function (input) {

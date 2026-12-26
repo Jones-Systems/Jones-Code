@@ -259,6 +259,7 @@ export function fromRunner(
     return {
       title: yield* generatedThreadTitle(generated.title),
       ...(generated.needsRefinement === true ? { needsRefinement: true } : {}),
+      ...("declined" in generated && generated.declined ? { declined: true } : {}),
       ...(input.titleAssessment ? { assessment: threadTitleVerdict(generated) } : {}),
     };
   });

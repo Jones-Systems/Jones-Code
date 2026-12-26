@@ -191,7 +191,7 @@ export interface ClaudeAgentSdkQueryOpenInput {
   /** Jones: an Auto account selection proves the running CLI's account before any turn. */
   readonly verifyAutoAccount?: (
     account: Awaited<ReturnType<ClaudeQuery["initializationResult"]>>["account"] | undefined,
-  ) => Effect.Effect<boolean>;
+  ) => Effect.Effect<boolean, ClaudeAgentSdkQueryRunnerError>;
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
 }
@@ -294,7 +294,8 @@ export class ClaudeAgentSdkQueryRunnerError extends Schema.TaggedError<ClaudeAge
 
 export interface ClaudeAgentSdkSessionForkInput {
   readonly sessionId: string;
-  readonly options: ForkSessionOptions;
+  /** `readHead: false` skips reading the whole copy back for its `headMessageId`. */
+  readonly options: ForkSessionOptions & { readonly readHead?: boolean };
   readonly environment: NodeJS.ProcessEnv;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];

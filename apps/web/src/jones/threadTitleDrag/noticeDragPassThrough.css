@@ -1,0 +1,5 @@
+/* Toast content turns pointer events back on for itself, so its descendants need the rule too. */
+html[data-thread-notice-drag] [data-slot="toast-viewport"],
+html[data-thread-notice-drag] [data-slot="toast-viewport"] * {
+  pointer-events: none !important;
+}

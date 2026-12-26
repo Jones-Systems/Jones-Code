@@ -261,6 +261,55 @@ it("finishes an interrupted completed restore buffer by rename and cleans only a
   });
 });
 
+it("finishes a rollback whose every journal write was cut off once", async () => {
+  await fixture(async (base, database) => {
+    const backup = NodePath.join(base, "runtime", "db-backup", "test-update");
+    await NodeFSP.mkdir(backup, { recursive: true, mode: 0o700 });
+    await NodeFSP.writeFile(NodePath.join(backup, "database"), "previous-database");
+    await NodeFSP.writeFile(database, "failed-trial-database");
+    // Power loss or a full disk leaves the file created and nothing in it.
+    const originalOpen = NodeFSP.open;
+    const cutOff = new Set<string>();
+    const open = vi.spyOn(NodeFSP, "open").mockImplementation(async (...args) => {
+      const handle = await originalOpen(...args);
+      const file = String(args[0]);
+      if (args[1] !== "wx" || !file.includes(".json") || cutOff.has(file)) return handle;
+      cutOff.add(file);
+      return new Proxy(handle, {
+        get(target, property) {
+          if (property === "writeFile")
+            return async () => {
+              throw Object.assign(new Error("synthetic full disk"), { code: "ENOSPC" });
+            };
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    });
+    const failures: unknown[] = [];
+    try {
+      // The service manager restarts the launcher, which resumes the same rollback.
+      for (let start = 0; start < 6; start++) {
+        try {
+          await retainQualifiedAdvancedState(base, database, backup);
+          await restoreQualifiedBackupFile(NodePath.join(backup, "database"), database);
+          break;
+        } catch (cause) {
+          failures.push((cause as NodeJS.ErrnoException).code ?? cause);
+        }
+      }
+    } finally {
+      open.mockRestore();
+    }
+    assert.deepEqual(failures, ["ENOSPC", "ENOSPC", "ENOSPC", "ENOSPC"]);
+    assert.equal(await NodeFSP.readFile(database, "utf8"), "previous-database");
+    assert.equal(
+      await NodeFSP.readFile(NodePath.join(backup, "advanced-state", "database"), "utf8"),
+      "failed-trial-database",
+    );
+  });
+});
+
 it("preserves a restore buffer whose durable ownership is unknown", async () => {
   await fixture(async (base, database) => {
     const backup = NodePath.join(base, "runtime", "db-backup", "test-update");
@@ -1509,5 +1558,46 @@ it("recovery inspection counts only the database pair and required settings, wit
     assert.isTrue(first.firstInstall);
     assert.equal(first.bytes, 0);
     assert.equal(first.clone.status, "unknown");
+  });
+});
+
+it("removes only its partial .restore-<hash> file on ENOSPC without touching backup or live database", async () => {
+  await fixture(async (base, database) => {
+    const backup = NodePath.join(base, "runtime", "db-backup", "test-update");
+    await NodeFSP.mkdir(backup, { recursive: true, mode: 0o700 });
+    const source = NodePath.join(backup, "database");
+    await NodeFSP.writeFile(source, "previous-database");
+    await NodeFSP.writeFile(database, "trial-database");
+    const sibling = `${database}.keep`;
+    await NodeFSP.writeFile(sibling, "unrelated");
+    const identity = NodeCrypto.createHash("sha256").update(source).digest("hex").slice(0, 16);
+    const temporary = `${database}.restore-${identity}`;
+
+    const fullDiskAdapter: QualifiedBackupAdapter = {
+      availableBytes: async () => 1024 * 1024 * 1024,
+      copyFile: async (_from, to, flags) => {
+        if (flags & NodeFS.constants.COPYFILE_FICLONE_FORCE) {
+          throw Object.assign(new Error("clone unsupported"), { code: "ENOTSUP" });
+        }
+        // Simulate a non-Linux copyFile that writes partial bytes before hitting ENOSPC.
+        await NodeFSP.writeFile(to, "partial-", { flag: "wx" });
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      },
+    };
+
+    await NodeAssert.rejects(restoreQualifiedBackupFile(source, database, fullDiskAdapter), {
+      code: "ENOSPC",
+    });
+    await NodeAssert.rejects(NodeFSP.access(temporary));
+    assert.equal(await NodeFSP.readFile(source, "utf8"), "previous-database");
+    assert.equal(await NodeFSP.readFile(database, "utf8"), "trial-database");
+    assert.equal(await NodeFSP.readFile(sibling, "utf8"), "unrelated");
+
+    // Once space returns, retrying the same restore succeeds cleanly.
+    await restoreQualifiedBackupFile(source, database);
+    await NodeAssert.rejects(NodeFSP.access(temporary));
+    assert.equal(await NodeFSP.readFile(database, "utf8"), "previous-database");
+    assert.equal(await NodeFSP.readFile(source, "utf8"), "previous-database");
+    assert.equal(await NodeFSP.readFile(sibling, "utf8"), "unrelated");
   });
 });

@@ -1,4 +1,4 @@
-import { MessageId } from "@t3tools/contracts/baseSchemas";
+import { MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
 import {
   type IngressChannel,
   IngressProvenance,
@@ -6,6 +6,7 @@ import {
   type MessageOrigin,
   ingressTrustTierRank,
 } from "@t3tools/contracts/jones/ingressProvenance";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -15,6 +16,7 @@ import type { IngressPrincipalKind } from "./principal.ts";
 const ProvenanceJson = Schema.fromJsonString(IngressProvenance);
 const decodeProvenance = Schema.decodeEffect(ProvenanceJson);
 const encodeProvenance = Schema.encodeEffect(ProvenanceJson);
+const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 export interface IngressRow {
   /** The queue command, or a seed key such as `scheduled-task:<id>`. */
@@ -147,6 +149,33 @@ export const readRunLineage = Effect.fn("IngressProvenanceStore.readRunLineage")
     FROM jones_run_lineage WHERE run_id = ${runId}
   `;
   return row;
+});
+
+/**
+ * The channel each run's instruction came in by, in the order `lineageForRun` looks: the lineage
+ * recorded for the run, then its message's ingress, then the seed of the task that sent it.
+ */
+export const readRunChannels = Effect.fn("IngressProvenanceStore.readRunChannels")(function* (
+  runIds: ReadonlyArray<RunId>,
+  taskSeedPrefix: string,
+) {
+  if (runIds.length === 0) return new Map<RunId, IngressChannel>();
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ runId: RunId; channel: IngressChannel | null }>`
+    SELECT asked.value AS runId, COALESCE(
+      (SELECT channel FROM jones_run_lineage WHERE run_id = asked.value),
+      (SELECT channel FROM jones_ingress_provenance
+        WHERE message_id = json_extract(run.payload_json, '$.userMessageId')
+        ORDER BY recorded_at ASC, command_id ASC LIMIT 1),
+      (SELECT seed.channel FROM orchestration_v2_projection_messages message
+        JOIN jones_ingress_provenance seed
+          ON seed.command_id = ${taskSeedPrefix} || json_extract(message.payload_json, '$.scheduledTaskId')
+        WHERE message.message_id = json_extract(run.payload_json, '$.userMessageId'))
+    ) AS channel
+    FROM json_each(${encodeIds(runIds)}) asked
+    LEFT JOIN orchestration_v2_projection_runs run ON run.run_id = asked.value
+  `.pipe(NodeSqliteClient.readOnly);
+  return new Map(rows.flatMap((row) => (row.channel === null ? [] : [[row.runId, row.channel]])));
 });
 
 /**

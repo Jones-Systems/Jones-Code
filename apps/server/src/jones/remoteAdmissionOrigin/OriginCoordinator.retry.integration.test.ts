@@ -31,6 +31,7 @@ import * as Bindings from "./OriginPeerBindings.ts";
 import * as Delivery from "./OriginDelivery.ts";
 import {
   admitOriginWake,
+  encodeIntent,
   intent,
   makeOriginStore,
   returnBinding,
@@ -686,6 +687,146 @@ const regression = (
       expect(yield* sql`SELECT * FROM jones_remote_admission_observation_acks`).toHaveLength(1);
     }
   }).pipe(Effect.scoped, Effect.provide(memory(recovery !== "stopped-before-discovery")));
+
+it.effect.each(["running", "completed", "denied"] as const)(
+  "a held launch (%s) wakes its caller once for the exact initial run or denial",
+  (outcome) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeOriginStore(sql);
+      const row = (yield* store.get("root"))!;
+      const { inlineReply: _, ...original } = intent(row);
+      yield* sql`UPDATE jones_remote_origin_observations
+        SET state='pending', terminal_at=NULL, intent_json=${encodeIntent({ ...original, notifyOnCompletion: true })}
+        WHERE observation_key='root'`;
+      yield* store.observeAdmission(
+        "root",
+        {
+          id: "root-admission",
+          bindingDigest: "a".repeat(64),
+          status: "held",
+        },
+        timestamp,
+      );
+      yield* store.observeAdmission(
+        "root",
+        {
+          id: "root-admission",
+          bindingDigest: "a".repeat(64),
+          status: outcome === "denied" ? "denied" : "dispatched",
+        },
+        timestamp,
+      );
+      yield* store.resolve(
+        "root",
+        outcome === "denied"
+          ? {
+              ...launchResult,
+              outcome: "refused",
+              threadId: null,
+              stages: { ...launchResult.stages, creation: "refused", initialMessage: "none" },
+            }
+          : {
+              ...launchResult,
+              stages: { ...launchResult.stages, initialMessage: "accepted" },
+            },
+        "root-admission",
+        timestamp,
+      );
+
+      const finished = yield* Deferred.make<void>();
+      const waiting = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      const calls: string[] = [];
+      const notices: { summary: string; outcome?: string }[] = [];
+      const layer = Coordinator.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(Delivery.OriginDelivery)({ isSending: () => false }),
+            Layer.mock(Bindings.OriginPeerBindings)({ current: () => Effect.succeed(peer) }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (input) =>
+                Effect.gen(function* () {
+                  calls.push(input.tool);
+                  expect(input.expectedGeneration).toBe(peer.generation);
+                  expect(input.arguments.threadId).toBe(launchResult.threadId);
+                  if (input.tool === "t3_thread_read") {
+                    const item = {
+                      visibility: "local",
+                      sourceThreadId: launchResult.threadId,
+                      type: "user_message",
+                    };
+                    return {
+                      thread: { threadId: launchResult.threadId },
+                      items: [
+                        { ...item, messageId: "later-message", runId: "later-run" },
+                        { ...item, messageId: launchResult.threadId, runId: "initial-run" },
+                      ],
+                    } as unknown as typeof input.success.Type;
+                  }
+                  expect(input.tool).toBe("t3_thread_wait");
+                  expect(input.arguments.runId).toBe("initial-run");
+                  yield* Deferred.succeed(waiting, undefined);
+                  if (outcome === "running") yield* Deferred.await(finished);
+                  return {
+                    threadId: launchResult.threadId,
+                    runId: "initial-run",
+                    timedOut: false,
+                    status: "completed",
+                  } as unknown as typeof input.success.Type;
+                }),
+            }),
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              ...unusedCorePorts(),
+              dispatch: (command) =>
+                Effect.gen(function* () {
+                  const commit = yield* DependencyWakeCommit;
+                  if (!commit || !("kind" in commit) || commit.kind !== "remote_admission_origin")
+                    return yield* Effect.die("Missing origin wake commit");
+                  if (command.type !== "message.dispatch")
+                    return yield* Effect.die("Unexpected command");
+                  if (command.notification) notices.push(command.notification);
+                  yield* sql
+                    .withTransaction(
+                      sql`INSERT INTO synthetic_wake_receipts VALUES (${command.commandId},${commit.messageId})`.pipe(
+                        Effect.andThen(admitOriginWake(sql, commit)),
+                      ),
+                    )
+                    .pipe(Effect.orDie);
+                  yield* Deferred.succeed(delivered, undefined);
+                  return { sequence: 1, storedEvents: [] };
+                }),
+            }),
+            Layer.succeed(
+              SecureRandom.SecureRandom,
+              SecureRandom.make((size) => new Uint8Array(size).fill(7)),
+            ),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const coordinator = yield* Coordinator.OriginCoordinator;
+        yield* coordinator.reconcile(new Map());
+        if (outcome === "running") {
+          expect(yield* Deferred.isDone(waiting)).toBe(true);
+          expect(yield* Deferred.isDone(delivered)).toBe(false);
+          yield* coordinator.reconcile(new Map());
+          yield* Deferred.succeed(finished, undefined);
+        }
+        yield* Deferred.await(delivered);
+        yield* coordinator.reconcile(new Map());
+        expect(calls).toEqual(outcome === "denied" ? [] : ["t3_thread_read", "t3_thread_wait"]);
+        expect(notices).toMatchObject([
+          {
+            summary:
+              outcome === "denied" ? "Linked launch result: refused" : "Launched thread completed",
+            outcome: outcome === "denied" ? "failed" : "completed",
+          },
+        ]);
+        expect(yield* sql`SELECT * FROM synthetic_wake_receipts`).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(memory(false))),
+);
 
 it.effect.each(["claimed", "completed"] as const)(
   "reconciles a lost accepted registration after %s and origin restart without discovery",

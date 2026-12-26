@@ -4,7 +4,7 @@ A requested model is routing intent. An observed model describes native evidence
 from the process that serves a particular conversation. Keep them separate even
 when their values happen to match. Neither provider settings, authentication
 metadata nor a model catalog establishes observed backend, model, account or tier.
-The [identity contract](../../packages/contracts/src/providerRuntimeIdentity.ts)
+The [identity contract](../../packages/contracts/src/jones/providerRuntimeIdentity.ts)
 uses unknown and unavailable states so missing evidence stays visible.
 
 Identity belongs to a provider thread, not a shared session. One Codex app-server

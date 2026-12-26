@@ -22,32 +22,11 @@ export const openDeviceMediaTunnel = DesktopIpc.makeIpcMethod({
       });
     }
     const tunnels = yield* DesktopDeviceMediaTunnel.DesktopDeviceMediaTunnel;
-    let disposed = false;
-    return yield* tunnels.open(input, renderer.id, {
-      isDisposed: () => disposed || renderer.isDestroyed(),
-      subscribe: (dispose) => {
-        const stop = () => {
-          disposed = true;
-          dispose();
-        };
-        const navigate = (
-          _event: Electron.Event,
-          _url: string,
-          _isInPlace: boolean,
-          isMainFrame: boolean,
-        ) => {
-          if (isMainFrame) stop();
-        };
-        renderer.once("destroyed", stop);
-        renderer.once("render-process-gone", stop);
-        renderer.on("did-start-navigation", navigate);
-        return () => {
-          renderer.removeListener("destroyed", stop);
-          renderer.removeListener("render-process-gone", stop);
-          renderer.removeListener("did-start-navigation", navigate);
-        };
-      },
-    });
+    return yield* tunnels.open(
+      input,
+      renderer.id,
+      DesktopDeviceMediaTunnel.rendererLifetime(renderer),
+    );
   }),
 });
 

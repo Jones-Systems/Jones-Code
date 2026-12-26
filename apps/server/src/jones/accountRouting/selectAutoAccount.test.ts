@@ -48,6 +48,8 @@ import {
   registerFamilyAdapter,
   type AccountObservation,
   type FamilyAdapter,
+  noAccountMessage,
+  type AccountDropReason,
 } from "./accountObservation.ts";
 import { observeAntigravityAccount } from "./antigravityEvidence.ts";
 import {
@@ -1150,7 +1152,7 @@ const orderedRule = (accounts: ReadonlyArray<string>) =>
   }) as const;
 
 it.effect(
-  "routes fleet Claude by attested identity, skips reactive blocks, and expires the attestation",
+  "routes fleet Claude without an attestation, skips reactive blocks, and vetoes paid aliases",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -1175,8 +1177,6 @@ it.effect(
         billingSafetyAttestations: [attestation],
       } as const;
       yield* store.save(policy, 0, 0);
-      assert.isTrue(yield* store.hasClaudeBillingAttestation(fleetKey));
-      assert.isFalse(yield* store.hasClaudeBillingAttestation(standardKey));
       assert.deepEqual((yield* store.read(family, 0))?.policy.billingSafetyAttestations, [
         attestation,
       ]);
@@ -1237,10 +1237,6 @@ it.effect(
           attestationAllowed: false,
         }),
         { id: "claude_unverified", observe: Effect.undefined },
-        candidate("claude_other", "different-identity", eligible, {
-          status: "unknown",
-          attestationAllowed: true,
-        }),
       ]) {
         const error = yield* fail(select([unsafe]));
         assert.equal(error.code, "no_verified_account");
@@ -1264,13 +1260,22 @@ it.effect(
       );
       assert.equal((yield* select([standard, fleet, third])).binding.instanceId, third.id);
 
+      // The saved attestation expires. It never decided anything, so nothing changes.
       yield* TestClock.adjust("7 seconds");
-      assert.isFalse(yield* store.hasClaudeBillingAttestation(fleetKey));
-      const expired = yield* fail(select([fleet]));
-      assert.equal(expired.code, "no_verified_account");
-      assert.equal(expired.reason, "billing_unverifiable");
-      assert.include(expired.message, "current owner attestation");
-      assert.notInclude(expired.message, "select an account explicitly");
+      assert.equal((yield* select([fleet])).binding.instanceId, fleet.id);
+      const unread = yield* fail(
+        select([
+          candidate("claude_failed", "fleet-identity", eligible, {
+            status: "unknown",
+            attestationAllowed: false,
+          }),
+        ]),
+      );
+      assert.equal(unread.reason, "billing_unverifiable");
+      for (const { message } of [unread, paidError]) {
+        assert.match(message, /select a specific Claude account/i);
+        assert.notMatch(message, /attest|owner/i);
+      }
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
@@ -1550,7 +1555,7 @@ it.effect.each(["modeUnsupported", "modelUnsupported"] as const)(
 );
 
 it.effect(
-  "diagnoses dropped Claude candidates and writes only fresh account-bound attestations",
+  "diagnoses dropped Claude candidates and still accepts account-bound attestations",
   () => {
     const family = "claudeAgent";
     const candidate = (
@@ -1583,14 +1588,15 @@ it.effect(
         rpc[WS_METHODS.serverPreviewAccountRouting]({ family, projectId, model });
       const update = rpc[WS_METHODS.serverUpdateAccountRoutingPolicy];
       const initial = yield* preview();
-      assert.isFalse(initial.eligible);
+      assert.equal(initial.selectedInstanceId, "claude_fleet");
+      // Older clients offer to attest any row that allows it, so no row does.
+      assert.isFalse(initial.billingSafety?.some((row) => row.attestationAllowed));
       assert.sameDeepMembers(initial.candidateDrops ?? [], [
-        { instanceId: "claude_missing", reason: "identityMissing" },
-        { instanceId: "claude_settings", reason: "settingsOverride" },
-        { instanceId: "claude_probe", reason: "probeError" },
-        { instanceId: "claude_model", reason: "modelUnsupported" },
-        { instanceId: "claude_fleet", reason: "billingSafetyUnverified" },
-        { instanceId: "claude_paid", reason: "paidUsageEnabled" },
+        { instanceId: ProviderInstanceId.make("claude_missing"), reason: "identityMissing" },
+        { instanceId: ProviderInstanceId.make("claude_settings"), reason: "settingsOverride" },
+        { instanceId: ProviderInstanceId.make("claude_probe"), reason: "probeError" },
+        { instanceId: ProviderInstanceId.make("claude_model"), reason: "modelUnsupported" },
+        { instanceId: ProviderInstanceId.make("claude_paid"), reason: "paidUsageEnabled" },
       ]);
       const accountKey = accountIdentityDigest(family, "claude_fleet");
       const change = {
@@ -1628,10 +1634,34 @@ it.effect(
         action: { type: "revokeAttestation", accountKey },
       });
       assert.deepEqual(revoked.policy?.billingSafetyAttestations, []);
-      assert.isFalse((yield* preview()).eligible);
+      assert.equal((yield* preview()).selectedInstanceId, "claude_fleet");
     }).pipe(Effect.provide(layer));
   },
 );
+
+it("says why each account was dropped and what to try before anyone signs in", () => {
+  const drop = (id: string, reason: AccountDropReason) => ({
+    instanceId: ProviderInstanceId.make(id),
+    reason,
+  });
+  const intro = "Auto account routing could not use any account for this model and launch mode.";
+  assert.equal(
+    noAccountMessage([
+      drop("claude_a", "probeError"),
+      drop("claude_b", "modelUnsupported"),
+      drop("claude_c", "identityMissing"),
+    ]),
+    `${intro} claude_a: its provider did not answer the check; claude_b: it cannot run this model with these options; claude_c: no saved sign-in was found. Retry the launch, or choose a model and options an account supports, or select a specific account. Sign in only if that also fails.`,
+  );
+  assert.equal(
+    noAccountMessage([drop("claude_a", "usageAccessOff")]),
+    `${intro} claude_a: Usage access is off. Select a specific account. Auto needs Usage access, which the owner turns on in Settings → Providers.`,
+  );
+  assert.equal(
+    noAccountMessage([]),
+    `${intro} No enabled account remains after project settings and exclusions. Select a specific account.`,
+  );
+});
 
 it.effect("reports a timed-out candidate without previewing an unverified launch", () =>
   Effect.gen(function* () {
@@ -1643,7 +1673,7 @@ it.effect("reports a timed-out candidate without previewing an unverified launch
     const preview = yield* Fiber.join(checking);
     assert.isFalse(preview.eligible);
     assert.deepEqual(preview.candidateDrops, [
-      { instanceId: "codex_late", reason: "probeTimeout" },
+      { instanceId: ProviderInstanceId.make("codex_late"), reason: "probeTimeout" },
     ]);
   }).pipe(
     Effect.provide(

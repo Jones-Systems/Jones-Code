@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";
@@ -18,6 +19,8 @@ import * as Threads from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Sessions from "../../../orchestration-v2/ProviderSessionManager.ts";
 import { RecordedAppThreadJson, RecordedRunJson } from "../../../orchestration-v2/RecordedTypes.ts";
 import migration from "../../persistence/Migrations/134_JonesGoalContinuity.ts";
+import { continuityAdmissionRefusal, continuityRecoveryCapability } from "./admission.ts";
+import { makeCodexRecovery } from "./CodexRecovery.ts";
 import * as Store from "./GoalContinuityStore.ts";
 import * as Continuity from "./GoalContinuity.ts";
 import { canonicalJson, continuityDigest, snapshotRef } from "./model.ts";
@@ -217,6 +220,7 @@ function applied(
     throw new Error("Expected applied receipt");
   return result.receipt.result.snapshot;
 }
+const capability = continuityRecoveryCapability(owner.driver, true);
 const start = Effect.gen(function* () {
   const service = yield* Continuity.GoalContinuity;
   const caller = yield* service.authorize(owner.threadId);
@@ -240,7 +244,10 @@ const boundary = (): RecoveryBoundary => ({
   }).origin,
   point: { type: "compaction", nativeTurnId: "synthetic-turn", itemId: "synthetic-compaction" },
 });
-const dispatch = (service: Continuity.GoalContinuity["Service"], captured: RecoveryBoundary) =>
+const pendingDelivery = (
+  service: Continuity.GoalContinuity["Service"],
+  captured: RecoveryBoundary,
+) =>
   Effect.gen(function* () {
     yield* service.recordRecoveryTransition(captured, { type: "started", eventId: "start-event" });
     const completed = yield* service.recordRecoveryTransition(captured, {
@@ -251,14 +258,16 @@ const dispatch = (service: Continuity.GoalContinuity["Service"], captured: Recov
       throw new Error("Expected pending ticket");
     const projection = yield* service.prepareRecovery(captured);
     if (projection.outcome !== "context") throw new Error("Expected fresh context");
-    const prepared = yield* service.beginDelivery({
-      pendingTicket: completed.pendingTicket,
-      projection,
-    });
+    return { pendingTicket: completed.pendingTicket, projection };
+  });
+const dispatch = (service: Continuity.GoalContinuity["Service"], captured: RecoveryBoundary) =>
+  Effect.gen(function* () {
+    const input = yield* pendingDelivery(service, captured);
+    const prepared = yield* service.beginDelivery(input);
     if (prepared.outcome !== "prepared") throw new Error("Expected preparation");
     const sent = yield* service.markDispatching(prepared.ticket);
     if (sent.outcome !== "dispatching") throw new Error("Expected dispatch permit");
-    return { permit: sent.permit, ticket: prepared.ticket, projection };
+    return { permit: sent.permit, ticket: prepared.ticket, projection: input.projection };
   });
 
 it.effect(
@@ -828,6 +837,68 @@ it.effect(
     }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
 );
 
+it.effect.each([
+  { end: "closed", hold: "nothing" },
+  { end: "abandoned", hold: "nothing" },
+  { end: "abandoned with an unresolved effect", hold: "terminal" },
+  { end: "abandoned while detached", hold: "detached" },
+] as const)("a goal that was $end holds its thread for: $hold", ({ end, hold }) =>
+  Effect.gen(function* () {
+    const { service, caller, snapshot } = yield* start;
+    const first = { clientRequestId: "before-end", expected: target(snapshot) };
+    const finish = { id: "b", text: "Done", finishIds: ["finish"], evidenceIds: ["start"] };
+    const effect = { id: "deploy", description: "Unknown deploy result" };
+    const ready = applied(
+      yield* service.execute(
+        caller,
+        end === "abandoned while detached"
+          ? { ...first, action: "detach", reason: "Moved" }
+          : {
+              ...first,
+              action: "checkpoint",
+              patch:
+                end === "abandoned with an unresolved effect"
+                  ? { unresolvedEffect: { operation: "set", effect } }
+                  : { boundaries: { append: [finish] } },
+            },
+      ),
+    );
+    const last = { clientRequestId: "end", expected: target(ready) };
+    applied(
+      yield* service.execute(
+        caller,
+        end === "closed"
+          ? { ...last, action: "close", completionEvidenceIds: ["start"] }
+          : { ...last, action: "abandon", reason: "Owner stopped", evidenceIds: ["start"] },
+      ),
+    );
+
+    // The thread's next message.
+    const requirement = yield* service.requirementFor(owner.environmentId, owner.threadId);
+    expect(continuityAdmissionRefusal(requirement, owner) ?? "nothing").toBe(hold);
+
+    // The next compaction of the run that ended the goal.
+    const stopped: Array<string | undefined> = [];
+    const recovery = makeCodexRecovery({
+      context: service.context(capability),
+      boundary: { ...boundary(), point: { type: "turn_start" } },
+      scope: yield* Scope.Scope,
+      revalidate: Effect.void,
+      inject: () => Effect.die("an ended goal has no context to send"),
+      stop: (nativeTurnId) => Effect.sync(() => void stopped.push(nativeTurnId)),
+    });
+    const point = { type: "compaction", nativeTurnId: "next-turn", itemId: "next-item" } as const;
+    yield* recovery.transition(point, "started", true).pipe(Effect.ignore);
+    yield* recovery.transition(point, "completed", true).pipe(Effect.ignore);
+    expect(yield* recovery.checkContinuation).toBe(hold === "nothing");
+    expect(stopped.length === 0).toBe(hold === "nothing");
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(Invocation.McpInvocationContext, scope()),
+    Effect.provide(layer),
+  ),
+);
+
 it.effect("authenticated owner repairs an idle source with no provider session or live run", () =>
   Effect.gen(function* () {
     const { service, snapshot } = yield* start;
@@ -1062,6 +1133,41 @@ it.effect(
       expect(ack.receipt.dispositions).toHaveLength(1);
       const requirement = yield* service.requirementFor(owner.environmentId, owner.threadId);
       expect(requirement.outcome === "hold" && requirement.reason).toBe("detached");
+    }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
+);
+
+it.effect.each(["pending", "prepared"] as const)(
+  "startup closes %s recovery only if it never received a dispatch permit",
+  (phase) =>
+    Effect.gen(function* () {
+      const { service, caller } = yield* start;
+      const input = yield* pendingDelivery(service, boundary());
+      const prepared = phase === "prepared" ? yield* service.beginDelivery(input) : null;
+      if (prepared !== null && prepared.outcome !== "prepared")
+        throw new Error("Expected preparation");
+      const before = prepared?.ticket ?? input.pendingTicket;
+      const rebuilt = yield* Continuity.GoalContinuity.pipe(
+        Effect.provide(Layer.fresh(Continuity.layer)),
+      );
+      const fenceRevision = (BigInt(before.fenceRevision) + 1n).toString();
+      const requirement = yield* rebuilt.requirementFor(
+        owner.environmentId,
+        owner.threadId,
+        "probe",
+      );
+      expect(requirement.gate).toEqual({ outcome: "clear", fenceRevision });
+      expect(
+        yield* service.execute(caller, {
+          action: "delivery_receipt",
+          deliveryId: before.identity.deliveryId,
+        }),
+      ).toMatchObject({
+        outcome: "delivery_receipt",
+        receipt: { phase: "not_sent", fenceRevision },
+      });
+      const reuse =
+        prepared === null ? service.beginDelivery(input) : service.markDispatching(prepared.ticket);
+      expect(yield* reuse).toMatchObject({ outcome: "refused" });
     }).pipe(Effect.provideService(Invocation.McpInvocationContext, scope()), Effect.provide(layer)),
 );
 

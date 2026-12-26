@@ -439,6 +439,7 @@ describe("ResourceTelemetry", () => {
   const makeMockNativeTelemetryLayer = (
     prefix: string,
     onCommand: (command: Record<string, unknown>) => Effect.Effect<void>,
+    resolve: Effect.Effect<string> = Effect.succeed("/fake/t3-resource-monitor"),
   ) =>
     Effect.gen(function* () {
       const encoder = new TextEncoder();
@@ -483,7 +484,7 @@ describe("ResourceTelemetry", () => {
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(ResourceMonitorBinary.ResourceMonitorBinary, {
-              resolve: Effect.succeed("/fake/t3-resource-monitor"),
+              resolve,
             }),
             ServerConfig.layerTest(process.cwd(), { prefix }),
             Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -654,6 +655,32 @@ describe("ResourceTelemetry", () => {
         expect(cached.map((snapshot) => snapshot.sequence)).toEqual([2, 3, 4]);
         expect(requestedWindows).toEqual([60 * 60_000]);
       }).pipe(Effect.scoped, Effect.provide(layerClient));
+    }),
+  );
+
+  it.effect("restarts the monitor after an attempt inherits an interrupt, until shutdown", () =>
+    Effect.gen(function* () {
+      let attempts = 0;
+      const { layerClient, emit } = yield* makeMockNativeTelemetryLayer(
+        "t3code-native-interrupt-",
+        () => Effect.void,
+        Effect.suspend(() =>
+          ++attempts === 1 ? Effect.interrupt : Effect.succeed("/fake/t3-resource-monitor"),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const client = yield* NativeTelemetryClient.NativeTelemetryClient;
+        const healthSub = yield* client.subscribeHealth;
+        yield* TestClock.adjust("1 second");
+        expect(attempts).toBe(2);
+        yield* emit(TEST_HELLO_EVENT);
+        yield* healthSub.changes.pipe(
+          Stream.filter((health) => health.status === "healthy"),
+          Stream.runHead,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerClient));
+      yield* TestClock.adjust("1 minute");
+      expect(attempts).toBe(2);
     }),
   );
 });

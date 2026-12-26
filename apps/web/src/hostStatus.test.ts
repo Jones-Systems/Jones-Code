@@ -202,10 +202,10 @@ describe("host status metrics", () => {
       logicalCpuCount: 16,
       availableMemoryBytes: 16 * gib,
     });
-    expect(boundary).toMatchObject({ cpu: "60%", cpuHealth: "warning", health: "warning" });
+    expect(boundary).toMatchObject({ cpu: "60%", cpuHealth: "healthy", health: "healthy" });
     expect(boundary.tooltipLines[0]).toBe("CPU 60% busy · 100% demand (16 cores)");
 
-    // Demand rounding to 101%+ flips the pill to demand% and raises health to critical.
+    // Demand rounding to 101%+ flips the pill to demand% and raises health to warning.
     const overloadedLinux = hostStatusMetrics({
       ...available,
       id: "vps",
@@ -217,9 +217,9 @@ describe("host status metrics", () => {
     });
     expect(overloadedLinux).toMatchObject({
       cpu: "140%",
-      cpuHealth: "critical",
+      cpuHealth: "warning",
       ramHealth: "healthy",
-      health: "critical",
+      health: "warning",
     });
     expect(overloadedLinux.tooltipLines.slice(0, 2)).toEqual([
       "CPU 100% busy · 140% demand (+40% over 16 cores)",
@@ -237,9 +237,9 @@ describe("host status metrics", () => {
     });
     expect(overloadedMac).toMatchObject({
       cpu: "140%",
-      cpuHealth: "critical",
+      cpuHealth: "warning",
       ramHealth: "healthy",
-      health: "critical",
+      health: "warning",
     });
     expect(overloadedMac.tooltipLines[0]).toBe("CPU 72% busy · 140% demand (+40% over 12 cores)");
     expect(overloadedMac.tooltipLines.some((line) => line.startsWith("CPU wait"))).toBe(false);
@@ -259,18 +259,45 @@ describe("host status metrics", () => {
     ]);
   });
   it.each([
+    [99, undefined, "99%", "healthy"],
+    [100, undefined, "100%", "healthy"],
+    [100, 100.4, "100%", "healthy"],
+    [100, 100.5, "101%", "warning"],
+    [100, 101, "101%", "warning"],
+    [100, 150, "150%", "warning"],
+    [100, 150.4, "150%", "warning"],
+    [100, 150.5, "151%", "elevated"],
+    [100, 151, "151%", "elevated"],
+    [100, 157, "157%", "elevated"],
+    [100, 200, "200%", "elevated"],
+    [100, 200.4, "200%", "elevated"],
+    [100, 200.5, "201%", "critical"],
+    [100, 201, "201%", "critical"],
+  ] as const)(
+    "colors CPU from the shown number with %s%% busy and %s demand",
+    (busy, demand, cpu, health) => {
+      expect(
+        hostStatusMetrics({
+          ...available,
+          cpuUsagePercent: busy,
+          ...(demand === undefined ? {} : { cpuDemandPercent: demand }),
+          availableMemoryBytes: 16 * gib,
+        }),
+      ).toMatchObject({ cpu, cpuHealth: health, ramHealth: "healthy", health });
+    },
+  );
+  it.each([
     [0, "healthy"],
     [49.9, "healthy"],
-    [50, "warning"],
+    [50, "healthy"],
+    [65, "healthy"],
+    [65.1, "warning"],
     [75, "warning"],
     [75.1, "elevated"],
     [90, "elevated"],
     [90.1, "critical"],
     [100, "critical"],
-  ] as const)("colors each metric from unrounded utilization %s", (percent, health) => {
-    expect(
-      hostStatusMetrics({ ...available, cpuUsagePercent: percent, availableMemoryBytes: 16 * gib }),
-    ).toMatchObject({ cpuHealth: health, ramHealth: "healthy", health });
+  ] as const)("colors RAM from unrounded utilization %s", (percent, health) => {
     expect(
       hostStatusMetrics({
         ...available,
@@ -306,10 +333,10 @@ describe("host status metrics", () => {
       health: "unavailable",
     });
   });
-  it.each(["mini", "home"] as const)(
-    "shows combined swap instead of low RAM alarms on %s",
-    (id) => {
-      const mac = { ...available, id, availableMemoryBytes: 0, swapIoBytesPerSecond: 0 };
+  describe.each(["mini", "home"] as const)("%s swap I/O", (id) => {
+    const mac = { ...available, id, availableMemoryBytes: 0, swapIoBytesPerSecond: 0 };
+
+    it("shows combined swap even when available RAM is low", () => {
       expect(hostStatusMetrics(mac)).toMatchObject({
         ram: "0.0 MB/s",
         ramHealth: "healthy",
@@ -317,15 +344,7 @@ describe("host status metrics", () => {
       });
       expect(hostStatusMetrics(mac).tooltipLines).toContain("RAM 0 GB available of 16 GB");
       expect(hostStatusMetrics(mac).tooltipLines).toContain("Swap I/O 0.0 MB/s");
-      expect(hostStatusMetrics({ ...mac, swapIoBytesPerSecond: 10 * 1024 ** 2 })).toMatchObject({
-        ramHealth: "healthy",
-      });
-      expect(hostStatusMetrics({ ...mac, swapIoBytesPerSecond: 10.01 * 1024 ** 2 })).toMatchObject({
-        ram: "10.0 MB/s",
-        ramHealth: "warning",
-        health: "warning",
-      });
-      expect(hostStatusMetrics({ ...mac, cpuUsagePercent: 95 })).toMatchObject({
+      expect(hostStatusMetrics({ ...mac, cpuDemandPercent: 250 })).toMatchObject({
         cpuHealth: "critical",
         ramHealth: "healthy",
         health: "critical",
@@ -337,8 +356,33 @@ describe("host status metrics", () => {
         health: "healthy",
       });
       expect(hostStatusMetrics(olderMac).detail).toContain("Swap I/O unavailable");
-    },
-  );
+    });
+
+    it.each([
+      [0, "0.0", "healthy"],
+      [100, "100.0", "healthy"],
+      [100.04, "100.0", "healthy"],
+      [100.05, "100.1", "warning"],
+      [100.1, "100.1", "warning"],
+      [200, "200.0", "warning"],
+      [200.04, "200.0", "warning"],
+      [200.05, "200.1", "elevated"],
+      [200.1, "200.1", "elevated"],
+      [300, "300.0", "elevated"],
+      [300.04, "300.0", "elevated"],
+      [300.05, "300.1", "critical"],
+      [300.1, "300.1", "critical"],
+      [350, "350.0", "critical"],
+    ] as const)("colors %s MB/s from the displayed reading", (swapMB, shownSwapMB, health) => {
+      const metrics = hostStatusMetrics({
+        ...mac,
+        swapIoBytesPerSecond: Math.round(swapMB * 1024 ** 2),
+      });
+      const reading = `${shownSwapMB} MB/s`;
+      expect(metrics).toMatchObject({ ram: reading, ramHealth: health, health });
+      expect(metrics.tooltipLines).toContain(`Swap I/O ${reading}`);
+    });
+  });
   it.each(["vps", "test", "mini"] as const)(
     "colors %s yellow below 5%% free storage and red below 3%% free storage",
     (id) => {
@@ -374,18 +418,18 @@ describe("host status metrics", () => {
         storageHealth: "critical",
         health: "critical",
       });
-      // Elevated CPU is not downgraded by warning storage, but critical storage raises it.
+      // Critical CPU is not downgraded by warning storage, and critical storage raises warning CPU.
       expect(
-        hostStatusMetrics({ ...base, cpuUsagePercent: 80, availableStorageBytes: 40 * gib }),
+        hostStatusMetrics({ ...base, cpuDemandPercent: 250, availableStorageBytes: 40 * gib }),
       ).toMatchObject({
-        cpuHealth: "elevated",
+        cpuHealth: "critical",
         storageHealth: "warning",
-        health: "elevated",
+        health: "critical",
       });
       expect(
-        hostStatusMetrics({ ...base, cpuUsagePercent: 80, availableStorageBytes: 20 * gib }),
+        hostStatusMetrics({ ...base, cpuDemandPercent: 150, availableStorageBytes: 20 * gib }),
       ).toMatchObject({
-        cpuHealth: "elevated",
+        cpuHealth: "warning",
         storageHealth: "critical",
         health: "critical",
       });

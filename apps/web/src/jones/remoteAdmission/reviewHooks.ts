@@ -1,9 +1,19 @@
-import { useEffect, useState, useSyncExternalStore, type FocusEvent } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type FocusEvent,
+  type RefObject,
+} from "react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   refreshPinnedRows,
   type ReviewState,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
+import { observeResize } from "../../lib/observeResize";
 import { retainedReviewControllerFor, useReviewController } from "./reviewRuntime";
 
 const noSubscription = () => () => {};
@@ -29,6 +39,40 @@ export function useReview(receiver: EnvironmentId) {
   return { ...state, controller };
 }
 
+/** Calls `expire` once `ms` has passed. Null stops the clock; a later value starts it afresh. */
+export function useExpiry(ms: number | null, expire: () => void) {
+  const onExpire = useEffectEvent(() => expire());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own one browser timer per mounted notice and clear it when the notice is paused or unmounted.
+  useEffect(() => {
+    if (ms === null) return;
+    const timer = setTimeout(() => onExpire(), ms);
+    return () => clearTimeout(timer);
+  }, [ms]);
+}
+
+/**
+ * Keeps a decided row at least as tall as it last was while undecided, so the rows below never move
+ * up under the pointer. The height is measured because wrapping depends on width, font and wording.
+ */
+export function useDecidedRowHeight(rowRef: RefObject<HTMLElement | null>, decided: boolean) {
+  const undecidedHeight = useRef("");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measure the undecided row and hold that height before the decided layout paints.
+  useLayoutEffect(() => {
+    const element = rowRef.current;
+    if (!element) return;
+    if (decided) {
+      element.style.minHeight = undecidedHeight.current;
+      return;
+    }
+    element.style.minHeight = "";
+    const measure = () => {
+      undecidedHeight.current = getComputedStyle(element).height;
+    };
+    measure();
+    return observeResize(element, measure);
+  }, [rowRef, decided]);
+}
+
 export function useFrozenRows<T>(
   rows: readonly T[],
   key: (item: T) => string,
@@ -45,8 +89,13 @@ export function useFrozenRows<T>(
     rows: shown,
     frozen,
     isGone: (row: T) => !rows.some((current) => key(current) === key(row)),
+    // Pin whatever is live once the last pinned row goes, so a waiting request is not hidden.
     evict: (itemKey: string) =>
-      setPinned((current) => current.filter((item) => key(item) !== itemKey)),
+      setPinned((current) => {
+        const others = (items: readonly T[]) => items.filter((item) => key(item) !== itemKey);
+        const left = others(current);
+        return left.length > 0 ? left : others(rows);
+      }),
     handlers: {
       onPointerEnter: () => {
         if (!frozen) setPinned(rows);

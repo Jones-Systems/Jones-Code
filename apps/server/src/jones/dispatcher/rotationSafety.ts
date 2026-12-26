@@ -75,12 +75,11 @@ export const readRotationTarget = Effect.fn("DispatcherSlotService.readRotationT
   )
     return null;
 
-  const [completed] = yield* sql<{ found: number }>`
-    SELECT EXISTS (
-      SELECT 1 FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId} AND status = 'completed'
-    ) AS found
+  const [completed] = yield* sql<{ runs: number; lastAt: string | null }>`
+    SELECT COUNT(*) AS runs, MAX(COALESCE(completed_at, requested_at)) AS lastAt
+    FROM orchestration_v2_projection_runs WHERE thread_id = ${threadId} AND status = 'completed'
   `;
-  if (completed?.found !== 1) return null;
+  if (!completed || completed.lastAt === null) return null;
   const providerThreadId = shell.activeProviderThreadId;
   const usage =
     providerThreadId === null
@@ -93,7 +92,8 @@ export const readRotationTarget = Effect.fn("DispatcherSlotService.readRotationT
     !rotationIsDue({
       now: DateTime.toEpochMillis(yield* DateTime.now),
       threadCreatedAt: Date.parse(threadCreatedAt),
-      completedRun: true,
+      completedRuns: completed.runs,
+      lastCompletedAt: Date.parse(completed.lastAt),
       usedTokens: usage?.usedTokens ?? null,
     })
   )

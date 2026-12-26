@@ -1327,6 +1327,73 @@ layer("GitLabPullRequestCli.layer", (it) => {
     }),
   );
 
+  it.effect.each([
+    { kept: [], message: "GitLab CLI command failed." },
+    { kept: [61], message: "GitLab CLI command failed. 1 comment of this review stayed on GitLab" },
+  ])("takes back the comments of a review that fails halfway, except $kept", ({ kept, message }) =>
+    Effect.gen(function* () {
+      const failure = new GitLabCli.GitLabCliCommandError({
+        operation: "execute",
+        command: "glab",
+        cwd: "/w",
+        cause: new Error("400 line_code can't be blank"),
+      });
+      const notes = new Map<number, string>();
+      const commentsById = { first: 61, second: 62 };
+      mockedExecute.mockImplementation(({ args, stdin }) => {
+        const path = args[1] ?? "";
+        const method = args[args.indexOf("--method") + 1];
+        const removed = Number(/\/notes\/(\d+)$/.exec(path)?.[1]);
+        if (method === "DELETE" && !kept.includes(removed)) {
+          notes.delete(removed);
+          return Effect.succeed(output(""));
+        }
+        if (method === "DELETE") return Effect.fail(failure);
+        if (path.endsWith("/diffs") || path.includes("/diffs?"))
+          return Effect.succeed(output("[]"));
+        if (!path.endsWith("/discussions"))
+          return Effect.succeed(
+            output(
+              JSON.stringify({
+                iid: 7,
+                title: "t",
+                web_url: "https://gitlab.com/acme/web/-/merge_requests/7",
+                source_branch: "feat",
+                target_branch: "main",
+                created_at: "2026-07-01T00:00:00Z",
+                updated_at: "2026-07-01T00:00:00Z",
+                diff_refs: { base_sha: "base", head_sha: "head", start_sha: "start" },
+              }),
+            ),
+          );
+        const { body } = JSON.parse(stdin ?? "") as { body: string };
+        const id = commentsById[body as keyof typeof commentsById];
+        if (id === undefined) return Effect.fail(failure);
+        notes.set(id, body);
+        return Effect.succeed(output(JSON.stringify({ id: `d${id}`, notes: [{ id }] })));
+      });
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+
+      const error = yield* Effect.flip(
+        cli.submitReview({
+          cwd: "/w",
+          repository: "acme/web",
+          number: 7,
+          verdict: "comment",
+          body: "",
+          comments: ["first", "second", "on a line GitLab refuses"].map((body) => ({
+            path: "src/a.ts",
+            position: { kind: "added", newLine: 4 },
+            body,
+          })),
+        }),
+      );
+
+      expect([...notes.keys()]).toEqual(kept);
+      expect(error.detail).toContain(message);
+    }),
+  );
+
   it.effect("approves at the head the caller reviewed", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValue(Effect.succeed(output("{}")));

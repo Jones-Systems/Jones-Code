@@ -198,12 +198,19 @@ function initializeLease(path: string, scope: string): void {
     NodeFS.unlinkSync(scratch);
     syncParent(path);
     const info = NodeFS.lstatSync(path, { bigint: true });
-    publishExclusive(`${path}.identity.json`, {
-      protocol: 1,
-      scope,
-      device: String(info.dev),
-      inode: String(info.ino),
-    });
+    const witness = `${path}.identity.json`;
+    try {
+      publishExclusive(witness, {
+        protocol: 1,
+        scope,
+        device: String(info.dev),
+        inode: String(info.ino),
+      });
+    } catch (cause) {
+      // Nobody can hold a lease without its witness, and every later start would refuse it.
+      if (!exists(witness)) NodeFS.unlinkSync(path);
+      throw cause;
+    }
   } finally {
     if (exists(scratch)) NodeFS.unlinkSync(scratch);
   }
@@ -579,6 +586,52 @@ function isStartupSettleable(
   );
 }
 
+/**
+ * A stop just after `publishPrivateFile` named a finished file leaves it the name it was written
+ * under as well, and readers refuse a file with two names. This drops that name, and only that: a
+ * file with any other second name keeps it and stays refused.
+ */
+export function dropScratchName(file: string): void {
+  const info = NodeFS.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!info?.isFile() || info.nlink !== 2n) return;
+  const directory = NodePath.dirname(file);
+  const start = `${NodePath.basename(file)}.`;
+  for (const name of NodeFS.readdirSync(directory)) {
+    if (!name.startsWith(start) || !/^[0-9a-f]{32}$/.test(name.slice(start.length))) continue;
+    const scratch = NodePath.join(directory, name);
+    const other = NodeFS.lstatSync(scratch, { bigint: true, throwIfNoEntry: false });
+    if (other?.ino === info.ino && other.dev === info.dev) NodeFS.rmSync(scratch, { force: true });
+  }
+}
+
+/** The update helper's UPDATE_RECORDS: every record that is written beside its place first. */
+const updateRecords = new Set([
+  "prepare-intent.json",
+  "prepare-request.json",
+  "prepare-refused.json",
+  "prepare-failure.json",
+  "preparation-retirement.json",
+  "preparation-retirement-receipt.json",
+  "attempt-selection.json",
+  "prepare-dispatched.json",
+  "continuation.json",
+  "activation-request.json",
+  "intent.json",
+  "journal.json",
+  "preparation-withdrawal.json",
+  "trial-descriptor.json",
+  "commit-grant.json",
+  "advanced-state-authority-guard.json",
+  "retirement-intent.json",
+  "retirement-receipt.json",
+  "pair.json",
+  "retained.json",
+]);
+/** What a write that was cut off leaves behind. The helper clears it away. */
+const isInterruptedWrite = (name: string) =>
+  name.startsWith(".jones-recovery-probe-") ||
+  (/\.[0-9a-f]{32}$/.test(name) && updateRecords.has(name.slice(0, -33)));
+
 /** Refuses unresolved native replacement before the caller opens application state. */
 function inspectJonesNativeWriterFence(input: {
   readonly home: string;
@@ -638,6 +691,7 @@ function inspectJonesNativeWriterFence(input: {
         "Native transaction history exceeds its bound.",
       );
     for (const entry of entries) {
+      if (isInterruptedWrite(entry.name)) continue;
       if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name))
         throw new JonesNativeStartupRefusal(
           "ownership-unknown",
@@ -660,7 +714,7 @@ function inspectJonesNativeWriterFence(input: {
                 entry.name,
               );
             }
-          } else if (NodeFS.readdirSync(directory).length !== 0) {
+          } else if (!NodeFS.readdirSync(directory).every(isInterruptedWrite)) {
             throw new JonesNativeStartupRefusal(
               "ownership-unknown",
               "Unknown native transaction requires reconciliation.",

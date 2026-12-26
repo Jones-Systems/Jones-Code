@@ -46,6 +46,7 @@ import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import { COMPACT_COMMAND_PATTERN } from "@t3tools/client-runtime/state/context-window";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { deriveDependencyBannerTasks } from "../jones/threadResultDependencies/bannerTasks";
+import { isPrivateSignInShown } from "../jones/previewPrivacy/privateSignInTyping";
 import {
   latestUnheldRun,
   usageLimitRunPresentedAsLatest,
@@ -79,11 +80,6 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { readComposerImageBytes } from "./chat/composerAttachmentFiles";
 import { videoMimeType } from "@t3tools/shared/video";
-import {
-  appendCodexArtifactTemplateUsePrompt,
-  codexArtifactTemplateUsePrompt,
-  type CodexArtifactTemplate,
-} from "@t3tools/shared/codexArtifactTemplates";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   type ChatMessage,
@@ -341,15 +337,6 @@ export function resolveProactiveTurnDiffRevision(input: {
     deferral:
       input.diffAction === "defer" ? { turnId: input.completedTurnId, revision } : undefined,
   };
-}
-
-export function codexArtifactTemplatePromptToAppend(
-  currentDraft: string,
-  template: CodexArtifactTemplate,
-): string | null {
-  return appendCodexArtifactTemplateUsePrompt(currentDraft, template) === currentDraft
-    ? null
-    : codexArtifactTemplateUsePrompt(template);
 }
 
 export const LastInvokedScriptByProjectSchema = Schema.Record(ProjectId, Schema.String);
@@ -1273,11 +1260,14 @@ export function hasServerAcknowledgedLocalDispatch(input: {
 // row yields to the composer.
 export function shouldRefocusComposerOnWindowFocus(
   activeElement:
-    | (Pick<Element, "tagName" | "closest" | "getAttribute"> & { isContentEditable?: boolean })
+    | (Pick<Element, "tagName" | "closest" | "getAttribute" | "ownerDocument"> & {
+        isContentEditable?: boolean;
+      })
     | null,
   selection: Pick<Selection, "isCollapsed"> | null,
 ): boolean {
   if (selection !== null && !selection.isCollapsed) return false;
+  if (activeElement !== null && isPrivateSignInShown(activeElement.ownerDocument)) return false;
   if (activeElement === null || activeElement.tagName === "BODY") return true;
   if (
     activeElement.tagName === "INPUT" ||

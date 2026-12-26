@@ -1,13 +1,28 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "scheduled-task-model-settings",
-  "jonesOwnedPaths": ["apps/server/src/jones/scheduledTasks/compareAndSetModelSelection.ts"],
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/scheduledTasks/compareAndSetModelSelection.ts",
+    "apps/server/src/jones/scheduledTasks/gateScript.ts"
+  ],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
     {
       "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
       "to": "apps/server/src/jones/scheduledTasks/compareAndSetModelSelection.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/scheduledTasks/gateScript.ts"
+    },
+    {
+      "from": "apps/server/src/peer/PeerForwarding.ts",
+      "to": "apps/server/src/jones/scheduledTasks/gateScript.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/scheduledTaskGate.ts"
     }
   ]
 }

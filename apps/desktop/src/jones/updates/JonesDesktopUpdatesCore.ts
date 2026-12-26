@@ -17,8 +17,12 @@ import {
   RecoveryPreflightRefused,
   type RecoveryReview,
 } from "./recoveryPreflight.ts";
-import type { JonesNativeWriterAdmission } from "@t3tools/shared/jones/nativeWriterFence";
+import {
+  dropScratchName,
+  type JonesNativeWriterAdmission,
+} from "@t3tools/shared/jones/nativeWriterFence";
 import type {
+  LaptopCopyRecovery,
   LaptopInstallBinding,
   LaptopNativeOutcome,
   LaptopStartupPreimage,
@@ -36,10 +40,15 @@ import * as NodeUtil from "node:util";
 import {
   JonesActionsClient,
   JonesActionsError,
+  findJonesCompletedStage,
+  jonesCandidateHandle,
   validateJonesStagedArtifact,
   requireJonesStageDirectory,
   type JonesActionsCandidate,
+  type JonesStagedArtifact,
 } from "@t3tools/shared/jones/jonesActions";
+import { readPrivateJson } from "@t3tools/shared/jones/privateJournal";
+import { jonesSigningSource } from "./jonesSigningSource.ts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -67,7 +76,7 @@ import type {
   PreparationHold,
 } from "./backgroundPreparationPolicy.ts";
 import type { prepareJonesStage, JonesPreparedStage, JonesStagingRoots } from "./stagingJobs.ts";
-import type { stageJonesMacApp } from "./jonesMacStaging.ts";
+import type { hashMacApp, stageJonesMacApp } from "./jonesMacStaging.ts";
 
 const SourceHash = Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/));
 const BuildMetadata = Schema.Struct({
@@ -514,7 +523,10 @@ export interface JonesDesktopUpdateOptions {
     readonly bindLaptopInstall: (binding: LaptopInstallBinding) => Promise<void>;
     readonly recordLaptopOutcome: (outcome: LaptopNativeOutcome) => Promise<void>;
     readonly preparationHeld?: (operationId?: string) => Promise<boolean>;
-    readonly recordLaptopAdmission?: (operationId: string) => Promise<void>;
+    readonly recordLaptopAdmission?: (
+      operationId: string,
+      expected?: LaptopCopyRecovery["expected"],
+    ) => Promise<void>;
     readonly recordLaptopWorker?: (input: {
       readonly operationId: string;
       readonly pid: number;
@@ -630,6 +642,7 @@ const decodeIncomingRecovery4 = Schema.decodeUnknownSync(
 export interface JonesControllerNativeStaging {
   readonly prepareJonesStage: typeof prepareJonesStage;
   readonly stageJonesMacApp: typeof stageJonesMacApp;
+  readonly hashMacApp?: typeof hashMacApp;
 }
 
 export class JonesDesktopUpdateController {
@@ -653,6 +666,7 @@ export class JonesDesktopUpdateController {
   #candidateBuildStartedAt: string | undefined;
   #currentBuildStartedAt: string | undefined;
   #staged: StagedMacApp | undefined;
+  #provedCopyOperation: string | undefined;
   #selectedAttempt: SelectedAttempt | undefined;
   #exitedActivation: ExitedActivation | undefined;
   #busy: "check" | "download" | "install" | "discard" | "reclaim" | null = null;
@@ -1524,6 +1538,7 @@ export class JonesDesktopUpdateController {
 
   async #hydrateStage() {
     const selectionFile = await this.#selectionFile();
+    dropScratchName(selectionFile);
     let raw: string;
     try {
       const info = await NodeFSP.lstat(selectionFile);
@@ -1534,7 +1549,16 @@ export class JonesDesktopUpdateController {
       if ((cause as NodeJS.ErrnoException).code === "ENOENT") return;
       throw cause;
     }
-    const selection = decodeStageSelection(JSON.parse(raw));
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(raw);
+    } catch (cause) {
+      throw new Error(
+        `The selected-update record is unreadable. Quit Jones Code and inspect it with rescue-laptop-update.py --move-aside-selection ${NodePath.basename(selectionFile)}.`,
+        { cause },
+      );
+    }
+    const selection = decodeStageSelection(decoded);
     const binding = await this.#selectionBinding();
     for (const key of [
       "schema",
@@ -1921,6 +1945,7 @@ export class JonesDesktopUpdateController {
     let boundManifest = false;
     let helper: string | undefined;
     try {
+      dropScratchName(this.manifestPath);
       let active: ActiveInstall;
       try {
         active = decodeActiveInstall(JSON.parse(await NodeFSP.readFile(this.manifestPath, "utf8")));
@@ -2146,12 +2171,16 @@ export class JonesDesktopUpdateController {
         !this.#options.disabledByEnv
       )
         this.#startupInspection = { active: this.#bootstrap, helper, selection };
-    } catch {
+    } catch (cause) {
       this.#nativeActivationBlocked = true;
       await this.#publish(
         "blocked",
         "error",
-        "The retained native stage could not be qualified; its files were preserved.",
+        cause instanceof Error &&
+          cause.cause instanceof SyntaxError &&
+          cause.message.startsWith("The selected-update record is unreadable.")
+          ? cause.message
+          : "The retained native stage could not be qualified; its files were preserved.",
       );
       return;
     }
@@ -2361,7 +2390,10 @@ export class JonesDesktopUpdateController {
             if (active.admitted) {
               if (this.#options.plan?.recordLaptopAdmission === undefined)
                 throw new Error("Copy admission cannot be bound to the plan.");
-              await this.#options.plan.recordLaptopAdmission(operation.operationId);
+              await this.#options.plan.recordLaptopAdmission(
+                operation.operationId,
+                this.#expectedCopy(this.#candidate),
+              );
             }
             if (active.worker !== undefined) {
               if (this.#options.plan?.recordLaptopWorker === undefined)
@@ -2408,6 +2440,142 @@ export class JonesDesktopUpdateController {
     }
   }
 
+  #expectedCopy(
+    candidate: JonesActionsCandidate | undefined,
+  ): LaptopCopyRecovery["expected"] | undefined {
+    return candidate === undefined || this.#bootstrap === undefined
+      ? undefined
+      : {
+          handle: jonesCandidateHandle(candidate),
+          artifactSha256: candidate.artifactDigest,
+          installedGeneration: this.#bootstrap.generation,
+        };
+  }
+
+  verifiedAdmittedCopy(operationId: string): boolean {
+    return this.#provedCopyOperation === operationId;
+  }
+
+  /** A detached worker can publish the finished copy after the desktop loses its IPC reply. */
+  async recoverAdmittedCopy(copy: LaptopCopyRecovery): Promise<boolean> {
+    const active = this.#bootstrap;
+    const hashApp = this.#nativeStaging.hashMacApp;
+    if (
+      active === undefined ||
+      hashApp === undefined ||
+      this.#activationBlocked ||
+      this.#heldDownload !== undefined ||
+      this.#options.disabledByEnv ||
+      this.#busy !== null ||
+      active.environmentId !== copy.environmentId ||
+      active.generation !== copy.expected.installedGeneration ||
+      (this.#staged !== undefined && this.#staged.handle !== copy.expected.handle)
+    )
+      return false;
+    this.#busy = "download";
+    try {
+      const { handle, artifactSha256 } = copy.expected;
+      const apps = NodePath.join(this.updaterRoot, "apps");
+      const directory = await findJonesCompletedStage(apps, handle, "mac-app-receipt.json");
+      if (
+        directory === undefined ||
+        !NodePath.relative(apps, directory).startsWith("attempts" + NodePath.sep)
+      )
+        return false;
+      const completion = NodePath.join(NodePath.dirname(directory), "completion.json");
+      const index = NodePath.join(apps, "completed", handle + ".json");
+      const [completed, published] = await Promise.all([
+        NodeFSP.lstat(completion),
+        NodeFSP.lstat(index),
+      ]);
+      if (
+        !completed.isFile() ||
+        !published.isFile() ||
+        completed.ino !== published.ino ||
+        completed.dev !== published.dev ||
+        completed.uid !== process.getuid?.() ||
+        (completed.mode & 0o077) !== 0 ||
+        completed.size > 4096 ||
+        !NodeUtil.isDeepStrictEqual(JSON.parse(await NodeFSP.readFile(completion, "utf8")), {
+          schema: 1,
+          handle,
+          directory,
+        })
+      )
+        return false;
+      const receiptPath = NodePath.join(directory, "mac-app-receipt.json");
+      const receipt = decodeNativeStageReceipt(await readPrivateJson(receiptPath, 131072));
+      const app = receipt.app;
+      if (
+        app.handle !== handle ||
+        app.receiptPath !== receiptPath ||
+        NodePath.dirname(app.appPath) !== directory ||
+        app.sourceSha !== copy.target.sourceSha ||
+        app.sourceTree !== copy.target.sourceTree ||
+        app.version !== copy.target.version ||
+        (this.#staged !== undefined && !NodeUtil.isDeepStrictEqual(this.#staged, app))
+      )
+        return false;
+      const artifactDirectory = await findJonesCompletedStage(
+        NodePath.join(this.updaterRoot, "artifacts"),
+        handle,
+        "jones-actions-stage.json",
+      );
+      if (artifactDirectory === undefined) return false;
+      const artifact = await (this.#options.validateArtifact ?? validateJonesStagedArtifact)(
+        artifactDirectory,
+      );
+      const candidate = artifact.candidate;
+      if (
+        artifact.stagedHandle !== handle ||
+        candidate.artifactDigest !== artifactSha256 ||
+        candidate.source !== copy.target.sourceSha ||
+        candidate.tree !== copy.target.sourceTree ||
+        candidate.version !== copy.target.version ||
+        candidate.installedSource !== active.sourceSha ||
+        candidate.platform !== "darwin" ||
+        candidate.architecture !== this.#options.architecture ||
+        (copy.target.laptopArtifactId !== undefined &&
+          candidate.artifactId !== copy.target.laptopArtifactId)
+      )
+        return false;
+      await this.#bindPreparedStage(candidate, { artifact, app });
+      await preflightJonesCandidateStartupGate(app);
+      if ((await hashApp(app.appPath)) !== app.appDigest) return false;
+      await runNativeCommand(
+        "/usr/bin/python3",
+        [
+          "-I",
+          "-c",
+          "import pathlib, plistlib, subprocess, sys\n" +
+            jonesSigningSource +
+            "\nverify_production_signature(pathlib.Path(sys.argv[1]))",
+          app.appPath,
+        ],
+        370_000,
+      );
+      if (
+        this.#bootstrap !== active ||
+        this.#activationBlocked ||
+        !NodeUtil.isDeepStrictEqual(
+          decodeActiveInstall(await readPrivateJson(this.manifestPath, 131072)),
+          active,
+        )
+      )
+        return false;
+      await this.#writeStageSelection(app, artifact);
+      this.#candidate = candidate;
+      this.#staged = app;
+      this.#provedCopyOperation = copy.operationId;
+      await this.#publish("staged", "downloaded");
+      return true;
+    } catch {
+      return false;
+    } finally {
+      this.#busy = null;
+    }
+  }
+
   async #performDownload(
     selection?: JonesDesktopDownloadSelection,
   ): Promise<JonesDesktopDownloadResult> {
@@ -2450,7 +2618,10 @@ export class JonesDesktopUpdateController {
         work.admitted = true;
         await this.#serializeDownloadBinding(work, async () => {
           if (work.operationId !== undefined)
-            await this.#options.plan?.recordLaptopAdmission?.(work.operationId);
+            await this.#options.plan?.recordLaptopAdmission?.(
+              work.operationId,
+              this.#expectedCopy(candidate),
+            );
         });
         await this.#publish("verifying", "downloading");
       };
@@ -2477,28 +2648,10 @@ export class JonesDesktopUpdateController {
               });
             },
           }));
-      const artifact = prepared.artifact;
       this.#staged = await this.#bindPreparedStage(candidate, prepared);
-      const selectionFile = await this.#selectionFile();
-      await NodeFSP.mkdir(NodePath.dirname(selectionFile), { recursive: true, mode: 0o700 });
-      const selection = {
-        ...(await this.#selectionBinding()),
-        artifactDirectory: NodePath.dirname(artifact.payloadPath),
-        app: this.#staged,
-      };
-      let createdStagedHandle: string | undefined;
-      try {
-        await writeJonesNativeFile(selectionFile, JSON.stringify(selection) + "\n", 0o600);
-        if (work.operationId !== undefined) createdStagedHandle = selection.app.handle;
-      } catch (cause) {
-        if (
-          (cause as NodeJS.ErrnoException).code !== "EEXIST" ||
-          JSON.stringify(
-            decodeStageSelection(JSON.parse(await NodeFSP.readFile(selectionFile, "utf8"))),
-          ) !== JSON.stringify(selection)
-        )
-          throw cause;
-      }
+      const created = await this.#writeStageSelection(this.#staged, prepared.artifact);
+      const createdStagedHandle =
+        created && work.operationId !== undefined ? this.#staged.handle : undefined;
       await this.#publish("staged", "downloaded");
       return {
         accepted: true,
@@ -2608,11 +2761,13 @@ export class JonesDesktopUpdateController {
     try {
       await writeJonesNativeFile(helper, jonesNativeHelperSource, 0o700);
     } catch (cause) {
-      if (
-        (cause as NodeJS.ErrnoException).code !== "EEXIST" ||
-        (await NodeFSP.readFile(helper, "utf8")) !== jonesNativeHelperSource
-      )
-        throw cause;
+      if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
+      const found = await NodeFSP.readFile(helper, "utf8");
+      if (found === jonesNativeHelperSource) return helper;
+      // Only an interrupted write of this exact source can have left just its beginning.
+      if (!jonesNativeHelperSource.startsWith(found)) throw cause;
+      await NodeFSP.unlink(helper);
+      await writeJonesNativeFile(helper, jonesNativeHelperSource, 0o700);
     }
     return helper;
   }
@@ -2623,9 +2778,21 @@ export class JonesDesktopUpdateController {
     entries: ReadonlyArray<string>,
   ): Promise<boolean> {
     let complete = true;
+    const journalPath = (transactionId: string) =>
+      NodePath.join(this.updaterRoot, "transactions", transactionId, "journal.json");
+    // The first window waits here, and only before the backend starts can the helper retire. It
+    // always protects the updates this install came from, so do not start Python for each of them.
+    const lineage = new Set([active.transactionId, active.generation]);
+    for (const transactionId of lineage) {
+      const journal = await NodeFSP.readFile(journalPath(transactionId), "utf8")
+        .then((raw) => decodeActivationJournal(JSON.parse(raw)))
+        .catch(() => undefined);
+      if (journal === undefined) continue;
+      lineage.add(journal.intent.expected.transactionId).add(journal.intent.expected.generation);
+    }
     for (const transactionId of entries) {
-      if (transactionId === active.transactionId || transactionId === active.generation) continue;
-      const path = NodePath.join(this.updaterRoot, "transactions", transactionId, "journal.json");
+      if (lineage.has(transactionId)) continue;
+      const path = journalPath(transactionId);
       try {
         const info = await NodeFSP.lstat(path);
         if (!info.isFile() || info.isSymbolicLink() || info.size > 1024 * 1024) continue;
@@ -3053,6 +3220,29 @@ export class JonesDesktopUpdateController {
     const { jonesPreparation: _previous, ...rest } = this.#state;
     this.#state = status === undefined ? rest : { ...rest, jonesPreparation: status };
     await this.#options.onState(this.#state);
+  }
+
+  async #writeStageSelection(app: StagedMacApp, artifact: JonesStagedArtifact): Promise<boolean> {
+    const selectionFile = await this.#selectionFile();
+    await NodeFSP.mkdir(NodePath.dirname(selectionFile), { recursive: true, mode: 0o700 });
+    const selection = {
+      ...(await this.#selectionBinding()),
+      artifactDirectory: NodePath.dirname(artifact.payloadPath),
+      app,
+    };
+    try {
+      await writeJonesNativeFile(selectionFile, JSON.stringify(selection) + "\n", 0o600);
+      return true;
+    } catch (cause) {
+      if (
+        (cause as NodeJS.ErrnoException).code !== "EEXIST" ||
+        JSON.stringify(
+          decodeStageSelection(JSON.parse(await NodeFSP.readFile(selectionFile, "utf8"))),
+        ) !== JSON.stringify(selection)
+      )
+        throw cause;
+      return false;
+    }
   }
 
   /**

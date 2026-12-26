@@ -10,7 +10,11 @@ import * as Path from "effect/Path";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import { git, sha256 } from "../workspaceRetirement/Filesystem.ts";
 import { worktreeProjectFolder } from "../git/worktreeFolders.ts";
-import { RecreationHold, releaseMissingBranchRegistration } from "./Native.ts";
+import {
+  advanceRecoveryBranch,
+  RecreationHold,
+  releaseMissingBranchRegistration,
+} from "./Native.ts";
 
 export function needsOwnerChoice(cause: unknown): boolean {
   return (
@@ -273,6 +277,16 @@ export const make = Effect.gen(function* () {
           }),
       });
     }
+    if (advance) {
+      yield* Effect.tryPromise({
+        try: () => advanceRecoveryBranch(cwd, requestedHead, ref),
+        catch: (cause) =>
+          new RecoveryFailure(
+            "The restored branch could not be fast-forwarded. It may already be checked out elsewhere.",
+            { cause },
+          ),
+      });
+    }
     yield* workflow
       .createWorktree({
         cwd,
@@ -298,17 +312,6 @@ export const make = Effect.gen(function* () {
             ),
         ),
       );
-    const observed = yield* branchHead(target, "HEAD");
-    if (observed !== (localHead ?? head)) {
-      return yield* new RecoveryFailure("The branch changed while its worktree was being created.");
-    }
-    if (advance) {
-      yield* runGit(
-        target,
-        ["merge", "--ff-only", "--", requestedHead],
-        "The restored branch could not be fast-forwarded.",
-      );
-    }
     const readback = yield* branchHead(target, "HEAD");
     const symbolic = yield* runGit(
       target,

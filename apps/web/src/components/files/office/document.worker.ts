@@ -39,15 +39,14 @@ const opened: { value: Awaited<ReturnType<typeof openWordDocument>> | undefined 
 
 serveWorker<WordMethods>({
   open: async (input) => {
-    const trace = bootTrace ?? createWordOpenTrace(input.traceOpen === true);
-    trace?.("open-received");
+    bootTrace?.("open-received");
     if (opened.value) throw new Error("The worker already holds a document");
 
     // SAFETY: a worker's global scope is a FontFaceSource, whose `fonts` is a FontFaceSet (CSS Font Loading, exposed to
     // workers). The window's types declare it on documents only. Without one, the canvas keeps the system's fonts.
     const fonts = "fonts" in self ? (self.fonts as FontFaceSet) : undefined;
     const { openWordDocument, pageSize } = await wordDocument;
-    const loaded = await openWordDocument(new Uint8Array(input.bytes), fonts, trace, session);
+    const loaded = await openWordDocument(new Uint8Array(input.bytes), fonts, bootTrace, session);
 
     opened.value = loaded;
 

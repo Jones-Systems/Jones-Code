@@ -53,6 +53,44 @@ export const backoffDelayMillis = (failures: number, jitter: number): number =>
     Duration.toMillis(BACKOFF_BASE) * 2 ** (failures - 1) * jitter,
   );
 
+const MAX_PROJECT_PAGES = 100;
+const MAX_PROJECTS = 5_000;
+
+export const incompleteLinkedProjects =
+  "The linked project list could not be read completely. Choose a project by ID.";
+
+interface LinkedProjectPage<Project> {
+  readonly projects: ReadonlyArray<Project>;
+  readonly nextCursor: number | null;
+}
+
+/** A complete scan is required to prove that a project is missing or unique. */
+export const scanLinkedProjects = Effect.fn("LinkedProjects.scan")(function* <Project, Match, E, R>(
+  read: (cursor: number) => Effect.Effect<LinkedProjectPage<Project>, E, R>,
+  match: (project: Project) => Match | undefined,
+  firstMatch = false,
+): Effect.fn.Return<ReadonlyArray<Match> | undefined, E, R> {
+  const matches: Match[] = [];
+  const seen = new Set<number>();
+  let projects = 0;
+  let cursor: number | null = 0;
+  while (cursor !== null) {
+    if (seen.has(cursor) || seen.size === MAX_PROJECT_PAGES || projects >= MAX_PROJECTS)
+      return undefined;
+    seen.add(cursor);
+    const page: LinkedProjectPage<Project> = yield* read(cursor);
+    projects += page.projects.length;
+    for (const project of page.projects) {
+      const found = match(project);
+      if (found === undefined) continue;
+      matches.push(found);
+      if (firstMatch) return matches;
+    }
+    cursor = page.nextCursor;
+  }
+  return matches;
+});
+
 /**
  * Canonical JSON: object keys sorted by UTF-16 code unit and undefined members
  * dropped. Persisted request fingerprints and digests depend on these exact bytes.

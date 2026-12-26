@@ -622,6 +622,7 @@ function terminalWireLabel(session: TerminalSessionState): string {
 function snapshot(
   session: TerminalSessionState,
   supportsSnapshotSequenceState = false,
+  maxHistoryBytes?: number,
 ): TerminalSessionSnapshot {
   return {
     threadId: session.threadId,
@@ -631,7 +632,7 @@ function snapshot(
     status: session.status,
     pid: session.pid,
     supportsConditionalWrites: true,
-    ...snapshotHistory(session, supportsSnapshotSequenceState),
+    ...snapshotHistory(session, supportsSnapshotSequenceState, maxHistoryBytes),
     exitCode: session.exitCode,
     exitSignal: session.exitSignal,
     label: terminalWireLabel(session),
@@ -712,7 +713,7 @@ function snapshotForAttach(
     input.maxHistoryBytes,
   );
   if (delta === null) {
-    return snapshot(session, input.supportsSnapshotSequenceState);
+    return snapshot(session, input.supportsSnapshotSequenceState, input.maxHistoryBytes);
   }
   return {
     threadId: session.threadId,
@@ -877,6 +878,26 @@ function enqueueProcessEvent(
 
   session.processEventDrainRunning = true;
   return true;
+}
+
+/** Jones: moves output the event drain has not reached into the history. Returns whether any was. */
+function appendQueuedOutput(session: TerminalSessionState): boolean {
+  const queued = session.pendingProcessEvents.slice(session.pendingProcessEventIndex);
+  session.pendingProcessEvents = [];
+  session.pendingProcessEventIndex = 0;
+  let appended = false;
+  for (const event of queued) {
+    if (event?.type !== "output") break;
+    const sanitized = sanitizeTerminalHistoryChunk(
+      session.pendingHistoryControlSequence,
+      event.data,
+    );
+    session.pendingHistoryControlSequence = sanitized.pendingControlSequence;
+    if (sanitized.visibleText.length === 0) continue;
+    session.history.append(sanitized.visibleText);
+    appended = true;
+  }
+  return appended;
 }
 
 function defaultShellResolver(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
@@ -1581,6 +1602,53 @@ export class BoundedTerminalHistory {
     };
   }
 
+  private sequenceStateAt(endChunk: number): number {
+    let startChunk = this.start;
+    let state = this.sequenceState;
+    for (let index = endChunk - 1; index >= this.start; index -= 1) {
+      const data = this.chunks[index]!.data;
+      const escape = data.lastIndexOf("\u001b");
+      if (escape >= 0) {
+        state = terminalSequenceStateAfter(TERMINAL_SEQUENCE_GROUND, data, escape);
+        startChunk = index + 1;
+        break;
+      }
+    }
+    for (
+      let index = startChunk;
+      index < endChunk && state !== TERMINAL_SEQUENCE_GROUND;
+      index += 1
+    ) {
+      state = terminalSequenceStateAfter(state, this.chunks[index]!.data);
+    }
+    return state;
+  }
+
+  /** Return at least the final `maxBytes` UTF-8 bytes without flattening earlier chunks. */
+  tail(maxBytes: number): { readonly history: string; readonly prefixState: number } {
+    if (this.cachedValue !== null || this.byteLength <= maxBytes) {
+      return { history: this.value(), prefixState: this.sequenceState };
+    }
+    if (maxBytes <= 0) {
+      return { history: "", prefixState: this.sequenceStateAt(this.chunks.length) };
+    }
+    let collected = 0;
+    let firstKept = this.chunks.length;
+    while (firstKept > this.start && collected < maxBytes) {
+      firstKept -= 1;
+      collected += this.chunks[firstKept]!.byteLength;
+    }
+    if (firstKept === this.start) {
+      return { history: this.value(), prefixState: this.sequenceState };
+    }
+    const prefixState = this.sequenceStateAt(firstKept);
+    const history = this.chunks
+      .slice(firstKept)
+      .map((chunk) => chunk!.data)
+      .join("");
+    return { history, prefixState };
+  }
+
   value(): string {
     if (this.cachedValue !== null) return this.cachedValue;
     this.cachedValue = this.chunks
@@ -1857,26 +1925,45 @@ function unfinishedSequenceReplay(held: string): string {
   return introducer + tail;
 }
 
-function snapshotHistory(session: TerminalSessionState, supportsSnapshotSequenceState: boolean) {
-  const history = session.history.value();
+function snapshotHistory(
+  session: TerminalSessionState,
+  supportsSnapshotSequenceState: boolean,
+  maxHistoryBytes?: number,
+) {
   const held = String(session.pendingHistoryControlSequence);
   const oversized = held.startsWith(OVERSIZED_SEQUENCE);
+  const { history, prefixState } =
+    maxHistoryBytes === undefined
+      ? { history: session.history.value(), prefixState: TERMINAL_SEQUENCE_GROUND }
+      : session.history.tail(maxHistoryBytes);
   // A long CSI compacts into a faithful replay, so only strings and oversized prefixes are omitted.
-  if (
+  const base =
     !supportsSnapshotSequenceState ||
     (!oversized && (held.length <= MAX_SNAPSHOT_SEQUENCE_LENGTH || held.startsWith("\u001b[")))
-  ) {
-    return { history: history + unfinishedSequenceReplay(held) };
+      ? { history: history + unfinishedSequenceReplay(held) }
+      : (() => {
+          const state = terminalSequenceStateAfter(
+            TERMINAL_SEQUENCE_GROUND,
+            held,
+            oversized ? 1 : 0,
+          );
+          // The omitted prefix's ESC may also have ended the preceding string in history.
+          const closedHistory =
+            terminalSequenceStateAfter(prefixState, history) === TERMINAL_SEQUENCE_GROUND
+              ? history
+              : history + STRING_TERMINATOR;
+          return state === TERMINAL_SEQUENCE_GROUND
+            ? { history: closedHistory }
+            : { history: closedHistory, historySequenceState: state };
+        })();
+  if (maxHistoryBytes === undefined) {
+    return base;
   }
-  const state = terminalSequenceStateAfter(TERMINAL_SEQUENCE_GROUND, held, oversized ? 1 : 0);
-  // The omitted prefix's ESC may also have ended the preceding string in history.
-  const closedHistory =
-    terminalSequenceStateAfter(TERMINAL_SEQUENCE_GROUND, history) === TERMINAL_SEQUENCE_GROUND
-      ? history
-      : history + STRING_TERMINATOR;
-  return state === TERMINAL_SEQUENCE_GROUND
-    ? { history: closedHistory }
-    : { history: closedHistory, historySequenceState: state };
+  const retained = retainTerminalSnapshotHistory(base.history, maxHistoryBytes, prefixState);
+  return {
+    ...base,
+    ...(supportsSnapshotSequenceState ? retained : { history: retained.history }),
+  };
 }
 
 // An OSC, DCS, PM or APC string still waiting for its end, kept as the chunks it arrived in.
@@ -2193,6 +2280,19 @@ function shouldExcludeTerminalEnvKey(key: string): boolean {
   return TERMINAL_ENV_BLOCKLIST.has(normalizedKey);
 }
 
+// `npx t3` exports the launching Node's own prefix as npm_config_prefix. In a terminal it makes nvm
+// refuse to switch, or sends global installs to that Node. Any other prefix is the user's choice.
+function launcherNpmPrefix(
+  baseEnv: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | undefined {
+  if (platform === "win32") return undefined;
+  const execPath = baseEnv.npm_node_execpath;
+  if (!execPath) return undefined;
+  // Homebrew's Node runs from <prefix>/Cellar/<formula>/<version>/bin/node.
+  return execPath.replace(/(?:\/Cellar\/[^/]+\/[^/]+)?\/bin\/node$/u, "");
+}
+
 // Unset names are applied as a set (case-insensitively on Windows), so order and duplicates
 // must not count as a change to the shell environment.
 function normalizedRuntimeUnsetEnv(
@@ -2215,10 +2315,12 @@ function createTerminalSpawnEnv(
 ): NodeJS.ProcessEnv {
   const envName = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
   const unset = new Set(runtimeUnsetEnv.map(envName));
+  const npmPrefix = launcherNpmPrefix(baseEnv, platform);
   const spawnEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
     if (shouldExcludeTerminalEnvKey(key)) continue;
+    if (key === "npm_config_prefix" && value === npmPrefix) continue;
     if (unset.has(envName(key))) continue;
     if (platform === "win32") {
       const normalizedKey = key.toUpperCase();
@@ -2831,7 +2933,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const closedSessionKeys = new Set<string>();
   const reservedSessions = new Set<TerminalSessionState>();
   const threadLocks = yield* KeyedLock.make<string>();
-  const terminalEventListeners = new Set<(event: TerminalEvent) => Effect.Effect<void>>();
+  let nextListenerOrder = 0;
+  type OrderedTerminalListener = {
+    readonly order: number;
+    readonly listener: (event: TerminalEvent) => Effect.Effect<void>;
+  };
+  const terminalEventListeners = new Set<OrderedTerminalListener>();
+  const sessionEventListeners = new Map<string, Set<OrderedTerminalListener>>();
   const metadataListeners = new Set<(change: TerminalMetadataChange) => void>();
   const enqueueMetadataChange = (change: TerminalMetadataChange) => {
     for (const listener of metadataListeners) listener(change);
@@ -2952,9 +3060,45 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           terminalId: event.terminalId,
         });
       }
-      for (const listener of terminalEventListeners) {
-        if (isCurrent?.() === false) return;
-        yield* listener(event).pipe(Effect.ignoreCause({ log: true }));
+      const scopedListeners = sessionEventListeners.get(
+        toSessionKey(event.threadId, event.terminalId),
+      );
+      if (terminalEventListeners.size === 0) {
+        if (scopedListeners !== undefined) {
+          for (const entry of scopedListeners) {
+            if (isCurrent?.() === false) return;
+            yield* entry.listener(event).pipe(Effect.ignoreCause({ log: true }));
+          }
+        }
+      } else if (scopedListeners === undefined || scopedListeners.size === 0) {
+        for (const entry of terminalEventListeners) {
+          if (isCurrent?.() === false) return;
+          yield* entry.listener(event).pipe(Effect.ignoreCause({ log: true }));
+        }
+      } else {
+        // Preserve registration order across global and per-session subscribers without
+        // losing O(1) session dispatch when no global subscribers are attached.
+        const globalEntries = Array.from(terminalEventListeners);
+        const scopedEntries = Array.from(scopedListeners);
+        let globalIndex = 0;
+        let scopedIndex = 0;
+        while (globalIndex < globalEntries.length || scopedIndex < scopedEntries.length) {
+          if (isCurrent?.() === false) return;
+          const nextGlobal = globalEntries[globalIndex];
+          const nextScoped = scopedEntries[scopedIndex];
+          if (
+            nextScoped === undefined ||
+            (nextGlobal !== undefined && nextGlobal.order < nextScoped.order)
+          ) {
+            globalIndex += 1;
+            if (!terminalEventListeners.has(nextGlobal!)) continue;
+            yield* nextGlobal!.listener(event).pipe(Effect.ignoreCause({ log: true }));
+          } else {
+            scopedIndex += 1;
+            if (!scopedListeners.has(nextScoped)) continue;
+            yield* nextScoped.listener(event).pipe(Effect.ignoreCause({ log: true }));
+          }
+        }
       }
     });
 
@@ -3279,6 +3423,18 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     liveHistories.delete(history);
     Deferred.doneUnsafe(stopped, Effect.void);
   };
+  // Jones: a write that is cut short or fails leaves the old file whole.
+  const replaceHistoryFile = Effect.fn("terminal.replaceHistoryFile")(function* (
+    filePath: string,
+    content: string,
+  ) {
+    const temporaryPath = yield* fileSystem.makeTempFileScoped({
+      directory: logsDir,
+      prefix: ".history-",
+    });
+    yield* fileSystem.writeFileString(temporaryPath, content);
+    yield* fileSystem.rename(temporaryPath, filePath);
+  }, Effect.scoped);
   // Writes stay one at a time, as when the worker ran them all. Distinct terminal ids can also
   // share a file on case-insensitive filesystems.
   const historyWrites = yield* Semaphore.make(1);
@@ -3308,21 +3464,22 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       // An append may partially succeed before failing. Retry from a full snapshot,
       // never from an uncertain file offset.
       persistedHistory.delete(request.history);
-      yield* fileSystem
-        .writeFileString(historyPath(threadId, terminalId), update.data, {
-          flag: update.append ? "a" : "w",
-        })
-        .pipe(
-          historyWrites.withPermits(1),
-          Effect.tap(() => Effect.sync(() => persistedHistory.set(request.history, update.cursor))),
-          Effect.catch((error) =>
-            Effect.logWarning("failed to persist terminal history", {
-              threadId,
-              terminalId,
-              error,
-            }),
-          ),
-        );
+      const filePath = historyPath(threadId, terminalId);
+      yield* (
+        update.append
+          ? fileSystem.writeFileString(filePath, update.data, { flag: "a" })
+          : replaceHistoryFile(filePath, update.data)
+      ).pipe(
+        historyWrites.withPermits(1),
+        Effect.tap(() => Effect.sync(() => persistedHistory.set(request.history, update.cursor))),
+        Effect.catch((error) =>
+          Effect.logWarning("failed to persist terminal history", {
+            threadId,
+            terminalId,
+            error,
+          }),
+        ),
+      );
     }),
   });
 
@@ -3429,15 +3586,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const history = new BoundedTerminalHistory(historyLineLimit, raw, historyByteLimit);
       const capped = history.value();
       if (migrating || truncated || capped !== raw) {
-        const write = Effect.gen(function* () {
-          const temporaryPath = yield* fileSystem.makeTempFileScoped({
-            directory: logsDir,
-            prefix: ".history-",
-          });
-          yield* fileSystem.writeFileString(temporaryPath, capped);
-          yield* fileSystem.rename(temporaryPath, nextPath);
-        }).pipe(
-          Effect.scoped,
+        const write = replaceHistoryFile(nextPath, capped).pipe(
           Effect.mapError(
             (cause) =>
               new TerminalHistoryError({
@@ -4758,15 +4907,28 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const cleanupSession = Effect.fn("terminal.cleanupSession")(function* (
         session: TerminalSessionState,
       ) {
-        cleanupProcessHandles(session);
         if (!session.process) return;
         yield* clearKillFiber(session.process);
         yield* runKillEscalation(session.process, session.threadId, session.terminalId);
       });
 
+      // Jones: a reopened terminal shows its saved history, so output that is still queued, or
+      // waiting for the save's debounce, is saved before the worker stops.
+      const grown = sessions.filter((session) => {
+        cleanupProcessHandles(session);
+        finishOutput(session.history);
+        return appendQueuedOutput(session);
+      });
+      const saveHistories = Effect.forEach(
+        grown,
+        (session) => queuePersist(session.threadId, session.terminalId, session.history),
+        { discard: true },
+      ).pipe(Effect.andThen(persistWorker.drain), Effect.timeoutOption(processKillGraceMs));
+
       // Closing workerScope next would interrupt escalations of already stopped terminals.
       yield* Effect.all(
         [
+          saveHistories,
           Effect.forEach(sessions, cleanupSession, { concurrency: "unbounded", discard: true }),
           Fiber.awaitAll(pendingKills),
         ],
@@ -4780,6 +4942,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     legacy?: LegacyTerminalPreparationHooks,
     nativeSetup?: NativeSetup.NativeSetupTerminalHooks,
     supportsSnapshotSequenceState = false,
+    maxHistoryBytes?: number,
   ) {
     const terminalId = requestedInput.terminalId;
 
@@ -4910,7 +5073,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         ),
         Effect.uninterruptible,
       );
-      return snapshot(session, supportsSnapshotSequenceState);
+      return snapshot(session, supportsSnapshotSequenceState, maxHistoryBytes);
     }
 
     const liveSession = existing.value;
@@ -4979,18 +5142,20 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       yield* resizeSession(liveSession, liveSession.process, targetCols, targetRows);
     }
 
-    return snapshot(liveSession, supportsSnapshotSequenceState);
+    return snapshot(liveSession, supportsSnapshotSequenceState, maxHistoryBytes);
   });
 
   function openWithWorkspaceLease(
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: undefined,
     supportsSnapshotSequenceState?: boolean,
+    maxHistoryBytes?: number,
   ): Effect.Effect<TerminalSessionSnapshot, TerminalError>;
   function openWithWorkspaceLease(
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy: LegacyTerminalPreparationHooks | undefined,
     supportsSnapshotSequenceState?: boolean,
+    maxHistoryBytes?: number,
   ): Effect.Effect<
     TerminalSessionSnapshot,
     TerminalError | LegacyTerminalControlError | LegacyTerminalInputValidationError
@@ -4999,6 +5164,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: LegacyTerminalPreparationHooks,
     supportsSnapshotSequenceState = false,
+    maxHistoryBytes?: number,
   ): Effect.Effect<
     TerminalSessionSnapshot,
     TerminalError | LegacyTerminalControlError | LegacyTerminalInputValidationError
@@ -5008,6 +5174,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       legacy,
       undefined,
       supportsSnapshotSequenceState,
+      maxHistoryBytes,
     ).pipe(
       Effect.scoped,
       Effect.mapError((cause) =>
@@ -5025,11 +5192,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: undefined,
     supportsSnapshotSequenceState?: boolean,
+    maxHistoryBytes?: number,
   ): Effect.Effect<TerminalSessionSnapshot, TerminalError>;
   function openLocked(
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy: LegacyTerminalPreparationHooks | undefined,
     supportsSnapshotSequenceState?: boolean,
+    maxHistoryBytes?: number,
   ): Effect.Effect<
     TerminalSessionSnapshot,
     TerminalError | LegacyTerminalControlError | LegacyTerminalInputValidationError
@@ -5038,13 +5207,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: LegacyTerminalPreparationHooks,
     supportsSnapshotSequenceState = false,
+    maxHistoryBytes?: number,
   ): Effect.Effect<
     TerminalSessionSnapshot,
     TerminalError | LegacyTerminalControlError | LegacyTerminalInputValidationError
   > {
     return withTerminalWorkspaceLease(
       input,
-      openWithWorkspaceLease(input, legacy, supportsSnapshotSequenceState),
+      openWithWorkspaceLease(input, legacy, supportsSnapshotSequenceState, maxHistoryBytes),
     );
   }
 
@@ -5115,7 +5285,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         cwd: input.cwd,
       });
       return yield* Effect.uninterruptible(
-        openLocked(resolvedInput, undefined, input.supportsSnapshotSequenceState),
+        openLocked(
+          resolvedInput,
+          undefined,
+          input.supportsSnapshotSequenceState,
+          input.maxHistoryBytes,
+        ),
       );
     }
 
@@ -5130,7 +5305,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         cwd: input.cwd,
       });
       return yield* Effect.uninterruptible(
-        openLocked(resolvedInput, undefined, input.supportsSnapshotSequenceState),
+        openLocked(
+          resolvedInput,
+          undefined,
+          input.supportsSnapshotSequenceState,
+          input.maxHistoryBytes,
+        ),
       );
     }
 
@@ -5164,9 +5344,36 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   const subscribe: TerminalManager["Service"]["subscribe"] = (listener, registerCleanup) =>
     Effect.sync(() => {
-      terminalEventListeners.add(listener);
+      const entry: OrderedTerminalListener = { order: ++nextListenerOrder, listener };
+      terminalEventListeners.add(entry);
       const stop = () => {
-        terminalEventListeners.delete(listener);
+        terminalEventListeners.delete(entry);
+      };
+      // Transfer ownership before an interrupt can discard the returned handle.
+      registerCleanup?.(stop);
+      return stop;
+    });
+
+  const subscribeSession = (
+    threadId: string,
+    terminalId: string,
+    listener: (event: TerminalEvent) => Effect.Effect<void>,
+    registerCleanup?: (stop: () => void) => void,
+  ) =>
+    Effect.sync(() => {
+      const key = toSessionKey(threadId, terminalId);
+      let listeners = sessionEventListeners.get(key);
+      if (listeners === undefined) {
+        listeners = new Set();
+        sessionEventListeners.set(key, listeners);
+      }
+      const entry: OrderedTerminalListener = { order: ++nextListenerOrder, listener };
+      listeners.add(entry);
+      const stop = () => {
+        listeners.delete(entry);
+        if (listeners.size === 0) {
+          sessionEventListeners.delete(key);
+        }
       };
       // Transfer ownership before an interrupt can discard the returned handle.
       registerCleanup?.(stop);
@@ -5210,12 +5417,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       let deliverLive = false;
       let snapshotFloor: number | null = null;
 
-      yield* subscribe(
+      yield* subscribeSession(
+        input.threadId,
+        input.terminalId,
         (event) => {
           if (event.threadId !== input.threadId || event.terminalId !== input.terminalId) {
             return Effect.void;
           }
-
           if (!deliverLive) {
             bufferedEvents.push(event);
             return Effect.void;
@@ -5247,7 +5455,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
       const initialSnapshot = yield* initial;
 
-      yield* listener(
+      yield* rawListener(
         initialSnapshot === null
           ? { type: "closed", threadId: input.threadId, terminalId: input.terminalId }
           : { type: "snapshot", snapshot: initialSnapshot },
@@ -5371,7 +5579,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       getSession(input.threadId, input.terminalId).pipe(
         Effect.map((session) =>
           Option.isSome(session)
-            ? snapshot(session.value, input.supportsSnapshotSequenceState)
+            ? snapshot(session.value, input.supportsSnapshotSequenceState, input.maxHistoryBytes)
             : null,
         ),
       ),

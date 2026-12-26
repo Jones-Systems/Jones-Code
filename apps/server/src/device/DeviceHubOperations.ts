@@ -15,6 +15,7 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import { bootThroughBuildQueue } from "../jones/device/simulatorBootQueue.ts";
 import { listUnlistedSimulators } from "../jones/device/unlistedSimulators.ts";
 import type { DeviceHostReady, DeviceOperations, HostDevice } from "./DeviceHost.ts";
 
@@ -116,6 +117,8 @@ export const makeDeviceHubOperations = (options: {
   readonly token?: string | undefined;
   readonly http: HttpClient.HttpClient;
   readonly run: DeviceHostReady["run"];
+  /** Jones: Node on the device host, which starts simulators through its build queue. */
+  readonly nodePath?: string;
   readonly platformAvailable: (platform: DevicePlatform) => Effect.Effect<boolean>;
   /** Gates listing AVDs, which the hub does not report until they boot. Phones need only adb. */
   readonly avdsAvailable?: Effect.Effect<boolean>;
@@ -511,6 +514,10 @@ export const makeDeviceHubOperations = (options: {
   });
 
   const boot: DeviceOperations["boot"] = Effect.fn("DeviceHubOperations.boot")(function* (device) {
+    // Jones: a Mac with a build queue starts the simulator there, or says it has no room.
+    const attach = attachIosStream(device.id, "boot");
+    const { nodePath } = options;
+    if (yield* bootThroughBuildQueue({ hostId, device, run, nodePath, attach })) return device.id;
     const isIos = device.platform === "ios";
     const result = yield* postJson(
       "/api/devices/boot",
@@ -608,10 +615,26 @@ export const makeDeviceHubOperations = (options: {
     return bootedId;
   });
 
-  const attach: DeviceOperations["attach"] = (device) =>
-    device.platform === "ios"
-      ? attachIosStream(device.id, "open").pipe(Effect.asVoid)
-      : Effect.void;
+  const attach: DeviceOperations["attach"] = Effect.fn("DeviceHubOperations.attach")(
+    function* (device) {
+      if (device.platform !== "ios") return;
+      const attachStream = attachIosStream(device.id, "open");
+      // Jones: serve-sim's start boots a simulator that is off, so an attach against stale
+      // state must still pass through the build queue before starting the stream.
+      if (
+        yield* bootThroughBuildQueue({
+          hostId,
+          device,
+          run,
+          nodePath: options.nodePath,
+          attach: attachStream,
+        })
+      ) {
+        return;
+      }
+      yield* attachStream;
+    },
+  );
 
   const shutdown: DeviceOperations["shutdown"] = Effect.fn("DeviceHubOperations.shutdown")(
     function* (device) {
@@ -718,5 +741,14 @@ export const makeDeviceHubOperations = (options: {
         Effect.withSpan("DeviceHubOperations.screenshot"),
       );
 
-  return { list, boot, attach, shutdown, screenshot };
+  // serve-sim's start boots a simulator that is off and waits for its boot to finish.
+  // Jones: when nodePath is set, the build queue may govern iOS boots, so keep live-state refreshes.
+  return {
+    list,
+    boot,
+    attach,
+    shutdown,
+    screenshot,
+    ...(options.nodePath === undefined ? { fixedIdPlatforms: ["ios"] as const } : {}),
+  };
 };

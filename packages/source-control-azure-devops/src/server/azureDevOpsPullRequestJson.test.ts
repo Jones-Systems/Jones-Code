@@ -79,6 +79,16 @@ describe("decodePullRequestJson", () => {
 
     expect(detail?.location).toEqual({ project: "platform", repository: "web" });
   });
+
+  it.each([
+    ["conflicts", "conflicting"],
+    ["rejectedByPolicy", "unknown"],
+    ["failure", "unknown"],
+  ])("reads the merge status %s as %s", (mergeStatus, mergeability) => {
+    const detail = expectSuccess(decodePullRequestJson(asJson(pullRequest({ mergeStatus }))));
+
+    expect(detail?.mergeability).toBe(mergeability);
+  });
 });
 
 describe("decodeThreadsJson", () => {

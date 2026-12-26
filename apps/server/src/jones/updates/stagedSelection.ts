@@ -277,6 +277,8 @@ function decodeReplacementIntent(value: unknown): ReplacementIntent | undefined 
 export interface StageSelectionReferences {
   /** Handles the current binding's pointer or any replacement intent can still select. */
   readonly referenced: ReadonlySet<string>;
+  /** Versions of those same stages. A legacy storage slot is recorded by version, not by handle. */
+  readonly versions: ReadonlySet<string>;
   /** Pointer files, by handle, whose binding can no longer become current. */
   readonly stale: ReadonlyMap<string, ReadonlyArray<string>>;
 }
@@ -296,7 +298,7 @@ export async function stageSelectionReferences(
     if (cause.code === "ENOENT") return undefined;
     throw cause;
   });
-  if (stat === undefined) return { referenced: new Set(), stale: new Map() };
+  if (stat === undefined) return { referenced: new Set(), versions: new Set(), stale: new Map() };
   if (
     !stat.isDirectory() ||
     stat.uid !== NodeOS.userInfo().uid ||
@@ -306,19 +308,24 @@ export async function stageSelectionReferences(
     throw new Error("Unknown staged selection directory. Update storage cleanup is held.");
   const entries = await NodeFSP.readdir(directory);
   const handles = new Set<string>();
+  const versions = new Set<string>();
+  const hold = (stage: StagedQualifiedRuntime) => {
+    handles.add(stage.stagedHandle);
+    versions.add(stage.receipt.version);
+  };
   const stale = new Map<string, string[]>();
   for (const name of entries) {
     const file = NodePath.join(directory, name);
     if (/^[a-f0-9]{64}\.json$/.test(name)) {
       const selection = await readSelection(file);
       if (selection === undefined) continue;
-      if (current(selection.binding)) handles.add(selection.stagedHandle);
+      if (current(selection.binding)) hold(selection);
       else stale.set(selection.stagedHandle, [...(stale.get(selection.stagedHandle) ?? []), file]);
     } else if (/^[a-f0-9]{64}\.json\.replacement$/.test(name)) {
       const intent = await readSelectionFile(file, decodeReplacementIntent);
       if (intent !== undefined) {
-        handles.add(intent.previous.stagedHandle);
-        handles.add(intent.next.stagedHandle);
+        hold(intent.previous);
+        hold(intent.next);
       }
     } else if (!/^[a-f0-9]{64}\.json(?:\.replacement)?\.[a-f0-9-]{36}\.tmp$/.test(name)) {
       throw new Error("Unknown staged selection evidence. Update storage cleanup is held.");
@@ -326,7 +333,7 @@ export async function stageSelectionReferences(
   }
   // Establish durability if a previous pointer unlink lost its fsync acknowledgement.
   await syncSelectionHierarchy(directory);
-  return { referenced: handles, stale };
+  return { referenced: handles, versions, stale };
 }
 
 /**

@@ -17,8 +17,14 @@ describe("orchestrator MCP tool guidance", () => {
       readonly properties?: Readonly<Record<string, unknown>>;
       readonly required?: ReadonlyArray<string>;
     };
-    assert.deepEqual(Object.keys(schema.properties ?? {}), ["projectRemaining", "clientRequestId"]);
-    assert.include(schema.required ?? [], "clientRequestId");
+    assert.deepEqual(Object.keys(schema.properties ?? {}), [
+      "projectRemaining",
+      "answer",
+      "clientRequestId",
+    ]);
+    assert.deepEqual(schema.required, ["clientRequestId"]);
+    assert.include(JSON.stringify(schema), "Complete, self-contained Markdown answer");
+    assert.include(tool.description ?? "", "Pass answer only when the owner asked a question");
     assert.include(tool.description ?? "", "checkpoint");
   });
 

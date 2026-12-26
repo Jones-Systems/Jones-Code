@@ -31,8 +31,10 @@ tailnet over DERP or a VPN can be slower than that on a live socket. A long
 suspension's probe that times out also replaces the socket regardless of the
 network report. The web and desktop foreground probe skips the fresh request,
 because a busy host can answer it before a queued probe. Foregrounding also
-wakes a pending retry immediately. A long suspension restarts an in-flight
-attempt; a short one leaves it alone.
+wakes a pending retry immediately when its delay is over 30 seconds; shorter
+delays run out, so wakes cannot defeat the backoff of a flapping socket. If the
+early attempt fails, the retry it replaced keeps its time. A long suspension
+restarts an in-flight attempt; a short one leaves it alone.
 
 The [registry](../../packages/client-runtime/src/connection/registry.ts) scopes
 connections by environment. An involuntary disconnect retains the registration

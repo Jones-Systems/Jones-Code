@@ -1,14 +1,16 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { dismissedNotificationKey } from "@t3tools/client-runtime/jones/attention-notifications";
 import {
   derivePendingThreadRequests,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg, part, plural } from "gt-react";
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { readPendingUserInputDraft } from "../../components/chat/usePendingThreadRequests";
 import { toastManager } from "../../components/ui/toast";
 import { getActiveLocale, m } from "../i18n/messages";
@@ -20,6 +22,7 @@ import {
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { derivePendingUserInputs, type PendingUserInput } from "../../session-logic";
 import { readEnvironment } from "../../state/environments";
+import { readThreadShell } from "../../state/entities";
 import { environmentThreadDetails } from "../../state/threads";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
 import { markAnsweredLocally } from "../attentionNotifications/attentionStores";
@@ -28,6 +31,7 @@ import {
   submitUserInputResponse,
   type RespondToUserInput,
 } from "../questionAnswer/submitUserInputResponse";
+import { archivedThreadText, deletedThreadText } from "./superwhisperPresentation";
 import { superwhisperTargetToast } from "./SuperwhisperToastLink";
 
 const THREAD_LOAD_TIMEOUT_MS = 8_000;
@@ -45,6 +49,8 @@ export interface QuestionFill extends QuestionRequestRef {
   readonly answers: Readonly<Record<string, string>>;
   /** The recording could not be split, so each question has all of it. */
   readonly shared: boolean;
+  /** Names the thread in a notice once its own title is gone. */
+  readonly label: string | undefined;
 }
 
 export interface FinishQuestionFillOptions {
@@ -64,6 +70,60 @@ export function trackTyping(): () => void {
   return () => document.removeEventListener("input", typed, true);
 }
 
+/** Why a thread takes no more messages. */
+export type RemovedThread = "archived" | "deleted";
+
+/** A draft in this window is still becoming this thread, so the server may not have it yet. */
+function isBeingCreated(ref: ScopedThreadRef): boolean {
+  const drafts = Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey);
+  const key = scopedThreadKey(ref);
+  return drafts.some(({ promotedTo }) => promotedTo && scopedThreadKey(promotedTo) === key);
+}
+
+async function withLoadedThread<A>(
+  ref: ScopedThreadRef,
+  use: (state: {
+    readonly projection: ThreadStructure | null;
+    readonly live: boolean;
+    readonly removed: RemovedThread | null;
+  }) => Promise<A> | A,
+): Promise<A> {
+  const statusAtom = environmentThreadDetails.statusAtom(ref);
+  const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
+  const unmounts = [appAtomRegistry.mount(statusAtom), appAtomRegistry.mount(threadAtom)];
+  try {
+    // "deleted" can also mean that the thread is not created yet, so it gets time to appear. The
+    // server sends one that was deleted earlier, with the date. One deleted while it was open stays
+    // "deleted" without any.
+    await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom: statusAtom,
+      predicate: (status) => status === "live",
+      timeoutMs: THREAD_LOAD_TIMEOUT_MS,
+    });
+    const status = appAtomRegistry.get(statusAtom);
+    const projection = appAtomRegistry.get(threadAtom)?.projection ?? null;
+    const thread = projection?.thread;
+    return await use({
+      projection,
+      live: status === "live",
+      removed: (thread ? thread.deletedAt !== null : status === "deleted" && !isBeingCreated(ref))
+        ? "deleted"
+        : thread && thread.archivedAt !== null
+          ? "archived"
+          : null,
+    });
+  } finally {
+    for (const unmount of unmounts) unmount();
+  }
+}
+
+/** The lists leave such a thread out, as they do one that has not loaded, so its detail decides. */
+export async function readRemovedThread(ref: ScopedThreadRef): Promise<RemovedThread | null> {
+  if (readThreadShell(ref) !== null) return null;
+  return withLoadedThread(ref, ({ removed }) => removed);
+}
+
 /** Loads a thread that may not be open, and keeps it loaded while `use` runs. */
 export async function withPendingQuestionRequest<A>(
   { environmentId, threadId, requestId }: QuestionRequestRef,
@@ -74,36 +134,26 @@ export async function withPendingQuestionRequest<A>(
     readonly modelSelection: ModelSelection | undefined;
     readonly live: boolean;
     readonly loaded: boolean;
+    readonly removed: RemovedThread | null;
   }) => Promise<A> | A,
 ): Promise<A> {
   const ref = scopeThreadRef(environmentId, ThreadId.make(threadId));
-  const statusAtom = environmentThreadDetails.statusAtom(ref);
-  const threadAtom = environmentThreadDetails.quietThreadAtom(ref);
-  const unmounts = [appAtomRegistry.mount(statusAtom), appAtomRegistry.mount(threadAtom)];
-  try {
-    await waitForAtomValue({
-      registry: appAtomRegistry,
-      atom: statusAtom,
-      predicate: (status) => status === "live" || status === "deleted",
-      timeoutMs: THREAD_LOAD_TIMEOUT_MS,
-    });
-    const projection = appAtomRegistry.get(threadAtom)?.projection ?? null;
+  return withLoadedThread(ref, ({ projection, live, removed }) => {
     const request =
       projection === null
         ? undefined
         : derivePendingUserInputs(derivePendingThreadRequests(projection).userInputs).find(
             (input) => input.requestId === requestId,
           );
-    return await use({
+    return use({
       ref,
       request: request ?? null,
       modelSelection: projection?.thread.modelSelection,
-      live: appAtomRegistry.get(statusAtom) === "live",
-      loaded: projection !== null || appAtomRegistry.get(statusAtom) === "deleted",
+      live,
+      loaded: projection !== null,
+      removed,
     });
-  } finally {
-    for (const unmount of unmounts) unmount();
-  }
+  });
 }
 
 export function readQuestionAnswers(ref: ScopedThreadRef, request: PendingUserInput) {
@@ -143,12 +193,39 @@ function filledToastTitle(request: PendingUserInput, fill: QuestionFill, left: n
   );
 }
 
+/** The thread was removed once its question had the words, so nothing may be sent to it. */
+function removedAfterFillText(
+  removed: RemovedThread,
+  ref: ScopedThreadRef,
+  { answers }: QuestionFill,
+  isOpen: boolean,
+): readonly [title: string, description: string] | null {
+  if (removed === "deleted") return deletedThreadText();
+  if (isOpen) {
+    return [m(msg("Couldn't send your answers. They're still filled in.")), archivedThreadText()];
+  }
+  // Archiving closes the question, and its unsent answers then move to the thread's draft.
+  const draft = useComposerDraftStore.getState().getComposerDraft(ref)?.prompt ?? "";
+  return Object.values(answers).some((answer) => draft.includes(answer.trim()))
+    ? [m(msg("Superwhisper recording kept in draft")), archivedThreadText()]
+    : null;
+}
+
 /** Sends the request if the recording completed it. Otherwise shows what is left to answer. */
 export async function finishQuestionFill(
   fill: QuestionFill,
   { router, respondToUserInput, maySend = true }: FinishQuestionFillOptions,
 ): Promise<void> {
-  await withPendingQuestionRequest(fill, async ({ ref, request, modelSelection, live }) => {
+  await withPendingQuestionRequest(fill, async (state) => {
+    const { ref, request, modelSelection, live, removed } = state;
+    if (removed) {
+      const text = removedAfterFillText(removed, ref, fill, request !== null);
+      if (!text) return;
+      const [title, description] = text;
+      const shown = { title, description, router, target: null, fallbackLabel: fill.label };
+      toastManager.add(superwhisperTargetToast({ type: "warning", ...shown }));
+      return;
+    }
     if (request === null) return;
     const { environmentId, threadId } = ref;
     const { requestId } = request;

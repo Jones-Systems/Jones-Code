@@ -44,10 +44,10 @@ export class ProjectCloneTracker extends Context.Service<
       ProjectCloneStartResult,
       SourceControlRepositoryError | OrchestrationDispatchCommandError
     >;
-    /** Interrupts a running clone and deletes the partial checkout. */
+    /** Interrupts a running clone, which deletes only the private folder it was writing to. */
     readonly cancel: (projectId: ProjectId) => Effect.Effect<boolean>;
     readonly retry: (projectId: ProjectId) => Effect.Effect<boolean, SourceControlRepositoryError>;
-    /** Stops tracking, interrupts any running clone and removes unfinished checkouts. */
+    /** Stops tracking and interrupts any running clone. The destination is left as it is. */
     readonly discard: (projectId: ProjectId) => Effect.Effect<void>;
     readonly get: (projectId: ProjectId) => Effect.Effect<ProjectCloneSnapshot | null>;
     readonly stream: Stream.Stream<ReadonlyArray<ProjectCloneSnapshot>>;
@@ -220,6 +220,7 @@ export const make = Effect.gen(function* () {
   const cloneWatchingForStall = Effect.fn("ProjectCloneTracker.cloneWatchingForStall")(function* (
     projectId: ProjectId,
     tracked: TrackedClone,
+    onPlaced: Effect.Effect<void>,
   ) {
     const pulses = yield* Queue.sliding<void>(1);
     yield* watchForStall(projectId, pulses).pipe(Effect.forkScoped);
@@ -233,6 +234,7 @@ export const make = Effect.gen(function* () {
         onProgress: (update) =>
           Queue.offer(pulses, undefined).pipe(Effect.andThen(progress(projectId, update))),
         timeoutMs: null,
+        onPlaced,
       },
     );
   }, Effect.scoped);
@@ -244,8 +246,14 @@ export const make = Effect.gen(function* () {
    * "done" and keeps the checkout.
    */
   const runClone = (projectId: ProjectId, tracked: TrackedClone) =>
-    Effect.uninterruptibleMask((restore) =>
-      restore(cloneWatchingForStall(projectId, tracked)).pipe(
+    Effect.uninterruptibleMask((restore) => {
+      let placed = false;
+      const markPlaced = Effect.sync(() => {
+        placed = true;
+      });
+      return restore(cloneWatchingForStall(projectId, tracked, markPlaced)).pipe(
+        // A cancel that lands as the finished clone reaches its folder came too late.
+        Effect.catchCause((cause) => (placed ? Effect.void : Effect.failCause(cause))),
         Effect.onExit((exit) =>
           Exit.isSuccess(exit)
             ? Effect.void
@@ -263,8 +271,8 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.ignoreCause({ log: true })),
         ),
         Effect.andThen(finish(projectId, "done", null)),
-      ),
-    ).pipe(Effect.ignoreCause());
+      );
+    }).pipe(Effect.ignoreCause());
 
   const launch = Effect.fn("ProjectCloneTracker.launch")(function* (projectId: ProjectId) {
     const current = yield* Ref.get(clones);
@@ -396,9 +404,7 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* Fiber.interrupt(tracked.fiber!);
           const after = yield* get(projectId);
-          if (after?.phase === "done") return;
           if (after?.phase === "running") yield* finish(projectId, "cancelled", null);
-          yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
         }),
       );
       return true;
@@ -415,7 +421,6 @@ export const make = Effect.gen(function* () {
       ) {
         return false;
       }
-      yield* repositories.discardClone(tracked.input.destinationPath);
       const startedAt = yield* nowIso;
       yield* modify(projectId, (entry) => ({
         ...entry,
@@ -443,12 +448,6 @@ export const make = Effect.gen(function* () {
     const tracked = current.get(projectId);
     if (!tracked) return;
     if (tracked.fiber) yield* Fiber.interrupt(tracked.fiber);
-    // Git may have finished while the interrupt was landing; the project
-    // is going away either way, but a complete checkout is the user's.
-    const after = yield* get(projectId);
-    if (after?.phase !== "done") {
-      yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
-    }
     yield* clearRetention(projectId);
     yield* remove(projectId);
   });

@@ -5,10 +5,23 @@ import { OrchestratorMcpCapabilitiesResult } from "../orchestratorMcp.ts";
 import {
   DISPATCHER_FAILOVER_SYNC_VERSION,
   DISPATCHER_SLOT_VERSION,
+  DispatcherDegradation,
   DispatcherFailoverOrder,
+  DispatcherSlotState,
 } from "./dispatcher.ts";
 
 const encodeCapabilities = Schema.encodeSync(ExecutionEnvironmentCapabilities);
+
+// The same wire values as a client, relay or server that predates failure recovery reads them.
+const { failedRun: _failedRun, ...olderDegradation } = DispatcherDegradation.fields;
+const decodeOlderDegradation = Schema.decodeUnknownSync(Schema.Struct(olderDegradation));
+const {
+  recovery: _recovery,
+  heldRequests: _heldRequests,
+  recoveredRequests: _recoveredRequests,
+  ...olderSlot
+} = DispatcherSlotState.fields;
+const decodeOlderSlot = Schema.decodeUnknownSync(Schema.Struct(olderSlot));
 
 describe("Dispatcher failover sync wire", () => {
   it("negotiates with older descriptors and validates bounded, uniquely ordered host lists", () => {
@@ -59,5 +72,53 @@ describe("Dispatcher slot capability", () => {
     expect(decode({ dispatcherSlotVersion: futureVersion })).not.toHaveProperty(
       "dispatcherSlotVersion",
     );
+  });
+});
+
+describe("Dispatcher failure recovery wire", () => {
+  const at = "2026-12-20T23:22:00.000Z";
+
+  it("keeps a failed-run alert readable by a relay that predates it", () => {
+    const known = {
+      slot: "primary",
+      slotRevision: 3,
+      threadId: "dispatcher",
+      observedAt: at,
+      issue: { status: "needs_reset", reason: "thread_unavailable" },
+    };
+    const alert = { ...known, failedRun: { runId: "run", state: "a-later-state" } };
+    expect(decodeOlderDegradation(alert)).toEqual(known);
+    const decode = Schema.decodeUnknownSync(DispatcherDegradation);
+    expect(decode(alert)).toEqual(alert);
+    expect(decode(known)).toEqual(known);
+  });
+
+  it("keeps the slot readable across versions in both directions", () => {
+    const known = {
+      slot: "primary",
+      revision: 3,
+      status: "needs_reset",
+      issueReason: "run_failed",
+      binding: null,
+      previousThreadId: null,
+      modelSummary: null,
+    };
+    const state = {
+      ...known,
+      recovery: { runId: "run", state: "a-later-state" },
+      heldRequests: [{ threadId: "retired", runId: "run", failedAt: at, reason: "a-later-reason" }],
+      recoveredRequests: [
+        {
+          fromThreadId: "retired",
+          fromMessageId: "sent",
+          threadId: "dispatcher",
+          messageId: "sent-again",
+        },
+      ],
+    };
+    expect(decodeOlderSlot(state)).toEqual(known);
+    const decode = Schema.decodeUnknownSync(DispatcherSlotState);
+    expect(decode(state)).toEqual(state);
+    expect(decode(known)).toEqual(known);
   });
 });

@@ -210,6 +210,18 @@ describe("preparation files", () => {
     });
     expect(JSON.parse(await NodeFSP.readFile(target, "utf8"))).toEqual({ ok: true });
   });
+
+  it("leaves nothing behind when a write fails, so the next one succeeds", async () => {
+    const root = await scratch();
+    const target = NodePath.join(root, "result.json");
+    // A folder in the way fails the last step, as a full disk can fail any of them.
+    await NodeFSP.mkdir(target);
+    await expect(writeDurableJson(target, { ok: true }, 64)).rejects.toThrow();
+    expect(await NodeFSP.readdir(root)).toEqual(["result.json"]);
+    await NodeFSP.rmdir(target);
+    await writeDurableJson(target, { ok: true }, 64);
+    expect(JSON.parse(await NodeFSP.readFile(target, "utf8"))).toEqual({ ok: true });
+  });
 });
 
 it("binds runtime-only verification to its worker home without changing existing job variants", () => {

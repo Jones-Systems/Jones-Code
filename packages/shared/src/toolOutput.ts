@@ -340,12 +340,15 @@ export function sentMessageFromToolItem(item: {
   return output?.isError ? undefined : output?.sentMessage;
 }
 
+// Jones: `preview_save_download` stores a browser download the same way.
+const STORED_PREVIEW_FILE_TOOLS = new Set(["preview_recording_stop", "preview_save_download"]);
+
 /** The thread-owned file `preview_recording_stop` stored for the agent. */
 export function previewRecordingIdFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): string | undefined {
-  if (resolveT3McpToolId(item.toolName) !== "preview_recording_stop") return undefined;
+  if (!STORED_PREVIEW_FILE_TOOLS.has(resolveT3McpToolId(item.toolName) ?? "")) return undefined;
   const budget: ResultReadBudget = {
     remainingBytes: MAX_PARSED_BYTES,
     remainingNodes: MAX_ENVELOPE_NODES,
@@ -366,7 +369,7 @@ export function compactT3McpToolOutput(
   const resolved = resolveT3McpToolId(toolName);
   if (resolved === null) return undefined;
   const compact = compactDynamicToolOutput(value, resolved);
-  if (resolved === "preview_recording_stop" && !compact?.isError) {
+  if (STORED_PREVIEW_FILE_TOOLS.has(resolved) && !compact?.isError) {
     const recordingId = previewRecordingIdFromToolItem({ toolName: resolved, output: value });
     if (recordingId !== undefined) {
       return { ...compact, id: recordingId };

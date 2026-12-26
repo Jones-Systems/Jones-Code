@@ -7,11 +7,13 @@ import type {
 } from "@t3tools/client-runtime/device/hub-access";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useLayoutEffect } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { useDeviceStreamRoute } from "./useDeviceStreamRoute";
+import type { DeviceStreamSession } from "../../components/device/deviceStreamSession";
 
 type ManagerInput = Parameters<typeof createDeviceMediaRouteManager>[0];
 type FakeManager = ReturnType<typeof createDeviceMediaRouteManager> & {
@@ -44,6 +46,7 @@ vi.mock("@t3tools/client-runtime/device/hub-access", () => ({
       start: vi.fn(() => Promise.resolve()),
       stop: vi.fn(() => input.retire()),
       report: vi.fn(),
+      videoRecovering: vi.fn(),
       unauthorized: vi.fn(),
       publish: (route) => {
         input.retire();
@@ -264,12 +267,19 @@ it("keeps the atom lifecycle stable across channel reports and retires it before
   await act(() => manager.publish(firstRoute));
   const lifecycle = latest().lifecycle!;
   const stop = vi.fn(() => order.push("stream retired"));
-  const unbind = lifecycle.bind(stop);
-  lifecycle.report("video", true);
+  const unbind = lifecycle.bind(stop, () => {});
+  const isReady = () => true;
+  lifecycle.report("video", true, undefined, isReady);
   lifecycle.report("input", false, "input lost");
   lifecycle.unauthorized();
-  expect(manager.report).toHaveBeenCalledWith(firstRoute.access, "video", true, undefined);
-  expect(manager.report).toHaveBeenCalledWith(firstRoute.access, "input", false, "input lost");
+  expect(manager.report).toHaveBeenCalledWith(firstRoute.access, "video", true, undefined, isReady);
+  expect(manager.report).toHaveBeenCalledWith(
+    firstRoute.access,
+    "input",
+    false,
+    "input lost",
+    undefined,
+  );
   expect(manager.unauthorized).toHaveBeenCalledWith(firstRoute.access);
 
   await act(() => manager.input.onRoute({ ...firstRoute, phase: "connected" }));
@@ -282,9 +292,46 @@ it("keeps the atom lifecycle stable across channel reports and retires it before
   expect(latest().lifecycle).not.toBe(lifecycle);
 
   const nextStop = vi.fn();
-  latest().lifecycle!.bind(nextStop);
+  latest().lifecycle!.bind(nextStop, () => {});
   unbind();
   await update({ visible: false });
   expect(nextStop).toHaveBeenCalledOnce();
   expect(stop).toHaveBeenCalledOnce();
+});
+
+it("promotes the mounted standby session without opening a third stream", async () => {
+  const order: string[] = [];
+  await mount(() => order.push("retire input"));
+  const createSession: NonNullable<HookInput["createSession"]> = vi.fn((access, lifecycle) => ({
+    atom: Atom.make({} as DeviceStreamSession),
+    mount: () => {
+      const key = access.query.wsTicket;
+      order.push(`mount ${key}`);
+      const unbind = lifecycle.bind(
+        () => order.push(`stop ${key}`),
+        () => order.push(`show ${key}`),
+      );
+      return () => {
+        order.push(`release ${key}`);
+        unbind();
+      };
+    },
+  }));
+  await update({ createSession });
+  const manager = currentManager();
+  const old = access("old");
+  const replacement = access("next");
+  await act(() => manager.publish(mediaRoute(old, "connected")));
+  const originalAtom = latest().sessionAtom;
+  await act(() => manager.input.onWarmRoute?.(replacement));
+  expect(latest().sessionAtom).toBe(originalAtom);
+  expect(latest().route?.access).toBe(old);
+  expect(order.at(-1)).toBe("mount next");
+
+  order.length = 0;
+  await act(() => manager.publish(mediaRoute(replacement, "connected")));
+  expect(order).toEqual(["stop old", "release old", "retire input", "show next"]);
+  expect(latest().route?.access).toBe(replacement);
+  expect(latest().sessionAtom).not.toBe(originalAtom);
+  expect(createSession).toHaveBeenCalledTimes(2);
 });

@@ -4,6 +4,7 @@ import * as NodeHttp from "node:http";
 import * as NodeVM from "node:vm";
 import * as NodeEvents from "node:events";
 import * as NodeModule from "node:module";
+import * as NodeNet from "node:net";
 import { directDeviceGatewayScript } from "./directDeviceGateway.ts";
 
 const require = NodeModule.createRequire(import.meta.url);
@@ -44,7 +45,7 @@ const listen = async (server: NodeHttp.Server) => {
   return address.port;
 };
 
-const fixture = async () => {
+const fixture = async (onGatewayConnection?: (socket: NodeNet.Socket) => void) => {
   const now = 1_000_000;
   const requests: Array<{ url: string; headers: NodeHttp.IncomingHttpHeaders }> = [];
   const admissions: Array<Record<string, unknown>> = [];
@@ -159,7 +160,14 @@ const fixture = async () => {
       admissionPort,
     }),
     {
-      require,
+      require: (id: string) =>
+        id === "node:http" && onGatewayConnection
+          ? {
+              ...NodeHttp,
+              createServer: (listener: NodeHttp.RequestListener) =>
+                NodeHttp.createServer(listener).on("connection", onGatewayConnection),
+            }
+          : require(id),
       Date: class extends Date {
         static override now() {
           return now;
@@ -286,6 +294,28 @@ it("authenticates the owner probe and strips Hub credentials and wildcard CORS",
   expect(f.requests[0]?.headers.origin).toBe(`http://127.0.0.1:${f.hubPort}`);
   expect(f.intervals.size).toBe(0);
   expect(f.timeouts.size).toBe(0);
+});
+
+it("keeps the gateway available after an accepted socket disconnects", async () => {
+  const accepted = Promise.withResolvers<NodeNet.Socket>();
+  const f = await fixture(accepted.resolve);
+  const client = NodeNet.connect({ host: "127.0.0.1", port: f.gatewayPort });
+  try {
+    await NodeEvents.EventEmitter.once(client, "connect");
+    const peer = await accepted.promise;
+    const errorHandlers = peer.listenerCount("error");
+    const closed = new Promise<void>((resolve) => peer.once("close", () => resolve()));
+    client.resetAndDestroy();
+    await closed;
+    expect(errorHandlers).toBeGreaterThan(1);
+  } finally {
+    client.destroy();
+  }
+  const response = await fetch(`${f.base}/readyz?${f.query}`, {
+    headers: { origin: "t3code://app" },
+  });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ owner: "owner", generation: "generation" });
 });
 
 it("forwards only the two video sizes to the hub", async () => {

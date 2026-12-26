@@ -183,7 +183,10 @@ it("explains an Auto allowance refusal without exposing the Claude diagnostic", 
       },
     },
   });
-  assert.include(failure.message, "Check the subscription's extra usage setting, then retry.");
+  assert.include(
+    failure.message,
+    "Retry the turn, or start a new thread on a specific Claude account.",
+  );
   assert.notInclude(failure.message, "Private usage response");
 });
 

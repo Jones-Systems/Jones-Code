@@ -2,15 +2,23 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   compareSidebarProfileMemberships,
   compareSidebarProfiles,
+  SidebarProfilesError,
   type SidebarProfile,
   type SidebarProfileMembership,
   type SidebarProfilesSnapshot,
 } from "@t3tools/contracts/jones/sidebarProfiles";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { describe, expect, it } from "vite-plus/test";
+import * as Stream from "effect/Stream";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
 import { personalThreadKey } from "../workstreams/personal/controller.ts";
 import { createSidebarProfilesController, type SidebarProfilesConnection } from "./controller.ts";
 import { threadProfileId } from "./resolve.ts";
+import { createSidebarProfilesRpcTransport } from "./transport.ts";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const env = (id: string) => id as EnvironmentId;
 const thread = (environmentId: string, id: string) => ({
@@ -250,5 +258,45 @@ describe("sidebar profiles", () => {
     expect(threadProfileId(registry.get(controller.state), noWorkstreams, one)).toBe(work);
     release();
     expect(threadProfileId(registry.get(controller.state), noWorkstreams, one)).toBeNull();
+  });
+
+  it.each(["fails", "ends"])("follows the server again after its stream %s", async (first) => {
+    vi.useFakeTimers();
+    let opened = 0;
+    const registry = AtomRegistry.make();
+    const controller = createSidebarProfilesController({
+      registry,
+      origin: "a",
+      randomUUID: () => "id",
+      transport: createSidebarProfilesRpcTransport(
+        () =>
+          ({
+            "sidebarProfiles.subscribe": () => {
+              opened += 1;
+              if (opened > 1)
+                return Stream.concat(
+                  Stream.make({
+                    environmentId: env("laptop"),
+                    sequence: 1,
+                    profiles: [],
+                    memberships: [],
+                  }),
+                  Stream.never,
+                );
+              return first === "ends"
+                ? Stream.empty
+                : Stream.fail(new SidebarProfilesError({ code: "storage_unavailable" }));
+            },
+          }) as unknown as WsRpcProtocolClient,
+      ),
+    });
+    registry.mount(controller.state);
+    controller.setEnvironments([connect("laptop")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registry.get(controller.state).canEdit).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(registry.get(controller.state).canEdit).toBe(true);
+    expect(opened).toBe(2);
+    controller.setEnvironments([]);
   });
 });

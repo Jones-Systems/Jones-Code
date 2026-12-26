@@ -6,6 +6,7 @@ import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { dispatcherAlertKey } from "./dispatcherDegradation.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
 
 type Message = Cloudflare.Queues.Message<unknown>;
@@ -31,6 +32,7 @@ const threadOf = ({ job }: Delivery) => ({
   environmentId: job.state?.environmentId ?? null,
   threadId: job.state?.threadId ?? null,
   replay: job.replay === true,
+  dispatcherAlert: dispatcherAlertKey(job.dispatcherAlert),
 });
 
 // Processing re-reads the device's current card and thread state, so an older job for the same

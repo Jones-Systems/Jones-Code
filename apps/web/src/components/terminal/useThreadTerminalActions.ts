@@ -8,14 +8,19 @@ import { nextTerminalId } from "@t3tools/shared/terminalLabels";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { randomUUID } from "~/lib/utils";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { useProject, useThreadWorkspace } from "../../state/entities";
 import { readEnvironmentScope } from "../../state/session";
 import { terminalEnvironment } from "../../state/terminal";
-import { useKnownTerminalSessions } from "../../state/terminalSessions";
+import { knownTerminalSessionsAtom, useKnownTerminalSessions } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
-import { closingTerminalIds, holdTerminalIdWhileClosing } from "./closingTerminals";
+import {
+  closingTerminalIds,
+  holdTerminalIdWhileClosing,
+  restoreUnclosedTerminal,
+} from "./closingTerminals";
 import { isLegacyPlainWriteAbort, terminalInputWriter } from "./terminalInputWriter";
 
 /** Where a new terminal starts. Omitted fields fall back to the thread's project and worktree. */
@@ -116,7 +121,10 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
     return { terminalId, result };
   };
 
-  /** Ends a session and deletes its history. A failed close falls back to typing `exit`. */
+  /**
+   * Ends a session and deletes its history. A failed close falls back to typing `exit` and shows
+   * the terminal again while the server still lists it as running.
+   */
   const closeTerminalSession = (terminalId: string, target = threadRef) => {
     if (!target || !readEnvironmentScope(target.environmentId, AuthTerminalOperateScope)) return;
     const environmentId = target.environmentId;
@@ -126,13 +134,18 @@ export function useThreadTerminalActions(threadRef: ScopedThreadRef | null) {
         environmentId,
         input: { threadId, terminalId, deleteHistory: true },
       });
+      if (closeResult._tag === "Success") return;
       if (
-        closeResult._tag === "Failure" &&
         !isAtomCommandInterrupted(closeResult) &&
         readEnvironmentScope(environmentId, AuthTerminalOperateScope)
       ) {
         await writeTerminal({ environmentId, input: { threadId, terminalId, data: "exit\n" } });
       }
+      restoreUnclosedTerminal(
+        target,
+        terminalId,
+        appAtomRegistry.get(knownTerminalSessionsAtom(environmentId, threadId)),
+      );
     });
   };
 

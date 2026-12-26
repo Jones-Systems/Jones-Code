@@ -10,11 +10,12 @@ const REASON_MAX_LENGTH = 400;
  * Derived from the run, message and request records, so a restart loses and repeats nothing. Only a
  * provider turn proves an agent took a prompt. An open checkout question already asks about its run.
  */
-export const START_FAILURES_SQL = `
+const startFailuresSql = (threadFilter: string) => `
   WITH open_threads AS (
     SELECT thread_id
     FROM orchestration_v2_projection_threads
     WHERE deleted_at IS NULL
+      ${threadFilter}
       AND archived_at IS NULL
       AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.settledAt') END
         IS NULL
@@ -94,11 +95,19 @@ export const START_FAILURES_SQL = `
   ORDER BY run.thread_id, run.ordinal
 `;
 
+export const START_FAILURES_SQL = startFailuresSql("");
+/** The same rows for the threads named in one JSON array parameter. */
+export const THREAD_START_FAILURES_SQL = startFailuresSql(
+  "AND thread_id IN (SELECT value FROM json_each(?))",
+);
+
 /** At most one item for each thread: its newest answer that did not start. */
 export const readStartFailures = Effect.fn("AttentionInbox.readStartFailures")(function* (
   sql: SqlClient.SqlClient,
   environmentId: EnvironmentId,
   itemIdOf: (runId: string) => string,
+  /** A JSON array of thread IDs; every open thread without it. */
+  threadIdsJson?: string,
 ) {
   const rows = yield* sql
     .unsafe<{
@@ -109,7 +118,10 @@ export const readStartFailures = Effect.fn("AttentionInbox.readStartFailures")(f
       readonly failed_at: string;
       readonly handed_over: number;
       readonly reason: string | null;
-    }>(START_FAILURES_SQL)
+    }>(
+      threadIdsJson === undefined ? START_FAILURES_SQL : THREAD_START_FAILURES_SQL,
+      threadIdsJson === undefined ? [] : [threadIdsJson],
+    )
     .pipe(NodeSqliteClient.readOnly);
   const newest = new Map(rows.map((row) => [row.thread_id, row] as const));
   return [...newest.values()].map((row): AttentionInboxStartFailureItem => {

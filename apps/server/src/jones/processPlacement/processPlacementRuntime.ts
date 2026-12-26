@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AgentScopeLive from "../../process/agentScope.ts";
 import * as ProcessRunner from "../../processRunner.ts";
+import * as MacWorkloadPriority from "./macWorkloadPriority.ts";
 import { readProcessPlacementBinding } from "./processPlacement.ts";
 import * as PlacementAcp from "./processPlacementAcp.ts";
 import * as PlacementAgentScope from "./processPlacementAgentScope.ts";
@@ -21,7 +22,10 @@ export const layer = Layer.unwrap(
       AgentScope,
       AgentScopeLive.make.pipe(Effect.provideService(ProcessRunner.ProcessRunner, management)),
     );
-    const scope = PlacementAgentScope.layer(binding).pipe(Layer.provide(liveScope));
+    const scope = PlacementAgentScope.layer(binding).pipe(
+      Layer.provide(MacWorkloadPriority.layerAgentScope),
+      Layer.provide(liveScope),
+    );
     return PlacementSpawner.layer(binding).pipe(
       Layer.provideMerge(scope),
       Layer.provideMerge(PlacementAcp.layer(binding)),

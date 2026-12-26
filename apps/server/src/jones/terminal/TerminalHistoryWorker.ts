@@ -110,5 +110,13 @@ export const makeTerminalHistoryWorker = Effect.fn("TerminalHistoryWorker.make")
       Effect.tx,
     );
 
-  return { enqueue, drainKey };
+  /** Completes once nothing is waiting or being written. */
+  const drain: Effect.Effect<void> = TxRef.get(stateRef).pipe(
+    Effect.flatMap((state) =>
+      state.pending.size > 0 || state.activeKey !== null ? Effect.txRetry : Effect.void,
+    ),
+    Effect.tx,
+  );
+
+  return { enqueue, drainKey, drain };
 });

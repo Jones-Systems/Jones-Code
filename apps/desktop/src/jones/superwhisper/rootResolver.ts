@@ -9,7 +9,10 @@ import {
   readPathStats,
   readRegularFileSafe,
   sameFile,
+  sameStatTuple,
+  statTuple,
   trimmedString,
+  type StatTuple,
 } from "./metaParser.ts";
 
 export async function resolveSuperwhisperRoot({
@@ -74,22 +77,47 @@ export async function resolveSuperwhisperRoot({
   };
 }
 
-export async function readSuperwhisperModeHints(
+export interface VerifiedModeHintFile {
+  readonly name: string;
+  readonly stat: StatTuple;
+}
+
+export interface SuperwhisperModeHintsRead {
+  readonly hints: Map<string, boolean>;
+  readonly cacheable: boolean;
+  readonly dirStat: StatTuple | null;
+  readonly files: ReadonlyArray<VerifiedModeHintFile>;
+}
+
+export async function readSuperwhisperModeHintsWithStats(
   recordingsDir: string,
-): Promise<Map<string, boolean>> {
+): Promise<SuperwhisperModeHintsRead> {
   const directory = NodePath.resolve(recordingsDir, "..", "modes");
   const hints = new Map<string, boolean>();
+  const files: VerifiedModeHintFile[] = [];
+  let cacheable = true;
+
   const directoryStats = await readPathStats(directory);
-  if (directoryStats.kind !== "ready" || !directoryStats.stats.isDirectory()) return hints;
+  if (directoryStats.kind !== "ready" || !directoryStats.stats.isDirectory()) {
+    return { hints, cacheable: false, dirStat: null, files: [] };
+  }
+  const beforeDirStat = statTuple(directoryStats.stats);
 
   try {
     for (const name of (await NodeFSP.readdir(directory)).sort()) {
       if (!name.endsWith(".json")) continue;
       const file = await readRegularFileSafe(NodePath.join(directory, name), 256 * 1024);
-      if (file.kind !== "ready") continue;
+      if (file.kind !== "ready") {
+        cacheable = false;
+        continue;
+      }
       try {
         const mode = jsonObject(JSON.parse(file.bytes.toString("utf8")));
-        if (mode === null) continue;
+        if (mode === null) {
+          cacheable = false;
+          continue;
+        }
+        files.push({ name, stat: file.stat });
         const hasLanguageModelId =
           (trimmedString(mode.languageModelID) ?? trimmedString(mode.languageModelId)) !== null;
         for (const value of [mode.name, mode.key]) {
@@ -97,14 +125,34 @@ export async function readSuperwhisperModeHints(
           if (key !== null) hints.set(key.toLowerCase(), hasLanguageModelId);
         }
       } catch (error) {
-        if (!(error instanceof SyntaxError)) throw error;
+        if (error instanceof SyntaxError) {
+          cacheable = false;
+          continue;
+        }
+        throw error;
       }
     }
   } catch {
-    return new Map();
+    return { hints: new Map(), cacheable: false, dirStat: null, files: [] };
   }
+
   const current = await readPathStats(directory);
-  return current.kind === "ready" && sameFile(directoryStats.stats, current.stats)
-    ? hints
-    : new Map();
+  if (
+    current.kind !== "ready" ||
+    !current.stats.isDirectory() ||
+    !sameFile(directoryStats.stats, current.stats)
+  ) {
+    return { hints: new Map(), cacheable: false, dirStat: null, files: [] };
+  }
+  const dirUnchanged = sameStatTuple(beforeDirStat, current.stats);
+  if (!cacheable || !dirUnchanged) {
+    return { hints, cacheable: false, dirStat: null, files: [] };
+  }
+  return { hints, cacheable: true, dirStat: beforeDirStat, files };
+}
+
+export async function readSuperwhisperModeHints(
+  recordingsDir: string,
+): Promise<Map<string, boolean>> {
+  return (await readSuperwhisperModeHintsWithStats(recordingsDir)).hints;
 }

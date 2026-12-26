@@ -11,6 +11,7 @@ import {
   canonicalJsonStrict,
   isTerminalStatus,
   makeKeyedLock,
+  scanLinkedProjects,
   TERMINAL_RETENTION,
   terminalRetentionCutoff,
   terminalRetentionCutoffMillis,
@@ -135,5 +136,54 @@ it.effect("a keyed lock does not grow with the number of distinct keys it has se
       (key) => locked(key, Effect.void),
     );
     assert.equal(size(), 0);
+  }),
+);
+
+it.effect("a linked project scan completes within its page and record budgets", () =>
+  Effect.gen(function* () {
+    const scan = (recordsPerPage: number) => {
+      let pages = 0;
+      return scanLinkedProjects(
+        (cursor) =>
+          Effect.sync(() => {
+            pages++;
+            return {
+              projects: Array.from({ length: recordsPerPage }, () => "unrelated"),
+              nextCursor: cursor === 100 ? null : cursor + 1,
+            };
+          }),
+        (project) => (project === "wanted" ? project : undefined),
+      ).pipe(Effect.map((result) => ({ result, pages })));
+    };
+    assert.deepEqual(yield* scan(0), { result: undefined, pages: 100 });
+    assert.deepEqual(yield* scan(100), { result: undefined, pages: 50 });
+    assert.deepEqual(
+      yield* scanLinkedProjects(
+        (cursor) =>
+          Effect.succeed({
+            projects: [cursor === 0 ? "other" : "wanted"],
+            nextCursor: cursor === 0 ? 1 : null,
+          }),
+        (project) => (project === "wanted" ? project : undefined),
+      ),
+      ["wanted"],
+    );
+  }),
+);
+
+it.effect.each([1, 2])("a linked project scan visits each of %s pages at most once", (size) =>
+  Effect.gen(function* () {
+    const visited = new Set<number>();
+    const result = yield* scanLinkedProjects(
+      (cursor) =>
+        Effect.sync(() => {
+          assert.isFalse(visited.has(cursor));
+          visited.add(cursor);
+          return { projects: [], nextCursor: (cursor + 1) % size };
+        }),
+      () => undefined,
+    );
+    assert.isUndefined(result);
+    assert.equal(visited.size, size);
   }),
 );

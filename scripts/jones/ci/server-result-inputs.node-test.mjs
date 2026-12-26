@@ -840,6 +840,53 @@ NodeTest.test("workspace imports require a runtime export and bind its package.j
   }
 });
 
+NodeTest.test("a workspace manifest counts only by what the test resolves through it", (t) => {
+  const root = repository(t, {
+    "apps/server/src/helper.ts": 'import "@t3tools/shared/a"; import "@t3tools/shared/b";',
+    "packages/shared/src/a.ts": "export {};",
+    "packages/shared/src/b.ts": "export {};",
+    "packages/shared/src/c.ts": "export {};",
+  });
+  const modules = NodePath.join(root, "apps/server/node_modules/@t3tools");
+  NodeFS.mkdirSync(modules, { recursive: true });
+  NodeFS.symlinkSync(
+    NodePath.join(root, "packages/shared"),
+    NodePath.join(modules, "shared"),
+    "dir",
+  );
+  const used = { "./a": "./src/a.ts", "./b": "./src/b.ts" };
+  const withManifest = (exports, fields = {}) => {
+    write(
+      root,
+      "packages/shared/package.json",
+      JSON.stringify({ name: "@t3tools/shared", type: "module", ...fields, exports }),
+    );
+    return digest(root);
+  };
+  const before = withManifest(used);
+  // Another module's export resolves nothing this test imports.
+  NodeAssert.equal(withManifest({ ...used, "./c": "./src/c.ts" }), before);
+  NodeAssert.equal(withManifest({ "./*": "./src/*.ts", ...used }), before);
+  // Swapped targets leave the same two files in the closure.
+  NodeAssert.notEqual(withManifest({ "./a": "./src/b.ts", "./b": "./src/a.ts" }), before);
+  // The same target through another condition, or another way to match it, can load differently.
+  NodeAssert.notEqual(withManifest({ ...used, "./a": { default: "./src/a.ts" } }), before);
+  NodeAssert.notEqual(withManifest({ "./*": "./src/*.ts" }), before);
+  // Every field outside the export map still counts.
+  NodeAssert.notEqual(withManifest(used, { type: "commonjs" }), before);
+  NodeAssert.notEqual(withManifest(used, { sideEffects: false }), before);
+
+  // A test that reads the manifest itself depends on all of it.
+  write(
+    root,
+    "apps/server/src/feature.test.ts",
+    'import * as NodeFS from "node:fs";\nimport "./feature.ts";\n' +
+      'NodeFS.readFileSync(new URL("../../../packages/shared/package.json", import.meta.url));\n',
+  );
+  const reading = withManifest(used);
+  NodeAssert.notEqual(withManifest({ ...used, "./c": "./src/c.ts" }), reading);
+});
+
 NodeTest.test("workspace require and ESM import hash their own conditional exports", (t) => {
   const specifier = "@t3tools/shared";
   const requireTest = "src/require.test.cjs";

@@ -14,6 +14,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/peer/handoff/ThreadHandoff.ts",
+      "to": "apps/server/src/jones/remoteDelegation/shared.ts"
+    },
+    {
       "from": "apps/server/src/mcp/toolkits/project/handlers.test.ts",
       "to": "apps/server/src/jones/peerTransport/LinkedMessageOrigin.ts"
     },

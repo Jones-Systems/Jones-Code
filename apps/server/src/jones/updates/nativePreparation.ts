@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import * as Schema from "effect/Schema";
+import { publishPrivateFile } from "@t3tools/shared/jones/privateJournal";
 
 const Manifest = Schema.Struct({
   protocol: Schema.Literal(1),
@@ -106,21 +107,8 @@ async function boundedJson(path: string): Promise<{ raw: string; value: Record<s
   return { raw, value: value as Record<string, unknown> };
 }
 
-async function publish(path: string, value: Record<string, unknown>): Promise<void> {
-  const file = await NodeFSP.open(path, "wx", 0o600);
-  try {
-    await file.writeFile(JSON.stringify(value) + "\n");
-    await file.sync();
-  } finally {
-    await file.close();
-  }
-  const directory = await NodeFSP.open(NodePath.dirname(path), "r");
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
-}
+const publish = (path: string, value: Record<string, unknown>): Promise<void> =>
+  publishPrivateFile(path, JSON.stringify(value) + "\n");
 
 export async function prepareNativeContinuationReceipt(input: {
   home: string;

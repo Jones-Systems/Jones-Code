@@ -6,8 +6,10 @@ import * as Equal from "effect/Equal";
 import * as Atom from "effect/reactivity/Atom";
 import { useId, useState } from "react";
 
+import { useCheckoutCatchUp } from "../jones/popoutThreads/heldPaneChecks";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentThreadDetails } from "../state/threads";
+import { useHoldableAtomValue, usePausedWhileHeld } from "../state/threadUpdateHold";
 import { chatGitStatusAtom, NO_CHAT_GIT_STATUS_ATOM, vcsEnvironment } from "../state/vcs";
 
 export interface WorkspaceVisit {
@@ -110,7 +112,7 @@ export function useWorkspaceVisit(input: {
 }
 
 export function useWorkspaceMutationId(detailRef: ScopedThreadRef | null): string | null {
-  return useAtomValue(workspaceMutationIdAtom(detailRef));
+  return useHoldableAtomValue(workspaceMutationIdAtom(detailRef), detailRef);
 }
 
 export function useThreadWorkspaceRevision(workspace: ThreadWorkspace): string | null {
@@ -177,7 +179,13 @@ export function useThreadChatGitStatus(
   cwd: string | null,
   workspace: ThreadWorkspace,
 ) {
+  useCheckoutCatchUp(environmentId, cwd, workspace.detailRef);
   return useAtomValue(
-    cwd === null ? NO_CHAT_GIT_STATUS_ATOM : threadChatGitStatusAtom(environmentId, cwd, workspace),
+    usePausedWhileHeld(
+      cwd === null
+        ? NO_CHAT_GIT_STATUS_ATOM
+        : threadChatGitStatusAtom(environmentId, cwd, workspace),
+      workspace.detailRef,
+    ),
   );
 }

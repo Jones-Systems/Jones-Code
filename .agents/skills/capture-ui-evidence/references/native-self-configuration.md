@@ -93,7 +93,7 @@ cd "$SC_SOURCE"
 node --test --test-concurrency=1 \
   apps/desktop/scripts/ui-evidence/scenario-api.test.mjs \
   apps/desktop/scripts/ui-evidence/thread-self-configure.test.mjs
-pnpm exec vp lint \
+vp exec effect-tsgo vp lint \
   apps/desktop/scripts/ui-evidence/scenario-api.mjs \
   apps/desktop/scripts/ui-evidence/scenario-api.test.mjs \
   apps/desktop/scripts/ui-evidence/thread-self-configure-support.mjs \

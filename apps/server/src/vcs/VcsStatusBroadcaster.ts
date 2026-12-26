@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
@@ -391,10 +392,31 @@ export const make = Effect.gen(function* () {
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const changesPubSub = yield* Effect.acquireRelease(
-    PubSub.unbounded<VcsStatusChange>(),
-    (pubsub) => PubSub.shutdown(pubsub),
-  );
+  type CwdChannel<A> = { readonly pubsub: PubSub.PubSub<A>; subscribers: number };
+  const channelLocks = yield* KeyedLock.make<string>();
+  const subscribeForCwd = <A>(channels: Map<string, CwdChannel<A>>, cwd: string) =>
+    Effect.acquireRelease(
+      channelLocks.withLock(
+        cwd,
+        Effect.gen(function* () {
+          let entry = channels.get(cwd);
+          if (entry === undefined) {
+            entry = { pubsub: yield* PubSub.unbounded<A>(), subscribers: 0 };
+            channels.set(cwd, entry);
+          }
+          entry.subscribers += 1;
+          return entry;
+        }),
+      ),
+      (entry) =>
+        Effect.suspend(() => {
+          entry.subscribers -= 1;
+          if (entry.subscribers !== 0) return Effect.void;
+          if (channels.get(cwd) === entry) channels.delete(cwd);
+          return PubSub.shutdown(entry.pubsub);
+        }),
+    ).pipe(Effect.flatMap(({ pubsub }) => PubSub.subscribe(pubsub)));
+  const changesPubSubs = new Map<string, CwdChannel<VcsStatusChange>>();
   let statusRevision = 0;
   // Per polled cwd, bumped on every published change so an idle poller can tell nothing moved.
   const pollerActivity = new Map<string, { changes: number }>();
@@ -405,19 +427,41 @@ export const make = Effect.gen(function* () {
   const publishChange = (cwd: string, event: VcsStatusStreamEvent) =>
     Effect.suspend(() => {
       noteActivity(cwd);
-      return PubSub.publish(changesPubSub, { cwd, revision: ++statusRevision, event });
+      const revision = ++statusRevision;
+      const entry = changesPubSubs.get(cwd);
+      if (entry === undefined) return Effect.void;
+      return PubSub.publish(entry.pubsub, { cwd, revision, event });
     });
+  type BranchChangeEvent = {
+    readonly cwd: string;
+    readonly refName: string | null;
+    readonly isRepo: boolean;
+    readonly revision: number;
+  };
   const branchChangesPubSub = yield* Effect.acquireRelease(
-    PubSub.unbounded<{
-      readonly cwd: string;
-      readonly refName: string | null;
-      readonly isRepo: boolean;
-      readonly revision: number;
-    }>(),
+    PubSub.unbounded<BranchChangeEvent>(),
     (pubsub) => PubSub.shutdown(pubsub),
   );
+  const branchChangesByCwd = new Map<string, CwdChannel<BranchChangeEvent>>();
   const broadcasterScope = yield* Effect.acquireRelease(Scope.make(), (scope) =>
     Scope.close(scope, Exit.void),
+  );
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach([...changesPubSubs.values()], ({ pubsub }) => PubSub.shutdown(pubsub), {
+      discard: true,
+    }).pipe(
+      Effect.andThen(
+        Effect.forEach([...branchChangesByCwd.values()], ({ pubsub }) => PubSub.shutdown(pubsub), {
+          discard: true,
+        }),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          changesPubSubs.clear();
+          branchChangesByCwd.clear();
+        }),
+      ),
+    ),
   );
   const detailedSubscribers = new Map<string, number>();
   const branches = new Map<
@@ -446,7 +490,12 @@ export const make = Effect.gen(function* () {
     const revision = ++branchRevision;
     branches.set(cwd, { refName, isRepo, revision, observation });
     noteActivity(cwd);
-    yield* PubSub.publish(branchChangesPubSub, { cwd, refName, isRepo, revision });
+    const branchEvent: BranchChangeEvent = { cwd, refName, isRepo, revision };
+    yield* PubSub.publish(branchChangesPubSub, branchEvent);
+    const scopedBranchPubSub = branchChangesByCwd.get(cwd);
+    if (scopedBranchPubSub !== undefined) {
+      yield* PubSub.publish(scopedBranchPubSub.pubsub, branchEvent);
+    }
   });
   const localRefreshLocks = yield* KeyedLock.make<string>();
   // The map stays private; synchronous updates replace snapshots so readers
@@ -730,9 +779,9 @@ export const make = Effect.gen(function* () {
     const cwd = yield* withFileSystem(normalizeCwd(rawCwd));
     upstreamReads.delete(cwd);
     const local = yield* refreshLocalStatusCore(cwd);
-    const cached = yield* getCachedStatus(cwd);
+    let cached = yield* getCachedStatus(cwd);
     // Divergence is local Git data; a slow forge lookup must not delay turn-end updates.
-    if (cached?.remote?.value?.hasUpstream) {
+    for (let reads = 0; reads < 3 && cached?.remote?.value?.hasUpstream; reads += 1) {
       const divergence = yield* workflow.upstreamDivergence(cwd);
       const latest = yield* getCachedStatus(cwd);
       if (divergence && latest?.remote?.value && latest.remote.branch === divergence.refName) {
@@ -741,17 +790,20 @@ export const make = Effect.gen(function* () {
           aheadCount: divergence.aheadCount,
           behindCount: divergence.behindCount,
         };
+        const fingerprint = fingerprintStatusPart(value);
+        // No write lock here, so different counts that landed during the read can be newer.
+        if (latest.remote !== cached.remote && latest.remote.fingerprint !== fingerprint) {
+          cached = latest;
+          continue;
+        }
         yield* updateCachedRemoteStatus(
           cwd,
-          {
-            branch: divergence.refName,
-            value,
-            fingerprint: fingerprintStatusPart(value),
-          },
+          { branch: divergence.refName, value, fingerprint },
           { publish: true },
         );
         upstreamReads.set(cwd, divergence.details);
       }
+      break;
     }
     return local;
   });
@@ -1395,46 +1447,56 @@ export const make = Effect.gen(function* () {
   const awaitInitializedHead = Effect.fnUntraced(function* (
     cwd: string,
     ready: Deferred.Deferred<void>,
-  ) {
-    return yield* fs.watch(cwd, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) }).pipe(
-      // On Windows a watch outlives its deleted directory and reports it ~150k times a second.
-      Stream.takeUntilEffect((event) =>
-        event._tag === "Remove"
-          ? fs.exists(cwd).pipe(Effect.map((exists) => !exists))
-          : Effect.succeed(false),
-      ),
-      Stream.filter((event) => path.basename(event.path) === ".git" && event._tag !== "Remove"),
-      Stream.map(() => GIT_INIT_PROBE_RETRY),
-      // A repository created before the watch registered sent it no event, and may still be partial.
-      (events) =>
-        Stream.merge(
-          Stream.fromEffect(
-            Deferred.await(ready).pipe(
-              Effect.andThen(fs.exists(path.join(cwd, ".git"))),
-              Effect.orElseSucceed(() => false),
-              Effect.map((exists) => (exists ? GIT_INIT_PROBE_RETRY : 0)),
+  ): Effect.fn.Return<string | null, PlatformError.PlatformError> {
+    let replaced = false;
+    const headPath = yield* fs
+      .watch(cwd, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
+      .pipe(
+        // On Windows a watch outlives its deleted directory and reports it ~150k times a second.
+        Stream.takeUntilEffect((event) =>
+          event._tag === "Remove"
+            ? fs.exists(cwd).pipe(
+                Effect.map((exists) => {
+                  // Jones: a finished clone takes the folder's place, and this watch stays with the old one.
+                  replaced = exists && path.basename(event.path) === path.basename(cwd);
+                  return !exists || replaced;
+                }),
+              )
+            : Effect.succeed(false),
+        ),
+        Stream.filter((event) => path.basename(event.path) === ".git" && event._tag !== "Remove"),
+        Stream.map(() => GIT_INIT_PROBE_RETRY),
+        // A repository created before the watch registered sent it no event, and may still be partial.
+        (events) =>
+          Stream.merge(
+            Stream.fromEffect(
+              Deferred.await(ready).pipe(
+                Effect.andThen(fs.exists(path.join(cwd, ".git"))),
+                Effect.orElseSucceed(() => false),
+                Effect.map((exists) => (exists ? GIT_INIT_PROBE_RETRY : 0)),
+              ),
             ),
+            events,
           ),
-          events,
+        Stream.mapEffect((times) =>
+          workflow.headPath(cwd).pipe(
+            Effect.repeat({
+              schedule: Schedule.spaced(GIT_INIT_PROBE_INTERVAL),
+              times,
+              until: (headPath) => headPath !== null,
+            }),
+          ),
         ),
-      Stream.mapEffect((times) =>
-        workflow.headPath(cwd).pipe(
-          Effect.repeat({
-            schedule: Schedule.spaced(GIT_INIT_PROBE_INTERVAL),
-            times,
-            until: (headPath) => headPath !== null,
-          }),
+        Stream.filter((headPath) => headPath !== null),
+        Stream.runHead,
+        Effect.map(Option.getOrNull),
+        // A folder that is gone, such as a removed worktree, has nothing to watch.
+        Effect.catchIf(
+          (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
+          () => Effect.succeed(null),
         ),
-      ),
-      Stream.filter((headPath) => headPath !== null),
-      Stream.runHead,
-      Effect.map(Option.getOrNull),
-      // A folder that is gone, such as a removed worktree, has nothing to watch.
-      Effect.catchIf(
-        (error) => error._tag === "PlatformError" && error.reason._tag === "NotFound",
-        () => Effect.succeed(null),
-      ),
-    );
+      );
+    return headPath === null && replaced ? yield* awaitInitializedHead(cwd, ready) : headPath;
   });
 
   // Runs for the subscription lifetime, so tracing would leave a span open indefinitely.
@@ -1634,7 +1696,7 @@ export const make = Effect.gen(function* () {
             }).pipe(Effect.andThen(trimCachedStatuses)),
         );
         if (input.includeRemote !== false) yield* acquireBranchChangesDemand(cwd);
-        const subscription = yield* PubSub.subscribe(changesPubSub);
+        const subscription = yield* subscribeForCwd(changesPubSubs, cwd);
         // Watch before reading so a checkout in between still publishes.
         yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
         // Nothing reconciled index or worktree edits while no subscriber was open, so totals
@@ -1667,7 +1729,7 @@ export const make = Effect.gen(function* () {
         const initial = { local: initialLocal, remote: initialRemote };
         return withBoundedBacklog(
           Stream.fromSubscription(subscription).pipe(
-            Stream.filter((change) => change.cwd === cwd && change.revision > snapshotRevision),
+            Stream.filter((change) => change.revision > snapshotRevision),
           ),
           {
             first: [{ _tag: "snapshot", ...initial } satisfies VcsStatusStreamEvent],
@@ -1722,13 +1784,13 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if (Option.isSome(repoFreshness)) yield* repoFreshness.value.activateWorkspace(input.cwd);
         const cwd = yield* withFileSystem(normalizeCwd(input.cwd));
-        const subscription = yield* PubSub.subscribe(branchChangesPubSub);
+        const subscription = yield* subscribeForCwd(branchChangesByCwd, cwd);
         yield* Effect.acquireRelease(retainHeadWatcher(cwd), () => releaseHeadWatcher(cwd));
         const branch = yield* refreshBranchStatusCore(cwd);
         const initial = { refName: branch.refName, isRepo: branch.isRepo };
         return withBoundedBacklog(
           Stream.fromSubscription(subscription).pipe(
-            Stream.filter((event) => event.cwd === cwd && event.revision > branch.revision),
+            Stream.filter((event) => event.revision > branch.revision),
           ),
           {
             first: [initial],

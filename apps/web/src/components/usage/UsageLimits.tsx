@@ -12,6 +12,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import { resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
 import {
+  isResetStillOffered,
   type LimitPace,
   paceOf,
   paceRemainingPercent,
@@ -25,6 +26,7 @@ import { Fragment, useLayoutEffect, useState } from "react";
 
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { observeResize } from "../../lib/observeResize";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
@@ -41,7 +43,11 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
-import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+import {
+  formatResetsIn,
+  resetChangedText,
+  resetCreditChoices,
+} from "@t3tools/shared/usageLimitsCopy";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -283,18 +289,26 @@ export function useResetCredit(environmentId: EnvironmentId) {
   const consume = useAtomCommand(serverEnvironment.consumeResetCredit, { reportFailure: false });
   const m = useMessages();
   // Kept after close so the dialog's text survives its exit animation.
-  const [choice, setChoice] = useState<ResetCreditChoice | null>(null);
+  const [choice, setChoice] = useState<
+    (ResetCreditChoice & { readonly environmentId: EnvironmentId }) | null
+  >(null);
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
 
   const redeem = async () => {
     setConfirming(false);
-    if (!choice || !readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
-    setBusy(true);
+    if (!choice || !readEnvironmentScope(choice.environmentId, AuthProvidersManageScope)) return;
+    // Jones: the dialog can have been open for long, and another computer can hold a reset by now.
+    const everywhere = appAtomRegistry.get(environmentPresentations.presentationsWithProvidersAtom);
+    if (!isResetStillOffered(everywhere, choice)) {
+      setStatus(resetChangedText(m));
+      return;
+    }
+    setBusyKey(choice.key);
     setStatus(null);
-    const result = await consume({ environmentId, input: choice.input });
-    setBusy(false);
+    const result = await consume({ environmentId: choice.environmentId, input: choice.input });
+    setBusyKey(null);
     if (result._tag === "Success") {
       setStatus(result.value.warning ?? m(OUTCOME_TEXT[result.value.outcome]));
       return;
@@ -304,11 +318,20 @@ export function useResetCredit(environmentId: EnvironmentId) {
 
   const confirm = (next: ResetCreditChoice) => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
-    setChoice(next);
+    setChoice({ ...next, environmentId });
     setConfirming(true);
   };
 
-  return { canManageProviders, choice, confirming, setConfirming, confirm, busy, status, redeem };
+  return {
+    canManageProviders,
+    choice,
+    confirming,
+    setConfirming,
+    confirm,
+    busyKey,
+    status,
+    redeem,
+  };
 }
 
 /** Require confirmation because redemption spends credits. Mount outside popovers, which stack above
@@ -359,8 +382,16 @@ export function ResetCredits({
   readonly credits: ServerProviderResetCredits;
   readonly now: number;
 }) {
-  const { canManageProviders, choice, confirming, setConfirming, confirm, busy, status, redeem } =
-    useResetCredit(environmentId);
+  const {
+    canManageProviders,
+    choice,
+    confirming,
+    setConfirming,
+    confirm,
+    busyKey,
+    status,
+    redeem,
+  } = useResetCredit(environmentId);
   const gt = useGT();
   const m = useMessages();
   if (credits.availableCount === 0 && status === null) return null;
@@ -373,10 +404,10 @@ export function ResetCredits({
             <Button
               size="xs"
               variant="outline"
-              disabled={busy || !canManageProviders}
+              disabled={busyKey !== null || !canManageProviders}
               onClick={() => confirm(choice)}
             >
-              {busy ? gt`Using…` : choice.actionLabel}
+              {busyKey === choice.key ? gt`Using…` : choice.actionLabel}
             </Button>
           ) : null}
         </div>
@@ -433,5 +464,5 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  return <UsageLimitsPooled presentations={selected} now={now} />;
+  return <UsageLimitsPooled presentations={selected} everywhere={presentations} now={now} />;
 }

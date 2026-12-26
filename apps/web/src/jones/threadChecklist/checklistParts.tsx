@@ -2,7 +2,6 @@ import {
   applyOptimisticThreadChecklistStatuses,
   nextToggledChecklistStatus,
 } from "@t3tools/client-runtime/jones/thread-checklist";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   ThreadChecklist,
@@ -10,7 +9,7 @@ import type {
   ThreadChecklistItemStatus,
 } from "@t3tools/contracts/jones/threadChecklist";
 import { useGT } from "gt-react";
-import { AlertCircleIcon, CheckIcon, ClockIcon } from "lucide-react";
+import { AlertCircleIcon, CheckIcon, ClockIcon, UserRoundIcon } from "lucide-react";
 import { type Ref, useState } from "react";
 
 import { toastManager } from "../../components/ui/toast";
@@ -26,6 +25,7 @@ export interface ThreadChecklistCallbacks {
     readonly status: ThreadChecklistItemStatus;
     readonly section?: string;
     readonly note?: string;
+    readonly details?: string;
     readonly position?: number;
   }) => Promise<boolean>;
   readonly onUpdateItem: (input: {
@@ -35,6 +35,7 @@ export interface ThreadChecklistCallbacks {
     readonly status?: ThreadChecklistItemStatus;
     readonly section?: string | null;
     readonly note?: string | null;
+    readonly details?: string | null;
   }) => Promise<boolean>;
   readonly onRemoveItem: (input: {
     readonly checklistId: string | null;
@@ -86,9 +87,11 @@ export function ChecklistCheckbox({
           ? "border-border bg-secondary text-foreground hover:border-foreground/40"
           : item.status === "blocked"
             ? "border-destructive/60 bg-destructive/5 hover:border-destructive"
-            : item.status === "waiting"
+            : item.status === "needs_you"
               ? "border-warning/60 bg-warning/5 hover:border-warning"
-              : "border-muted-foreground/45 bg-background hover:border-foreground/70",
+              : item.status === "waiting"
+                ? "border-info/60 bg-info/5 hover:border-info"
+                : "border-muted-foreground/45 bg-background hover:border-foreground/70",
         disabled && "cursor-default opacity-70",
       )}
     >
@@ -97,25 +100,83 @@ export function ChecklistCheckbox({
   );
 }
 
-export function ChecklistStatusBadge({ status }: { readonly status: ThreadChecklistItemStatus }) {
+export const statusTone: Record<ThreadChecklistItemStatus, string> = {
+  needs_you: "text-warning-foreground",
+  blocked: "text-destructive-foreground",
+  waiting: "text-info-foreground",
+  open: "text-muted-foreground",
+  done: "text-success-foreground",
+};
+
+export function useChecklistStatusLabels(): Record<ThreadChecklistItemStatus, string> {
   const gt = useGT();
-  if (status === "waiting") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-1.5 py-0.5 text-3xs font-medium text-warning">
-        <ClockIcon aria-hidden className="size-2.5" />
-        {gt`Waiting`}
-      </span>
-    );
+  return {
+    open: gt`To do`,
+    needs_you: gt`Needs you`,
+    waiting: gt`Waiting`,
+    blocked: gt`Blocked`,
+    done: gt`Done`,
+  };
+}
+
+export function ChecklistStatusBadge({ status }: { readonly status: ThreadChecklistItemStatus }) {
+  const labels = useChecklistStatusLabels();
+  if (status === "open" || status === "done") return null;
+  const Icon =
+    status === "blocked" ? AlertCircleIcon : status === "waiting" ? ClockIcon : UserRoundIcon;
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-3xs font-medium",
+        statusTone[status],
+        status === "blocked"
+          ? "bg-destructive/15"
+          : status === "waiting"
+            ? "bg-info/15"
+            : "bg-warning/15",
+      )}
+    >
+      <Icon aria-hidden className="size-2.5" />
+      {labels[status]}
+    </span>
+  );
+}
+
+/** Keep plain lines together and render each contiguous run of bullets as a list. */
+export function ChecklistNotes({ text }: { readonly text: string }) {
+  const blocks: Array<{
+    bullet: boolean;
+    lines: Array<{ text: string; lineNumber: number }>;
+    start: number;
+  }> = [];
+  for (const [index, line] of text
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .split("\n")
+    .entries()) {
+    const match = /^\s*[-*•]\s+(.+)$/.exec(line);
+    const bullet = match !== null;
+    const last = blocks.at(-1);
+    const value = { text: match?.[1] ?? line, lineNumber: index };
+    if (last && last.bullet === bullet) last.lines.push(value);
+    else blocks.push({ bullet, lines: [value], start: index });
   }
-  if (status === "blocked") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 px-1.5 py-0.5 text-3xs font-medium text-destructive">
-        <AlertCircleIcon aria-hidden className="size-2.5" />
-        {gt`Blocked`}
-      </span>
-    );
-  }
-  return null;
+  return (
+    <div className="space-y-0.5 text-2xs leading-4 text-muted-foreground wrap-anywhere">
+      {blocks.map(({ bullet, lines, start }) =>
+        bullet ? (
+          <ul key={start} className="list-disc space-y-0.5 pl-4 marker:text-muted-foreground/70">
+            {lines.map((line) => (
+              <li key={line.lineNumber}>{line.text}</li>
+            ))}
+          </ul>
+        ) : (
+          <p key={start} className="whitespace-pre-wrap">
+            {lines.map((line) => line.text).join("\n")}
+          </p>
+        ),
+      )}
+    </div>
+  );
 }
 
 interface OptimisticStatusEntry {
@@ -173,6 +234,7 @@ export function useOptimisticChecklistItems(
 export function useThreadChecklistCallbacks(
   threadRef: ScopedThreadRef,
   multipleSupported: boolean,
+  enhancedSupported: boolean,
 ): ThreadChecklistCallbacks {
   const gt = useGT();
   const actions = useThreadChecklistActions();
@@ -180,15 +242,17 @@ export function useThreadChecklistCallbacks(
   const threadId = threadRef.threadId;
 
   // Servers without multi-list support reject nothing but understand only the primary list.
-  const target = (checklistId: string | null) =>
-    multipleSupported && checklistId !== null ? { checklistId } : {};
+  const target = (checklistId: string | null) => ({
+    ...(multipleSupported && checklistId !== null ? { checklistId } : {}),
+    ...(enhancedSupported ? { acceptsEnhancedChecklist: true } : {}),
+  });
 
-  const failed = (result: Parameters<typeof isAtomCommandInterrupted>[0], title: string) => {
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      toastManager.add({ type: "error", title });
-      return true;
-    }
-    return false;
+  // Nothing here cancels a command. An interrupted one was cut off by a reconnect, so the server
+  // may never have got it.
+  const failed = (result: { readonly _tag: string }, title: string) => {
+    if (result._tag !== "Failure") return false;
+    toastManager.add({ type: "error", title });
+    return true;
   };
 
   return {
@@ -236,7 +300,10 @@ export function useThreadChecklistCallbacks(
     },
     onCreateChecklist: async ({ title }) => {
       if (!multipleSupported) return null;
-      const result = await actions.create({ environmentId, input: { threadId, title } });
+      const result = await actions.create({
+        environmentId,
+        input: { threadId, ...target(null), title },
+      });
       if (failed(result, gt`Could not create checklist`)) return null;
       return result._tag === "Success" ? result.value.checklistId : null;
     },

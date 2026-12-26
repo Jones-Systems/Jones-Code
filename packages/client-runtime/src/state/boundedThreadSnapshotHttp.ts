@@ -9,6 +9,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import { THREAD_MOVE_EVENTS_CAPABILITY } from "../connection/compatibility.ts";
 import type { PreparedConnection } from "../connection/model.ts";
+import { BeforePageRequest } from "../jones/idlePageSaves/connection.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   executeAuthenticatedEnvironmentHttpRequest,
@@ -78,7 +79,10 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   ThreadSnapshotLoader.ThreadSnapshotLoader,
   Effect.gen(function* () {
-    const httpClient = yield* HttpClient.HttpClient;
+    // Jones: a background save checks the connection again as each request leaves.
+    const httpClient = (yield* HttpClient.HttpClient).pipe(
+      HttpClient.tapRequest(() => Effect.flatten(BeforePageRequest)),
+    );
     const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
     const remoteAuthorization = yield* Effect.serviceOption(
       RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,

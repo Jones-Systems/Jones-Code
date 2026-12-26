@@ -1,0 +1,24 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "watched-mains",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/scheduledTasks/mainStatus.ts",
+    "packages/client-runtime/src/jones/mains/"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "to": "apps/server/src/jones/scheduledTasks/mainStatus.ts"
+    },
+    {
+      "from": "packages/contracts/src/scheduledTask.ts",
+      "to": "packages/contracts/src/jones/mainStatus.ts"
+    },
+    {
+      "from": "apps/mobile/src/Stack.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/OrchestratorMainsSheet.tsx"
+    }
+  ]
+}

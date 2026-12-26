@@ -183,6 +183,8 @@ export function DispatcherRequestNotice(props: {
           </Pressable>
         }
         text={props.text}
+        // A request that needs input reached the dispatcher; every other issue may have stopped it.
+        copyMessage={props.notification !== null && props.notification.issue !== "needs-input"}
         danger={props.detail !== undefined}
         detail={props.detail}
         actions={props.actions}

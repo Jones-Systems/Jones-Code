@@ -523,7 +523,7 @@ describe("AgentAwarenessRelay", () => {
       yield* relay.publishThread(CHILD_THREAD_ID);
       assert.equal(publications.length, 3);
       assert.equal(publications[2]?.state?.phase, "waiting_for_input");
-      assert.equal(publications[2]?.state?.updatedAt, "2026-09-04T12:02:00.000Z");
+      assert.equal(publications[2]?.state?.updatedAt, "2026-09-04T12:00:20.000Z");
 
       yield* setChild({ pendingBackgroundTasks: [] });
       yield* relay.publishThread(CHILD_THREAD_ID);
@@ -806,6 +806,100 @@ describe("AgentAwarenessRelay", () => {
         assert.equal(publications[before]?.state?.projectTitle, "Renamed project");
         assert.equal(publications[before]?.state?.updatedAt, publications[0]?.state?.updatedAt);
       }),
+  );
+
+  it.effect("alerts again when a thread's next background task waits on the user", () =>
+    Effect.gen(function* () {
+      const waitingOn = (taskId: string, needsUserActionAt: string) => ({
+        taskId,
+        kind: "command" as const,
+        awaited: true as const,
+        needsUserAction: true as const,
+        needsUserActionAt,
+      });
+      const first = waitingOn("login", "2026-09-04T12:00:10.000Z");
+      const current = yield* Ref.make(
+        shell({ status: "completed", pendingBackgroundTasks: [first] }),
+      );
+      const { relay, publications } = yield* makeTestRelay({ readShell: () => Ref.get(current) });
+      yield* relay.publishThread(THREAD_ID);
+      yield* Ref.set(
+        current,
+        shell({
+          status: "completed",
+          pendingBackgroundTasks: [first, waitingOn("deploy", "2026-09-04T12:03:00.000Z")],
+          updatedAt: DateTime.makeUnsafe("2026-09-04T12:03:01.000Z"),
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepEqual(
+        publications.map(({ state }) => [state?.phase, state?.updatedAt]),
+        [
+          ["waiting_for_input", "2026-09-04T12:00:10.000Z"],
+          ["waiting_for_input", "2026-09-04T12:03:00.000Z"],
+        ],
+      );
+    }),
+  );
+
+  const leftRunning = [
+    {
+      taskId: "login",
+      kind: "command" as const,
+      awaited: true as const,
+      needsUserAction: true as const,
+      needsUserActionAt: NOW,
+    },
+  ];
+  it.effect.each([
+    [
+      "its own card",
+      {
+        status: "completed",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("link-card"),
+          kind: "user_input",
+          createdAt: DateTime.makeUnsafe(NOW),
+          userOnly: true,
+        },
+      },
+      null,
+    ],
+    [
+      "a sign-in it left running",
+      { status: "completed", pendingBackgroundTasks: leftRunning },
+      null,
+    ],
+    ["its subagent's approval", { status: "completed" }, waitingChild()],
+    [
+      "a sign-in its subagent left running",
+      { status: "completed" },
+      waitingChild({
+        activityRunStatus: null,
+        pendingRuntimeRequest: null,
+        pendingBackgroundTasks: leftRunning,
+      }),
+    ],
+  ] as const)("a restart does not alert again for %s", ([, parent, child]) =>
+    Effect.gen(function* () {
+      const alertTime = Effect.fnUntraced(function* (updatedAt: string) {
+        const at = { updatedAt: DateTime.makeUnsafe(updatedAt) };
+        const threads = [shell({ ...parent, ...at }), ...(child ? [{ ...child, ...at }] : [])];
+        const { relay, publications } = yield* makeTestRelay({
+          catchUpThreads: threads,
+          readShell: (threadId) =>
+            Effect.succeed(threads.find((thread) => thread.id === threadId) ?? null),
+        });
+        yield* relay.start();
+        yield* TestClock.adjust("1 second");
+        yield* relay.drain;
+        assert.match(publications.at(-1)?.state?.phase ?? "", /^waiting_for_/);
+        return publications.at(-1)?.state?.updatedAt;
+      }, Effect.scoped);
+      // The run ends after the card is posted, which moves the thread's time but not the wait's.
+      const before = yield* alertTime("2026-09-04T12:00:01.000Z");
+      assert.equal(yield* alertTime("2026-09-04T12:05:00.000Z"), before);
+    }),
   );
 
   it.effect("publishes a tombstone when a completed thread is settled through a domain event", () =>

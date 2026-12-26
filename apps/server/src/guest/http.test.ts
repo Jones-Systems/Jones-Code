@@ -177,6 +177,68 @@ async function readFirstThreadSseEventJson(response: Response): Promise<string> 
   return assert.fail("Expected a thread SSE event.");
 }
 
+it.live("stores a message once when the page posts it again after a lost answer", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:guest-post-again");
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const guestShares = yield* GuestShareService.GuestShareService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create:guest-post-again"),
+      threadId,
+      projectId: ProjectId.make("project:guest-post-again"),
+      title: "Post again",
+      modelSelection: { instanceId, model: "gpt-5.1-codex" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { url } = yield* guestShares.create({ threadId });
+    const { token, shareId } = yield* guestShares.redeem({
+      credential: url.slice(url.indexOf("#") + 1),
+      name: "Sam",
+    });
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      GuestHttp.layer.pipe(
+        Layer.provideMerge(Layer.succeed(GuestShareService.GuestShareService, guestShares)),
+        Layer.provideMerge(
+          Layer.mergeAll(NodeHttpPlatform.layer, NodeServices.layer, NodeCrypto.layerDigest),
+        ),
+      ),
+      { disableLogger: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const post = (submissionId: string | null) => {
+      const body = new FormData();
+      body.append("shareId", shareId);
+      if (submissionId !== null) body.append("submissionId", submissionId);
+      body.append("text", "See this");
+      return Effect.promise(() =>
+        handler(
+          new Request(
+            `http://localhost${GUEST_ROUTE_PREFIX}/messages?${GUEST_SHARE_PARAM}=${shareId}`,
+            {
+              method: "POST",
+              headers: { cookie: `${guestSessionCookieName(shareId)}=${token}` },
+              body,
+            },
+          ),
+        ),
+      );
+    };
+    assert.strictEqual((yield* post("first")).status, 204);
+    assert.strictEqual((yield* post("first")).status, 204);
+    // A page loaded before the update sends no ID.
+    assert.strictEqual((yield* post(null)).status, 204);
+    assert.strictEqual((yield* post("not an ID")).status, 400);
+    const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
+    assert.lengthOf(thread.guestShare?.messages ?? [], 2);
+  }).pipe(Effect.scoped, Effect.provide(makeLayerGuest())),
+);
+
 it.live("negotiates compact guest SSE snapshots and history pages on the wire", () =>
   Effect.scoped(
     Effect.gen(function* () {

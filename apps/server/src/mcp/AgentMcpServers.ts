@@ -29,6 +29,7 @@ import * as Schema from "effect/Schema";
 import { parse as parseJsonc } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 
+import { resolveAntigravityUserHome } from "../provider/Drivers/AntigravitySkills.ts";
 import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
@@ -91,7 +92,7 @@ function found(
   return Option.isSome(decoded) ? { name, transport: decoded.value, ...rest } : undefined;
 }
 
-// The `mcpServers` shape Claude, Cursor (Grok Build), Kiro, Antigravity and fx share.
+// The `mcpServers` shape Claude, Cursor (Grok Build), GitHub Copilot, Kiro, Antigravity and fx share.
 const JSON_ENTRY_KEYS = new Set([
   "type",
   "command",
@@ -246,6 +247,8 @@ interface ConfigFile {
   readonly agent: string;
   readonly driver: ProviderDriverKind;
   readonly path: string;
+  /** The file read before this one whose servers win over this one's of the same name. */
+  readonly supersededBy?: string;
   readonly parse: (text: string) => ReadonlyArray<FoundMcpServer>;
 }
 
@@ -254,7 +257,7 @@ const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
 
 const enabledInstances = (
   providerInstances: ProviderInstanceConfigMap,
-  driver: "claudeAgent" | "codex",
+  driver: "claudeAgent" | "codex" | "githubCopilot",
 ) =>
   Object.values(providerInstances).filter(
     (instance) => instance.driver === driver && resolveProviderInstanceEnabled(instance),
@@ -305,6 +308,19 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     const layout = yield* resolveCodexHomeLayout(settings);
     codexFiles.push(path.join(layout.sharedHomePath, "config.toml"));
   }
+  const geminiHome = path.join(
+    resolveAntigravityUserHome(yield* HostProcess.Platform, env, home),
+    ".gemini",
+  );
+  // The file every Antigravity profile T3 starts links, or copies on Windows.
+  const antigravityFile = path.join(geminiHome, "config", "mcp_config.json");
+  const copilotHome = path.join(home, ".copilot");
+  const copilotFiles = [
+    dir("COPILOT_HOME", ".copilot"),
+    ...enabledInstances(providerInstances, "githubCopilot").map(
+      (instance) => variable(instance, "COPILOT_HOME") || copilotHome,
+    ),
+  ].map((folder) => path.join(folder, "mcp-config.json"));
   const unique = (files: Array<string>) => [...new Set(files)];
   return [
     ...unique(claudeFiles).map((file) => ({
@@ -326,6 +342,12 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
       path: path.join(home, ".cursor", "mcp.json"),
       parse: parseMcpServersJson,
     },
+    ...unique(copilotFiles).map((file) => ({
+      agent: "GitHub Copilot",
+      driver: ProviderDriverKind.make("githubCopilot"),
+      path: file,
+      parse: parseMcpServersJson,
+    })),
     {
       agent: "Kiro",
       driver: ProviderDriverKind.make("kiro"),
@@ -335,7 +357,15 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     {
       agent: "Antigravity",
       driver: ProviderDriverKind.make("antigravity"),
-      path: path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+      path: antigravityFile,
+      parse: parseMcpServersJson,
+    },
+    {
+      agent: "Antigravity",
+      driver: ProviderDriverKind.make("antigravity"),
+      // No session loads this older file. Its servers stay listed so they can still be added.
+      path: path.join(geminiHome, "antigravity", "mcp_config.json"),
+      supersededBy: antigravityFile,
       parse: parseMcpServersJson,
     },
     {
@@ -411,7 +441,9 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
       dropped: Array<string>;
     }
   >();
-  for (const config of yield* configFiles(providerInstances)) {
+  const namesByFile = new Map<string, ReadonlySet<string>>();
+  const files: ReadonlyArray<ConfigFile> = yield* configFiles(providerInstances);
+  for (const config of files) {
     const text = yield* fs.readFileString(config.path).pipe(Effect.option);
     if (Option.isNone(text)) continue;
     // A file the agent itself couldn't read either names nothing worth offering.
@@ -419,7 +451,11 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
       try: () => config.parse(text.value),
       catch: () => "unreadable" as const,
     }).pipe(Effect.orElseSucceed(() => []));
+    namesByFile.set(config.path, new Set(servers.map(({ name }) => name)));
+    const superseded =
+      config.supersededBy === undefined ? undefined : namesByFile.get(config.supersededBy);
     for (const { project, disabled, ...server } of servers) {
+      if (superseded?.has(server.name)) continue;
       const source: AgentMcpServerSource = {
         agent: config.agent,
         driver: config.driver,

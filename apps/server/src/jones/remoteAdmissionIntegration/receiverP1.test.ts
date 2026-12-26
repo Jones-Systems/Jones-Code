@@ -18,6 +18,7 @@ import {
   p1Scope,
   p1Services,
   receiverP1Layer,
+  receiverP1LayerWith,
   writeP1Creation,
 } from "./receiverP1.testkit.ts";
 const scratch = {
@@ -68,6 +69,61 @@ it.effect.each([false, true])(
         expect(sends).toBe(1);
       }
     }).pipe(Effect.provide(receiverP1Layer)),
+);
+
+it.effect.each([
+  { verdict: "risky", grantUnavailableReason: "risky_request" },
+  { verdict: "malicious", grantUnavailableReason: "malicious_request" },
+  { verdict: "failed", grantUnavailableReason: "screening_incomplete" },
+] as const)(
+  "review offers a $verdict request for this request only and refuses a duration clearly",
+  ({ verdict, grantUnavailableReason }) =>
+    Effect.gen(function* () {
+      const { intake, review, sql } = yield* p1Services;
+      let sends = 0;
+      intake.register("t3_thread_send", () => Effect.sync(() => ({ sends: ++sends })), target);
+      yield* intake
+        .invoke(
+          "t3_thread_send",
+          { clientRequestId: "send", threadId: "destination", message: "Synthetic message" },
+          p1Scope,
+        )
+        .pipe(Effect.asVoid, Effect.flip);
+      const held = (yield* intake.snapshot()).pending[0]!;
+      expect((yield* review.item(held.id, p1Owner)).extension).toMatchObject({
+        grantable: false,
+        grantUnavailableReason,
+      });
+      const decision = {
+        id: held.id,
+        bindingDigest: held.bindingDigest,
+        decision: "approve",
+      } as const;
+      // An older client can still send a duration.
+      expect(
+        yield* review
+          .decide({ ...decision, grant: { durationSeconds: 86400 } }, p1Owner)
+          .pipe(Effect.flip),
+      ).toMatchObject({
+        code: "conflict",
+        reason: "grant_ineligible",
+        message: expect.stringContaining("Approve this request only"),
+        current: { admission: { id: held.id, status: "held" }, grant: null },
+      });
+      expect(yield* sql`SELECT * FROM jones_remote_admission_grants`).toEqual([]);
+      expect(sends).toBe(0);
+      expect((yield* review.decide(decision, p1Owner)).grant).toBeNull();
+      yield* awaitDispatched(held.id);
+      expect(sends).toBe(1);
+    }).pipe(
+      Effect.provide(
+        receiverP1LayerWith(() =>
+          verdict === "failed"
+            ? Effect.fail("synthetic evaluator failure")
+            : Effect.succeed({ verdict: "hold", category: verdict, reason: "Synthetic finding" }),
+        ),
+      ),
+    ),
 );
 
 it.effect.each([false, true])(
@@ -242,6 +298,41 @@ it.effect(
       expect((yield* sql`SELECT * FROM jones_remote_admission_result_acks`).length).toBe(1);
       expect(yield* sql`SELECT * FROM jones_remote_admission_results`).toEqual(stored);
     }).pipe(Effect.provide(receiverP1Layer)),
+);
+
+it.effect("approving a request whose target changed closes it and tells both sides why", () =>
+  Effect.gen(function* () {
+    const { sql, intake, protocol, review } = yield* p1Services;
+    let model = "first";
+    intake.register(
+      "t3_thread_launch",
+      () => Effect.die("an outdated launch must never dispatch"),
+      () => Effect.succeed({ model }),
+    );
+    yield* intake.invoke("t3_thread_launch", scratch, p1Scope).pipe(Effect.asVoid, Effect.flip);
+    const { id, bindingDigest } = (yield* intake.snapshot()).pending[0]!;
+    const before = (yield* protocol.status(p1Scope, {})).after;
+    model = "second";
+    expect(
+      yield* review
+        .decide(
+          { id, bindingDigest, decision: "approve", grant: { durationSeconds: 3600 } },
+          p1Owner,
+        )
+        .pipe(Effect.flip),
+    ).toMatchObject({
+      code: "conflict",
+      reason: "state_changed",
+      message: "The receiving target configuration changed. Submit a new request.",
+      current: { admission: { id, status: "denied" }, grant: null },
+    });
+    expect((yield* protocol.status(p1Scope, {})).after).not.toBe(before);
+    expect(
+      (yield* protocol.observe(p1Scope, { clientRequestId: scratch.clientRequestId })).result
+        ?.outcome,
+    ).toBe("refused");
+    expect(yield* sql`SELECT * FROM jones_remote_admission_grants`).toEqual([]);
+  }).pipe(Effect.provide(receiverP1Layer)),
 );
 
 it.effect.each(["deny", "withdraw"] as const)(

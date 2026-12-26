@@ -42,6 +42,7 @@ import type { JarvisDispatcherTarget } from "@t3tools/contracts/jones/jarvisStat
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   isElectron,
   statusCounts,
+  currentThreadCount,
   statusFilter,
   onCycleStatusFilter,
   onHideWorkingThreads,
@@ -50,6 +51,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
 }: {
   isElectron: boolean;
   statusCounts?: ThreadStatusCounts;
+  currentThreadCount?: number;
   statusFilter?: ThreadStatusFilter;
   onCycleStatusFilter?: () => void;
   onHideWorkingThreads?: () => void;
@@ -99,6 +101,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
         {onCycleStatusFilter ? (
           <ThreadStatusFilterPill
             counts={statusCounts ?? { working: 0, input: 0, done: 0 }}
+            total={currentThreadCount}
             filter={statusFilter ?? "all"}
             onCycle={onCycleStatusFilter}
             onHideWorking={onHideWorkingThreads}

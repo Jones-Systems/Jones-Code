@@ -1,6 +1,7 @@
 import { isRetirementQuestion } from "../../../jones/workspaceRetirement/AgentProposal.ts";
 import { toMcpFailure } from "../../../jones/threadConfiguration/tools.ts";
 import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
+import * as OwnerSelectedSettle from "../../../jones/settlementOrigins/ownerSelectedSettle.ts";
 import * as SelfSettlementCaller from "../../../jones/mcp/SelfSettlementCaller.ts";
 import { selectionWithBooleanOptionValues } from "../../../jones/mcp/booleanOptionValues.ts";
 import {
@@ -68,8 +69,8 @@ export function queueEntry(
 // Jones content guard stays local while threadAccess follows the upstream read API.
 const readMessageWritableThread = Effect.fn("mcp.readMessageWritableThread")(function* <
   K extends ProjectionRecordField = never,
->(threadId?: ThreadId, fields: ReadonlyArray<K> = []) {
-  const context = yield* readThread(threadId, fields);
+>(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: Parameters<typeof readThread>[2]) {
+  const context = yield* readThread(threadId, fields, filter);
   if (
     (context.scope.client?.linked === true ||
       (context.caller !== undefined && context.caller.id !== context.projection.thread.id)) &&
@@ -164,9 +165,10 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (
   },
   writable = false,
 ) {
+  const filter = { turnItemRequestIds: [input.requestId] } as const;
   const context = yield* writable
-    ? readMessageWritableThread(input.threadId, ["runtimeRequests", "turnItems"])
-    : readThread(input.threadId, ["runtimeRequests", "turnItems"]);
+    ? readMessageWritableThread(input.threadId, ["runtimeRequests", "turnItems"], filter)
+    : readThread(input.threadId, ["runtimeRequests", "turnItems"], filter);
   const request = context.projection.runtimeRequests.find(
     (request) => request.id === input.requestId && request.kind === "user_input",
   );
@@ -256,13 +258,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
-  t3_thread_search: McpToolAccess.readsHistory((input) =>
+  t3_thread_search: McpToolAccess.readsHistory(({ allProjects, ...input }) =>
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const { matches } = yield* threadSearch
-        .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
+        .searchThreads({
+          ...input,
+          projectId: input.projectId ?? (allProjects ? undefined : caller?.projectId),
+        })
         .pipe(Effect.mapError(unavailable));
       return {
         currentThreadId: scope.thread?.threadId ?? null,
@@ -416,7 +421,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         if (input.action === "list") {
-          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"]);
+          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"], {
+            runtimeRequestStatuses: ["pending"],
+          });
           return {
             requestIds: projection.runtimeRequests
               .filter((request) => request.kind === "user_input" && request.status === "pending")
@@ -608,6 +615,8 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     (input) =>
       Effect.gen(function* () {
         const { threads, projection, caller } = yield* readThread(input.threadId);
+        const byOwnAgent = caller?.id === projection.thread.id;
+        yield* OwnerSelectedSettle.assertOwnerSelectedAllowed({ ...input, byOwnAgent });
         if (input.placement !== undefined) {
           return yield* JonesPinPlacement.pinWithPlacement({
             threads,
@@ -617,7 +626,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           });
         }
         const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
-        const byOwnAgent = caller?.id === projection.thread.id;
         if (input.action === "settle" || (input.action === "archive" && byOwnAgent)) {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           // The durable Jones intent only settles.
@@ -625,11 +633,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             input.action === "settle"
               ? SelfSettlementCaller.capture(scope, projection.thread.id)
               : undefined;
+          yield* OwnerSelectedSettle.recordOwnerSelectedSettle({
+            ...common,
+            ownerSelected: input.ownerSelected,
+          });
           return yield* threads
             .closeThread({
               ...common,
               action: input.action,
               byOwnAgent,
+              ...(input.ownerSelected === true ? { ownerSelected: true } : {}),
               ...(selfSettlementCaller === undefined ? {} : { selfSettlementCaller }),
             })
             .pipe(Effect.mapError(dispatchFailure));

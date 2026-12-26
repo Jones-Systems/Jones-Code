@@ -42,6 +42,12 @@ server starts: production and explicitly configured homes use
 `<worktree>/.t3/userdata/logs/server.trace.ndjson`, and an implicit dev run outside a linked
 worktree uses `~/.t3/dev/logs/server.trace.ndjson`.
 
+The main trace can rotate within minutes on a busy server, so two smaller logs beside it, in the
+same format, last longer. `failed-spans.ndjson` keeps every span that ended in failure (20 MB in
+total), and `slow-spans.ndjson` keeps every span of one second or longer (8 MiB in total). Look in
+the failed-span log first for a thread that did not start. **Settings → Diagnostics** includes its
+failures. `t3 trace summary` does not, unless `T3CODE_TRACE_FILE` names that file.
+
 Important fields common to both record types:
 
 - `type`: `effect-span` or `otlp-span`
@@ -185,6 +191,21 @@ durable retirement releases a generation's charges. Keep paths, SQL, content and
 credentials out of all pool metric labels. The adapter swallows sink failure and
 retains no observation queue.
 
+### History Mirror Syncs
+
+`history-mirror-syncs.ndjson`, next to the trace file, has one line for each sync of a history
+mirror and one for each page a source sends. It holds counts, times and environment ids, never
+titles or text, and rotates at 1 MiB with one backup.
+
+- A `mirror` line splits the sync's `durationMs` into `waitMs` for the source and main-thread time
+  by step in `steps`. `longestBlockMs` and `longestBlockStep` name the longest stretch that let
+  nothing else run. `refetchReasons` says why threads were fetched whole after a delta.
+- A `source` line has the time to select, export and serialize the page, and `messagesSent` against
+  `messagesInWindow`, which is what whole threads would have sent.
+
+`t3 jones history-mirror status` shows the last sync and the slowest of the last 50 since the server
+started.
+
 ### Event Loop Stalls
 
 `apps/server/src/observability/EventLoopMonitor.ts` samples the server's event loop every 30 s. When
@@ -197,6 +218,10 @@ The trace file rotates in well under an hour on a busy server, so each stall is 
 NDJSON line to `event-loop-stalls.ndjson`, next to the trace file. A line has `time` and the span
 attributes. The file keeps the last 1000 or more stalls, with one rotated backup
 (`event-loop-stalls.ndjson.1`). Use it to see how often a server stalls over days.
+
+A line also has `activity` and `activityMs` when one named piece of work filled at least half of the
+stall. Only the history mirror names its work so far (`history-mirror: <step>`), so a stall without
+them can still have any other cause.
 
 Some delay is not recorded:
 
@@ -243,7 +268,7 @@ T3 Code. The installed Jones build's `t3 triage` playbook targets Jones source a
 keeps server and client build attribution separate, and requires explicit permission
 for bounded private-state inspection and diagnostic uploads. Start with bounded local
 trace summaries and this guide; see
-[`triagePrompt.ts`](../../apps/server/src/cli/triagePrompt.ts).
+[`triagePrompt.ts`](../../apps/server/src/triage/triagePrompt.ts).
 
 ### Option 1: Local Traces Only
 
@@ -553,6 +578,8 @@ Use traces when the question is:
    described in [Separate lifetimes from request latency](#separate-lifetimes-from-request-latency).
 2. Check child spans for sqlite, git, provider, or terminal work.
 3. Look at the matching duration metrics to see whether the slowness is systemic.
+4. If the server looks healthy, run `t3 app profile` to see what keeps the desktop app's window busy.
+   See [Renderer CPU profile](./jones-performance-diagnostics.md#renderer-cpu-profile-of-the-running-app).
 
 ### "Are git hooks causing latency?"
 
@@ -923,11 +950,11 @@ MB/s on macOS). Hover and keyboard focus show one bullet per CPU (including busy
 and demand percentages when available), Linux CPU wait (`Xs / 10s (Y%)`),
 available/total RAM, Mac swap I/O and free/total main-filesystem storage
 reading, with units. Available RAM on macOS remains a collector estimate.
-CPU and RAM colors use their unrounded utilization (or overloaded CPU demand
-when above 100%), and either can raise the badge background; the RAM color is
-not a direct measurement of memory pressure. The breadcrumb receives its natural
-width first; complete badges fit into the remaining space in VPS, Test, Mini,
-Home order, with hidden badges removed from keyboard focus.
+CPU and Mac swap I/O colors use their displayed readings. Linux RAM color
+reflects unrounded utilization as a share of total RAM. Either displayed metric
+can raise the badge background. The breadcrumb receives its natural width first;
+complete badges fit into the remaining space in VPS, Test, Mini, Home order,
+with hidden badges removed from keyboard focus.
 
 Live collector timestamps older than 30 seconds become unavailable on the gateway
 with an explicit diagnostic. The client keeps presented values for 90 seconds across
@@ -937,6 +964,37 @@ requests after 2 seconds, enforces a 12-second end-to-end client request deadlin
 refreshes immediately on focus/online/reconnect recovery, reports failed-refresh
 expiry as `upstream_unavailable`, and releases timers and aborts its request on
 unmount.
+
+## Host load hold
+
+The start broker holds new agents on an overloaded host. Its Info logs carry the
+load, the congestion evidence and the hold mode:
+
+- `host-start-admission.load-held` and `host-start-admission.load-resumed` mark
+  the start and end of an overload, in `enforce` and `record` mode.
+- `host-start-admission.load-would-hold` is written in `record` mode only, once
+  for each agent that started although `enforce` would have made it wait. `band`
+  says whether the host was `held`, `slow`, or `open` with recent starts whose
+  load had not shown yet.
+
+Load alone overstates demand, so below 250% a hold also needs congestion: CPU or
+disk pressure on Linux, busy CPUs on a Mac. Where the `hostdev.slice` cgroup
+exists, only that slice's own CPU pressure counts, so a CI burst on the same
+machine does not hold agents by itself. A null reading is missing evidence and
+counts as congestion, so a host without pressure data is judged by load alone.
+
+On a Mac, `memoryHeld` marks a hold for memory pressure at warning or critical.
+It ends once the pressure has been normal for 60 seconds. The level comes from
+the resource monitor; while that is not running it is null, and this hold cannot
+start.
+
+After a hold, waiting agents start one every 15 seconds, with a new reading each
+time. Nothing is sampled in the background. A reading is taken when an agent
+wants to start or someone looks at the hold, at most every five seconds, so
+quiet logs do not prove a quiet host.
+
+A held agent never starts because it waited long enough. If other work keeps the
+host above the resume line, new agents wait for as long as that lasts.
 
 ## Mac laptop launch admission
 

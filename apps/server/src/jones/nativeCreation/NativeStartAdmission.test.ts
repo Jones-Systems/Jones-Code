@@ -4,6 +4,7 @@ import {
   CommandId,
   EventId,
   MessageId,
+  NodeId,
   ProviderSessionId,
   ProviderThreadId,
   RunAttemptId,
@@ -16,6 +17,7 @@ import {
   type OrchestrationV2ProviderThread,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -33,6 +35,16 @@ import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Control from "../orchestration/ControlAdmission.ts";
 import * as Refusals from "../startRefusal/Store.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { countSqlReads } from "../testing/SqlReads.testkit.ts";
+import {
+  makeProviderThread,
+  makeRun,
+  makeThread,
+  providerThreadUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+} from "../../../testkit/PersistenceFixtures.ts";
 
 const threadId = ThreadId.make("thread:admission");
 const runId = RunId.make("run:admission");
@@ -84,6 +96,8 @@ function fixture(
       | "wrong-run"
       | "wrong-attempt"
       | "wrong-sequence";
+    /** A real store with the start's records, in place of the mocked ones. */
+    store?: Projections.ProjectionStoreV2["Service"];
   } = {},
 ) {
   let lost = false;
@@ -307,27 +321,30 @@ function fixture(
                 : sourceEvents,
         ),
     }),
-    Layer.mock(Projections.ProjectionStoreV2)({
-      getTurnStartContext: () =>
-        Effect.sync(
-          () =>
-            ({
-              thread: { archivedAt: null, deletedAt: null },
-              runs: [run],
-              attempts: [{ id: attemptId, runId, providerThreadId }],
-              providerThreads: [currentProvider],
-            }) as unknown as Effect.Success<
-              ReturnType<Projections.ProjectionStoreV2["Service"]["getTurnStartContext"]>
-            >,
-        ),
-      getThreadRecords: () =>
-        Effect.succeed({
-          runs: [source],
-          attempts: [sourceAttempt],
-          providerThreads: [provider],
-          turnItems: [{ type: "error", failure: { code: options.settledCode ?? null } }],
-        } as never),
-    }),
+    options.store === undefined
+      ? Layer.mock(Projections.ProjectionStoreV2)({
+          getThreadRecords: (_threadId, _fields, filter) =>
+            Effect.sync(
+              () =>
+                // The re-check names the attempt it admitted; the resume check reads the source.
+                (filter?.attemptIds?.includes(attemptId) === true
+                  ? {
+                      thread: { archivedAt: null, deletedAt: null },
+                      runs: [run],
+                      attempts: [{ id: attemptId, runId, providerThreadId }],
+                      providerThreads: [currentProvider],
+                    }
+                  : {
+                      runs: [source],
+                      attempts: [sourceAttempt],
+                      providerThreads: [provider],
+                      turnItems: [
+                        { type: "error", failure: { code: options.settledCode ?? null } },
+                      ],
+                    }) as never,
+            ),
+        })
+      : Layer.succeed(Projections.ProjectionStoreV2, options.store),
     Layer.mock(PreparedStartCheckout)({
       forClaim: () =>
         Effect.succeed(
@@ -545,4 +562,93 @@ it.effect.each(["exact", "wrong-anchor", "wrong-attempt", "missing-checkout"] as
       assert.equal(f.crosses(), 0);
     }).pipe(Effect.provide(f.layer));
   },
+);
+
+// A start repeats this check dozens of times, so what one check reads must not grow with the
+// thread. The last run used another provider thread, which makes a turn start read the whole history.
+it.effect("a repeated check reads the same few rows on a short and a long thread", () =>
+  Effect.gen(function* () {
+    const rowsRead = Effect.fnUntraced(function* (earlierRuns: number) {
+      const store = yield* Projections.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const earlierProviderThreadId = ProviderThreadId.make("provider:earlier");
+      yield* store.apply(threadCreatedEvent("event:thread", makeThread(threadId, now)));
+      const current = makeProviderThread(threadId, providerThreadId, now, { ...provider });
+      yield* store.apply(providerThreadUpdatedEvent("event:provider", current));
+      yield* store.apply(
+        providerThreadUpdatedEvent(
+          "event:earlier-provider",
+          makeProviderThread(threadId, earlierProviderThreadId, now),
+        ),
+      );
+      const addRun = Effect.fnUntraced(function* (
+        id: RunId,
+        ordinal: number,
+        status: "completed" | "starting",
+      ) {
+        const starting = status === "starting";
+        const owner = starting ? providerThreadId : earlierProviderThreadId;
+        const attempt = starting ? attemptId : RunAttemptId.make(`attempt:${ordinal}`);
+        const rootNodeId = NodeId.make(`node:${ordinal}`);
+        const added = makeRun(threadId, id, now, {
+          ordinal,
+          status,
+          rootNodeId,
+          providerThreadId: owner,
+          activeAttemptId: attempt,
+          startedAt: starting ? null : now,
+          completedAt: starting ? null : now,
+        });
+        yield* store.apply(runEvent(`event:run:${ordinal}`, "run.created", added));
+        yield* store.apply({
+          id: EventId.make(`event:attempt:${ordinal}`),
+          type: "run-attempt.created",
+          threadId,
+          runId: id,
+          occurredAt: now,
+          payload: {
+            id: attempt,
+            runId: id,
+            attemptOrdinal: 1,
+            rootNodeId,
+            providerInstanceId: instanceId,
+            providerThreadId: owner,
+            providerTurnId: null,
+            reason: "initial",
+            status: starting ? "pending" : "completed",
+            startedAt: added.startedAt,
+            completedAt: added.completedAt,
+          },
+        });
+        return added;
+      });
+      for (let ordinal = 1; ordinal <= earlierRuns; ordinal++)
+        yield* addRun(RunId.make(`run:${ordinal}`), ordinal, "completed");
+      const starting = yield* addRun(runId, earlierRuns + 1, "starting");
+
+      const f = fixture({ store });
+      return yield* Effect.gen(function* () {
+        const owner = yield* StartAdmission.StartAdmission;
+        const capture = yield* owner.capture({
+          threadId,
+          run: starting,
+          attemptId,
+          providerThread: current,
+        });
+        return yield* countSqlReads(capture.revalidate);
+      }).pipe(Effect.provide(f.layer));
+    });
+    const database = () =>
+      Layer.fresh(
+        Projections.layer.pipe(
+          Layer.provide(NodeCrypto.layerDigest),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+        ),
+      );
+    const short = yield* rowsRead(2).pipe(Effect.provide(database()));
+    const long = yield* rowsRead(60).pipe(Effect.provide(database()));
+    assert.deepEqual(long, short);
+    // The thread, the run, its attempt and its provider thread.
+    assert.equal(long.rows, 4);
+  }),
 );

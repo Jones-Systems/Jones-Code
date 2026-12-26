@@ -5,7 +5,15 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { renderBootServicePlist } from "../../cloud/bootService.ts";
+import { SERVICE_LAUNCHER_PROTOCOL, serviceUnitProgramOf } from "../../cloud/serviceProtocol.ts";
+import {
+  main,
+  publishServiceLauncher,
+  serviceLauncherDir,
+  writeServiceState,
+} from "../../serviceLauncher.ts";
 import {
   bootstrapLauncherPointer,
   readLauncherPointer,
@@ -13,6 +21,7 @@ import {
   requestLauncherHandoff,
   settleLauncherHandoff,
 } from "./launcherPointer.ts";
+import { darwinRuntimeWrapper } from "./qualifiedDarwinRuntime.ts";
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 const current = "0.1.2-preview.20261026.100";
@@ -166,6 +175,43 @@ describe.skipIf(!NodeFS.existsSync("/bin/sh") || NodeOS.userInfo().uid < 0)(
       expect(JSON.parse(await NodeFSP.readFile(requestedFile, "utf8"))).toEqual(requested);
     });
 
+    it("settles a started handoff after a full disk cut its receipt off", async () => {
+      const f = await fixture();
+      const pointer = await bootstrapLauncherPointer(f.base, current, f.previous);
+      const requestId = "77777777-7777-4777-8777-777777777777";
+      await requestLauncherHandoff(f.base, {
+        requestId,
+        fromVersion: current,
+        targetVersion: pending,
+      });
+      await expect(execFile("/bin/sh", [pointer.program])).rejects.toMatchObject({ code: 17 });
+      const file = await NodeFSP.open(pointer.program);
+      const handle: NodeFSP.FileHandle = Object.getPrototypeOf(file);
+      await file.close();
+      const { writeFile } = handle;
+      const full = vi.spyOn(handle, "writeFile").mockImplementation(async function (
+        this: NodeFSP.FileHandle,
+        data,
+      ) {
+        if (!String(data).includes("committed")) return writeFile.call(this, data);
+        await writeFile.call(this, String(data).slice(0, 200));
+        throw new Error("ENOSPC");
+      });
+      try {
+        await expect(settleLauncherHandoff(f.base, pending, pending)).rejects.toThrow("ENOSPC");
+      } finally {
+        full.mockRestore();
+      }
+      const committed = await settleLauncherHandoff(f.base, pending, pending);
+      expect(committed?.status).toBe("committed");
+      expect(await readLauncherHandoff(f.base)).toEqual(committed);
+      expect((await NodeFSP.readdir(NodePath.join(f.directory, "handoff"))).sort()).toEqual([
+        `${requestId}.committed.json`,
+        `${requestId}.requested.json`,
+        "latest",
+      ]);
+    });
+
     it("records exhausted fallback without retrying the rejected target or changing retained current", async () => {
       const f = await fixture();
       const pointer = await bootstrapLauncherPointer(f.base, current, f.previous);
@@ -287,3 +333,115 @@ describe.skipIf(!NodeFS.existsSync("/bin/sh") || NodeOS.userInfo().uid < 0)(
     });
   },
 );
+
+// The layout of a Jones Mac server: `t3` is a script that opens the app in its own folder.
+describe.skipIf(!NodeFS.existsSync("/bin/sh"))("Mac launch agent with an app runtime", () => {
+  const older = "1.0.0";
+  const newer = "1.1.0";
+
+  async function macHost() {
+    const root = await NodeFSP.realpath(
+      await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-mac-launcher-")),
+    );
+    roots.push(root);
+    const base = NodePath.join(root, ".t3");
+    await NodeFSP.mkdir(NodePath.join(base, "runtime"), { recursive: true, mode: 0o700 });
+    for (const version of [older, newer]) {
+      const runtime = NodePath.join(base, "runtime/versions", version);
+      const executables = NodePath.join(runtime, "Jones Code.app/Contents/MacOS");
+      await NodeFSP.mkdir(executables, { recursive: true });
+      await NodeFSP.writeFile(
+        NodePath.join(executables, "Jones Code"),
+        `#!/bin/sh\nshift\nprintf '%s\\n' "${version} $*"\n`,
+        { mode: 0o755 },
+      );
+      await NodeFSP.writeFile(NodePath.join(runtime, "t3"), darwinRuntimeWrapper("Jones Code"), {
+        mode: 0o700,
+      });
+      await NodeFSP.writeFile(NodePath.join(runtime, ".install-complete"), `${version}\n`);
+    }
+    const plist = NodePath.join(root, "Library/LaunchAgents/jones.plist");
+    await NodeFSP.mkdir(NodePath.dirname(plist), { recursive: true });
+    const pointAt = (program: string) =>
+      NodeFSP.writeFile(
+        plist,
+        renderBootServicePlist(
+          {
+            program: [program, "__service-launcher"],
+            baseDir: base,
+            logPath: NodePath.join(base, "launcher.log"),
+            unitPath: plist,
+          },
+          { homeDir: root, environmentPath: "" },
+        ),
+      );
+    return {
+      base,
+      copy: NodePath.join(serviceLauncherDir(base), "t3"),
+      runtime: (version: string) => NodePath.join(base, "runtime/versions", version),
+      pointAt,
+      /** One launcher start after an update to `newer`; its server exits at once. */
+      async startLauncher(status: "committed" | "rolled-back") {
+        await writeServiceState(NodePath.join(base, "runtime/service-state.json"), {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: status === "committed" ? newer : older,
+          update: {
+            id: "update-1",
+            fromVersion: older,
+            targetVersion: newer,
+            ...(status === "committed" ? { status } : { status, reason: "prepared-timeout" }),
+          },
+        });
+        vi.stubEnv("HOME", root);
+        vi.stubEnv("T3CODE_HOME", base);
+        vi.stubEnv("T3_BOOT_SERVICE_UNIT", NodePath.basename(plist));
+        try {
+          await expect(main()).rejects.toThrow("Active child exited unexpectedly (0).");
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+      /** What launchd runs at the next login. */
+      async nextStart() {
+        const program = serviceUnitProgramOf(await NodeFSP.readFile(plist, "utf8")) ?? "";
+        return (await execFile(program, ["__service-launcher"], { timeout: 5000 })).stdout.trim();
+      },
+    };
+  }
+
+  it("still starts the second time after an update", async () => {
+    const host = await macHost();
+    await host.pointAt(NodePath.join(host.runtime(newer), "t3"));
+    await host.startLauncher("committed");
+    expect(await host.nextStart()).toBe(`${newer} __service-launcher`);
+    // The app is not copied, so the copy must leave a version that is no longer active.
+    await host.startLauncher("rolled-back");
+    expect(await host.nextStart()).toBe(`${older} __service-launcher`);
+  });
+
+  it("repairs a launch agent that already names a copy without its app", async () => {
+    const host = await macHost();
+    await NodeFSP.mkdir(NodePath.dirname(host.copy));
+    await NodeFSP.copyFile(NodePath.join(host.runtime(newer), "t3"), host.copy);
+    await NodeFSP.writeFile(
+      NodePath.join(NodePath.dirname(host.copy), ".install-complete"),
+      `${newer}\n`,
+    );
+    await host.pointAt(host.copy);
+    await expect(host.nextStart()).rejects.toThrow("Jones Code.app");
+    await host.startLauncher("committed");
+    expect(await host.nextStart()).toBe(`${newer} __service-launcher`);
+  });
+
+  it("installs a copy that starts, and leaves a self-contained runtime's copy alone", async () => {
+    const host = await macHost();
+    const launcherDir = NodePath.dirname(host.copy);
+    await publishServiceLauncher(launcherDir, NodePath.join(host.runtime(newer), "t3"), newer);
+    expect((await execFile(host.copy, ["--version"])).stdout).toBe(`${newer} --version\n`);
+
+    await NodeFSP.rm(launcherDir, { recursive: true });
+    await NodeFSP.rm(NodePath.join(host.runtime(newer), "Jones Code.app"), { recursive: true });
+    await publishServiceLauncher(launcherDir, NodePath.join(host.runtime(newer), "t3"), newer);
+    expect((await NodeFSP.readdir(launcherDir)).sort()).toEqual([".install-complete", "t3"]);
+  });
+});

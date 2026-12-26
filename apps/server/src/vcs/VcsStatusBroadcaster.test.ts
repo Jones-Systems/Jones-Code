@@ -104,6 +104,7 @@ function makeTestWorkflowService(
     preparePullRequestThread: () => unimplemented("preparePullRequestThread"),
     listRefs: () => unimplemented("listRefs"),
     createWorktree: () => unimplemented("createWorktree"),
+    prepareWorktreeCheckout: () => unimplemented("prepareWorktreeCheckout"),
     updateWorktreeSubmodules: () => unimplemented("updateWorktreeSubmodules"),
     listLocalBranchNames: () => unimplemented("listLocalBranchNames"),
     fetchRemote: () => unimplemented("fetchRemote"),
@@ -132,6 +133,7 @@ function makeTestGitManager(
   const unimplemented = (method: string) => Effect.die(`unexpected GitManager.${method}`);
   return GitManager.GitManager.of({
     createWorktree: () => unimplemented("createWorktree"),
+    prepareWorktreeCheckout: () => unimplemented("prepareWorktreeCheckout"),
     updateWorktreeSubmodules: () => unimplemented("updateWorktreeSubmodules"),
     status: () => unimplemented("status"),
     localStatus: () => unimplemented("localStatus"),
@@ -1687,6 +1689,68 @@ describe("VcsStatusBroadcaster", () => {
         yield* fs.remove(headLock);
 
         yield* Deferred.await(restored);
+      }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("keeps watching a project folder after a finished clone takes its place", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const parent = yield* fs.makeTempDirectoryScoped({ prefix: "vcs-clone-watch-" });
+      const cwd = path.join(parent, "project");
+      const clone = path.join(parent, ".clone", "project");
+      const headPath = path.join(cwd, ".git", "HEAD");
+      yield* fs.makeDirectory(cwd);
+      yield* fs.makeDirectory(path.join(clone, ".git"), { recursive: true });
+      yield* fs.writeFileString(path.join(clone, ".git", "HEAD"), "ref: refs/heads/main\n");
+      const headWatched = yield* Deferred.make<void>();
+      const state: Parameters<typeof layerTestFor>[0] = {
+        currentLocalStatus: { ...baseLocalStatus, refName: null, isRepo: false },
+        currentRemoteStatus: null,
+        localStatusCalls: 0,
+        remoteStatusCalls: 0,
+        localInvalidationCalls: 0,
+        remoteInvalidationCalls: 0,
+        fileSystem: {
+          ...fs,
+          watch: (target, options) =>
+            fs.watch(target, {
+              ...options,
+              onReady: () => {
+                options?.onReady?.();
+                if (target === path.dirname(headPath)) Deferred.doneUnsafe(headWatched, Exit.void);
+              },
+            }),
+        },
+      };
+
+      yield* Effect.gen(function* () {
+        const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+        const subscribed = yield* Deferred.make<void>();
+        const checkedOut = yield* Deferred.make<void>();
+        yield* Stream.runForEach(broadcaster.streamStatus({ cwd, includeRemote: false }), (event) =>
+          Effect.gen(function* () {
+            yield* Deferred.succeed(subscribed, undefined);
+            if (applyGitStatusStreamEvent(null, event).refName === "repro") {
+              yield* Deferred.succeed(checkedOut, undefined);
+            }
+          }),
+        ).pipe(Effect.forkScoped);
+        yield* Deferred.await(subscribed);
+
+        state.headPath = headPath;
+        yield* fs.rename(clone, cwd);
+
+        const watched = yield* Deferred.await(headWatched).pipe(Effect.timeoutOption("3 seconds"));
+        assert.isTrue(Option.isSome(watched), "the new folder's branch is not watched");
+
+        // What `git switch -c repro` in a terminal does.
+        state.currentLocalStatus = { ...baseLocalStatus, refName: "repro" };
+        const lockPath = path.join(cwd, ".git", "HEAD.lock");
+        yield* fs.writeFileString(lockPath, "ref: refs/heads/repro\n");
+        yield* fs.rename(lockPath, headPath);
+        yield* Deferred.await(checkedOut);
       }).pipe(Effect.provide(layerTestFor(state)), Effect.scoped);
     }).pipe(Effect.provide(NodeServices.layer)),
   );

@@ -3191,6 +3191,99 @@ describe("Install status inline confirmation and auto-install", () => {
     expect(calls.filter((c) => c.action === "fixture-review")).toHaveLength(0);
   });
 
+  describe("while another device reports progress", () => {
+    /** Laptop runs the update, VPS has downloaded it and Mini is still downloading. */
+    async function setupRollout() {
+      const world = await setup();
+      const { screen, fixture } = world;
+      await click(screen, "Edit");
+      await screen.getByRole("checkbox", { name: "Include VPS" }).click();
+      await screen.getByRole("checkbox", { name: "Include Mini" }).click();
+      await click(screen, "Done");
+      await click(screen, "Download on Laptop");
+      await world.stageLaptop();
+      await click(screen, "Install on Laptop");
+      await confirmInline(screen);
+      await world.commitLaptop();
+      const device = (label: string) =>
+        fixture.snapshot().current?.devices.find((d) => d.label === label);
+      await expect
+        .poll(() =>
+          ["VPS", "Mini"].map((label) => device(label)?.operations.at(-1)?.receipt?.phase),
+        )
+        .toEqual(["running", "running"]);
+      await act(() => fixture.settleHost("VPS", "staged"));
+      return Object.assign(world, { device });
+    }
+
+    it("installs the build that was reviewed", async () => {
+      await using world = await setupRollout();
+      const { screen, fixture, device } = world;
+      await click(screen, "VPS update details");
+      await click(screen, "Install on VPS");
+      await expect
+        .poll(() => screen.container.querySelector("[data-inline-confirm]"))
+        .not.toBeNull();
+      await act(() => fixture.settleHost("Mini", "staged"));
+      await confirmInline(screen);
+      await expect.poll(() => device("VPS")?.operations.at(-1)?.step).toBe("install");
+      expect(fixture.store.get().error).toBeNull();
+    });
+
+    it("stops scheduling the plan", async () => {
+      await using world = await setupRollout();
+      const { screen, fixture } = world;
+      await click(screen, "Stop scheduling this plan");
+      await expect
+        .poll(() => screen.container.querySelector("[data-inline-confirm]"))
+        .not.toBeNull();
+      await act(() => fixture.settleHost("Mini", "staged"));
+      await confirmInline(screen);
+      await expect.poll(() => fixture.snapshot().last?.cancelled).toBe(true);
+      expect(fixture.store.get().error).toBeNull();
+    });
+
+    it("saves an edit that was begun before", async () => {
+      await using world = await setupRollout();
+      const { screen, fixture, device } = world;
+      await click(screen, "Edit");
+      await act(() => fixture.settleHost("Mini", "staged"));
+      await screen.getByRole("checkbox", { name: "Auto-install VPS" }).click();
+      await click(screen, "Done");
+      await expect.poll(() => device("VPS")?.autoInstall).toBe(true);
+      expect(fixture.store.get().error).toBeNull();
+    });
+
+    it("still refuses an install once the device was taken out elsewhere", async () => {
+      await using world = await setupRollout();
+      const { screen, fixture, calls } = world;
+      await click(screen, "VPS update details");
+      await click(screen, "Install on VPS");
+      await expect
+        .poll(() => screen.container.querySelector("[data-inline-confirm]"))
+        .not.toBeNull();
+      const { planId, revision, devices } = fixture.snapshot().current!;
+      const { environmentId } = devices.find((d) => d.label === "VPS")!;
+      await act(async () => {
+        await world.bridge.installPlan({
+          type: "end",
+          planId,
+          environmentId,
+          expectedRevision: revision,
+        });
+      });
+      await confirmInline(screen);
+      await expect.poll(() => fixture.store.get().error).toContain("changed");
+      expect(
+        calls.filter(
+          (c) =>
+            c.action === "fixture-host-operationStart" &&
+            (c.input as { input: { action: { kind: string } } }).input.action.kind === "install",
+        ),
+      ).toHaveLength(0);
+    });
+  });
+
   it("auto-installs all already-downloaded devices from the overview checkbox without confirmations", async () => {
     await using world = await setup();
     const { screen, fixture, calls } = world;

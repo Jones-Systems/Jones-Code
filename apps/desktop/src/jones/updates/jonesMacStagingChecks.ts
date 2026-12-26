@@ -71,25 +71,7 @@ export async function preflightJonesCandidateStartupGate(staged: StagedMacApp): 
 }
 
 /** Publish only new task-owned paths, including parent-directory durability. */
-export async function writeJonesNativeFile(
-  file: string,
-  content: string,
-  mode: number,
-): Promise<void> {
-  const handle = await NodeFSP.open(file, "wx", mode);
-  try {
-    await handle.writeFile(content, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  const directory = await NodeFSP.open(NodePath.dirname(file), "r");
-  try {
-    await directory.sync();
-  } finally {
-    await directory.close();
-  }
-}
+export { publishPrivateFile as writeJonesNativeFile } from "@t3tools/shared/jones/privateJournal";
 
 export function runNativeCommand(
   command: string,

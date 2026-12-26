@@ -20,6 +20,7 @@ import {
   MenuTrigger,
 } from "~/components/ui/menu";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import type { PrivateSignInControl } from "~/jones/previewPrivacy/usePrivateSignIn";
 
 const COLOR_SCHEME_OPTIONS: ReadonlyArray<{
   value: DesktopPreviewColorScheme;
@@ -53,7 +54,9 @@ interface Props {
   nativePictureInPicture: boolean;
   profileLabel: ReactNode;
   findShortcutLabel?: string | null;
-  move?: { readonly label: string; readonly onMove: () => void };
+  protectedActionReason?: string | null;
+  /** Jones: null where a tab cannot be private. */
+  privateSignIn?: PrivateSignInControl | null;
 }
 
 const MenuTriggerButton = () => {
@@ -88,12 +91,30 @@ export function PreviewMoreMenu({
   nativePictureInPicture,
   profileLabel,
   findShortcutLabel,
-  move,
+  protectedActionReason,
+  privateSignIn,
 }: Props) {
   const gt = useGT();
   const m = useMessages();
   const zoomLabel = `${Math.round(zoomFactor * 100)}%`;
   const disabled = !enabled;
+  const protectedItem = (label: string, run: () => void, unavailable = false) => {
+    const item = (
+      <MenuItem
+        disabled={unavailable || !!protectedActionReason}
+        className={protectedActionReason ? "data-disabled:pointer-events-auto" : undefined}
+        aria-description={protectedActionReason ?? undefined}
+        onClick={protectedActionReason ? undefined : run}
+      >
+        {label}
+      </MenuItem>
+    );
+    return protectedActionReason ? (
+      <SharedTooltipTrigger render={item} disabled={false} label={protectedActionReason} />
+    ) : (
+      item
+    );
+  };
   return (
     <Menu>
       <MenuTriggerButton />
@@ -104,9 +125,15 @@ export function PreviewMoreMenu({
             {findShortcutLabel ? <MenuShortcut>{findShortcutLabel}</MenuShortcut> : null}
           </MenuItem>
         ) : null}
-        <MenuItem onClick={actions.hardReload} disabled={disabled}>
-          <T>Hard reload</T>
-        </MenuItem>
+        {privateSignIn ? (
+          <MenuItem
+            onClick={() => privateSignIn.set(!privateSignIn.active)}
+            disabled={disabled || privateSignIn.busy}
+          >
+            {privateSignIn.active ? gt`End private sign-in` : gt`Sign in privately`}
+          </MenuItem>
+        ) : null}
+        {protectedItem(gt`Hard reload`, actions.hardReload, disabled)}
         {actions.openDevTools ? (
           <MenuItem onClick={actions.openDevTools} disabled={disabled}>
             <T>Toggle DevTools</T>
@@ -119,9 +146,8 @@ export function PreviewMoreMenu({
               : gt`Open separate preview window`}
           </MenuItem>
         ) : null}
-        {move ? <MenuItem onClick={move.onMove}>{move.label}</MenuItem> : null}
         <MenuItem onClick={onToggleDeviceToolbar} disabled={disabled}>
-          {deviceToolbarVisible ? gt`Hide device toolbar` : gt`Show device toolbar`}
+          {deviceToolbarVisible ? gt`Hide viewport toolbar` : gt`Show viewport toolbar`}
         </MenuItem>
         <MenuSub>
           <MenuSubTrigger disabled={disabled}>
@@ -197,9 +223,7 @@ export function PreviewMoreMenu({
               </span>
             </MenuGroupLabel>
           ) : null}
-          <MenuItem onClick={actions.clearCookies}>
-            <T>Clear cookies</T>
-          </MenuItem>
+          {protectedItem(gt`Clear cookies`, actions.clearCookies)}
           <MenuItem onClick={actions.clearCache}>
             <T>Clear cache</T>
           </MenuItem>

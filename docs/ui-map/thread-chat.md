@@ -36,16 +36,31 @@ relationship, timeline/composer scroll behavior, mobile composer expansion and
 panel sheet versus wide-panel behavior. Test long synthetic titles/messages,
 keyboard focus, narrow widths and text enlargement when those areas change.
 
+Checklist journey (full app unverified): open **Thread Details → Checklist** or the
+right panel's **+ → Checklist** on a synthetic thread. Add a **Needs you** item with
+a bullet note and details. Show that list in chat with `showInChat`. The
+[card](../../apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx)
+shows the note. Use **Open in side panel** to read the details, filter, and switch
+the [panel](../../apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx)
+to **By section** and **All** for reordering. Check the item in chat and verify the
+panel and Thread Details progress agree. While editing **Details** under **By status**,
+change the item's status from another client. Save the draft and check that the
+other client's status survives. Open a second list with the same item ID from
+its chat card and verify it has its own details. While editing, have another
+client remove the item and reuse its ID. Verify the editor closes and reopening
+it shows the replacement's details. If a reconnect loses support for **Needs you**
+or **Details**, check that **Add** and **Save** retain affected drafts and stay
+disabled until support returns or the unsupported changes are undone. Delete
+the synthetic lists when finished.
+
 Known shared consumers:
 
 - [ChatComposer](../../apps/web/src/components/chat/ChatComposer.tsx) and
   [MessagesTimeline](../../apps/web/src/components/chat/MessagesTimeline.tsx)
   are composed by ChatView across draft/server and responsive variants.
-- [Sidebar](../../apps/web/src/components/Sidebar.tsx),
-  [LegacySidebar](../../apps/web/src/components/LegacySidebar.tsx) and
+- [Sidebar](../../apps/web/src/components/Sidebar.tsx) and
   [CommandPalette](../../apps/web/src/components/CommandPalette.tsx) share
   [new-thread handling](../../apps/web/src/hooks/useHandleNewThread.ts).
-  A current-sidebar check does not cover the legacy variant.
 - Both sidebar status filters consume
   [thread attention](../../packages/shared/src/jones/threadAttention.ts) through
   [the status-filter model](../../apps/web/src/jones/threadStatusFilter/model.ts).
@@ -62,7 +77,9 @@ Known shared consumers:
   delegated tasks even when their parent is unavailable. The optional activity window
   in Settings → Jones Code limits status counts and positive selections to real
   message/run activity and includes read successful completions with reliable
-  completion times. All preserves the scoped roster; Hide working still removes
+  completion times. The first number in the pill is the total: every unsettled thread
+  in the current sidebar scope at any age, including idle and snoozed ones and forks, without
+  delegated work. The activity window never changes it. All preserves the scoped roster; Hide working still removes
   every working row. Current and legacy views expire rows within a minute. Existing user-input cards render the
   instruction, optional choices and open response for `t3_request_user_response`.
 - [RightPanelTabs](../../apps/web/src/components/RightPanelTabs.tsx) also serves
@@ -162,6 +179,12 @@ in the sidebar header to see machine counts and Jarvis status. Move into the
 card to dismiss a delivery alert, then verify a different capture can show a
 new alert. Right-click the pill or press Shift+F10 for desktop Jarvis controls.
 Exercise ready, muted, recording, off, and offline with a synthetic bridge.
+
+**Missed Me** comes first in that menu when the connected Jarvis reports
+`missed_report_available`. It is disabled while that is false and absent on
+older versions. One click sends one `report_missed` request and never retries;
+a toast shows the outcome. The heard phrases are private speech: they appear
+only in that toast and must not be logged, stored or sent elsewhere.
 
 A Dispatcher-stage alert, such as an unknown dispatch outcome, shows
 **Open Dispatcher** beside **Dismiss** when Jarvis recorded the Dispatcher
@@ -265,18 +288,80 @@ The mic and waveform use the same idle styling, and Send uses the theme color. I
 [synthetic bridge fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
 click **Consume Superwhisper recording** with setup pending. Expect a red
 **Starting…** button, then **Waiting…** when the desktop announces the capture.
-Click again during either state, recording or post-processing. Cancellation
-should restore the waveform without sending, even after a delayed setup reply.
+Click again during either state or while recording. Cancellation should restore
+the waveform without sending, even after a delayed setup reply. At
+**Post-processing…** a click stops the transcript from being sent, and a notice
+says that the recording is still in Superwhisper.
 Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
+A recording over 4½ minutes stays at **Post-processing…** while Jarvis may still
+transcribe it again; the second transcript is sent, or the first if none comes.
+If a second one was expected, a warning then says that only the first was used.
+A recording has no length limit. If it is cancelled in Superwhisper, or paused for
+over two minutes, the capture ends with a notice and the next recording goes to the
+next waiting thread, which is told how to move the recording over. If a recording
+fails, its thread waits 30 seconds for another and a notice says so.
+A capture started during a recording takes that one, even while
+an earlier recording is still being transcribed.
+After a cancelled or expired capture, starting another one takes the same recording
+again until it has words.
 An empty retained draft should remain in the sidebar after cancellation.
+When a draft already has text, the arriving transcript inserts at the chat's last
+[recorded composer cursor or selection](../../apps/web/src/jones/superwhisper/composerCursor.ts)
+(remembered even after leaving and returning to the thread) and sends the full merged
+message, falling back to appending after a blank line when no cursor was recorded.
+
+If Jones Code closes before a transcript arrives, the next start shows a notice
+that links to the thread and stays until it is dismissed. It also says when the
+text was left in the draft or may not have been sent. The
+[capture records](../../apps/web/src/jones/superwhisper/captureRecords.ts) behind it hold
+no transcript text, and they stop a window reload from adding a transcript twice.
+A reload during a send repeats only the transcript and leaves newer text in the draft.
+If you had sent or deleted the transcript yourself, nothing is sent and a notice says so.
+A transcript for an archived thread, or for a question in it, stays in that thread's
+draft. One for a deleted thread stays in Superwhisper only. A notice says so in both cases.
+
 The fixture resets its own draft and bridge. Packaged macOS capture and real
 recordings remain unverified.
 
-While Superwhisper is recording or transcribing, plain Enter does the same as the
-idle button when the composer is empty, or when focus is on the page rather than
-a control. It never cancels a capture. Without a recording, Enter keeps its usual
-action, including **Resume thread**. The
-same fixture file covers both, and two threads open side by side.
+While Superwhisper is recording or transcribing, plain Enter with nothing typed
+attaches the recording. One [rule](../../apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx)
+decides where it goes:
+
+- From the message box, to the thread, even with a question open.
+- From a question's empty answer box or the page, to the open question. If that
+  question takes no written answer, to the thread.
+- In another thread, that thread lines up behind the one already waiting or recording
+  and gets the next recording.
+
+It works at every window width and through popovers opened by hovering. A narrow,
+collapsed composer shows the capture only once it has started. Enter never cancels
+a capture, and a thread takes one at a time.
+
+If Enter cannot attach a running recording, it does nothing else and one
+[notice](../../apps/web/src/jones/superwhisper/superwhisperEnterCue.ts) says why:
+an approval is pending, the thread already has a recording, focus is on a button
+that no key moved it to, a menu or dialog is open, the question is minimized, or
+the message box is not empty. In a mode with AI formatting, the desktop reports that
+the recording has stopped once its raw words are there. For the few seconds until the
+formatted text, Enter on a clicked button attaches the recording, or presses the button
+if another capture has it. If the check fails or takes over a second, the
+notice says so and nothing is resumed or sent. Without a recording, Enter keeps its usual action,
+including **Resume thread**, and shows nothing. Typed text, dictation and controls
+that Tab or an arrow key moved focus to keep Enter throughout. Holding Enter counts
+as one press. While a thread's recording is recorded or transcribed, which the
+desktop reports as one state, another Enter there shows the notice too. A Mac
+without a Superwhisper recordings folder skips all of this.
+
+After you pick an answer with the mouse, focus stays on an option. While a
+recording runs, Enter there records for the open question instead of picking.
+Otherwise every key works on the options as usual.
+
+Only a key that [moves focus](../../apps/web/src/jones/superwhisper/keyboardFocus.ts)
+makes a button the keyboard's. Copy, Escape, Page Down or a letter after a click
+does not, nor does the app moving focus itself. The same holds for the notification
+dock, which shows other threads' questions, so Enter there never records for them.
+The full-app tests cover [what Enter attaches](../../apps/web/src/jones/superwhisper/enterAttach.cases.tsx)
+and [when it cannot](../../apps/web/src/jones/superwhisper/enterCue.cases.tsx).
 
 #### Answer questions with one recording
 
@@ -541,11 +626,19 @@ sidebar. Notes start expanded and wrap across lines using the chat Markdown
 renderer. Try bold text, inline code, a thread link and a file chip. Opening a
 file in the panel also opens the settled thread when it is off-screen.
 
+Drag a title out of the notice. Dropping it on the composer adds a mention and leaves
+the thread settled; dropping it on a Workstream moves and un-settles it. A release
+back on the notice does nothing, and neither drop opens the thread.
+
 Click the card background or non-interactive note text to toggle a row, or
 use the chevron from the keyboard. Selecting text and using links or buttons
 keeps the row's current state. Reopen the list and publish another synthetic
 entry to check that row choices survive. Check an ordinary expandable toast's
 height, then dismiss the synthetic notice.
+
+Add an `answer` to a seeded entry to see the separate **Thread answer** notice. Check
+that a second answer collapses both into one list, that each row's **X** is visible
+without hovering, and that clearing settled threads leaves the answers.
 
 In the native overlay, check the viewport-limited scroll area, project icons,
 saved Workstream labels and multiline Markdown. Tap exposed card space or the

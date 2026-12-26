@@ -1,4 +1,5 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { T, useGT } from "gt-react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { PlayIcon } from "lucide-react";
 import { AuthTerminalOperateScope } from "@t3tools/contracts/auth";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -8,6 +9,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { TerminalViewport } from "../../components/ThreadTerminalDrawer";
+import { requestConfirmDialog } from "../../confirmDialog";
 import { useEnvironment } from "../../state/environments";
 import { readEnvironmentScope } from "../../state/session";
 import { useEnvironmentSubscription } from "../../state/query";
@@ -15,7 +17,12 @@ import { terminalEnvironment } from "../../state/terminal";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomUUID } from "../../lib/utils";
 import { focusTerminal } from "../../lib/terminalFocus";
-import { ShellRunController, SHELL_RUN_THREAD_ID, type ShellTerminalPort } from "./controller";
+import {
+  ShellRunController,
+  SHELL_RUN_THREAD_ID,
+  sameShellDestination,
+  type ShellTerminalPort,
+} from "./controller";
 import { shellCommandEligibility } from "./model";
 import { legacyShellRunKey, shellRunKey, shellRunStore } from "./runStore";
 import { readShellDestination, useShellDestination } from "./useShellDestination";
@@ -28,6 +35,27 @@ function runController() {
 export function SourceShellRunLabel({ environmentId }: { environmentId: EnvironmentId | null }) {
   const environment = useEnvironment(environmentId);
   return <>Run in terminal{environment ? ` on ${environment.label}` : ""}</>;
+}
+
+function RunAgainDetails({ command, cwd }: { command: string; cwd: string | null }) {
+  return (
+    <dl className="space-y-2 text-xs">
+      <div>
+        <dt className="text-muted-foreground">
+          <T>Command</T>
+        </dt>
+        <dd className="font-mono wrap-anywhere whitespace-pre-wrap">{command}</dd>
+      </div>
+      {cwd ? (
+        <div>
+          <dt className="text-muted-foreground">
+            <T>Working directory</T>
+          </dt>
+          <dd className="font-mono wrap-anywhere">{cwd}</dd>
+        </div>
+      ) : null}
+    </dl>
+  );
 }
 
 export function ShellDestinationCodeBlock({
@@ -79,6 +107,8 @@ export function ShellDestinationCodeBlock({
   const legacyBlocked = !run && legacyRun !== null;
   const [error, setError] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
+  const askingToRunAgain = useRef(false);
+  const gt = useGT();
   const open = useAtomCommand(terminalEnvironment.open, { reportFailure: false });
   const write = useAtomCommand(terminalEnvironment.write, { reportFailure: false });
   const close = useAtomCommand(terminalEnvironment.close, { reportFailure: false });
@@ -126,11 +156,25 @@ export function ShellDestinationCodeBlock({
     sessions.isSuccess,
   ]);
 
+  const reportChangedRun = () =>
+    setError(
+      gt`The computer or the earlier run changed while you were deciding. No command was sent. Check them, then try again.`,
+    );
   const start = (again: boolean) => {
     if (reason || !enabled || !threadRef || !onRunShellCommand || (legacyBlocked && !again)) return;
     setError(null);
     const current = () => readShellDestination(fence, threadRef.environmentId);
-    if (current().status === "self") {
+    const now = current();
+    // The question can stay open for a while. Run only what it described.
+    if (
+      again &&
+      (!sameShellDestination(now, destination) ||
+        controller.store.get(key)?.terminalId !== run?.terminalId)
+    ) {
+      reportChangedRun();
+      return;
+    }
+    if (now.status === "self") {
       onRunShellCommand(eligibility.command);
       return;
     }
@@ -150,8 +194,10 @@ export function ShellDestinationCodeBlock({
         complete,
         destination: current,
         terminal,
-        again,
-        ...(run ? { expectedTerminalId: run.terminalId } : {}),
+        ...(again ? { again: { destination, terminalId: run?.terminalId } } : {}),
+      })
+      .then((result) => {
+        if (result === "changed") reportChangedRun();
       })
       .catch((error: unknown) => {
         setError(
@@ -159,6 +205,42 @@ export function ShellDestinationCodeBlock({
             ? "Run tracking is full. Close an earlier terminal before starting another. No command was sent."
             : "Run tracking or cross-tab coordination is unavailable. No command was sent.",
         );
+      });
+  };
+  const runAgain = () => {
+    // A double click must not queue a second question behind the first.
+    if (askingToRunAgain.current || !threadRef) return;
+    setError(null);
+    const earlierRunEnded =
+      !run ||
+      ["exited", "unavailable", "closed"].includes(run.phase) ||
+      matchingSession?.status === "exited" ||
+      matchingSession?.status === "error";
+    const question = gt`Run this command again on ${{ computer: destination.label }}?`;
+    const warning =
+      legacyBlocked || run?.phase === "writeUnknown"
+        ? gt`Delivery of the earlier run is unknown.`
+        : earlierRunEnded
+          ? null
+          : gt`The earlier run may still be going.`;
+    const asked = requestConfirmDialog(warning ? `${question}\n${warning}` : question, {
+      confirmLabel: gt`Run again`,
+      details: (
+        <RunAgainDetails
+          command={eligibility.command}
+          // This computer's own chat terminal picks its directory when it opens.
+          cwd={destination.status === "self" ? null : destination.cwd}
+        />
+      ),
+    });
+    if (!asked) return;
+    askingToRunAgain.current = true;
+    void asked
+      .then((confirmed) => {
+        if (confirmed) start(true);
+      })
+      .finally(() => {
+        askingToRunAgain.current = false;
       });
   };
   const isPending = run?.phase === "opening" || run?.phase === "writing";
@@ -239,12 +321,7 @@ export function ShellDestinationCodeBlock({
             terminal cannot be safely assigned to this message. The command will not be replayed.
             Run again deliberately starts a new terminal.
           </p>
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={!!reason || !enabled}
-            onClick={() => start(true)}
-          >
+          <Button size="xs" variant="ghost" disabled={!!reason || !enabled} onClick={runAgain}>
             Run again
           </Button>
         </div>
@@ -263,7 +340,7 @@ export function ShellDestinationCodeBlock({
                 size="xs"
                 variant="ghost"
                 disabled={!!reason || !enabled || isPending || closing}
-                onClick={() => start(true)}
+                onClick={runAgain}
               >
                 Run again
               </Button>

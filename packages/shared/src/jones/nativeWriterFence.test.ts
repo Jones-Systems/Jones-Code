@@ -357,6 +357,26 @@ it("admits a legacy committed generation with an inherited equal-ID descriptor",
     const result = run({ ...input, descriptorPath });
     expect(result.status, result.stderr).toBe(0);
   }));
+it("starts once space is freed after the disk filled during the first lease setup", async () =>
+  fixture(async (root, input) => {
+    // The lease fits on the disk; the witness that names its inode does not.
+    const fullDisk = `
+      const fs = (await import('node:fs')).default;
+      const write = fs.writeFileSync;
+      fs.writeFileSync = (file, data, ...rest) => {
+        if (String(data).includes('"inode"')) throw new Error('synthetic full disk');
+        return write(file, data, ...rest);
+      };
+      (await import('node:module')).syncBuiltinESMExports();
+    `;
+    const refused = run(input, "", fullDisk);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("synthetic full disk");
+    const retried = run(input);
+    expect(retried.status, retried.stderr).toBe(0);
+    for (const lease of nativeWriterLeasePaths(root, String(input.profile)))
+      expect((await NodeFSP.lstat(lease.path)).nlink).toBe(1);
+  }));
 it.each(["wal", "replaced", "missing-witness"])(
   "refuses a %s lease without repairing its inode",
   async (fault) =>

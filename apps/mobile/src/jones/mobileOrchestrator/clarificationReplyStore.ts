@@ -2,7 +2,9 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { saveMobilePreferences } from "../../state/preferences";
+import { mergeComposerDraftContent } from "../../state/use-composer-drafts";
 import { clarificationReplyKey, type ClarificationReply } from "./clarificationReply";
+import { orchestratorDraftKey } from "./draft";
 
 async function updateReplies(
   transform: (replies: readonly ClarificationReply[]) => readonly ClarificationReply[],
@@ -43,7 +45,14 @@ export async function advanceClarificationReply(
   return next;
 }
 
+/** An unavailable reply was never sent and this row is its only copy, so its text goes to the draft. */
 export async function dismissClarificationReply(reply: ClarificationReply) {
+  if (reply.state === "unavailable") {
+    await mergeComposerDraftContent(orchestratorDraftKey(reply), {
+      text: reply.text,
+      attachments: [],
+    });
+  }
   await updateReplies((rows) =>
     rows.filter(
       (row) =>

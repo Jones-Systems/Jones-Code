@@ -34,7 +34,14 @@ export function resolvePersonalThreadDragSlot({
 }: {
   ghostTop: number;
   listContentTop: number;
-  rows: readonly { key: string; height: number; leadingSpace?: number; positionable: boolean }[];
+  rows: readonly {
+    key: string;
+    height: number;
+    leadingSpace?: number;
+    positionable: boolean;
+    /** Only the slot ahead of this row belongs to it, as with a pin and an unpinned card. */
+    beforeOnly?: boolean;
+  }[];
   rowGap: number;
   sameGroup: boolean;
   sourceIndex: number;
@@ -59,7 +66,8 @@ export function resolvePersonalThreadDragSlot({
   }
   if (sameGroup && sourceIndex >= 0 && slot < sourceIndex && next?.positionable)
     return { neighborKey: next.key, after: false };
-  if (prev?.positionable) return { neighborKey: prev.key, after: true };
+  if (next?.positionable && next.beforeOnly) return { neighborKey: next.key, after: false };
+  if (prev?.positionable && !prev.beforeOnly) return { neighborKey: prev.key, after: true };
   if (next?.positionable) return { neighborKey: next.key, after: false };
   return null;
 }

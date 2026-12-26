@@ -254,11 +254,12 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
           )
             return "unknown";
           if (!gone(worker)) return "unreaped";
+          // A worker journals "transfer" before it does anything else. One that died without a
+          // journal, such as a download stopped while it was starting, left nothing to clean up.
           if (
-            (raw.kind === "stage" && boundEffects === undefined) ||
-            (boundEffects !== undefined &&
-              (!["transfer", "clean"].includes(boundEffects.phase) ||
-                Object.keys(boundEffects).length !== 4))
+            boundEffects !== undefined &&
+            (!["transfer", "clean"].includes(boundEffects.phase) ||
+              Object.keys(boundEffects).length !== 4)
           )
             return "cleanup-unconfirmed";
           // Recovery writes its proof before replacing the launch under this same job lock.

@@ -155,6 +155,7 @@ const EMPTY_SEARCH_ATOM = Atom.make<ThreadSearchResultsState>({
   matches: NO_MATCHES,
   isLoading: false,
   failed: false,
+  incomplete: false,
   rows: [],
 });
 
@@ -168,9 +169,10 @@ function useDebouncedValue<A>(value: A, delayMs: number): A {
 }
 
 /**
- * apps/mobile's useThreadSearch: message matches for `query`, the query they answer, and whether
- * it is pending or failed everywhere. Older settled threads the shell left out are searched too;
- * their best matches are mounted into the thread list while shown, so callers' ranking finds them.
+ * apps/mobile's useThreadSearch: message matches for `query`, the query they answer, and whether it
+ * is pending, failed everywhere (`failed`) or failed on some environments (`incomplete`). Older
+ * settled threads the shell left out are searched too; their best matches are mounted into the
+ * thread list while shown, so callers' ranking finds them.
  */
 export function useThreadSearch(
   environmentIds: ReadonlyArray<EnvironmentId>,
@@ -183,6 +185,7 @@ export function useThreadSearch(
   /** False until the last answer (or the settle window) has rendered once, so every timely environment ranks first. */
   readonly isSettled: boolean;
   readonly failed: boolean;
+  readonly incomplete: boolean;
 } {
   const normalizedQuery = normalizeThreadSearchQuery(query);
   const projectIdsByEnvironment = scope.projectIdsByEnvironment;
@@ -214,6 +217,7 @@ export function useThreadSearch(
   );
   const isPending = canSearch && (normalizedQuery !== debouncedQuery || result.isLoading);
   const failed = settledQuery !== null && !result.isLoading && result.failed;
+  const incomplete = settledQuery !== null && !result.isLoading && result.incomplete;
   const ready =
     settledQuery !== null &&
     (!result.isLoading || result.matches.length > 0 || result.rows.length > 0)
@@ -262,6 +266,7 @@ export function useThreadSearch(
     isPending,
     isSettled: shownKey !== null && settledKey === shownKey,
     failed,
+    incomplete,
   };
 }
 

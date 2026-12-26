@@ -6,6 +6,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 
 import type { ProviderSwitchPlanV2 } from "../../orchestration-v2/ProviderSwitchService.ts";
+import { codexRateLimitsToLimits } from "../../provider/codexUsageLimits.ts";
 import {
   readmitCodexFailoverTarget,
   selectCodexFailoverTarget,
@@ -17,7 +18,8 @@ import { codexFailoverChain, type CodexFailoverChainStep } from "./CodexFailover
 const source = ProviderInstanceId.make("codex_A");
 const target = ProviderInstanceId.make("codex_B");
 const projectId = ProjectId.make("failover-project");
-const now = Date.parse("2026-10-26T20:00:00.000Z");
+const checkedAt = "2026-10-26T20:00:00.000Z";
+const now = Date.parse(checkedAt);
 const savedSelection: ModelSelection = {
   instanceId: source,
   model: "saved-model",
@@ -345,6 +347,33 @@ describe("Codex failover target admission", () => {
           ],
         });
         expect(result?.savedSelection.instanceId).toBe(target);
+      }),
+  );
+
+  it.effect.each([
+    { weeklyUsedPercent: 10, admitted: true },
+    { weeklyUsedPercent: 100, admitted: false },
+    { weeklyUsedPercent: null, admitted: false },
+  ])(
+    "admits an account with exhausted extra credits only if its plan has room ($weeklyUsedPercent)",
+    ({ weeklyUsedPercent, admitted }) =>
+      Effect.gen(function* () {
+        const args = input(["codex_A", "codex_B"]);
+        const resetsAt = now / 1_000 + 3_600;
+        const usageLimits = codexRateLimitsToLimits({
+          snapshot: {
+            individualLimit: { remainingPercent: 0, resetsAt },
+            ...(weeklyUsedPercent === null
+              ? {}
+              : { secondary: { usedPercent: weeklyUsedPercent, resetsAt } }),
+          },
+          checkedAt,
+        });
+        const result = yield* selectCodexFailoverTarget({
+          ...args,
+          providers: [provider("codex_A"), provider("codex_B", { usageLimits })],
+        });
+        expect(result?.continuationSelection.instanceId ?? null).toBe(admitted ? target : null);
       }),
   );
 

@@ -37,7 +37,7 @@ const native = vi.hoisted(() => ({
   writes: [] as unknown[],
   protocols: [] as { handle: ReturnType<typeof vi.fn>; unhandle: ReturnType<typeof vi.fn> }[],
   app: null as unknown as {
-    emit: (event: string) => boolean;
+    emit: (event: string, ...args: unknown[]) => boolean;
     listenerCount: (event: string) => number;
   },
   screen: null as unknown as { listenerCount: (event: string) => number },
@@ -597,6 +597,17 @@ describe("monitor host lifecycle", () => {
     expect(native.app.listenerCount("before-quit")).toBe(0);
     expect(() => h.host.setMainBackgroundThrottling(true)).not.toThrow();
     expect(() => h.host.dispose()).not.toThrow();
+  });
+
+  it("stays on when a quit is refused and stops when one goes ahead", async () => {
+    const h = await setup();
+    await h.invoke(channels.dispatch, { type: "ready" }, h.peer);
+    native.app.emit("before-quit", { defaultPrevented: true });
+    expect(h.peer.destroyed).toBe(false);
+    expect(h.host.state()).toMatchObject({ enabled: true, visible: true });
+    native.app.emit("before-quit", { defaultPrevented: false });
+    expect(h.peer.destroyed).toBe(true);
+    expect(native.handlers.size).toBe(0);
   });
 
   it("removes peer, IPC and owned listeners when main closes; main reload binds a fresh peer generation", async () => {

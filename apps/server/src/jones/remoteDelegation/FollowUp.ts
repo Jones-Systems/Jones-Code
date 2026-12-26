@@ -28,6 +28,7 @@ import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/De
 import * as Store from "./IntentStore.ts";
 import { runtimeModeRank, interactionModeRank } from "../../mcp/delegatedTaskModes.ts";
 import { CancelRemoteAdmissionTool } from "../remoteAdmissionIntegration/tools.ts";
+import { noEffectFailures } from "../threadResultDependencies/AdmissionObservation.ts";
 
 /** Supplied by the authoritative command owner. The callback owns the SAME
  * parent command lock and SQLite transaction as dispatch, which must not reacquire
@@ -149,19 +150,24 @@ export const make = Effect.gen(function* () {
       Effect.map(({ subagents }) => subagents.find((task) => task.id === intent.taskId)),
       Effect.mapError(pending),
     );
+  // Using a link renews it in place. A removed or replaced one never comes back: nothing more
+  // can be sent through it, and the receipts of what was sent went with it.
+  const linkGone = (intent: Store.FollowUpIntent) =>
+    links.currentGeneration(intent.envelope.environmentId).pipe(
+      Effect.map(
+        (generation) => Option.getOrUndefined(generation) !== intent.envelope.linkGeneration,
+      ),
+      Effect.mapError(pending),
+    );
   const originalLink = Effect.fn("RemoteFollowUp.originalLink")(function* (
     intent: Store.FollowUpIntent,
   ) {
-    const generation = yield* links
-      .currentGeneration(intent.envelope.environmentId)
-      .pipe(Effect.mapError(pending));
-    if (Option.isNone(generation) || generation.value !== intent.envelope.linkGeneration)
-      return yield* pending();
+    if (yield* linkGone(intent)) return yield* pending();
   });
   const finishReservation = Effect.fn("RemoteFollowUp.finishReservation")(function* (
     intent: Store.FollowUpIntent,
     reason: string,
-    status: "cancelled" | "interrupted" = "cancelled",
+    status: "cancelled" | "interrupted" | "failed" = "cancelled",
   ) {
     const port = yield* owner();
     const task = yield* taskFor(intent);
@@ -194,13 +200,18 @@ export const make = Effect.gen(function* () {
             );
           return withoutRemoteTask(sent);
         }
-        if (sent.runId === current.envelope.previousRemoteRunId) return yield* pending();
+        // An in-place restart keeps the run's id, so the task it replaced still names that run.
+        // Each owns its own attempt there: the receipt tells their answers apart.
+        const inPlace = sent.delivery === "restarted" && sent.status !== "queued";
+        if (!inPlace && sent.runId === current.envelope.previousRemoteRunId)
+          return yield* pending();
         if (current.status !== "recorded") {
           if (current.status !== "pending") return yield* pending();
           const { subagents } = yield* threads
             .getThreadRecords(current.envelope.request.parentThreadId, ["subagents"])
             .pipe(Effect.mapError(pending));
           if (
+            !inPlace &&
             subagents.some(
               (task) =>
                 task.id !== current.taskId &&
@@ -237,7 +248,22 @@ export const make = Effect.gen(function* () {
         "This follow-up reservation was released or stopped; the original key cannot send again.",
       );
     if (!intent.launchStarted) return yield* pending();
-    yield* originalLink(intent);
+    if (yield* linkGone(intent)) {
+      const { label, send, request } = intent.envelope;
+      const unconfirmed = `The link to ${label} was removed or replaced before it confirmed this follow-up, so whether it arrived there is unconfirmed. It was not sent again. Read thread ${String(send.arguments.threadId)} there to check.`;
+      const port = yield* owner();
+      const ended = yield* port.inParentTransaction(
+        request.parentThreadId,
+        Effect.gen(function* () {
+          const current = yield* store.get(intent.commandId);
+          // The reply can still have been saved, or the task ended, a moment ago.
+          if (current?.status !== "pending" || current.launched !== null) return false;
+          yield* finishReservation(current, unconfirmed, "failed");
+          return true;
+        }),
+      );
+      return yield* ended ? denied(unconfirmed) : pending();
+    }
     const capture = intent.envelope.send;
     const capabilities = yield* peers.call({
       environmentId: intent.envelope.environmentId,
@@ -659,7 +685,18 @@ export const make = Effect.gen(function* () {
     const sent = yield* network(intent.envelope.send, intent.envelope.linkGeneration).pipe(
       Effect.tapError(
         Effect.fnUntraced(function* (error) {
-          if (error.remoteAdmission === undefined) return;
+          if (error.remoteAdmission === undefined) {
+            if (noEffectFailures.has(error.code))
+              yield* port.inParentTransaction(
+                intent.envelope.request.parentThreadId,
+                Effect.gen(function* () {
+                  const current = yield* store.get(intent.commandId);
+                  if (current?.status === "pending" && current.launched === null)
+                    yield* finishReservation(current, error.message);
+                }),
+              );
+            return;
+          }
           yield* port.inParentTransaction(
             intent.envelope.request.parentThreadId,
             store.admission(intent.commandId, error.remoteAdmission),
@@ -699,9 +736,9 @@ export const make = Effect.gen(function* () {
     if (
       (yield* taskFor(intent))?.result != null &&
       intent.admission != null &&
-      intent.launched === null
+      intent.launched === null &&
+      !(yield* linkGone(intent))
     ) {
-      yield* originalLink(intent);
       const capture = intent.envelope.send;
       const withdrawn = yield* peers
         .call({
@@ -753,8 +790,14 @@ export const make = Effect.gen(function* () {
     for (const row of yield* store.pending) {
       const age = now - Date.parse(row.createdAt);
       if (olderThanMs !== undefined) {
-        if ((!row.launchStarted && row.launched === null) || row.taskId === null) continue;
-        if (age < olderThanMs) continue;
+        if (row.taskId === null || age < olderThanMs) continue;
+        // An unsent reservation waits for its own call, unless its link can never carry it.
+        if (
+          !row.launchStarted &&
+          row.launched === null &&
+          !(yield* linkGone(row).pipe(Effect.orElseSucceed(() => false)))
+        )
+          continue;
       }
       if (row.launchStarted && row.launched === null && age >= OLD_RECEIPT_AGE_MS) {
         // A held admission may still need immediate withdrawal after Stop.

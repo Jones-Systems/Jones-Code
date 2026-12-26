@@ -13,6 +13,7 @@ import {
   type GuestShareCreateResult,
   type GuestRedeemRequest,
   type GuestSubmitRequest,
+  type ThreadGuestShare,
 } from "@t3tools/contracts/guestShare";
 import type { GuestStreamEvent } from "@t3tools/contracts/guestStream";
 import type {
@@ -25,6 +26,7 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -108,6 +110,7 @@ const GUEST_ACCESS_MESSAGES = {
   too_large: "Attached files can total up to 10 MB per message.",
   unsupported_file: "This file cannot be attached. Images must be PNG, JPEG, GIF, or WebP.",
   files_busy: GUEST_FAILURE.filesBusy,
+  already_arrived: GUEST_FAILURE.alreadyArrived,
 } as const;
 
 /** What a guest is told. The message comes from `reason`, never from a cause. */
@@ -127,6 +130,7 @@ export class GuestShareAccessError extends Schema.TaggedError<GuestShareAccessEr
       "too_large",
       "unsupported_file",
       "files_busy",
+      "already_arrived",
     ]),
     cause: Schema.optional(Schema.Defect()),
   },
@@ -145,7 +149,9 @@ const guestFailureReason = (cause: unknown): GuestShareAccessError["reason"] =>
         ? "busy"
         : cause === GUEST_FAILURE.filesBusy
           ? "files_busy"
-          : "rejected";
+          : cause === GUEST_FAILURE.alreadyArrived
+            ? "already_arrived"
+            : "rejected";
 
 const SessionClaims = Schema.Struct({
   kind: Schema.Literal("session"),
@@ -531,21 +537,51 @@ const make = Effect.gen(function* () {
       commandId: yield* commandId("submit"),
       threadId: thread.id,
       shareId: share.id,
-      guestMessageId: GuestMessageId.make(yield* random.uuidV4()),
+      guestMessageId: GuestMessageId.make(
+        request.submissionId === undefined
+          ? yield* random.uuidV4()
+          : `${share.id}:${request.submissionId}`,
+      ),
       text: request.text,
       ...(attachments.length === 0 ? {} : { attachments }),
-    }).pipe(Effect.onError(() => removeStored(attachments)));
+    }).pipe(
+      Effect.onError(() => removeStored(attachments)),
+      // A guest who leaves meanwhile must not cut this off: the message may already be stored, and
+      // these are its files.
+      Effect.uninterruptible,
+    );
     yield* analytics.record("feature.used", {
       feature: "guest_message.submit",
       variant: attachments.length === 0 ? "text_only" : "with_files",
     });
   });
+  /** A page that lost the answer sends its message again, which is then already done. */
+  const submitOnce = (...args: Parameters<typeof submit>) =>
+    submit(...args).pipe(
+      Effect.catchIf(
+        (error) => error.reason === "already_arrived",
+        () => Effect.void,
+      ),
+    );
 
   const endsShareFor = (shareId: GuestShareId) => (event: OrchestrationV2DomainEvent) => {
     if (event.type === "thread.archived" || event.type === "thread.deleted") return true;
     const updated = threadOf(event);
     return updated !== null && updated.guestShare?.id !== shareId;
   };
+
+  // Timers stop while the computer sleeps, so an open read asks the clock before it sends
+  // anything, and waits for the link's end in steps.
+  const timeLeft = (share: ThreadGuestShare) =>
+    Effect.map(DateTime.now, (now) => Date.parse(share.expiresAt) - DateTime.toEpochMillis(now));
+  const isOpen = (share: ThreadGuestShare) => Effect.map(timeLeft(share), (left) => left > 0);
+  const untilExpiry = Effect.fn("GuestShareService.untilExpiry")(function* (
+    share: ThreadGuestShare,
+  ) {
+    for (let left = yield* timeLeft(share); left > 0; left = yield* timeLeft(share)) {
+      yield* Effect.sleep(Duration.min(Duration.millis(left), ACCESS_RECHECK_INTERVAL));
+    }
+  });
 
   /** Completes once the session no longer opens its share, so open reads end with it. */
   const untilRevoked = (session: string) =>
@@ -655,9 +691,6 @@ const make = Effect.gen(function* () {
         // `authorize` decides whether the link still works.
         Stream.catchCause(() => Stream.empty),
       );
-    const untilExpiry = Effect.sleep(
-      Math.max(0, Date.parse(share.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now)),
-    );
     const bounded = buildBoundedThreadProjection({
       snapshotSequence: snapshot.snapshotSequence,
       projection: projectThreadProjectionForWire({
@@ -716,9 +749,12 @@ const make = Effect.gen(function* () {
     ];
     const events = Stream.fromIterable(opening).pipe(
       Stream.concat(
-        Stream.merge(live, Stream.fromEffect(Effect.as(untilExpiry, ended)), {
+        Stream.merge(live, Stream.fromEffect(Effect.as(untilExpiry(share), ended)), {
           haltStrategy: "either",
         }),
+      ),
+      Stream.mapArrayEffect((events) =>
+        Effect.map(isOpen(share), (open) => (open ? events : Arr.of(ended))),
       ),
       Stream.takeUntil((event) => event.type === "ended"),
       // Unlinking T3 Connect closes it quietly, so a tunnel that comes back on the same host
@@ -837,14 +873,12 @@ const make = Effect.gen(function* () {
         Stream.runHead,
         Effect.ignore,
       );
-    const untilExpiry = Effect.sleep(
-      Math.max(0, Date.parse(share.expiresAt) - DateTime.toEpochMillis(yield* DateTime.now)),
-    );
     return commandOutputs.subscribe({ threadId: item.threadId, itemId: item.id }).pipe(
       Stream.map((frame) => (frame.savedOutputPath ? { ...frame, savedOutputPath: null } : frame)),
       // A lost hub stream ends the output; the row reloads it when reopened.
       Stream.catchCause(() => Stream.empty),
-      Stream.interruptWhen(Effect.raceAll([shareEnded, untilExpiry, untilRevoked(session)])),
+      Stream.takeWhileEffect(() => isOpen(share)),
+      Stream.interruptWhen(Effect.raceAll([shareEnded, untilExpiry(share), untilRevoked(session)])),
     );
   });
 
@@ -920,7 +954,7 @@ const make = Effect.gen(function* () {
     create,
     redeem,
     check,
-    submit,
+    submit: submitOnce,
     stream,
     render,
     item,

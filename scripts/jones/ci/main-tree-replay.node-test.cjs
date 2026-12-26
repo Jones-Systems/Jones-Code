@@ -737,6 +737,31 @@ test("replay selects out the redundant Linux suites and keeps typecheck and nati
     assert.ok(REPLAYED_GATES.includes(gate), gate);
 });
 
+test("a replayed run that selected every gate still leaves main its package tests", () => {
+  const packages = readWorkspace();
+  const selected = select(null, packages);
+  // This change turns every gate on without selecting every package, so its marker says "full".
+  const narrowed = select(
+    ["packages/shared/src/git.ts", "native/resource-monitor/src/main.rs"],
+    packages,
+  );
+  for (const gate of SCOPE_GATES) assert.equal(narrowed[gate], true, gate);
+  assert.notEqual(narrowed.test_packages, selected.test_packages);
+
+  // Main never asks whether the base passed after a full marker, so nothing else covers them.
+  const full = decide((w) => (w.baseRuns = [])).result;
+  assert.equal(full.scope, "full");
+  const replayed = applyMainTreeReplay(selected, full);
+  assert.equal(replayed.test_packages, selected.test_packages);
+  for (const gate of REPLAYED_GATES) assert.equal(replayed[gate], false, gate);
+
+  // A partial run replays only on a base that passed Check, which ran the other packages.
+  const part = decide((w) => {
+    w.artifacts[900][0].name = markerName({ tree: TREE, base: BASE, scope: "part", attempt: 1 });
+  }).result;
+  assert.equal(applyMainTreeReplay(selected, part).test_packages, "[]");
+});
+
 const results = (outputs, overrides = {}) => ({
   linux_changes: { result: "success", outputs },
   ...overrides,

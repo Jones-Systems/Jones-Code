@@ -25,6 +25,7 @@ import * as Recovery from "../../orchestration-v2/ProviderRuntimeRecoveryService
 import { ServerActivation } from "../../serverActivation.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { readMonitorSettlementBlocker } from "../threadMonitor/guardedSettle.ts";
 import * as Changes from "./DependencyChanges.ts";
 import * as Reactor from "./DependencyReactor.ts";
@@ -69,6 +70,7 @@ it.effect("a saved result is admitted after startup recovery and its wake surviv
           Reactor.layerWorker.pipe(
             Layer.provide(Watch.layer),
             Layer.provide(Layer.succeed(ServerActivation, Deferred.await(activation))),
+            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
             Layer.provide(
               Layer.mock(Forwarding.PeerForwarding)({
                 call: () => Effect.die("Local recovery must not call a peer"),
@@ -712,6 +714,7 @@ it.effect.each(["pending", "running"] as const)(
             Layer.provide(Watch.layer),
             Layer.provide(observed),
             Layer.provide(NodeCrypto.layer),
+            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
             Layer.provide(
               Layer.mock(Forwarding.PeerForwarding)({
                 call: () => Effect.die("This local regression must not call a peer"),

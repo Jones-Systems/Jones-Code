@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import { CornerUpRightIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
@@ -16,9 +17,14 @@ export function QueuedSteerBatchAction({
       {batch.view.count > 0 && batch.view.remainingCount > 0 ? (
         <span className="text-muted-foreground">{batch.view.detail}</span>
       ) : null}
-      {batch.failed ? (
+      {batch.failed && batch.retrying ? (
         <span role="alert" className="text-destructive">
           Batch steering was not confirmed. Retry the same batch.
+        </span>
+      ) : null}
+      {batch.failed && !batch.retrying ? (
+        <span role="alert" className="text-destructive">
+          <T>The queued messages were not steered. Try again.</T>
         </span>
       ) : null}
       <Tooltip>

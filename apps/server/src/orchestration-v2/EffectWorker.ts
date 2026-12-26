@@ -1,5 +1,6 @@
 import { TASK_OWNED_STOP_RECEIPT } from "../jones/remoteDelegation/StopScope.ts";
 import { interactiveRead } from "../jones/serverParallelism/readClassification.ts";
+import { keepRunning } from "../jones/liveness/keepRunning.ts";
 import { withRuntimeUseClaim } from "../jones/cleanup/RuntimeUseClaim.ts";
 import { isAccountTransferDetach } from "../jones/providerRetirement/accountTransferRetirement.ts";
 import {
@@ -46,6 +47,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -680,6 +682,9 @@ export const layerExecutor: Layer.Layer<
                               threadId: effect.threadId,
                               providerThreadId: request.providerThreadId,
                               providerTurnId: request.providerTurnId,
+                              ...(request.keepDelegatedTasks === undefined
+                                ? {}
+                                : { keepDelegatedTasks: request.keepDelegatedTasks }),
                             }),
                     ),
                     Effect.mapError(
@@ -1093,7 +1098,7 @@ export const layerExecutor: Layer.Layer<
                             ? "Selection change requires a provider session restart."
                             : "Provider thread handoff replaced this session binding.",
                       }),
-                start: startRun(effect, request.runId, willRetry),
+                start: startRun(effect, request.runId, willRetry, options?.launchSlot),
               })
               .pipe(
                 Effect.mapError(
@@ -1423,20 +1428,31 @@ export class OrchestrationEffectWorkerError extends Schema.TaggedError<Orchestra
 
 const isOrchestrationEffectWorkerError = Schema.is(OrchestrationEffectWorkerError);
 
+const SQLITE_FULL = 13;
+
 // Only the claiming worker settles its row, and a running row blocks every later effect on its
 // thread until the server restarts. onError masks interruption, so retries must restore it.
-const isLockTimeout = (error: EffectOutbox.EffectOutboxError) =>
-  SqlError.isSqlError(error.cause) && error.cause.reason._tag === "LockTimeoutError";
-const lockRetrySchedule = Schedule.spaced(Duration.millis(100));
 const isOutboxError = Schema.is(EffectOutbox.EffectOutboxError);
-const retryWhileLocked = <A, E, R>(settlement: Effect.Effect<A, E, R>) =>
-  Effect.interruptible(
-    // oxlint-disable-next-line t3code/no-unbounded-retry -- an unsettled row blocks its thread until restart, so this waits out the lock
-    Effect.retry(settlement, {
-      schedule: lockRetrySchedule,
-      while: (error) => isOutboxError(error) && isLockTimeout(error),
-    }),
-  );
+const isLocked = ({ cause }: EffectOutbox.EffectOutboxError) =>
+  SqlError.isSqlError(cause) && cause.reason._tag === "LockTimeoutError";
+const isLockedOrFull = (error: EffectOutbox.EffectOutboxError) =>
+  isLocked(error) ||
+  (SqlError.isSqlError(error.cause) &&
+    Predicate.hasProperty(error.cause.reason.cause, "errcode") &&
+    error.cause.reason.cause.errcode === SQLITE_FULL);
+const settlementRetrySchedule = Schedule.spaced(Duration.millis(100));
+const retryWhile =
+  (waitsOut: (error: EffectOutbox.EffectOutboxError) => boolean) =>
+  <A, E, R>(settlement: Effect.Effect<A, E, R>) =>
+    Effect.interruptible(
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- an unsettled row blocks its thread until restart, so this waits out the lock or the full disk
+      Effect.retry(settlement, {
+        schedule: settlementRetrySchedule,
+        while: (error) => isOutboxError(error) && waitsOut(error),
+      }),
+    );
+const retryWhileLocked = retryWhile(isLocked);
+const retryWhileLockedOrFull = retryWhile(isLockedOrFull);
 
 type ClaimFilter = Omit<
   Parameters<EffectOutbox.EffectOutboxV2Shape["claimNext"]>[0],
@@ -1545,7 +1561,7 @@ export const layerWithOptions = (
                 delayMs: 0,
               }),
             ).pipe(
-              retryWhileLocked,
+              retryWhileLockedOrFull,
               Effect.flatMap((requeued) =>
                 requeued
                   ? Effect.logWarning("Requeued effect after unexpected worker failure", {
@@ -1581,7 +1597,7 @@ export const layerWithOptions = (
             }),
           true,
         ).pipe(
-          retryWhileLocked,
+          retryWhileLockedOrFull,
           Effect.flatMap((failed) =>
             failed
               ? Effect.logError("Terminalized process-bound effect after settlement failure", {
@@ -1741,6 +1757,7 @@ export const layerWithOptions = (
                       threadId: effect.threadId,
                       runId: classification.runId,
                       lane: classification.lane,
+                      continuesWork: classification.continuesWork,
                       trackInFlight: true,
                       maxConcurrentWorkerStarts,
                       notifyCapacity: outbox.notifyAvailable(),
@@ -2139,13 +2156,11 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
         : DEFAULT_EFFECT_WORKER_LIVENESS_POLL_INTERVAL_MS;
       const legacyCleanup = yield* Effect.serviceOption(LegacyCleanup.TerminalCleanupWorker);
       if (Option.isSome(legacyCleanup)) {
-        yield* Effect.gen(function* () {
-          let previousUnresolved = -1;
+        let previousUnresolved = -1;
+        const cleanUp = Effect.gen(function* () {
           while (true) {
             const result = yield* legacyCleanup.value.drain().pipe(Effect.exit);
             if (Exit.isFailure(result)) {
-              if (Cause.hasInterruptsOnly(result.cause))
-                return yield* Effect.failCause(result.cause);
               yield* Effect.logWarning("Private legacy cleanup remains unresolved", result.cause);
             } else if (result.value.unresolved !== previousUnresolved) {
               previousUnresolved = result.value.unresolved;
@@ -2161,7 +2176,8 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
               Effect.sleep(Duration.millis(livenessPollIntervalMs)),
             );
           }
-        }).pipe(Effect.forkIn(scope));
+        });
+        yield* keepRunning("legacy-terminal-cleanup", cleanUp);
       }
 
       // Each lane owns its own worker pool, hard fiber semaphore, and wakeup queue

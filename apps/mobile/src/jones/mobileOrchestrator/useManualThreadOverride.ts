@@ -43,10 +43,11 @@ export function useManualThreadOverride(onSelected: () => void) {
     });
     if (result._tag !== "Success") {
       setError(gt`Could not save the manual thread preference. Try again.`);
-      return false;
+      return;
     }
+    pending.current = null;
+    setPendingCreation(false);
     onSelected();
-    return true;
   }
 
   async function run(action: () => Promise<unknown>) {
@@ -78,10 +79,7 @@ export function useManualThreadOverride(onSelected: () => void) {
       }
       request.created = true;
     }
-    if (await saveOverride({ environmentId, threadId: input.threadId })) {
-      pending.current = null;
-      setPendingCreation(false);
-    }
+    await saveOverride({ environmentId, threadId: input.threadId });
   }
 
   return {
@@ -94,10 +92,6 @@ export function useManualThreadOverride(onSelected: () => void) {
     clearManualThreadOverride: () => run(() => saveOverride()),
     createManualThread: (project: EnvironmentProject, settings: NewDispatcherSettings) =>
       run(async () => {
-        if (pending.current) {
-          await finishCreation();
-          return;
-        }
         const metadata = makeTurnCommandMetadata();
         pending.current = {
           environmentId: project.environmentId,

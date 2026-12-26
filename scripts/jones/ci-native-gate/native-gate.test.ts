@@ -236,7 +236,7 @@ describe("thread-monitor decisions", () => {
     expect(
       gate("thread-monitor", [
         "apps/server/src/orchestration-v2/Orchestrator.ts",
-        "packages/contracts/src/index.ts",
+        "packages/contracts/src/environment.ts",
         "apps/server/src/jones/threadMonitor/projection.test.ts",
       ]).macos,
     ).toBe(false);

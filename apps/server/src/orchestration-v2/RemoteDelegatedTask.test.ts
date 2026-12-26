@@ -404,6 +404,115 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
     }),
   );
 
+  it.effect.each(["after", "before"] as const)(
+    "matched %s its parent settled, its result wakes the parent only for a wait it already had",
+    (matched) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const name = `settled-${matched}`;
+        const parent = yield* seedLiveThread(name);
+        const recorded = yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make(`command:remote-delegate:${name}`),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "Run the suite there.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          completionWake: "always",
+        });
+        const taskId = recorded.storedEvents.flatMap(({ event }) =>
+          event.type === "subagent.updated" ? [event.payload.id] : [],
+        )[0]!;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.hold",
+          commandId: CommandId.make(`command:remote-hold:${name}`),
+          parentThreadId: parent.threadId,
+          taskId,
+          progress: "Remote launch reconciliation in Box is on hold.",
+        });
+        const { runs } = yield* orchestrator.getThreadProjection(parent.threadId);
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          commandId: CommandId.make(`command:finish-run:${name}`),
+          events: [
+            {
+              id: EventId.make(`event:finish-run:${name}`),
+              type: "run.updated",
+              threadId: parent.threadId,
+              runId: parent.runId,
+              occurredAt: now,
+              payload: { ...runs[0]!, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        const waiting = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === parent.threadId,
+        );
+        assert.deepInclude(waiting?.pendingBackgroundTasks?.[0], {
+          taskId,
+          awaitingRemoteMatch: true,
+        });
+
+        const settledAt = now;
+        const matchedAt =
+          matched === "after"
+            ? DateTime.add(settledAt, { minutes: 5 })
+            : DateTime.subtract(settledAt, { minutes: 5 });
+        const bind = orchestrator.dispatch({
+          type: "delegated_task.remote.bind",
+          commandId: CommandId.make(`command:remote-bind:${name}`),
+          parentThreadId: parent.threadId,
+          taskId,
+          remoteChild: { ...remoteChild, runId: RunId.make(`run:there:${name}`) },
+        });
+        const settle = orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(`command:settle:${name}`),
+          threadId: parent.threadId,
+        });
+        yield* matched === "after"
+          ? settle.pipe(Effect.andThen(bind))
+          : bind.pipe(Effect.andThen(settle));
+        const offers = yield* Offers;
+        yield* Ref.set(offers, []);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.complete",
+          commandId: CommandId.make(`command:remote-complete:${name}`),
+          parentThreadId: parent.threadId,
+          taskId,
+          status: "completed",
+          result: "All tests pass on the box.",
+          stoppedThere: "ran-out",
+          matchedAt,
+        });
+
+        const projection = yield* orchestrator.getThreadProjection(parent.threadId);
+        assert.deepInclude(projection.subagents[0], {
+          status: "completed",
+          result: "All tests pass on the box.",
+        });
+        assert.equal(
+          projection.turnItems.find((item) => item.type === "subagent")?.status,
+          "completed",
+        );
+        assert.isNotNull(projection.thread.settledAt);
+        const closed = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === parent.threadId,
+        );
+        if (matched === "after") {
+          assert.deepEqual(yield* Ref.get(offers), []);
+          assert.equal(projection.subagents[0]?.completionDelivery?.state, "disposed");
+          assert.deepEqual(closed?.pendingBackgroundTasks ?? [], []);
+        } else {
+          assert.equal((yield* Ref.get(offers)).length, 1);
+          assert.equal(projection.subagents[0]?.completionDelivery?.state, "claimed");
+        }
+      }),
+  );
+
   it.effect("wakes its parent with the result when it completes there", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

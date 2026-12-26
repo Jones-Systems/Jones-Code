@@ -6,12 +6,11 @@ import * as Layer from "effect/Layer";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as ServerConfig from "../../config.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
-import { git } from "../workspaceRetirement/Filesystem.ts";
+import { command } from "../workspaceRetirement/Conformance.testkit.ts";
 import { acquireNativeFixture, releaseNativeFixture } from "./Native.testkit.ts";
 import * as Recovery from "./Recovery.ts";
 
-const fixtureGit = (cwd: string, ...args: string[]) =>
-  Effect.promise(async () => (await git(cwd, args)).toString().trim());
+const fixtureGit = (cwd: string, ...args: string[]) => Effect.promise(() => command(cwd, args));
 
 it.effect.each(["behind", "remote-only", "diverged", "new-default"] as const)(
   "prepares a recovery worktree against fresh remote evidence (%s)",

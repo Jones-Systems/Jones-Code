@@ -138,14 +138,19 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
     if (current === undefined) {
       return Exit.void;
     }
-    // Give a run stopped by close time to forward its native exit and drain before replying.
-    const closeExit = yield* Effect.exit(
+    // A successful reply certifies the session closed and its runs drained.
+    return yield* Effect.exit(
       current.close.pipe(
         Effect.andThen(Effect.forEach(drains, Deferred.await, { discard: true })),
-        Effect.timeoutOption(CLOSE_GRACE),
+        Effect.timeout(CLOSE_GRACE),
+        Effect.catchTags({
+          TimeoutError: (cause) =>
+            Effect.fail(
+              new CursorAgentSdk.CursorAgentSdkRunnerError({ method: "agent.close", cause }),
+            ),
+        }),
       ),
     );
-    return Exit.isFailure(closeExit) ? closeExit : Exit.void;
   });
 
   // Untraced: shutdown helper invoked from close request or finalizer.

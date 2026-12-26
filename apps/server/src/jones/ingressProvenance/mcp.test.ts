@@ -58,6 +58,7 @@ const harness = (options: {
             : undefined,
       ),
     lineageForRequest: () => Effect.succeed(options.requestLineage),
+    channelsForRuns: () => Effect.die("unused"),
     propagate: (input) =>
       options.failPropagate === true
         ? Effect.fail(new IngressProvenanceError({ code: "storage_unavailable" }))

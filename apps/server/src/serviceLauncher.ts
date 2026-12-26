@@ -7,7 +7,7 @@
 // rest of it being loadable.
 import * as NodeChildProcess from "node:child_process";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "./jones/cloud/shutdownBudget.ts";
-import { proposeRuntimeStagingRetention } from "./jones/cloud/runtimeStagingRetention.ts";
+import { runRuntimeRetention } from "./jones/cloud/runtimeStagingRetention.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -24,6 +24,8 @@ import {
   readLauncherHandoff,
   requestLauncherHandoff,
   settleLauncherHandoff,
+  linkLauncherApp,
+  runtimeOpensMacApp,
 } from "./jones/cloud/launcherPointer.ts";
 import { launcherHandoffProcessesQuiet } from "./jones/cloud/launcherHandoffProcesses.ts";
 import {
@@ -212,6 +214,7 @@ const runRuntimeServicePreflight = (
   entryPath: string,
   databasePath: string,
   environment: Readonly<NodeJS.ProcessEnv> = process.env,
+  limits: { readonly timeout?: number; readonly signal?: AbortSignal } = {},
 ): Promise<{ readonly code: number; readonly stdout: string }> => {
   const env = { ...environment };
   delete env[SERVICE_LAUNCHER_CONTEXT_ENV];
@@ -225,7 +228,7 @@ const runRuntimeServicePreflight = (
         "--launcher-protocol",
         String(SERVICE_LAUNCHER_PROTOCOL),
       ],
-      { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8" },
+      { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8", ...limits },
       (error, stdout) => {
         if (
           error !== null &&
@@ -648,7 +651,7 @@ async function copyDatabaseFile(
   fallback: (source: string, destination: string, signal?: AbortSignal) => Promise<void> = (
     source,
     destination,
-  ) => NodeFSP.copyFile(source, destination),
+  ) => NodeFS.promises.copyFile(source, destination),
 ): Promise<void> {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
   const platform = process.platform;
@@ -1142,6 +1145,14 @@ async function openDatabaseSnapshot(
   }
 }
 
+const QUALIFIED_DATABASE_COPY_ATTEMPTS = 3;
+
+// Only a checkpoint writes the main file; a reader that adds or removes -wal and -shm does not.
+const databaseFileStamp = async (dbPath: string) => {
+  const { ino, size, mtimeNs } = await NodeFSP.stat(dbPath, { bigint: true });
+  return `${ino}:${size}:${mtimeNs}`;
+};
+
 /**
  * A completed backup is never overwritten because a restarted launcher may be looking at
  * database writes from an earlier attempt by the same trial.
@@ -1185,21 +1196,35 @@ async function backupDatabaseOnce(
     let copyMs = 0;
     let syncMs = 0;
     if (pending.qualified !== undefined) {
-      for (const suffix of DB_FILE_SUFFIXES) {
-        signal?.throwIfAborted();
-        const source = `${dbPath}${suffix}`;
-        if (suffix !== "" && !(await pathExists(source))) continue;
-        const destination = databaseBackupFile(stagingDir, suffix);
-        const copyStarted = performance.now();
-        const copied = await copyQualifiedBackupFile(source, destination, adapter, {
-          cloneRequired: pending.stateRecovery === "clone-required",
-        });
-        copyMs += performance.now() - copyStarted;
-        bytes += copied.bytes;
-        if (copied.method === "copy") method = "copy";
-        const syncStarted = performance.now();
-        await syncFile(destination);
-        syncMs += performance.now() - syncStarted;
+      // Stopped-server ownership does not hold back a `t3` CLI command, and its close checkpoints
+      // into the main file. A copy that overlapped one can be torn, so it is taken again.
+      for (let attempt = 1; ; attempt++) {
+        const before = await databaseFileStamp(dbPath);
+        method = "clone";
+        bytes = 0;
+        for (const suffix of DB_FILE_SUFFIXES) {
+          signal?.throwIfAborted();
+          const source = `${dbPath}${suffix}`;
+          if (suffix !== "" && !(await pathExists(source))) continue;
+          const destination = databaseBackupFile(stagingDir, suffix);
+          const copyStarted = performance.now();
+          const copied = await copyQualifiedBackupFile(source, destination, adapter, {
+            cloneRequired: pending.stateRecovery === "clone-required",
+          });
+          copyMs += performance.now() - copyStarted;
+          bytes += copied.bytes;
+          if (copied.method === "copy") method = "copy";
+          const syncStarted = performance.now();
+          await syncFile(destination);
+          syncMs += performance.now() - syncStarted;
+        }
+        if ((await databaseFileStamp(dbPath)) === before) break;
+        if (attempt === QUALIFIED_DATABASE_COPY_ATTEMPTS)
+          throw new Error(
+            "recovery-state-changed: The database kept changing while it was copied.",
+          );
+        for (const suffix of DB_FILE_SUFFIXES)
+          await NodeFSP.rm(databaseBackupFile(stagingDir, suffix), { force: true });
       }
       const settingsTiming = await backupPairedSettings(
         baseDir,
@@ -1303,7 +1328,11 @@ async function backupPairedSettings(
   return { copyMs, syncMs, bytes, method };
 }
 
-async function restorePairedSettings(baseDir: string, backupDir: string): Promise<void> {
+async function restorePairedSettings(
+  baseDir: string,
+  backupDir: string,
+  adapter?: QualifiedBackupAdapter,
+): Promise<void> {
   const manifest: unknown = JSON.parse(
     await NodeFSP.readFile(NodePath.join(backupDir, "paired-settings.json"), "utf8"),
   );
@@ -1317,7 +1346,7 @@ async function restorePairedSettings(baseDir: string, backupDir: string): Promis
   for (const name of PAIRED_SETTINGS) {
     const target = NodePath.join(baseDir, "userdata", name);
     if (manifest.includes(name)) {
-      await restoreQualifiedBackupFile(NodePath.join(backupDir, name), target);
+      await restoreQualifiedBackupFile(NodePath.join(backupDir, name), target, adapter);
     } else await NodeFSP.rm(target, { force: true });
   }
   await syncDirectory(NodePath.join(baseDir, "userdata"));
@@ -1466,6 +1495,38 @@ async function applyStagedWal(staged: string): Promise<void> {
   }
 }
 
+const allocatedBytes = ({ size, blocks }: NodeFS.Stats) =>
+  blocks > 0 ? Math.min(size, blocks * 512) : size;
+
+function isOutOfSpace(error: unknown): boolean {
+  const { code, errcode } = error as { readonly code?: unknown; readonly errcode?: unknown };
+  // SQLite reports a full disk as SQLITE_FULL; extended codes keep the primary code in the low byte.
+  return (
+    code === "ENOSPC" ||
+    code === "EDQUOT" ||
+    (typeof errcode === "number" && (errcode & 0xff) === 13)
+  );
+}
+
+// Each retry would otherwise fill the disk before failing. Allocated sizes are a lower bound, so
+// this does not refuse a copy that fits on a filesystem that compresses.
+async function assertRoomToRestore(
+  mainBackup: string,
+  mainTarget: string,
+  reclaimed = 0,
+  probe: Partial<BackupSpaceProbe> = {},
+): Promise<void> {
+  const { canClone, readFreeBytes } = { ...filesystemBackupSpaceProbe, ...probe };
+  const directory = NodePath.dirname(mainTarget);
+  const files = await statDatabaseFiles(mainBackup);
+  const needed = files.reduce((total, file) => total + allocatedBytes(file), 0) - reclaimed;
+  const free = await readFreeBytes(directory);
+  if (free >= needed || (await canClone(mainBackup, directory).catch(() => true))) return;
+  throw Object.assign(new Error(`${needed} bytes needed, ${free} bytes available`), {
+    code: "ENOSPC",
+  });
+}
+
 // Copying over files another process holds lets it write stale pages into the restore. Under
 // SQLite's lock no such process exists, so copy in place. Otherwise rename new files into place:
 // the holder keeps the old inodes, and SQLite skips its close-time checkpoint and WAL delete
@@ -1473,6 +1534,8 @@ async function applyStagedWal(staged: string): Promise<void> {
 async function restoreDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
+  probe: Partial<BackupSpaceProbe> = {},
+  adapter?: QualifiedBackupAdapter,
 ): Promise<void> {
   validateDatabasePathForBaseDir(baseDir, pending.dbPath);
   const backupDir = databaseBackupDir(baseDir, pending.id);
@@ -1515,14 +1578,14 @@ async function restoreDatabaseBackup(
       if (await pathExists(source)) {
         // Restore through the symlink target so replacing a clone preserves the link itself.
         const target = await restoreTarget(livePath);
-        await restoreQualifiedBackupFile(source, target);
+        await restoreQualifiedBackupFile(source, target, adapter);
         directories.add(NodePath.dirname(target));
       } else {
         await NodeFSP.rm(livePath, { force: true });
       }
     }
     for (const directory of directories) await syncDirectory(directory);
-    await restorePairedSettings(baseDir, backupDir);
+    await restorePairedSettings(baseDir, backupDir, adapter);
     advanceNativeStoreAuthorityForBaseDir(baseDir, pending.dbPath);
     return;
   }
@@ -1542,6 +1605,13 @@ async function restoreDatabaseBackup(
     };
     try {
       await removeSidecars();
+      const replaced = await NodeFSP.stat(mainTarget).catch(() => undefined);
+      await assertRoomToRestore(
+        mainBackup,
+        mainTarget,
+        replaced === undefined ? 0 : allocatedBytes(replaced),
+        probe,
+      );
       if (lock === undefined) {
         // SQLite could not take a lock (not a database, a full disk), and nothing shows another
         // process: copy in place as before. The rename below needs room for a second copy.
@@ -1566,6 +1636,7 @@ async function restoreDatabaseBackup(
     return;
   }
 
+  await assertRoomToRestore(mainBackup, mainTarget, 0, probe);
   // Match the live file's mode and btrfs No_COW flag, which a copy in place keeps.
   const { mode } = await NodeFSP.stat(mainTarget);
   await NodeFSP.writeFile(staged, "", { flag: "wx", mode: mode & 0o777 });
@@ -1983,6 +2054,8 @@ export async function publishServiceLauncher(
   version: string,
 ): Promise<void> {
   await NodeFSP.mkdir(launcherDir, { recursive: true });
+  // Jones: a Mac app runtime's entry is a script that needs its app beside the copy.
+  await linkLauncherApp(launcherDir, NodePath.dirname(entryPath));
   const staging = await NodeFSP.mkdtemp(NodePath.join(launcherDir, ".staging-"));
   try {
     const entry = NodePath.join(staging, NodePath.basename(entryPath));
@@ -2007,8 +2080,15 @@ async function refreshServiceLauncher(baseDir: string, version: string): Promise
   const current = (
     await NodeFSP.readFile(NodePath.join(launcherDir, ".install-complete"), "utf8").catch(() => "")
   ).trim();
-  if (isExactServiceVersion(current) && compareExactServiceVersions(current, version) >= 0) return;
-  await publishServiceLauncher(launcherDir, runtimePaths(baseDir, version).entryPath, version);
+  const { entryPath, versionDir } = runtimePaths(baseDir, version);
+  // Jones: the copy of a Mac app runtime opens that runtime's app, so it follows the active version.
+  if (
+    !runtimeOpensMacApp(versionDir) &&
+    isExactServiceVersion(current) &&
+    compareExactServiceVersions(current, version) >= 0
+  )
+    return;
+  await publishServiceLauncher(launcherDir, entryPath, version);
 }
 
 // An exclusive SQLite transaction, like the server's owner lock: the OS drops it when the holder dies.
@@ -2256,7 +2336,7 @@ export class Launcher {
       await ownership.promise;
       if (this.#stopRequested) return;
       await this.#recover();
-      await this.#proposeRuntimeRetention();
+      await this.#reviewRuntimeBuilds();
     });
     const onSigterm = () => void this.stop("SIGTERM");
     const onSigint = () => void this.stop("SIGINT");
@@ -2347,12 +2427,13 @@ export class Launcher {
     } catch {}
   };
 
-  async #proposeRuntimeRetention(): Promise<void> {
-    try {
-      await proposeRuntimeStagingRetention(this.#baseDir);
-    } catch {
-      this.#log("[service-launcher] Runtime retention proposal held; generations preserved.\n");
-    }
+  async #reviewRuntimeBuilds(): Promise<void> {
+    await runRuntimeRetention({
+      baseDir: this.#baseDir,
+      launcherVersion: this.#launcherVersion,
+      log: this.#log,
+      shouldStop: () => this.#stopRequested,
+    });
   }
 
   #digestOptions(
@@ -2501,6 +2582,7 @@ export class Launcher {
 
   #clearTimer(): void {
     clearTimeout(this.#timer);
+    clearInterval(this.#timer);
     this.#timer = undefined;
     clearTimeout(this.#handoffHealthTimer);
     this.#handoffHealthTimer = undefined;
@@ -2537,8 +2619,13 @@ export class Launcher {
   async #deferForDiskSpace(retry: () => Promise<void>): Promise<boolean> {
     const reason = await this.#serviceStartDiskSpaceBlocker();
     if (reason === undefined) return false;
-    // A stop during the probe must not arm a retry that outlives it.
-    if (this.#stopRequested) return true;
+    this.#waitForDiskSpace(reason, retry);
+    return true;
+  }
+
+  #waitForDiskSpace(reason: string, retry: () => Promise<void>): void {
+    // A stop during the probe or the restore must not arm a retry that outlives it.
+    if (this.#stopRequested) return;
     this.#clearTimer();
     this.#releaseServing();
     this.#log(`[service-launcher] ${reason} Waiting for free space before retrying.\n`);
@@ -2553,7 +2640,6 @@ export class Launcher {
         }),
       DISK_SPACE_RETRY_MS,
     );
-    return true;
   }
 
   async #withCurrentSelection<A>(
@@ -3309,8 +3395,11 @@ export class Launcher {
         undefined,
         this.#digestOptions(update.id, "full", "launcher-activation"),
       );
+      const { activeVersion, activeSourceSha } = update.qualified.binding;
       if (
-        retained.sourceSha !== update.qualified.binding.activeSourceSha ||
+        // The update recorded only the build it replaced. A launcher from another build, which
+        // adoption or a missed handoff leaves, is proved by its own receipt alone.
+        (pointer.currentVersion === activeVersion && retained.sourceSha !== activeSourceSha) ||
         JSON.stringify(selected) !== JSON.stringify(update.qualified.receipt)
       )
         throw new Error("Launcher handoff qualified runtime identity differs.");
@@ -3923,7 +4012,7 @@ export class Launcher {
         if (pending.qualified !== undefined) throw cause;
       });
       await cleanupTerminalDatabaseBackup(this.#baseDir, pending, "committed", false, this.#log);
-      await this.#proposeRuntimeRetention();
+      await this.#reviewRuntimeBuilds();
     } catch (cause) {
       const attempt = this.#qualifiedCommitAttempt;
       if (pending.qualified === undefined || attempt?.updateId !== pending.id) throw cause;
@@ -4183,6 +4272,9 @@ export class Launcher {
           executable,
           configuredDatabasePathForBaseDir(this.#baseDir),
           { ...this.#environment, T3CODE_HOME: this.#baseDir },
+          // A cold start can take over a minute on a loaded host, and nothing checks again after
+          // this one. Service managers allow a stop 90 seconds, so a stop ends it.
+          { timeout: 3 * 60_000, signal: this.#stopSignal.signal },
         );
         const result = decodeServicePreflightResult(JSON.parse(stdout.trim()) as unknown);
         if (result?.version === version) {
@@ -4196,7 +4288,7 @@ export class Launcher {
     } catch (cause) {
       if (cause instanceof StateDirOwnedError) return { kind: "owned" };
       return blocked(
-        `Could not verify t3@${version} against the live database. Stop any other server for this home before retrying.`,
+        `Could not verify t3@${version} against the live database. Restart the service to check again.`,
       );
     }
   }
@@ -4255,20 +4347,30 @@ export class Launcher {
     await stagedRestorePath(pending)
       .then(removeStagedRestore)
       .catch(() => undefined);
-    if (
-      await this.#deferForDiskSpace(() =>
-        this.#returnToPrevious(pending, status, reason, undefined, interrupted),
-      )
-    )
-      return;
-    const guarded: { changed: string | undefined } = { changed: undefined };
+    const retry = () => this.#returnToPrevious(pending, status, reason, undefined, interrupted);
+    if (await this.#deferForDiskSpace(retry)) return;
+    const guarded: { changed: string | undefined; outOfSpace: unknown } = {
+      changed: undefined,
+      outOfSpace: undefined,
+    };
     const restore = () =>
       this.#withCurrentSelection(async () => {
         if (interrupted && pending.qualified !== undefined) {
           guarded.changed = await this.#guardInterruptedRollback(pending);
           if (guarded.changed !== undefined) return;
         }
-        await restoreDatabaseBackup(this.#baseDir, pending);
+        try {
+          await restoreDatabaseBackup(
+            this.#baseDir,
+            pending,
+            this.#backupSpaceProbe,
+            this.#backupAdapter,
+          );
+        } catch (error) {
+          if (!isOutOfSpace(error)) throw error;
+          guarded.outOfSpace = error;
+          return;
+        }
         const outcome = terminalUpdate({ pending, status, reason });
         const next: ServiceState = {
           ...this.#state,
@@ -4291,6 +4393,13 @@ export class Launcher {
       });
     if (pending.qualified !== undefined) await withStoppedServerOwnership(this.#baseDir, restore);
     else await restore();
+    if (guarded.outOfSpace !== undefined) {
+      this.#waitForDiskSpace(
+        `No room to restore the database after a failed update: ${guarded.outOfSpace instanceof Error ? guarded.outOfSpace.message : String(guarded.outOfSpace)}.`,
+        retry,
+      );
+      return;
+    }
     if (guarded.changed !== undefined) {
       await this.#holdChangedState(pending, guarded.changed);
       return;

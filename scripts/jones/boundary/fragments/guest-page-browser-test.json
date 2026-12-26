@@ -2,7 +2,14 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "guest-page-browser-test",
   "jonesOwnedPaths": [],
-  "hookPaths": ["apps/web/src/components/guest/GuestPage.browser.test.tsx"],
+  "hookPaths": [
+    "apps/web/src/components/guest/GuestPage.browser.test.tsx",
+    "apps/web/src/components/guest/GuestPage.tsx",
+    "apps/server/src/guest/GuestShareService.ts",
+    "apps/server/src/guest/http.ts",
+    "apps/server/src/orchestration-v2/GuestShareDecider.ts",
+    "packages/contracts/src/guestShare.ts"
+  ],
   "tombstones": [],
   "allowedImports": []
 }

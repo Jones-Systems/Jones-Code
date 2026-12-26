@@ -51,6 +51,7 @@ const headerSpacing = "var(--sidebar-header-spacing, 1)";
 
 export function ThreadStatusFilterPill({
   counts,
+  total,
   filter,
   onCycle,
   onHideWorking,
@@ -58,6 +59,8 @@ export function ThreadStatusFilterPill({
   boardAppearance,
 }: {
   counts: ThreadStatusCounts;
+  /** Every unsettled thread, whatever the activity window. */
+  total?: number | undefined;
   filter: ThreadStatusFilter;
   onCycle: () => void;
   onHideWorking?: (() => void) | undefined;
@@ -73,7 +76,9 @@ export function ThreadStatusFilterPill({
     ? ` Activity in the past ${amount} ${unit}; Done includes read completions. All shows every thread.`
     : "";
   const timedClick = useTimedClick();
-  const label = `${counts.working} working, ${counts.input} needs input, ${counts.done} done. Showing ${labels[filter]}. Next: ${labels[nextThreadStatusFilter(filter)]}. Double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for recent threads.${windowLabel}`;
+  const totalLabel =
+    total === undefined ? "" : `${total} unsettled ${total === 1 ? "thread" : "threads"}. `;
+  const label = `${totalLabel}${counts.working} working, ${counts.input} needs input, ${counts.done} done. Showing ${labels[filter]}. Next: ${labels[nextThreadStatusFilter(filter)]}. Double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for recent threads.${windowLabel}`;
 
   const isIdle = filter === "all";
   const isPinned = filter === "pinned";
@@ -170,6 +175,19 @@ export function ThreadStatusFilterPill({
                     ) : null}
                   </span>
                 ) : null}
+                {total === undefined ? null : (
+                  <span
+                    aria-hidden="true"
+                    data-status-pill-total
+                    style={{
+                      height: `${resolved.innerHeight}px`,
+                      paddingInline: `calc(${resolved.itemPadding}px * ${headerSpacing})`,
+                    }}
+                    className="inline-flex shrink-0 items-center border-r border-sidebar-foreground/20 text-sidebar-foreground"
+                  >
+                    {total}
+                  </span>
+                )}
                 {statuses.map(({ status, dot, text, selectedSegment }) => {
                   const countValue = counts[status];
                   const active = filter === status;

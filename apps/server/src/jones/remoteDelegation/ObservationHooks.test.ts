@@ -18,6 +18,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -96,8 +97,20 @@ const fixture = Effect.gen(function* () {
   const beforeLock = yield* Ref.make<Effect.Effect<void>>(Effect.void);
   const signals = yield* Ref.make(0);
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
-  const dispatch = (command: OrchestrationV2ServerCommand) =>
-    Ref.update(commands, (seen) => [...seen, command]);
+  const refuseNoticeFor = yield* Ref.make<NodeId | undefined>(undefined);
+  const dispatch = Effect.fnUntraced(function* (command: OrchestrationV2ServerCommand) {
+    const refused = yield* Ref.get(refuseNoticeFor);
+    if (
+      refused !== undefined &&
+      command.type === "message.dispatch" &&
+      command.text.includes(refused)
+    )
+      return yield* new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "The parent refused the saved question notice.",
+      });
+    yield* Ref.update(commands, (seen) => [...seen, command]);
+  });
   const dependencies = Layer.mergeAll(
     layerIdAllocatorWithRandom,
     Layer.effect(
@@ -164,6 +177,7 @@ const fixture = Effect.gen(function* () {
     beforeLock,
     signals,
     commands,
+    refuseNoticeFor,
     build,
     hooks: yield* build,
   };
@@ -407,6 +421,31 @@ const rowIds = (f: { readonly sql: SqlClient.SqlClient }) =>
   }>`SELECT task_id FROM jones_remote_task_observations ORDER BY task_id`.pipe(
     Effect.map((rows) => rows.map((row) => row.task_id)),
   );
+
+it.effect("a refused saved question leaves later tasks' questions recoverable", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* migration;
+      const f = yield* fixture;
+      const first = NodeId.make("task:first");
+      const second = NodeId.make("task:second");
+      yield* Ref.update(f.parent, (parent) => ({
+        ...parent,
+        subagents: [first, second].map((id) => ({ ...task, id })),
+      }));
+      yield* insertRow(f, first, 0);
+      yield* insertRow(f, second, 0);
+      yield* Ref.set(f.refuseNoticeFor, first);
+      expect((yield* f.hooks.recoverRemoteTaskQuestions.pipe(Effect.flip)).code).toBe(
+        "orchestration_error",
+      );
+      expect(dispatched(yield* Ref.get(f.commands)).map((notice) => notice.text)).toEqual([
+        expect.stringContaining(second),
+      ]);
+      expect(yield* rowIds(f)).toEqual([first, second]);
+    }),
+  ).pipe(Effect.provide(database)),
+);
 
 it.effect(
   "startup recovery deletes the drained row of a task that ended before the retention cutoff and skips the rest",

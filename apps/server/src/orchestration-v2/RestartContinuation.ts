@@ -1,7 +1,9 @@
 import {
-  silenceBudgetAvailable,
+  failedTurnContinuationDelayMs,
+  isOutageFailure,
   isSilenceFailure,
 } from "../jones/provider/silenceContinuation/policy.ts";
+import { isStopRequest } from "../jones/orchestration/WorkspaceInterrupt.ts";
 import { isWorkModeKeepWarm } from "../jones/provider/workModePrompt.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -87,13 +89,11 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
       !isOrchestrationV2WorkActive(task.status)
     )
       return false;
-    return (
-      (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
-        turnItemTypes: ["run_interrupt_request"],
-        turnItemStatuses: ["completed"],
-        turnItemRunIds: [task.runId],
-      })).turnItems.length > 0
-    );
+    return (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemStatuses: ["completed"],
+      turnItemRunIds: [task.runId],
+    })).turnItems.some(isStopRequest);
   },
 );
 
@@ -230,10 +230,11 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       return yield* skip("already-dispatched");
     const source = projection.runs.find((run) => run.id === input.sourceRunId);
     if (!source) return yield* skip("source-not-found");
-    const silence = isSilenceFailure(source, projection.turnItems);
+    const outage = isOutageFailure(source, projection.turnItems);
+    const failedTurn = outage || isSilenceFailure(source, projection.turnItems);
     if (
-      !(silence
-        ? silenceBudgetAvailable(source, projection.runs, projection.turnItems)
+      !(failedTurn
+        ? failedTurnContinuationDelayMs(source, projection.runs, projection.turnItems) !== undefined
         : isRestartContinuationSource(source, projection.providerTurns) ||
           continuationFailedBeforePrompt(source, projection.providerTurns))
     )
@@ -242,7 +243,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       projection,
       source,
       yield* DateTime.now,
-      silence || isRestartNoteSource(source, projection.providerTurns),
+      failedTurn || isRestartNoteSource(source, projection.providerTurns),
     );
     if (reason) return yield* skip(reason);
     if (
@@ -297,7 +298,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       projection.attempts,
     );
     const noteText =
-      silence || note.work.length === 0
+      failedTurn || note.work.length === 0
         ? undefined
         : restartCancelledBackgroundWorkNote(note.work, input.cause);
     const text =
@@ -316,13 +317,15 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
         notification: {
           source: { kind: "system" },
           outcome: "updated",
-          summary: silence
-            ? "The agent stopped responding. Its turn has stopped, so work can continue."
-            : input.cause === "provider_exit"
-              ? "The agent runtime exited and stopped background work"
-              : note.settled
-                ? "T3 Code restarted and stopped background work"
-                : "T3 Code restarted and resumed this turn",
+          summary: outage
+            ? "The provider was unavailable and ended this turn. Work continues now."
+            : failedTurn
+              ? "The agent stopped responding. Its turn has stopped, so work can continue."
+              : input.cause === "provider_exit"
+                ? "The agent runtime exited and stopped background work"
+                : note.settled
+                  ? "T3 Code restarted and stopped background work"
+                  : "T3 Code restarted and resumed this turn",
           detail: text,
         },
         attachments: [],

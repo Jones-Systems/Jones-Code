@@ -27,6 +27,7 @@ import {
 } from "./keybindings.ts";
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ManagedPolicySummary } from "./managedPolicy.ts";
+import { PullRequestWatchUnavailableIssue } from "./jones/pullRequestCheckObservation.ts";
 import { SettingsMalformedIssue, SettingsUnreadableIssue } from "./jones/settingsHealth.ts";
 import { ModelCapabilities, ModelCapabilityProfiles, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
@@ -64,10 +65,12 @@ export const ServerConfigIssue = Schema.Union([
   KeybindingsInvalidEntryIssue,
   SettingsMalformedIssue,
   SettingsUnreadableIssue,
+  PullRequestWatchUnavailableIssue,
 ]);
 export type ServerConfigIssue = typeof ServerConfigIssue.Type;
 
 const ServerConfigIssues = ForwardCompatibleArray(ServerConfigIssue);
+export { replaceServerConfigIssues } from "./jones/settingsHealth.ts";
 
 export const ServerProviderState = Schema.Literals(["ready", "warning", "error", "disabled"]);
 export type ServerProviderState = typeof ServerProviderState.Type;
@@ -106,6 +109,8 @@ export const ServerProviderModel = Schema.Struct({
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),
   isLegacy: Schema.optional(Schema.Boolean),
+  /** What the provider wants users to know before they pick this model, in plain text. */
+  notice: Schema.optional(TrimmedNonEmptyString),
   // False when the provider can run this model in sessions but not for
   // application text generation. Absent means supported.
   supportsTextGeneration: Schema.optional(Schema.Boolean),
@@ -1411,10 +1416,14 @@ const TelemetryStatusPush = {
   relayTracingAllowed: Schema.optionalKey(Schema.Boolean),
 };
 
+const SettingsIssuePush = {
+  /** Config issues paired with the settings update, replacing earlier issues from that stream. */
+  settingsIssues: Schema.optionalKey(ServerConfigIssues),
+};
+
 export const ServerConfigSettingsUpdatedPayload = Schema.Struct({
   settings: ServerSettingsFullWire,
-  /** The settings file's current issues, replacing earlier `settings.*` issues. Older servers omit it. */
-  settingsIssues: Schema.optionalKey(ServerConfigIssues),
+  ...SettingsIssuePush,
   ...TelemetryStatusPush,
 });
 export type ServerConfigSettingsUpdatedPayload = typeof ServerConfigSettingsUpdatedPayload.Type;
@@ -1582,7 +1591,11 @@ export type ServerConfigStreamSettingsUpdatedEvent =
 export const ServerConfigStreamSettingsPatchedEvent = Schema.Struct({
   version: Schema.Literal(1),
   type: Schema.Literal("settingsPatched"),
-  payload: Schema.Struct({ ...ServerSettingsWirePatch.fields, ...TelemetryStatusPush }),
+  payload: Schema.Struct({
+    ...ServerSettingsWirePatch.fields,
+    ...SettingsIssuePush,
+    ...TelemetryStatusPush,
+  }),
 });
 export type ServerConfigStreamSettingsPatchedEvent =
   typeof ServerConfigStreamSettingsPatchedEvent.Type;
@@ -1839,6 +1852,18 @@ export const ServerSelfUpdateProgressEvent = Schema.Union([
   }),
 ]);
 export type ServerSelfUpdateProgressEvent = typeof ServerSelfUpdateProgressEvent.Type;
+
+/** Sections of docs/user/updating.md (GitHub heading anchors). */
+const UPDATING_TROUBLESHOOTING_SECTIONS = ["update-refused-old-service-launcher"] as const;
+export type UpdatingTroubleshootingSection = (typeof UPDATING_TROUBLESHOOTING_SECTIONS)[number];
+
+/**
+ * Server update refusals link here as "More info".
+ * Jones: this repository's own copy, whose update steps apply to Jones Code.
+ */
+export function updatingTroubleshootingUrl(section: UpdatingTroubleshootingSection): string {
+  return `https://github.com/Jones-Systems/Jones-Code/blob/main/docs/user/updating.md#${section}`;
+}
 
 export class ServerSelfUpdateError extends Schema.TaggedError<ServerSelfUpdateError>()(
   "ServerSelfUpdateError",

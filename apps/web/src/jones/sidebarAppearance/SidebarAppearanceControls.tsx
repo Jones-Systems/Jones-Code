@@ -12,6 +12,7 @@ import {
 } from "./model";
 import { RunningAgentsPillAppearanceControls } from "./RunningAgentsPillAppearanceControls";
 import { StatusPillAppearanceControls } from "./StatusPillAppearanceControls";
+import { ThreadStatusIconControls } from "./ThreadStatusIconControls";
 import { ThreadTitleBrightnessSlider } from "./ThreadTitleBrightnessSlider";
 import { useSidebarAppearanceHostContext } from "./useSidebarAppearanceHost";
 import { useThreadBoardAppearanceControls } from "./useThreadBoardAppearance";
@@ -165,6 +166,16 @@ export function SidebarAppearanceControls() {
             host.update({ threadTitleBrightnessBoost });
             setMessage("");
           }}
+        />
+      </section>
+      <section className="space-y-3">
+        <h3 className="text-sm font-medium">
+          <T>Status icons</T>
+        </h3>
+        <ThreadStatusIconControls
+          appearance={boardControls.appearance}
+          onSet={boardControls.set}
+          variant="compact"
         />
       </section>
       <section className="space-y-3">

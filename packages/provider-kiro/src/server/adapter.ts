@@ -394,7 +394,7 @@ function steeringNotePrefixLength(text: string): number {
  * note meant for Kiro's own UI. This drops it from the streamed text, holding back a
  * chunk end that may be the start of the note until the next chunk shows otherwise.
  */
-function makeKiroSteeringNoteFilter() {
+export function makeKiroSteeringNoteFilter() {
   const sessions = new Map<string, { held: string; inNote: boolean }>();
   return (
     notification: EffectAcpSchema.SessionNotification,
@@ -404,7 +404,10 @@ function makeKiroSteeringNoteFilter() {
       const kind = Option.getOrUndefined(decodeKiroSteeringInfo(update._meta))?.kiro.kind;
       if (kind === "steering_injected") {
         sessions.set(notification.sessionId, { held: "", inNote: false });
-      } else if (kind === "steering_cleared") sessions.delete(notification.sessionId);
+      } else if (kind === "steering_cleared" || kind === "turn_end") {
+        // A turn cut off inside the note never closes it, and must not hide the next answer.
+        sessions.delete(notification.sessionId);
+      }
       return notification;
     }
     const state = sessions.get(notification.sessionId);

@@ -16,7 +16,8 @@ import {
   retireStaleStagedSelections,
   selectionPath,
 } from "../stagedSelection.ts";
-import { preparationJobLock, preparationJobsDirectory } from "./protocol.ts";
+import { PREPARATION_LIMITS, preparationJobLock, preparationJobsDirectory } from "./protocol.ts";
+import { describeFullStageSlots } from "./stageSlots.ts";
 import {
   decodeMountInventory,
   RETAINED_COMPLETED_STAGES,
@@ -267,7 +268,7 @@ describe("preparation sweep", () => {
       await file(NodePath.join(incoming, "t3"));
       expect(await listStageReservations(fixture.base)).toHaveLength(2);
       await expect(recordAllocation(fixture, NodeCrypto.randomUUID(), BASELINE)).rejects.toThrow(
-        /Two server update allocations/,
+        /Both server update slots are in use/,
       );
       await withQualifiedRuntimeLock(fixture.base, stageOwnerLock(handle), async () => {
         await sweepStorage(fixture);
@@ -468,23 +469,170 @@ describe("preparation sweep", () => {
     expect(await exists(selectionPath(held.binding))).toBe(false);
   });
 
-  it("charges abandoned legacy shared copies and allows a newer launcher to use private storage", async () => {
-    const fixture = await home();
-    await recordService(fixture);
-    for (const version of ["0.0.0-preview.20261002.201", "0.0.0-preview.20261002.202"]) {
+  const legacyVersions = ["0.0.0-preview.20261002.201", "0.0.0-preview.20261002.202"] as const;
+  /** Two finished downloads for an older launcher, unpacked straight into the shared cache. */
+  async function legacyDownloads(fixture: PreparationHome) {
+    for (const version of legacyVersions) {
       await recordAllocation(fixture, NodeCrypto.randomUUID(), version, "legacy");
       await file(NodePath.join(fixture.base, "runtime", "versions", version, "t3"));
     }
-    await sweepStorage(fixture);
+  }
+  const legacyStage = (template: StagedQualifiedRuntime, version: string) => ({
+    ...template,
+    stagedHandle: NodeCrypto.randomUUID(),
+    receipt: { ...template.receipt, version },
+  });
+  const chargedVersions = async (fixture: PreparationHome) =>
+    (await listStageReservations(fixture.base)).map((entry) => entry.version).sort();
+  /** What a third download is told while both slots are taken. */
+  const refusal = async (fixture: PreparationHome) => {
+    const text = await describeFullStageSlots(
+      fixture.base,
+      await listStageReservations(fixture.base),
+    );
+    // A longer failure is cut off before it reaches Install Status.
+    expect(text.length).toBeLessThanOrEqual(PREPARATION_LIMITS.messageChars);
+    return text;
+  };
+
+  it("frees two abandoned legacy slots without touching their shared copies", async () => {
+    const fixture = await home();
+    await recordService(fixture);
+    await legacyDownloads(fixture);
     await expect(
       recordAllocation(fixture, NodeCrypto.randomUUID(), BASELINE, "legacy"),
-    ).rejects.toThrow(/Two server update allocations/);
-    await recordAllocation(fixture, NodeCrypto.randomUUID(), BASELINE);
+    ).rejects.toThrow(/Both server update slots are in use/);
+    expect(await refusal(fixture)).toContain(
+      "No build is ready to install. Try the download again",
+    );
     await sweepStorage(fixture);
-    expect((await listStageReservations(fixture.base)).map((entry) => entry.mode)).toEqual([
-      "legacy",
-      "legacy",
-    ]);
+    expect(await listStageReservations(fixture.base)).toEqual([]);
+    for (const version of legacyVersions)
+      expect(await exists(NodePath.join(fixture.base, "runtime", "versions", version, "t3"))).toBe(
+        true,
+      );
+    await recordAllocation(fixture, NodeCrypto.randomUUID(), BASELINE, "legacy");
+  });
+
+  it("keeps a ready legacy slot, names that build, and frees only the abandoned one", async () => {
+    const fixture = await home();
+    await recordService(fixture);
+    await legacyDownloads(fixture);
+    const ready = legacyStage(await stageFixtureRuntime(fixture), legacyVersions[0]);
+    await retainStagedSelection(ready);
+    expect(await refusal(fixture)).toContain(`Install build ${legacyVersions[0]} to free a slot.`);
+    await sweepStorage(fixture);
+    expect(await chargedVersions(fixture)).toEqual([legacyVersions[0]]);
+  });
+
+  it("keeps both legacy sides of an interrupted replacement", async () => {
+    const fixture = await home();
+    await recordService(fixture);
+    await legacyDownloads(fixture);
+    const template = await stageFixtureRuntime(fixture);
+    await file(
+      `${selectionPath(template.binding)}.replacement`,
+      JSON.stringify({
+        schema: 1,
+        operationId: NodeCrypto.randomUUID(),
+        previous: legacyStage(template, legacyVersions[0]),
+        next: legacyStage(template, legacyVersions[1]),
+      }),
+    );
+    await sweepStorage(fixture);
+    expect(await chargedVersions(fixture)).toEqual([...legacyVersions]);
+  });
+
+  it("keeps legacy slots during an install and when the evidence cannot be read", async () => {
+    const fixture = await home();
+    await legacyDownloads(fixture);
+    const template = await stageFixtureRuntime(fixture);
+    const state = NodePath.join(fixture.base, "runtime", "service-state.json");
+    await file(
+      state,
+      JSON.stringify({
+        protocol: 4,
+        activeVersion: BASELINE,
+        update: {
+          id: NodeCrypto.randomUUID(),
+          fromVersion: BASELINE,
+          targetVersion: legacyVersions[0],
+          dbPath: fixture.dbPath,
+          status: "pending",
+          phase: "accepted",
+          qualified: legacyStage(template, legacyVersions[0]),
+        },
+      }),
+    );
+    await sweepStorage(fixture);
+    expect(await chargedVersions(fixture)).toEqual([...legacyVersions]);
+    expect(await refusal(fixture)).not.toContain("Install build");
+
+    await file(state, "{");
+    await sweepStorage(fixture);
+    expect(await chargedVersions(fixture)).toEqual([...legacyVersions]);
+    const unknown = await refusal(fixture);
+    expect(unknown).toContain("could not be checked");
+    expect(unknown).toContain("No build is ready to install, so installing cannot free a slot.");
+
+    await recordService(fixture);
+    await file(
+      NodePath.join(fixture.base, "runtime", "jones-updates", "selections", "unknown"),
+      "{}",
+    );
+    expect((await sweepStorage(fixture)).failed).toBe(2);
+    expect(await chargedVersions(fixture)).toEqual([...legacyVersions]);
+  });
+
+  it("keeps a legacy slot whose download has not been proved stopped", async () => {
+    const fixture = await home();
+    await recordService(fixture);
+    await legacyDownloads(fixture);
+    const [held] = await listStageReservations(fixture.base);
+    await NodeFSP.rm(
+      NodePath.join(
+        fixture.base,
+        "runtime",
+        "jones-preparation",
+        "lifecycle",
+        `${held!.handle}.json`,
+      ),
+    );
+    expect(await refusal(fixture)).toContain("has not been confirmed stopped");
+    await sweepStorage(fixture);
+    expect(await chargedVersions(fixture)).toContain(held!.version);
+  });
+
+  it("keeps the legacy build an undone or committed update can still return to", async () => {
+    const fixture = await home();
+    await legacyDownloads(fixture);
+    const [first, second] = legacyVersions;
+    const template = await stageFixtureRuntime(fixture);
+    const undone = legacyStage(template, second);
+    await recordUpdate(fixture, undone, "rolled-back");
+    await retainStagedSelection(undone);
+    const text = await refusal(fixture);
+    expect(text).toContain(`Build ${second} was installed and then undone`);
+    expect(text).not.toContain("Install build");
+    await sweepStorage(fixture);
+    expect(await chargedVersions(fixture)).toEqual([second]);
+
+    await recordAllocation(fixture, NodeCrypto.randomUUID(), first, "legacy");
+    await file(
+      NodePath.join(fixture.base, "runtime", "service-state.json"),
+      JSON.stringify({
+        protocol: 4,
+        activeVersion: second,
+        update: {
+          id: NodeCrypto.randomUUID(),
+          fromVersion: first,
+          targetVersion: second,
+          status: "committed",
+        },
+      }),
+    );
+    await sweepStorage(fixture);
+    expect(await chargedVersions(fixture)).toEqual([first]);
   });
 
   it("compacts thousands of released records once but locks unknown, unreaped and never-started history", async () => {

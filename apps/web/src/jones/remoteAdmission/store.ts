@@ -114,10 +114,13 @@ export function createAdmissionStore(
         if (started === epoch) {
           refreshFailures = 0;
           retryAt = 0;
-          const unconfirmed = new Set(state.unconfirmed);
-          for (const record of result.pending) {
-            if (record.status !== "held") unconfirmed.delete(admissionBindingKey(record));
-          }
+          // Denied and dispatched requests leave the list, so only a held one is still open.
+          const unconfirmed = new Set(
+            result.pending.flatMap((record) => {
+              const key = admissionBindingKey(record);
+              return record.status === "held" && state.unconfirmed.has(key) ? [key] : [];
+            }),
+          );
           publish({
             snapshot: accept(result),
             loadFailed: false,

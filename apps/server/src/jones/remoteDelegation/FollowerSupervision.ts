@@ -16,8 +16,8 @@ export const retry = Effect.fn("RemoteFollowerSupervision.retry")(function* <A, 
   const backoff = yield* FollowRetrySchedule;
   return yield* operation.pipe(
     Effect.catchCause((cause) => {
-      // Shutdown wins even when an interrupted operation's finalizer also defects.
-      if (Cause.hasInterrupts(cause)) return Effect.interrupt;
+      // A live owner can inherit an interrupt from joined or shared work. Scope shutdown
+      // interrupts the owner itself, including any wait in the retry schedule.
       return (
         Cause.hasDies(cause)
           ? Effect.logWarning("remote-delegation.follower-defect", context)
@@ -25,7 +25,7 @@ export const retry = Effect.fn("RemoteFollowerSupervision.retry")(function* <A, 
       ).pipe(Effect.andThen(Effect.fail(cause)));
     }),
     Effect.retry(backoff),
-    // The schedule never exhausts; interruption stays in the cause channel.
+    // The schedule never exhausts.
     Effect.orDie,
   );
 });

@@ -1,15 +1,16 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import {
   finishOpenRouterSignIn,
-  getOpenRouterSignInStatus,
+  awaitOpenRouterSignIn,
   startOpenRouterSignIn,
 } from "@t3tools/client-runtime/voice-input";
 import { useGT } from "gt-react-native";
-import { useEffect, useState } from "react";
-import { AppState, TextInput, View } from "react-native";
+import { useEffect, useEffectEvent, useState } from "react";
+import { TextInput, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
+import { isAppActive, subscribeAppState } from "../../lib/appState";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { runSpeech } from "../voice-input/voiceDestination";
 
@@ -50,32 +51,48 @@ export function OpenRouterSignIn({
   };
 
   const waitingFor = phase.kind === "waiting" ? phase.state : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- OpenRouter finishes in the browser; returning to the app is when the sign-in may have finished.
+  const onEnded = useEffectEvent((status: "signed-in" | "rejected" | "unavailable" | "expired") => {
+    if (status === "signed-in") return onSignedIn();
+    setError(
+      status === "rejected"
+        ? gt`OpenRouter didn’t accept this sign-in. Sign in again.`
+        : status === "unavailable"
+          ? gt`Couldn’t reach OpenRouter. Try again.`
+          : gt`This OpenRouter sign-in expired. Sign in again.`,
+    );
+    setPhase({ kind: "idle" });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- OpenRouter finishes in the browser, so the environment is asked while the app is in front.
   useEffect(() => {
     if (waitingFor === null) return;
+    let checking: AbortController | null = null;
+    const stop = () => {
+      checking?.abort();
+      checking = null;
+    };
     // Asks about this sign-in, not whether a key exists, so replacing a saved key works too.
-    const subscription = AppState.addEventListener("change", (appState) => {
-      if (appState !== "active") return;
-      void runSpeech(getOpenRouterSignInStatus(prepared, waitingFor)).then(
-        ({ status }) => {
-          if (status === "signed-in") return onSignedIn();
-          if (status === "pending") return;
-          setError(
-            status === "rejected"
-              ? gt`OpenRouter didn’t accept this sign-in. Sign in again.`
-              : status === "unavailable"
-                ? gt`Couldn’t reach OpenRouter. Try again.`
-                : gt`This OpenRouter sign-in expired. Sign in again.`,
-          );
-          setPhase({ kind: "idle" });
+    const check = () => {
+      if (!isAppActive()) return stop();
+      if (checking) return;
+      const current = new AbortController();
+      checking = current;
+      void runSpeech(awaitOpenRouterSignIn(prepared, waitingFor), current.signal).then(
+        (status) => {
+          if (checking === current) onEnded(status);
         },
         () => {
           // Checked again the next time the app comes back.
+          if (checking === current) checking = null;
         },
       );
-    });
-    return () => subscription.remove();
-  }, [waitingFor, prepared, onSignedIn, gt]);
+    };
+    check();
+    const unsubscribe = subscribeAppState(check);
+    return () => {
+      stop();
+      unsubscribe();
+    };
+  }, [waitingFor, prepared]);
 
   const finish = async (state: string) => {
     setError("");

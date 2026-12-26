@@ -41,6 +41,25 @@ describe("mobile result dependency presentation", () => {
     });
   });
 
+  it("says a task sent to another computer still waits to be matched there", () => {
+    const unmatched = {
+      taskId: "task:unmatched",
+      kind: "subagent" as const,
+      description: "Run the full suite",
+      awaitingRemoteMatch: true as const,
+    };
+    const note = "Waiting to be matched with another computer";
+    expect(presentPendingBackgroundWork([unmatched])).toMatchObject({
+      title: "Waiting · Run the full suite",
+      note,
+    });
+    // With other work running, the line names all of it and only this row keeps the note.
+    expect(presentPendingBackgroundWork([unmatched, task])).toMatchObject({
+      note: null,
+      items: [{ note }, { note: null }],
+    });
+  });
+
   it("shows Waiting after foreground completion with who and why in the background sheet", () => {
     const thread = presentThreadShell(environmentId, terminal);
     expect(resolveThreadListStatus(thread)).toBe("waiting");

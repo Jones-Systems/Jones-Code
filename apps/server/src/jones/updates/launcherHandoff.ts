@@ -1,12 +1,17 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import { pinnedRuntimeVersionsDir } from "../../cloud/pinnedRuntime.ts";
 import type {
   ServiceLauncherClient,
   ServiceLauncherClientError,
 } from "../../cloud/serviceLauncherClient.ts";
+import * as ServerConfig from "../../config.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
+import { serviceLauncherDir } from "../../serviceLauncher.ts";
 import { TerminalManager } from "../../terminal/Manager.ts";
+import { linkLauncherApp } from "../cloud/launcherPointer.ts";
 import { readHostWork } from "./hostWork.ts";
 import { workBlockers } from "./followerPolicy.ts";
 import { UpdateAdmissionFence } from "./UpdateAdmissionFence.ts";
@@ -51,10 +56,39 @@ export const launcherHandoffAttempt = Effect.fn("LauncherHandoff.attempt")(funct
   );
 });
 
+/**
+ * The 0.1.17 Mac launcher points launchd at a copy of `t3` without its app, and it outlives updates.
+ * Only the server it started can add the app before the next login needs it.
+ */
+const repairLauncherCopy = Effect.fn("LauncherHandoff.repairCopy")(function* (
+  launcher: Pick<ServiceLauncherClient["Service"], "managed" | "currentVersion">,
+) {
+  const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+  const path = yield* Effect.serviceOption(Path.Path);
+  const version = launcher.currentVersion;
+  if (!launcher.managed || version === undefined || Option.isNone(config) || Option.isNone(path))
+    return;
+  const { baseDir } = config.value;
+  yield* Effect.promise(() =>
+    linkLauncherApp(
+      serviceLauncherDir(baseDir),
+      path.value.join(pinnedRuntimeVersionsDir(path.value, baseDir), version),
+    ),
+  ).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not repair the launch agent's copy of t3.", cause),
+    ),
+  );
+});
+
 /** Uses the same process-work fence and durable quiet oracle as automatic application updates. */
 export const startLauncherHandoff = Effect.fn("LauncherHandoff.start")(function* (
-  launcher: ServiceLauncherClient["Service"],
+  launcher: Pick<
+    ServiceLauncherClient["Service"],
+    "managed" | "currentVersion" | "launcherVersion" | "requestLauncherHandoff"
+  >,
 ) {
+  yield* repairLauncherCopy(launcher);
   if (
     launcher.requestLauncherHandoff === undefined ||
     launcher.currentVersion === launcher.launcherVersion

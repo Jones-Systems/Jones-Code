@@ -69,6 +69,7 @@ function Fixture({ large = false, label = "Preview" }: { large?: boolean; label?
             ? { working: 999999, input: 888888, done: 777777 }
             : { working: 1234, input: 56, done: 789 }
         }
+        total={large ? 98765 : 432}
         filter="all"
         onCycle={() => {}}
       />

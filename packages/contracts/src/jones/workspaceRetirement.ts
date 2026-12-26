@@ -58,6 +58,15 @@ export const WorkspaceRetirementPreserve = Schema.Struct({
 });
 export type WorkspaceRetirementPreserve = typeof WorkspaceRetirementPreserve.Type;
 
+/** A thread that still needs the checkout, with the server's words for why. */
+export const WorkspaceRetirementKeptFor = Schema.Struct({
+  threadId: ThreadId,
+  /** Null when the thread could not be read. */
+  title: Schema.NullOr(Schema.String),
+  reason: Schema.String,
+});
+export type WorkspaceRetirementKeptFor = typeof WorkspaceRetirementKeptFor.Type;
+
 export const WorkspaceRetirementOutcome = Schema.Struct({
   state: Schema.Literals([
     "proposed",
@@ -93,5 +102,7 @@ export const WorkspaceRetirementOutcome = Schema.Struct({
   ),
   recoverability: ForwardCompatibleOptional(WorkspaceRetirementRecoverability),
   preserve: ForwardCompatibleOptional(WorkspaceRetirementPreserve),
+  /** The threads that kept this checkout. Absent when none did, or from an older server. */
+  keptFor: ForwardCompatibleOptional(Schema.Array(WorkspaceRetirementKeptFor)),
 });
 export type WorkspaceRetirementOutcome = typeof WorkspaceRetirementOutcome.Type;

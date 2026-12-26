@@ -20,6 +20,7 @@ import {
   PreviewAutomationTabTargetInput,
   PreviewAutomationWaitForInput,
 } from "@t3tools/contracts/previewAutomation";
+import { PreviewTabId } from "@t3tools/contracts/preview";
 import { ToolActivityIcon } from "@t3tools/contracts/providerRuntime";
 import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
@@ -31,6 +32,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import { PreviewSaveDownloadTool } from "../../../jones/previewDownloads/tool.ts";
 
 const dependencies = [
   McpInvocationContext.McpInvocationContext,
@@ -61,7 +63,7 @@ const readonlyBrowserTool = <T extends Tool.Any>(tool: T): T =>
 
 const PreviewStatusTool = Tool.make("preview_status", {
   description:
-    "Report tab state: owner, dialog, URL, title, loading and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: thread tabs; `profiles`: logins. Read any tab; act on yours or unclaimed tabs without human control.",
+    "Report tab state: owner, dialog, URL, title, loading and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: thread tabs; `profiles`: logins; `downloads`: files, kept with `preview_save_download`. Read any tab; act on yours or unclaimed tabs without human control.",
   parameters: PreviewAutomationTabTargetInput,
   success: PreviewAutomationStatus,
   failure: PreviewToolFailure,
@@ -92,6 +94,19 @@ const PreviewOpenTool = browserTool(
     .annotate(Tool.Destructive, false),
 );
 
+const PreviewSelectTabTool = safeBrowserTool(
+  Tool.make("preview_select_tab", {
+    description:
+      "Select a thread tab from preview_status as the default for subsequent calls. Does not take control. Snapshot the tab before acting after a handoff.",
+    parameters: Schema.Struct({ tabId: PreviewTabId }),
+    success: PreviewAutomationStatus,
+    failure: PreviewToolFailure,
+    dependencies,
+  })
+    .annotate(Tool.Title, "Select browser tab")
+    .annotate(Tool.Idempotent, true),
+);
+
 const PreviewDialogTool = browserTool(
   Tool.make("preview_dialog", {
     description:
@@ -101,6 +116,17 @@ const PreviewDialogTool = browserTool(
     failure: PreviewToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Resolve browser dialog"),
+);
+
+const PreviewPrivateSignInTool = safeBrowserTool(
+  Tool.make("preview_private_sign_in", {
+    description:
+      "Hand the chosen tab to the user to sign in privately, on the sign-in page you already opened. The tab is shown to them. Until they end it, no agent can see or use the tab or its pop-ups, and an active recording is discarded. Tell the user what to sign in to and to press End private sign-in, then end your turn. Do not poll. Afterwards take a fresh `preview_snapshot`. Never ask for passwords or codes in chat.",
+    parameters: PreviewAutomationTabTargetInput,
+    success: PreviewAutomationStatus,
+    failure: PreviewToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Ask for private sign-in"),
 );
 
 const PreviewNavigateTool = safeBrowserTool(
@@ -150,6 +176,12 @@ export const PreviewSnapshotTool = safeBrowserTool(
       "Use it only when the current request asks for browser work, including checking an edit in the browser. Never use it unasked to verify your own edit, or to repeat a snapshot from an earlier turn. Works on a tab the user is driving. Returns page state, elements, diagnostics, and screenshot size. Target one element with `locator='aria-ref=<ref>'` from `accessibilityTree`, even in frames. Refs die on navigation, a new snapshot, or handoff. Text caps near 20 KB; on your own or an unclaimed tab, `preview_evaluate` reads more. To show a screenshot when asked: `save=true`, then embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
+      diagnosticsOnly: Schema.optional(Schema.Boolean).annotate({
+        description: "Skip page text, refs and pixels. Does not qualify for action.",
+      }),
+      failedNetworkOnly: Schema.optional(Schema.Boolean).annotate({
+        description: "Keep only failed requests and HTTP errors in network entries.",
+      }),
       includeImage: Schema.optional(
         Schema.Boolean.annotate({
           description: "Default false. True only to see the page.",
@@ -203,7 +235,7 @@ const PreviewEvaluateTool = browserTool(
 const PreviewWaitForTool = readonlyBrowserTool(
   Tool.make("preview_wait_for", {
     description:
-      "Wait until all given locator, selector, text, and URL conditions match in the chosen tab.",
+      "Wait for all supplied conditions. Locator state defaults to attached. settled waits for loading and mutations to finish. popup and download check this tab’s surviving popups and available downloads.",
     parameters: PreviewAutomationWaitForInput,
     success: PreviewActionResult,
     failure: PreviewToolFailure,
@@ -238,7 +270,9 @@ const PreviewRecordingStopTool = safeBrowserTool(
 
 export const PreviewToolkit = Toolkit.make(
   PreviewDialogTool,
+  PreviewPrivateSignInTool,
   PreviewStatusTool,
+  PreviewSelectTabTool,
   PreviewOpenTool,
   PreviewNavigateTool,
   PreviewResizeTool,
@@ -249,11 +283,14 @@ export const PreviewToolkit = Toolkit.make(
   PreviewWaitForTool,
   PreviewRecordingStartTool,
   PreviewRecordingStopTool,
+  PreviewSaveDownloadTool,
 );
 
 export const PreviewStandardToolkit = Toolkit.make(
   PreviewDialogTool,
+  PreviewPrivateSignInTool,
   PreviewStatusTool,
+  PreviewSelectTabTool,
   PreviewOpenTool,
   PreviewNavigateTool,
   PreviewResizeTool,
@@ -263,6 +300,7 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewWaitForTool,
   PreviewRecordingStartTool,
   PreviewRecordingStopTool,
+  PreviewSaveDownloadTool,
 );
 
 export const PreviewSnapshotToolkit = Toolkit.make(PreviewSnapshotTool);

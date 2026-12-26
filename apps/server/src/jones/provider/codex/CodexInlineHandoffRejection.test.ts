@@ -984,6 +984,20 @@ describe("Codex inline handoff rejection recovery", () => {
           const beforeStop = yield* getProjection();
           assert.equal(beforeStop.runs[0]?.status, "running");
           assert.deepEqual(beforeStop.providerTurns, []);
+          // The frame observer fires when the terminal arrives, before the run stores it. Restoring
+          // the handoff is the last change the run stores for a dropped prompt.
+          const droppedPromptStored = startedCommitRace
+            ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "context-handoff.updated" &&
+                    event.payload.id === handoffId &&
+                    event.payload.delivery === undefined,
+                ),
+                Stream.runHead,
+                Effect.forkChild({ startImmediately: true }),
+              )
+            : undefined;
           const stop = orchestrator.dispatch({
             type: "run.interrupt",
             commandId: CommandId.make("stop-before-native-ack"),
@@ -1030,6 +1044,7 @@ describe("Codex inline handoff rejection recovery", () => {
           }
           yield* Deferred.await(rejectionObserved);
           yield* Fiber.join(starting);
+          if (droppedPromptStored !== undefined) yield* Fiber.join(droppedPromptStored);
           assert.equal(interruptsSent, 1);
           if (queuedStop || startedCommitRace) yield* TestClock.adjust(0);
           if (terminalDuringStopLog)

@@ -258,6 +258,41 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("saves a new provider order without the rest of the list", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const [home, office, added] = ["home", "office", "added"].map((id) =>
+        ProviderInstanceId.make(id),
+      ) as [ProviderInstanceId, ProviderInstanceId, ProviderInstanceId];
+      for (const instanceId of [home, office, added]) {
+        yield* service.updateProviderInstance({
+          operation: "create",
+          instanceId,
+          instance: {
+            driver: ProviderDriverKind.make("codex"),
+            environment: [{ name: "TOKEN", value: `kept-${instanceId}`, sensitive: true }],
+          },
+        });
+      }
+
+      // Sent by a client that has not seen the added account yet.
+      const reply = yield* service.updateSettings({ setProviderInstanceOrder: [office, home] });
+
+      const onDisk = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      for (const settings of [reply, yield* service.getSettings, onDisk]) {
+        assert.deepEqual(Object.keys(settings.providerInstances), [office, home, added]);
+      }
+      for (const instanceId of [home, office, added]) {
+        assert.equal(
+          (yield* service.getSettings).providerInstances[instanceId]?.environment?.[0]?.value,
+          `kept-${instanceId}`,
+        );
+      }
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("reads telemetry as off from a settings file that exists but cannot be read", () =>
     Effect.gen(function* () {
       const { settingsPath } = yield* ServerConfig.ServerConfig;

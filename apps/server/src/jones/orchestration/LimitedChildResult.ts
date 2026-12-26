@@ -25,6 +25,8 @@ export interface LimitedChildResultFacts {
   readonly runProviderInstanceId: string;
   /** The sweep abandons a subagent whose parent is settled, archived or deleted. */
   readonly parentAbandoned: boolean;
+  /** A request still pending in the child; the recovery sweep skips the child until it is closed. */
+  readonly hasPendingRequest: boolean;
   readonly recovery: OrchestrationV2LimitRecovery | null | undefined;
 }
 
@@ -34,8 +36,9 @@ const RESEND_INSTRUCTION =
   /(^|[.!?]\s+)(?:please\s+)?(?:send the message again|resend|try again|retry(?!-))\b[^.!?\n]*[.!?]?/gi;
 
 /**
- * Whether the server will resume the child by itself at the reset: the conditions under which the
- * recovery sweep arms it and the resume is not declined for good (instance still matches).
+ * Whether the server resumes the child by itself: the conditions under which the recovery sweep
+ * arms it and the resume is not declined for good (instance still matches). A pending request only
+ * delays that, so the note names it instead.
  */
 function resumesAutomatically(facts: LimitedChildResultFacts, resetAt: string): boolean {
   if (!facts.autoResumeEnabled || facts.childArchived || facts.childSettled) return false;
@@ -49,8 +52,9 @@ function resumesAutomatically(facts: LimitedChildResultFacts, resetAt: string): 
 }
 
 /**
- * Replaces the provider's "send the message again" instruction with the scheduled resume when the
- * server will resume the limited child itself, so its parent does not re-delegate the same work.
+ * Replaces the provider's "send the message again" instruction with the scheduled resume, or with
+ * the request that holds it, when the server will resume the limited child itself, so its parent
+ * does not re-delegate the same work.
  * The failure fact is kept.
  */
 export function limitedChildResultText(facts: LimitedChildResultFacts): string {
@@ -65,7 +69,9 @@ export function limitedChildResultText(facts: LimitedChildResultFacts): string {
   const at = facts.text.indexOf(failure.message);
   if (at < 0) return facts.text;
   const fact = failure.message.replace(RESEND_INSTRUCTION, "$1").trim();
-  const note = `This task resumes automatically after ${resetAt} and will report again; do not re-send or re-delegate.`;
+  const note = facts.hasPendingRequest
+    ? `This task does not resume by itself yet: a request in its thread is still waiting for an answer. Once that is answered, it can continue after ${resetAt}. Get the request answered; do not re-send or re-delegate.`
+    : `This task resumes automatically after ${resetAt} and will report again; do not re-send or re-delegate.`;
   return (
     facts.text.slice(0, at) +
     (fact.length === 0 ? note : `${fact}\n\n${note}`) +

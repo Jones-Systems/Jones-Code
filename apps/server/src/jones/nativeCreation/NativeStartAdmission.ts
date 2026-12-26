@@ -244,7 +244,17 @@ export const layer = Layer.effect(
             threadId: input.threadId,
             runId: input.run.id,
           });
-          const fresh = yield* projections.getTurnStartContext(input.threadId, input.run.id);
+          // One start repeats this check dozens of times, so it reads only the rows it compares.
+          // The full turn-start context can load every run the thread ever had.
+          const fresh = yield* projections.getThreadRecords(
+            input.threadId,
+            ["runs", "attempts", "providerThreads"],
+            {
+              runIds: [input.run.id],
+              attemptIds: [input.attemptId],
+              providerThreadIds: [input.providerThread.id],
+            },
+          );
           const run = fresh.runs.find((row) => row.id === input.run.id);
           const attempt = fresh.attempts.find((row) => row.id === input.attemptId);
           const provider = fresh.providerThreads.find((row) => row.id === input.providerThread.id);

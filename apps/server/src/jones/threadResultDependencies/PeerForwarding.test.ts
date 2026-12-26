@@ -22,7 +22,11 @@ import * as Exit from "effect/Exit";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
 import { admissionOperation, threadSendIdentity } from "./RemoteRequestProtocol.ts";
 
-type Seen = { tool: string; arguments: Record<string, unknown> };
+type Seen = {
+  tool: string;
+  arguments: Record<string, unknown>;
+  reuseForSession?: true;
+};
 const threadPorts = Layer.unwrap(
   Effect.gen(function* () {
     const projections = yield* Projection.ProjectionStoreV2;
@@ -62,7 +66,13 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "re
       Layer.mock(Peers.PeerMcpClient)({
         call: (input) =>
           Effect.suspend(() => {
-            seen.push({ tool: input.tool, arguments: input.arguments });
+            seen.push({
+              tool: input.tool,
+              arguments: input.arguments,
+              ...(input.reuseForSession === undefined
+                ? {}
+                : { reuseForSession: input.reuseForSession }),
+            });
             if (input.tool === "t3_thread_read")
               return Effect.succeed({
                 thread: { title: "Linked receiver" },
@@ -282,6 +292,11 @@ it.effect(
       assert.equal(dependency.requestId, "remote-request");
       assert.equal(dependency.result, "Early explicit answer");
       assert.equal(result.dependency?.dependencyId, dependency.dependencyId);
+      assert.equal(
+        seen.find((call) => call.tool === "orchestrator_capabilities")?.reuseForSession,
+        true,
+      );
+      assert.isUndefined(seen.find((call) => call.tool === "t3_thread_read")?.reuseForSession);
     }).pipe(Effect.provide(withPeer(seen, "answered")));
   },
 );

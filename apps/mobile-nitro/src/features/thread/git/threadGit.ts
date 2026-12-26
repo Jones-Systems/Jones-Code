@@ -19,11 +19,12 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   GitRunStackedActionResult,
+  VcsCreateRefResult,
   VcsListRefsInput,
   VcsRef,
   VcsStatusResult,
 } from "@t3tools/contracts/git";
-import { resolveAutoFeatureBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
+import { resolveAutoFeatureBranchName, sanitizeNewRefName } from "@t3tools/shared/git";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg, select } from "gt-i18n";
@@ -223,7 +224,11 @@ async function mutate<T>(
 async function syncThreadBranch(
   target: ThreadGitTarget,
   cwd: string,
-  next: { readonly branch: string | null; readonly worktreePath: string | null },
+  next: {
+    readonly branch: string | null;
+    readonly worktreePath?: string | null;
+    readonly expectedBranch?: string | null;
+  },
 ): Promise<AtomCommandResult<void, unknown>> {
   const update = readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)
     ? await runAtomCommand(
@@ -231,11 +236,7 @@ async function syncThreadBranch(
         threadEnvironment.updateMetadata,
         {
           environmentId: target.environmentId,
-          input: {
-            threadId: target.threadId,
-            branch: next.branch,
-            worktreePath: next.worktreePath,
-          },
+          input: { threadId: target.threadId, ...next },
         },
         { reportFailure: false },
       )
@@ -270,7 +271,7 @@ export function checkoutThreadBranch(target: ThreadGitTarget, branch: string) {
 }
 
 export function createThreadBranch(target: ThreadGitTarget, branch: string) {
-  return mutate(
+  return mutate<VcsCreateRefResult>(
     target,
     "create_ref",
     m(msg("Creating branch")),
@@ -312,7 +313,7 @@ export function createThreadWorktree(
           input: {
             cwd: target.workspaceRoot,
             refName: input.baseBranch,
-            newRefName: sanitizeFeatureBranchName(input.newBranch),
+            newRefName: sanitizeNewRefName(input.newBranch),
             path: null,
           },
         },
@@ -378,11 +379,11 @@ export function runThreadGitAction(
       );
       if (AsyncResult.isFailure(result)) return result;
       if (result.value.branch.status === "created" && result.value.branch.name) {
-        const sync = await syncThreadBranch(target, target.cwd, {
+        // The commit stands even when the server refuses this because the thread already moved on.
+        await syncThreadBranch(target, target.cwd, {
           branch: result.value.branch.name,
-          worktreePath: target.worktreePath,
+          expectedBranch: target.branch,
         });
-        if (AsyncResult.isFailure(sync)) return AsyncResult.failure(sync.cause);
       } else {
         await refreshStatus(target, { quiet: true });
       }
@@ -539,7 +540,12 @@ export async function runThreadGitActionWithPrompt(
     return;
   }
   returnToThread(navigation, git.target);
-  await runThreadGitAction(git.target, input, navigation);
+  await runThreadGitAction(
+    git.target,
+    // The server refuses when the checkout moved on from the branch shown here.
+    branchName ? { expectedBranch: branchName, ...input } : input,
+    navigation,
+  );
 }
 
 /**
@@ -555,16 +561,17 @@ export async function continueDefaultBranchAction(
 ) {
   if (featureBranch ? !git.canChangeBranch : !git.canWrite) return;
   returnToThread(navigation, git.target);
+  const shownBranch = expectedBranch !== undefined ? { expectedBranch } : {};
   if (!featureBranch) {
-    await runThreadGitAction(
-      git.target,
-      { action, ...(expectedBranch !== undefined ? { expectedBranch } : {}) },
-      navigation,
-    );
+    await runThreadGitAction(git.target, { action, ...shownBranch }, navigation);
     return;
   }
   if (action === "commit_push" || action === "commit_push_pr") {
-    await runThreadGitAction(git.target, { action, featureBranch: true }, navigation);
+    await runThreadGitAction(
+      git.target,
+      { action, featureBranch: true, ...shownBranch },
+      navigation,
+    );
     return;
   }
   const branches = await readLocalBranches(git.target);
@@ -574,5 +581,6 @@ export async function continueDefaultBranchAction(
     resolveAutoFeatureBranchName(branches.map((branch) => branch.name)),
   );
   if (created === null) return;
-  await runThreadGitAction(git.target, { action }, navigation);
+  // The server refuses when the checkout moved on from the branch created for this.
+  await runThreadGitAction(git.target, { action, expectedBranch: created.refName }, navigation);
 }

@@ -48,6 +48,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
 
 import { observeServerTime } from "../clock.ts";
+import { downloadWhileAllowed, PageSaveConnections } from "../jones/idlePageSaves/connection.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import { connectionProjectionPhase } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
@@ -64,6 +65,7 @@ import {
   subscribeDynamicWithProducer,
   subscriptionRetryDelay,
 } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import {
   applyOrchestrationV2ProjectionEvent,
@@ -252,6 +254,8 @@ interface ThreadResumeSnapshot {
 export interface ThreadResumeCache {
   snapshot: ThreadResumeSnapshot | undefined;
   owner: object | undefined;
+  /** The sequence its environment deleted the thread at; the reader open then saves nothing older. */
+  deletedAt?: number | undefined;
 }
 
 function matchesThreadSnapshot(
@@ -350,11 +354,17 @@ export const saveLatestThreadPage = Effect.fn("EnvironmentThreads.saveLatestThre
   const config = yield* Effect.option(session.value.initialConfig);
   // A server that does not page snapshots would answer with the whole thread.
   if (!Option.exists(config, (value) => value.threadSnapshotPagination === true)) return;
-  const result = yield* services.snapshotLoader.load(
-    prepared.value,
-    threadId,
-    services.historyGap ? { historyGap: true } : undefined,
+  // Jones: a connection that is or becomes metered refuses the download and keeps it for later.
+  const downloaded = yield* downloadWhileAllowed(
+    { environmentId: supervisor.target.environmentId, threadId },
+    services.snapshotLoader.load(
+      prepared.value,
+      threadId,
+      services.historyGap ? { historyGap: true } : undefined,
+    ),
   );
+  if (Option.isNone(downloaded)) return;
+  const result = downloaded.value;
   if (result._tag !== "present" || result.history === undefined) return;
   const history = historyMetaFromSnapshot({ ...result.snapshot, ...result.history });
   if (!shouldPersistThread(result.snapshot.projection, history)) return;
@@ -521,6 +531,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     if (resumeCache !== undefined && resumeCache.owner !== owner) return;
     if (!(yield* isEnvironmentRegistered)) return;
     if (committed.state.status === "deleted") return;
+    if (snapshot.snapshotSequence < (resumeCache?.deletedAt ?? 0)) return;
     if (
       committed.persisted &&
       matchesThreadSnapshot(
@@ -665,16 +676,18 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             ? { ...options.history, loading: false }
             : options.history
           : previous.history;
+      // An error from before the first load is over once the thread loads.
+      const error = Option.isNone(previous.data) ? Option.none<ThreadSyncError>() : previous.error;
       return Option.some({
         ...previous,
         data: Option.some(thread),
         appliedSequence: sequence,
-        status: Option.isSome(previous.error)
+        status: Option.isSome(error)
           ? ("cached" as const)
           : waiting
             ? ("synchronizing" as const)
             : ("live" as const),
-        error: previous.error,
+        error,
         history,
         sequence,
       });
@@ -1802,17 +1815,23 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     });
   const deltaResyncs = yield* Ref.make(0);
   const pendingDeltaResyncDelay = yield* Ref.make<Duration.Duration | undefined>(undefined);
-  const markSynchronizing = Effect.gen(function* () {
+  // Retries run several times a second, so a thread that never loaded keeps its error through
+  // them instead of flickering back to loading. A new connection starts over.
+  let attemptedSession: RpcSession | undefined;
+  const markSynchronizing = Effect.fnUntraced(function* (session?: RpcSession) {
+    const retrying = session !== undefined && session === attemptedSession;
+    attemptedSession = session;
     if (yield* Ref.get(resumingLive)) return;
     yield* SubscriptionRef.update(state, (current) =>
-      current.status === "deleted"
+      current.status === "deleted" ||
+      (retrying && Option.isNone(current.data) && Option.isSome(current.error))
         ? current
         : { ...current, status: "synchronizing" as const, error: Option.none() },
     );
   });
 
   let httpMisses = 0;
-  yield* markSynchronizing;
+  yield* markSynchronizing();
   let applicationFailures = 0;
   const followThread = (): Effect.Effect<
     void,
@@ -1843,7 +1862,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         const recheckDeletion = current.status === "deleted" && httpMisses === 0;
 
         awaitingCompletion = expectsCompletionMarker;
-        yield* markSynchronizing;
+        yield* markSynchronizing(session);
         yield* Ref.set(resumingLive, false);
 
         // A server that pages snapshots sends the same bounded window over the
@@ -2056,6 +2075,11 @@ export class EnvironmentThreads extends Context.Service<
      * without a sequence check when it leaves. Failures are logged.
      */
     readonly saveLatestPage: (ref: ScopedThreadRef) => Effect.Effect<void>;
+    /**
+     * Removes the saved copy of a thread its environment deleted. A reader that leaves before its
+     * own delete event arrives does not save the thread again.
+     */
+    readonly forget: (ref: ScopedThreadRef, deletedAt: number) => Effect.Effect<void>;
   }
 >()("@t3tools/client-runtime/state/environmentThreads") {}
 
@@ -2067,6 +2091,7 @@ const make = Effect.gen(function* () {
   const cache = yield* Persistence.EnvironmentCacheStore;
   const snapshotLoader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
   const historyGap = yield* ClientCapabilities.TimelineHistoryGaps;
+  const pageSaveConnection = yield* PageSaveConnections;
   const activeResumes = new Map<EnvironmentIdType, Map<string, ThreadResumeCache>>();
   const activeStateKeys = new Set<string>();
   // Keyed like the live syncs, and held by each one, so it lives the idle TTL past the last.
@@ -2113,6 +2138,13 @@ const make = Effect.gen(function* () {
     lookup: Effect.fn("EnvironmentThreads.sync")(function* (key: string) {
       const { environmentId, threadId } = parseThreadKey(key);
       const resume = yield* RcMap.get(resumes, key);
+      // A restored backup can bring a deleted thread back under lower sequences, so a new reader
+      // inherits neither the deletion nor the page it kept from being saved.
+      if (resume.deletedAt !== undefined) {
+        resume.deletedAt = undefined;
+        resume.snapshot = undefined;
+        resume.owner = undefined;
+      }
       activeStateKeys.add(key);
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -2187,7 +2219,9 @@ const make = Effect.gen(function* () {
       yield* registry
         .run(
           ref.environmentId,
-          saveLatestThreadPage(ref.threadId, unheld, { cache, snapshotLoader, historyGap }),
+          saveLatestThreadPage(ref.threadId, unheld, { cache, snapshotLoader, historyGap }).pipe(
+            Effect.provideService(PageSaveConnections, pageSaveConnection),
+          ),
         )
         .pipe(
           Effect.catch((error) =>
@@ -2197,6 +2231,20 @@ const make = Effect.gen(function* () {
           ),
         );
     }),
+    forget: Effect.fn("EnvironmentThreads.forget")(function* (ref, deletedAt) {
+      // The entry outlives this call by the idle TTL, so a page save in flight sees it as held.
+      const resume = yield* RcMap.get(resumes, threadKey(ref));
+      resume.deletedAt = deletedAt;
+      yield* cache
+        .removeThread(ref.environmentId, ref.threadId)
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Could not remove the deleted thread's saved copy.").pipe(
+              Effect.annotateLogs({ ...ref, ...safeErrorLogAttributes(error) }),
+            ),
+          ),
+        );
+    }, Effect.scoped),
   });
 });
 

@@ -20,7 +20,7 @@ import * as NodeFS from "node:fs";
 import * as NativeRuntime from "./nativeSearchRuntime.ts";
 import * as SearchGitProbe from "./SearchGitProbe.ts";
 import { nativeSearchProbeTestLayer } from "../serverParallelism/nativeWorkspace.testkit.ts";
-import type { Bootstrap } from "../serverCompute/protocol.ts";
+import type { Bootstrap, Operation } from "../serverCompute/protocol.ts";
 import { WorkspaceSearchProbe } from "../serverCompute/searchProbeClient.ts";
 import { probeFailure } from "../serverCompute/searchProbeProtocol.ts";
 import { WorkspaceSearchIndexScanTimedOut } from "../serverCompute/workspaceErrors.ts";
@@ -489,6 +489,103 @@ it.live(
         expect(substrings.trimEnd().split("\n")).toHaveLength(101);
         expect(substrings).not.toContain("Needle!");
         expect(yield* grep(2, true)).toBe("words.txt\u0000102\u0000Needle!\n");
+      }),
+    ),
+);
+
+/**
+ * A runtime whose git requests pass through the server's own checks, one lease per operation as
+ * the search worker has them. In the app, a refused request also stops that worker.
+ */
+const leasedContentRuntime = Effect.fn(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const git = yield* VcsProcess.VcsProcess;
+  const cwd = yield* fs.realPath(
+    yield* fs.makeTempDirectoryScoped({ prefix: "jones-leased-search-" }),
+  );
+  yield* git.run({ operation: "test.gitInit", command: "git", args: ["init"], cwd });
+  yield* fs.writeFileString(path.join(cwd, "menu.txt"), "Caf\u00e9 tables\r\nplain \u00e9( text\n");
+  const slot = { authorityId: "authority", slotId: 0, slotGeneration: 1 };
+  const bootstrap: Bootstrap = { ...slot, version: 1, build: "a".repeat(64), nonce: "nonce" };
+  const token = { ...slot, keyId: "key", incarnation: 1 };
+  const probe = yield* SearchGitProbe.make;
+  const clock = yield* SearchGitProbe.SearchProbeClock;
+  yield* probe.bind({ bootstrap, token, key: { cwd, variant: "content" } });
+  let requestId = 0;
+  let probeId = 0;
+  const leased = <A, E, R>(operation: Operation, input: unknown, effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      requestId += 1;
+      const deadlineMonotonicMs = clock.now() + 30_000;
+      yield* probe.foregroundBegin({ token, requestId, operation, input, deadlineMonotonicMs });
+      const result = yield* effect;
+      yield* probe.foregroundEnd(token, requestId);
+      return result;
+    });
+  const probes = WorkspaceSearchProbe.of({
+    run: (input) =>
+      Effect.suspend(() => {
+        const owner = { kind: "foreground" as const, requestId };
+        const id = ++probeId;
+        return probe
+          .run(token, owner, id, input)
+          .pipe(Effect.ensuring(probe.acknowledge(token, owner, id).pipe(Effect.ignore)));
+      }),
+    beginScan: Effect.die("Content searches start no path scan"),
+  });
+  const runtime = yield* leased(
+    "open",
+    { cwd, variant: "content" },
+    NativeRuntime.make(cwd, "content").pipe(Effect.provideService(WorkspaceSearchProbe, probes)),
+  );
+  yield* probe.opened(token);
+  return {
+    refresh: () => leased("refresh", undefined, runtime.refresh()),
+    search: (query: string, useRegex = false) => {
+      const input = { query, limit: 10, caseSensitive: false, wholeWord: false, useRegex };
+      return leased("searchContents", input, runtime.searchContents(input));
+    },
+  };
+});
+
+it.live("lets every content search through while the index is still being built", () =>
+  withNativeServices(
+    Effect.gen(function* () {
+      const warming = contentFinder("index");
+      warming.progress.isWarmupComplete = false;
+      vi.spyOn(FileFinder, "create").mockReturnValueOnce({ ok: true, value: warming.finder });
+      const { search } = yield* leasedContentRuntime();
+      const lines = (result: {
+        readonly matches: ReadonlyArray<{ readonly lineContent: string }>;
+      }) => result.matches.map((match) => match.lineContent);
+
+      expect(lines(yield* search("tables"))).toEqual(["Caf\u00e9 tables"]);
+      expect(lines(yield* search("tab.es$", true))).toEqual(["Caf\u00e9 tables"]);
+      expect(lines(yield* search("CAF\u00c9"))).toEqual(["Caf\u00e9 tables"]);
+      // An invalid regex is searched as text.
+      const invalid = yield* search("\u00c9(", true);
+      expect(lines(invalid)).toEqual(["plain \u00e9( text"]);
+      expect(invalid.regexFallbackError).toBeDefined();
+    }),
+  ),
+);
+
+it.live(
+  "lets a content search adopt an index that finished after its refresh stopped waiting",
+  () =>
+    withNativeServices(
+      Effect.gen(function* () {
+        const replacement = contentFinder("new");
+        replacement.waitForIndexReady.mockResolvedValueOnce({ ok: true, value: false });
+        vi.spyOn(FileFinder, "create")
+          .mockReturnValueOnce({ ok: true, value: contentFinder("old").finder })
+          .mockReturnValueOnce({ ok: true, value: replacement.finder });
+        const { refresh, search } = yield* leasedContentRuntime();
+        yield* refresh();
+        expect((yield* search("needle")).matches.map((match) => match.lineContent)).toEqual([
+          "new",
+        ]);
       }),
     ),
 );

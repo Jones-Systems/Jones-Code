@@ -46,6 +46,8 @@ type DiffCommentLineAnnotation = DiffLineAnnotation<DiffCommentAnnotationGroup>;
 export type AnnotatableCodeViewHandle = CodeViewHandle<DiffCommentAnnotationGroup, undefined>;
 const EMPTY_REVIEW_COMMENTS: ReadonlyArray<ReviewCommentContext> = [];
 const EMPTY_ANNOTATIONS: DiffCommentLineAnnotation[] = [];
+const sameFilePath = (filePath: string) => filePath;
+const commentFileKey = (sectionId: string, filePath: string) => `${sectionId}\n${filePath}`;
 
 interface DraftTextStore {
   readonly get: (entryId: string) => string;
@@ -172,6 +174,10 @@ interface AnnotatableCodeViewProps {
   pendingFiles: ReadonlyArray<FileDiffMetadata>;
   sectionId: string;
   sectionTitle: string;
+  /** Also takes the comments of this section, which name files by the diff's own path. */
+  unplacedSectionId?: string | undefined;
+  /** The path a comment names a file by, when it is not the diff's own path. */
+  commentFilePath?: (filePath: string) => string;
   composerDraftTarget: ScopedThreadRef | DraftId;
   options: StyledDiffCodeViewOptions<DiffCommentAnnotationGroup>;
   viewerRef?: Ref<AnnotatableCodeViewHandle>;
@@ -204,6 +210,8 @@ export function AnnotatableCodeView({
   pendingFiles,
   sectionId,
   sectionTitle,
+  unplacedSectionId,
+  commentFilePath = sameFilePath,
   composerDraftTarget,
   options,
   viewerRef,
@@ -277,22 +285,27 @@ export function AnnotatableCodeView({
     if (reviewComments.length === 0) return;
     let hasSectionDiffComment = false;
     for (const comment of reviewComments) {
-      if (comment.sectionId === sectionId && (comment.fenceLanguage ?? "diff") === "diff") {
+      if (
+        (comment.sectionId === sectionId || comment.sectionId === unplacedSectionId) &&
+        (comment.fenceLanguage ?? "diff") === "diff"
+      ) {
         hasSectionDiffComment = true;
         break;
       }
     }
     if (!hasSectionDiffComment) return;
-    const filesByPath = new Map<string, (typeof files)[number]>();
+    const filesByComment = new Map<string, (typeof files)[number]>();
     for (const candidate of files) {
-      if (!filesByPath.has(candidate.filePath)) filesByPath.set(candidate.filePath, candidate);
+      const placed = commentFileKey(sectionId, commentFilePath(candidate.filePath));
+      if (!filesByComment.has(placed)) filesByComment.set(placed, candidate);
+      if (unplacedSectionId === undefined) continue;
+      const unplaced = commentFileKey(unplacedSectionId, candidate.filePath);
+      if (!filesByComment.has(unplaced)) filesByComment.set(unplaced, candidate);
     }
     let moved = false;
     const next = reviewComments.map((comment) => {
-      if (comment.sectionId !== sectionId || (comment.fenceLanguage ?? "diff") !== "diff") {
-        return comment;
-      }
-      const file = filesByPath.get(comment.filePath);
+      if ((comment.fenceLanguage ?? "diff") !== "diff") return comment;
+      const file = filesByComment.get(commentFileKey(comment.sectionId, comment.filePath));
       if (!file) return comment;
       const relocated = relocateDiffReviewComment(file.fileDiff, comment);
       if (!relocated || relocated.diff === comment.diff) return comment;
@@ -300,28 +313,47 @@ export function AnnotatableCodeView({
       return { ...comment, ...relocated };
     });
     if (moved) setReviewComments(composerDraftTarget, next);
-  }, [composerDraftTarget, files, reviewComments, sectionId, setReviewComments]);
+  }, [
+    commentFilePath,
+    composerDraftTarget,
+    files,
+    reviewComments,
+    sectionId,
+    setReviewComments,
+    unplacedSectionId,
+  ]);
 
   const draftEntry = draft ? draftAnnotation(draft.comment) : null;
-  const commentsByFilePath =
+  const commentsByFile =
     reviewComments.length === 0 ? null : new Map<string, Array<(typeof reviewComments)[number]>>();
-  if (commentsByFilePath !== null) {
+  if (commentsByFile !== null) {
     for (const comment of reviewComments) {
       if (
-        comment.sectionId !== sectionId ||
+        (comment.sectionId !== sectionId && comment.sectionId !== unplacedSectionId) ||
         (comment.fenceLanguage ?? "diff") !== "diff" ||
         comment.text.trim().length === 0
       ) {
         continue;
       }
-      const existing = commentsByFilePath.get(comment.filePath);
+      const key = commentFileKey(comment.sectionId, comment.filePath);
+      const existing = commentsByFile.get(key);
       if (existing) existing.push(comment);
-      else commentsByFilePath.set(comment.filePath, [comment]);
+      else commentsByFile.set(key, [comment]);
     }
   }
   const items: CodeViewDiffItem<DiffCommentAnnotationGroup>[] = files.map(
     ({ fileDiff, filePath, fileKey, fileVersion, collapsed }) => {
-      const fileComments = commentsByFilePath?.get(filePath);
+      const placedComments = commentsByFile?.get(
+        commentFileKey(sectionId, commentFilePath(filePath)),
+      );
+      const unplacedComments =
+        unplacedSectionId === undefined
+          ? undefined
+          : commentsByFile?.get(commentFileKey(unplacedSectionId, filePath));
+      const fileComments =
+        placedComments && unplacedComments
+          ? [...unplacedComments, ...placedComments]
+          : (placedComments ?? unplacedComments);
       const hasDraftForFile = draftEntry !== null && draft?.fileKey === fileKey;
       const imagePath = imagePreviewPath?.(fileDiff) ?? null;
       let annotations: DiffCommentLineAnnotation[];
@@ -405,7 +437,7 @@ export function AnnotatableCodeView({
       id,
       sectionId,
       sectionTitle,
-      filePath,
+      filePath: commentFilePath(filePath),
       fileDiff: item.fileDiff,
       range,
       text: "",

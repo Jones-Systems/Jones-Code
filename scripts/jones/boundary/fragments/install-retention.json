@@ -9,6 +9,8 @@
     "apps/server/src/jones/updates/installCopies.ts",
     "apps/web/src/jones/settings/OldDatabaseCopies.tsx",
     "apps/web/src/jones/settings/oldDatabaseCopiesText.ts",
+    "apps/server/src/jones/cloud/runtimeBuildConsumers.ts",
+    "apps/server/src/jones/cloud/runtimeStagingRetention.test.ts",
     "apps/server/src/jones/cloud/runtimeStagingRetention.ts"
   ],
   "hookPaths": [],

@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Read-only listing in the main process; removal stays in the preparation process.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { JONES_ACTIONS_DOWNLOAD_WORKER_FILE } from "@t3tools/shared/jones/jonesActions";
 
 const HANDLE = /^[a-f0-9]{64}$/;
 const MAX_ENTRIES = 1000;
@@ -23,6 +24,27 @@ async function entries(directory: string, device: number): Promise<string[] | un
     return undefined;
   const names = await NodeFSP.readdir(directory);
   return names.length > MAX_ENTRIES ? undefined : names;
+}
+
+/** A read-only hint for dispatch. The worker proves the exact attempt before touching it. */
+export async function hasJonesPartialDownloadSweepCandidate(updatesRoot: string): Promise<boolean> {
+  const root = NodePath.resolve(updatesRoot);
+  const info = await NodeFSP.lstat(root);
+  if (!info.isDirectory() || info.uid !== process.getuid?.()) return false;
+  const artifacts = NodePath.join(root, "artifacts");
+  const names = await entries(artifacts, info.dev);
+  if (!names?.includes("attempts")) return false;
+  const attempts = NodePath.join(artifacts, "attempts");
+  for (const name of (await entries(attempts, info.dev)) ?? []) {
+    if (!/^stage-[a-zA-Z0-9]{6}$/.test(name)) continue;
+    const contents = await entries(NodePath.join(attempts, name), info.dev);
+    if (
+      contents?.includes(JONES_ACTIONS_DOWNLOAD_WORKER_FILE) &&
+      !contents.includes("completion.json")
+    )
+      return true;
+  }
+  return false;
 }
 
 /**

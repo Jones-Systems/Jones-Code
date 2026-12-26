@@ -121,7 +121,8 @@ export async function withSnapshotGit<A>(
     await NodeFSP.writeFile(NodePath.join(bare, "objects", "info", "alternates"), objects + "\n");
     return await use(bare, scratch);
   } finally {
-    await NodeFSP.rm(scratch, { recursive: true, force: true });
+    // A leftover folder must not turn finished work into a failure.
+    await NodeFSP.rm(scratch, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

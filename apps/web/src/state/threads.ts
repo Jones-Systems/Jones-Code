@@ -38,6 +38,7 @@ import * as Stream from "effect/Stream";
 import { environmentCatalog } from "../connection/catalog";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { createRunningThreadSelector } from "../jones/desktopKeepAlive/selection";
+import { browserPageSaveConnection } from "../jones/idlePageSaves/meteredConnection";
 import { environmentPresentations } from "./presentation";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { serverEnvironment } from "./server";
@@ -284,11 +285,12 @@ export function useThreadFamily(
   }, [environmentId, rootThreadId]);
 }
 
-/** Saves each listed thread's latest page as it stops working, whatever screen shows. */
+/** Saves a listed thread's latest page as it stops working, if likely opened and not metered. */
 export const installIdleThreadPages = () =>
   startIdleThreadPageSaver({
     registry: appAtomRegistry,
     threadsAtom: environmentThreadShells.liveNavigationThreadShellsAtom,
+    connection: browserPageSaveConnection,
     save: ({ environmentId, threadId }) =>
       void runAtomCommand(
         appAtomRegistry,

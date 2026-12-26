@@ -1,7 +1,9 @@
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Storage from "./Storage.ts";
 import * as LegacyCleanup from "./TerminalCleanupWorker.ts";
+import { launchFailureMessage } from "../launchFailure/launchFailureMessage.ts";
 import * as WorkspaceProvenance from "../workspaceLifecycle/Provenance.ts";
+import { logPreparationFailure } from "../launchDiagnostics/preparationFailureLog.ts";
 import {
   LegacyOwnedTerminalControl,
   LegacyNoTerminalControl,
@@ -149,9 +151,11 @@ export const make = Effect.gen(function* () {
       });
 
   const failureDetail = (error: unknown): string =>
-    isThreadLaunchError(error)
-      ? `Workspace preparation failed during ${error.operation.replaceAll("-", " ")}: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}`
-      : `Workspace preparation failed: ${error instanceof Error ? error.message : String(error)}`;
+    launchFailureMessage(
+      isThreadLaunchError(error)
+        ? { stage: error.operation, cause: error.cause }
+        : { cause: error },
+    );
 
   const readReceipt = (
     input: PreparationInput & { readonly threadId?: ThreadId | undefined },
@@ -1786,6 +1790,11 @@ export const make = Effect.gen(function* () {
             }),
           })
           .pipe(
+            (persistFailure) =>
+              Effect.andThen(
+                logPreparationFailure({ commandId: input.commandId, threadId, runId, cause }),
+                persistFailure,
+              ),
             Effect.catchCause((persistCause) =>
               Effect.logWarning("Failed to persist thread workspace preparation failure", {
                 commandId: input.commandId,
@@ -1890,7 +1899,15 @@ export const make = Effect.gen(function* () {
           input.legacyBootstrap !== undefined &&
           isThreadLaunchError(failure) &&
           failure.operation === "release-run";
-        if (releaseRejected) return Effect.void;
+        if (releaseRejected)
+          return runId === null
+            ? Effect.void
+            : logPreparationFailure({
+                commandId: input.commandId,
+                threadId,
+                runId,
+                cause: failure,
+              });
         return failPreparedRun(
           input,
           threadId,

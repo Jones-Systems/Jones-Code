@@ -1,5 +1,6 @@
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { useStableCallback } from "../../lib/useStableCallback";
 import type { ThreadListRowItem, ThreadListThreadRow } from "../threads/threadList";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 
@@ -163,4 +164,19 @@ export function mobileWorkstreamMoveDestination(
     targetId: `${neighbor.item.thread.environmentId}:${neighbor.item.thread.id}`,
     placement: direction === "up" ? "before" : "after",
   };
+}
+
+/**
+ * The list keeps an unchanged row as first drawn, together with its handlers. Its move must find
+ * the neighbor among the rows shown now, not among those of that first draw.
+ */
+export function useMobileWorkstreamMove(
+  enabled: boolean,
+  items: readonly ThreadListRowItem[],
+  moveThread: (thread: EnvironmentThreadShell, direction: ThreadMoveDestination) => unknown,
+) {
+  return useStableCallback((thread: EnvironmentThreadShell, direction: ThreadMoveDestination) => {
+    const target = enabled ? mobileWorkstreamMoveDestination(items, thread, direction) : direction;
+    if (target !== null) void moveThread(thread, target);
+  });
 }

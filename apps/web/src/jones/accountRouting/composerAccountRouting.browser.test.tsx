@@ -660,7 +660,8 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       ) {
         if (
           denyLocalImagePersistence &&
-          key === COMPOSER_DRAFT_STORAGE_KEY &&
+          (key === COMPOSER_DRAFT_STORAGE_KEY ||
+            key.startsWith("t3code:composer-draft-image:v1:")) &&
           value.includes(recoveryImageBase64)
         ) {
           throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
@@ -703,7 +704,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
           expect(draft?.nonPersistedImageIds).toHaveLength(1);
           expect(draft?.persistedAttachments).toEqual([]);
           expect(denyImageWrite?.mock.calls).toContainEqual([
-            COMPOSER_DRAFT_STORAGE_KEY,
+            expect.stringMatching(/^t3code:composer-draft-image:v1:/),
             expect.stringContaining(recoveryImageBase64),
           ]);
         } else {

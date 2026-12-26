@@ -43,6 +43,7 @@ import { RadioGroup } from "~/components/ui/radio-group";
 import { Skeleton } from "~/components/ui/skeleton";
 import { Spinner } from "~/components/ui/spinner";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
+import { useCheckoutCatchUp } from "~/jones/popoutThreads/heldPaneChecks";
 import { cn } from "~/lib/utils";
 import {
   buildMenuItems,
@@ -86,6 +87,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Textarea } from "~/components/ui/textarea";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
+import { requestConfirmDialog } from "~/confirmDialog";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
@@ -115,6 +117,7 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { serverEnvironment } from "~/state/server";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { threadEnvironment } from "~/state/threads";
+import { usePausedWhileHeld } from "~/state/threadUpdateHold";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { vcsActionManager, vcsEnvironment, vcsStatusRevalidation } from "~/state/vcs";
 import { randomUUID } from "~/lib/utils";
@@ -205,6 +208,7 @@ interface RunGitActionWithToastInput {
   statusOverride?: VcsStatusResult | null;
   featureBranch?: boolean;
   filePaths?: string[];
+  onFailed?: (createdBranch: string | undefined) => void;
 }
 
 interface InlineGitActionSuccess {
@@ -590,7 +594,22 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
         protocol: publishProtocol,
       });
       // A dismissed attempt must not leak its outcome into the next opening.
-      if (opening !== openingRef.current) return;
+      if (opening !== openingRef.current) {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Action failed`,
+              description:
+                thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
+                gt`An error occurred.`,
+              timeout: resolveGitActionResultToastTiming("error").timeout,
+              data: { threadRef: props.threadRef },
+            }),
+          );
+        }
+        return;
+      }
 
       if (result._tag === "Failure") {
         if (!isAtomCommandInterrupted(result)) {
@@ -611,6 +630,7 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
     openingRef.current += 1;
     setPublishRemoteName("origin");
     setPublishRepositoryOverride(null);
+    setPublishVisibility("private");
     setPublishWizardStep(0);
     setPublishAdvancedOpen(false);
     setPublishError(null);
@@ -1002,6 +1022,16 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
   );
 }
 
+interface FailedCommit {
+  readonly message: string;
+  readonly excludedFiles: ReadonlySet<string>;
+  readonly selectionBranch: string | null;
+  readonly createdBranch: string | undefined;
+}
+
+// Outlives the control, which unmounts when you open a thread in another folder.
+const failedCommits = new Map<string, FailedCommit>();
+
 // Local state belongs to one checkout; a new key drops it when the target changes.
 export const GitActionsControl = memo(function GitActionsControl(props: GitActionsControlProps) {
   const checkoutKey = JSON.stringify([
@@ -1054,6 +1084,7 @@ function CheckoutGitActionsControl({
   const [isCommitDialogOpen, setIsCommitDialogOpen] = useState(false);
   const [dialogCommitMessage, setDialogCommitMessage] = useState("");
   const [excludedFiles, setExcludedFiles] = useState<ReadonlySet<string>>(new Set());
+  const failedCommitKey = JSON.stringify([activeEnvironmentId, gitCwd]);
   const [featureCommitSelection, setFeatureCommitSelection] = useState<{
     readonly createdBranch: string | null;
   } | null>(null);
@@ -1062,18 +1093,29 @@ function CheckoutGitActionsControl({
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
     useState<PendingDefaultBranchAction | null>(null);
+  const mountedRef = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a toast can outlive this control; its actions need to know whether it is still shown
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   const vcsActionState = useAtomValue(vcsActionManager.stateAtom(sourceControlScope));
   const inlineSuccessExpired = useDeadlinePassed(inlineSuccess?.expiresAtMs ?? null);
   const visibleInlineSuccess = inlineSuccessExpired ? null : inlineSuccess;
 
   const gitStatusQuery = useEnvironmentSubscription(
-    activeEnvironmentId !== null && gitCwd !== null
-      ? vcsEnvironment.status({
-          environmentId: activeEnvironmentId,
-          input: { cwd: gitCwd },
-        })
-      : null,
+    usePausedWhileHeld(
+      activeEnvironmentId !== null && gitCwd !== null
+        ? vcsEnvironment.status({
+            environmentId: activeEnvironmentId,
+            input: { cwd: gitCwd },
+          })
+        : null,
+      activeThreadRef,
+    ),
   );
   const refreshVcsStatus = useAtomCommand(vcsEnvironment.refreshStatus, {
     reportFailure: false,
@@ -1243,12 +1285,16 @@ function CheckoutGitActionsControl({
     : null;
 
   useAtomMount(
-    vcsStatusRevalidation(
-      activeEnvironmentId !== null && gitCwd !== null
-        ? { environmentId: activeEnvironmentId, cwd: gitCwd }
-        : null,
+    usePausedWhileHeld(
+      vcsStatusRevalidation(
+        activeEnvironmentId !== null && gitCwd !== null
+          ? { environmentId: activeEnvironmentId, cwd: gitCwd }
+          : null,
+      ),
+      activeThreadRef,
     ),
   );
+  useCheckoutCatchUp(activeEnvironmentId, gitCwd, activeThreadRef);
 
   async function runGitActionWithToast({
     action,
@@ -1259,6 +1305,7 @@ function CheckoutGitActionsControl({
     statusOverride,
     featureBranch = false,
     filePaths,
+    onFailed,
   }: RunGitActionWithToastInput) {
     if (
       activeEnvironmentId === null ||
@@ -1268,6 +1315,8 @@ function CheckoutGitActionsControl({
       return false;
     const actionStatus = statusOverride ?? gitStatusForActions;
     const actionBranch = actionStatus?.refName ?? null;
+    // The server refuses when the checkout moved on from the branch the person sees here.
+    const targetBranch = expectedBranch ?? actionBranch;
     const actionIsDefaultBranch = featureBranch ? false : (actionStatus?.isDefaultRef ?? false);
     const actionCanCommit =
       action === "commit" || action === "commit_push" || action === "commit_push_pr";
@@ -1287,15 +1336,28 @@ function CheckoutGitActionsControl({
       ) {
         return false;
       }
-      setPendingDefaultBranchAction({
-        action,
-        branchName: actionBranch,
-        includesCommit,
-        ...(commitMessage ? { commitMessage } : {}),
-        ...(onConfirmed ? { onConfirmed } : {}),
-        ...(filePaths ? { filePaths } : {}),
-      });
-      return false;
+      if (mountedRef.current) {
+        setPendingDefaultBranchAction({
+          action,
+          branchName: actionBranch,
+          includesCommit,
+          ...(commitMessage ? { commitMessage } : {}),
+          ...(onConfirmed ? { onConfirmed } : {}),
+          ...(filePaths ? { filePaths } : {}),
+        });
+        return false;
+      }
+      // A result pop-up outlives this control, whose own question nobody would see any more.
+      const { title, continueLabel } = resolveDefaultBranchActionDialogCopy(
+        {
+          action,
+          branchName: actionBranch,
+          includesCommit,
+          terminology: changeRequestTerminology,
+        },
+        messages,
+      );
+      if (!(await requestConfirmDialog(`${title}\n${continueLabel}`))) return false;
     }
     onConfirmed?.();
     setInlineSuccess(null);
@@ -1312,7 +1374,7 @@ function CheckoutGitActionsControl({
       action,
       ...(commitMessage ? { commitMessage } : {}),
       ...(featureBranch ? { featureBranch } : {}),
-      ...(expectedBranch !== undefined ? { expectedBranch } : {}),
+      ...(targetBranch !== null ? { expectedBranch: targetBranch } : {}),
       ...(filePaths ? { filePaths } : {}),
       ...(owner?.threadId ? { threadId: owner.threadId } : {}),
       ...(owner?.projectId ? { projectId: owner.projectId } : {}),
@@ -1333,6 +1395,7 @@ function CheckoutGitActionsControl({
     }
 
     if (result._tag === "Failure") {
+      onFailed?.(submittedSelection ? createdBranch : undefined);
       if (isAtomCommandInterrupted(result)) {
         if (featureBranch && createdBranch && gitCwd !== null && branchFollower?.canFollow()) {
           const status = await refreshVcsStatus({
@@ -1366,15 +1429,34 @@ function CheckoutGitActionsControl({
     }
 
     const actionResult = result.value;
+    if (actionResult.commit.status === "created") {
+      failedCommits.delete(failedCommitKey);
+      setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
+    }
     const branchUpdate = resolveThreadBranchUpdate(actionResult);
     if (branchUpdate && branchFollower?.canFollow()) branchFollower.follow(branchUpdate.branch);
+    // The toast outlives this checkout, so its follow-ups stay with the branch this result is about.
+    const createdBranchName =
+      actionResult.branch.status === "created" ? actionResult.branch.name : undefined;
+    const resultBranch = createdBranchName ?? targetBranch;
+    const resultStatus =
+      actionStatus && createdBranchName
+        ? { ...actionStatus, refName: createdBranchName, isDefaultRef: false }
+        : actionStatus;
     showScopedGitActionResult({
       result: actionResult,
       threadRef: activeThreadRef,
       // The CTA only starts the follow-up action; that run reports its own outcome.
-      run: async (action) => {
-        await runGitActionWithToast({ action });
-      },
+      run:
+        resultBranch === null
+          ? null
+          : async (action) => {
+              await runGitActionWithToast({
+                action,
+                expectedBranch: resultBranch,
+                statusOverride: resultStatus,
+              });
+            },
       openPullRequest: openResultPullRequest,
     });
     const createdPullRequest = actionResult.pr.status === "created";
@@ -1417,6 +1499,7 @@ function CheckoutGitActionsControl({
     if (!isCommitDialogOpen || !hasCurrentCommitFiles || noneSelected) return;
     const commitMessage = dialogCommitMessage.trim();
 
+    failedCommits.delete(failedCommitKey);
     setIsCommitDialogOpen(false);
     setDialogCommitMessage("");
     setIsEditingFiles(false);
@@ -1429,11 +1512,27 @@ function CheckoutGitActionsControl({
       statusOverride: commitFilesStatus,
       featureBranch,
       skipDefaultBranchPrompt: featureBranch,
+      onFailed: (createdBranch) => {
+        failedCommits.set(failedCommitKey, {
+          message: commitMessage,
+          excludedFiles,
+          selectionBranch,
+          createdBranch,
+        });
+      },
     });
     if (!committed && commitMessage) {
       // Keep a typed message for the retry unless the user already started a new one.
       setDialogCommitMessage((current) => current || commitMessage);
     }
+  };
+
+  const closeCommitDialog = () => {
+    failedCommits.delete(failedCommitKey);
+    setIsCommitDialogOpen(false);
+    setDialogCommitMessage("");
+    setExcludedFiles(new Set());
+    setIsEditingFiles(false);
   };
 
   const runQuickAction = () => {
@@ -1502,6 +1601,15 @@ function CheckoutGitActionsControl({
     if (item.dialogAction === "create_pr") {
       void runGitActionWithToast({ action: "create_pr" });
       return;
+    }
+    const saved = failedCommits.get(failedCommitKey);
+    if (saved && !dialogCommitMessage && excludedFiles.size === 0) {
+      setDialogCommitMessage(saved.message);
+      setExcludedFiles(saved.excludedFiles);
+      setSelectionBranch(saved.selectionBranch);
+      setFeatureCommitSelection(
+        saved.createdBranch ? { createdBranch: saved.createdBranch } : null,
+      );
     }
     setIsEditingFiles(false);
     setIsCommitDialogOpen(true);
@@ -1908,12 +2016,7 @@ function CheckoutGitActionsControl({
       <Dialog
         open={isCommitDialogOpen}
         onOpenChange={(open) => {
-          if (!open) {
-            setIsCommitDialogOpen(false);
-            setDialogCommitMessage("");
-            setExcludedFiles(new Set());
-            setIsEditingFiles(false);
-          }
+          if (!open) closeCommitDialog();
         }}
       >
         <DialogPopup>
@@ -2122,16 +2225,7 @@ function CheckoutGitActionsControl({
             </div>
           </DialogPanel>
           <DialogFooter variant="bare">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setIsCommitDialogOpen(false);
-                setDialogCommitMessage("");
-                setExcludedFiles(new Set());
-                setIsEditingFiles(false);
-              }}
-            >
+            <Button variant="outline" size="sm" onClick={closeCommitDialog}>
               <T>Cancel</T>
             </Button>
             <Button
@@ -2247,9 +2341,12 @@ export default function ThreadGitActionsControl({
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   // The same subscription the control below holds, so this adds no read of its own.
   const { data: gitStatus } = useEnvironmentSubscription(
-    activeEnvironmentId !== null && gitCwd !== null
-      ? vcsEnvironment.status({ environmentId: activeEnvironmentId, input: { cwd: gitCwd } })
-      : null,
+    usePausedWhileHeld(
+      activeEnvironmentId !== null && gitCwd !== null
+        ? vcsEnvironment.status({ environmentId: activeEnvironmentId, input: { cwd: gitCwd } })
+        : null,
+      activeThreadRef,
+    ),
   );
   const isGitActionRunning = useSourceControlActionRunning(
     sourceControlScope,

@@ -412,6 +412,8 @@ class HybridT3Platform : HybridT3PlatformSpec() {
       }
     }
 
+  override fun unregisterForPushNotifications() = Unit
+
   override fun registerForPushNotifications(): Promise<String> =
     Promise.async {
       cachedPushToken?.takeIf { it.isNotEmpty() }?.let { return@async it }

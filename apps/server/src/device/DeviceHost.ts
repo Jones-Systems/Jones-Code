@@ -8,6 +8,7 @@ import type {
   DevicePlatformAvailability,
   DeviceSummary,
 } from "@t3tools/contracts/device";
+import type { DeviceBootWaitingError } from "@t3tools/contracts/jones/deviceBootWaiting";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -131,9 +132,14 @@ export interface DeviceOperations {
   readonly boot: (
     device: HostDevice,
     context?: DeviceOpenContext,
-  ) => Effect.Effect<string, DeviceOperationError | DeviceBootError | DeviceHostUnavailableError>;
+  ) => Effect.Effect<
+    string,
+    DeviceOperationError | DeviceBootError | DeviceBootWaitingError | DeviceHostUnavailableError
+  >;
   /** Prepares the stream of a device that is already booted. */
-  readonly attach: (device: HostDevice) => Effect.Effect<void, DeviceOperationError>;
+  readonly attach: (
+    device: HostDevice,
+  ) => Effect.Effect<void, DeviceOperationError | DeviceBootError | DeviceBootWaitingError>;
   readonly shutdown: (device: {
     readonly id: string;
     readonly platform: DevicePlatform;
@@ -152,6 +158,11 @@ export interface DeviceOperations {
    * limits), so a session on a device the host stops listing is dropped.
    */
   readonly endsDevices?: boolean;
+  /**
+   * Platforms whose device ids never change and whose `boot` and `attach` act on the live device
+   * whatever the last listing said, so opening a listed device needs no new listing.
+   */
+  readonly fixedIdPlatforms?: ReadonlyArray<DevicePlatform>;
 }
 
 export interface DeviceHostReady {

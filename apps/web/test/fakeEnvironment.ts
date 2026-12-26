@@ -4,6 +4,7 @@
 import type { AssetCreateUrlResult } from "@t3tools/contracts/assets";
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
+  CommandId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -28,7 +29,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
   type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadLaunchError,
+  OrchestrationV2ThreadLaunchError,
   type OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadLaunchResult,
   type OrchestrationV2ProjectedTurnItem,
@@ -271,6 +272,8 @@ export interface FakeThread {
   readonly lastVisitedAt?: null;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
+  /** Jones: archived on the server, which the shell and its detail show the same way. */
+  readonly archived?: true;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -449,7 +452,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       creationSource: shell.creationSource,
       createdAt: shell.createdAt,
       updatedAt: AT,
-      archivedAt: null,
+      archivedAt: thread.archived ? AT : null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
       lastVisitedAt: shell.lastVisitedAt ?? null,
@@ -505,7 +508,9 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     schemaVersion: 1,
     snapshotSequence: sequence,
     projects,
-    threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
+    threads: threads
+      .filter((thread) => !thread.olderSettled && !thread.deleted && !thread.archived)
+      .map(shellOf),
     archivedThreads: [],
   },
 });
@@ -552,7 +557,8 @@ let sendHandler:
     ) => Effect.Effect<unknown, FakeSendError>)
   | null = null;
 
-const handlers: Record<string, (input: never) => unknown> = {
+type RpcHandler = (input: never, environmentId: EnvironmentId) => unknown;
+const handlers: Record<string, RpcHandler> = {
   // Every command is recorded. A scenario's deferred send answers message dispatches. Other
   // commands are accepted at once; a message dispatch only when the scenario asks, since a
   // pending command holds every later command on its thread. A held command stays unanswered
@@ -613,17 +619,19 @@ const handlers: Record<string, (input: never) => unknown> = {
       pendingAssetUrls.push(reply);
       return Deferred.await(reply);
     }),
-  [WS_METHODS.subscribeTerminalMetadata]: () =>
+  [WS_METHODS.subscribeTerminalMetadata]: (_input, environmentId) =>
     subscribe<TerminalMetadataStreamEvent>([{ type: "snapshot", terminals: [] }], (queue) => {
+      if (environmentId !== ENVIRONMENT_ID) return () => {};
       terminalMetadataSubscriber = queue;
       return () => {
         if (terminalMetadataSubscriber === queue) terminalMetadataSubscriber = null;
       };
     }),
-  [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
+  [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (_input, environmentId) =>
     subscribe<OrchestrationV2ShellStreamItem>(
       [shellSnapshot(), { kind: "synchronized" }],
       (queue) => {
+        if (environmentId !== ENVIRONMENT_ID) return () => {};
         shellSubscribers.add(queue);
         return () => {
           shellSubscribers.delete(queue);
@@ -669,17 +677,17 @@ const handlers: Record<string, (input: never) => unknown> = {
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
-const client = new Proxy(handlers, {
-  get: (target, method: string) =>
-    target[method] ??
-    (() => {
+const clientOf = (environmentId: EnvironmentId) =>
+  new Proxy(handlers, {
+    get: (target, method: string) => (input: never) => {
+      const handler = target[method];
+      if (handler) return handler(input, environmentId);
       const rpc = WsRpcGroup.requests.get(method);
       return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
-    }),
-});
+    },
+  }) as unknown as WsRpcProtocolClient;
 
-const session: EnvironmentConnectionLease["session"] = {
-  client: client as unknown as WsRpcProtocolClient,
+const session: Omit<EnvironmentConnectionLease["session"], "client"> = {
   initialConfig: Effect.sync(serverConfig),
   subscribeServerConfig,
   ready: Effect.void,
@@ -693,57 +701,74 @@ type SecondaryFixture = {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly threads: readonly FakeThread[];
+  /** Its own agents; without them, those of the primary. */
+  readonly providers?: ReadonlyArray<unknown>;
+  /** Answers to RPCs that only this one gets. */
+  readonly client?: Readonly<Record<string, unknown>>;
 };
 let secondaryFixture: SecondaryFixture | undefined;
 
 function secondarySession(fixture: SecondaryFixture): EnvironmentConnectionLease["session"] {
   const config = {
     ...serverConfig(),
+    ...(fixture.providers ? { providers: makeServerConfig(fixture.providers).providers } : {}),
     environment: {
       ...serverConfig().environment,
       environmentId: fixture.environmentId,
       label: fixture.label,
     },
   };
+  const overrides: Record<string, unknown> = {
+    ...fixture.client,
+    [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
+      subscribe<OrchestrationV2ShellStreamItem>([
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 1,
+            snapshotSequence: sequence,
+            projects: [project],
+            threads: fixture.threads.map(shellOf),
+            archivedThreads: [],
+          },
+        },
+        { kind: "synchronized" },
+      ]),
+  };
+  const baseClient = clientOf(fixture.environmentId);
+  const client = new Proxy(overrides, {
+    get: (target, prop: string) =>
+      prop in target ? target[prop] : Reflect.get(baseClient as object, prop),
+  }) as unknown as WsRpcProtocolClient;
   return {
     ...session,
     initialConfig: Effect.succeed(config),
     subscribeServerConfig: () =>
       subscribe([{ version: 1 as const, type: "snapshot" as const, config }]),
-    client: {
-      ...session.client,
-      [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
-        subscribe<OrchestrationV2ShellStreamItem>([
-          {
-            kind: "snapshot",
-            snapshot: {
-              schemaVersion: 1,
-              snapshotSequence: sequence,
-              projects: [project],
-              threads: fixture.threads.map(shellOf),
-              archivedThreads: [],
-            },
-          },
-          { kind: "synchronized" },
-        ]),
-    } as unknown as WsRpcProtocolClient,
+    client,
   };
 }
 
-/** Stands in for client-runtime's ConnectionDriver, with a read-only secondary fixture if requested. */
+/**
+ * Stands in for client-runtime's ConnectionDriver: every connection opens the session above (or a
+ * read-only secondary fixture if requested), so a second registered machine starts with the same
+ * project and threads. Live updates reach only the first machine.
+ */
 export const fakeDriver = {
   connect: (
     entry: ConnectionCatalogEntry,
   ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> => {
     const secondary =
       secondaryFixture?.environmentId === entry.target.environmentId ? secondaryFixture : undefined;
-    const leased = secondary ? secondarySession(secondary) : session;
+    const leased = secondary
+      ? secondarySession(secondary)
+      : { ...session, client: clientOf(entry.target.environmentId) };
     // Like the real driver, a connection is not up until its session is ready.
     return leased.ready.pipe(
       Effect.as({
         prepared: {
-          environmentId: secondary?.environmentId ?? ENVIRONMENT_ID,
-          label: secondary?.label ?? descriptor.label,
+          environmentId: secondary?.environmentId ?? entry.target.environmentId,
+          label: secondary?.label ?? entry.target.label,
           httpBaseUrl: window.location.origin,
           socketUrl: window.location.origin.replace(/^http/, "ws"),
           httpAuthorization: null,
@@ -791,6 +816,8 @@ export function installFakeEnvironment(
     readonly guardedActiveThreadReorder?: boolean;
     readonly secondary?: SecondaryFixture;
     readonly pinnedThreadReorder?: boolean;
+    /** Groups the project with its copy on another machine. */
+    readonly repositoryIdentity?: OrchestrationProjectShell["repositoryIdentity"];
   },
 ): Disposable {
   threads = fixtures;
@@ -823,7 +850,7 @@ export function installFakeEnvironment(
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
-    project,
+    { ...project, repositoryIdentity: options?.repositoryIdentity ?? null },
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
       ...extra,
@@ -913,6 +940,33 @@ export async function rejectPendingCommand(message: string): Promise<void> {
   );
 }
 
+export function refusedLaunchError(
+  input: OrchestrationV2ThreadLaunchInput,
+  message = "Launch refused",
+): OrchestrationV2ThreadLaunchError {
+  return new OrchestrationV2ThreadLaunchError({
+    commandId: input.commandId,
+    projectId: input.projectId,
+    message,
+    deliveryEvidence: {
+      kind: "launch",
+      commandId: input.commandId,
+      projectId: input.projectId,
+      creation: { status: "rejected" },
+      initialMessage:
+        input.initialMessage === undefined
+          ? { status: "not-requested" }
+          : {
+              status: "rejected",
+              commandId: CommandId.make(`${input.commandId}:initial-message`),
+              ...(input.initialMessage.messageId === undefined
+                ? {}
+                : { messageId: input.initialMessage.messageId }),
+            },
+    },
+  });
+}
+
 export function hasPendingAssetUrl(): boolean {
   return pendingAssetUrls.length > 0;
 }
@@ -936,7 +990,7 @@ export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
 type ThreadEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>["event"];
 
 /** Answers one RPC method with `handler` until disposed. */
-export function answerRpc(method: string, handler: (input: never) => unknown): Disposable {
+export function answerRpc(method: string, handler: RpcHandler): Disposable {
   const previous = handlers[method];
   handlers[method] = handler;
   return {
@@ -1137,17 +1191,6 @@ export function deferFakeSends(): {
 export async function refreshFakeShell(): Promise<void> {
   sequence += 1;
   for (const queue of shellSubscribers) {
-    await Effect.runPromise(
-      Queue.offer(queue, {
-        kind: "snapshot",
-        snapshot: {
-          schemaVersion: 1,
-          snapshotSequence: sequence,
-          projects,
-          threads: threads.map(shellOf),
-          archivedThreads: [],
-        },
-      }),
-    );
+    await Effect.runPromise(Queue.offer(queue, shellSnapshot()));
   }
 }

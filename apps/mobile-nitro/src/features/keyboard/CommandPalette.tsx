@@ -123,6 +123,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   environments: "desktopcomputer",
   scheduledTasks: "clock",
   usage: "chart.bar.xaxis",
+  wrapped: "star",
   archive: "archivebox",
   triage: "stethoscope",
   agents: "person.2",
@@ -154,7 +155,7 @@ type PaletteListRow = {
     readonly selected: boolean;
     readonly detail: string | null;
   };
-  /** `footer` is the note under results that more may still arrive. */
+  /** `footer` is the note under results that more may still arrive, or are missing. */
   status: { readonly text: string; readonly footer: boolean };
 };
 
@@ -289,7 +290,7 @@ function CommandPaletteContent() {
 function OpenCommandPaletteContent() {
   const theme = useTheme();
   const m = useMessages();
-  const projectOrder = useAtomValue(paletteProjectOrderFamily(m));
+  const projectOrder = useAtomValue(projectOrderFamily(m));
   const insets = useSafeArea("left", "right");
   const bottomInset = useBottomInset();
   const query = useAtomValue(queryAtom);
@@ -463,6 +464,13 @@ function OpenCommandPaletteContent() {
         title: m(msg("Home Screen widgets")),
         searchTerms: ["widget"],
         run: () => openAppLink({ kind: "settings", screen: { name: "HomeWidgets" } }),
+      },
+      {
+        key: "wrapped",
+        kind: "action",
+        title: m(msg("Open Wrapped 2026")),
+        searchTerms: ["wrapped", "year", "recap", "review", "stats", "share"],
+        run: () => openTabDetail("UsageTab", "Wrapped"),
       },
       {
         key: "usage",
@@ -818,7 +826,9 @@ function OpenCommandPaletteContent() {
             ? m(msg("Searching…"))
             : search.failed
               ? m(msg("Couldn't search messages"))
-              : m(msg("No results")),
+              : search.incomplete
+                ? m(msg("Couldn't search some environments"))
+                : m(msg("No results")),
           footer: false,
         },
       });
@@ -847,16 +857,32 @@ function OpenCommandPaletteContent() {
           },
         });
       });
-      if (search.isPending && !query.startsWith(">")) {
+      if (!query.startsWith(">") && (search.isPending || search.failed || search.incomplete)) {
         rows.push({
           type: "status",
           key: "searching-messages",
-          data: { text: m(msg("Searching messages…")), footer: true },
+          data: {
+            text: search.isPending
+              ? m(msg("Searching messages…"))
+              : search.failed
+                ? m(msg("Couldn't search messages"))
+                : m(msg("Couldn't search some environments")),
+            footer: true,
+          },
         });
       }
     }
     return rows;
-  }, [contentMatchByKey, m, query, results, search.failed, search.isPending, selectedIndex]);
+  }, [
+    contentMatchByKey,
+    m,
+    query,
+    results,
+    search.failed,
+    search.incomplete,
+    search.isPending,
+    selectedIndex,
+  ]);
 
   useEffect(() => {
     dataSource.replaceData(listItems);
@@ -915,7 +941,7 @@ const NO_THREAD_SHELL = Atom.make(null);
 // ranks Recent Threads by recorded opens, so it follows them.
 // Home's project order, from the rows Home lists. Shells change on every agent tick but the order
 // rarely does; the equality check keeps the open palette from rebuilding its items on each tick.
-const paletteProjectOrderFamily = Atom.family((m: MessageResolver) =>
+export const projectOrderFamily = Atom.family((m: MessageResolver) =>
   Atom.make((get) =>
     homeProjectGroupOrder(
       {

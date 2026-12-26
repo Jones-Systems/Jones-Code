@@ -25,7 +25,8 @@ export type RecoverabilityVerdict =
 
 export interface PreserveExclusion {
   path: string;
-  /** `sensitive_name`, `secret_pattern:<name>`, `oversized` or `nested_repository`. */
+  /** `sensitive_name`, `secret_pattern:<name>`, `oversized`, `staged_version` or
+   *  `nested_repository`. */
   reason: string;
   origin: "tracked" | "untracked";
 }
@@ -109,6 +110,8 @@ export async function planPreservation(input: {
   worktree: string;
   /** Tracked paths reported changed, including a rename's origin path. */
   tracked: readonly string[];
+  /** Tracked paths whose staged version differs from both HEAD and the working file. */
+  restaged: readonly string[];
   /** Untracked non-ignored paths; a trailing `/` marks a nested repository. */
   untracked: readonly string[];
   checkpoint: () => void;
@@ -121,8 +124,14 @@ export async function planPreservation(input: {
     ...input.tracked.map((path) => ({ path, origin: "tracked" as const })),
     ...input.untracked.map((path) => ({ path, origin: "untracked" as const })),
   ];
+  const restaged = new Set(input.restaged);
   for (const { path, origin } of entries) {
     input.checkpoint();
+    // The preserve commit carries working files only, so the staged version would be lost.
+    if (origin === "tracked" && restaged.has(path)) {
+      excluded.push({ path, reason: "staged_version", origin });
+      continue;
+    }
     const bare = path.replace(/\/$/, "");
     const absolute = NodePath.join(input.worktree, bare);
     const info = await NodeFSP.lstat(absolute).catch((cause: NodeJS.ErrnoException) => {

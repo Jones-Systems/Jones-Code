@@ -1,5 +1,6 @@
 import { AccountRoutingEpoch, AccountRoutingProvenance } from "./jones/accountRouting.ts";
 import { DISPATCHER_SLOT_VERSION, DispatcherDestinationUnreachable } from "./jones/dispatcher.ts";
+import { DestructiveGuardHoldId } from "./jones/destructiveGuardHold.ts";
 import { CheckoutOwedReason } from "./jones/checkoutOwed.ts";
 import { HistoryProvenance, HistorySource } from "./jones/historyMirror.ts";
 import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
@@ -19,7 +20,7 @@ import {
   RemoteTaskSendProof,
 } from "./jones/remoteTaskObservation.ts";
 import { RemoteAdmissionDigest, RemoteAdmissionStatus } from "./jones/remoteAdmission.ts";
-import { SettlementProjectRemaining } from "./jones/settlementOrigins.ts";
+import { SettlementAnswer, SettlementProjectRemaining } from "./jones/settlementOrigins.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
@@ -27,6 +28,7 @@ import {
   UserResponseRequestCancellation,
 } from "./jones/threadTimelineMetadata.ts";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import * as Struct from "effect/Struct";
 
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
@@ -74,6 +76,7 @@ import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2FileOperation,
   OrchestrationV2RunStatus,
+  OrchestrationV2ThreadShell,
   OrchestrationV2TurnItemStatus,
   type OrchestrationV2ThreadHandoff,
   isProviderNativeSubagentThread,
@@ -89,6 +92,11 @@ import { DelegatedTaskWorkspaceFields } from "./jones/delegatedTaskWorkspace.ts"
 import { DelegatedTaskSupervisionFields } from "./jones/delegatedTaskSupervision.ts";
 import { DelegatedTaskNativeSession } from "./jones/delegatedTaskNativeSession.ts";
 import { ScheduledTaskDiagnosticsFields } from "./jones/scheduledTaskDiagnostics.ts";
+import {
+  ScheduledTaskGateFeatureFields,
+  ScheduledTaskGateInputFields,
+  ScheduledTaskGateSummaryFields,
+} from "./jones/scheduledTaskGate.ts";
 import { DelegatedTaskLivenessFields } from "./jones/delegatedTaskLiveness.ts";
 import {
   ThreadContentEvidence,
@@ -433,6 +441,8 @@ export const OrchestratorMcpDelegateTaskLookupResult = Schema.Struct({
   receiverThreadId: Schema.NullOr(ThreadId),
   receiverRunId: Schema.NullOr(RunId),
   stopDuty: Schema.Literals(["owed", "none", "unknown"]),
+  /** False while no launch is saved for this request. A launch is always saved before it is sent. */
+  launchSaved: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpDelegateTaskLookupResult =
   typeof OrchestratorMcpDelegateTaskLookupResult.Type;
@@ -660,11 +670,34 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
 });
 export type OrchestratorMcpThreadListItem = typeof OrchestratorMcpThreadListItem.Type;
 
+/**
+ * A listed thread. Clients outside a thread (the CLI, linked environments on other versions) get
+ * every `OrchestratorMcpThreadListItem` field. An agent's rows leave out most unset and default ones,
+ * a `projectId` the list already names, and `latestRunId`, which `t3_thread_read` returns. They
+ * always have `settledAt` and `snoozedUntil`, null when it is neither, so not the matching booleans.
+ */
+export const OrchestratorMcpThreadListRow = OrchestratorMcpThreadListItem.mapFields(
+  Struct.mapPick(
+    [
+      "projectId",
+      "latestRunId",
+      "interactionMode",
+      "linkedPullRequest",
+      "settled",
+      "snoozed",
+      "parentThreadId",
+      "relationshipToParent",
+    ],
+    Schema.optional,
+  ),
+);
+export type OrchestratorMcpThreadListRow = typeof OrchestratorMcpThreadListRow.Type;
+
 export const OrchestratorMcpThreadListResult = Schema.Struct({
   /** null with `allProjects`. */
   projectId: Schema.NullOr(ProjectId),
   currentThreadId: Schema.NullOr(ThreadId),
-  threads: Schema.Array(OrchestratorMcpThreadListItem),
+  threads: Schema.Array(OrchestratorMcpThreadListRow),
   nextCursor: Schema.NullOr(NonNegativeInt),
   total: NonNegativeInt,
   historyProvenance: Schema.optional(HistoryProvenance),
@@ -719,6 +752,8 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   creationSource: OrchestrationV2CreationSource,
   status: OrchestratorMcpThreadStatus,
   latestRunId: Schema.NullOr(RunId),
+  lastErrorClass: OrchestrationV2ThreadShell.fields.lastErrorClass,
+  usageLimitResetAt: OrchestrationV2ThreadShell.fields.usageLimitResetAt,
   activeRunId: Schema.NullOr(RunId),
   providerInstanceId: ProviderInstanceId,
   model: Schema.String,
@@ -743,6 +778,9 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,
+  /** Destructive batch approvals are separate from runtime requests. */
+  pendingGuardHoldCount: Schema.optional(NonNegativeInt),
+  pendingGuardHoldIds: Schema.optional(Schema.Array(DestructiveGuardHoldId)),
   /** Live questions the active turn waits on; answer them with `t3_pending_request`. Absent when none. */
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   archived: Schema.Boolean,
@@ -828,6 +866,40 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   historyProvenance: Schema.optional(HistoryProvenance),
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
+
+/** A read item. An agent's leave out unset and default fields, and `text` that the command fields repeat. */
+export const OrchestratorMcpThreadReadItem = OrchestratorMcpThreadTimelineItem.mapFields(
+  Struct.mapPick(
+    [
+      "visibility",
+      "sourceThreadId",
+      "messageId",
+      "createdBy",
+      "creationSource",
+      "status",
+      "title",
+      "text",
+      "textTruncated",
+    ],
+    Schema.optional,
+  ),
+);
+export type OrchestratorMcpThreadReadItem = typeof OrchestratorMcpThreadReadItem.Type;
+
+/**
+ * What `t3_thread_read` returns. Clients outside a thread (the CLI, linked environments on other
+ * versions) get every `OrchestratorMcpThreadReadResult` field. An agent's items are short, and its
+ * later pages only identify the thread.
+ */
+export const OrchestratorMcpThreadReadPage = Schema.Struct({
+  ...OrchestratorMcpThreadReadResult.fields,
+  thread: Schema.Struct({
+    ...Struct.map(OrchestratorMcpThreadDetail.fields, Schema.optional),
+    ...Struct.pick(OrchestratorMcpThreadDetail.fields, ["threadId", "title", "link"]),
+  }),
+  items: Schema.Array(OrchestratorMcpThreadReadItem),
+});
+export type OrchestratorMcpThreadReadPage = typeof OrchestratorMcpThreadReadPage.Type;
 
 export const OrchestratorMcpThreadSendInput = Schema.Struct({
   /** Compare the target incarnation under its command lock before SEND; unsupported fences fail closed. */
@@ -1076,6 +1148,13 @@ export const MAX_HANDOFF_SUBAGENT_BRANCHES = 500;
 
 export const OrchestratorMcpThreadImportInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
+  /** Set when the thread was pinned, with its place among the pins. */
+  pin: Schema.optional(
+    Schema.Struct({
+      pinnedAt: Schema.DateTimeUtcFromString,
+      orderKey: Schema.NullOr(TrimmedNonEmptyString),
+    }),
+  ),
   /** Where the conversation comes from; with `handoffId`, this names the import. */
   source: Schema.Struct({
     environmentId: EnvironmentId,
@@ -1239,6 +1318,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     threadManagement: Schema.Boolean,
     incrementalThreadRead: Schema.Boolean,
     scheduledTasks: Schema.Boolean,
+    ...ScheduledTaskGateFeatureFields,
     maxBatchThreads: Schema.Number,
   }),
 });
@@ -1267,6 +1347,7 @@ export const OrchestratorMcpScheduleTaskInput = Schema.Struct({
       description: "Use `auto` when the bound thread's agent waits in one long turn.",
     }),
   ),
+  ...ScheduledTaskGateInputFields,
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
 });
 export type OrchestratorMcpScheduleTaskInput = typeof OrchestratorMcpScheduleTaskInput.Type;
@@ -1319,6 +1400,7 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
   ...ScheduledTaskDiagnosticsFields,
+  ...ScheduledTaskGateSummaryFields,
   lastRunQueued: ScheduledTask.fields.lastRunQueued,
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
@@ -1363,6 +1445,7 @@ export const OrchestratorMcpUpdateScheduledTaskInput = Schema.Struct({
   bindToCurrentThread: Schema.optional(Schema.Boolean),
   freshSession: Schema.optional(Schema.Boolean),
   sendMode: OrchestratorMcpScheduleTaskInput.fields.sendMode,
+  ...ScheduledTaskGateInputFields,
 });
 export type OrchestratorMcpUpdateScheduledTaskInput =
   typeof OrchestratorMcpUpdateScheduledTaskInput.Type;
@@ -1606,6 +1689,7 @@ export const OrchestratorMcpThreadSettleInput = Schema.Struct({
         "Known remaining project work to show as notification bullets after this thread settles. Up to 64 nonempty printable single-line items, each at most 2048 UTF-8 bytes. Retries preserve the originally accepted items.",
     }),
   ),
+  answer: Schema.optional(SettlementAnswer),
   clientRequestId: OrchestratorMcpClientRequestId,
 });
 export type OrchestratorMcpThreadSettleInput = typeof OrchestratorMcpThreadSettleInput.Type;

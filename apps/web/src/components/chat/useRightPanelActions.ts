@@ -36,6 +36,7 @@ import { requestWorkspaceContentFocus, requestWorkspaceFocus } from "../../lib/w
 import { readThreadPreviewState, setActivePreviewTab } from "../../previewStateStore";
 import { isBrowserSettingsReadError } from "../../browser/openFileInPreview";
 import { addBrowserSurface } from "../preview/addBrowserSurface";
+import { showBackgroundAgentTabOr } from "../../jones/previewHandoff/agentTabs";
 import { focusActivePanelTerminal, focusTerminal } from "../../lib/terminalFocus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { subscribePreviewAction } from "../preview/previewActionBus";
@@ -166,6 +167,11 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   };
   const duplicateBrowserSurfaceStable = useStableCallback(duplicateBrowserSurface);
   const createBrowserSurfaceStable = useStableCallback(createBrowserSurface);
+  const addBrowserOrAgentTab = () => {
+    if (!activeThreadRef || !canOperatePreview) return;
+    showBackgroundAgentTabOr(activeThreadRef, () => createBrowserSurface());
+  };
+  const addBrowserOrAgentTabStable = useStableCallback(addBrowserOrAgentTab);
   const addDiffSurface = () => {
     if (!activeThreadRef || !diffAvailable) return;
     useDiffPanelStore.getState().selectDefaultScope(activeThreadRef);
@@ -248,7 +254,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       useRightPanelStore.getState().openBrowser(activeThreadRef, tabId);
       dockFloatingPreviewInPanel(activeThreadRef);
     } else {
-      createBrowserSurface();
+      addBrowserOrAgentTab();
     }
   };
   const togglePreviewPanelStable = useStableCallback(togglePreviewPanel);
@@ -390,7 +396,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addChecklistSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
-    createBrowserSurface,
+    addBrowserOrAgentTabStable,
     createBrowserSurfaceStable,
     duplicateBrowserSurfaceStable,
     keepFileSurfaceStable,

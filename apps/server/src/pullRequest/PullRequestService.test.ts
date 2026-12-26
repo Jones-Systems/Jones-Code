@@ -1627,6 +1627,68 @@ it.effect("routes a hosted reference to another repository through a project on 
   }),
 );
 
+it.effect("replies to and resolves a thread on one permission read made for that thread", () =>
+  Effect.gen(function* () {
+    const calls: Array<string> = [];
+    let resolve = true;
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getViewerPermissions: ({ threadId }) =>
+            Effect.gen(function* () {
+              calls.push(`permissions ${threadId}`);
+              if (threadId !== "PRRT_1") {
+                return yield* new PullRequestProviderError({
+                  provider: SourceControlProviderKind.make("github"),
+                  operation: "getViewerPermissions",
+                  reason: "failed",
+                  detail: "On another pull request.",
+                });
+              }
+              return {
+                comment: true,
+                review: true,
+                resolve,
+                verdicts: [],
+                edit: true,
+                requestReviewers: false,
+                actions: [],
+                threadVerified: true,
+              };
+            }),
+          replyToThread: ({ threadVerified }) =>
+            Effect.sync(() => void calls.push(`reply ${threadVerified}`)),
+          setThreadResolution: ({ threadVerified }) =>
+            Effect.sync(() => void calls.push(`resolve ${threadVerified}`)),
+        }),
+      ],
+    });
+    const respond = (threadId: string) => {
+      calls.length = 0;
+      return service.respondToThread({
+        projectId: "p1" as ProjectId,
+        repository: "acme/web",
+        number: 1,
+        threadId,
+        body: "Fixed",
+        resolved: true,
+      });
+    };
+
+    assert.deepStrictEqual(yield* respond("PRRT_1"), {});
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "reply true", "resolve true"]);
+
+    yield* Effect.flip(respond("PRRT_other"));
+    assert.deepStrictEqual(calls, ["permissions PRRT_other"]);
+
+    resolve = false;
+    const { resolutionError } = yield* respond("PRRT_1");
+    assert.include(resolutionError?.message, "to resolve a review conversation");
+    assert.deepStrictEqual(calls, ["permissions PRRT_1", "reply true"]);
+  }),
+);
+
 it.effect("routes Azure reads and writes through the requested organization's checkout", () =>
   Effect.gen(function* () {
     const seen: string[] = [];
@@ -1846,6 +1908,60 @@ it.effect("close, reopen, and manual refresh invalidate the state returned to re
     state = "closed";
     yield* service.invalidate({}, { notifyReaders: true });
     assert.strictEqual((yield* service.summary(reference)).state, "closed");
+  }),
+);
+
+it.effect("a shown pull request learns within minutes that it was merged on the host", () =>
+  Effect.gen(function* () {
+    let state: "open" | "merged" = "open";
+    let failing = false;
+    let hostReads = 0;
+    const reference = {
+      projectId: "p1" as ProjectId,
+      host: "github.com",
+      repository: "acme/web",
+      number: 1,
+    };
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequestSummary: () =>
+            Effect.suspend(() => {
+              hostReads += 1;
+              return failing
+                ? Effect.fail(
+                    new PullRequestProviderError({
+                      provider: SourceControlProviderKind.make("github"),
+                      operation: "getChangeRequestSummary",
+                      reason: "failed",
+                      detail: "offline",
+                    }),
+                  )
+                : Effect.succeed({ ...changeRequest(1, "2026-07-02T00:00:00.000Z"), state });
+            }),
+        }),
+      ],
+    });
+    // A client asks again every minute while it shows the pull request.
+    const showFor = (minutes: number) =>
+      service.summary(reference).pipe(
+        Effect.tap(() => TestClock.adjust("1 minute")),
+        Effect.repeat({ times: minutes - 1 }),
+        Effect.andThen(service.summary(reference)),
+        Effect.map((summary) => summary.state),
+      );
+
+    assert.strictEqual(yield* showFor(30), "open");
+    // An unchanged pull request costs the host few reads, not one per question.
+    assert.isAtMost(hostReads, 7);
+
+    failing = true;
+    assert.strictEqual(yield* showFor(10), "open");
+
+    failing = false;
+    state = "merged";
+    assert.strictEqual(yield* showFor(10), "merged");
   }),
 );
 

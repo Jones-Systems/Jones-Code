@@ -32,6 +32,8 @@ import {
   requestHeaderBytes,
   UNCONTROLLED_HEADER_ALLOWANCE,
 } from "./LinkedRequestContext.ts";
+import { recordLinkRenewal } from "./linkRenewal.ts";
+import { makeSessionAnswers } from "./sessionAnswers.ts";
 
 export interface SendReceiptLookupInput<S extends Schema.Decoder<unknown>> {
   readonly environmentId: EnvironmentId;
@@ -85,7 +87,7 @@ export const lookupSendReceipt = Effect.fn("PeerMcpTransport.lookupSendReceipt")
 
 /** The protocol negotiated by this client with the peer's `/mcp`. */
 const PROTOCOL_VERSION = "2025-06-18";
-// Remote waits support 50 seconds; leave 10 seconds for transport and body draining.
+// Remote waits run up to 45 seconds; leave 15 seconds for transport and body draining.
 const POST_TIMEOUT_MS = 60_000;
 const Envelope = Schema.Struct({
   jsonrpc: Schema.Literal("2.0"),
@@ -143,54 +145,115 @@ const malformed = () =>
     message: "The linked environment answered in an unexpected shape.",
   });
 
-const NOTHING_SENT =
-  "The call did not run there. Retry once in a moment. If it fails again, tell the user.";
-const OUTCOME_UNKNOWN =
-  "The call was not replayed and may still have run there. Retry a read once. Reconcile a send or launch with the linked environment. If it confirms the operation did not run, retry with the same operation key. If the outcome remains unknown, tell the user.";
+/** What is known about a lost transport. `unreachable` names the peer and the addresses that stayed silent. */
+const TransportLoss = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("unreachable"),
+    label: Schema.String,
+    urls: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("unreachableDetail"),
+    detail: Schema.String,
+  }),
+  Schema.Struct({ kind: Schema.Literal("sessionNotStarted") }),
+  Schema.Struct({ kind: Schema.Literal("replyLost") }),
+  Schema.Struct({ kind: Schema.Literal("timeout") }),
+  Schema.Struct({
+    kind: Schema.Literal("gateway"),
+    status: Schema.Number,
+    toolRequestSent: Schema.Boolean,
+  }),
+]);
+type TransportLoss = typeof TransportLoss.Type;
 
-// Failures where the call never got a usable answer from the peer: offline, asleep, timed out.
-const transportFailures = new WeakSet<object>();
-const transportFailure = (
-  message: string,
-  details?: Pick<OrchestratorMcpFailure, "deliveryDisposition">,
-) => {
-  const failure = new OrchestratorMcpFailure({ code: "orchestration_error", message, ...details });
-  transportFailures.add(failure);
-  return failure;
+const NOT_RUN = "The call did not run there.";
+const MAY_HAVE_RUN = "The call was not replayed and may still have run there.";
+const RETRY_NOT_RUN = "Retry once in a moment. If it fails again, tell the user.";
+const RETRY_OUTCOME_UNKNOWN =
+  "Retry a read once. Reconcile a send or launch with the linked environment. If it confirms the operation did not run, retry with the same operation key. If the outcome remains unknown, tell the user.";
+
+/** What happened and whether the call can have run there, in words a user reads too. */
+const diagnose = (loss: TransportLoss) => {
+  switch (loss.kind) {
+    case "unreachable":
+      return `${PeerLinks.didNotAnswer(loss)} It may be offline or asleep, or its address may have changed, and the call did not run there.`;
+    case "unreachableDetail":
+      return `${loss.detail} It may be offline or asleep, or its address may have changed, and the call did not run there.`;
+    case "sessionNotStarted":
+      return `The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. ${NOT_RUN}`;
+    case "replyLost":
+      return `The connection to the linked environment dropped before its reply arrived. ${MAY_HAVE_RUN}`;
+    case "timeout":
+      return `The linked environment timed out. ${MAY_HAVE_RUN}`;
+    case "gateway":
+      return `The linked environment's address answered HTTP ${loss.status} instead of T3 Code. That is usually a tunnel or proxy reporting that T3 Code there is down, restarting, or took too long. ${loss.toolRequestSent ? MAY_HAVE_RUN : NOT_RUN}`;
+  }
 };
-/** Whether `failure` means the peer could not be reached, as opposed to the peer refusing. */
-export const isPeerTransportFailure = (failure: unknown) =>
-  typeof failure === "object" && failure !== null && transportFailures.has(failure);
+
+/** What the agent that asked should do next. A user is never shown this. */
+const advise = (loss: TransportLoss) => {
+  if (loss.kind === "unreachable" || loss.kind === "unreachableDetail") {
+    return "Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.";
+  }
+  return loss.kind === "replyLost" ||
+    loss.kind === "timeout" ||
+    (loss.kind === "gateway" && loss.toolRequestSent)
+    ? RETRY_OUTCOME_UNKNOWN
+    : RETRY_NOT_RUN;
+};
+
+/**
+ * A lost transport. Its `message` is for the agent that asked: what kind of failure it was,
+ * whether the call can have run there, and how to proceed without blindly replaying mutations.
+ * `diagnosis` is the same without the agent advice, for a user.
+ */
+export class PeerTransportFailure extends OrchestratorMcpFailure.extend<PeerTransportFailure>(
+  "PeerTransportFailure",
+)({ loss: TransportLoss, cause: Schema.optionalKey(Schema.Defect()) }) {
+  static from(loss: TransportLoss, cause?: PeerLinkError) {
+    const unreachable = loss.kind === "unreachable" || loss.kind === "unreachableDetail";
+    return new PeerTransportFailure({
+      code: "orchestration_error",
+      message: `${diagnose(loss)} ${advise(loss)}`,
+      ...(unreachable ? { deliveryDisposition: "destination_unreachable" as const } : {}),
+      loss,
+      ...(cause === undefined ? {} : { cause }),
+    });
+  }
+  get diagnosis() {
+    return diagnose(this.loss);
+  }
+}
+
+/** Whether `failure` means the peer could not be reached or answered no usable reply, as opposed to the peer refusing. */
+export const isPeerTransportFailure = Schema.is(PeerTransportFailure);
+
 /** Shared by live peer calls and the linked-environment eval fixtures. */
 export const peerTransportFailures = {
-  unreachable: (detail: string) =>
-    transportFailure(
-      `${detail} It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.`,
-      { deliveryDisposition: "destination_unreachable" },
-    ),
-  sessionNotStarted: () =>
-    transportFailure(
-      `The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. ${NOTHING_SENT}`,
-    ),
-  replyLost: () =>
-    transportFailure(
-      `The connection to the linked environment dropped before its reply arrived. ${OUTCOME_UNKNOWN}`,
-    ),
+  unreachable: (detail: string) => PeerTransportFailure.from({ kind: "unreachableDetail", detail }),
+  sessionNotStarted: () => PeerTransportFailure.from({ kind: "sessionNotStarted" }),
+  replyLost: () => PeerTransportFailure.from({ kind: "replyLost" }),
 };
 
 /** A peer link problem, as the agent that asked hears it. */
 const fromLinkError = (error: PeerLinkError) =>
-  error.reason === "unreachable"
-    ? peerTransportFailures.unreachable(error.message)
-    : new OrchestratorMcpFailure({
-        code:
-          error.reason === "unknown_link"
-            ? "invalid_request"
-            : error.reason === "expired" || error.reason === "incompatible"
-              ? "capability_denied"
-              : "orchestration_error",
-        message: error.message,
-      });
+  PeerLinks.isLinkedPeerSilent(error)
+    ? PeerTransportFailure.from(
+        { kind: "unreachable", label: error.label, urls: error.urls },
+        error,
+      )
+    : error.reason === "unreachable"
+      ? PeerTransportFailure.from({ kind: "unreachableDetail", detail: error.message }, error)
+      : new OrchestratorMcpFailure({
+          code:
+            error.reason === "unknown_link"
+              ? "invalid_request"
+              : error.reason === "expired" || error.reason === "incompatible"
+                ? "capability_denied"
+                : "orchestration_error",
+          message: error.message,
+        });
 
 const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
   code: "orchestration_error",
@@ -302,6 +365,21 @@ export const make = Effect.gen(function* () {
   const sessions = new Map<string, SessionEntry>();
   yield* Effect.addFinalizer(() => Effect.sync(() => sessions.clear()));
 
+  const hasLiveSession = (environmentId: EnvironmentId, generation: string) => {
+    for (const entry of sessions.values()) {
+      if (
+        entry.environmentId === environmentId &&
+        entry.generation === generation &&
+        entry.session !== undefined
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const answers = makeSessionAnswers();
+
   const post = (
     url: string,
     token: string,
@@ -344,7 +422,7 @@ export const make = Effect.gen(function* () {
             Effect.fail(
               phase === "handshake"
                 ? peerTransportFailures.sessionNotStarted()
-                : transportFailure(`The linked environment timed out. ${OUTCOME_UNKNOWN}`),
+                : PeerTransportFailure.from({ kind: "timeout" }),
             ),
         }),
         Effect.flatMap((response) => {
@@ -367,9 +445,11 @@ export const make = Effect.gen(function* () {
             );
           if (response.status >= 500)
             return Effect.fail(
-              transportFailure(
-                `The linked environment's address answered HTTP ${response.status} instead of T3 Code. That is usually a tunnel or proxy reporting that T3 Code there is down, restarting, or took too long. ${phase === "tool" ? OUTCOME_UNKNOWN : NOTHING_SENT}`,
-              ),
+              PeerTransportFailure.from({
+                kind: "gateway",
+                status: response.status,
+                toolRequestSent: phase === "tool",
+              }),
             );
           return Effect.succeed(response);
         }),
@@ -418,7 +498,10 @@ export const make = Effect.gen(function* () {
           code: "orchestration_error",
           message: `The linked environment refused MCP initialization (HTTP ${notified.status}).`,
         });
-      return { id: sessionId };
+      return {
+        id: sessionId,
+        linkExpiresAt: initialized.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER],
+      };
     },
     // Only the handshake is bounded by the route's probe time: a tool call keeps its own
     // per-request deadline, which covers a supported remote wait.
@@ -483,6 +566,7 @@ export const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     resolved: PeerLinks.ResolvedPeerLink,
     limitHeader: Record<string, string>,
+    recordRenewal: (linkExpiresAt: string | undefined) => Effect.Effect<void>,
   ) {
     const current = yield* retireObsolete(environmentId);
     yield* checkGeneration(environmentId, resolved.generation, current);
@@ -498,17 +582,26 @@ export const make = Effect.gen(function* () {
       sessions.set(key, entry);
     }
     const own = entry;
+    const warm = own.session !== undefined;
     const session =
       own.session ??
       (yield* openings.run(
         key,
         Effect.gen(function* () {
           if (own.session !== undefined) return own.session;
-          const opened = yield* openSession(resolved.url, resolved.token, limitHeader);
+          const { id, linkExpiresAt } = yield* openSession(
+            resolved.url,
+            resolved.token,
+            limitHeader,
+          );
+          // Kept even if the call that follows is lost, and outside the handshake's deadline.
+          yield* recordRenewal(linkExpiresAt);
           yield* requireCurrent(environmentId, resolved.generation);
           if (sessions.get(key) !== own) return yield* changed();
-          own.session = opened;
-          return opened;
+          own.session = { id };
+          // A new session can mean the peer restarted, possibly as another version.
+          answers.forget(environmentId);
+          return own.session;
         }).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
@@ -517,11 +610,28 @@ export const make = Effect.gen(function* () {
           ),
         ),
       ));
-    return { key, entry: own, session };
+    return { key, entry: own, session, warm };
   });
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpTransport.call")(
     function* (input) {
+      if (input.reuseForSession) {
+        const current = yield* links
+          .currentGeneration(input.environmentId)
+          .pipe(Effect.mapError(fromLinkError));
+        const cachedGeneration =
+          Option.isSome(current) &&
+          (input.expectedGeneration === undefined || current.value === input.expectedGeneration)
+            ? current.value
+            : undefined;
+        if (
+          cachedGeneration !== undefined &&
+          hasLiveSession(input.environmentId, cachedGeneration)
+        ) {
+          const held = answers.read(input.environmentId, cachedGeneration, input.tool);
+          if (held !== undefined) return held.value as (typeof input.success)["Type"];
+        }
+      }
       let outcomeGeneration: string | undefined;
       const recordLinkMetadata = input.recordLinkMetadata !== false;
       return yield* Effect.gen(function* () {
@@ -543,6 +653,9 @@ export const make = Effect.gen(function* () {
           return yield* changed();
         }
         if (recordLinkMetadata) outcomeGeneration = resolved.generation;
+        // A lookup leaves the stored link as it is; the next ordinary call keeps the later end.
+        const recordRenewal = (linkExpiresAt: string | undefined) =>
+          recordLinkMetadata ? recordLinkRenewal(links, resolved, linkExpiresAt) : Effect.void;
         const limitHeader = {
           [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
         };
@@ -550,9 +663,11 @@ export const make = Effect.gen(function* () {
           key: sessionKey,
           entry,
           session,
-        } = yield* sessionFor(input.environmentId, resolved, limitHeader);
+          warm,
+        } = yield* sessionFor(input.environmentId, resolved, limitHeader, recordRenewal);
+        const hold = answers.recorder(input.environmentId, resolved.generation);
         const id = yield* nextId;
-        yield* requireCurrent(input.environmentId, resolved.generation);
+        if (!warm) yield* requireCurrent(input.environmentId, resolved.generation);
         const headers: Record<string, string> = {
           ...limitHeader,
           ...(input.sender === undefined
@@ -610,6 +725,7 @@ export const make = Effect.gen(function* () {
           headers,
           "tool",
         );
+        yield* recordRenewal(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]);
         if (response.status === 404) {
           yield* Effect.sync(() => {
             if (sessions.get(sessionKey) === entry && entry.session === session) {
@@ -649,12 +765,12 @@ export const make = Effect.gen(function* () {
                 },
           );
         }
-        return yield* (
+        // The peer encodes with this JSON form, which sends an optional field held as `undefined` as null.
+        const success = Schema.toCodecJson(input.success);
+        const value = yield* (
           hasStructured
-            ? // oxlint-disable-next-line t3code/no-inline-schema-compile -- The caller supplies its result schema per invocation.
-              Schema.decodeUnknownEffect(input.success)(result.structuredContent)
-            : // oxlint-disable-next-line t3code/no-inline-schema-compile -- The caller supplies its result schema per invocation.
-              Schema.decodeEffect(Schema.fromJsonString(input.success))(text)
+            ? Schema.decodeUnknownEffect(success)(result.structuredContent)
+            : Schema.decodeEffect(Schema.fromJsonString(success))(text)
         ).pipe(
           Effect.mapError(
             () =>
@@ -666,7 +782,15 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
+        if (input.reuseForSession) hold(input.tool, value);
+        return value;
       }).pipe(
+        // Anything but the peer's own refusal can be a peer that went away and comes back changed.
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (!peerRefusals.has(error)) answers.forget(input.environmentId);
+          }),
+        ),
         Effect.tapError((error) =>
           outcomeGeneration === undefined
             ? Effect.void

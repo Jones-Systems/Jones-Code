@@ -4,10 +4,13 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  ProjectId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
@@ -22,14 +25,19 @@ import {
   acceptedDispatcherRequest,
   deriveMobileDispatcherFailure,
   dismissDispatcherRecovery,
+  dispatcherDeferredWork,
   dispatcherRecoveryKey,
+  dispatcherRecoveryTargets,
   dispatcherRoutingCalls,
   dispatcherRoutingOutcome,
+  followRecoveredRequests,
+  isFinishedRecordIdleInProjection,
   observeDispatcherRequest,
   readDispatcherRecoveries,
   type DispatcherRecovery,
 } from "./dispatcherFailure";
-import { routingReceiptEntries } from "./receipts";
+import { getProjectionDispatcherIndex, parseDispatcherToolCall } from "./projectionIndex";
+import { recentOrchestratorReceipt, routingReceiptEntries } from "./receipts";
 import { isUnknownOrchestratorDelivery } from "./requestRecovery";
 
 const now = DateTime.makeUnsafe("2026-12-02T09:00:00Z");
@@ -450,5 +458,219 @@ describe("thread-derived recovery without a device record", () => {
         true,
       ),
     ).toBeNull();
+  });
+});
+
+describe("requests that outlive a replaced Dispatcher", () => {
+  const replacementId = ThreadId.make("replacement");
+  const recovered = {
+    fromThreadId: threadId,
+    fromMessageId: messageId,
+    threadId: replacementId,
+    messageId: MessageId.make("sent-again"),
+  };
+
+  it("follows the request to the Dispatcher that received it", () => {
+    const failed = {
+      ...record,
+      runId,
+      failure: { message: "The provider stopped" },
+      retry: { environmentId, threadId, messageId, routingRequestId },
+      sentAgain: true,
+    } satisfies DispatcherRecovery;
+    const other = { ...record, messageId: MessageId.make("another-message") };
+    expect(followRecoveredRequests([failed, other], environmentId, [recovered])).toEqual([
+      { ...record, threadId: replacementId, messageId: recovered.messageId },
+      other,
+    ]);
+  });
+
+  it("leaves records alone for another computer or once they have moved", () => {
+    const records = [record];
+    const peer = EnvironmentId.make("peer");
+    expect(followRecoveredRequests(records, peer, [recovered])).toBe(records);
+    const moved = followRecoveredRequests(records, environmentId, [recovered]);
+    expect(followRecoveredRequests(moved, environmentId, [recovered])).toBe(moved);
+  });
+
+  it("still finds a held request after the slot has moved on", () => {
+    const at = "2026-12-20T23:22:00.000Z";
+    const slot = {
+      slot: "primary",
+      revision: 2,
+      status: "ready",
+      binding: {
+        threadId: replacementId,
+        projectId: ProjectId.make("project"),
+        threadCreatedAt: at,
+        updatedAt: at,
+      },
+      previousThreadId: threadId,
+      modelSummary: null,
+      heldRequests: [{ threadId, runId, failedAt: at, reason: "may_have_acted" }],
+    } satisfies DispatcherSlotState;
+    const targets = dispatcherRecoveryTargets(
+      [{ environmentId, slot, reachable: true }],
+      () => "VPS",
+    );
+    // Only the bound Dispatcher carries its slot, so the old one offers no reset.
+    expect(targets).toEqual([
+      { environmentId, label: "VPS", threadId: replacementId, slot, canOperate: true },
+      { environmentId, label: "VPS", threadId, slot: undefined, canOperate: true },
+    ]);
+  });
+});
+
+describe("WeakMap projection index and in-window idle checks", () => {
+  const completedRun: OrchestrationV2Run = { ...run, status: "completed", startedAt: now };
+  const completedRecord: DispatcherRecovery = {
+    ...record,
+    runId,
+    terminalStatus: "completed",
+    attachments: [],
+    attachmentNames: [],
+  };
+
+  it("caches per-projection and per-tool-item indexes and returns identical results across calls", () => {
+    const toolCall = routingTool(2, { ...routed, delivery: "queued" });
+    const deferredItem: OrchestrationV2TurnItem = {
+      ...item,
+      id: TurnItemId.make("deferred-tool"),
+      ordinal: 3,
+      type: "dynamic_tool",
+      status: "completed",
+      toolName: "t3-code.t3_thread_read",
+      input: { threadId: destination.threadId },
+      output: {},
+      deferredWork: { cursor: "cursor-1" } as never,
+    };
+    const detail = {
+      ...projection([toolCall, deferredItem], [completedRun]),
+      visibleTurnItems: [
+        {
+          position: 0,
+          visibility: "local" as const,
+          sourceThreadId: threadId,
+          sourceItemId: deferredItem.id,
+          item: deferredItem,
+        },
+      ],
+      runtimeRequests: [],
+      nodes: [{ id: nodeId, runId }],
+    } as unknown as Parameters<typeof recentOrchestratorReceipt>[1];
+
+    expect(getProjectionDispatcherIndex(detail!)).toBe(getProjectionDispatcherIndex(detail!));
+    expect(parseDispatcherToolCall(toolCall)).toBe(parseDispatcherToolCall(toolCall));
+
+    const firstObs = observeDispatcherRequest(completedRecord, detail);
+    const secondObs = observeDispatcherRequest(completedRecord, detail);
+    expect(secondObs).toEqual(firstObs);
+
+    const firstCalls = dispatcherRoutingCalls(completedRecord, detail);
+    const secondCalls = dispatcherRoutingCalls(completedRecord, detail);
+    expect(secondCalls).toEqual(firstCalls);
+    expect(firstCalls).toEqual([toolCall]);
+
+    const firstDeferred = dispatcherDeferredWork(completedRecord, detail);
+    const secondDeferred = dispatcherDeferredWork(completedRecord, detail);
+    expect(secondDeferred).toEqual(firstDeferred);
+    expect(firstDeferred).toEqual([deferredItem.id]);
+
+    const firstReceipt = recentOrchestratorReceipt(environmentId, detail, messageId);
+    const secondReceipt = recentOrchestratorReceipt(environmentId, detail, messageId);
+    expect(secondReceipt).toEqual(firstReceipt);
+    expect(firstReceipt?.entries[0]?.evidence).toEqual({
+      operationId: `${routingRequestId}:action-2`,
+      kind: "routed",
+      target: destination,
+    });
+  });
+
+  it("marks confirmed completed in-window records idle and wakes on pending input, refusals, or unsaved state", () => {
+    const base = {
+      ...projection([], [completedRun]),
+      visibleTurnItems: [],
+      runtimeRequests: [],
+      nodes: [{ id: nodeId, runId }],
+    };
+    expect(isFinishedRecordIdleInProjection(completedRecord, base)).toBe(true);
+
+    // Unsaved attachments must still mount once to persist.
+    const { attachments: _attachments, ...withoutAttachments } = completedRecord;
+    expect(isFinishedRecordIdleInProjection(withoutAttachments, base)).toBe(false);
+
+    // Pending runtime request on this run must wake.
+    expect(
+      isFinishedRecordIdleInProjection(completedRecord, {
+        ...base,
+        runtimeRequests: [
+          {
+            id: RuntimeRequestId.make("req-1"),
+            nodeId,
+            status: "pending",
+            kind: "user_input",
+          } as never,
+        ],
+      }),
+    ).toBe(false);
+
+    // Later-run refusal matching routingRequestId must wake.
+    const laterRunId = RunId.make("later-run");
+    const laterRefusal = {
+      ...routingTool(2, {
+        structuredContent: { deliveryDisposition: "destination_unreachable" },
+        isError: true,
+      }),
+      runId: laterRunId,
+    };
+    expect(
+      isFinishedRecordIdleInProjection(completedRecord, {
+        ...base,
+        turnItems: [laterRefusal],
+      }),
+    ).toBe(false);
+
+    // Same-run confirmed route is idle once routingObserved and destinations are saved.
+    const sameRunRouted = routingTool(2, { ...routed, delivery: "started" });
+    const withRoute = { ...base, turnItems: [sameRunRouted] };
+    expect(isFinishedRecordIdleInProjection(completedRecord, withRoute)).toBe(false);
+    expect(
+      isFinishedRecordIdleInProjection(
+        { ...completedRecord, routingObserved: true, destinations: [destination] },
+        withRoute,
+      ),
+    ).toBe(true);
+
+    // Same-run compacted call needing detail fetch must not be suppressed.
+    expect(
+      isFinishedRecordIdleInProjection(
+        { ...completedRecord, routingObserved: true, destinations: [destination] },
+        {
+          ...base,
+          turnItems: [{ ...sameRunRouted, output: undefined, outputOmitted: true }],
+        },
+      ),
+    ).toBe(false);
+
+    // Blocked preflight t3_thread_read must not be suppressed.
+    const blockedRead: OrchestrationV2TurnItem = {
+      ...item,
+      id: TurnItemId.make("blocked-read"),
+      ordinal: 2,
+      type: "dynamic_tool",
+      status: "completed",
+      toolName: "t3-code.t3_thread_read",
+      input: { environmentId: destination.environmentId, threadId: destination.threadId },
+      output: {
+        structuredContent: { deliveryDisposition: "destination_unreachable" },
+        isError: true,
+      },
+    };
+    expect(
+      isFinishedRecordIdleInProjection(completedRecord, {
+        ...base,
+        turnItems: [blockedRead],
+      }),
+    ).toBe(false);
   });
 });

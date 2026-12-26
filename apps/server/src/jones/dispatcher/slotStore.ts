@@ -31,11 +31,25 @@ export interface RotationCommitInput {
   readonly automaticPrecondition?: (
     created: Extract<OrchestrationV2DomainEvent, { type: "thread.created" }>["payload"],
   ) => Effect.Effect<boolean, DispatcherSlotError>;
+  /** Writes that must land with the new binding. */
+  readonly onCommit?: (
+    created: Extract<OrchestrationV2DomainEvent, { type: "thread.created" }>["payload"],
+    slotRevision: number,
+  ) => Effect.Effect<void, DispatcherSlotError>;
 }
 export const RotationCommit = Context.Reference<RotationCommitInput | undefined>(
   "t3/jones/dispatcher/slotStore/RotationCommit",
   { defaultValue: () => undefined },
 );
+
+/** Checks and records around a replacement, both run on the accepting writer. */
+export type GuardedReplacement = Required<
+  Pick<RotationCommitInput, "automaticPrecondition" | "onCommit">
+>;
+
+const isDispatcherSlotError = Schema.is(DispatcherSlotError);
+export const storageError = (cause: unknown) =>
+  isDispatcherSlotError(cause) ? cause : new DispatcherSlotError({ code: "storage_unavailable" });
 
 const ResultJson = Schema.fromJsonString(DispatcherSlotState);
 const decodeResult = Schema.decodeEffect(ResultJson);
@@ -145,4 +159,5 @@ export const commitRotation = Effect.fn("DispatcherSlotStore.commitRotation")(fu
     status: "ready",
     modelSummary: dispatcherModelSummary(created.payload.modelSelection),
   });
+  if (input.onCommit) yield* input.onCommit(created.payload, slot.revision + 1);
 });

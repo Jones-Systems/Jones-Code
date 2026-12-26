@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { secondTick } from "@t3tools/client-runtime/clock";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import {
   EMPTY_EARLIER_HISTORY_CONTINUATION_BUDGET,
@@ -30,6 +31,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
   type ClipboardEvent,
   type FormEvent,
   type KeyboardEvent,
@@ -40,7 +42,7 @@ import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useTheme } from "~/hooks/useTheme";
-import { cn } from "~/lib/utils";
+import { cn, randomUUID } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { ComposerControl, ComposerControlIcon } from "../chat/ComposerControl";
 import type { ExpandedImagePreview } from "../chat/ExpandedImagePreview";
@@ -261,6 +263,12 @@ export function GuestPage() {
   );
 }
 
+/** Read each second, because one long timer is late by as long as the computer slept. */
+function usePastExpiry(expiresAt: string | undefined): boolean {
+  const end = expiresAt === undefined ? Number.POSITIVE_INFINITY : Date.parse(expiresAt);
+  return useSyncExternalStore(secondTick.subscribe, () => Date.now() >= end);
+}
+
 function GuestSession({ shareId }: { readonly shareId: string }) {
   const m = useMessages();
   const gt = useGT();
@@ -273,6 +281,10 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
   // EventSource closes for good only on a non-200 response, which the guest routes send for a
   // missing, invalid, or ended session. Network drops reconnect on their own.
   const [rejected, setRejected] = useState(false);
+  // Past the link's end the page is hidden and connects again. This computer's clock may be wrong:
+  // the server sends the share again only while its link works.
+  const pastExpiry = usePastExpiry(stream.view?.expiresAt);
+  const [openPastExpiry, setOpenPastExpiry] = useState(false);
 
   const [historyLoad, setHistoryLoad] = useState<{
     readonly cursor: string;
@@ -344,6 +356,7 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
         snapshotGenRef.current += 1;
         setHistoryLoad(null);
       }
+      if (event.type === "view" && pastExpiry) setOpenPastExpiry(true);
       dispatch(event);
       if (event.type === "ended") source.close();
     });
@@ -354,7 +367,7 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
       snapshotGenRef.current += 1;
       source.close();
     };
-  }, [shareId]);
+  }, [shareId, pastExpiry]);
 
   if (stream.ended || (rejected && stream.view !== null)) {
     return (
@@ -362,7 +375,9 @@ function GuestSession({ shareId }: { readonly shareId: string }) {
     );
   }
   if (stream.view !== null) {
-    if (stream.projection === null) return <Notice title={gt`Connecting...`} />;
+    if (stream.projection === null || (pastExpiry && !openPastExpiry)) {
+      return <Notice title={gt`Connecting...`} />;
+    }
     return (
       <GuestThread
         view={stream.view}
@@ -641,6 +656,12 @@ function GuestComposer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const nextFileKey = useRef(0);
   const textEdits = useRef(0);
+  /** The last message sent without a clear success. Sent again unchanged, it keeps its ID. */
+  const unconfirmed = useRef<{
+    readonly id: string;
+    readonly text: string;
+    readonly files: ReadonlyArray<StagedFile>;
+  } | null>(null);
   const { resolvedTheme } = useTheme();
   const addFiles = (added: ReadonlyArray<File>) => {
     if (added.length === 0) return;
@@ -661,8 +682,17 @@ function GuestComposer({
     setSending(true);
     const sentFiles = files;
     const sentTextEdit = textEdits.current;
+    const last = unconfirmed.current;
+    const message =
+      last?.text === trimmed &&
+      last.files.length === files.length &&
+      last.files.every((staged, index) => staged === files[index])
+        ? last
+        : { id: randomUUID(), text: trimmed, files };
+    unconfirmed.current = message;
     const form = new FormData();
     form.append("shareId", shareId);
+    form.append("submissionId", message.id);
     form.append("text", trimmed);
     for (const staged of sentFiles) form.append("file", staged.file, staged.file.name);
     const failure = await postGuest(
@@ -673,6 +703,7 @@ function GuestComposer({
     setError(failure);
     // Keep anything typed or attached while the request was in flight.
     if (failure === null) {
+      unconfirmed.current = null;
       onSent();
       if (textEdits.current === sentTextEdit) setText("");
       setFiles((current) => current.filter((staged) => !sentFiles.includes(staged)));

@@ -92,6 +92,14 @@ export class GoalContinuityStore extends Context.Service<
       readonly (ContinuityStoredRow & { readonly key: string })[],
       GoalContinuityError
     >;
+    readonly undispatchedDeliveries: Effect.Effect<
+      readonly {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly id: string;
+      }[],
+      GoalContinuityError
+    >;
     readonly openDeliveries: (
       environmentId: EnvironmentId,
       threadId: ThreadId,
@@ -346,6 +354,17 @@ const make = Effect.gen(function* () {
       open: entry.open_gate === 1,
     }));
   }, Effect.mapError(storageError));
+  const undispatchedDeliveries = Effect.fn("GoalContinuityStore.undispatchedDeliveries")(
+    function* () {
+      if (!(yield* present("jones_goal_continuity_receipts"))) return [];
+      return yield* sql<{ environmentId: EnvironmentId; threadId: ThreadId; id: string }>`
+        SELECT environment_id AS environmentId, thread_id AS threadId, receipt_key AS id
+        FROM jones_goal_continuity_receipts
+        WHERE kind='delivery' AND open_gate=1
+          AND json_extract(payload_json,'$.phase') IN ('pending','prepared')`;
+    },
+    Effect.mapError(storageError),
+  );
   return GoalContinuityStore.of({
     current,
     save,
@@ -353,6 +372,7 @@ const make = Effect.gen(function* () {
     row,
     writeRow,
     openDeliveries,
+    undispatchedDeliveries: undispatchedDeliveries(),
     deliveryPage,
     transaction: Effect.fn("GoalContinuityStore.transaction")((effect) =>
       sql.withTransaction(effect).pipe(Effect.mapError(storageError)),

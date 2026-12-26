@@ -5,6 +5,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
 import { caseResults } from "./server-result-cases.mjs";
 import { decodeTestReceipt, serverShardCommand } from "./test-receipt.cjs";
@@ -259,17 +260,22 @@ export async function workerRequest(
   }
 }
 
-/** The exact `value` bytes of the entry whose SHA-256 the canonical main marker named. */
+/**
+ * The exact `value` bytes of the entry whose SHA-256 the canonical main marker named. Shards read
+ * together, so a busy Worker turns some away with a 5xx while others succeed seconds later. This
+ * read changes nothing: repeat it once rather than run the whole shard fresh.
+ */
 export async function fetchManifestBytes({
   endpoint,
   token,
   identity,
   expectedSha256,
   timeoutMs = 15_000,
+  retryDelayMs = 5_000 + Math.random() * 5_000,
   fetchImpl,
 }) {
   const body = encodeEnvelope({ key: manifestKey(identity), secondary_key: secondaryKey });
-  const { bytes } = await workerRequest(trimSlash(endpoint) + "/fetch", {
+  const request = {
     method: "POST",
     headers: {
       "Content-Type": "application/cbor",
@@ -280,6 +286,12 @@ export async function fetchManifestBytes({
     body,
     timeoutMs,
     fetchImpl,
+  };
+  const url = trimSlash(endpoint) + "/fetch";
+  const { bytes } = await workerRequest(url, request).catch(async (error) => {
+    if (!error.reason?.startsWith("server-error-")) throw error;
+    await NodeTimersPromises.setTimeout(retryDelayMs);
+    return workerRequest(url, request);
   });
   const response = decodeFetchResponse(bytes);
   if (response.kind !== "exact") throw new CacheFallback("miss", "association only");
@@ -644,7 +656,7 @@ function checkoutBaseSha(pull, cwd) {
       {
         cwd,
         encoding: "utf8",
-        env: { ...childEnvironment(process.env), GIT_NO_LAZY_FETCH: "1" },
+        env: { ...childEnvironment(process.env), GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
         stdio: ["ignore", "pipe", "ignore"],
       },
     );
@@ -720,7 +732,14 @@ export function freshPlan(files, reason, detail) {
 
 // The credential-bearing step loads only Node builtins and the pure case digest helper.
 // Preserve the exact bytes so the next process can repeat the integrity checks.
-export async function prepareManifest({ env, runtime, fetchImpl, allowLoopbackHttp, timeoutMs }) {
+export async function prepareManifest({
+  env,
+  runtime,
+  fetchImpl,
+  allowLoopbackHttp,
+  timeoutMs,
+  retryDelayMs,
+}) {
   try {
     const config = cacheEnvironment(env, { allowLoopbackHttp });
     if (!config.enabled) return { reason: config.reason };
@@ -739,6 +758,7 @@ export async function prepareManifest({ env, runtime, fetchImpl, allowLoopbackHt
       expectedSha256: producer.manifestSha256,
       fetchImpl,
       timeoutMs,
+      retryDelayMs,
     });
     parseManifest(bytes, producer, runtime);
     const epoch = cacheEpoch(env);

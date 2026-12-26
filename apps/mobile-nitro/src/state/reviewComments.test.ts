@@ -34,6 +34,7 @@ const storage = vi.hoisted(() => {
 });
 
 vi.mock("../connection/environmentOwnedData.ts", () => ({ clearWhenEnvironmentRemoved: () => {} }));
+vi.mock("../connection/storage.ts", () => ({ readSavedComputers: () => null }));
 vi.mock("../platform/native.ts", () => ({
   randomUUID: storage.nextUuid,
   t3Platform: () => ({
@@ -46,6 +47,9 @@ vi.mock("./registry.ts", () => ({
     return storage.registry.current;
   },
 }));
+
+// The first import compiles everything, which would count against the first test's time limit.
+await import("./reviewComments.ts");
 
 /** Imports the module as a fresh app launch would, over `raw` as the saved file. */
 async function launch(raw?: string, gate?: Promise<string | undefined>) {

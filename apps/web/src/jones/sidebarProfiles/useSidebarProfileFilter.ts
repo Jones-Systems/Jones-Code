@@ -5,6 +5,7 @@ import type {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
+import { countCurrentThreads } from "../threadStatusFilter/model";
 import { useThreadStatusSelection } from "../threadStatusFilter/useThreadStatusFilter";
 import {
   draftIdsInProfile,
@@ -19,6 +20,8 @@ import { useActiveSidebarProfile, useSidebarProfiles } from "./state";
 export function useSidebarProfileFilter(input: {
   /** Threads the other sidebar filters allow, before any status filter. */
   readonly roster: readonly EnvironmentThreadShell[];
+  /** The roster plus threads a snoozed Workstream hides, for the total count. */
+  readonly currentRoster: readonly EnvironmentThreadShell[];
   readonly heldThreads: readonly EnvironmentThreadShell[];
   readonly excludedEnvironmentIds: ReadonlySet<string>;
   readonly workstreams: PersonalWorkstreamsState;
@@ -29,23 +32,30 @@ export function useSidebarProfileFilter(input: {
   const { roster, workstreams, visibleWorkstreams } = input;
   const profiles = useSidebarProfiles();
   const profileId = useActiveSidebarProfile()?.id ?? null;
+  const hasProfiles = profiles.profiles.length > 0;
   const draftProfiles = useComposerDraftStore(
-    useShallow((store) => draftThreadProfiles(profiles, store.draftThreadsByThreadKey)),
+    useShallow((store) =>
+      hasProfiles
+        ? draftThreadProfiles(profiles, store.draftThreadsByThreadKey)
+        : NO_DRAFT_PROFILES,
+    ),
   );
   const profileOf = (thread: EnvironmentThreadShell) =>
     listedThreadProfileId(profiles, workstreams, draftProfiles, thread);
-  const hasProfiles = profiles.profiles.length > 0;
   const markRoster = hasProfiles ? roster : NO_THREADS;
   const input_ = useThreadStatusSelection(markRoster, "input", "current", input.now);
   const done = useThreadStatusSelection(markRoster, "done", "current", input.now);
   // A string, so the footer only renders again when a mark changes and not on every thread event.
-  const marksKey = JSON.stringify(profileMarks(profileOf, input_.threads, done.threads));
+  const marksKey = hasProfiles
+    ? JSON.stringify(profileMarks(profileOf, input_.threads, done.threads))
+    : "{}";
 
   if (profileId === null)
     return {
       profileId,
       marksKey,
       threads: roster,
+      currentThreadCount: countCurrentThreads(input.currentRoster),
       visibleWorkstreams,
       snoozedWorkstreams: input.snoozedWorkstreams,
       hiddenWorkstreamIds: NO_IDS,
@@ -57,6 +67,9 @@ export function useSidebarProfileFilter(input: {
     profileId,
     marksKey,
     threads: roster.filter((thread) => profileOf(thread) === profileId),
+    currentThreadCount: countCurrentThreads(
+      input.currentRoster.filter((thread) => profileOf(thread) === profileId),
+    ),
     visibleWorkstreams: {
       ...visibleWorkstreams,
       workstreams: visibleWorkstreams.workstreams.filter(inProfile),
@@ -80,6 +93,7 @@ export function useSidebarProfileFilter(input: {
 
 const NO_THREADS: readonly EnvironmentThreadShell[] = [];
 const NO_IDS: ReadonlySet<string> = new Set();
+const NO_DRAFT_PROFILES: Readonly<Record<string, string>> = {};
 
 export function useDraftIdsInActiveProfile(draftIds: readonly DraftId[]): readonly DraftId[] {
   const profiles = useSidebarProfiles();

@@ -506,6 +506,7 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
         step("failed", 3, { status: "failed" }),
         step("page", 4, { output: { htmlRender: { attachmentId: "page" } } }),
         step("recording", 5, { toolName: "mcp__t3-code__preview_recording_stop" }),
+        step("download", 7, { toolName: "mcp__t3-code__preview_save_download" }),
         turnItemUpdatedEvent(`event:${id}:answer`, {
           ...makeDynamicToolItem(threadId, TurnItemId.make(`${id}/answer`), now, { ordinal: 6 }),
           type: "assistant_message",
@@ -558,7 +559,7 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
         makeRun(working, RunId.make("run:working"), now, { status: "running" }),
       ),
     ]);
-    const all = ["read", "unnamed", "failed", "page", "recording", "answer"];
+    const all = ["read", "unnamed", "failed", "page", "recording", "download", "answer"];
     const kept = all.slice(2);
     const remaining = Effect.forEach(
       ["child", "main", "side", "working", "forked", "native"],
@@ -579,6 +580,35 @@ it.effect("steps of idle threads go and everything a person reads stays", () =>
     // A file restore reads a side chat's steps, a running thread is not idle, and a live fork of a
     // deleted fork still shows the first thread's steps.
     assert.deepEqual(yield* remaining, [kept, kept, all, all, all, all]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// Jones: a saved browser download goes with its thread, like a recording.
+it.effect("deleting a thread frees the browser downloads saved to it", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:saver");
+    const own = "thread-saver-1c8a7d2f-4d2e-4a8b-8e3f-6b7c8d9e0f1a-csv";
+    const save = (id: string, ordinal: number, more: object) =>
+      turnItemUpdatedEvent(
+        `event:saver:${id}`,
+        makeDynamicToolItem(threadId, TurnItemId.make(`saver/${id}`), now, {
+          ordinal,
+          toolName: "mcp__t3-code__preview_save_download",
+          ...more,
+        }),
+      );
+    yield* ingest([
+      threadCreatedEvent("event:saver", makeFixtureThread(threadId, now)),
+      save("own", 1, { output: [{ type: "text", text: JSON.stringify({ id: own }) }] }),
+      save("other-thread", 2, { output: { id: own.replace("saver", "other") } }),
+      save("other-server", 3, {
+        toolName: "mcp__files__preview_save_download",
+        output: { id: own.replace("csv", "txt") },
+      }),
+    ]);
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    assert.deepEqual(yield* projections.getThreadAttachmentIds(threadId), [own]);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -704,14 +734,14 @@ it.effect("clients see the same thread after finished step nodes are dropped", (
         completedAt: now,
       },
     }));
-    const step = (name: string, attempt: number, ordinal: number) => {
+    const step = (name: string, attempt: number, ordinal: number, parentNodeId = root(attempt)) => {
       const nodeId = NodeId.make(`node:${name}`);
       return [
         nodeUpdatedEvent(
           `event:node:${name}`,
           makeNode(threadId, nodeId, now, {
             runId,
-            parentNodeId: root(attempt),
+            parentNodeId,
             rootNodeId: root(attempt),
             kind: "tool_call",
             status: "completed",
@@ -735,6 +765,7 @@ it.effect("clients see the same thread after finished step nodes are dropped", (
       ),
       ...step("superseded", 1, 1),
       ...step("current", 2, 2),
+      ...step("nested", 2, 3, NodeId.make("node:current")),
     ]);
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const read = Effect.map(projections.getThreadProjection(threadId), (projection) => ({
@@ -742,7 +773,7 @@ it.effect("clients see the same thread after finished step nodes are dropped", (
       nodes: projection.nodes.toSorted((left, right) => left.id.localeCompare(right.id)),
     }));
     const before = yield* read;
-    // Only the last attempt can be told from the run alone, so the superseded step keeps its node.
+    // Only the current top-level step can recover its parent from the run.
     assert.equal((yield* pruneSteps).deletedNodeCount, 1);
     assert.deepEqual(yield* read, before);
     assert.equal((yield* pruneSteps).deletedNodeCount, 0);
@@ -1674,5 +1705,81 @@ it.effect("rebuild refuses unanchored inline legacy values and leaves the rows i
     assert.isTrue(Exit.isFailure(yield* maintenance.rebuild.pipe(Effect.exit)));
     assert.equal(yield* inlinePrivateRows, 2);
     assert.equal(yield* legacySidecarRows, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+const blankPayload = {
+  "recent item event": `UPDATE orchestration_events SET payload_json = '' WHERE event_id = 'event:turn-item-compaction:command:2'`,
+  "old run event": `UPDATE orchestration_events SET payload_json = '' WHERE event_id = 'event:prune:run-running'`,
+  "event of a thread left to purge": `UPDATE orchestration_events SET payload_json = '' WHERE event_id = 'event:purge:thread:interrupted'`,
+  "purged deleted thread": `UPDATE orchestration_v2_projection_threads SET payload_json = '' WHERE thread_id = 'thread:purged'`,
+};
+
+it.effect.each(
+  Object.entries(blankPayload).flatMap(([damaged, damage]) =>
+    [false, true].map((offline) => ({ damaged, damage, offline })),
+  ),
+)("history cleanup survives a blank $damaged (offline=$offline)", ({ damage, offline }) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const prune = () => maintenance.pruneEventStore(Effect.void, { offline });
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:prune");
+    const purged = makeThread(ThreadId.make("thread:purged"), now);
+    const interrupted = makeThread(ThreadId.make("thread:interrupted"), now);
+    yield* ingest([threadCreated(makeThread(threadId, now), now)]);
+    yield* ingest([itemEvent(threadId, now, itemSpecs[0], 0)]);
+    yield* insertRunningRunUpdate(threadId);
+    yield* ingest([itemEvent(threadId, now, itemSpecs[0], 1)]);
+    yield* writeThread(purged, now);
+    yield* deleteThread(purged, now);
+    yield* maintenance.purgeDeletedThread(purged.id);
+    yield* prune();
+    yield* ingest([itemEvent(threadId, now, itemSpecs[0], 2)]);
+    // Deleted, but its own purge never ran, so the pass has to remove its content.
+    yield* writeThread(interrupted, now);
+    yield* deleteThread(interrupted, now);
+
+    yield* sql.unsafe(damage);
+    yield* TestClock.adjust("1 day");
+    assert.isAbove((yield* prune()).deletedEventCount, 0);
+    assert.equal(yield* contentRowCount(interrupted.id), 0);
+    assert.equal((yield* prune()).purgedRowCount, 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a live fork keeps its history when the deleted fork between them is damaged", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const now = yield* DateTime.now;
+    const forkOf = (id: string, source: ThreadId): OrchestrationV2AppThread => ({
+      ...makeThread(ThreadId.make(id), now),
+      forkedFrom: { type: "run", threadId: source, runId: RunId.make(`run:${source}`) },
+    });
+    const source = makeThread(ThreadId.make("thread:source"), now);
+    const middle = forkOf("thread:middle", source.id);
+    yield* writeThread(source, now);
+    yield* writeThread(middle, now);
+    yield* writeThread(forkOf("thread:leaf", middle.id), now);
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_context_transfers (
+        context_transfer_id, source_thread_id, target_thread_id, type, status, updated_at,
+        payload_json
+      ) VALUES (
+        'transfer:middle', ${source.id}, ${middle.id}, 'fork', 'consumed',
+        ${DateTime.formatIso(now)}, '{}'
+      )
+    `;
+    yield* deleteThread(source, now);
+    yield* deleteThread(middle, now);
+    yield* sql`
+      UPDATE orchestration_v2_projection_threads SET payload_json = ''
+      WHERE thread_id = ${middle.id}
+    `;
+
+    yield* maintenance.pruneEventStore();
+    assert.isAbove(yield* contentRowCount(source.id), 0);
   }).pipe(Effect.provide(layerTest)),
 );

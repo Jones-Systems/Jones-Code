@@ -1,6 +1,7 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -9,12 +10,17 @@ import { deviceDisplayLabel } from "@t3tools/contracts/jones/devicePresentation"
 import type { ProjectIconColor } from "@t3tools/contracts/project";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { usePendingSidebarThread } from "../../jones/pendingSends/sidebar";
+import { OutlinedStatusIcon, WokeAlarmIcon } from "../../jones/sidebarAppearance/ThreadStatusIcon";
+import {
+  useThreadStatusIconStyle,
+  useThreadStatusTone,
+} from "../../jones/sidebarAppearance/threadStatusIconStyle";
 import { useSidebarDevicePresentation } from "../../jones/sidebarAppearance/useSidebarDevicePresentation";
 import {
   RecentWorkstreamHoverLine,
   RecentWorkstreamLabel,
 } from "../../jones/workstreams/RecentWorkstreamLabel";
-import { useEnvironment } from "../../state/environments";
+import { environmentPresentations } from "../../state/presentation";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton, ThreadWorktreeIndicator } from "../ThreadStatusIndicators";
@@ -176,6 +182,40 @@ import { visibleClock } from "~/lib/visibleClock";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 
+interface SidebarRowDeviceSummary {
+  readonly displayLabel: string;
+  readonly label: string;
+  readonly hasCustomIcon: boolean;
+}
+
+const sidebarRowDeviceAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): SidebarRowDeviceSummary | null => {
+    const presentation = get(environmentPresentations.presentationAtom(environmentId));
+    if (presentation === null) return null;
+    return {
+      displayLabel: deviceDisplayLabel(
+        presentation.entry.target.label,
+        presentation.serverConfig?.environment.platform.machine,
+        presentation.serverConfig?.settings.deviceDisplayName,
+      ),
+      label: presentation.entry.target.label,
+      hasCustomIcon: presentation.serverConfig?.settings.environmentIcon != null,
+    };
+  }).pipe(
+    Atom.withEquality(
+      (previous: SidebarRowDeviceSummary | null, next: SidebarRowDeviceSummary | null) =>
+        previous === next ||
+        (previous !== null &&
+          next !== null &&
+          previous.displayLabel === next.displayLabel &&
+          previous.label === next.label &&
+          previous.hasCustomIcon === next.hasCustomIcon),
+    ),
+    Atom.setIdleTTL(0),
+    Atom.withLabel(`sidebar-row-device:${environmentId}`),
+  ),
+);
+
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
 // status and auth on every provider; leaving those out keeps each
 // environment's map, and every memoized row, stable across them.
@@ -264,8 +304,8 @@ function terminalProcessLabel(count: number, resolve: MessageResolver): string {
   );
 }
 
-// The compact provider's account tab ring reaches past the icon's right edge, and the tab hangs
-// below it. A clipped line ending in it keeps room past its right edge without moving its items.
+// The compact provider's instance badge hangs 0.1875rem past the icon's right and bottom edges.
+// A clipped line ending in it keeps that much room past its right edge without moving its items.
 const LINE_BADGE_ROOM_CLASS_NAME = "-mr-0.75 pr-0.75";
 const DIMMED_PROJECT_ICON_CLASS_NAME =
   "opacity-40 grayscale group-focus-within/sidebar-row:opacity-100 group-focus-within/sidebar-row:grayscale-0 group-hover/sidebar-row:opacity-100 group-hover/sidebar-row:grayscale-0";
@@ -506,6 +546,7 @@ function SnoozeMenuButton(props: {
   const { open, onOpenChange, onSnooze, timestampFormat, environmentId, onDismissWoke } = props;
   const gt = useGT();
   const messages = useMessages();
+  const wokeTone = useThreadStatusTone("woke", "text-info-foreground");
   const presets = open
     ? // oxlint-disable-next-line react/purity -- Presets are resolved only while the menu is open, so each opening reads a fresh time.
       resolveSnoozePresets(new Date(), timestampFormat, environmentId, messages)
@@ -524,9 +565,7 @@ function SnoozeMenuButton(props: {
                 onDoubleClick={(event) => event.stopPropagation()}
                 className={cn(
                   "inline-flex h-full cursor-pointer items-center gap-0.5 rounded-md bg-transparent px-1.5 text-xs",
-                  onDismissWoke
-                    ? "text-info-foreground"
-                    : "text-muted-foreground hover:text-foreground",
+                  onDismissWoke ? wokeTone : "text-muted-foreground hover:text-foreground",
                 )}
               />
             }
@@ -534,11 +573,7 @@ function SnoozeMenuButton(props: {
         }
         label={onDismissWoke ? gt`Woke from snooze` : <T>Snooze thread</T>}
       >
-        {onDismissWoke ? (
-          <AlarmClockFilledIcon className="size-3" />
-        ) : (
-          <ClockIcon className="size-3" />
-        )}
+        {onDismissWoke ? <WokeAlarmIcon /> : <ClockIcon className="size-3" />}
       </SharedTooltipTrigger>
       {/* The popup is portaled but its pointer events still bubble to the sortable row in React. */}
       <MenuPopup side="bottom" align="end" onPointerDown={(event) => event.stopPropagation()}>
@@ -726,7 +761,7 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
   ),
 };
 
-const TOP_STATUS_ICONS = {
+export const TOP_STATUS_ICONS = {
   connection: UnplugIcon,
   working: CircleDashedIcon,
   waiting: CircleDotDashedIcon,
@@ -741,8 +776,12 @@ const TOP_STATUS_ICONS = {
 
 export function TopStatusIcon(props: {
   icon: keyof typeof TOP_STATUS_ICONS;
+  /** The icon sits in a card's status line. */
+  statusLine?: boolean | undefined;
   className?: string | undefined;
 }) {
+  const style = useThreadStatusIconStyle();
+  if (style === "outlined") return <OutlinedStatusIcon {...props} />;
   const Icon = TOP_STATUS_ICONS[props.icon];
   // Icons center on the line box; Inter's caps sit half a pixel above its middle.
   return (
@@ -874,6 +913,7 @@ export function ThreadTopStatusLabel(props: {
   thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime">;
 }) {
   const { topStatus, status, thread } = props;
+  const tone = useThreadStatusTone(topStatus.icon, topStatus.className);
   const durationStart =
     status === "preparing" || status === "working"
       ? resolveWorkingStartedAt(thread)
@@ -881,8 +921,8 @@ export function ThreadTopStatusLabel(props: {
         ? (thread.latestRun?.completedAt ?? null)
         : null;
   return (
-    <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
-      <TopStatusIcon icon={topStatus.icon} />
+    <span className={cn("inline-flex items-center gap-1 font-medium", tone)}>
+      <TopStatusIcon icon={topStatus.icon} statusLine />
       {/* Not a live region: a collapsed sidebar is inert, so
           BackgroundThreadAnnouncer and the open thread's
           timeline speak status changes instead. */}
@@ -1157,6 +1197,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isSelected,
   });
   const isWokeStatus = topStatus?.icon === "woke";
+  const topStatusTone = useThreadStatusTone(topStatus?.icon, topStatus?.className);
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -1178,12 +1219,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? getTriggerDisplayModelName(selectedModel, providerEntry?.driverKind)
     : formatModelSlugName(thread.modelSelection.model);
 
-  const device = useEnvironment(thread.environmentId);
+  const device = useAtomValue(sidebarRowDeviceAtom(thread.environmentId));
   const showDevice = device !== null || props.environmentLabel !== null;
   const deviceLabel =
     device?.displayLabel ??
     deviceDisplayLabel(props.environmentLabel ?? "Unknown environment", props.environmentMachine);
-  const iconOverridden = device?.serverConfig?.settings.environmentIcon != null;
+  const iconOverridden = device?.hasCustomIcon ?? false;
   const devicePresentation = useSidebarDevicePresentation({
     environmentId: thread.environmentId,
     label: device?.label ?? props.environmentLabel,
@@ -1707,8 +1748,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {environmentIcon}
       </SharedTooltipTrigger>
     );
+    const worktreePath = props.project?.isScratch
+      ? null
+      : checkoutThread.worktreePath?.trim() || null;
     // A worktree's own icon names its branch too, so icon only keeps it for worktree threads.
-    const compactBranch = checkoutThread.worktreePath?.trim() ? (
+    const compactBranch = worktreePath ? (
       <ThreadWorktreeIndicator thread={checkoutThread} />
     ) : checkoutThread.branch ? (
       <SharedTooltipTrigger
@@ -1725,9 +1769,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
       </SharedTooltipTrigger>
     ) : null;
-    const worktreeIndicator = <ThreadWorktreeIndicator thread={checkoutThread} />;
-    const branchName = checkoutThread.branch ? (
-      <MiddleTruncate value={checkoutThread.branch} showTitle={false} />
+    const worktreeIndicator = worktreePath ? (
+      <ThreadWorktreeIndicator thread={checkoutThread} />
+    ) : null;
+    const branchLabel =
+      checkoutThread.branch ||
+      (worktreePath
+        ? visibleGitStatus?.isRepo === false
+          ? formatWorktreePathForDisplay(worktreePath)
+          : gt`Detached HEAD`
+        : null);
+    const branchName = branchLabel ? (
+      <MiddleTruncate value={branchLabel} showTitle={false} />
     ) : null;
     const providerIcon = (
       <SidebarProviderStack
@@ -1807,7 +1860,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           );
         }
         case "branch":
-          if (!checkoutThread.branch) return null;
+          if (!checkoutThread.branch && !worktreePath) return null;
           return token.form === "compact" ? (
             compactBranch
           ) : (
@@ -2299,7 +2352,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     <span
                       className={cn(
                         "inline-flex items-center gap-1 text-xs font-medium",
-                        topStatus.className,
+                        topStatusTone,
                       )}
                     >
                       <TopStatusIcon icon={topStatus.icon} />

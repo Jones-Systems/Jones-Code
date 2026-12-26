@@ -14,6 +14,7 @@ import {
   probeAccount,
   readVerifiedResetCredits,
   stillSignedInTo,
+  type ClaudeCompanionUsage,
   type ClaudeProbeAccount,
   type ClaudeProbeIdentity,
 } from "./claudeUsageProbe.ts";
@@ -54,7 +55,7 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
     }));
 
     const check = Effect.fn("ClaudeFullCapabilitiesProbe.check")(function* <
-      A extends Pick<ServerProvider, "auth">,
+      A extends Pick<ServerProvider, "auth" | "usageLimits">,
       R,
     >(
       forceFresh: boolean,
@@ -73,6 +74,19 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
       let discard = false;
       let missed = false;
       let names: ClaudeScopedLimitNames | undefined;
+      let companion: ClaudeCompanionUsage | undefined;
+      // Applied after the capabilities cache, which keeps only what this sign-in reported itself.
+      const withCompanionUsage = Effect.fnUntraced(function* (
+        capabilities: ClaudeCapabilitiesProbe,
+        reported = capabilities,
+      ) {
+        companion = yield* input.readCompanionUsage?.(reported) ?? Effect.undefined;
+        if (!companion) return capabilities;
+        const { usage: _usage, usageCheckedAt: _checkedAt, ...rest } = capabilities;
+        return "usage" in companion
+          ? { ...rest, usage: companion.usage, usageCheckedAt: companion.usageCheckedAt }
+          : rest;
+      });
       const status = yield* checkStatus({
         capabilities: Effect.gen(function* () {
           const key = `${input.cacheKey}\0${allowed}`;
@@ -87,7 +101,7 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
                 fresh.account.workspaceId === organizationBefore))
           ) {
             selected = fresh;
-            return selected.capabilities;
+            return yield* withCompanionUsage(selected.capabilities);
           }
           const result = yield* input.probeCapabilities.pipe(Effect.result);
           if (Result.isFailure(result)) {
@@ -103,7 +117,7 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
             }
             const { usage: _usage, ...capabilities } = lastGood.capabilities;
             selected = { ...lastGood, capabilities };
-            return capabilities;
+            return yield* withCompanionUsage(capabilities, lastGood.capabilities);
           }
           const account = probeAccount(result.success, organizationBefore, allowSavedOAuth);
           if (!(yield* stillSignedInTo(account, input))) {
@@ -116,10 +130,10 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
             : probed;
           selected = { key, account, capabilities };
           freshProbe = true;
-          return capabilities;
+          return yield* withCompanionUsage(capabilities);
         }),
         resetCredits: Effect.fnUntraced(function* (version: string) {
-          if (selected === undefined) return undefined;
+          if (selected === undefined || companion) return undefined;
           const credits = yield* readVerifiedResetCredits(selected.account, input, version, true);
           if (credits === accountChanged) return yield* Effect.fail(accountChanged);
           return credits;
@@ -130,7 +144,13 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
       }).pipe(Effect.result);
 
       if (Result.isFailure(status) || discard) return undefined;
-      const snapshot = status.success;
+      const snapshot =
+        companion && "unavailable" in companion && status.success.usageLimits?.unavailable
+          ? {
+              ...status.success,
+              usageLimits: { ...status.success.usageLimits, unavailable: companion.unavailable },
+            }
+          : status.success;
       const verified =
         freshProbe && snapshot.auth.status === "authenticated" ? selected : undefined;
       const recordModels = verified
@@ -173,7 +193,9 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
         onCommit,
         usageScope:
           selected && snapshot.auth.status === "authenticated"
-            ? claudeUsageScope(selected.account, snapshot.auth.email)
+            ? companion?.usageScope !== undefined
+              ? companion.usageScope
+              : claudeUsageScope(selected.account, snapshot.auth.email)
             : null,
       };
     });

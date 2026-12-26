@@ -10,7 +10,8 @@ const MAX_ID_LENGTH = 128;
  * Checklist results carry the whole checklist and an index of the thread's checklists, which
  * outgrow the generic result budget; reading the card marker needs the full result.
  */
-const CHECKLIST_RESULT_BYTES = 512 * 1024;
+// 200 items can carry 4,000 detail characters each, plus notes and JSON escaping.
+const CHECKLIST_RESULT_BYTES = 8 * 1024 * 1024;
 
 export function threadChecklistResultBudget(tool: string | null): number | undefined {
   return tool !== null && CHECKLIST_CARD_TOOLS.has(tool) ? CHECKLIST_RESULT_BYTES : undefined;

@@ -172,6 +172,8 @@ export function prewarmVoiceDestination(prepared: PreparedConnection, canStart: 
 
 function environmentTranscriber(
   prepared: PreparedConnection,
+  /** The granted environment's connection now; a recording can outlive the one it began on. */
+  current: () => PreparedConnection | null,
   canSend: () => boolean,
   cloud?: CloudDestination,
 ) {
@@ -210,28 +212,30 @@ function environmentTranscriber(
     },
     readM4a: useM4a ? (uri) => new File(uri).bytes() : undefined,
     decode: decodeRecording,
-    upload: async (pcm, signal) =>
-      (
-        await runSpeech(
-          provider
-            ? transcribeCloudPcm(
-                prepared,
-                provider,
-                pcm,
-                DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-                canSend,
-                model,
-              )
-            : transcribeEnvironmentPcm(
-                prepared,
-                pcm,
-                DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
-                canSend,
-              ),
-          signal,
-          canSend,
-        )
-      ).text,
+    upload: async (pcm, signal) => {
+      const live = current();
+      if (!live) {
+        throw new VoiceTranscriptionError({
+          code: "unavailable",
+          ...translatableMessage(msg("The environment is not connected.")),
+        });
+      }
+      const { text } = await runSpeech(
+        provider
+          ? transcribeCloudPcm(
+              live,
+              provider,
+              pcm,
+              DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+              canSend,
+              model,
+            )
+          : transcribeEnvironmentPcm(live, pcm, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, canSend),
+        signal,
+        canSend,
+      );
+      return text;
+    },
   });
 }
 
@@ -288,7 +292,8 @@ export const voiceRouteAtom = Atom.make((get) => {
       connection &&
       environmentTranscriber(
         connection,
-        () => registry.get(voiceGrantAtom) === grant && registry.get(connectionAtom) === connection,
+        () => registry.get(connectionAtom),
+        () => registry.get(voiceGrantAtom) === grant,
         cloud,
       ),
   };

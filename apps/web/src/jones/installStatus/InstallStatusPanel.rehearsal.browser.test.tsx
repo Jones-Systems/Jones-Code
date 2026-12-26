@@ -7,6 +7,7 @@ import type {
   JonesInstallPlanResult,
   JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
+import { isSettledOperationReceipt } from "@t3tools/client-runtime/jones/install-plan";
 import { JonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
 import { render, type Screen } from "../../../test/render";
 import { InstallStatusPanel } from "./InstallStatusPanel";
@@ -382,12 +383,10 @@ async function installFollower(world: World, label: string, recovery?: "Clone") 
   // A follower that reports its recovery policy asks the reader to choose one.
   if (recovery !== undefined)
     await world.screen.getByRole("button", { name: recovery, exact: true }).click();
-  await world.until(
-    `${label} installs the target`,
-    () =>
-      phaseOf(world, label, "install") !== undefined &&
-      phaseOf(world, label, "install") !== "running",
-  );
+  await world.until(`${label} installs the target`, () => {
+    const receipt = receiptOf(world, label, "install");
+    return receipt !== undefined && isSettledOperationReceipt(receipt);
+  });
   await click(world, "Back to all devices");
 }
 
@@ -582,10 +581,9 @@ describe("Install status rehearsal over the L1 fleet", () => {
     });
   });
 
-  // Sticking point: the plan's exact download for the ahead host is refused with
-  // `admission-route-changed`, and the row reads "Didn't update · Download request did not start"
-  // with a Retry download action. This fails until the panel renders that host as waiting.
-  it.fails("renders an ahead follower in a plan as waiting, not as a failed download", async () => {
+  // The host refuses the plan's older download with `admission-route-changed`. That is correct
+  // waiting, not a failure to retry.
+  it("renders an ahead follower in a plan as waiting, not as a failed download", async () => {
     await using world = await rehearse(["Test"]);
     await world.effect({ kind: "arm-follower-runs-newer", label: "Test" });
     await rollOutLaptop(world, ["Test"]);
@@ -594,7 +592,8 @@ describe("Install status rehearsal over the L1 fleet", () => {
       () => device(world, "Test")?.operations.some((o) => o.directive?.kind === "applied") === true,
     );
     await aheadFollowerSettled(world);
-    expect(rowStatus(world, "Test")).not.toBe("Didn't update");
+    expect(rowStatus(world, "Test")).toBe("Waiting");
+    expect(rowText(world, "Test")).toBe("Already on a newer build than this plan");
     expect(buttonNames(world)).not.toContain("Retry download");
   });
 });

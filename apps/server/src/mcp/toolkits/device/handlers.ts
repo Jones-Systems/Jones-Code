@@ -17,6 +17,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
 import * as AgentDeviceInteraction from "../../../device/AgentDeviceInteraction.ts";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -342,7 +343,12 @@ const handlers = {
     Effect.gen(function* () {
       const scope = yield* requireDeviceAccess;
       const devices = yield* DeviceService.DeviceService;
-      const state = yield* devices.list;
+      const known = yield* devices.state;
+      // open checks the device itself; list only to find it, as listing waits on every host.
+      const listed = known.devices.some(
+        (device) => device.id === input.deviceId && device.hostId === input.hostId,
+      );
+      const state = listed ? known : yield* devices.list;
       if (state.hostStatus === "disabled") {
         return yield* new DeviceToolUnavailableError({
           reason:
@@ -368,7 +374,10 @@ const handlers = {
             deviceId: target.id,
             platform: target.platform,
           },
-          { workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId) },
+          {
+            workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId),
+            failureScope: yield* Scope.Scope,
+          },
         )
         .pipe(
           Effect.mapError((error) =>
@@ -429,7 +438,7 @@ const handlers = {
           ),
         ].join("\n"),
       };
-    }).pipe(Effect.mapError(toolError)),
+    }).pipe(Effect.scoped, Effect.mapError(toolError)),
   ),
   device_open_app: McpToolAccess.actsAsCaller((input) =>
     mutateDevice(input, { kind: "open", appId: input.appId, relaunch: input.relaunch }),
@@ -484,11 +493,12 @@ const handlers = {
           : yield* devices
               .locateSession({ threadId: scope.thread.threadId, deviceId, hostId: inputHostId })
               .pipe(mapLocateErrors);
-      const hostId = Option.isSome(open) ? open.value.hostId : inputHostId;
+      // An emulator can be named by its AVD; its session and input fence use the booted id.
+      const target = Option.getOrElse(open, () => ({ hostId: inputHostId, deviceId }));
       yield* AgentDeviceInteraction.close({
         threadId: scope.thread.threadId,
-        ...(hostId === undefined ? {} : { hostId }),
-        ...(deviceId === undefined ? {} : { deviceId }),
+        ...(target.hostId === undefined ? {} : { hostId: target.hostId }),
+        ...(target.deviceId === undefined ? {} : { deviceId: target.deviceId }),
         ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
       });
       return {};

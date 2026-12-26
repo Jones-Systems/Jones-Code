@@ -77,7 +77,10 @@ export const installNotificationBadge = Effect.fn("desktop.ipc.installNotificati
       }),
     );
     yield* app.on("browser-window-focus", clear);
-    yield* app.on("before-quit", clear);
+    // The lifecycle listener runs first. A quit it refuses leaves the app open with its unread work.
+    yield* app.on("before-quit", (event: Electron.Event) => {
+      if (!event.defaultPrevented) clear();
+    });
     yield* Effect.addFinalizer(() => Effect.sync(clear));
   },
 );

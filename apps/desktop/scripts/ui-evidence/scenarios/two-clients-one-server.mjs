@@ -6,7 +6,7 @@ const staged = new URL(import.meta.url).pathname.endsWith("/harness/scenario.mjs
 const { pairNodeClient } = await import(
   staged ? "./support/node-client.mjs" : "../support/node-client.mjs"
 );
-const { waitForRowToSettle } = await import(
+const { readSavedSnapshot, waitForRowToSettle } = await import(
   staged ? "./support/native-ui.mjs" : "../support/native-ui.mjs"
 );
 
@@ -247,7 +247,13 @@ export default async function twoClientsOneServer(ctx) {
         JSON.stringify(client.snapshot) === JSON.stringify(cached),
         "Disconnected B has not observed A's newer title",
       );
-      const authoritative = metadataBytes(await ctx.readSnapshot(), fixture);
+      const saved = await readSavedSnapshot(ctx.readSnapshot, ({ threads }) =>
+        threads.some(
+          (thread) => thread.id === fixture.threadId && thread.title === fixture.offlineTitle,
+        ),
+      );
+      ctx.fixture.offlineRenameSaveWaitMs = saved.waitedMs;
+      const authoritative = metadataBytes(saved.snapshot, fixture);
       await client.connect();
       assertProjection(client.snapshot, fixture, fixture.offlineTitle, true, ctx.assert);
       ctx.assert(

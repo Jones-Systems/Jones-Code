@@ -51,6 +51,7 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProviderRuntimeRecovery from "./orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
+import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
@@ -540,6 +541,19 @@ const startEffectWorkerWithRelay = Effect.fn("ServerRuntimeStartup.startEffectWo
   },
 );
 
+/**
+ * Jones: a question notice its thread refused stays refused, because every later attempt replays
+ * the stored receipt. The saved row stays, but it must not stop this start and every one after it.
+ */
+export const recoverTaskQuestions = <E, R>(recovery: Effect.Effect<void, E, R>) =>
+  runStartupPhase("orchestration-v2.remote-task-questions.recover", recovery).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("A linked task's saved question could not be delivered. It stays saved.", {
+        cause,
+      }),
+    ),
+  );
+
 export const runOrderedV2StartupPhases = Effect.fn(
   "serverRuntimeStartup.runOrderedV2StartupPhases",
 )(function* <
@@ -615,6 +629,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const legacyV1ThreadImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const devices = yield* DeviceService.DeviceService;
   const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
@@ -789,38 +804,43 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         "orchestration-v2.planned-update-queues.recover",
         orchestrator.recoverPlannedUpdateQueues,
       ),
-      recoverRemoteTaskQuestions: runStartupPhase(
-        "orchestration-v2.remote-task-questions.recover",
-        orchestrator.recoverRemoteTaskQuestions,
-      ),
+      recoverRemoteTaskQuestions: recoverTaskQuestions(orchestrator.recoverRemoteTaskQuestions),
+      // Recovery can rebind a thread to the folder it was launched with, and the worker starts turns.
       startEffectWorker: runStartupPhase(
-        "orchestration-v2.effect-worker.start",
-        startEffectWorkerWithRelay({
-          runWorker: EffectWorker.runDaemon,
-          startRelay: agentAwarenessRelay
-            .start()
-            .pipe(
-              Effect.andThen(
-                Option.isSome(dispatcher)
-                  ? forkParked(dispatcher.value.observeRuns).pipe(
-                      Effect.andThen(
-                        forkParked(
-                          serverEnvironment.getEnvironmentId.pipe(
-                            Effect.flatMap((environmentId) =>
-                              dispatcher.value.observeDegradation(
-                                environmentId,
-                                agentAwarenessRelay.publishDispatcherDegradation,
+        "projects.relocate-scratch",
+        managedFolders.relocateScratchProject,
+      ).pipe(
+        Effect.andThen(
+          runStartupPhase(
+            "orchestration-v2.effect-worker.start",
+            startEffectWorkerWithRelay({
+              runWorker: EffectWorker.runDaemon,
+              startRelay: agentAwarenessRelay
+                .start()
+                .pipe(
+                  Effect.andThen(
+                    Option.isSome(dispatcher)
+                      ? forkParked(dispatcher.value.observeRuns).pipe(
+                          Effect.andThen(
+                            forkParked(
+                              serverEnvironment.getEnvironmentId.pipe(
+                                Effect.flatMap((environmentId) =>
+                                  dispatcher.value.observeDegradation(
+                                    environmentId,
+                                    agentAwarenessRelay.publishDispatcherDegradation,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                    )
-                  : Effect.void,
-              ),
-            ),
-          workerFiberRef: effectWorkerFiber,
-        }),
+                        )
+                      : Effect.void,
+                  ),
+                ),
+              workerFiberRef: effectWorkerFiber,
+            }),
+          ),
+        ),
       ),
       autoBootstrap: (serverConfig.autoBootstrapProjectFromCwd
         ? runStartupPhase(
@@ -841,27 +861,14 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     const repoFreshness = yield* Effect.serviceOption(RepoFreshness.RepoFreshness);
     const autoPullRoots: AutoPullPacing["roots"] = new Map();
     const autoPullEnabledProjects = Effect.gen(function* () {
+      if (Option.isSome(repoFreshness)) return yield* repoFreshness.value.pullDueProjects;
       const projects = yield* projectStore.listShells();
       const settings = yield* serverSettings.getSettings;
-      if (Option.isNone(repoFreshness)) {
-        const interval = yield* automaticFetchInterval;
-        return yield* autoPullProjects(projects, settings, {
-          interval: Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
-          roots: autoPullRoots,
-        });
-      }
-      yield* Effect.forEach(
-        projects.filter(
-          (project) =>
-            project.archivedAt == null &&
-            resolveProjectSettings(settings, project.id).settings.defaultAutoPull,
-        ),
-        ({ id, workspaceRoot }) =>
-          repoFreshness.value
-            .refresh(id, { automaticPullRoot: workspaceRoot })
-            .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true)),
-        { concurrency: 2, discard: true },
-      );
+      const interval = yield* automaticFetchInterval;
+      return yield* autoPullProjects(projects, settings, {
+        interval: Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
+        roots: autoPullRoots,
+      });
     }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to load projects for automatic pull", { cause }),

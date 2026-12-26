@@ -18,9 +18,13 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as ServerConfig from "../../config.ts";
+import * as Sqlite from "../../persistence/Sqlite.ts";
+import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import Migration from "../persistence/Migrations/139_JonesConversationWorkspace.ts";
+import { readerPoolOptions } from "../serverParallelism/persistenceOptions.ts";
 import WorktreeLookupIndex from "../../persistence/Migrations/142_ThreadWorktreeLookupIndex.ts";
+import { describeBackgroundBlocker } from "./backgroundBlocker.ts";
 import * as Policy from "./ConversationPolicy.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -43,6 +47,54 @@ const git = (cwd: string, ...args: string[]) =>
       env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     },
   ).trim();
+
+it.effect(
+  "routes standalone conversation lookups to SQLite readers and sees uncommitted bindings",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const service = yield* Policy.ConversationPolicy;
+      const binding = {
+        threadId: "conversation",
+        ownerThreadId: "conversation",
+        projectId: "project",
+        path: "/synthetic/conversation",
+        device: "1",
+        inode: "2",
+        commonDirectory: "/synthetic/repo/.git",
+        commit: "commit",
+        baseRef: "main",
+        state: "conversation",
+      } satisfies Policy.Binding;
+      const { queries, trace } = traceSqlRouting();
+      assert.isNull(yield* service.lookup(binding.threadId).pipe(trace));
+      assert.deepEqual(
+        queries.map((row) => row.connection),
+        ["reader"],
+      );
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO jones_conversation_bindings(thread_id,binding)
+          VALUES (${binding.threadId},${JSON.stringify(binding)})`;
+          assert.deepEqual(yield* service.lookup(binding.threadId), binding);
+        }),
+      );
+    }).pipe(
+      Effect.provide(
+        Policy.layer.pipe(
+          Layer.provideMerge(
+            Layer.unwrap(
+              Effect.map(ServerConfig.ServerConfig, ({ dbPath }) =>
+                Sqlite.layerFromPath(dbPath, readerPoolOptions(2)),
+              ),
+            ),
+          ),
+          Layer.provide(ServerConfig.layerTest("/synthetic", { prefix: "conversation-reads-" })),
+          Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
 
 it.effect("lists registered checkouts from the worktree index without scanning threads", () =>
   Effect.gen(function* () {
@@ -288,3 +340,69 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+type BlockerInput = Parameters<typeof describeBackgroundBlocker>[0];
+const privateText = "PRIVATE prompt or command";
+
+const describeBlocker = (input: {
+  readonly tasks?: ReadonlyArray<object>;
+  readonly subagents?: ReadonlyArray<object>;
+  readonly turnItems?: ReadonlyArray<object>;
+}) =>
+  describeBackgroundBlocker({
+    session: { id: "session:1", providerInstanceId: "claudeAgent" },
+    providerThreads: [
+      { id: "owner", providerSessionId: "session:1", pendingBackgroundTasks: input.tasks ?? [] },
+      {
+        id: "other",
+        providerSessionId: "session:2",
+        pendingBackgroundTasks: [{ taskId: "elsewhere", kind: "command" }],
+      },
+    ],
+    subagents: input.subagents ?? [],
+    turnItems: input.turnItems ?? [],
+  } as unknown as BlockerInput);
+
+const nativeSubagent = {
+  origin: "provider_native",
+  providerThreadId: "owner",
+  prompt: privateText,
+};
+
+it("names the tasks and native subagents that hold the session", () => {
+  assert.equal(
+    describeBlocker({
+      tasks: [{ taskId: "b12", kind: "command", description: privateText }],
+      subagents: [
+        { ...nativeSubagent, id: "node:1", nativeTaskRef: { nativeId: "agent-7" } },
+        { ...nativeSubagent, id: "node:2", nativeTaskRef: null, origin: "app_owned" },
+        { ...nativeSubagent, id: "node:3", nativeTaskRef: null, providerThreadId: "other" },
+      ],
+    }),
+    "Blocked by session session:1 (claudeAgent): command b12, subagent agent-7.",
+  );
+});
+
+it("falls back to a running command, then to the session alone", () => {
+  assert.equal(
+    describeBlocker({
+      turnItems: [
+        { id: "item:1", providerThreadId: "owner", input: privateText },
+        { id: "item:2", providerThreadId: "other", input: privateText },
+      ],
+    }),
+    "Blocked by session session:1 (claudeAgent): command item:1.",
+  );
+  assert.equal(
+    describeBlocker({}),
+    "Blocked by session session:1 (claudeAgent). It lists no task, so it may hold a scheduled wakeup or a result it has not delivered.",
+  );
+});
+
+it("bounds the list and hides an ID that is not a plain identifier", () => {
+  const tasks = ["a", "b", privateText, "d", "e"].map((taskId) => ({ taskId, kind: "monitor" }));
+  assert.equal(
+    describeBlocker({ tasks }),
+    "Blocked by session session:1 (claudeAgent): monitor a, monitor b, an unnamed monitor and 2 more.",
+  );
+});

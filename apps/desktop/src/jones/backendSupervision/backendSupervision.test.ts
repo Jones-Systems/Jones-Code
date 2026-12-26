@@ -20,7 +20,6 @@ const base = {
   readinessWindowMs: WINDOW_MS,
   restartAttempt: 0,
   restartLimit: 3,
-  restartable: true,
 };
 
 describe("decideReadinessFailure", () => {
@@ -46,13 +45,6 @@ describe("decideReadinessFailure", () => {
     expect(
       decideReadinessFailure({ ...base, lastMigrationActivityMs: base.nowMs - 10_000 }),
     ).toEqual(working);
-  });
-
-  it("reports without restarting a run the manager cannot restart", () => {
-    expect(decideReadinessFailure({ ...base, restartable: false })).toEqual({
-      _tag: "ReportAndWait",
-      report: READINESS_TIMEOUT_REPORT,
-    });
   });
 
   it("waits for a migration that is still making progress", () => {

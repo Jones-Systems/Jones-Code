@@ -177,6 +177,13 @@ const compiledIs2 = Schema.is(GoalContinuityContract.ContinuityRequest);
 const compiledIs3 = Schema.is(GoalContinuityContract.ContinuityRecoveryTransition);
 const compiledIs4 = Schema.is(GoalContinuityContract.ContinuityDeliveryEvidence);
 
+/** A goal that ended cleanly asks nothing more of its thread. A detached one still needs its owner,
+ * and abandoning a goal keeps the effect it could not confirm. */
+const endedCleanly = ({ snapshot }: Store.ContinuityRecord) =>
+  (snapshot.status === "complete" || snapshot.status === "abandoned") &&
+  snapshot.attachment.state === "attached" &&
+  snapshot.unresolvedEffect === null;
+
 const make = Effect.gen(function* () {
   const store = yield* Store.GoalContinuityStore;
   const callers = new WeakSet<ContinuityCaller>();
@@ -534,7 +541,7 @@ const make = Effect.gen(function* () {
         // History wins even when the current pointer is detached, replaced or absent.
         if (gate.outcome === "hold")
           return { outcome: "hold", reason: gate.reason, gate, current } as const;
-        if (record === null) return { outcome: "absent", gate } as const;
+        if (record === null || endedCleanly(record)) return { outcome: "absent", gate } as const;
         yield* store.validateBinding(record.snapshot.owner);
         if (record.snapshot.attachment.state === "detached")
           return { outcome: "hold", reason: "detached", gate, current } as const;
@@ -961,7 +968,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const owner = ownerOf(boundary.witness);
           const record = yield* store.current(owner.environmentId, owner.threadId);
-          if (record === null) {
+          if (record === null || endedCleanly(record)) {
             const gate = yield* gateFor(owner);
             return gate.outcome === "hold"
               ? refused(gate.reason)
@@ -1105,7 +1112,7 @@ const make = Effect.gen(function* () {
         const owner = ownerOf(boundary.witness);
         const record = yield* store.current(owner.environmentId, owner.threadId);
         const gate = yield* gateFor(owner);
-        if (record === null)
+        if (record === null || endedCleanly(record))
           return gate.outcome === "hold"
             ? ({ outcome: "hold", reason: gate.reason } as const)
             : ({ outcome: "absent" } as const);
@@ -1416,6 +1423,51 @@ const make = Effect.gen(function* () {
           : (requirement.current?.owner ?? null),
     };
   });
+  // Before this service can issue permits, retire receipts from the previous
+  // runtime that never reached the durable send boundary.
+  yield* store
+    .transaction(
+      Effect.gen(function* () {
+        for (const candidate of yield* store.undispatchedDeliveries) {
+          const found = yield* delivery(candidate, candidate.id);
+          if (
+            found === null ||
+            (found.receipt.phase !== "pending" && found.receipt.phase !== "prepared")
+          )
+            continue;
+          if (found.receipt.events.some((event) => event.permit !== null))
+            return yield* fail("corrupt_snapshot");
+          const owner = found.receipt.identity.originalOwner;
+          const deliveryRevision = yield* counter(found.receipt.deliveryRevision);
+          const fenceRevision = yield* advanceFence(owner);
+          const eventId = NodeCrypto.randomUUID();
+          yield* appendPhase(
+            found,
+            found.receipt,
+            {
+              eventId,
+              deliveryRevision,
+              fenceRevision,
+              phase: "not_sent",
+              transition: null,
+              permit: null,
+              evidence: {
+                outcome: "not_sent",
+                proof: { type: "dispatch_precluded", revocationRef: eventId },
+              },
+            },
+            false,
+          );
+        }
+      }),
+    )
+    .pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not clear unfinished goal recovery deliveries", {
+          reason: error.reason,
+        }),
+      ),
+    );
   return GoalContinuity.of({
     authorize,
     execute,

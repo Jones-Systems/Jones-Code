@@ -179,7 +179,10 @@ export interface PoolUpdateMutation {
   readonly consecutiveFailures?: number | undefined;
   readonly breakerReason?: string | null | undefined;
   readonly breakerTripCount?: number | undefined;
-  readonly releaseQuarantined?: boolean | undefined;
+  /** Frees this slot if the leaf of this generation is still quarantined in it. */
+  readonly releaseQuarantined?:
+    | { readonly slotIndex: number; readonly generation: number }
+    | undefined;
   readonly events?: ReadonlyArray<SlotPoolEventRecord> | undefined;
   readonly now: IsoDateTime;
 }
@@ -713,7 +716,8 @@ const make = Effect.gen(function* () {
             }
           }
 
-          if (mutation.releaseQuarantined === true) {
+          if (mutation.releaseQuarantined !== undefined) {
+            const { slotIndex, generation } = mutation.releaseQuarantined;
             yield* sql`UPDATE jones_slot_pool_slots
               SET state = 'EMPTY',
                   task_id = NULL,
@@ -721,7 +725,8 @@ const make = Effect.gen(function* () {
                   child_run_id = NULL,
                   last_error = NULL,
                   updated_at = ${mutation.now}
-              WHERE pool_id = ${mutation.poolId} AND state = 'QUARANTINED'`;
+              WHERE pool_id = ${mutation.poolId} AND state = 'QUARANTINED'
+                AND slot_index = ${slotIndex} AND generation = ${generation}`;
           }
 
           yield* appendEventsInTx(mutation.poolId, mutation.events);

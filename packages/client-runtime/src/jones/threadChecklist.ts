@@ -1,17 +1,23 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   ThreadChecklistError,
   threadChecklistsFromSnapshot,
   type ThreadChecklist,
+  type ThreadChecklistAddItemInput,
+  type ThreadChecklistItemDraft,
   type ThreadChecklistItem,
   type ThreadChecklistItemStatus,
+  type ThreadChecklistRemoveItemInput,
 } from "@t3tools/contracts/jones/threadChecklist";
 import {
   applyThreadChecklistItemChange,
   settleThreadChecklistOrder,
 } from "@t3tools/contracts/jones/threadChecklistOrdering";
 import { THREAD_CHECKLIST_RPC_METHODS } from "@t3tools/contracts/jones/threadChecklistRpc";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Random from "effect/Random";
 import * as Stream from "effect/Stream";
 import type * as Atom from "effect/reactivity/Atom";
 
@@ -32,17 +38,40 @@ export const supportsMultipleThreadChecklists = (
   supportsThreadChecklists(environment) &&
   environment?.capabilities?.supportsMultipleThreadChecklists === true;
 
+export const supportsEnhancedThreadChecklists = (
+  environment: Pick<ExecutionEnvironmentDescriptor, "capabilities"> | null | undefined,
+): boolean =>
+  supportsThreadChecklists(environment) &&
+  environment?.capabilities?.supportsEnhancedThreadChecklists === true;
+
 const unavailable = () => new ThreadChecklistError({ code: "storage_unavailable" });
 
-const validateSession = (session: RpcSession) =>
-  session.initialConfig.pipe(
-    Effect.mapError(unavailable),
-    Effect.flatMap(({ environment }) =>
-      supportsThreadChecklists(environment) ? Effect.void : Effect.fail(unavailable()),
-    ),
-  );
+const validateChecklistSession =
+  (supports: typeof supportsThreadChecklists) => (session: RpcSession) =>
+    session.initialConfig.pipe(
+      Effect.mapError(unavailable),
+      Effect.flatMap(({ environment }) =>
+        supports(environment) ? Effect.void : Effect.fail(unavailable()),
+      ),
+    );
 
-export type ThreadChecklistFilter = "all" | "remaining" | "attention" | "done";
+const validateSession = validateChecklistSession(supportsThreadChecklists);
+const validateEnhancedSession = validateChecklistSession(supportsEnhancedThreadChecklists);
+
+// A reconnect can replace the server between opening an editor and saving.
+// Do not let an older decoder silently discard a details-only edit.
+const requiresEnhanced = (item: Pick<ThreadChecklistItemDraft, "status" | "details">) =>
+  item.status === "needs_you" || item.details !== undefined;
+
+export type ThreadChecklistFilter = "all" | ThreadChecklistItemStatus;
+
+export const checklistStatusOrder: ReadonlyArray<ThreadChecklistItemStatus> = [
+  "needs_you",
+  "blocked",
+  "open",
+  "waiting",
+  "done",
+];
 
 export interface ThreadChecklistSectionGroup {
   readonly key: string;
@@ -61,16 +90,14 @@ export function filterThreadChecklistItems(
   items: ReadonlyArray<ThreadChecklistItem>,
   filter: ThreadChecklistFilter,
 ): ReadonlyArray<ThreadChecklistItem> {
-  switch (filter) {
-    case "all":
-      return items;
-    case "remaining":
-      return items.filter((item) => item.status !== "done");
-    case "attention":
-      return items.filter((item) => item.status === "waiting" || item.status === "blocked");
-    case "done":
-      return items.filter((item) => item.status === "done");
-  }
+  return filter === "all" ? items : items.filter((item) => item.status === filter);
+}
+
+export function groupChecklistByStatus(items: ReadonlyArray<ThreadChecklistItem>) {
+  return checklistStatusOrder.flatMap((status) => {
+    const members = filterThreadChecklistItems(items, status);
+    return members.length ? [{ key: `status:${status}`, status, items: members }] : [];
+  });
 }
 
 export function groupThreadChecklistItems(
@@ -221,6 +248,96 @@ export function selectThreadChecklist(
   );
 }
 
+/** Longer than a double press, shorter than moving a finger to another row. */
+const CHECKLIST_REPEAT_PRESS_MS = 400;
+
+/**
+ * Ticking or removing an item moves the rows below it up, so the second half of a double press
+ * lands on a different item. Drops presses that come that soon after a press or a row leaving.
+ */
+export function createChecklistRowPresses(now: () => number = () => performance.now()) {
+  let repeatsUntil = -Infinity;
+  const rowsMoved = () => {
+    repeatsUntil = now() + CHECKLIST_REPEAT_PRESS_MS;
+  };
+  return {
+    /** Whether a press is one of its own, not the rest of a double press. */
+    accept: (): boolean => {
+      if (now() < repeatsUntil) return false;
+      rowsMoved();
+      return true;
+    },
+    rowsMoved,
+  };
+}
+
+/** The checklist a write named, as the server holds it now; fails with `error` when there is none. */
+const currentThreadChecklist = Effect.fnUntraced(function* (
+  input: {
+    readonly threadId: ThreadId;
+    readonly checklistId?: string;
+    readonly acceptsEnhancedChecklist?: boolean;
+  },
+  error: ThreadChecklistError,
+) {
+  const snapshot = yield* requestGuarded(
+    THREAD_CHECKLIST_RPC_METHODS.get,
+    {
+      threadId: input.threadId,
+      ...(input.acceptsEnhancedChecklist ? { acceptsEnhancedChecklist: true } : {}),
+    },
+    { validateSession },
+  );
+  const checklists = threadChecklistsFromSnapshot(snapshot);
+  const checklist =
+    input.checklistId === undefined
+      ? checklists[0]
+      : checklists.find((entry) => entry.checklistId === input.checklistId);
+  return checklist ?? (yield* error);
+});
+
+const newItemId = Effect.map(
+  Effect.all([Clock.currentTimeMillis, Random.next]),
+  ([now, random]) => `${now.toString(36)}-${random.toString(36).slice(2, 10)}`,
+);
+
+/**
+ * Adds an item under an ID chosen here. An add that failed keeps its ID, because its reply may be
+ * all that was lost: the same add again names the same item, so the server cannot hold it twice.
+ */
+export function makeThreadChecklistAddItem() {
+  const unconfirmedIds = new Map<string, string>();
+  return Effect.fnUntraced(function* (input: ThreadChecklistAddItemInput) {
+    // A multiline note may contain the delimiter and look like another field.
+    const key = Object.entries(input)
+      .map(([name, value]) => `${name}:${String(value).length}:${value}`)
+      .join("");
+    const id = input.id ?? unconfirmedIds.get(key) ?? (yield* newItemId);
+    unconfirmedIds.set(key, id);
+    const checklist = yield* requestGuarded(
+      THREAD_CHECKLIST_RPC_METHODS.addItem,
+      { ...input, id },
+      { validateSession: requiresEnhanced(input) ? validateEnhancedSession : validateSession },
+    ).pipe(
+      Effect.catchTags({
+        ThreadChecklistError: (error) =>
+          error.code === "duplicate_item_id" ? currentThreadChecklist(input, error) : error,
+      }),
+    );
+    unconfirmedIds.delete(key);
+    return checklist;
+  });
+}
+
+/** Removes an item. One that is already gone, by a second press or a lost reply, counts as removed. */
+export const removeThreadChecklistItem = (input: ThreadChecklistRemoveItemInput) =>
+  requestGuarded(THREAD_CHECKLIST_RPC_METHODS.removeItem, input, { validateSession }).pipe(
+    Effect.catchTags({
+      ThreadChecklistError: (error) =>
+        error.code === "item_not_found" ? currentThreadChecklist(input, error) : error,
+    }),
+  );
+
 export function createThreadChecklistAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
@@ -240,25 +357,29 @@ export function createThreadChecklistAtoms<R, E>(
       label: "jones:thread-checklist:create",
       tag: THREAD_CHECKLIST_RPC_METHODS.create,
       execute: (input) =>
-        requestGuarded(THREAD_CHECKLIST_RPC_METHODS.create, input, { validateSession }),
+        requestGuarded(THREAD_CHECKLIST_RPC_METHODS.create, input, {
+          validateSession: input.items?.some(requiresEnhanced)
+            ? validateEnhancedSession
+            : validateSession,
+        }),
     }),
     addItem: createEnvironmentRpcCommand(runtime, {
       label: "jones:thread-checklist:add-item",
       tag: THREAD_CHECKLIST_RPC_METHODS.addItem,
-      execute: (input) =>
-        requestGuarded(THREAD_CHECKLIST_RPC_METHODS.addItem, input, { validateSession }),
+      execute: makeThreadChecklistAddItem(),
     }),
     updateItem: createEnvironmentRpcCommand(runtime, {
       label: "jones:thread-checklist:update-item",
       tag: THREAD_CHECKLIST_RPC_METHODS.updateItem,
       execute: (input) =>
-        requestGuarded(THREAD_CHECKLIST_RPC_METHODS.updateItem, input, { validateSession }),
+        requestGuarded(THREAD_CHECKLIST_RPC_METHODS.updateItem, input, {
+          validateSession: requiresEnhanced(input) ? validateEnhancedSession : validateSession,
+        }),
     }),
     removeItem: createEnvironmentRpcCommand(runtime, {
       label: "jones:thread-checklist:remove-item",
       tag: THREAD_CHECKLIST_RPC_METHODS.removeItem,
-      execute: (input) =>
-        requestGuarded(THREAD_CHECKLIST_RPC_METHODS.removeItem, input, { validateSession }),
+      execute: removeThreadChecklistItem,
     }),
     reorderItems: createEnvironmentRpcCommand(runtime, {
       label: "jones:thread-checklist:reorder-items",

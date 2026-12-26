@@ -2,6 +2,11 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+import {
+  isSuperwhisperKeyInThread,
+  type SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
+
 type ConsumedSuperwhisperOutcome = "delivered" | "cancelled" | "held" | "expired";
 
 interface ConsumedSuperwhisperRecording {
@@ -11,6 +16,8 @@ interface ConsumedSuperwhisperRecording {
   readonly metaSha256: string | null;
   readonly consumedAt: string;
   readonly outcome: ConsumedSuperwhisperOutcome;
+  /** The thread, draft or question it was captured for. Older entries lack it. */
+  readonly targetKey?: string | undefined;
 }
 
 interface PersistedConsumedLedger {
@@ -55,6 +62,7 @@ function parseEntry(value: unknown): ConsumedSuperwhisperRecording | null {
     metaSha256: candidate.metaSha256,
     consumedAt: candidate.consumedAt,
     outcome: candidate.outcome as ConsumedSuperwhisperOutcome,
+    targetKey: typeof candidate.targetKey === "string" ? candidate.targetKey : undefined,
   };
 }
 
@@ -155,18 +163,35 @@ export async function loadConsumedLedger(stateFilePath?: string) {
     writeChain = writeChain.then(writeSnapshot);
   };
 
+  const find = (rootDir: string, folderId: string, key?: string) => {
+    const root = normalizeRoot(rootDir);
+    if (lastAutoSent && matchesEntry(lastAutoSent, root, folderId, key)) return lastAutoSent;
+    return (
+      (key === undefined ? undefined : byFolderKey.get(key)) ??
+      byRootFolder.get(rootFolderKey(root, folderId))
+    );
+  };
+
   return {
-    isFolderIdConsumed(rootDir: string, folderId: string): boolean {
-      const normalized = normalizeRoot(rootDir);
-      if (byRootFolder.has(rootFolderKey(normalized, folderId))) return true;
-      return lastAutoSent !== null && matchesEntry(lastAutoSent, normalized, folderId);
+    /** Whether its transcript was sent, which can only happen once. */
+    isSent(rootDir: string, folderId: string, key?: string): boolean {
+      return find(rootDir, folderId, key)?.outcome === "delivered";
     },
+    /** Whether a capture of it ended in any way. */
     isConsumed(rootDir: string, folderId: string, key: string): boolean {
-      const normalized = normalizeRoot(rootDir);
-      if (byFolderKey.has(key) || byRootFolder.has(rootFolderKey(normalized, folderId))) {
-        return true;
-      }
-      return lastAutoSent !== null && matchesEntry(lastAutoSent, normalized, folderId, key);
+      return find(rootDir, folderId, key) !== undefined;
+    },
+    /** Whether it expired while another thread than that of `target` was capturing it. */
+    isExpiredForOther(
+      rootDir: string,
+      folderId: string,
+      key: string,
+      target: SuperwhisperTarget,
+    ): boolean {
+      const entry = find(rootDir, folderId, key);
+      return (
+        entry?.outcome === "expired" && !isSuperwhisperKeyInThread(entry.targetKey ?? "", target)
+      );
     },
     record(entry: ConsumedSuperwhisperRecording): void {
       upsert(entry);

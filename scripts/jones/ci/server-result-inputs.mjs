@@ -402,6 +402,28 @@ export function createServerInputs(options) {
     return packages.get(dir);
   }
 
+  // What a resolution reads from a workspace manifest: every field except the export entries it
+  // does not use, so adding an export for one module does not invalidate the tests of the rest.
+  const bindings = new Map();
+  function manifestBindings(dir, subpath) {
+    const path = relative(NodePath.join(dir, "package.json"));
+    const key = path + "#exports:" + subpath;
+    if (!bindings.has(key)) {
+      const { exports: table, ...fields } = packageManifest(dir);
+      // An exact entry wins over every pattern. Anything else can depend on the whole table.
+      const exact =
+        table &&
+        typeof table === "object" &&
+        !Array.isArray(table) &&
+        Object.hasOwn(table, subpath);
+      bindings.set(key, [
+        [path + "#fields", sha256(JSON.stringify(fields))],
+        [key, sha256(JSON.stringify(exact ? [table[subpath]] : { table }))],
+      ]);
+    }
+    return bindings.get(key);
+  }
+
   function nearestPackage(file) {
     for (let dir = NodePath.dirname(file); inside(dir); dir = NodePath.dirname(dir)) {
       const manifest = packageManifest(dir);
@@ -451,7 +473,7 @@ export function createServerInputs(options) {
           /\.d\.[cm]?ts$/.test(file)
         )
           return null;
-        return { files: [NodePath.join(real, "package.json"), file] };
+        return { files: [file], bindings: manifestBindings(real, subpath) };
       }
       if (dir === root || dir === NodePath.dirname(dir)) return null;
     }
@@ -465,7 +487,9 @@ export function createServerInputs(options) {
     if (typeof target !== "string" || target.startsWith("#")) return null;
     const manifest = NodePath.join(entry.dir, "package.json");
     const resolved = resolveSpecifier(target, manifest, mode);
-    return resolved ? { files: [manifest, ...(resolved.files ?? [])] } : null;
+    return resolved
+      ? { files: [manifest, ...(resolved.files ?? [])], bindings: resolved.bindings }
+      : null;
   }
 
   function resolveSpecifier(specifier, from, mode) {
@@ -536,7 +560,7 @@ export function createServerInputs(options) {
       "src/vcs/worktreeRemoval.ts":
         "4582623380efb137e034cd70e3596adaf12db3d55a01e582980cb841a0493962",
       "src/provider/ProviderOrchestrationAdapterInfrastructure.ts":
-        "2b4e37a4cd7656aba5f4889a32c44188610d337faa4fc6a93a5026fec04285b6",
+        "d41fb7f53c3b05ef75368a6de2ed445e9baa1de5b3e9531c7f2010d81a03648c",
     }[posix(NodePath.relative(server, file))];
     const vettedWorkerPipe = info.hash === workerPipeHash;
     const scanApi = /^(?:readdir|opendir|glob|readDirectory)(?:Sync)?$/;
@@ -1236,7 +1260,7 @@ export function createServerInputs(options) {
       const vettedTerminalCwd =
         name === "makeAcpClientTerminals" &&
         fileName === "packages/provider-acp/src/server/adapter.ts" &&
-        info.hash === "e99c242778a9dbb6a3c45ca69447bc97607d7cf305071228425d46504e8fb2bb" &&
+        info.hash === "e6db189bd05630193d9cb5bb177cf7b51aaec1903749606f64dc83fff4e6a74f" &&
         rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
           "00ca0f494721f441af774979def5ec3ece7f48a00d86b8c5db637bf8c975cf37";
       // The standalone pairing client builds a descriptor with automatic
@@ -1244,7 +1268,7 @@ export function createServerInputs(options) {
       const vettedPairCwd =
         name === "make" &&
         fileName === relative(NodePath.join(server, "src/cli/pair.ts")) &&
-        info.hash === "bbb53eba27c2e18bfac89b1b3d2dc775d7c85511795e7cc7e36020cd8f1fa683" &&
+        info.hash === "b37f1eebf497422bef547304aaa91eee240a658bbc707ee07d4af27bb4e642f7" &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
           "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
       // The verified test config uses this ambient cwd as a setting and provisions its
@@ -1307,7 +1331,7 @@ export function createServerInputs(options) {
         name === "withCodexAppServerClient" &&
         imported.includes(codexProvider) &&
         rawFile(codexProvider).hash ===
-          "caf04bf3c72c7b7d5ddf5d0c80a9d91b7b84646b0ca1340de53714b5d3e4de6e";
+          "fac95231b9da8f13759433abf68ffae78922321448f6602721b99a83f59cda74";
       const checkoutArgument = (arg) =>
         vettedCodexCwd && arg.type === "ObjectExpression"
           ? arg.properties.some(
@@ -1446,6 +1470,7 @@ export function createServerInputs(options) {
       if (!resolved) {
         if (!typeOnly) info.problem ??= "unresolved-import:" + relative(file) + ":" + specifier;
       } else if (resolved.files) {
+        info.trees.push(...(resolved.bindings ?? []));
         for (const target of resolved.files) {
           // Erased imports still contribute their source bytes but cannot execute helpers.
           if (typeOnly) {

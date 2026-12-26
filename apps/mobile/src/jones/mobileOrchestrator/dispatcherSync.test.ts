@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
+  boundDispatcherThreadIdAtom,
   observedDispatcherSlotAtom,
   readObservedDispatcherSlot,
   retryDispatcherSlot,
@@ -26,12 +27,13 @@ import {
 
 const streams = vi.hoisted(() => ({
   attempts: new Map<string, number>(),
+  pushers: new Map<string, (slot: DispatcherSlotState) => void>(),
   slot: {
     slot: "primary" as const,
     revision: 6,
     binding: {
-      threadId: "dispatcher",
-      projectId: "project",
+      threadId: "dispatcher" as ThreadId,
+      projectId: "project" as ProjectId,
       threadCreatedAt: "2026-12-06T00:00:00Z",
       updatedAt: "2026-12-06T00:00:00Z",
     },
@@ -45,15 +47,25 @@ const streams = vi.hoisted(() => ({
 // is a success that is still `waiting`.
 vi.mock("@t3tools/client-runtime/state/runtime", async () => {
   const { Atom } = await import("effect/reactivity");
+  const Effect = await import("effect/Effect");
+  const Queue = await import("effect/Queue");
   const Stream = await import("effect/Stream");
   const family = Atom.family((environmentId: string) =>
     Atom.make(
       Stream.suspend(() => {
         const attempt = (streams.attempts.get(environmentId) ?? 0) + 1;
         streams.attempts.set(environmentId, attempt);
-        return environmentId === "flaky" && attempt === 1
-          ? Stream.fail(new Error("subscription rejected"))
-          : Stream.concat(Stream.succeed(streams.slot), Stream.never);
+        if (environmentId === "flaky" && attempt === 1) {
+          return Stream.fail(new Error("subscription rejected"));
+        }
+        return Stream.callback<DispatcherSlotState>((queue) =>
+          Effect.sync(() => {
+            Queue.offerUnsafe(queue, streams.slot);
+            streams.pushers.set(environmentId, (next) => {
+              Queue.offerUnsafe(queue, next);
+            });
+          }),
+        );
       }),
     ),
   );
@@ -140,6 +152,35 @@ describe("observedDispatcherSlotAtom", () => {
     await expect.poll(() => readObservedDispatcherSlot(environmentId)).toEqual(slot);
     expect(streams.attempts.get(environmentId)).toBe(2);
     unmount();
+  });
+
+  it("keeps boundDispatcherThreadIdAtom quiet across ready <-> routing flips and updates on rotation", async () => {
+    const environmentId = EnvironmentId.make("status-flips");
+    const atom = boundDispatcherThreadIdAtom(environmentId);
+    const notified = vi.fn<(threadId: ThreadId | undefined) => void>();
+    const unsubscribe = appAtomRegistry.subscribe(atom, notified);
+    const unmountSlot = appAtomRegistry.mount(observedDispatcherSlotAtom(environmentId));
+    await expect.poll(() => appAtomRegistry.get(atom)).toBe(slot.binding!.threadId);
+    const notificationsAfterBind = notified.mock.calls.length;
+
+    const push = streams.pushers.get(environmentId)!;
+    push({ ...slot, revision: 7, status: "routing" });
+    await expect.poll(() => readObservedDispatcherSlot(environmentId)?.status).toBe("routing");
+    push({ ...slot, revision: 8, status: "ready" });
+    await expect.poll(() => readObservedDispatcherSlot(environmentId)?.revision).toBe(8);
+    expect(notified).toHaveBeenCalledTimes(notificationsAfterBind);
+
+    const rotatedThreadId = ThreadId.make("dispatcher-rotated");
+    push({
+      ...slot,
+      revision: 9,
+      binding: { ...slot.binding!, threadId: rotatedThreadId },
+    });
+    await expect.poll(() => appAtomRegistry.get(atom)).toBe(rotatedThreadId);
+    expect(notified).toHaveBeenLastCalledWith(rotatedThreadId);
+
+    unsubscribe();
+    unmountSlot();
   });
 });
 

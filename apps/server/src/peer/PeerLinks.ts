@@ -2,6 +2,7 @@ import * as HistoryMirrorSignals from "../jones/historyMirror/signals.ts";
 import { peerEnvironmentLinksTable } from "../jones/peerPersistence/table.ts";
 import * as PeerStatus from "../jones/peerTransport/PeerStatus.ts";
 import * as InFlight from "../jones/peerTransport/InFlight.ts";
+import { linkEnd } from "../jones/peerTransport/linkRenewal.ts";
 import {
   AuthMcpClientAccess,
   AuthMcpRegistrationError,
@@ -34,6 +35,8 @@ import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import type * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
@@ -67,6 +70,11 @@ const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
  */
 export const probeTimeout = (origin: string) =>
   isLocalLoopbackHost(new URL(origin).hostname) ? Duration.seconds(3) : Duration.seconds(10);
+/**
+ * One failing peer holds up the whole listing, so this is shorter than a real call's retry delay.
+ * It must still outlast a network drop of up to 0.4 s, or a live peer lists as unreachable.
+ */
+const LIST_PROBE_RETRY_DELAY = Duration.millis(500);
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 export const certificateErrorCode = (error: unknown) => {
@@ -132,6 +140,8 @@ export class PeerLinks extends Context.Service<
     readonly currentGeneration: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<Option.Option<string>, PeerLinkError>;
+    /** Local credential replacement and unlink, excluding routine reachability updates. */
+    readonly subscribeChanges?: Effect.Effect<Effect.Effect<EnvironmentId>, never, Scope.Scope>;
     readonly list: Effect.Effect<ReadonlyArray<PeerLinkSummary>, PeerLinkError>;
     /** The unexpired links' names, from what is stored, without asking any peer. */
     readonly names: Effect.Effect<ReadonlyArray<PeerLinkName>, PeerLinkError>;
@@ -232,6 +242,32 @@ const connectionCode = (cause: unknown) =>
     .map((error) => (Predicate.hasProperty(error, "code") ? error.code : undefined))
     .find(Predicate.isString);
 
+/** What a silent linked peer reads as, wherever it is told. */
+export const didNotAnswer = (peer: {
+  readonly label: string;
+  readonly urls: ReadonlyArray<string>;
+}) => `${peer.label} did not answer at ${peer.urls.join(", ")}.`;
+
+/**
+ * No address of a linked peer answered as that peer. It names the peer and the addresses tried,
+ * so a caller that says more about the failure builds its own sentence from them. Clients
+ * receive it as the `PeerLinkError` it is.
+ */
+export class LinkedPeerSilent extends PeerLinkError.extend<LinkedPeerSilent>("LinkedPeerSilent")({
+  label: Schema.String,
+  urls: Schema.Array(Schema.String),
+}) {
+  static at(peer: { readonly label: string; readonly urls: ReadonlyArray<string> }) {
+    return new LinkedPeerSilent({
+      reason: "unreachable",
+      message: didNotAnswer(peer),
+      label: peer.label,
+      urls: peer.urls,
+    });
+  }
+}
+export const isLinkedPeerSilent = Schema.is(LinkedPeerSilent);
+
 /** Why `origin` did not answer as T3 Code, short enough for a toast. Never echoes a body. */
 const probeFailure = (
   origin: string,
@@ -284,6 +320,7 @@ const make = Effect.gen(function* () {
   // A managed policy capability limit turns links off here.
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   const enabled = Effect.succeed(disabled === undefined);
+  const changes = yield* PubSub.sliding<EnvironmentId>(32);
 
   /** A fresh name for one link's token; the row records it. */
   const newSecretName = random.randomBytes(16).pipe(
@@ -332,16 +369,16 @@ const make = Effect.gen(function* () {
   });
 
   /** The environment answering at a checked origin, or why nothing there answers as T3 Code. */
-  const probe = (origin: string) => {
+  const probe = (origin: string, retryDelay: Duration.Duration = Duration.seconds(1)) => {
     const timeout = probeTimeout(origin);
     return descriptorReads.run(
-      origin,
+      `${origin}\0${Duration.toMillis(retryDelay)}`,
       clientFor(origin).pipe(
         Effect.flatMap((client) => client.metadata.descriptor()),
         // A brief network drop must not list a live peer as down; the timeout still bounds both tries.
         Effect.retry({
           times: 1,
-          schedule: Schedule.spaced("1 second"),
+          schedule: Schedule.spaced(retryDelay),
           while: (error) => certificateErrorCode(error) === undefined,
         }),
         Effect.timeout(timeout),
@@ -355,9 +392,12 @@ const make = Effect.gen(function* () {
   const answersAs = Effect.fn("PeerLinks.answersAs")(function* (
     url: string,
     environmentId: EnvironmentId,
+    retryDelay?: Duration.Duration,
   ) {
     const found = yield* peerOrigin(url).pipe(
-      Effect.flatMap((origin) => Effect.map(probe(origin), (peer) => ({ origin, peer }))),
+      Effect.flatMap((origin) =>
+        Effect.map(probe(origin, retryDelay), (peer) => ({ origin, peer })),
+      ),
       Effect.option,
     );
     return Option.filter(found, ({ peer }) => peer.environmentId === environmentId);
@@ -376,7 +416,7 @@ const make = Effect.gen(function* () {
       linkedAt: DateTime.makeUnsafe(row.linked_at),
       // Its token predates link fencing, so the peer would not fence its work:
       // like an expired link, only a new pairing code brings it back.
-      expiresAt: DateTime.makeUnsafe(row.fenced === 1 ? row.expires_at : row.linked_at),
+      expiresAt: row.fenced === 1 ? linkEnd(row) : DateTime.makeUnsafe(row.linked_at),
       lastReachedAt: row.last_reached_at === null ? null : DateTime.makeUnsafe(row.last_reached_at),
       lastError: row.last_error,
     } satisfies PeerLink;
@@ -685,6 +725,7 @@ const make = Effect.gen(function* () {
       return previous;
     }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
     status.linked(linked.environmentId, secretName, now);
+    yield* PubSub.publish(changes, linked.environmentId);
     // Linking again replaces the old token and ends its session there, as unlinking does.
     // A racing link may leave its own behind; it is unused either way.
     if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
@@ -732,7 +773,7 @@ const make = Effect.gen(function* () {
     now: DateTime.Utc,
   ): Effect.fn.Return<PeerLinkSummary> {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
-    const label = yield* status.list(link, generation);
+    const label = yield* status.list(link, generation, LIST_PROBE_RETRY_DELAY);
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now))
       return { ...link, status: "expired" };
     if (Option.isNone(label)) return { ...link, status: "unreachable" };
@@ -823,6 +864,7 @@ const make = Effect.gen(function* () {
         `.pipe(Effect.catch(failStorage));
         if (row === undefined) return undefined;
         status.forget(environmentId, row.secret_name);
+        yield* PubSub.publish(changes, environmentId);
         // Unreadable only skips the revocation; the secret is still removed below.
         const token = yield* secrets
           .get(row.secret_name)
@@ -890,10 +932,7 @@ const make = Effect.gen(function* () {
       // A listing never authorizes sending a token. Recheck identity even on a known route.
       const answered = yield* status.resolve(link, generation);
       if (Option.isNone(answered)) {
-        return yield* new PeerLinkError({
-          reason: "unreachable",
-          message: `${link.label} did not answer at ${link.urls.join(", ")}.`,
-        });
+        return yield* LinkedPeerSilent.at(link);
       }
       const { origin, peer } = answered.value;
       // A link made before the peer had to fence linked work, or a peer moved
@@ -943,6 +982,7 @@ const make = Effect.gen(function* () {
     unlink,
     resolve,
     currentGeneration,
+    subscribeChanges: PubSub.subscribe(changes).pipe(Effect.map((sub) => PubSub.take(sub))),
     describe: describeUrl,
     recordOutcome: status.recordOutcome,
     recordExpiry,

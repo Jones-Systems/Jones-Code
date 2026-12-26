@@ -48,7 +48,7 @@ const fixture = Effect.fn("xcodeFixture")(function* (android = false, xcodebuild
   });
   yield* fs.writeFileString(`${install}/node_modules/expo-device-hub/dist/server/cli.mjs`, "");
   yield* fs.writeFileString(`${install}/.install-complete`, DEVICE_HUB_VERSION);
-  const state = { code: 0, timedOut: false, stopped: 0, lists: 0 };
+  const state = { code: 0, timedOut: false, cannotRun: false, stopped: 0, lists: 0 };
   const starts: string[][] = [];
   const checks: ProcessRunner.ProcessRunInput[] = [];
   const provideHost = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -66,10 +66,17 @@ const fixture = Effect.fn("xcodeFixture")(function* (android = false, xcodebuild
     Effect.provide(Layer.mergeAll(ServerConfig.layerTest(root, root), NetService.layer)),
     Effect.provideService(ProcessRunner.ProcessRunner, {
       run: (input) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           if (input.command === "xcodebuild") {
             checks.push(input);
             expect(input.args).toEqual(["-checkFirstLaunchStatus"]);
+            if (state.cannotRun) {
+              return yield* new ProcessRunner.ProcessSpawnError({
+                command: input.command,
+                argumentCount: input.args.length,
+                cause: new Error("Fixture command unavailable"),
+              });
+            }
           }
           return {
             code: ChildProcessSpawner.ExitCode(input.command === "xcodebuild" ? state.code : 0),
@@ -206,6 +213,24 @@ it.effect(
       yield* f.provideHost(f.host.ensureReady(() => Effect.void));
       expect(f.starts[2]).not.toContain("--platform");
       expect(f.state.stopped).toBe(2);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  { android: false, failure: "timedOut" },
+  { android: true, failure: "timedOut" },
+  { android: false, failure: "cannotRun" },
+] as const)(
+  "keeps a running iOS hub when the setup check fails temporarily ($failure, Android: $android)",
+  ({ android, failure }) =>
+    Effect.gen(function* () {
+      const f = yield* fixture(android);
+      const before = yield* f.provideHost(f.host.ensureReady(() => Effect.void));
+      f.state[failure] = true;
+      const after = yield* f.provideHost(f.host.ensureReady(() => Effect.void));
+      expect(after.hub.origin).toBe(before.hub.origin);
+      expect(f.state.stopped).toBe(0);
+      expect(f.starts).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

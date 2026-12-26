@@ -29,6 +29,7 @@ interface Props {
   canGoBack: boolean;
   canGoForward: boolean;
   refreshDisabled: boolean;
+  refreshDisabledReason?: string | null;
   inputDisabled?: boolean | undefined;
   /** Owned by the caller so its shortcut handler can focus the address bar directly. */
   urlInputRef: RefObject<HTMLInputElement | null>;
@@ -60,6 +61,7 @@ export function PreviewChromeRow({
   canGoBack,
   canGoForward,
   refreshDisabled,
+  refreshDisabledReason,
   inputDisabled,
   urlInputRef: inputRef,
   onBack,
@@ -145,12 +147,17 @@ export function PreviewChromeRow({
                 variant="ghost"
                 size="icon-xs"
                 onClick={refreshDisabled ? NOOP : loading ? onStopLoading : onRefresh}
-                disabled={refreshDisabled}
+                disabled={refreshDisabled && !refreshDisabledReason}
+                aria-disabled={refreshDisabledReason ? true : undefined}
+                aria-description={refreshDisabledReason ?? undefined}
                 aria-label={loading ? gt({ context: "stop loading the page" })`Stop` : gt`Refresh`}
                 type="button"
               />
             }
-            label={loading ? gt({ context: "stop loading the page" })`Stop` : gt`Refresh`}
+            label={
+              refreshDisabledReason ??
+              (loading ? gt({ context: "stop loading the page" })`Stop` : gt`Refresh`)
+            }
           >
             <RefreshIcon refreshing={loading} />
           </SharedTooltipTrigger>

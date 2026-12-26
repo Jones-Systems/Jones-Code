@@ -1,4 +1,4 @@
-import { groupThreadChecklistItems } from "@t3tools/client-runtime/jones/thread-checklist";
+import { groupChecklistByStatus } from "@t3tools/client-runtime/jones/thread-checklist";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   summarizeThreadChecklist,
@@ -15,7 +15,9 @@ import { cn } from "../../lib/utils";
 import { type ThreadChecklistViewState, useThreadChecklist } from "./atoms";
 import {
   ChecklistCheckbox,
-  ChecklistStatusBadge,
+  ChecklistNotes,
+  statusTone,
+  useChecklistStatusLabels,
   type ThreadChecklistCallbacks,
   useOptimisticChecklistItems,
   useThreadChecklistCallbacks,
@@ -24,6 +26,26 @@ import { openThreadChecklistInSidePanel } from "./selection";
 
 /** Long checklists stay compact in the conversation; the rest is one click away. */
 const COLLAPSED_ITEM_LIMIT = 12;
+
+function ChatNote({ text }: { readonly text: string }) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const preview = text.slice(0, 240).split("\n", 5).join("\n").trimEnd();
+  if (preview.length === text.length) return <ChecklistNotes text={text} />;
+  return (
+    <>
+      <ChecklistNotes text={expanded ? text : `${preview}…`} />
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+        className="mt-0.5 rounded text-2xs font-medium text-muted-foreground hover:text-foreground"
+      >
+        {expanded ? gt`Show less` : gt`Show full note`}
+      </button>
+    </>
+  );
+}
 
 /**
  * A live, interactive checklist an agent showed in the chat. It reads and writes the same
@@ -38,6 +60,7 @@ export function ThreadChecklistChatCardView(props: {
   readonly onOpenInSidePanel?: ((checklistId: string) => void) | undefined;
 }) {
   const gt = useGT();
+  const labels = useChecklistStatusLabels();
   const { state, callbacks } = props;
   const [selectedId, setSelectedId] = useState(props.checklistId);
   const [expanded, setExpanded] = useState(false);
@@ -89,16 +112,11 @@ export function ThreadChecklistChatCardView(props: {
   const progressPct = summary.total === 0 ? 0 : Math.round((summary.done / summary.total) * 100);
   const showSwitcher = state.checklists.length > 1;
 
-  const visibleIds = new Set(
-    (expanded || items.length <= COLLAPSED_ITEM_LIMIT
-      ? items
-      : groupThreadChecklistItems(items)
-          .flatMap((group) => group.items)
-          .slice(0, COLLAPSED_ITEM_LIMIT)
-    ).map((item) => item.id),
-  );
-  const hiddenCount = items.length - visibleIds.size;
-  const groups = groupThreadChecklistItems(items.filter((item) => visibleIds.has(item.id)));
+  const groups = groupChecklistByStatus(items);
+  const hiddenCount = expanded ? 0 : Math.max(0, items.length - COLLAPSED_ITEM_LIMIT);
+  const visible = hiddenCount
+    ? groupChecklistByStatus(groups.flatMap((group) => group.items).slice(0, COLLAPSED_ITEM_LIMIT))
+    : groups;
 
   const handleToggle = (item: ThreadChecklistItem) => {
     if (!state.canEdit) return;
@@ -114,7 +132,8 @@ export function ThreadChecklistChatCardView(props: {
       .onAddItem({ checklistId: target, text, status: "open" })
       .catch(() => false);
     setSubmitting(false);
-    if (ok) setDraft("");
+    // Keep what was typed for the next item while this one was being added.
+    if (ok) setDraft((current) => (current === draft ? "" : current));
   };
 
   return shell(
@@ -203,6 +222,22 @@ export function ThreadChecklistChatCardView(props: {
         </div>
       ) : null}
 
+      {groups.length ? (
+        <div className="mx-3.5 mb-2 flex flex-wrap gap-1">
+          {groups.map(({ status, items: members }) => (
+            <span
+              key={status}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-2xs font-medium",
+                statusTone[status],
+              )}
+            >
+              {labels[status]} <span className="tabular-nums">{members.length}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
       {state.reconnecting ? (
         <div className="mx-3.5 mb-2 flex items-center gap-1.5 rounded-md bg-muted/60 px-2 py-1 text-2xs text-muted-foreground">
           <WifiOffIcon aria-hidden className="size-3 shrink-0" />
@@ -214,16 +249,12 @@ export function ThreadChecklistChatCardView(props: {
         {items.length === 0 ? (
           <p className="px-1 py-2 text-xs text-muted-foreground">{gt`No checklist items yet`}</p>
         ) : (
-          groups.map((group) => (
-            <section key={group.key} className="flex flex-col gap-0.5">
-              {group.section !== null || groups.length > 1 ? (
-                <div className="flex items-center gap-1 px-1 pt-0.5 text-2xs font-semibold tracking-wide text-muted-foreground uppercase">
-                  <span className="truncate">{group.section ?? gt`General`}</span>
-                  <span className="font-normal normal-case tabular-nums opacity-75">
-                    {group.doneCount}/{group.items.length}
-                  </span>
-                </div>
-              ) : null}
+          visible.map((group) => (
+            <section
+              key={group.key}
+              aria-label={labels[group.status]}
+              className="border-t border-border/50 pt-1 first:border-0 first:pt-0"
+            >
               <ul className="flex flex-col">
                 {group.items.map((item) => (
                   <li
@@ -248,13 +279,13 @@ export function ThreadChecklistChatCardView(props: {
                         >
                           {item.text}
                         </span>
-                        <ChecklistStatusBadge status={item.status} />
+                        {item.section ? (
+                          <span className="max-w-full truncate text-3xs text-muted-foreground">
+                            {item.section}
+                          </span>
+                        ) : null}
                       </div>
-                      {item.note ? (
-                        <p className="text-2xs leading-4 text-muted-foreground wrap-anywhere">
-                          {item.note}
-                        </p>
-                      ) : null}
+                      {item.note ? <ChatNote text={item.note} /> : null}
                     </div>
                   </li>
                 ))}
@@ -311,7 +342,11 @@ export default function ThreadChecklistChatCard(props: {
   readonly conversationThreadRef: ScopedThreadRef | null;
 }) {
   const state = useThreadChecklist(props.threadRef, true);
-  const callbacks = useThreadChecklistCallbacks(props.threadRef, state.multipleSupported);
+  const callbacks = useThreadChecklistCallbacks(
+    props.threadRef,
+    state.multipleSupported,
+    state.enhancedSupported,
+  );
   const conversation = props.conversationThreadRef;
   const ownsChecklist =
     conversation !== null &&

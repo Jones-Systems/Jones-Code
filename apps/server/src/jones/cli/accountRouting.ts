@@ -273,7 +273,7 @@ export const makeRoutingCommand = (connect: typeof connectOwnerRpc) => {
     ),
   }).pipe(
     Command.withDescription(
-      "Attest that paid extra usage is off for this verified Claude account.",
+      "Save an extra usage attestation for older clients. Claude Auto does not need or use it.",
     ),
     Command.withHandler((flags) => write(flags, flags)),
   );

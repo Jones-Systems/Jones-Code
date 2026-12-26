@@ -7,17 +7,21 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as PeerLinks from "../../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import {
   descriptorOf,
   layerLinkingEnvironment,
@@ -535,6 +539,53 @@ it.effect("relabel, renew, replace and revoke a Jones link alongside an upstream
         endedThere: false,
       });
       assert.deepStrictEqual(yield* upstreamRows, upstreamBefore);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a link in use keeps working though an older version never saved its later end", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const box = descriptorOf("environment-box", "Box");
+      const peer = yield* servePeer(box, Layer.empty);
+      const context = yield* Layer.build(
+        layerLinkingEnvironment(descriptorOf("environment-laptop", "Laptop")),
+      );
+      const links = Context.get(context, PeerLinks.PeerLinks);
+      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+      const sql = Context.get(context, SqlClient.SqlClient);
+      // The box offers no tools, so its own refusal is the answer that shows the link works.
+      const answer = client
+        .call({
+          environmentId: box.environmentId,
+          tool: "probe",
+          arguments: {},
+          limits: { runtimeMode: "auto", interactionMode: "default" },
+          success: Schema.Struct({}),
+        })
+        .pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        );
+      const statuses = links.list.pipe(Effect.map((all) => all.map(({ status }) => status)));
+
+      const linked = yield* linkTo(links, peer);
+      yield* TestClock.adjust(Duration.days(25));
+      assert.strictEqual(yield* answer, "Unknown tool: probe");
+      // That use renewed the link at the box. An older version kept the end it was linked with.
+      const firstEnd = DateTime.formatIso(linked.expiresAt);
+      yield* sql`UPDATE ${sql(peerEnvironmentLinksTable)} SET expires_at = ${firstEnd}`;
+
+      yield* TestClock.adjust(Duration.days(6));
+      assert.deepStrictEqual(yield* statuses, ["reachable"]);
+      assert.deepStrictEqual(yield* links.names, [
+        { environmentId: box.environmentId, label: "Box" },
+      ]);
+      assert.strictEqual(yield* answer, "Unknown tool: probe");
+
+      yield* TestClock.adjust(Duration.days(31));
+      assert.deepStrictEqual(yield* statuses, ["expired"]);
+      assert.include(yield* answer, "expired");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

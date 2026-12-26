@@ -6,8 +6,13 @@ import {
   QUEUED_STEER_BATCH_CAPABILITY,
   QUEUED_STEER_BATCH_LIMITS,
 } from "@t3tools/contracts/jones/queuedSteerBatch";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestrationV2DispatchCommandError,
+  type OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { page } from "vite-plus/test/browser";
 import "~/index.css";
 
@@ -405,6 +410,48 @@ describe("queue header batch action", () => {
       expect(state.row).not.toHaveBeenCalled();
     },
   );
+
+  it("steers the queue as it is now after the server rejects a stale batch", async () => {
+    setupTest();
+    const projection = queueProjection();
+    state.batch.mockImplementationOnce(async ({ input }) => {
+      // Another device removed the first message before this batch arrived.
+      state.projection = {
+        ...projection,
+        runs: projection.runs.filter((run) => run.id !== "queued-0"),
+      };
+      return AsyncResult.failure(
+        Cause.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: input.commandId,
+            commandType: "queued-message.promote-batch-to-steer",
+            message: "stale_or_edited: refresh the queue and retry its leading messages.",
+            deliveryEvidence: {
+              kind: "dispatch",
+              commandId: input.commandId,
+              commandType: "queued-message.promote-batch-to-steer",
+              threadId: input.threadId,
+              status: "rejected",
+            },
+          }),
+        ),
+      );
+    });
+    await using screen = await render();
+    const view = screen.container;
+    await act(async () => {
+      button(view, "Steer all (22)")!.click();
+    });
+    expect(view.querySelector("[role=alert]")?.textContent).toContain("were not steered");
+    await act(async () => {
+      button(view, "Steer all (21)")!.click();
+    });
+    expect(
+      state.batch.mock.calls[1]![0].input.items.map(
+        (item: { messageId: string }) => item.messageId,
+      ),
+    ).toEqual(Array.from({ length: 21 }, (_, i) => `message-${i + 1}`));
+  });
 });
 
 it("keeps queue controls grouped and contained at narrow widths", async () => {

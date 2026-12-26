@@ -645,7 +645,7 @@ describe("provider runtime binding diagnostics", () => {
     ],
     [
       "Codex cannot admit a thread while a native start is unconfirmed.",
-      "native_start_unconfirmed",
+      "earlier_native_start_unconfirmed",
     ],
     [
       "Codex cannot admit a thread to an inactive or replaced runtime producer.",

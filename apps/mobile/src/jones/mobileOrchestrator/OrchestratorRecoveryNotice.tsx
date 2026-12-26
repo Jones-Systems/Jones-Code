@@ -4,6 +4,8 @@ import { Pressable, View, type ViewStyle } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { Notice } from "../../components/ui/Notice";
+import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { DismissibleOrchestratorNotice } from "./DismissibleOrchestratorNotice";
 
 export interface RecoveryAction {
@@ -15,6 +17,8 @@ export interface RecoveryAction {
 export function OrchestratorRecoveryNotice(props: {
   readonly title: string;
   readonly text: string;
+  /** Offers the full message for pasting elsewhere when it may not have been delivered. */
+  readonly copyMessage?: boolean;
   readonly detail?: string;
   readonly danger?: boolean;
   readonly heading?: ReactNode;
@@ -32,6 +36,12 @@ export function OrchestratorRecoveryNotice(props: {
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
+  const [copied, setCopied] = useState<boolean>();
+  const canCopy = props.copyMessage === true && props.text.trim().length > 0;
+  async function copyMessage() {
+    setCopied(undefined);
+    setCopied(await tryCopyTextWithHaptic(props.text, { target: "message" }));
+  }
   const content = (
     <>
       <View className="min-w-0">
@@ -83,7 +93,7 @@ export function OrchestratorRecoveryNotice(props: {
         </Text>
       ) : null}
       {props.children}
-      {props.actions.length > 0 ? (
+      {props.actions.length > 0 || canCopy ? (
         <View className="flex-row flex-wrap gap-2">
           {props.actions.map((action, index) => (
             <Button
@@ -95,7 +105,21 @@ export function OrchestratorRecoveryNotice(props: {
               onPress={action.onPress}
             />
           ))}
+          {canCopy ? (
+            <Button
+              label={gt`Copy message`}
+              tone="text"
+              size="compact"
+              onPress={() => void copyMessage()}
+            />
+          ) : null}
         </View>
+      ) : null}
+      {canCopy && copied !== undefined ? (
+        <Notice
+          message={copied ? gt`Copied` : gt`Could not copy`}
+          tone={copied ? "default" : "danger"}
+        />
       ) : null}
     </>
   );

@@ -53,6 +53,7 @@ import { DeviceStreamView } from "../device/DeviceStreamView";
 import { previewBridge } from "./previewBridge";
 import { PreviewUnreachable } from "./PreviewUnreachable";
 import { showPreviewPopup } from "./showPreviewPopup";
+import { usePreviewSession } from "./usePreviewSession";
 import {
   type PreviewMiniPlayerGesture,
   settlePreviewMiniPlayerResize,
@@ -62,6 +63,7 @@ import {
   PREVIEW_MINI_PLAYER_CORNER_RADIUS,
   PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX,
   type PreviewMiniPlayerFrame,
+  type PreviewMiniPlayerSourceSize,
   resolveDeviceMiniPlayerCornerRadius,
   resolveDeviceMiniPlayerSourceSize,
 } from "./previewMiniPlayerLayout";
@@ -69,10 +71,12 @@ import {
   miniPlayerDeviceViewId,
   streamedSourceKey,
   useBrowserMiniPlayerSource,
+  useControlBarHeight,
   useHeldSourceSize,
   useStreamedSourceSize,
 } from "./threadPreviewMiniPlayerState";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { PrivateSignInBar } from "~/jones/previewPrivacy/PrivateSignInBar";
 
 interface Props {
   readonly threadRef: ScopedThreadRef;
@@ -123,6 +127,8 @@ function BrowserMiniPlayer({
   const gt = useGT();
   const threadRef = previewMiniPlayerSourceThreadRef(hostRef, miniPlayer.source);
   const foreign = threadRef !== hostRef;
+  // Jones: another thread's tab stays in step while it floats here, as this chat follows only its own.
+  usePreviewSession(threadRef);
   const httpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
   const { serverEpoch, snapshot, desktopOverlay, serverTab, sourceSize } =
     useBrowserMiniPlayerSource(threadRef, tabId);
@@ -213,9 +219,14 @@ function BrowserMiniPlayer({
       {(frame) =>
         serverTab ? (
           <div
-            className="pointer-events-auto absolute inset-0 overflow-hidden rounded-[inherit]"
+            className="pointer-events-auto absolute inset-0 flex flex-col overflow-hidden rounded-[inherit]"
             style={{ zIndex: PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX }}
           >
+            <PrivateSignInBar
+              threadRef={threadRef}
+              snapshot={snapshot}
+              className="visible z-20 bg-background"
+            />
             <ServerBrowserSurface
               ref={serverSurfaceRef}
               environmentId={threadRef.environmentId}
@@ -223,6 +234,7 @@ function BrowserMiniPlayer({
               tabId={tabId}
               pdfUrl={pdfUrl}
               visible
+              privateSignIn={snapshot.privateSignIn === true}
               followSize={false}
               controlPosition="bottom"
               onViewport={(viewport) =>
@@ -236,6 +248,7 @@ function BrowserMiniPlayer({
                   true,
                 )
               }
+              onControlBarHeight={(height) => useControlBarHeight.setState(height, true)}
               onPopup={(popupTabId) =>
                 foreign
                   ? whenPreviewTabKnown(threadRef, popupTabId, () =>
@@ -245,11 +258,16 @@ function BrowserMiniPlayer({
                     )
                   : showPreviewPopup(threadRef, popupTabId, "floating")
               }
-              className="size-full"
+              className="min-h-0 w-full flex-1"
             />
           </div>
         ) : (
           <>
+            <PrivateSignInBar
+              threadRef={threadRef}
+              snapshot={snapshot}
+              className="pointer-events-auto absolute inset-x-0 bottom-0 z-[49] border-t border-b-0 bg-background"
+            />
             <BrowserSurfaceSlot
               tabId={runtimeTabId}
               visible={Boolean(desktopOverlay?.hasWebContents) && !loadFailed}
@@ -353,7 +371,7 @@ function MiniPlayerShell({
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly miniPlayer: PreviewMiniPlayerState;
-  readonly sourceSize: PreviewMiniPlayerSize;
+  readonly sourceSize: PreviewMiniPlayerSourceSize;
   readonly label: string;
   /** Absent for another thread's browser, which the host's panel cannot hold. */
   readonly onOpenInPanel: (() => void) | undefined;

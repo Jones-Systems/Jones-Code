@@ -22,6 +22,7 @@ import type {
 } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1393,6 +1394,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
           ...released,
           state: "waiting-for-leader",
           reason: `The Laptop's update plan for ${directive.targetSource.slice(0, 7)} is older than the build running here, so its hold expired.`,
+          newerThanSource: directive.targetSource,
         };
         return;
       }
@@ -1457,6 +1459,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
         state: "waiting-for-leader",
         reason:
           "This host runs a newer build than the last one the laptop reported. It will wait for a newer report.",
+        newerThanSource: target,
       });
 
     const intended =
@@ -1657,12 +1660,22 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
   const follow = gate
     .withPermits(1)(followOnce)
     .pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => {
+      // Any cause: an interrupt inherited from shared work is one failed pass, not a shutdown.
+      Effect.catchCause((cause) => {
+        const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+        const reason =
+          error?.message ?? "The update check stopped unexpectedly. It will run again.";
+        return Effect.sync(() => {
           if (followerView !== undefined)
-            followerView = { ...followerView, state: "unavailable", reason: error.message };
-        }),
-      ),
+            followerView = { ...followerView, state: "unavailable", reason };
+        }).pipe(
+          Effect.andThen(
+            error === undefined
+              ? Effect.logWarning("fleet update follower pass failed", { cause })
+              : Effect.void,
+          ),
+        );
+      }),
     );
   return FleetUpdates.of({
     status,

@@ -10,6 +10,7 @@
     "apps/server-swap-cli/files.cjs",
     "apps/server-swap-cli/fleet.cjs",
     "apps/server-swap-cli/fleet.test.cjs",
+    "apps/server-swap-cli/moves.cjs",
     "apps/server-swap-cli/native.cjs",
     "apps/server-swap-cli/native.test.cjs",
     "apps/server-swap-cli/package.json",

@@ -10,6 +10,7 @@ import type {
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { serverRejectedCommand } from "@t3tools/client-runtime/jones/deliveryEvidence";
 import {
   monitorActionUnavailableReason,
   monitorReplyDispatchMode,
@@ -348,6 +349,7 @@ export class MonitorActionController {
         const tag =
           typeof error === "object" && error !== null && "_tag" in error ? error._tag : null;
         const rejected =
+          serverRejectedCommand(error, action.commandId) ||
           tag === "OrchestrationDispatchCommandError" ||
           tag === "EnvironmentAuthorizationError" ||
           tag === "MonitorGuardedSettleUnavailable";

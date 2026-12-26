@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as SqlError from "effect/sql/SqlError";
 import { canonicalJsonStrict } from "../remoteDelegation/shared.ts";
+import { ownerOnlyScreening } from "./ownerOnlyScreening.ts";
 
 export class ReceiverAccessConflict extends Schema.TaggedError<
   ReceiverAccessConflict,
@@ -20,6 +21,18 @@ export class ReceiverAccessUnavailable extends Schema.TaggedError<
   ReceiverAccessUnavailable,
   { readonly brand: unique symbol }
 >()("ReceiverAccessUnavailable", {}) {}
+/** A timed approval was asked for on a request that may only be approved by itself. */
+export class ReceiverAccessGrantIneligible extends Schema.TaggedError<
+  ReceiverAccessGrantIneligible,
+  { readonly brand: unique symbol }
+>()("ReceiverAccessGrantIneligible", {}) {
+  override get message() {
+    return "This request needs its own approval, so it cannot be approved for a period of time. Approve this request only.";
+  }
+}
+/** Why a standard request asks again once its thread's timed approval has run out. */
+export const TIMED_APPROVAL_ENDED_REASON =
+  "The earlier timed approval for this thread has ended, so this request needs your decision.";
 export type BlockReason = RemoteAdmissionBlockedReason;
 export type AccessBinding = RemoteAdmissionAccessBinding;
 export interface Grant {
@@ -337,13 +350,65 @@ export const makeReceiverAccess = (
       ON CONFLICT(admission_id) DO UPDATE SET kind='permit',grant_id=NULL,generation=NULL,
       binding_digest=excluded.binding_digest,scope_revision=excluded.scope_revision`;
   });
+  /** Why no timed approval may cover this exact request, or null when one may. */
+  const ownerOnly = Effect.fn("ReceiverAccess.ownerOnly")(function* (
+    record: RemoteAdmissionRecord,
+  ) {
+    const rows = yield* sql<{
+      evaluator_json: string | null;
+    }>`SELECT evaluator_json FROM jones_remote_admission_extensions WHERE admission_id=${record.id}`;
+    return ownerOnlyScreening(record, rows[0]?.evaluator_json ?? null);
+  });
+  /**
+   * Leaves a request as an ordinary owner hold, which raises a card. A request with a screening
+   * finding keeps its own reason; `reason` replaces it for a standard one.
+   */
+  const holdForOwner = Effect.fn("ReceiverAccess.holdForOwner")(function* (
+    admissionId: string,
+    phase: "intake" | "claim",
+    now: string,
+    reason: string | null,
+  ) {
+    yield* reason === null
+      ? sql`UPDATE jones_remote_admissions SET status='held',updated_at=${now}
+          WHERE id=${admissionId} AND status IN ('held','passed','approved')`
+      : sql`UPDATE jones_remote_admissions SET status='held',category='out_of_scope',
+          reason=${reason},updated_at=${now}
+          WHERE id=${admissionId} AND status IN ('held','passed','approved')`;
+    yield* sql`DELETE FROM jones_remote_admission_access_basis WHERE admission_id=${admissionId}`;
+    // Intake reports its own change once the request is stored.
+    if (phase === "claim") yield* bump("admission", admissionId, now);
+    return { managed: true, authorized: false };
+  });
+  /**
+   * What an expired timed approval means for this request. Only `access_expired` asks the owner
+   * again: a revoke anywhere in the same sender and thread pair wins unless the approval was
+   * given after it, and a request beyond the approval's modes was never covered by it.
+   */
+  const afterExpiry = Effect.fn("ReceiverAccess.afterExpiry")(function* (
+    grants: ReadonlyArray<Grant>,
+    binding: AccessBinding,
+    modeAllowed: (grant: AccessBinding, requested: AccessBinding) => boolean,
+  ) {
+    const newest = grants.find((g) => g.session_id === binding.sessionId && g.state === "active");
+    if (
+      !newest ||
+      grants.some(
+        (g) =>
+          g.state === "revoked" && (g.revoked_at === null || g.revoked_at >= newest.created_at),
+      )
+    )
+      return "access_revoked" as const;
+    return modeAllowed(yield* decodeStoredBinding(newest.binding_json), binding)
+      ? ("access_expired" as const)
+      : ("mode_exceeds" as const);
+  });
   const enforce = Effect.fn("ReceiverAccess.enforce")(function* (input: {
     record: RemoteAdmissionRecord;
     binding: AccessBinding | null;
     now: string;
     modeAllowed: (grant: AccessBinding, requested: AccessBinding) => boolean;
     phase: "intake" | "claim";
-    malicious?: boolean;
   }) {
     const { record, binding } = input;
     const destination = binding?.destinationThreadId ?? record.envelope.target.threadId;
@@ -374,6 +439,7 @@ export const makeReceiverAccess = (
       basis[0].scope_revision === scope.revision
     )
       return { managed: true, authorized: true };
+    const screening = yield* ownerOnly(record);
     const grants = yield* sql<Grant>`SELECT * FROM jones_remote_admission_grants
       WHERE managed_scope_id=${scope.managed_scope_id} ORDER BY created_at DESC,grant_id DESC`;
     const grant =
@@ -408,8 +474,13 @@ export const makeReceiverAccess = (
         ceiling.originEnvironmentId === binding.originEnvironmentId &&
         ceiling.originThreadId === binding.originThreadId &&
         ceiling.destinationThreadId === binding.destinationThreadId &&
-        !input.malicious
+        (screening !== "malicious" || input.phase === "claim")
       ) {
+        if (screening !== null) {
+          // A timed approval never decides this request. It stays an ordinary owner hold with its
+          // own screening reason; a claim still queued under a lease goes back to the owner.
+          return yield* holdForOwner(record.id, input.phase, input.now, null);
+        }
         if (input.phase === "intake")
           yield* sql`INSERT INTO jones_remote_admission_access_basis
           (admission_id,managed_scope_id,kind,grant_id,generation) VALUES(${record.id},${scope.managed_scope_id},'lease',${grant.grant_id},${grant.generation})
@@ -417,13 +488,26 @@ export const makeReceiverAccess = (
         return { managed: true, authorized: true };
       }
     }
-    if (input.malicious) {
+    if (binding && reason === "access_expired")
+      reason = yield* afterExpiry(grants, binding, input.modeAllowed);
+    if (reason === "access_expired" && screening !== "malicious")
+      return yield* holdForOwner(
+        record.id,
+        input.phase,
+        input.now,
+        screening === null ? TIMED_APPROVAL_ENDED_REASON : null,
+      );
+    if (screening === "malicious" && input.phase === "intake") {
       yield* block(record.id, scope.managed_scope_id, "malicious", input.now, false, true);
       return { managed: true, authorized: false };
     }
-    yield* sql`UPDATE jones_remote_admissions SET status='held',category='out_of_scope',
-      reason=${`Managed access requires owner review: ${reason}.`},updated_at=${input.now}
-      WHERE id=${record.id} AND status IN ('evaluating','held','passed','approved')`;
+    // The blocked mark carries the access reason, so a screening finding keeps its own words.
+    yield* screening === null
+      ? sql`UPDATE jones_remote_admissions SET status='held',category='out_of_scope',
+          reason=${`Managed access requires owner review: ${reason}.`},updated_at=${input.now}
+          WHERE id=${record.id} AND status IN ('evaluating','held','passed','approved')`
+      : sql`UPDATE jones_remote_admissions SET status='held',updated_at=${input.now}
+          WHERE id=${record.id} AND status IN ('evaluating','held','passed','approved')`;
     yield* sql`DELETE FROM jones_remote_admission_access_basis WHERE admission_id=${record.id}`;
     yield* block(record.id, scope.managed_scope_id, reason, input.now);
     return { managed: true, authorized: false };
@@ -465,5 +549,6 @@ export const makeReceiverAccess = (
     activateInTransaction: activate,
     permitInTransaction: permit,
     enforceInTransaction: enforce,
+    ownerOnly,
   };
 };

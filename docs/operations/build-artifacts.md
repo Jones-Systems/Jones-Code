@@ -285,8 +285,11 @@ These facts hold for the DMG above and affect any install or update plan:
   out of Spotlight results. Bundle swaps use atomic renames, so the runtime
   and stable app must be on the same volume. Recovery and retention still
   recognize the legacy `Jones Code.app.jones-previous-GENERATION` sibling.
-  Staging, a failed swap, or a rollback can leave a
-  `Jones Code.app.jones-incoming-TRANSACTION` sibling as recovery material.
+  Staging uses a `Jones Code.app.jones-incoming-TRANSACTION` sibling so the swap
+  stays atomic. Once an update records `rolled-back`, the helper removes that
+  transaction's own copy before reopening the app. A blocked or interrupted
+  update, a failed removal, or a rollback by an older helper can still leave one
+  as recovery material.
   Use the recovery and retention commands to check references before removing it.
 
 - To permanently retire selected backup SQLite files while preserving the live

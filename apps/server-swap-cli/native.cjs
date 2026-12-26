@@ -2,7 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFile } = require("node:child_process");
+const childProcess = require("node:child_process");
 const { promisify } = require("node:util");
 const {
   insist,
@@ -14,8 +14,10 @@ const {
   syncDirectory,
   readJson,
   hashFile,
+  IDENTITY,
 } = require("./files.cjs");
-const exec = promisify(execFile);
+const { quote } = require("./transport.cjs");
+const exec = promisify(childProcess.execFile);
 
 async function command(file, args, allowed = [0]) {
   try {
@@ -192,14 +194,13 @@ function verifyLiveConfigIdentity(p) {
       journal.id === p.id && journal.planDigest === p.digest,
       "Config observation journal belongs to another plan",
     );
-    if (journal.pending === "install-config")
-      expected = [p.source.config.sha256, p.target.config.sha256];
-    else if (["configured", "loaded", "target-started", "committed"].includes(journal.phase))
-      expected = [p.target.config.sha256];
+    // An interrupted swap may meet either release's config, for example after a start by hand. The
+    // engine checks which one each step needs.
+    expected = [p.source.config.sha256, p.target.config.sha256];
   }
   insist(
     expected.includes(hashFile(p.service.configPath)),
-    "Selected live drop-in digest differs from its journal phase",
+    "Selected live drop-in belongs to neither release for its journal phase",
   );
 }
 async function validateConfig(p, release, run = command) {
@@ -251,19 +252,18 @@ function serviceAdapter(p, run = command) {
       : run("/usr/bin/systemctl", [...args, ...rest]);
   const target = `${s.domain}/${s.name}`;
   return {
-    async installConfig() {
+    async installConfig(artifact) {
       insist(
         s.elevation === "sudo-noninteractive",
         "Elevated config installation was not selected",
       );
       const st = regular(s.configPath);
       insist(st.uid === 0 && st.nlink === 1, "Elevated config must be a single root-owned file");
-      checked(p.target.config);
+      checked(artifact);
+      // An interrupted attempt of this transaction can leave its staging file; install replaces it.
       const temporary = `${s.configPath}.server-swap-${p.id}`;
-      insist(
-        !fs.existsSync(temporary),
-        "Config staging effect already exists; reconcile before any retry",
-      );
+      if (fs.existsSync(temporary))
+        insist(regular(temporary).uid === 0, "Config staging path is not owned by root");
       await run("/usr/bin/sudo", [
         "-n",
         "/usr/bin/install",
@@ -271,10 +271,10 @@ function serviceAdapter(p, run = command) {
         `--owner=${st.uid}`,
         `--group=${st.gid}`,
         "--",
-        p.target.config.path,
+        artifact.path,
         temporary,
       ]);
-      verifyArtifact({ path: temporary, sha256: p.target.config.sha256 });
+      verifyArtifact({ path: temporary, sha256: artifact.sha256 });
       const fd = fs.openSync(temporary, "r");
       try {
         fs.fsyncSync(fd);
@@ -363,10 +363,15 @@ function serviceAdapter(p, run = command) {
     async reload() {
       if (s.manager !== "launchd") await systemctl("daemon-reload");
     },
-    async start() {
-      if (s.manager === "launchd")
+    async start({ resetFailures = false } = {}) {
+      if (s.manager === "launchd") {
         await run("/bin/launchctl", ["bootstrap", s.domain, s.configPath]);
-      else await systemctl("start", s.name);
+        return;
+      }
+      // After several quick failures systemd refuses any start until its count is cleared. Best
+      // effort, because the start itself reports the outcome that matters.
+      if (resetFailures) await systemctl("reset-failed", s.name).catch(() => {});
+      await systemctl("start", s.name);
     },
   };
 }
@@ -383,164 +388,238 @@ async function descendsFrom(pid, ancestor) {
   }
   return false;
 }
-function inventory(p) {
+const DATABASE = /\.(sqlite\d*|db)$/;
+const isDatabase = (name) => DATABASE.test(name);
+const COMPANIONS = ["-wal", "-shm", "-journal"];
+// The database a file belongs to, or the file itself. SQLite keeps part of a database's data in the
+// files beside it, so they are only ever listed and moved together.
+function databaseOf(name) {
+  const suffix = COMPANIONS.find((each) => name.endsWith(each));
+  const database = suffix ? name.slice(0, -suffix.length) : name;
+  return isDatabase(database) ? database : name;
+}
+function unlistedFiles(p) {
   const userdata = path.join(p.home, "userdata");
   insist(fs.realpathSync(userdata) === userdata, "State directory must be canonical");
-  for (const name of fs.readdirSync(userdata)) {
-    if (/\.(sqlite\d*|db)(-(wal|shm|journal))?$/.test(name))
-      insist(
-        p.stateFiles.includes(`userdata/${name}`),
-        "Unlisted database or journal file; update paired state inventory and qualification",
-      );
-  }
-  insist(
-    ["state.sqlite", "statev2.sqlite"].some((name) => fs.existsSync(path.join(userdata, name))),
-    "No recognized state database exists",
+  const databases = fs
+    .readdirSync(userdata)
+    .map((name) => `userdata/${name}`)
+    .filter((name) => isDatabase(databaseOf(name)));
+  const beside = p.stateFiles
+    .filter(isDatabase)
+    .flatMap((name) => COMPANIONS.map((suffix) => `${name}${suffix}`))
+    .filter((name) => fs.existsSync(path.join(p.home, name)));
+  return [...new Set([...databases, ...beside])].filter((name) => !p.stateFiles.includes(name));
+}
+// A person has to repair this before the same command can go on.
+const byHandFirst = (message) => Object.assign(new Error(message), { byHand: true });
+// SQLite keeps the companions beside the real file, so they have to come along.
+function linked(name, file) {
+  const real = path.resolve(path.dirname(file), fs.readlinkSync(file));
+  const suffixes = isDatabase(name) ? ["", ...COMPANIONS] : [""];
+  const moves = suffixes
+    .filter((suffix) => fs.existsSync(`${real}${suffix}`))
+    .map((suffix) => `mv -f ${quote(`${real}${suffix}`)} ${quote(`${file}${suffix}`)}`);
+  return byHandFirst(
+    `${file} is only a link to ${real}, and a swap covers what is in the state folder itself. ${moves.length > 0 ? `Put the file there: \`${moves.join(" && ")}\`` : "That file does not exist"}`,
   );
-  return p.stateFiles.map((name) => {
-    const file = path.join(p.home, name);
-    try {
-      regular(file);
-      const st = fs.statSync(file, { bigint: true });
-      insist(st.uid === BigInt(p.uid), "State file has a different owner");
-      return {
-        name,
-        path: file,
-        device: String(st.dev),
-        inode: String(st.ino),
-        identity: `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`,
-        mode: Number(st.mode & 0o777n),
-      };
-    } catch (error) {
-      if (error.code === "ENOENT" && name !== "userdata/environment-id")
-        return { name, path: file, absent: true };
-      throw error;
-    }
-  });
 }
-function processBirth(stat) {
-  const value = stat.slice(stat.lastIndexOf(")") + 2).split(/\s+/)[19];
-  insist(/^\d+$/.test(value), "Process birth identity unavailable");
-  return value;
+function stateFile(p, name) {
+  const file = path.join(p.home, name);
+  try {
+    if (fs.lstatSync(file).isSymbolicLink()) throw linked(name, file);
+    regular(file);
+    const st = fs.statSync(file, { bigint: true });
+    insist(st.uid === BigInt(p.uid), `State file has a different owner: ${file}`);
+    if (!(st.mode & 0o400n))
+      throw byHandFirst(`${file} cannot be read. Allow that: \`chmod u+rw ${quote(file)}\``);
+    return {
+      name,
+      path: file,
+      identity: `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`,
+      mode: Number(st.mode & 0o777n),
+    };
+  } catch (error) {
+    if (error.code === "ENOENT" && name !== IDENTITY) return { name, path: file, absent: true };
+    throw error;
+  }
 }
-function deviceText(value) {
-  const dev = BigInt(value);
-  return `${(((dev >> 8n) & 0xfffn) | ((dev >> 32n) & 0xfffff000n)).toString(16)}:${((dev & 0xffn) | ((dev >> 12n) & 0xffffff00n)).toString(16)}`;
+// Every state file there right now, listed or not.
+const everyFile = (p) =>
+  [...p.stateFiles, ...unlistedFiles(p)]
+    .map((name) => stateFile(p, name))
+    .filter((file) => !file.absent);
+// An error with `unlisted` is about the data itself, not about whether something can be proved.
+function inventory(p) {
+  const unlisted = unlistedFiles(p);
+  if (unlisted.length > 0)
+    throw Object.assign(
+      new Error(
+        `Unlisted database or journal file: ${unlisted.join(", ")}. A plan must name it in stateFiles and be qualified with it`,
+      ),
+      { unlisted },
+    );
+  const databases = ["userdata/state.sqlite", "userdata/statev2.sqlite"];
+  if (!databases.some((name) => fs.existsSync(path.join(p.home, name))))
+    throw Object.assign(new Error("No recognized state database exists"), { unlisted });
+  return p.stateFiles.map((name) => stateFile(p, name));
 }
+// macOS only. Linux hides some processes from this kind of scan; see takeLease.
 async function writerScan(p, files) {
-  const existing = files.filter((file) => !file.absent);
-  if (p.platform === "darwin") {
-    const result = await command(
-      "/usr/sbin/lsof",
-      ["-nP", "-a", "-u", String(p.uid), "-F", "pfan", "--", ...existing.map((f) => f.path)],
-      [0, 1],
-    );
-    insist(
-      !result.stderr && (result.code === 0 || result.stdout === ""),
-      "Writer scan is unavailable",
-    );
-    let pid, access, descriptor;
-    for (const line of result.stdout.split("\n").filter(Boolean)) {
-      const value = line.slice(1);
-      if (line[0] === "p") {
-        insist(/^\d+$/.test(value), "Invalid writer PID");
-        pid = Number(value);
-        access = undefined;
-        descriptor = undefined;
-      } else if (line[0] === "f") {
-        descriptor = value;
-        access = undefined;
-      } else if (line[0] === "a") access = value;
-      else if (line[0] === "n")
-        insist(
-          pid && descriptor && existing.some((f) => f.path === value) && access === "r",
-          "State writer is active or access is unknown",
-        );
-      else throw new Error("Unknown writer scan output");
-    }
-    return;
-  }
-  const started = Date.now();
-  let descriptors = 0;
-  const bound = () =>
-    insist(
-      Date.now() - started < 10000 && descriptors < 100000,
-      "Writer scan exceeded proof bounds",
-    );
-  const names = fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name));
-  insist(names.length < 8192, "Process inventory exceeds proof bounds");
-  for (const name of names) {
-    bound();
-    const directory = `/proc/${name}`;
-    try {
-      if (fs.statSync(directory).uid !== p.uid) continue;
-      const birth = processBirth(fs.readFileSync(`${directory}/stat`, "utf8"));
-      for (const fd of fs.readdirSync(`${directory}/fd`)) {
-        bound();
-        descriptors++;
-        try {
-          const stat = fs.statSync(`${directory}/fd/${fd}`, { bigint: true });
-          if (!existing.some((f) => f.device === String(stat.dev) && f.inode === String(stat.ino)))
-            continue;
-          const flags = /^flags:\s+([0-7]+)$/m.exec(
-            fs.readFileSync(`${directory}/fdinfo/${fd}`, "utf8"),
-          )?.[1];
-          insist(
-            flags && (parseInt(flags, 8) & 3) === 0,
-            "State writer is active or access flags are unavailable",
-          );
-        } catch (error) {
-          if (error.code !== "ENOENT" || fs.existsSync(`${directory}/fd/${fd}`)) throw error;
-        }
-      }
-      for (const line of fs.readFileSync(`${directory}/maps`, "utf8").split("\n").filter(Boolean)) {
-        const fields = line.split(/\s+/);
-        insist(fields.length >= 5, "Memory mapping proof unavailable");
-        if (fields[1].includes("w") && fields[1].includes("s"))
-          insist(
-            !existing.some(
-              (f) =>
-                f.inode === fields[4] &&
-                deviceText(f.device) ===
-                  fields[3]
-                    .split(":")
-                    .map((v) => BigInt(`0x${v}`).toString(16))
-                    .join(":"),
-            ),
-            "Writable shared state mapping is active",
-          );
-      }
-      insist(
-        processBirth(fs.readFileSync(`${directory}/stat`, "utf8")) === birth,
-        "Process identity changed during writer scan",
-      );
-    } catch (error) {
-      if (error.code !== "ENOENT" || fs.existsSync(directory)) throw error;
-    }
-  }
-  for (const name of fs
-    .readdirSync("/proc")
-    .filter((name) => /^\d+$/.test(name) && !names.includes(name))) {
-    try {
-      insist(
-        fs.statSync(`/proc/${name}`).uid !== p.uid,
-        "A process was born during writer proof; retry only before effects",
-      );
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-  }
-  bound();
-}
-async function quiescence(p, service) {
-  insist((await service.observe()).stopped, "Service is not proved stopped");
-  const before = inventory(p);
-  await writerScan(p, before);
-  insist(
-    canonical(inventory(p)) === canonical(before),
-    "State identity changed during writer proof",
+  const result = await command(
+    "/usr/sbin/lsof",
+    ["-nP", "-a", "-u", String(p.uid), "-F", "pfan", "--", ...files.map((f) => f.path)],
+    [0, 1],
   );
+  insist(
+    !result.stderr && (result.code === 0 || result.stdout === ""),
+    "Writer scan is unavailable",
+  );
+  let pid, access, descriptor;
+  for (const line of result.stdout.split("\n").filter(Boolean)) {
+    const value = line.slice(1);
+    if (line[0] === "p") {
+      insist(/^\d+$/.test(value), "Invalid writer PID");
+      pid = Number(value);
+      access = undefined;
+      descriptor = undefined;
+    } else if (line[0] === "f") {
+      descriptor = value;
+      access = undefined;
+    } else if (line[0] === "a") access = value;
+    else if (line[0] === "n")
+      insist(
+        pid && descriptor && files.some((f) => f.path === value) && access === "r",
+        "State writer is active or access is unknown",
+      );
+    else throw new Error("Unknown writer scan output");
+  }
+}
+// Linux grants a read lease only while no process of any user has the file open for writing, and
+// signals the holder before a later writer gets in. Node cannot request one, so this script does.
+// The signal must end it by default action: a Perl handler can run too late, and the writer, perhaps
+// a server starting up, then waits 45 seconds.
+const PERL = "/usr/bin/perl";
+const LEASE_HELPER = String.raw`use strict; use Fcntl qw(F_SETLEASE F_GETLEASE F_RDLCK O_RDONLY O_NOFOLLOW);
+$| = 1; $SIG{IO} = 'DEFAULT';
+my @held;
+for my $file (@ARGV) {
+  my $handle;
+  if (sysopen($handle, $file, O_RDONLY | O_NOFOLLOW) && fcntl($handle, F_SETLEASE, F_RDLCK)) { push @held, $handle; next }
+  print scalar(@held), " ", $! + 0, " $!\n"; exit 3;
+}
+print "held\n";
+<STDIN>;
+for my $handle (@held) { exit 4 if fcntl($handle, F_GETLEASE, 0) != F_RDLCK }
+print "kept\n";`;
+const LEASE_NEEDS = `Leases need a local file system, ${PERL} (on Debian or Ubuntu: \`sudo apt install --reinstall perl-base\`) and permission from the kernel (\`sudo sysctl fs.leases-enable=1\`)`;
+async function takeLease(files) {
+  const child = childProcess.spawn(PERL, ["-e", LEASE_HELPER, "--", ...files], {
+    stdio: ["pipe", "pipe", "ignore"],
+    env: { LC_ALL: "C" },
+  });
+  child.stdin.on("error", () => {});
+  let output = "";
+  const ended = new Promise((resolve) => {
+    child.once("error", (error) => resolve(error.message));
+    child.once("close", () => resolve("it gave no answer"));
+  });
+  const answered = new Promise((resolve) => {
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      if (output.includes("\n")) resolve();
+    });
+  });
+  const failure = await Promise.race([answered, ended]);
+  const refused = /^(\d+) (\d+) (.*)\n/.exec(output);
+  if (refused)
+    return {
+      refused: { file: files[Number(refused[1])], writer: refused[2] === "11", reason: refused[3] },
+    };
+  insist(output.startsWith("held\n"), `${PERL} could not hold the state files: ${failure}`);
+  return {
+    async release() {
+      child.stdin.end();
+      await ended;
+      insist(output.endsWith("kept\n"), "A process opened a state file for writing meanwhile");
+    },
+    drop: () => child.kill("SIGKILL"),
+  };
+}
+// Proves nothing can be writing the files. On Linux the proof lasts until release, which rejects
+// if a writer came meanwhile; elsewhere it describes the moment of the call.
+async function holdState(p, files) {
+  const existing = files.filter((file) => !file.absent);
+  if (p.platform !== "linux") {
+    await writerScan(p, existing);
+    return { async release() {}, drop() {} };
+  }
+  const lease = await takeLease(existing.map((file) => file.path)).catch((error) => ({
+    refused: { reason: error.message },
+  }));
+  if (!lease.refused) return lease;
+  const { file, writer, reason } = lease.refused;
+  insist(writer, `Cannot prove the state files unused: ${reason}. ${LEASE_NEEDS}`);
+  throw new Error(
+    `State writer is active: another process has ${file} open for writing. Find and close it: \`sudo lsof ${quote(file)}\` (u or w after the number in its FD column means writing)`,
+  );
+}
+// Before the service stops: would the proof needed after the stop work here at all? Checked beside
+// every state file, both ways, because a lease that ignores writers would prove nothing.
+async function writerProofReady(p) {
+  if (p.platform !== "linux") return;
+  const existing = inventory(p).filter((file) => !file.absent);
+  for (const directory of new Set(existing.map((file) => path.dirname(file.path)))) {
+    const scratch = fs.mkdtempSync(path.join(directory, ".server-swap-lease-"));
+    try {
+      const probe = path.join(scratch, "probe");
+      const writer = fs.openSync(probe, "wx", 0o600);
+      let denied;
+      try {
+        denied = await takeLease([probe]);
+      } finally {
+        fs.closeSync(writer);
+      }
+      denied.drop?.();
+      insist(denied.refused?.writer, denied.refused?.reason ?? "an open writer went unnoticed");
+      const granted = await takeLease([probe]);
+      insist(!granted.refused, granted.refused?.reason);
+      await granted.release();
+    } catch (error) {
+      throw new Error(
+        `File leases do not work in ${directory}, so the swap could not prove the state unused after stopping the server: ${error.message}. ${LEASE_NEEDS}`,
+        { cause: error },
+      );
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+}
+async function quiescence(p, service, list = inventory) {
+  insist((await service.observe()).stopped, "Service is not proved stopped");
+  const before = list(p);
+  const hold = await holdState(p, before);
+  try {
+    insist(canonical(list(p)) === canonical(before), "State identity changed during writer proof");
+    await hold.release();
+  } finally {
+    hold.drop();
+  }
   return before;
+}
+// What a person types to do by hand what this tool refuses to decide for them.
+function byHand(p, verb) {
+  const { manager, name, domain, configPath } = p.service;
+  if (manager === "launchd")
+    return {
+      stop: `launchctl bootout ${domain}/${name}`,
+      start: `launchctl bootstrap ${domain} ${quote(configPath)}`,
+    }[verb];
+  const systemctl = manager === "systemd-user" ? "systemctl --user" : "sudo systemctl";
+  return {
+    stop: `${systemctl} stop ${name}`,
+    start: `${systemctl} daemon-reload; ${systemctl} reset-failed ${name}; ${systemctl} start ${name}`,
+  }[verb];
 }
 function proveDarwinImage(output, expected) {
   let record = {};
@@ -568,10 +647,11 @@ function proveDarwinImage(output, expected) {
     "Running executable inode/device differs from the staged runtime",
   );
 }
-async function runtimeIdentity(p, release, service) {
+// allowStaleConfig: judge only what is running, before the config on disk is made to match it.
+async function runtimeIdentity(p, release, service, allowStaleConfig = false) {
   const observed = await service.observe();
   insist(
-    observed.active && observed.pid > 0 && !observed.reloadNeeded,
+    observed.active && observed.pid > 0 && (allowStaleConfig || !observed.reloadNeeded),
     "Service is not active with loaded current config",
   );
   const runtimePath = path.join(p.home, "userdata/server-runtime.json");
@@ -595,7 +675,6 @@ async function runtimeIdentity(p, release, service) {
     executable === release.executable.path,
     "Running executable path does not match selected runtime",
   );
-  verifyArtifact(release.executable);
   if (p.platform === "linux") {
     const disk = fs.statSync(executable),
       live = fs.statSync(`/proc/${runtime.pid}/exe`);
@@ -652,12 +731,12 @@ async function runtimeIdentity(p, release, service) {
       JSON.parse(fs.readFileSync(runtimePath, "utf8")).pid === runtime.pid,
     "Runtime generation changed during identity proof",
   );
-  verifyPayload(release);
+  if (release.payload) verifyPayload(release);
   return {
     managerPid: observed.pid,
     runtimePid: runtime.pid,
     executable,
-    executableSha256: release.executable.sha256,
+    executableSha256: hashFile(executable),
     environmentId: descriptor.environmentId,
     serverVersion: descriptor.serverVersion,
   };
@@ -673,9 +752,16 @@ module.exports = {
   validateConfig,
   parseProperties,
   serviceAdapter,
+  COMPANIONS,
+  isDatabase,
+  databaseOf,
+  stateFile,
   inventory,
-  writerScan,
+  everyFile,
+  holdState,
+  writerProofReady,
   quiescence,
+  byHand,
   proveDarwinImage,
   runtimeIdentity,
 };

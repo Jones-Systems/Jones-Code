@@ -46,6 +46,8 @@ export function ClaudeBillingSafety({
   for (const row of preview?.billingSafety ?? []) {
     groups.set(row.accountKey, [...(groups.get(row.accountKey) ?? []), row]);
   }
+  // A server that sends its decision learns this from Claude. Only older ones need attestations.
+  const learned = preview?.billingSafety?.some((row) => row.decision !== undefined) ?? false;
   const keys = new Set([...groups.keys(), ...saved.map((row) => row.accountKey)]);
   const rows = [...keys].map((accountKey) => {
     const aliases = groups.get(accountKey) ?? [];
@@ -66,7 +68,9 @@ export function ClaudeBillingSafety({
             : gt`Run preview to check extra usage for this project and model.`
           : groups.size === 0
             ? gt`No Claude account could be verified.`
-            : gt`Only attest after confirming that extra usage is off in Claude. This does not change your billing settings.`}
+            : learned
+              ? gt`Claude reports this while it works, so you do not need to confirm it.`
+              : gt`Only attest after confirming that extra usage is off in Claude. This does not change your billing settings.`}
       </p>
       {canWrite && rows.some((row) => row.allowed) ? (
         <label className="flex flex-wrap items-center gap-2 text-xs">
@@ -96,13 +100,21 @@ export function ClaudeBillingSafety({
                 alias.instanceId;
               const status = veto
                 ? gt`Paid extra usage on`
-                : alias.status === "verified_off"
-                  ? gt`Verified off`
-                  : !alias.attestationAllowed
-                    ? gt`Unverified · attestation unavailable`
-                    : active
-                      ? gt`Attested off`
-                      : gt`Unverified · attestation required`;
+                : alias.decision === "reported_off"
+                  ? gt`Off, reported by Claude`
+                  : alias.decision === "reported_limited"
+                    ? gt`On, but out of credits or at its limit, reported by Claude`
+                    : alias.decision === "unreported"
+                      ? gt`Not reported yet · Claude Auto can use it`
+                      : alias.status === "verified_off"
+                        ? gt`Verified off`
+                        : alias.decision !== undefined
+                          ? gt`Could not check`
+                          : !alias.attestationAllowed
+                            ? gt`Unverified · attestation unavailable`
+                            : active
+                              ? gt`Attested off`
+                              : gt`Unverified · attestation required`;
               return (
                 <span key={alias.instanceId}>
                   {label} · {status}
@@ -114,9 +126,11 @@ export function ClaudeBillingSafety({
             ) : null}
             {attestation ? (
               <span className="text-muted-foreground">
-                {active
-                  ? gt`Attestation expires ${{ time: routingLocalTime(attestation.expiresAt) }}`
-                  : gt`Attestation expired ${{ time: routingLocalTime(attestation.expiresAt) }}`}
+                {learned
+                  ? gt`Saved attestation is no longer used`
+                  : active
+                    ? gt`Attestation expires ${{ time: routingLocalTime(attestation.expiresAt) }}`
+                    : gt`Attestation expired ${{ time: routingLocalTime(attestation.expiresAt) }}`}
               </span>
             ) : null}
           </div>

@@ -26,6 +26,9 @@ export const xcodeSetupFailure = (step: string, stderr = "") => {
     : reasons.find((reason) => stderr.includes(reason));
 };
 
+export const isTransientXcodeSetupFailure = (reason: string | null): boolean =>
+  reason === messages.timeout || reason === messages.unavailable;
+
 // simctl can invoke first-launch installation itself and wait indefinitely for authorization.
 export const checkXcodeSetup = Effect.gen(function* () {
   if (!(yield* isCommandAvailable("xcodebuild"))) return messages.missing;

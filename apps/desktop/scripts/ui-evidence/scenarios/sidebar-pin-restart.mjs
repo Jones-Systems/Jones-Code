@@ -2,11 +2,11 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 
 // The runner stages the selected scenario at /harness/scenario.mjs.
-const { assertBackendPinState } = await import(
-  new URL(import.meta.url).pathname.endsWith("/harness/scenario.mjs")
-    ? "./support/pin-oracle.mjs"
-    : "../support/pin-oracle.mjs"
-);
+const support = new URL(import.meta.url).pathname.endsWith("/harness/scenario.mjs")
+  ? "./support/"
+  : "../support/";
+const { assertBackendPinState } = await import(`${support}pin-oracle.mjs`);
+const { readSavedSnapshot } = await import(`${support}native-ui.mjs`);
 export { assertBackendPinState };
 
 const UNASSIGNED_THREAD_LIST =
@@ -102,6 +102,14 @@ export default async function sidebarPinRestart(ctx, { skipPinGesture = false } 
     variant: skipPinGesture ? "no-action-negative" : "pin-rename-reload-restart-unpin",
   };
   Object.assign(ctx.fixture, fixture);
+  const saveWaitMs = (ctx.fixture.saveWaitMs = {});
+  const readSaved = async (edit, saved) => {
+    const { snapshot, waitedMs } = await readSavedSnapshot(ctx.readSnapshot, ({ threads }) =>
+      threads.some((thread) => thread.id === fixture.threadId && saved(thread)),
+    );
+    saveWaitMs[edit] = waitedMs;
+    return snapshot;
+  };
   let controlBefore;
   await ctx.step("Complete provider-free first-run UI", () => ctx.completeOnboarding());
   await ctx.step("Create one project and two distinguishable metadata-only threads", async () => {
@@ -163,7 +171,10 @@ export default async function sidebarPinRestart(ctx, { skipPinGesture = false } 
       await ctx.page.keyboard.press("Control+Shift+P");
       await assertSidebarPinState(ctx, fixture, true);
     }
-    const snapshot = await ctx.readSnapshot();
+    // Without the gesture there is no save to wait for.
+    const snapshot = skipPinGesture
+      ? await ctx.readSnapshot()
+      : await readSaved("pin", (thread) => thread.pinnedAt !== null);
     persistedPin = assertBackendPinState(snapshot, fixture, true, ctx.assert);
     assertControlUnchanged(snapshot, fixture, controlBefore, ctx.assert);
   });
@@ -191,7 +202,7 @@ export default async function sidebarPinRestart(ctx, { skipPinGesture = false } 
     await input.fill(fixture.renamedTitle);
     await input.press("Enter");
     await ctx.page.getByRole("button", { name: fixture.renamedTitle }).first().waitFor();
-    const snapshot = await ctx.readSnapshot();
+    const snapshot = await readSaved("rename", (thread) => thread.title === fixture.renamedTitle);
     await assertRenamed(snapshot);
     assertControlUnchanged(snapshot, fixture, controlBefore, ctx.assert);
   });
@@ -232,7 +243,7 @@ export default async function sidebarPinRestart(ctx, { skipPinGesture = false } 
       .getByRole("button", { name: "Unpin thread", exact: true })
       .click();
     await assertSidebarPinState(ctx, fixture, false);
-    const snapshot = await ctx.readSnapshot();
+    const snapshot = await readSaved("unpin", (thread) => thread.pinnedAt === null);
     assertBackendPinState(snapshot, fixture, false, ctx.assert);
     assertControlUnchanged(snapshot, fixture, controlBefore, ctx.assert);
   });

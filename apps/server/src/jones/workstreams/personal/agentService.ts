@@ -289,7 +289,7 @@ const make = Effect.gen(function* () {
             : P.editPersonalWorkstream(old, input, now, `env:${s.environmentId}`),
         catch: () => new P.WorkstreamsPersonalError({ code: "invalid_request" }),
       });
-      return yield* service.put(candidate);
+      return yield* service.put(candidate, old);
     }),
     set: Effect.fn("AgentWorkstreams.set")(function* (input) {
       const w =

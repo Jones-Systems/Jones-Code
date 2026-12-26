@@ -12,6 +12,7 @@ import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import { withControlledSettings } from "../settingsHealth/ControlledWatch.testkit.ts";
 import {
   type AwaitedWatch,
   type FreshRead,
@@ -19,10 +20,27 @@ import {
   type WatchFailure,
   type WatchLoops,
 } from "./watchSupervision.ts";
-import { captureLogs, pass, pullRequestDetail, withWatches } from "./watchSupervision.testkit.ts";
+import {
+  captureLogs,
+  pass,
+  pullRequestDetail,
+  rateLimited,
+  withWatches,
+} from "./watchSupervision.testkit.ts";
 
 const summaries = (wakes: ReadonlyArray<{ readonly summary: string }>) =>
   wakes.map(({ summary }) => summary);
+
+const unreachable = new PullRequestOperationError({
+  operation: "detail",
+  detail: "unreachable",
+  cause: new PullRequestProviderError({
+    provider: SourceControlProviderKind.make("github"),
+    operation: "detail",
+    reason: "failed",
+    detail: "unreachable",
+  }),
+});
 
 describe("the pull request watch loop on real orchestration state", () => {
   it.effect("keeps sweeping and wakes the thread after a host read is interrupted", () =>
@@ -199,18 +217,7 @@ describe("the pull request watch loop on real orchestration state", () => {
           detail: ({ number }) =>
             Effect.suspend(() =>
               broken
-                ? Effect.fail(
-                    new PullRequestOperationError({
-                      operation: "detail",
-                      detail: "unreachable",
-                      cause: new PullRequestProviderError({
-                        provider: SourceControlProviderKind.make("github"),
-                        operation: "detail",
-                        reason: "failed",
-                        detail: "unreachable",
-                      }),
-                    }),
-                  )
+                ? Effect.fail(unreachable)
                 : Effect.succeed(pullRequestDetail(number, "pending")),
             ),
         },
@@ -253,6 +260,45 @@ describe("the pull request watch loop on real orchestration state", () => {
     }),
   );
 
+  it.effect("tells a thread about its second pull request when that one fails later", () =>
+    Effect.suspend(() => {
+      let broken = false;
+      return withWatches(
+        {
+          detail: ({ number }) =>
+            Effect.suspend(() =>
+              broken
+                ? Effect.fail(unreachable)
+                : Effect.succeed(pullRequestDetail(number, "pending")),
+            ),
+        },
+        ({ reactor, createThread, watch, syncSnapshot, linkOf, wakes }) =>
+          Effect.gen(function* () {
+            const two = yield* createThread("later-failure");
+            yield* watch(two, 1);
+            yield* watch(two, 2);
+            yield* reactor.start();
+            yield* pass(6);
+            broken = true;
+            yield* syncSnapshot(two, 1, "passing");
+            yield* pass(30);
+            const [first, ...none] = yield* wakes(two);
+            assert.isEmpty(none);
+            assert.include(first!.summary, "#1: pull request watcher is not working");
+            assert.isDefined((yield* linkOf(two, 2))?.watch);
+
+            // The first notice said nothing about this one, so the thread still waits on it.
+            yield* syncSnapshot(two, 2, "passing");
+            yield* pass(30);
+            const [, second, ...more] = yield* wakes(two);
+            assert.isEmpty(more);
+            assert.include(second?.summary, "#2: pull request watcher is not working");
+            assert.isUndefined((yield* linkOf(two, 2))?.watch);
+          }),
+      );
+    }),
+  );
+
   it.effect("closing the scope stops everything without a restart or a warning", () =>
     Effect.suspend(() => {
       let reads = 0;
@@ -284,6 +330,68 @@ describe("the pull request watch loop on real orchestration state", () => {
           }),
       );
     }),
+  );
+
+  it.effect.each([
+    // A whole pass fails: each command twice, and two watches together before one by one.
+    { fault: "could not be stored", watches: 1, faults: 2 },
+    { fault: "could not be stored", watches: 2, faults: 6 },
+    { fault: "was stored, but its answer got lost", watches: 1, faults: 1 },
+    { fault: "was stored, but its answer got lost", watches: 2, faults: 1 },
+    { fault: "was stored, but its pass ran out of time", watches: 1, faults: 1 },
+    { fault: "was stored, but its pass ran out of time", watches: 2, faults: 1 },
+    { fault: "never arrived and its pass ran out of time", watches: 2, faults: 1 },
+  ] as const)(
+    "tells a thread once that $watches watches are delayed when the notice $fault",
+    ({ fault, watches, faults }) =>
+      Effect.suspend(() => {
+        const numbers = Array.from({ length: watches }, (_, index) => index + 1);
+        let paused = false;
+        let sent = 0;
+        return withWatches(
+          {
+            detail: ({ number }) =>
+              Effect.suspend(() =>
+                paused
+                  ? Effect.fail(rateLimited)
+                  : Effect.succeed(pullRequestDetail(number, "pending")),
+              ),
+          },
+          ({ reactor, createThread, watch, linkOf, wakes }) =>
+            Effect.gen(function* () {
+              const thread = yield* createThread("delayed-watch");
+              yield* Effect.forEach(numbers, (number) => watch(thread, number));
+              yield* reactor.start();
+              yield* pass(6);
+              paused = true;
+              yield* pass(30);
+
+              assert.deepEqual(summaries(yield* wakes(thread)), [
+                numbers.map((number) => `#${number}: watch delayed by host rate limit`).join("; "),
+              ]);
+              for (const number of numbers) {
+                assert.isDefined((yield* linkOf(thread, number))?.watch);
+              }
+            }),
+          (command, store) =>
+            Effect.suspend(() => {
+              if (command.type !== "thread.pull-request-watch.sync" || command.wake === undefined)
+                return store(command);
+              sent += 1;
+              if (sent > faults) return store(command);
+              switch (fault) {
+                case "could not be stored":
+                  return Effect.die(new Error("database is locked"));
+                case "was stored, but its answer got lost":
+                  return Effect.andThen(store(command), Effect.die(new Error("no answer")));
+                case "was stored, but its pass ran out of time":
+                  return Effect.andThen(store(command), Effect.never);
+                case "never arrived and its pass ran out of time":
+                  return Effect.never;
+              }
+            }),
+        );
+      }),
   );
 });
 
@@ -361,6 +469,7 @@ const superviseScripted = <E>(
         follow: Effect.void,
         awaited: Effect.succeed([]),
         wasRead: () => false,
+        setSweepIssue: () => Effect.void,
         ...loops,
         sweep: Effect.suspend(() => {
           sweeps++;
@@ -463,6 +572,92 @@ describe("superviseWatches", () => {
           assert.isAtMost(replaced(logs).length, 8);
         }),
     ),
+  );
+
+  it.effect("reports an environment outage with no waiting threads and clears it on recovery", () =>
+    Effect.suspend(() => {
+      let healthy = false;
+      const issues: Array<{ readonly kind: string; readonly message: string } | null> = [];
+      const loops = {
+        sweep: Effect.sync(() => healthy),
+        setSweepIssue: (issue: (typeof issues)[number]) =>
+          Effect.sync(() => {
+            // The config issue publisher emits only changes in its current issue.
+            if (issue !== (issues.at(-1) ?? null)) issues.push(issue);
+          }),
+      };
+      return withLoops(loops, ({ gaveUp, logs }) =>
+        Effect.gen(function* () {
+          yield* pass(22);
+          assert.isEmpty(issues);
+          yield* pass(10);
+          assert.lengthOf(replaced(logs), 3);
+          assert.isEmpty(gaveUp);
+          assert.lengthOf(issues, 1);
+          const outage = issues[0];
+          assert.strictEqual(outage?.kind, "pull-request-watch.unavailable");
+          yield* pass(40);
+          assert.deepEqual(issues, [outage]);
+
+          healthy = true;
+          yield* pass(5);
+          assert.deepEqual(issues, [outage, null]);
+
+          healthy = false;
+          yield* pass(32);
+          assert.deepEqual(issues, [outage, null, outage]);
+          assert.isEmpty(gaveUp);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "keeps sweeping and escalates failed repair while the settings write lock is held",
+    () =>
+      withControlledSettings(({ service }) =>
+        Effect.gen(function* () {
+          const locked = yield* Deferred.make<void>();
+          yield* service
+            .withSettingsSnapshot(() =>
+              Deferred.succeed(locked, undefined).pipe(Effect.andThen(Effect.never)),
+            )
+            .pipe(Effect.forkScoped);
+          yield* Deferred.await(locked);
+
+          let healthy = true;
+          let follows = 0;
+          yield* withLoops(
+            {
+              sweep: Effect.sync(() => healthy),
+              follow: Effect.sync(() => {
+                follows++;
+              }),
+              awaited: Effect.succeed([awaitedWatch()]),
+              setSweepIssue: service.setPullRequestWatchIssue!,
+            },
+            ({ gaveUp, logs }) =>
+              Effect.gen(function* () {
+                yield* pass(5);
+                assert.isAtLeast(follows, 2, "successive sweeps with the warning already clear");
+                assert.deepEqual(yield* service.issues!, []);
+
+                healthy = false;
+                yield* pass(32);
+                assert.lengthOf(gaveUp, 1);
+                assert.lengthOf(replaced(logs), 3);
+                assert.deepEqual(
+                  (yield* service.issues!).map(({ kind }) => kind),
+                  ["pull-request-watch.unavailable"],
+                );
+
+                healthy = true;
+                yield* pass(5);
+                assert.deepEqual(yield* service.issues!, []);
+              }),
+          );
+        }),
+      ).pipe(Effect.scoped),
   );
 
   it.effect("takes a machine that slept for neither a stalled loop nor missed checks", () =>

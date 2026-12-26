@@ -162,6 +162,7 @@ export function JonesBuildStatus({
   installedComparison = null,
   pending = false,
   actionError = null,
+  actionNotice = null,
   layout = "inline",
   renderExtraAction,
   check,
@@ -178,6 +179,8 @@ export function JonesBuildStatus({
   readonly installedComparison?: JonesInstalledComparison | null;
   readonly pending?: boolean;
   readonly actionError?: string | null;
+  /** What became of the last request when nothing went wrong and no host status reports it. */
+  readonly actionNotice?: string | null;
   readonly layout?: JonesBuildStatusLayout;
   /** An action that starts its own update attempt calls `onAttempt` to clear older feedback. */
   readonly renderExtraAction?: ((onAttempt: () => void) => ReactNode) | undefined;
@@ -415,6 +418,7 @@ export function JonesBuildStatus({
       },
     freshnessReason !== undefined && { text: freshnessReason, tone: "muted" },
     check !== undefined && FAILED_CHECKS.has(check.kind) && { text: check.text, tone: "error" },
+    actionNotice ? { text: actionNotice, tone: "muted" } : null,
     // An operation's own phase (stopped, restarting); its idle headline repeats the host message.
     operation !== undefined &&
       operation.headline !== presentation.message && { text: operation.headline, tone: "muted" },

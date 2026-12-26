@@ -1,4 +1,7 @@
-import { createListedThreadGroupsCache } from "@t3tools/client-runtime/state/thread-groups";
+import {
+  createListedThreadGroupsCache,
+  createThreadGroupDestinationsCache,
+} from "@t3tools/client-runtime/state/thread-groups";
 import {
   THREAD_LIST_SETTLED_INITIAL_COUNT,
   THREAD_LIST_SETTLED_PAGE_COUNT,
@@ -14,7 +17,7 @@ import { useActiveNewTask } from "../../state/active-new-task";
 import { useMobileWorkstreams } from "../workstreams/useWorkstreams";
 import {
   projectMobileWorkstreamList,
-  mobileWorkstreamMoveDestination,
+  useMobileWorkstreamMove,
 } from "../workstreams/listProjection";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -29,6 +32,8 @@ import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-gro
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
 import type { ThreadSelectionState } from "@t3tools/client-runtime/state/thread-selection";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { SidebarProjectGroupingMode } from "@t3tools/contracts/settings";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -76,7 +81,7 @@ import {
 } from "../../native/native-layout-metrics";
 import { useWorkspaceListEmptyTopInset } from "../layout/workspace/workspace-list-insets";
 import { useNativeWorkspaceColumnsSupported } from "../../native/NativeWorkspaceColumns";
-import { requestThreadMessageJump } from "../threads/threadMessageJump";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useThreadListSearchMatches } from "../threads/useThreadListSearchMatches";
 import {
   useThreadListProjectFolders,
@@ -206,6 +211,7 @@ interface HomeScreenProps {
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+  readonly onNewThreadInGroup: (group: ThreadGroup, projectRef: ScopedProjectRef) => void;
 }
 
 const ESTIMATED_THREAD_LIST_ROW_HEIGHT = 72;
@@ -532,6 +538,25 @@ export function HomeScreen(props: HomeScreenProps) {
     titleRegenerationEnvironmentIds,
   } = listEnvironments;
   const rowPermissionsByEnvironmentId = useAtomValue(threadRowPermissionsAtom);
+  const [readGroupDestinations] = useState(createThreadGroupDestinationsCache);
+  const groupDestinationsOf = readGroupDestinations({
+    threads: props.threads,
+    projectLabel: (projectRef) => {
+      const key = scopedProjectKey(projectRef.environmentId, projectRef.projectId);
+      const project = projectByKey.get(key);
+      return project &&
+        project.archivedAt == null &&
+        props.environments.some(
+          (environment) =>
+            environment.environmentId === projectRef.environmentId &&
+            environment.connectionState === "connected",
+        ) &&
+        rowPermissionsByEnvironmentId.get(projectRef.environmentId)?.canGroupThreads === true
+        ? (projectDisplayNameByKey.get(key) ?? project.title)
+        : null;
+    },
+    environmentLabel: (environmentId) => environmentLabelsById.get(environmentId) ?? null,
+  });
   const {
     locale: snoozeMenuLocale,
     minute: snoozePresetMinute,
@@ -540,13 +565,16 @@ export function HomeScreen(props: HomeScreenProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const boundDispatcherThreadKeys = useBoundDispatcherThreadKeys(props.environments);
-  const listThreads =
-    props.searchQuery.trim().length > 0 || boundDispatcherThreadKeys.size === 0
-      ? props.threads
-      : props.threads.filter(
-          (thread) =>
-            !boundDispatcherThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
-        );
+  const listThreads = useMemo(
+    () =>
+      hasSearchQuery || boundDispatcherThreadKeys.size === 0
+        ? props.threads
+        : props.threads.filter(
+            (thread) =>
+              !boundDispatcherThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
+          ),
+    [hasSearchQuery, boundDispatcherThreadKeys, props.threads],
+  );
   const {
     layout: threadListLayout,
     items: nativeThreadListItems,
@@ -581,17 +609,32 @@ export function HomeScreen(props: HomeScreenProps) {
     toggledGroupKeys,
     workstreamsEnabled: workstreams.enabled,
   });
-  const threadListItems = projectMobileWorkstreamList(nativeThreadListItems, {
-    enabled: workstreams.enabled,
-    groups: workstreams.groups,
-    collapsedKeys: workstreams.collapsedKeys,
-    secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
-    confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
-    routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
-    alwaysShowThreadKeys: workstreams.alwaysShowThreadKeys,
-    selectedThreadKey: selectedThreadKey,
-    searching: props.searchQuery.trim().length > 0,
-  });
+  const threadListItems = useMemo(
+    () =>
+      projectMobileWorkstreamList(nativeThreadListItems, {
+        enabled: workstreams.enabled,
+        groups: workstreams.groups,
+        collapsedKeys: workstreams.collapsedKeys,
+        secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
+        confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
+        routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
+        alwaysShowThreadKeys: workstreams.alwaysShowThreadKeys,
+        selectedThreadKey: selectedThreadKey,
+        searching: hasSearchQuery,
+      }),
+    [
+      nativeThreadListItems,
+      workstreams.enabled,
+      workstreams.groups,
+      workstreams.collapsedKeys,
+      workstreams.secondaryLabelsByKey,
+      workstreams.confirmedUnassignedKeys,
+      workstreams.routedUnseenThreadKeys,
+      workstreams.alwaysShowThreadKeys,
+      selectedThreadKey,
+      hasSearchQuery,
+    ],
+  );
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
   const { onSelectThread, onNewThreadInProject } = props;
@@ -606,15 +649,11 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     onSelectThread(thread);
   };
-  const moveWithinWorkstream = (
-    thread: EnvironmentThreadShell,
-    direction: ThreadMoveDestination,
-  ) => {
-    const target = workstreams.enabled
-      ? mobileWorkstreamMoveDestination(threadListItems, thread, direction)
-      : direction;
-    if (target !== null) handleMoveThread(thread, target);
-  };
+  const moveWithinWorkstream = useMobileWorkstreamMove(
+    workstreams.enabled,
+    threadListItems,
+    handleMoveThread,
+  );
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
   );
@@ -783,6 +822,8 @@ export function HomeScreen(props: HomeScreenProps) {
           snoozePresets={resolvedSnoozePresets.get(item.heading.environmentIds[0]!)}
           snoozePresetSettings={snoozePresetsByEnvironmentId.get(item.heading.environmentIds[0]!)}
           actions={props.bulkActions}
+          newThreadDestinations={groupDestinationsOf(item.heading.group.id)}
+          onNewThreadInGroup={props.onNewThreadInGroup}
           onToggle={toggleThreadGroup}
           pane={sidebarSurface ? "sidebar" : "screen"}
         />
@@ -1022,12 +1063,15 @@ export function HomeScreen(props: HomeScreenProps) {
         {workstreams.sheet}
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
           <View className="flex-1">
-            <View
-              className={cn(
-                "flex-1 items-center justify-center px-8",
-                Platform.OS !== "android" && contentBackground,
-              )}
-              style={{
+            {/* Scrolls when large text makes the notice taller than the screen. */}
+            <ScrollView
+              className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
+              contentInsetAdjustmentBehavior="never"
+              alwaysBounceVertical={false}
+              contentContainerStyle={{
+                flexGrow: 1,
+                alignItems: "center",
+                justifyContent: "center",
                 paddingBottom:
                   Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
                 paddingTop: emptyTopInset,
@@ -1061,7 +1105,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   </View>
                 ) : null}
               </View>
-            </View>
+            </ScrollView>
             {recentSearchesOverlay}
           </View>
         </ScreenContent>

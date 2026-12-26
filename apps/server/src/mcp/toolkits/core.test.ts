@@ -421,12 +421,13 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
       htmlRenderFromToolItem({ toolName: "mcp__t3-code__html_render", output: result.content }),
     ).toEqual(reference);
     // Only a full-access thread may have the server read a file for it.
-    const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope) =>
+    const byPath = (name: string, caller: McpInvocationContext.McpInvocationScope, html?: string) =>
       server
         .callTool({
           name,
           arguments: {
             path: "/t3-missing-dir/revenue.html",
+            ...(html === undefined ? {} : { html }),
             ...(name === "html_render" ? { title: "Revenue", height: 240 } : {}),
           },
         })
@@ -440,6 +441,9 @@ it.effect("returns an HTML render reference that Codex and Claude tool rows both
     for (const name of ["html_preview", "html_render"]) {
       expect(yield* byPath(name, scope), name).toContain("only full-access threads");
       expect(yield* byPath(name, fullAccess), name).toContain("does not exist");
+      // A blank html beside a path is not a second page.
+      expect(yield* byPath(name, fullAccess, " "), name).toContain("does not exist");
+      expect(yield* byPath(name, fullAccess, "<p>Hi</p>"), name).toContain("exactly one of");
     }
     // Inlining a local image is a read the server does for the caller as well, however the
     // reference is spelled.
@@ -787,12 +791,13 @@ it.effect(
   },
 );
 
+const searchedProjects: Array<string | undefined> = [];
 it.effect("search names the calling thread, so an agent can tell its own match apart", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const search = (invocation: McpInvocationContext.McpInvocationScope) =>
+    const search = (invocation: McpInvocationContext.McpInvocationScope, extra = {}) =>
       server
-        .callTool({ name: "t3_thread_search", arguments: { query: "release notes" } })
+        .callTool({ name: "t3_thread_search", arguments: { query: "release notes", ...extra } })
         .pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.provideService(McpSchema.McpServerClient, client),
@@ -807,6 +812,11 @@ it.effect("search names the calling thread, so an agent can tell its own match a
     const fromClient = yield* search(clientScope("auto"));
     expect(fromClient.structuredContent).toMatchObject({ currentThreadId: null });
 
+    // Jones: a thread searches its own project unless it asks for all of them.
+    yield* search(scope, { allProjects: true });
+    yield* search(scope, { allProjects: true, projectId: "named-project" });
+    expect(searchedProjects).toEqual(["project:mcp-test", undefined, undefined, "named-project"]);
+
     // A linked environment on an older version answers without the field.
     const fromOlderPeer = yield* decodeThreadSearchResult({ matches: [] });
     expect(fromOlderPeer).toEqual({ matches: [] });
@@ -815,16 +825,19 @@ it.effect("search names the calling thread, so an agent can tell its own match a
       layerThreadServer({
         seedThreads: [McpToolAccessTestkit.liveThreadShell(threadId)],
         wrapThreadSearch: () => ({
-          searchThreads: () =>
-            Effect.succeed({
-              matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({
-                threadId: id,
-                projectId: ProjectId.make("project:mcp-test"),
-                title: "Release notes",
-                source: "title" as const,
-                snippet: "",
-                messageCreatedAt: null,
-              })),
+          searchThreads: ({ projectId }) =>
+            Effect.sync(() => {
+              searchedProjects.push(projectId);
+              return {
+                matches: [threadId, ThreadId.make("earlier-thread")].map((id) => ({
+                  threadId: id,
+                  projectId: ProjectId.make("project:mcp-test"),
+                  title: "Release notes",
+                  source: "title" as const,
+                  snippet: "",
+                  messageCreatedAt: null,
+                })),
+              };
             }),
         }),
       }),
@@ -1006,11 +1019,15 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
   const upserts: Array<unknown> = [];
   return Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
-    const call = (name: string, args: Record<string, unknown>) =>
+    const call = (
+      name: string,
+      args: Record<string, unknown>,
+      access: "auto" | "full-access" = "auto",
+    ) =>
       server
         .callTool({ name, arguments: args })
         .pipe(
-          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope("auto")),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, clientScope(access)),
           Effect.provideService(McpSchema.McpServerClient, client),
         );
     const update = yield* call("schedule_task", {
@@ -1037,6 +1054,20 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
     // Stored for when the task binds a thread; a new thread per run has no turn to steer.
     expect(upserts.at(-1)).toMatchObject({ sendMode: "auto" });
     expect(steering.structuredContent).toMatchObject({ sendMode: "queue" });
+    const saved = upserts.length;
+    for (const gateScript of ["./check.sh", null]) {
+      const gated = yield* call("schedule_task", { scheduledTaskId: "task-auto", gateScript });
+      expect(declaredFailure(gated)).toMatchObject({ code: "capability_denied" });
+    }
+    expect(upserts).toHaveLength(saved);
+    for (const gateScript of ["./check.sh", null]) {
+      yield* call(
+        "schedule_task",
+        { scheduledTaskId: "task-auto", gateScript, enabled: true },
+        "full-access",
+      );
+      expect(upserts.at(-1)).toMatchObject({ gateScript, enabled: true });
+    }
     const incomplete = yield* call("schedule_task", { prompt: "Run nightly" });
     expect(declaredFailure(incomplete)).toMatchObject({ code: "invalid_request" });
   }).pipe(

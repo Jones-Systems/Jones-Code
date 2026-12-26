@@ -35,6 +35,7 @@ import { installAppIntents } from "./features/intents/intentsRuntime.ts";
 import { GlobalVoiceInputControl } from "./features/voice/GlobalVoiceInputControl.tsx";
 import { UsageAccountScreen } from "./features/usage/UsageAccountScreen.tsx";
 import { UsageScreen } from "./features/usage/UsageScreen.tsx";
+import { WrappedScreen } from "./features/wrapped/WrappedScreen.tsx";
 import { WidgetSyncCoordinator } from "./widgets/WidgetSyncCoordinator.tsx";
 import { useMessages } from "./i18n/messages.ts";
 import { createSheetSplitNavigator } from "./navigation/createSheetSplitNavigator.tsx";
@@ -56,6 +57,7 @@ import {
 import { SplitEmptyDetail } from "./navigation/SplitEmptyDetail.tsx";
 import { subscribeTabSplitLayout } from "./navigation/splitView.ts";
 import type { RootRoutes, TabRoutes, TabStackRoutes, UsageRoutes } from "./routes.ts";
+import { dropDeletedThreadDrafts } from "./jones/savedDrafts/deletedThreadDrafts.ts";
 import { beginNewChat, restoreUnsentNewChats } from "./state/newChat.ts";
 import { preferencesAtom, preferencesLoadedAtom } from "./state/preferences.ts";
 import { installIdleThreadPages } from "./state/threads.ts";
@@ -151,6 +153,11 @@ function UsageTab() {
         component={UsageAccountScreen}
         options={{ title: m(msg({ context: "screen title" })`Account`) }}
       />
+      <UsageStack.Screen
+        name="Wrapped"
+        component={WrappedScreen}
+        options={{ title: m(msg("Wrapped 2026")) }}
+      />
     </UsageStack.Navigator>
   );
 }
@@ -166,10 +173,14 @@ export function App() {
   // Restore unsent threads once navigation mounts.
   useEffect(() => {
     installAppLinks();
-    void restoreUnsentNewChats();
+    const restoreDrafts = () => {
+      void restoreUnsentNewChats();
+      void dropDeletedThreadDrafts();
+    };
+    restoreDrafts();
     // iOS can suspend the app before a debounced draft save runs.
     const stopDraftFlush = onAppStateChange((state) => {
-      if (state === "active") void restoreUnsentNewChats();
+      if (state === "active") restoreDrafts();
       else void flushComposerDrafts();
     });
     const stopShortcuts = installAppShortcuts();

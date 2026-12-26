@@ -1,0 +1,11 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "azure-merge-status",
+  "jonesOwnedPaths": [],
+  "hookPaths": [
+    "packages/source-control-azure-devops/src/server/azureDevOpsPullRequestJson.test.ts",
+    "packages/source-control-azure-devops/src/server/azureDevOpsPullRequestJson.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": []
+}

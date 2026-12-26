@@ -62,7 +62,7 @@ export async function assignPersonalThreads<T extends AssignableThread>(input: {
       });
     }
   }
-  if (completed !== threads.length) {
+  if (completed !== threads.length && threads.length > 1) {
     toastManager.add({
       type: "error",
       title: m(msg`Completed ${{ completed }} of ${{ count: threads.length }} thread moves`),

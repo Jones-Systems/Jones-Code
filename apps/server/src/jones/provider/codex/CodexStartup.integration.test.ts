@@ -9,6 +9,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -18,6 +19,7 @@ import {
   type ProviderAdapterSessionRuntime,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type * as CodexClient from "effect-codex-app-server/client";
 import * as Replay from "effect-codex-app-server/replay";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -56,6 +58,7 @@ import * as Harness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { buildCodexInitializeParams } from "../../../provider/CodexProvider.ts";
 import { withRuntimeUseClaim } from "../../cleanup/RuntimeUseClaim.ts";
+import * as ConversationPolicy from "../../conversationWorkspace/ConversationPolicy.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import { CurrentRevalidation } from "../StartAdmission.ts";
 import {
@@ -1408,4 +1411,260 @@ it.effect.each(["local-recovery", "unknown-steer", "cancelled-cache-handoff"] as
         ),
       );
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+);
+
+const attachSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+const attachNativeThreadId = "native-attach";
+const attachNativeTurnId = "attach-turn";
+const attachPrompt = "Attach a checkout";
+
+const itemStarted = (item: object): Replay.CodexAppServerReplayEntry => ({
+  type: "emit_inbound",
+  label: "item/started",
+  frame: {
+    method: "item/started",
+    params: {
+      threadId: attachNativeThreadId,
+      turnId: attachNativeTurnId,
+      startedAtMs: 1782622441000,
+      item,
+    },
+  },
+});
+const attachCall = itemStarted({
+  type: "mcpToolCall",
+  id: "attach-call",
+  server: "t3-code",
+  tool: "t3_worktree_handoff",
+  status: "inProgress",
+  arguments: { clientRequestId: "attach", continuationPrompt: "Continue" },
+});
+const runningCommand = itemStarted({
+  type: "commandExecution",
+  id: "running-command",
+  command: "sleep 600",
+  cwd: "/workspace",
+  processId: "42",
+  source: "unifiedExecStartup",
+  commandActions: [{ type: "unknown", command: "sleep 600" }],
+  status: "inProgress",
+  aggregatedOutput: null,
+  exitCode: null,
+  durationMs: null,
+});
+
+// The bind ends its own caller's turn.
+const interruptedTurn: ReadonlyArray<Replay.CodexAppServerReplayEntry> = [
+  {
+    type: "expect_outbound",
+    label: "turn/interrupt",
+    frame: {
+      id: 4,
+      method: "turn/interrupt",
+      params: { threadId: attachNativeThreadId, turnId: attachNativeTurnId },
+    },
+  },
+  { type: "emit_inbound", label: "turn/interrupt", frame: { id: 4, result: {} } },
+  {
+    type: "emit_inbound",
+    label: "turn/completed",
+    frame: {
+      method: "turn/completed",
+      params: {
+        threadId: attachNativeThreadId,
+        turn: CodexTestkit.makeCodexReplayTurn({ id: attachNativeTurnId, status: "interrupted" }),
+      },
+    },
+  },
+  {
+    type: "expect_outbound",
+    label: "thread/unsubscribe",
+    frame: { id: 5, method: "thread/unsubscribe", params: { threadId: attachNativeThreadId } },
+  },
+  {
+    type: "emit_inbound",
+    label: "thread/unsubscribe",
+    frame: { id: 5, result: { status: "unsubscribed" } },
+  },
+  {
+    type: "emit_inbound",
+    label: "thread/closed",
+    frame: { method: "thread/closed", params: { threadId: attachNativeThreadId } },
+  },
+];
+
+// Codex acknowledges every turn/start before it starts the turn, with no start time. Replays
+// that fill the time in skip the Stop observer the adapter keeps for the rest of that turn.
+const makeAttachTranscript = Effect.fnUntraced(function* (
+  scenario: string,
+  cwd: string,
+  busy: boolean,
+) {
+  const start = yield* Codex.buildCodexTurnStartParams({
+    nativeThreadId: attachNativeThreadId,
+    codexInput: [{ type: "text", text: attachPrompt }],
+    runtimePolicy: { cwd, runtimeMode: "full-access", interactionMode: "default" },
+    modelSelection: attachSelection,
+  });
+  return CodexTestkit.withCodexSetup(
+    CodexTestkit.makeCodexReplayTranscript({
+      scenario,
+      entries: [
+        ...CodexTestkit.codexReplayPreamble({
+          nativeThreadId: attachNativeThreadId,
+          nativeTurnId: attachNativeTurnId,
+          prompt: attachPrompt,
+          cwd,
+        }).map((entry) =>
+          entry.type === "runtime_exit" || entry.label !== "turn/start"
+            ? entry
+            : entry.type === "expect_outbound"
+              ? { ...entry, frame: { id: 3, method: "turn/start", params: start } }
+              : {
+                  ...entry,
+                  frame: {
+                    id: 3,
+                    result: {
+                      turn: {
+                        ...CodexTestkit.makeCodexReplayTurn({
+                          id: attachNativeTurnId,
+                          status: "inProgress",
+                        }),
+                        startedAt: null,
+                      },
+                    },
+                  },
+                },
+        ),
+        ...(busy ? [runningCommand] : []),
+        attachCall,
+        ...(busy ? [] : interruptedTurn),
+      ],
+    }),
+  );
+});
+
+// regression: #15993 covers a Claude thread that releases its own session. Codex threads were
+// refused as busy during every turn, so none of them could attach a checkout.
+it.live.each([
+  { name: "attaches a checkout from a Codex tool call", busy: false },
+  { name: "refuses to attach while a Codex command still runs", busy: true },
+])("$name", ({ busy }) =>
+  Effect.gen(function* () {
+    const key = `codex-attach-${busy ? "busy" : "idle"}`;
+    const cwd = yield* checkpointWorkspace(key);
+    const worktreePath = yield* checkpointWorkspace(`${key}-checkout`);
+    const threadId = ThreadId.make(key);
+    const detached = yield* Deferred.make<void>();
+    const transcript = yield* makeAttachTranscript(key, cwd, busy);
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const awaitEvent = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(predicate),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${key}:create`),
+        threadId,
+        projectId: ProjectId.make(key),
+        title: CodexTestkit.CODEX_TEST_THREAD_TITLE,
+        modelSelection: attachSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const callRunning = yield* awaitEvent(
+        (event) =>
+          event.type === "turn-item.updated" &&
+          event.payload.type === "dynamic_tool" &&
+          event.payload.status === "running",
+      );
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make(`${key}:message`),
+        threadId,
+        messageId: MessageId.make(key),
+        text: attachPrompt,
+        attachments: [],
+        modelSelection: attachSelection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* Fiber.join(callRunning);
+
+      const runSettled = yield* awaitEvent(
+        (event) => event.type === "run.updated" && event.payload.status === "interrupted",
+      );
+      const commandId = CommandId.make(`${key}:attach`);
+      const attach = orchestrator
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId,
+          threadId,
+          branch: `t3/${key}`,
+          worktreePath,
+          expectedWorktreePath: null,
+        })
+        .pipe(Effect.provideService(ConversationPolicy.CurrentHandoffBinding, commandId));
+
+      if (busy) {
+        const error = yield* Effect.flip(attach);
+        assert.isTrue(
+          error._tag === "OrchestratorDispatchError" &&
+            ConversationPolicy.isHandoffBlocked(error.cause) &&
+            error.cause.reason === "busy",
+        );
+        const refused = yield* orchestrator.getThreadProjection(threadId);
+        assert.isNull(refused.thread.worktreePath);
+        assert.equal(refused.runs.at(-1)?.status, "running");
+        return;
+      }
+
+      yield* attach;
+      yield* worker.drain();
+      yield* Fiber.join(runSettled);
+      // A drain cannot join the detach if the daemon already claimed it.
+      yield* Deferred.await(detached);
+      yield* worker.drain();
+
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(projection.thread.worktreePath, worktreePath);
+      assert.equal(projection.runs.at(-1)?.status, "interrupted");
+      const call = projection.turnItems.find((item) => item.type === "dynamic_tool");
+      assert.equal(call?.status, "interrupted");
+      assert.isNotNull(call?.completedAt);
+      assert.deepEqual(
+        derivePendingBackgroundWork({
+          latestRun: projection.runs.at(-1),
+          providerThreads: projection.providerThreads,
+          turnItems: projection.turnItems,
+          activeProviderThreadId: projection.thread.activeProviderThreadId,
+          runs: projection.runs,
+        }),
+        [],
+      );
+    }).pipe(
+      Effect.provide(
+        Harness.layerWithRegistry(
+          { name: key, runtimePolicyOverride: { cwd } },
+          CodexTestkit.layer({ transcript }),
+          {
+            onSessionDetached: (input) =>
+              input.threadId === threadId
+                ? Deferred.succeed(detached, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+          },
+        ),
+      ),
+    );
+  }),
 );

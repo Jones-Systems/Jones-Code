@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 
 import {
   type EnvironmentId,
+  type RunId,
   type ThreadId,
   ProjectId,
   RuntimeRequestId,
@@ -14,7 +15,7 @@ import * as DateTime from "effect/DateTime";
 
 import {
   dispatcherDegradationAlertId,
-  dispatcherDegradationFromSlot,
+  dispatcherDegradationsFromSlot,
   projectThreadAwarenessV2,
   subagentUserWait,
 } from "./agentAwareness.ts";
@@ -25,13 +26,16 @@ const project = {
   title: "t3code",
 } satisfies Pick<Project, "title">;
 
-it("gives missing threads and checkouts distinct slot alert IDs without treating run failures as slot failures", () => {
+describe("Dispatcher slot alerts", () => {
+  const bound = "dispatcher" as ThreadId;
+  const retired = "retired-dispatcher" as ThreadId;
+  const runId = "failed-run" as RunId;
   const base = {
     slot: "primary",
     status: "needs_reset",
     revision: 2,
     binding: {
-      threadId: "dispatcher" as ThreadId,
+      threadId: bound,
       threadCreatedAt: NOW,
       projectId: ProjectId.make("project"),
       updatedAt: NOW,
@@ -39,23 +43,51 @@ it("gives missing threads and checkouts distinct slot alert IDs without treating
     previousThreadId: null,
     modelSummary: null,
   } satisfies DispatcherSlotState;
-  const missingThread = dispatcherDegradationFromSlot({
-    ...base,
-    issueReason: "thread_unavailable",
+  const alertsFor = (change: Partial<DispatcherSlotState>) =>
+    dispatcherDegradationsFromSlot({ ...base, ...change });
+  const failure = (state: string) =>
+    alertsFor({ issueReason: "run_failed", recovery: { runId, state } });
+  const idOf = (alert: ReturnType<typeof alertsFor>[number] | undefined) =>
+    dispatcherDegradationAlertId("host", alert!);
+
+  it("gives missing threads, missing checkouts and failed runs distinct alerts", () => {
+    const [missingThread] = alertsFor({ issueReason: "thread_unavailable" });
+    const [missingCheckout] = alertsFor({ issueReason: "checkout_unavailable" });
+    const [waiting] = failure("waiting");
+    const [stopped] = failure("stopped");
+    expect(missingThread?.issue).toEqual({ status: "needs_reset", reason: "thread_unavailable" });
+    expect(missingCheckout?.issue).toEqual({
+      status: "needs_checkout",
+      reason: "checkout_unavailable",
+    });
+    // Older relays decode `issue` as a closed union and ignore `failedRun`.
+    expect(waiting).toMatchObject({
+      issue: { status: "needs_reset", reason: "thread_unavailable" },
+      failedRun: { runId, state: "waiting" },
+    });
+    const ids = [missingThread, missingCheckout, waiting, stopped].map(idOf);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(idOf({ ...waiting!, slotRevision: 7 })).toBe(idOf(waiting));
   });
-  const missingCheckout = dispatcherDegradationFromSlot({
-    ...base,
-    issueReason: "checkout_unavailable",
+
+  it("stays quiet while a recovery is expected within moments", () => {
+    expect(failure("recovering")).toEqual([]);
   });
-  expect(missingThread?.issue).toEqual({ status: "needs_reset", reason: "thread_unavailable" });
-  expect(missingCheckout?.issue).toEqual({
-    status: "needs_checkout",
-    reason: "checkout_unavailable",
+
+  it("keeps reporting a held request after its Dispatcher is replaced", () => {
+    const heldRequests = [
+      { threadId: retired, runId, failedAt: NOW, reason: "may_have_acted" },
+    ] as const;
+    const held = { threadId: retired, failedRun: { runId, state: "held" } };
+    expect(alertsFor({ status: "ready", heldRequests })).toMatchObject([held]);
+    expect(
+      alertsFor({
+        heldRequests,
+        issueReason: "run_failed",
+        recovery: { runId, state: "recovering" },
+      }),
+    ).toMatchObject([held]);
   });
-  expect(dispatcherDegradationAlertId("host", missingThread!)).not.toBe(
-    dispatcherDegradationAlertId("host", missingCheckout!),
-  );
-  expect(dispatcherDegradationFromSlot({ ...base, issueReason: "run_failed" })).toBeNull();
 });
 
 describe("projectThreadAwarenessV2", () => {

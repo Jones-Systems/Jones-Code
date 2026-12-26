@@ -1589,7 +1589,17 @@ describe("withLaunchAdmissionObservation", () => {
     const rows: unknown[] = [];
     const environmentId = EnvironmentId.make("private-environment");
     let descriptorReads = 0;
+    // The real broker also holds starts by host load, which must not come from the test machine.
+    const quietHost = Layer.succeed(HostResources.HostSystemProbes, {
+      ...HostResources.HostSystemProbes.defaultValue(),
+      loadavg: () => [0, 0, 0],
+      cpus: () =>
+        Array.from({ length: 16 }, () => ({
+          times: { user: 0, nice: 0, sys: 0, idle: 1, irq: 0 },
+        })),
+    });
     const layer = withLaunchAdmissionObservation(Broker.layer).pipe(
+      Layer.provide(quietHost),
       Layer.provide(
         Layer.succeed(ServerEnvironment.ServerEnvironment, {
           getEnvironmentId: Effect.succeed(environmentId),

@@ -1,0 +1,21 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "native-client-build-limits",
+  "jonesOwnedPaths": [],
+  "hookPaths": [
+    "apps/mobile/README.md",
+    "scripts/mobile-native-client.ts",
+    "scripts/mobile-native-client.test.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "scripts/mobile-native-client.test.ts",
+      "to": "scripts/jones/nativeBuildLimits.ts"
+    },
+    {
+      "from": "scripts/mobile-native-client.ts",
+      "to": "scripts/jones/nativeBuildLimits.ts"
+    }
+  ]
+}

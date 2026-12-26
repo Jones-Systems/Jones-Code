@@ -76,7 +76,11 @@ export function useWorkstreamGutterDrop(input: {
     if (!placement || workstreamId === null || !placement.canMove(thread)) return null;
     const beside = locateRow(rail, point, thread, members);
     const positioned = beside && placement.canPosition(thread, beside.neighbor) ? beside : null;
-    if (visiblePersonalWorkstreamId(state, thread) === workstreamId)
+    // A settled member is not listed, so the drop brings it back instead of moving it.
+    if (
+      thread.settledOverride !== "settled" &&
+      visiblePersonalWorkstreamId(state, thread) === workstreamId
+    )
       return positioned && { beside: positioned };
     if (!controller.canAssign(thread)) return null;
     // A pin joins without a place: its order among another Workstream's pins is set there.
@@ -94,7 +98,8 @@ export function useWorkstreamGutterDrop(input: {
     setJoining(
       thread != null &&
         target !== null &&
-        visiblePersonalWorkstreamId(input.state, thread) !== input.workstreamId,
+        (thread.settledOverride === "settled" ||
+          visiblePersonalWorkstreamId(input.state, thread) !== input.workstreamId),
     );
   });
   const drop = useStableCallback((rail: HTMLElement, point: Point, ref: ScopedThreadRef) => {

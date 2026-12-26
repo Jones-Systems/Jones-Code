@@ -16,6 +16,7 @@ const native = vi.hoisted(() => ({
   deleted: [] as string[],
   fault: null as DraftFault,
   canOperate: true,
+  threads: {} as Record<string, object> | "failed",
   nextId: 0,
   nextUuid: 0,
   remove: Symbol("remove"),
@@ -114,24 +115,52 @@ vi.mock("./projects", () => ({ environmentProjects: {} }));
 vi.mock("./workspace", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
-    workspaceConnections: { environmentsAtom: Atom.make([{ environmentId: "environment-1" }]) },
+    workspaceConnections: {
+      environmentsAtom: Atom.make([
+        { environmentId: "environment-1", connectionState: "connected" },
+      ]),
+    },
   };
 });
 vi.mock("./server", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) } };
+  return {
+    serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) },
+    environmentServerConfigsAtom: Atom.make(() => new Map([["environment-1", config]])),
+  };
 });
 vi.mock("./git", () => ({ gitEnvironment: {} }));
-vi.mock("./threads", () => ({ threadEnvironment: {} }));
-vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
+vi.mock("./threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    threadEnvironment: {},
+    environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
+  };
+});
+vi.mock("./orchestration", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const Cause = await import("effect/Cause");
+  return {
+    orchestrationEnvironment: {
+      threadLinkMetadata: () =>
+        Atom.make(() =>
+          native.threads === "failed"
+            ? AsyncResult.failure(Cause.fail("offline"))
+            : AsyncResult.success(native.threads),
+        ),
+    },
+  };
+});
 vi.mock("./use-atom-command", () => ({ useAtomCommand: () => async () => undefined }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
   const Option = await import("effect/Option");
   return {
     readEnvironmentScope: () => native.canOperate,
+    sessionHasScope: () => native.canOperate,
     useEnvironmentsWithScope: () => new Set(["environment-1"]),
     environmentSession: {
+      sessionStateAtom: Atom.family(() => Atom.make(null)),
       preparedConnectionValueAtom: Atom.family(() =>
         Atom.make(Option.some({ httpBaseUrl: "https://environment.example/" })),
       ),
@@ -246,6 +275,7 @@ const requestsAtom = Atom.make((get) => {
     connectedEnvironmentIds: connected,
     disconnectedEnvironmentIds: disconnected,
     operableEnvironmentIds: connected,
+    draftThreadTakesFiles: () => true,
     serverConfigs: new Map([[environmentId, config]]),
   });
   return { requests, disconnected };
@@ -287,6 +317,7 @@ beforeEach(async () => {
   native.deleted.length = 0;
   native.fault = null;
   native.canOperate = true;
+  native.threads = {};
   appAtomRegistry.set(connectedAtom, true);
   native.nextId = 0;
   native.nextUuid = 0;
@@ -469,4 +500,17 @@ it("uploads draft attachments for threads whose ids contain colons", () => {
   expect(requests.map((request) => [request.attachment.id, request.environmentId])).toEqual(
     keys.map((key) => [key, environmentId]),
   );
+});
+
+it.each([
+  ["a deleted thread", {}, 0],
+  ["an archived thread", { "thread-1": {} }, 1],
+  ["a thread its computer could not look up", "failed" as const, 1],
+])("uploads the draft files of %s as often as they can be sent", async (_, threads, uploads) => {
+  native.threads = threads;
+  const { queue, dispose } = createComposerAttachmentUploadWorker();
+  disposeWorker = dispose;
+  await queue.settled();
+  expect(native.transfer).toHaveBeenCalledTimes(uploads);
+  expect(drafts.getComposerDraftSnapshot(draftKey).attachments).toHaveLength(1);
 });

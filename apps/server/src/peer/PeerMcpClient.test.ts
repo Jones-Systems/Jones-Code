@@ -8,6 +8,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -236,6 +237,59 @@ it.effect("keeps a link healthy when the peer refuses a call", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("keeps the expiry the peer answers with, so a used link outlives its first 30 days", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const handlers = McpToolAccess.toLayer(toolkit, {
+        probe: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
+        hold: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
+        refuse: McpToolAccess.reads(() => Effect.fail(refusal)),
+      });
+      const box = descriptorOf("environment-box", "Box");
+      const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(toolkit, handlers));
+      const context = yield* Layer.build(
+        layerLinkingEnvironment(descriptorOf("environment-a", "A")),
+      );
+      const links = Context.get(context, PeerLinks.PeerLinks);
+      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+      const linked = yield* linkTo(links, b);
+      const day = 24 * 60 * 60 * 1000;
+      const call = client.call({
+        environmentId: box.environmentId,
+        tool: "probe",
+        arguments: {},
+        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        success: Result,
+      });
+      const storedExpiry = links
+        .get(box.environmentId)
+        .pipe(
+          Effect.map((link) => (Option.isSome(link) ? link.value.expiresAt.epochMilliseconds : 0)),
+        );
+      const expiryThere = b.linkedSessions.pipe(
+        Effect.map((sessions) => sessions[0]?.expiresAt.epochMilliseconds),
+      );
+      const linkedAt = linked.linkedAt.epochMilliseconds;
+      expect(yield* storedExpiry).toBe(linkedAt + 30 * day);
+
+      yield* TestClock.adjust("20 days");
+      yield* call;
+      expect(yield* expiryThere).toBe(linkedAt + 50 * day);
+      expect(yield* storedExpiry).toBe(linkedAt + 50 * day);
+
+      yield* TestClock.adjust("20 days");
+      expect(yield* call).toEqual({ modes: "" });
+      expect(yield* storedExpiry).toBe(linkedAt + 70 * day);
+
+      // Idle for the whole window, the link expires on both sides.
+      yield* TestClock.adjust("30 days");
+      expect((yield* call.pipe(Effect.flip)).code).toBe("capability_denied");
+      expect((yield* links.list)[0]?.status).toBe("expired");
+      expect(yield* b.linkedSessions).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect(
   "does not replay a possibly delivered call after 404 and renews only for a subsequent request",
   () =>
@@ -243,6 +297,7 @@ it.effect(
       const sessionHeaders: Array<string | undefined> = [];
       const statuses = [200, 202, 404, 200, 202, 200, 200, 200];
       const outcomes: Array<{ readonly generation: string; readonly error: string | null }> = [];
+      const expiries: Array<string> = [];
       const http = HttpClient.make((request) =>
         Effect.sync(() => {
           const index = sessionHeaders.length;
@@ -295,6 +350,8 @@ it.effect(
                   Effect.sync(() => {
                     outcomes.push({ generation, error: outcome.error });
                   }),
+                recordExpiry: (_environmentId, _generation, expiresAt) =>
+                  Effect.sync(() => void expiries.push(DateTime.formatIso(expiresAt))),
               }),
             ),
           ),
@@ -345,6 +402,8 @@ it.effect(
         { generation: "fixture-generation", error: null },
         { generation: "fixture-generation", error: empty.message },
       ]);
+      // Only the handshake answered with an expiry, and it is kept.
+      expect(expiries).toEqual(["1970-01-02T00:00:00.000Z"]);
       expect(sessionHeaders).toEqual([
         undefined,
         "old",
@@ -398,7 +457,9 @@ it.effect("bounds the session handshake, not a tool call that waits longer", () 
       yield* TestClock.adjust(Duration.seconds(10));
       expect(yield* Fiber.join(stalled)).toMatchObject({
         code: "orchestration_error",
-        message: expect.stringContaining("The call did not run there."),
+        message: expect.stringMatching(
+          /did not start a session.*The call did not run there\..*Retry once in a moment/,
+        ),
       });
     }
 
@@ -439,6 +500,16 @@ const answering = (answers: ReadonlyArray<number | "drop">) => {
 
 it.effect.each([
   {
+    name: "a peer no address answers as",
+    answers: [],
+    silent: true,
+    says: [
+      /^Box did not answer at https:\/\/peer\.example, https:\/\/box\.example\. /,
+      /the call did not run there/,
+      /Retrying right away rarely helps/,
+    ],
+  },
+  {
     name: "a session that never starts",
     answers: ["drop"],
     says: [/did not start a session/, /The call did not run there/, /Retry once/],
@@ -466,11 +537,30 @@ it.effect.each([
         Effect.sync(() => {
           outcomes.push({ generation, error: outcome.error });
         }),
+      ...("silent" in failure
+        ? {
+            resolve: () =>
+              Effect.fail(
+                PeerLinks.LinkedPeerSilent.at({
+                  label: "Box",
+                  urls: ["https://peer.example", "https://box.example"],
+                }),
+              ),
+          }
+        : {}),
     });
     const failed = yield* Effect.flip(probe);
     // Still the code RemoteDelegation follows again, unlike a revoked or expired link.
     expect(failed.code).toBe("orchestration_error");
     for (const said of failure.says) expect(failed.message).toMatch(said);
-    expect(outcomes).toEqual([{ generation: "fixture-generation", error: failed.message }]);
+    // A user is shown the same failure without the last pattern, the advice to the agent.
+    const diagnosis = PeerMcpClient.isPeerTransportFailure(failed) ? failed.diagnosis : "";
+    for (const said of failure.says.slice(0, -1)) expect(diagnosis).toMatch(said);
+    expect(diagnosis).not.toMatch(failure.says.at(-1)!);
+    // Jones: resolved transport failures record a generation-fenced link outcome so route preference resets;
+    // silent unreachable failures fail before resolution and record nothing.
+    expect(outcomes).toEqual(
+      "silent" in failure ? [] : [{ generation: "fixture-generation", error: failed.message }],
+    );
   }),
 );

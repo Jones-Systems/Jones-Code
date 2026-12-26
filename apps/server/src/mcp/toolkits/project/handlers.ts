@@ -23,7 +23,10 @@ import type { TaskFolderError } from "@t3tools/contracts/workspaceFolders";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
+import {
+  NOTICE_WAIT_MS,
+  waitForRemoteLaunchCompletion,
+} from "../../../jones/remoteAdmissionOrigin/OriginDelivery.ts";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import * as CommandReceipts from "../../../orchestration-v2/CommandReceiptStore.ts";
@@ -82,7 +85,8 @@ import {
   resolveProjectId,
   unavailable,
 } from "../../threadAccess.ts";
-import { ProjectToolkit } from "./tools.ts";
+import { ThreadToolkit } from "../thread/tools.ts";
+import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 
@@ -139,15 +143,10 @@ const projectWorktreePath = Effect.fn("mcp.assertProjectWorktree")(function* (
   worktreePath: string,
 ) {
   const git = yield* GitVcsDriver.GitVcsDriver;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const real = (path: string) => fileSystem.realPath(path).pipe(Effect.orElseSucceed(() => null));
   const registered = yield* git
-    .listWorktreePaths(workspaceRoot)
-    .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-  const requested = yield* real(worktreePath);
-  for (const candidate of registered) {
-    if (requested !== null && (yield* real(candidate)) === requested) return candidate;
-  }
+    .findWorktreePath(workspaceRoot, worktreePath)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (registered !== null) return registered;
   return yield* new OrchestratorMcpFailure({
     code: "invalid_request",
     message:
@@ -314,7 +313,26 @@ const linkedWorkflowRun = (
     : undefined;
 };
 
-const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
+/** Clients outside a thread keep the full row: the CLI and linked environments can run an older version. */
+const agentProjectRow = ({
+  id,
+  title,
+  workspaceRoot,
+  repositoryIdentity,
+  trackedFolders,
+  pinnedAt,
+  archivedAt,
+}: ProjectListRow): ProjectListRow => ({
+  id,
+  title,
+  workspaceRoot,
+  ...(repositoryIdentity == null
+    ? {}
+    : { repositoryIdentity: { canonicalKey: repositoryIdentity.canonicalKey } }),
+  ...(trackedFolders === undefined || trackedFolders.length === 0 ? {} : { trackedFolders }),
+  ...(pinnedAt == null ? {} : { pinnedAt }),
+  ...(archivedAt == null ? {} : { archivedAt }),
+});
 
 /**
  * For `notifyOnCompletion`: sends one message to the caller once the launch's first run and the
@@ -352,25 +370,13 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
             )
         : Option.isNone(forwarding)
           ? undefined
-          : yield* forwarding.value
-              .waitForThread(scope, environmentId, {
+          : yield* waitForRemoteLaunchCompletion(
+              forwarding.value.waitForThread(scope, environmentId, {
                 ...wait,
                 timeoutMs: 45_000,
                 untilDelegatedWorkSettled: true,
-              })
-              .pipe(
-                Effect.repeat({
-                  while: (result) => result.timedOut,
-                  schedule: Schedule.spaced("1 second"),
-                }),
-                Effect.timeoutOption(NOTICE_WAIT_MS),
-                Effect.map(
-                  Option.match({
-                    onNone: () => undefined,
-                    onSome: (result) => result.resultRun?.status ?? result.status,
-                  }),
-                ),
-              );
+              }),
+            ).pipe(Effect.map((result) => result?.resultRun?.status ?? result?.status));
     // An archived or deleted caller is not woken; loadCaller refuses a deleted one.
     const { caller } = yield* loadCaller();
     if (status === undefined || caller === undefined || caller.archivedAt !== null) return;
@@ -479,7 +485,17 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       input.delegatedFrom !== undefined,
     );
     if (!launched.replayed) yield* groupLaunchedThread(keyedCaller, launched.threadId);
-    return launched;
+    const { caller, scope } = keyedCaller;
+    const link = McpInvocationContext.threadLinkFor(scope, launched.threadId, input.title);
+    if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+      yield* notifyWhenLaunchEnds({
+        callerId: caller.id,
+        threadId: launched.threadId,
+        projectId: launched.projectId,
+        runId: launched.runId,
+        link,
+      });
+    return { ...launched, link };
   }
   const { runtimeMode, interactionMode, linkOrigin } = modes;
 
@@ -615,11 +631,6 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
         explicitAuto,
         linkOrigin === undefined && input.scratch !== true,
       );
-  const pinnedSelection = concreteLaunchSelection(input.modelSelection);
-  const validatedModelSelection =
-    !replaying && routing === undefined && pinnedSelection !== undefined
-      ? yield* validateLaunchModel(context, pinnedSelection, cwd)
-      : pinnedSelection;
   const projectSettings =
     replaying || project === undefined
       ? undefined
@@ -628,6 +639,18 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
           Effect.mapError(unavailable),
           Effect.map((settings) => resolveProjectSettings(settings, projectId, project).settings),
         );
+  const pinnedSelection = concreteLaunchSelection(input.modelSelection);
+  const validatedModelSelection =
+    !replaying && routing === undefined && pinnedSelection !== undefined
+      ? yield* validateLaunchModel(
+          context,
+          pinnedSelection,
+          cwd,
+          linkOrigin !== undefined && input.delegatedFrom !== undefined
+            ? projectSettings
+            : undefined,
+        )
+      : pinnedSelection;
   // An outside caller that names no workspace follows the new-threads-in-a-worktree
   // default, as the composer does.
   const wantsDefaultWorktree =
@@ -842,27 +865,70 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
 const handlers = (
   launchLanes: KeyedLock.KeyedLock<CommandId>,
 ): McpToolAccess.Handlers<typeof ProjectToolkit.tools> => ({
-  t3_thread_launch: McpToolAccess.startsOrContinuesThreads(
-    (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
-    (input, gate) =>
-      input.clientRequestId === undefined
-        ? launchThread(input, gate)
-        : Effect.gen(function* () {
-            const scope = yield* McpInvocationContext.McpInvocationContext;
-            const { commandId } = clientLaunchIds(
-              callerKeyNamespace(scope),
-              input.clientRequestId!,
-            );
-            // Replay the winner of a concurrent admission before looking at mutable usage.
-            return yield* launchLanes.withLock(commandId, launchThread(input, gate));
-          }),
-    // The launched thread carries the caller's link, if it has one.
-    "stamped",
-    (input) =>
-      input.accountRouting === undefined &&
-      (input.modelSelection === undefined || "instanceId" in input.modelSelection)
-        ? Effect.void
-        : Effect.fail(localAccountRoutingRequired()),
+  t3_thread_launch: McpToolAccess.afterForwarding(
+    McpToolAccess.startsOrContinuesThreads(
+      (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
+      (input, gate) =>
+        input.clientRequestId === undefined
+          ? launchThread(input, gate)
+          : Effect.gen(function* () {
+              const scope = yield* McpInvocationContext.McpInvocationContext;
+              const { commandId } = clientLaunchIds(
+                callerKeyNamespace(scope),
+                input.clientRequestId!,
+              );
+              // Replay the winner of a concurrent admission before looking at mutable usage.
+              return yield* launchLanes.withLock(commandId, launchThread(input, gate));
+            }),
+      // The launched thread carries the caller's link, if it has one.
+      "stamped",
+      (input) =>
+        input.accountRouting === undefined &&
+        (input.modelSelection === undefined || "instanceId" in input.modelSelection)
+          ? Effect.void
+          : Effect.fail(localAccountRoutingRequired()),
+    ),
+    (input, environmentId, launched) =>
+      Effect.gen(function* () {
+        const { scope, threads, caller } = yield* loadCaller();
+        const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
+          yield* notifyWhenLaunchEnds(
+            {
+              callerId: caller.id,
+              threadId: launched.threadId,
+              projectId: launched.projectId,
+              runId: launched.runId,
+              link: launched.link,
+            },
+            environmentId,
+          );
+        // A held launch never reaches this inline callback. Its origin observer
+        // follows completion without asking the receiving owner to approve grouping.
+        // A task or a workflow step there belongs to its run here, not to a group.
+        if (
+          caller === undefined ||
+          Option.isNone(forwarding) ||
+          input.delegatedFrom !== undefined ||
+          input.workflowRun !== undefined
+        )
+          return launched;
+        // The machine there refuses while its Thread groups is off, and an older one has no such tool.
+        // Jones: its answer can take a minute, so the launch does not wait for it.
+        yield* SpawnGroup.groupSpawnedThread(
+          scope,
+          threads,
+          caller.id,
+          (group) =>
+            forwarding.value.call(scope, ThreadToolkit.tools.t3_thread_group, environmentId, {
+              threadId: launched.threadId,
+              action: "group",
+              group,
+            }),
+          `${environmentId}:${launched.threadId}`,
+        ).pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
+        return launched;
+      }).pipe(Effect.orElseSucceed(() => launched)),
   ),
   // Jones hook: capability checks precede every launch-state read or fence write.
   t3_thread_launch_lookup: McpToolAccess.reads((input) =>
@@ -1010,15 +1076,26 @@ const handlers = (
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
   ),
-  t3_project_list: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const projects = yield* access;
-      // Identities are resolved: linked environments find this side's project by repository.
-      const page = yield* projects
-        .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
-        .pipe(Effect.mapError(unavailable));
-      return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
-    }),
+  t3_project_list: McpToolAccess.afterForwarding(
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const projects = yield* access;
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        // Identities are resolved: linked environments find this side's project by repository.
+        const page = yield* projects
+          .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
+          .pipe(Effect.mapError(unavailable));
+        if (scope.thread !== undefined)
+          return { ...page, projects: page.projects.map(agentProjectRow) };
+        return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
+      }),
+    ),
+    (_input, _environmentId, listed) =>
+      Effect.map(McpInvocationContext.McpInvocationContext, (scope) =>
+        scope.thread === undefined
+          ? listed
+          : { ...listed, projects: listed.projects.map(agentProjectRow) },
+      ),
   ),
   t3_project_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

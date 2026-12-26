@@ -1,8 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { CommandId, type EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadMonitorPublisherFrame } from "@t3tools/contracts/jones/desktopThreadMonitor";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestrationV2DispatchCommandError,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { describe, expect, it, vi, beforeEach } from "vite-plus/test";
+import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 const v2ThreadShell: OrchestrationV2ThreadShell = {
@@ -297,6 +301,41 @@ describe("monitor uses the existing runtime command path", () => {
     await controller.dispatch(action);
     expect(ports.run).not.toHaveBeenCalled();
     expect(frames.at(-1)).toMatchObject({ status: "unavailable" });
+  });
+  it.each([
+    ["rejected", "accepted"],
+    // The message may have been committed, so a second send could deliver it twice.
+    ["unknown", "unavailable"],
+  ] as const)("after a send the server reports as %s, another is %s", async (status, next) => {
+    const { controller, action, frames } = setup();
+    ports.run.mockResolvedValueOnce(
+      AsyncResult.failure(
+        Cause.fail(
+          new OrchestrationV2DispatchCommandError({
+            commandId: action.commandId,
+            commandType: "message.dispatch",
+            message: "Failed to dispatch orchestration V2 command",
+            deliveryEvidence: {
+              kind: "dispatch",
+              commandId: action.commandId,
+              commandType: "message.dispatch",
+              threadId: action.threadId,
+              status,
+            },
+          }),
+        ),
+      ),
+    );
+    await controller.dispatch(action);
+    expect(frames.at(-1)).toMatchObject({ type: "actionResult", status });
+
+    await controller.dispatch({
+      ...action,
+      actionId: "send-again",
+      commandId: CommandId.make("second-command"),
+      messageId: MessageId.make("second-message"),
+    });
+    expect(frames.at(-1)).toMatchObject({ actionId: "send-again", status: next });
   });
   it("does not deliver a late accepted outcome to a removed or replacement epoch", async () => {
     const { controller, action, store, frames } = setup();

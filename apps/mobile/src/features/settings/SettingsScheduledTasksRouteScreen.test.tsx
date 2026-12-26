@@ -2,6 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ProjectId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as Atom from "effect/reactivity/Atom";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -15,6 +16,8 @@ const { Children, mocks } = vi.hoisted(() => ({
     confirm: vi.fn(),
     preventRemove: null as ((event: { data: { action: unknown } }) => void) | null,
     tasks: [] as ScheduledTask[],
+    threadSearch: { isPending: false, failed: false },
+    destinations: [] as EnvironmentThreadShell[],
     timePicker: null as {
       value: Date;
       onValueChange: (event: unknown, selected: Date) => void;
@@ -31,6 +34,7 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("@react-navigation/native", () => ({
   useNavigation: () => ({ isFocused: () => false }),
+  useFocusEffect: () => {},
   usePreventRemove: (_prevent: boolean, callback: NonNullable<typeof mocks.preventRemove>) => {
     mocks.preventRemove = callback;
   },
@@ -63,6 +67,7 @@ vi.mock("../../components/ui/Menu", () => ({
       </button>
     )),
 }));
+vi.mock("../../components/ui/SelectionRow", () => ({ SelectionRow: () => null }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
 vi.mock("./components/SettingsScreen", () => ({ SettingsScreen: Children }));
 vi.mock("./components/SettingsSection", () => ({ SettingsSection: Children }));
@@ -114,6 +119,7 @@ vi.mock("../../state/entities", () => ({
   useServerConfigs: () => new Map(),
   useEnvironmentServerConfig: () => null,
   useQuietThreadShell: () => null,
+  useDestinationThreadShells: () => mocks.destinations,
 }));
 vi.mock("./settings-environment-filter", () => ({
   useSettingsEnvironmentFilter: () => ({
@@ -148,15 +154,36 @@ vi.mock("../../state/query", () => {
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.upsert }));
 vi.mock("../../state/queries", () => ({
   usePaginatedBranches: () => ({ refs: [], data: null, error: null }),
+  useThreadSearch: () => mocks.threadSearch,
 }));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: (props: {
+    data: readonly { title: string }[];
+    ListEmptyComponent: ReactNode;
+    ListFooterComponent?: ReactNode;
+  }) => [
+    props.data.length === 0 ? <Children key="empty">{props.ListEmptyComponent}</Children> : null,
+    ...props.data.map(({ title }) => <p key={title}>{title}</p>),
+    <Children key="footer">{props.ListFooterComponent}</Children>,
+  ],
+}));
+vi.mock("expo-haptics", () => ({}));
+vi.mock("../../native/NativeScrollViewMarker", () => ({ NativeScrollView: Children }));
+vi.mock("../../components/ui/useBarInset", () => ({ useSearchToolbarInset: () => 0 }));
+vi.mock("../threads/NewTaskContextPickerScreens", () => ({ BranchPickerScreen: Children }));
+vi.mock("../threads/ThreadSettingsSheet", () => ({ ThreadSettingsPickerScreen: Children }));
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { editDraft } from "./scheduledTaskDraft";
+import { ScheduledTaskThreadPickerRouteScreen } from "./ScheduledTaskPickerScreens";
 import {
   scheduledTaskEditorSessionAtom,
   startScheduledTaskEditor,
 } from "./scheduled-task-editor-state";
-import { SettingsScheduledTaskEditRouteScreen } from "./SettingsScheduledTasksRouteScreen";
+import {
+  SettingsScheduledTaskEditRouteScreen,
+  SettingsScheduledTasksRouteScreen,
+} from "./SettingsScheduledTasksRouteScreen";
 
 let root: Root;
 let container: HTMLDivElement;
@@ -168,6 +195,8 @@ beforeEach(() => {
   mocks.confirm.mockReset();
   mocks.upsert.mockReset();
   mocks.timePicker = null;
+  mocks.threadSearch = { isPending: false, failed: false };
+  mocks.destinations = [];
   mocks.upsert.mockResolvedValue({ _tag: "Success" });
   const task: ScheduledTask = {
     id: ScheduledTaskId.make("task"),
@@ -228,6 +257,24 @@ it("lets Android Back close the discard question", () => {
   const alertOptions = mocks.alert.mock.lastCall?.[3];
   expect(mocks.confirm.mock.calls.length + mocks.alert.mock.calls.length).toBe(1);
   expect(mocks.confirm.mock.calls.length === 1 || alertOptions?.cancelable === true).toBe(true);
+});
+it.each([
+  ["succeeded", "Gate script did not pass.", "Gate script did not pass."],
+  ["failed", "The agent stopped.", "Last run failed: The agent stopped."],
+] as const)("says why a run did not start after one that %s", (status, reason, shown) => {
+  mocks.tasks = [{ ...mocks.tasks[0]!, lastRunStatus: status, lastRunError: reason }];
+  act(() =>
+    root.render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <SettingsScheduledTasksRouteScreen />
+      </RegistryContext.Provider>,
+    ),
+  );
+  const row = Array.from(container.querySelectorAll("button")).find((element) =>
+    element.textContent?.includes(reason),
+  );
+  expect(row?.textContent?.endsWith(shown)).toBe(true);
+  expect(row?.textContent?.includes("Last run failed")).toBe(status === "failed");
 });
 describe("scheduled task batched edits", () => {
   it("submits the selected interval when saved before React commits", async () => {
@@ -293,4 +340,31 @@ describe("scheduled task batched edits", () => {
       else process.env.TZ = previousZone;
     }
   });
+});
+
+it("says a destination search failed, beside the current thread or alone", () => {
+  mocks.threadSearch = { isPending: false, failed: true };
+  const showPicker = () =>
+    act(() =>
+      root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <ScheduledTaskThreadPickerRouteScreen key={mocks.destinations.length} />
+        </RegistryContext.Provider>,
+      ),
+    );
+  showPicker();
+  expect(container.textContent).toBe("Search failed");
+  mocks.destinations = [
+    {
+      id: "older",
+      title: "Fix login bug",
+      environmentId: "environment",
+      projectId: "project",
+      archivedAt: null,
+      lineage: { relationshipToParent: null },
+      updatedAt: "2026-10-22T00:00:00.000Z",
+    } as EnvironmentThreadShell,
+  ];
+  showPicker();
+  expect(container.textContent).toBe("Fix login bugSearch failed");
 });

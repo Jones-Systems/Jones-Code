@@ -21,7 +21,7 @@ import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
 import { UsageLimitSources } from "../../../usage/UsageLimitSources.ts";
 
 const dependencies = [McpInvocationContext, ProviderInstanceRegistry, UsageLimitSources];
-const { sourceId, accountId, creditId } = UsageLimitSourceConsumeResetCreditInput.fields;
+const { sourceId, accountId, creditId, binding } = UsageLimitSourceConsumeResetCreditInput.fields;
 const { instanceId, driver, displayName, enabled, status, usageLimits } = ServerProvider.fields;
 
 export const ProviderUsageLimitsToolkit = Toolkit.make(
@@ -57,13 +57,14 @@ export const ProviderUsageLimitsToolkit = Toolkit.make(
     .annotate(Tool.Destructive, false),
   Tool.make("t3_provider_consume_reset_credit", {
     description:
-      "Redeeming a reset credit is irreversible and spends a banked account credit. Call only with explicit owner authorization. Check t3_provider_usage_limits with refresh: true first. Pass instanceId and optional creditId for a local provider, or sourceId, accountId and creditId for a hub. Never blindly retry an errored or unverified redemption.",
+      "Redeeming a reset credit is irreversible and spends a banked account credit. Call only with explicit owner authorization. Check t3_provider_usage_limits with refresh: true first. Pass instanceId and optional creditId for a local provider, or sourceId, accountId and creditId for a hub, and the resetCredits.binding from the reading the owner approved. If it no longer matches, nothing is used: read again and ask the owner again. Never blindly retry an errored or unverified redemption.",
     parameters: Schema.Struct({
       environmentId: OrchestratorMcpEnvironmentTarget,
       instanceId: Schema.optional(ProviderInstanceId),
       sourceId: Schema.optional(sourceId),
       accountId: Schema.optional(accountId),
       creditId: Schema.optional(creditId),
+      binding,
     }),
     success: Schema.Struct({
       ...ProviderConsumeResetCreditResult.fields,

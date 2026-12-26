@@ -72,12 +72,11 @@ export function WorktreePublishSettings({
     }
   };
 
+  // Runs after a change, so it leaves the reason a change failed in place.
   const refresh = async () => {
     if (!enabled) return;
     try {
-      const next = await worktreePublishApi.getPolicy(environmentId);
-      setSnapshot(next);
-      setError(null);
+      setSnapshot(await worktreePublishApi.getPolicy(environmentId));
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : gt`Could not load worktree publish policy.`,

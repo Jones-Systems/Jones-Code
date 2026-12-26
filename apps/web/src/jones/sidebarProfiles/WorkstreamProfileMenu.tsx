@@ -1,17 +1,7 @@
 import { useGT } from "gt-react";
 import { CircleUserRoundIcon } from "lucide-react";
-import {
-  MenuItemDetail,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuRadioItemIndicator,
-  MenuSeparator,
-  MenuSub,
-  MenuSubPopup,
-  MenuSubTrigger,
-} from "../../components/ui/menu";
-import { ProfileSwatch } from "./ProfileSwatch";
-import { profileColors } from "./presentation";
+import { MenuItemDetail, MenuSub, MenuSubPopup, MenuSubTrigger } from "../../components/ui/menu";
+import { ProfileRadioItems } from "./ProfileRadioItems";
 import { useSidebarProfiles } from "./state";
 import { putWorkstreamInProfile } from "./workstreamMembership";
 
@@ -24,7 +14,6 @@ export function WorkstreamProfileMenu({
   const gt = useGT();
   const { profiles, profileIdByWorkstreamId, canEdit } = useSidebarProfiles();
   if (profiles.length === 0) return null;
-  const colors = profileColors(profiles);
   const current = profileIdByWorkstreamId.get(workstream.id) ?? null;
   return (
     <MenuSub>
@@ -33,27 +22,11 @@ export function WorkstreamProfileMenu({
         <MenuItemDetail>{profiles.find((profile) => profile.id === current)?.name}</MenuItemDetail>
       </MenuSubTrigger>
       <MenuSubPopup aria-label={gt`Move to profile`}>
-        <MenuRadioGroup
+        <ProfileRadioItems
+          profiles={profiles}
           value={current}
-          onValueChange={(id: string | null) => void putWorkstreamInProfile(workstream, id)}
-        >
-          {profiles.map((profile) => (
-            <MenuRadioItem key={profile.id} value={profile.id} closeOnClick>
-              <span className="flex items-center gap-2">
-                <ProfileSwatch color={colors.get(profile.id)!} />
-                <span className="min-w-0 flex-1 truncate">{profile.name}</span>
-                <MenuRadioItemIndicator />
-              </span>
-            </MenuRadioItem>
-          ))}
-          <MenuSeparator />
-          <MenuRadioItem value={null} closeOnClick>
-            <span className="flex items-center gap-2">
-              <span className="min-w-0 flex-1">{gt`No profile`}</span>
-              <MenuRadioItemIndicator />
-            </span>
-          </MenuRadioItem>
-        </MenuRadioGroup>
+          onChange={(id) => void putWorkstreamInProfile(workstream, id)}
+        />
       </MenuSubPopup>
     </MenuSub>
   );

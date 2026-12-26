@@ -7,5 +7,10 @@
   ],
   "hookPaths": [],
   "tombstones": [],
-  "allowedImports": []
+  "allowedImports": [
+    {
+      "from": "packages/shared/src/nodeSqliteClient.ts",
+      "to": "packages/shared/src/jones/sqliteReaders/checkpointAge.ts"
+    }
+  ]
 }

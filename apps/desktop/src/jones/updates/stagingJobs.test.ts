@@ -16,7 +16,7 @@ import { afterEach, aroundEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { JonesBackgroundPreparation } from "./backgroundPreparation.ts";
 import { stageJonesMacApp } from "./jonesMacStaging.ts";
-import { reclaimJonesStagePayload } from "./stagingJobs.ts";
+import { reclaimJonesStagePayload, runJonesStagingJob } from "./stagingJobs.ts";
 
 const newFaults = () => ({
   operation: "",
@@ -25,6 +25,7 @@ const newFaults = () => ({
   after: false,
   partial: false,
   foreignDevice: "",
+  foreignOwner: "",
   referenceDirectory: "",
   referenceName: "",
   referenceOrder: "",
@@ -87,6 +88,15 @@ vi.mock("node:fs/promises", async (original) => {
         entries.sort((a, b) => rank(a) - rank(b));
       }
       return entries;
+    },
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+      const info = await actual.lstat(...args);
+      const { foreignDevice, foreignOwner } = currentFixture().faults;
+      if (String(args[0]) === foreignDevice)
+        return Object.assign(info, { dev: Number(info.dev) + 1 });
+      if (String(args[0]) === foreignOwner)
+        return Object.assign(info, { uid: Number(info.uid) + 1 });
+      return info;
     },
     link: (...args: Parameters<typeof actual.link>) =>
       inject("link", args[1], () => actual.link(...args)),
@@ -1607,6 +1617,31 @@ describe("reclaimJonesStagePayload", () => {
     expect(await exists(old.appAttempt)).toBe(true);
   });
 
+  it("removes a finished download beside ones that were cut off, and keeps the cut ones", async () => {
+    const root = await updatesRoot();
+    const cut = [];
+    // The same download can be cut off and then finished by a later attempt.
+    for (const handle of [replaced, current]) {
+      const attempt = await createJonesStageAttempt(NodePath.join(root, "artifacts"), handle);
+      await NodeFSP.writeFile(NodePath.join(attempt.directory, "github-artifact.zip"), "part");
+      cut.push(attempt.directory);
+    }
+    const old = await completedStage(root, replaced);
+    expect(await reclaimJonesStagePayload(root, replaced)).toMatchObject({ status: "reclaimed" });
+    await expectStageState(root, replaced, old, false);
+    await expect(reclaimJonesStagePayload(root, current)).rejects.toThrow("completion.json");
+    for (const directory of cut)
+      expect(await NodeFSP.readdir(directory)).toEqual(["github-artifact.zip"]);
+  });
+
+  it("keeps the artifact that an unfinished app copy may still read", async () => {
+    const root = await updatesRoot();
+    const old = await completedStage(root, replaced);
+    await NodeFSP.unlink(NodePath.join(old.appAttempt, "completion.json"));
+    await expect(reclaimJonesStagePayload(root, replaced)).rejects.toThrow("completion.json");
+    await expectStageState(root, replaced, old, true);
+  });
+
   it("unblocks the real Mac staging gate after replay of index-unlink EIO", async () => {
     const root = await updatesRoot();
     const old = await completedStage(root, replaced);
@@ -1758,4 +1793,72 @@ describe("reclaimJonesStagePayload", () => {
       background.close();
     }
   });
+});
+
+it.each([
+  "ready",
+  "running-worker",
+  "recent",
+  "same-boot",
+  "missing-worker",
+  "wrong-path",
+  "completion",
+  "selection",
+  "plan",
+  "active",
+  "hard-link",
+  "symlink",
+  "device",
+  "owner",
+])("only sweeps a proved interrupted download under the staging lock (%s)", async (condition) => {
+  const root = await updatesRoot(true);
+  const artifacts = NodePath.join(root, "artifacts");
+  await NodeFSP.chmod(artifacts, 0o700);
+  const attempt = await createJonesStageAttempt(artifacts, replaced);
+  const name = condition === "wrong-path" ? "download.zip" : "github-artifact.zip";
+  const zip = NodePath.join(attempt.directory, name);
+  if (condition === "symlink") await NodeFSP.symlink("/dev/null", zip);
+  else await NodeFSP.writeFile(zip, "partial bytes", { mode: 0o600 });
+  if (condition === "hard-link") await NodeFSP.link(zip, NodePath.join(root, "other"));
+  if (condition === "device") currentFixture().faults.foreignDevice = zip;
+  if (condition === "owner") currentFixture().faults.foreignOwner = zip;
+  const worker = NodePath.join(attempt.attemptRoot, "download-worker.json");
+  const currentBoot = "11111111-1111-1111-1111-111111111111";
+  const source = "d".repeat(40);
+  if (condition !== "missing-worker")
+    await NodeFSP.writeFile(
+      worker,
+      JSON.stringify({
+        protocol: 1,
+        handle: replaced,
+        source,
+        bytes: 100,
+        pid: condition === "running-worker" ? process.pid : 2147483647,
+        bootSession:
+          condition === "same-boot" ? currentBoot : "22222222-2222-2222-2222-222222222222",
+      }),
+      { mode: 0o600 },
+    );
+  if (condition === "completion")
+    await NodeFSP.writeFile(NodePath.join(attempt.attemptRoot, "completion.json"), "");
+  if (condition === "selection")
+    await writeReferences(root, { "staging/selected.json": stageReference(replaced) });
+  if (condition === "plan")
+    await writeReferences(root, {
+      "../jones-install-plan/desktop-test/plan.json": { target: { sourceSha: source } },
+    });
+  if (condition === "active")
+    await writeReferences(root, { "../jones-active-install.json": { sourceSha: source } });
+  const created = (await NodeFSP.lstat(attempt.attemptRoot)).birthtimeMs;
+  vi.mocked(NodeChildProcess.execFile).mockImplementation((_command, _args, _options, callback) => {
+    if (typeof callback !== "function") throw new Error("Missing native callback.");
+    const bootSeconds = Math.floor(created / 1000) + (condition === "recent" ? -60 : 60);
+    callback(null, `{ sec = ${bootSeconds}, usec = 0 }\n${currentBoot}\n`, "");
+    return { exitCode: 0 } as ReturnType<typeof NodeChildProcess.execFile>;
+  });
+  const swept = await runJonesStagingJob({ kind: "sweep-partial-downloads", updatesRoot: root });
+  expect(swept).toBe(condition === "ready" ? 1 : 0);
+  if (condition === "ready")
+    await expect(NodeFSP.lstat(attempt.attemptRoot)).rejects.toMatchObject({ code: "ENOENT" });
+  else expect((await NodeFSP.lstat(zip)).isSymbolicLink()).toBe(condition === "symlink");
 });

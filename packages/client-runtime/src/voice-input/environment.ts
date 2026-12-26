@@ -27,8 +27,10 @@ import {
   type SpeechUpload,
 } from "@t3tools/shared/speech";
 import { msg } from "gt-i18n";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
@@ -193,7 +195,7 @@ export const finishOpenRouterSignIn = (prepared: PreparedConnection, state: stri
   );
 
 /** Where a started OpenRouter sign-in stands, such as signed in or expired. */
-export const getOpenRouterSignInStatus = (prepared: PreparedConnection, state: string) =>
+const getOpenRouterSignInStatus = (prepared: PreparedConnection, state: string) =>
   request({
     group: "voice",
     prepared,
@@ -201,6 +203,25 @@ export const getOpenRouterSignInStatus = (prepared: PreparedConnection, state: s
     path: (urls) => urls.openRouterSignInStatus(),
     run: ({ client, headers }) => client.openRouterSignInStatus({ headers, payload: { state } }),
   });
+
+const SIGN_IN_CHECK_INTERVAL = Duration.seconds(2);
+
+/**
+ * Asks about a started OpenRouter sign-in until it ends; the environment expires one left open.
+ * Run it only while the person can see the result. A read that keeps failing fails this.
+ */
+export const awaitOpenRouterSignIn = Effect.fnUntraced(function* (
+  prepared: PreparedConnection,
+  state: string,
+) {
+  while (true) {
+    const { status } = yield* getOpenRouterSignInStatus(prepared, state).pipe(
+      Effect.retry({ times: 3, schedule: Schedule.spaced(SIGN_IN_CHECK_INTERVAL) }),
+    );
+    if (status !== "pending") return status;
+    yield* Effect.sleep(SIGN_IN_CHECK_INTERVAL);
+  }
+});
 
 // Older servers read only Float32, so 16-bit PCM is widened for them before upload.
 const uploadableAudio = (prepared: PreparedConnection, pcm: SpeechUpload) =>

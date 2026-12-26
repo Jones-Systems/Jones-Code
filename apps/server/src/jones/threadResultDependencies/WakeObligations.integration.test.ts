@@ -18,6 +18,7 @@ import * as Handoff from "../../orchestration-v2/ContextHandoffService.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { historicalMessage } from "@t3tools/provider-core/server/handoffBudget";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as Changes from "./DependencyChanges.ts";
 import * as Reactor from "./DependencyReactor.ts";
 import * as Watch from "./RequestWatch.ts";
@@ -291,6 +292,7 @@ it.effect(
             Layer.provideMerge(Watch.layer),
             Layer.provide(NodeCrypto.layer),
             Layer.provide(Layer.mock(Forwarding.PeerForwarding)({})),
+            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
           ),
         ),
       );

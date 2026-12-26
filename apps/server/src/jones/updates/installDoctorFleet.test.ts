@@ -209,6 +209,43 @@ describe("fleet readiness classification", () => {
     expect(report.exitCode).toBe(2);
   });
 
+  it.each([
+    ["install", { install: false, reason: "bootstrap-required" }],
+    ["download", { download: false }],
+  ])("holds the install on a follower that cannot %s (exit 2)", (_, missing) => {
+    const state = updateState();
+    const status = hostStatus(
+      "env-vps",
+      {},
+      { ...state, capability: { ...state.capability, ...missing } },
+    );
+    const report = buildFleetReport(healthyLocal(), [
+      { target: target("env-vps", "VPS"), probe: statusProbe("env-vps", status) },
+      // A machine that is only linked still cannot hold the install.
+      {
+        target: target("env-build", "Build box", false),
+        probe: statusProbe("env-build", { ...status, enrollment: null }),
+      },
+    ]);
+    expect(report.hosts[1]).toMatchObject({
+      verdict: "HOLD",
+      findings: [{ severity: "blocks-install", reason: "bootstrap-required" }],
+    });
+    expect(report.hosts[2]).toMatchObject({ role: "linked", verdict: "GO", findings: [] });
+    expect(report.exitCode).toBe(2);
+  });
+
+  it("reports a follower without an update state as could-not-inspect (exit 3)", () => {
+    const report = buildFleetReport(healthyLocal(), [
+      {
+        target: target("env-vps", "VPS"),
+        probe: statusProbe("env-vps", hostStatus("env-vps", {}, null)),
+      },
+    ]);
+    expect(report.hosts[1]?.verdict).toBe("COULD-NOT-INSPECT");
+    expect(report.exitCode).toBe(3);
+  });
+
   it("reports an unreachable follower as could-not-inspect (exit 3), never as healthy", () => {
     const report = buildFleetReport(healthyLocal(), [
       {

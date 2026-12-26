@@ -10,7 +10,7 @@ import { RoutingIndexMcpService } from "./RoutingIndexMcpService.ts";
 export const RoutingIndexToolkit = Toolkit.make(
   Tool.make("t3_routing_index", {
     description:
-      "Find unsettled main threads across local projects before routing work. Search by title, branch, project, Workstream, description, or recent owner excerpt. Omit query for recent threads. Verify the chosen destination with a targeted t3_thread_read before sending.",
+      "Find the main thread a request belongs to, across projects. Matches title, branch, project, Workstream and what was asked of the thread, best first, settled ones marked. Weak matches appear too. Omit query for recent unsettled threads. Verify the chosen destination with a targeted t3_thread_read before sending.",
     parameters: RoutingIndexInput,
     success: RoutingIndexResult,
     failure: Schema.Union([McpCapabilityUnavailableError, OrchestratorMcpFailure]),

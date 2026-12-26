@@ -49,9 +49,11 @@ import * as LaunchPreparation from "../jones/ordinaryCheckout/LaunchPreparation.
 import * as LegacyBootstrapLaunch from "../jones/legacyBootstrap/LegacyBootstrapLaunch.ts";
 import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import { launchFailureMessage } from "../jones/launchFailure/launchFailureMessage.ts";
 import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import * as AutoLaunchStrategy from "../jones/conversationWorkspace/LaunchStrategy.ts";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
+import { logPreparationFailure } from "../jones/launchDiagnostics/preparationFailureLog.ts";
 import * as ThreadMetadataReads from "../jones/orchestration/threadMetadataReads.ts";
 import * as IdleWorktreeAdmission from "../jones/orchestration/IdleWorktreeAdmission.ts";
 import * as HostStartAdmissionBroker from "../jones/hostAdmission/HostStartAdmissionBroker.ts";
@@ -104,6 +106,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -313,6 +316,7 @@ export class ThreadLaunchError extends Schema.TaggedError<ThreadLaunchError>()(
   },
 ) {
   override get message(): string {
+    if (IdleWorktreeAdmission.isIdleWorktreeAdmissionError(this.cause)) return this.cause.message;
     if (this.conversationFailure !== undefined) {
       const { stage, detail, cleanup } = this.conversationFailure;
       const prefix =
@@ -492,12 +496,9 @@ export class ThreadLaunchService extends Context.Service<
 const isThreadLaunchError = Schema.is(ThreadLaunchError);
 
 function failureDetail(error: unknown): string {
-  if (isThreadLaunchError(error)) {
-    const cause = error.cause;
-    const detail = cause instanceof Error ? cause.message : String(cause);
-    return `Workspace preparation failed during ${error.operation.replaceAll("-", " ")}: ${detail}`;
-  }
-  return `Workspace preparation failed: ${error instanceof Error ? error.message : String(error)}`;
+  return launchFailureMessage(
+    isThreadLaunchError(error) ? { stage: error.operation, cause: error.cause } : { cause: error },
+  );
 }
 
 const make = Effect.fn("ThreadLaunchService.make")(function* (
@@ -654,7 +655,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     idleWorktrees === undefined
       ? Effect.succeed(null)
       : idleWorktrees
-          .read(threadId)
+          .readRecorded(threadId)
           .pipe(Effect.mapError(mapError(input, "read-receipt", threadId)));
 
   // Jones: a deleted project root is recreated before a worktree launch runs Git in it.
@@ -2010,6 +2011,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       yield* awaitAsyncSetup;
       yield* setupTracker.finish(threadId, "done");
     }).pipe(
+      Effect.scoped,
       Effect.onError((cause) =>
         Effect.gen(function* () {
           const cancelled = Cause.hasInterruptsOnly(cause);
@@ -2154,7 +2156,8 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     const runIsPreparing = isPreparing(threadId, runId, input.retryStartedAt).pipe(
       Effect.catchCause(() => Effect.succeed(true)),
     );
-    return persistFailure.pipe(
+    return logPreparationFailure({ commandId: input.commandId, threadId, runId, cause }).pipe(
+      Effect.andThen(persistFailure),
       Effect.catchCause((persistCause) =>
         Effect.gen(function* () {
           yield* Effect.logWarning("Failed to persist thread workspace preparation failure", {
@@ -2225,6 +2228,8 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     const holdsWorkspace =
       input.workspaceStrategy.type === "worktree" || input.reusedWorktree !== undefined;
     const preparation = Effect.gen(function* () {
+      const idle = input.idleWorktreeAdmission;
+      if (idle !== undefined) yield* idle.store.trackPreparation(idle.identity);
       // Existing checkouts remain externally owned. An app-owned delegated task
       // still owns its setup terminal and waits for synchronous setup before release.
       const observeExistingSetup =
@@ -2312,18 +2317,29 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       // A replay can carry an earlier retry's receipt while the same run is preparing again.
       if (!(yield* isPreparing(threadId, runId, input.retryStartedAt))) return;
       if (afterSequence === undefined) return yield* preparingWorkspace;
+      // For ordinary launches only the first status after "preparing" counts: a Stop after the run
+      // is released ends the turn, not the background setup script its worktree still needs.
+      // Jones: delegated existing-worktree launches observe async setup through cancellation even
+      // after the child run is released.
       const interruption = threads
         .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
         .pipe(
-          Stream.filter(
-            (stored) =>
-              stored.event.type === "run.updated" &&
-              stored.event.payload.id === runId &&
-              (stored.event.payload.status === "interrupted" ||
-                stored.event.payload.status === "cancelled"),
+          Stream.filterMap((stored) =>
+            stored.event.type === "run.updated" &&
+            stored.event.payload.id === runId &&
+            (observeExistingSetup
+              ? stored.event.payload.status === "interrupted" ||
+                stored.event.payload.status === "cancelled"
+              : stored.event.payload.status !== "preparing")
+              ? Result.succeed(stored.event.payload.status)
+              : Result.failVoid,
           ),
           Stream.runHead,
-          Effect.flatMap((event) => (Option.isSome(event) ? Effect.interrupt : Effect.never)),
+          Effect.flatMap((status) =>
+            Option.contains(status, "interrupted") || Option.contains(status, "cancelled")
+              ? Effect.interrupt
+              : Effect.never,
+          ),
         );
       const admittedPreparation =
         input.askedByAgent !== undefined && hostAdmission.enabled
@@ -2355,7 +2371,10 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       ),
       Effect.ignoreCause,
       Effect.ensuring(releasePreparation(reservation)),
-      Effect.forkIn(preparationScope),
+      Effect.scoped,
+      Effect.forkIn(preparationScope, {
+        startImmediately: input.idleWorktreeAdmission !== undefined,
+      }),
     );
   });
 
@@ -2365,7 +2384,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
   ) {
     const { identity, store } = idle;
     const threadId = identity.threadId;
-    const readCurrent = store.read(threadId).pipe(
+    const readCurrent = store.readRecorded(threadId).pipe(
       Effect.mapError(mapError(input, "read-receipt", threadId)),
       Effect.filterOrFail(
         (current): current is NonNullable<typeof current> =>
@@ -2736,7 +2755,6 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           commandId: recordedClaim ? initialMessageCommandId(input.commandId) : input.commandId,
           instanceId: (recordedClaim?.modelSelection ?? input.modelSelection).instanceId,
         });
-      // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
       return yield* Effect.gen(function* () {
         // Recover ids from accepted launch receipts before allocating; retries have no client id and new ids collide with receipts.
         const candidateThreadId =
@@ -2894,6 +2912,12 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
                 input.reuseExistingThread === true ? "thread.metadata.update" : "thread.create",
             }
           : undefined;
+        const idleStarting =
+          priorIdle?.phase === "pending" || priorIdle?.phase === "prepared"
+            ? priorIdle
+            : idleIntent;
+        if (idleStarting !== undefined && idleWorktrees !== undefined)
+          yield* idleWorktrees.trackPreparation(idleStarting);
         const claimDispatch = (projectRoot: string) =>
           input.reuseExistingThread === true
             ? dispatchAccepted(
@@ -3282,7 +3306,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
               : messageWasAlreadyAccepted,
           ...(messageSequence === undefined ? {} : { sequence: messageSequence }),
         };
-      });
+      }).pipe(Effect.scoped);
     },
     // The message commits a preparing run that only this call schedules, so a
     // caller that goes away must not stop the launch between the two.

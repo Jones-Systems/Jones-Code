@@ -32,6 +32,7 @@ import { pinOrderKeyBetween } from "@t3tools/shared/jones/pinOrder";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { keepSubscribed } from "../../sync/sessionResubscribe.ts";
 import type {
   PersonalEnvironmentRoutedArrival,
   PersonalRoutedArrivalRef,
@@ -1638,51 +1639,59 @@ export function createPersonalWorkstreamsController(options: {
         };
         entries.set(c.environmentId, e);
         if (c.capable && c.connected) {
-          try {
-            e.stop = options.transport.subscribe(
-              c,
-              (snapshot) => {
-                if (
-                  !current(e) ||
-                  snapshot.environmentId !== c.environmentId ||
-                  snapshot.sequence < e.sequence
-                )
-                  return;
-                e.snapshot = snapshot;
-                e.sequence = snapshot.sequence;
-                e.confirmed = true;
-                if (e.repairFailures.size > 0) {
-                  for (const observed of snapshot.workstreams) {
-                    const failed = e.repairFailures.get(observed.id);
-                    if (failed && comparePersonalWorkstreams(observed, failed) >= 0)
-                      e.repairFailures.delete(observed.id);
+          e.stop = keepSubscribed((onEnd) => {
+            let ended = false;
+            try {
+              return options.transport.subscribe(
+                c,
+                (snapshot) => {
+                  if (
+                    !current(e) ||
+                    snapshot.environmentId !== c.environmentId ||
+                    snapshot.sequence < e.sequence
+                  )
+                    return;
+                  e.snapshot = snapshot;
+                  e.sequence = snapshot.sequence;
+                  e.confirmed = true;
+                  // Only the attempt that replaced a failed one clears the failure.
+                  if (!ended) e.subscriptionFailed = false;
+                  if (e.repairFailures.size > 0) {
+                    for (const observed of snapshot.workstreams) {
+                      const failed = e.repairFailures.get(observed.id);
+                      if (failed && comparePersonalWorkstreams(observed, failed) >= 0)
+                        e.repairFailures.delete(observed.id);
+                    }
                   }
-                }
-                reconcileRoutedAcknowledgments(e);
-                observeFleet(e, snapshot);
-                for (const [key, { reply }] of e.fleetReplies)
-                  if (reply.sequence <= snapshot.sequence) e.fleetReplies.delete(key);
-                for (const [key, observation] of e.observations) {
-                  if (observation.sequence <= snapshot.sequence) e.observations.delete(key);
-                  else mergeReply(e, observation.reply);
-                }
-                for (const [threadId, observation] of e.alwaysShowObservations) {
-                  if (observation.sequence <= snapshot.sequence)
-                    e.alwaysShowObservations.delete(threadId);
-                }
-                publish();
-                repair();
-              },
-              () => {
-                if (current(e)) {
-                  e.subscriptionFailed = true;
+                  reconcileRoutedAcknowledgments(e);
+                  observeFleet(e, snapshot);
+                  for (const [key, { reply }] of e.fleetReplies)
+                    if (reply.sequence <= snapshot.sequence) e.fleetReplies.delete(key);
+                  for (const [key, observation] of e.observations) {
+                    if (observation.sequence <= snapshot.sequence) e.observations.delete(key);
+                    else mergeReply(e, observation.reply);
+                  }
+                  for (const [threadId, observation] of e.alwaysShowObservations) {
+                    if (observation.sequence <= snapshot.sequence)
+                      e.alwaysShowObservations.delete(threadId);
+                  }
                   publish();
-                }
-              },
-            );
-          } catch {
-            e.subscriptionFailed = true;
-          }
+                  repair();
+                },
+                (error) => {
+                  ended = true;
+                  if (current(e)) {
+                    e.subscriptionFailed = true;
+                    publish();
+                  }
+                  onEnd(error);
+                },
+              );
+            } catch (error) {
+              e.subscriptionFailed = true;
+              throw error;
+            }
+          });
         }
       }
       publish();

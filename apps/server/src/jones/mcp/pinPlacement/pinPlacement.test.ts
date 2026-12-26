@@ -16,6 +16,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 
 import * as ThreadMetadataReads from "../../orchestration/threadMetadataReads.ts";
+import * as SettlementOrigins from "../../settlementOrigins/SettlementOrigins.ts";
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
 import * as ThreadHandlers from "../../../mcp/toolkits/thread/handlers.ts";
@@ -124,6 +125,7 @@ const makeEnvironment = (
     NodeCrypto.layer,
     Layer.mock(ThreadSearch.ThreadSearch)({}),
     Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+    Layer.mock(SettlementOrigins.SettlementOrigins)({}),
     Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({
       list: (query) =>
         Effect.sync(() => {

@@ -77,7 +77,18 @@ const fixture = (
             );
           return Effect.succeed({
             sequence: 42,
-            storedEvents: [],
+            // An accepted send stores its message with the files it kept.
+            storedEvents:
+              input.type === "message.dispatch"
+                ? [
+                    {
+                      event: {
+                        type: "message.updated",
+                        payload: { attachments: input.attachments },
+                      },
+                    } as never,
+                  ]
+                : [],
             ...(failure === "replayed" ? { replayed: true } : {}),
           });
         },

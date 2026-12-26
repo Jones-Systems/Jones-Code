@@ -99,10 +99,10 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
         coordinator === undefined
           ? Promise.resolve(true)
           : coordinator.preparationHeld(operationId),
-      recordLaptopAdmission: (operationId) => {
+      recordLaptopAdmission: (operationId, expectedCopy) => {
         if (coordinator === undefined)
           return Promise.reject(new Error("Native plan persistence is unavailable."));
-        return coordinator.recordLaptopAdmission(operationId);
+        return coordinator.recordLaptopAdmission(operationId, expectedCopy);
       },
       recordLaptopWorker: (input) => {
         if (coordinator === undefined)
@@ -126,8 +126,11 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
     ...(input.client === undefined ? {} : { client: input.client }),
     ...input.native,
   });
-  const background = preparation.attach(controller, (source) =>
-    coordinator === undefined ? Promise.resolve(true) : coordinator.backgroundSuppressed(source),
+  const background = preparation.attach(
+    controller,
+    (source) =>
+      coordinator === undefined ? Promise.resolve(true) : coordinator.backgroundSuppressed(source),
+    () => coordinator?.laptopWorkActive() === true,
   );
   coordinator = createInstallPlanCoordinator({
     store: planStore,
@@ -142,6 +145,7 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
   });
   const check = Effect.promise(async () => {
     await controller.refreshTrialActivation();
+    await coordinator?.recoverInterruptedCopy();
     return background.check();
   });
   const install = (handle?: string, campaignId?: string) =>
@@ -179,6 +183,7 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
       yield* Effect.promise(() => controller.configure());
       yield* Effect.promise(() => coordinator!.request({ type: "read" }));
       yield* Effect.promise(() => background.start());
+      yield* Effect.promise(() => coordinator!.recoverInterruptedCopy()).pipe(Effect.forkScoped);
       if (input.schedule === "none") return;
       yield* Effect.sleep(input.schedule.startupDelay).pipe(
         Effect.andThen(check),

@@ -1,6 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { shouldRefocusComposerOnWindowFocus } from "./ChatView.logic";
+import { surfaceShortcutActionForKey } from "./RightPanelTabs";
 
 it("keeps keyboard focus on a sidebar row on window return, but not a clicked row", async () => {
   const list = document.createElement("ul");
@@ -38,4 +39,19 @@ it("keeps focus on the trigger while its popup opens on window return", () => {
 
   trigger.setAttribute("aria-expanded", "false");
   expect(shouldRefocusComposerOnWindowFocus(trigger, null)).toBe(true);
+});
+
+it("keeps the composer unfocused while a private sign-in is visible", () => {
+  const bar = document.createElement("div");
+  bar.dataset.privateSignIn = "";
+  document.body.append(bar);
+  using _bar = { [Symbol.dispose]: () => bar.remove() };
+
+  expect(shouldRefocusComposerOnWindowFocus(document.body, null)).toBe(false);
+  const terminal = { shortcut: "T", available: true };
+  const key = new KeyboardEvent("keydown", { key: "t" });
+  expect(surfaceShortcutActionForKey([terminal], key, document)).toBe(null);
+  bar.hidden = true;
+  expect(shouldRefocusComposerOnWindowFocus(document.body, null)).toBe(true);
+  expect(surfaceShortcutActionForKey([terminal], key, document)).toBe(terminal);
 });

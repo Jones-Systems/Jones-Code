@@ -57,14 +57,16 @@ export function useQueuedSteerBatch(input: {
     : awaitingProjection
       ? "Waiting for the queue to update."
       : (view?.reason ?? null);
+  const retrying = status.controller === controller && status.retryCount !== null;
   return {
     view,
     pending,
     failed,
+    retrying,
     reason,
     label: pending
       ? "Steering…"
-      : status.controller === controller && status.retryCount !== null
+      : retrying
         ? `Retry steer (${status.retryCount})`
         : (view?.label ?? ""),
     async send() {
@@ -94,7 +96,7 @@ export function useQueuedSteerBatch(input: {
               ? {
                   controller,
                   pending: false,
-                  failed: result === "failure",
+                  failed: result === "failure" || result === "rejected",
                   retryCount,
                   acceptedMessageIds:
                     result === "success"

@@ -116,6 +116,32 @@ describe("personal thread drag slots", () => {
     expect(resolvePersonalThreadDragSlot({ ...options, ghostTop: 200 })).toEqual(before("active"));
   });
 
+  it.each([true, false])(
+    "gives an unpinned card the slot ahead of each pin and none below the last (sameGroup=%s)",
+    (sameGroup) => {
+      const pin = (key: string) => ({ ...row(key), beforeOnly: true });
+      const options = { listContentTop: 0, rowGap: 0, sameGroup };
+      const pins = [pin("pin-a"), pin("pin-b")];
+      const withActive = {
+        ...options,
+        rows: [...pins, row("active")],
+        sourceIndex: sameGroup ? 3 : -1,
+      };
+      const slot = (ghostTop: number) => resolvePersonalThreadDragSlot({ ...withActive, ghostTop });
+      expect(slot(-20)).toEqual(before("pin-a"));
+      expect(slot(100)).toEqual(before("pin-b"));
+      expect(slot(200)).toEqual(before("active"));
+      expect(
+        resolvePersonalThreadDragSlot({
+          ...options,
+          rows: pins,
+          sourceIndex: sameGroup ? 2 : -1,
+          ghostTop: 200,
+        }),
+      ).toBeNull();
+    },
+  );
+
   it("allows the last pin to unpin in place when targeting the first active card", () => {
     const options = {
       ghostTop: 110,

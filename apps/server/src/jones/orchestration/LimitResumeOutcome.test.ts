@@ -134,6 +134,7 @@ describe("limited child result text", () => {
   const resetAt = "2026-12-01T12:00:00.000Z";
   const claudeMessage = "Claude usage limit reached. Send the message again once the limit resets.";
   const note = `This task resumes automatically after ${resetAt} and will report again; do not re-send or re-delegate.`;
+  const waitingNote = `This task does not resume by itself yet: a request in its thread is still waiting for an answer. Once that is answered, it can continue after ${resetAt}. Get the request answered; do not re-send or re-delegate.`;
 
   const facts = (overrides: Partial<LimitedChildResultFacts> = {}): LimitedChildResultFacts => ({
     text: claudeMessage,
@@ -146,6 +147,7 @@ describe("limited child result text", () => {
     childProviderInstanceId: "claudeAgent",
     runProviderInstanceId: "claudeAgent",
     parentAbandoned: false,
+    hasPendingRequest: false,
     recovery: null,
     ...overrides,
   });
@@ -209,6 +211,18 @@ describe("limited child result text", () => {
       const message =
         "Claude usage limit reached. This turn is paused until the limit resets in 2h.";
       assert.equal(limitedChildResultText(withMessage(message)), `${message}\n\n${note}`);
+    });
+
+    it("names the pending request instead of promising a resume that waits for it", () => {
+      assert.equal(
+        limitedChildResultText(facts({ hasPendingRequest: true })),
+        `Claude usage limit reached.\n\n${waitingNote}`,
+      );
+    });
+
+    it.each(unchanged)("says nothing about a pending request when $name", ({ overrides }) => {
+      const input = facts({ ...overrides, hasPendingRequest: true });
+      assert.equal(limitedChildResultText(input), input.text);
     });
 
     it.each(unchanged)("leaves the result alone when $name", ({ overrides }) => {

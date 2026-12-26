@@ -3,13 +3,31 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { expect, it } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 import {
   NativePreparationRefusal,
   preparationFailureChain,
   prepareNativeContinuationReceipt,
   recordNativePreparationRefusal,
 } from "./nativePreparation.ts";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** Every open file writes through this, so a test can step in while a record is being written. */
+async function onWrite(
+  home: string,
+  step: (write: number, file: NodeFSP.FileHandle, content: string) => Promise<void>,
+) {
+  const probe = await NodeFSP.open(home, "r");
+  const files: NodeFSP.FileHandle = Object.getPrototypeOf(probe);
+  await probe.close();
+  let writes = 0;
+  vi.spyOn(files, "writeFile").mockImplementation(async function (this: NodeFSP.FileHandle, data) {
+    await step(++writes, this, String(data));
+  });
+}
 
 async function fixture(body: (value: Awaited<ReturnType<typeof setup>>) => Promise<void>) {
   const temporary = await NodeFSP.mkdtemp(
@@ -160,6 +178,46 @@ it("clears returned continuation markers when withdrawal races preparation", asy
     await expect(
       NodeFSP.stat(NodePath.join(directory, "prepare-refused.json")),
     ).rejects.toMatchObject({ code: "ENOENT" });
+  }));
+
+it.each([
+  { name: "prepare-refused.json", fails: 1 },
+  { name: "prepare-dispatched.json", fails: 1 },
+  { name: "continuation.json", fails: 2 },
+])("leaves no part of $name when the disk is full or the power goes", async ({ name, fails }) =>
+  fixture(async ({ home, directory, input }) => {
+    await onWrite(home, async (write, file, content) => {
+      if (write !== fails) return void (await file.write(content));
+      await file.write(content.slice(0, 9));
+      // Without power, what is there now is what stays.
+      expect(await NodeFSP.readdir(directory)).not.toContain(name);
+      throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+    });
+    if (name === "prepare-refused.json")
+      await recordNativePreparationRefusal({ ...input, reason: "not observed" });
+    else
+      await expect(prepareNativeContinuationReceipt(input)).rejects.toMatchObject({
+        code: "ENOSPC",
+      });
+    expect((await NodeFSP.readdir(directory)).filter((each) => each.startsWith(name))).toEqual([]);
+  }),
+);
+
+it("writes a record again when the update helper clears it away unfinished", async () =>
+  fixture(async ({ home, directory, input, prepares }) => {
+    await onWrite(home, async (write, file, content) => {
+      await file.write(content);
+      if (write > 1) return;
+      for (const name of await NodeFSP.readdir(directory))
+        if (/\.json\.[0-9a-f]{32}$/.test(name)) await NodeFSP.rm(NodePath.join(directory, name));
+    });
+    await prepareNativeContinuationReceipt(input);
+    expect(prepares()).toBe(1);
+    expect((await NodeFSP.readdir(directory)).sort()).toEqual([
+      "continuation.json",
+      "prepare-dispatched.json",
+      "prepare-intent.json",
+    ]);
   }));
 
 it("retains uncertain preparation dispatch and refuses replay", async () =>

@@ -20,7 +20,7 @@ import {
   SpeechSynthesisTimings,
   SpeechSynthesisTimingsRequest,
 } from "./readAloud.ts";
-import { BrowserLinkTarget } from "./settings.ts";
+import { PreviewCliOpenReceipt, PreviewCliStatusResult } from "./jones/browserHandoff.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -214,6 +214,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "orchestration_dispatch_failed",
   "orchestration_command_observation_failed",
   "preview_open_failed",
+  "preview_status_failed",
   "internal_error",
 ]);
 export type EnvironmentInternalErrorReason = typeof EnvironmentInternalErrorReason.Type;
@@ -501,9 +502,12 @@ const T3_CONNECT_TROUBLESHOOTING_SECTIONS = [
 ] as const;
 export type T3ConnectTroubleshootingSection = (typeof T3_CONNECT_TROUBLESHOOTING_SECTIONS)[number];
 
-/** Clients, the CLI, and server logs link here as "More info". */
+/**
+ * Clients, the CLI, and server logs link here as "More info".
+ * Jones: this repository's own copy, whose update and restart steps apply to Jones Code.
+ */
 export function t3ConnectTroubleshootingUrl(section: T3ConnectTroubleshootingSection): string {
-  return `https://github.com/pingdotgg/t3code/blob/main/docs/user/t3-connect-troubleshooting.md#${section}`;
+  return `https://github.com/Jones-Systems/Jones-Code/blob/main/docs/user/t3-connect-troubleshooting.md#${section}`;
 }
 
 const REACHABILITY_SECTION = {
@@ -1056,14 +1060,21 @@ export const EnvironmentPreviewOpenUrl = TrimmedNonEmptyString.check(
 export const EnvironmentPreviewOpenRequest = Schema.Struct({
   threadId: ThreadId,
   url: EnvironmentPreviewOpenUrl,
+  profileId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type EnvironmentPreviewOpenRequest = typeof EnvironmentPreviewOpenRequest.Type;
 
 /** `"app"`: the page opened as a tab in the thread. `"system"`: no tab, so open it on the host. */
-export const EnvironmentPreviewOpenResult = Schema.Struct({ target: BrowserLinkTarget });
+export const EnvironmentPreviewOpenResult = PreviewCliOpenReceipt;
 export type EnvironmentPreviewOpenResult = typeof EnvironmentPreviewOpenResult.Type;
 
 class EnvironmentPreviewHttpApi extends HttpApiGroup.make("preview").add(
+  HttpApiEndpoint.get("status", "/api/preview/status", {
+    headers: OptionalBearerHeaders,
+    query: { threadId: Schema.optional(ThreadId) },
+    success: PreviewCliStatusResult,
+    error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+  }).middleware(EnvironmentAuthenticatedAuth),
   HttpApiEndpoint.post("open", "/api/preview/open", {
     headers: OptionalBearerHeaders,
     payload: EnvironmentPreviewOpenRequest,

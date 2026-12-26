@@ -46,6 +46,10 @@
       "to": "apps/server/src/jones/linkedThreads/launch.ts"
     },
     {
+      "from": "apps/server/src/mcp/toolkits/project/handlers.ts",
+      "to": "apps/server/src/jones/remoteAdmissionOrigin/OriginDelivery.ts"
+    },
+    {
       "from": "apps/server/src/peer/PeerForwarding.ts",
       "to": "apps/server/src/jones/linkedThreads/LinkedThreads.ts"
     },

@@ -16,6 +16,8 @@ export function LinkedThreadsSection(props: {
   readonly continued?: boolean;
   readonly onExpand?: () => void;
   readonly actions?: ReactNode;
+  /** Stays in view while the section is collapsed. */
+  readonly lead?: ReactNode;
   readonly children: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -30,6 +32,7 @@ export function LinkedThreadsSection(props: {
       data-thread-relationships-panel
       className="border-t border-border/65 px-2 pt-2 pb-2.5"
     >
+      {props.lead}
       <div className="flex min-h-8 min-w-0 items-center gap-1">
         <h3 id={headingId} className="min-w-0 flex-1">
           <CollapsibleSectionHeader

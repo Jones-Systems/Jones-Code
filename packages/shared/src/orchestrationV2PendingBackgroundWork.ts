@@ -10,6 +10,7 @@ import {
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Predicate from "effect/Predicate";
 
+import { awaitsRemoteMatch } from "./jones/remoteMatch.ts";
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 const BACKGROUND_TURN_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
@@ -83,9 +84,11 @@ export function hasPendingBackgroundSubagent(
   providerInstanceId: OrchestrationV2ProviderThread["providerInstanceId"] | undefined,
 ): boolean {
   return (
-    tasks?.some(
+    providerInstanceId !== undefined &&
+    (tasks?.some(
       (task) => task.kind === "subagent" && task.providerInstanceId === providerInstanceId,
-    ) ?? false
+    ) ??
+      false)
   );
 }
 
@@ -168,6 +171,8 @@ type PendingBackgroundWorkTurnItem = {
   readonly childThreadId?: ThreadId | null;
   readonly remoteChild?: { readonly environmentId: string; readonly threadId: string } | undefined;
   readonly origin?: string;
+  readonly driver?: string | null;
+  readonly progress?: string | undefined;
   readonly subagentId?: string;
 };
 
@@ -225,10 +230,11 @@ function pendingTaskFromTurnItem(
       return {
         ...named,
         kind: "subagent",
-        ...(item.owningProviderInstanceId === undefined
+        ...(item.origin === "app_owned" || item.owningProviderInstanceId === undefined
           ? {}
           : { providerInstanceId: item.owningProviderInstanceId }),
         ...(item.childThreadId == null ? {} : { childThreadId: item.childThreadId }),
+        ...(awaitsRemoteMatch(item) ? { awaitingRemoteMatch: true as const } : {}),
       };
     case "command_execution":
       return { ...named, kind: item.monitor === true ? "monitor" : "command" };

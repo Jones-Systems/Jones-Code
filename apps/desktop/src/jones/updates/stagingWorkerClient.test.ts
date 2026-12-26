@@ -1,4 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Forks the real worker entry and drives its timers outside Effect.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -15,6 +17,7 @@ import {
   forkJonesStagingChild,
   type JonesStagingChild,
 } from "./stagingWorkerClient.ts";
+import { JONES_STAGING_WORKER_PROTOCOL } from "./stagingWorkerProtocol.ts";
 
 const handle = "a".repeat(64);
 const token = "11111111-1111-4111-8111-111111111111";
@@ -471,6 +474,36 @@ describe("createJonesStagingWorker", () => {
 });
 
 describe("jonesStagingWorker process", () => {
+  it.each([
+    { decision: "continue", code: 0, finished: true },
+    { decision: undefined, code: 1, finished: false },
+  ])("after the app quits, finishes only an admitted copy: $decision", async (expected) => {
+    const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "staging-quit-"));
+    fixtures.add(home);
+    const copied = NodePath.join(home, "copied");
+    const job = `import { writeFileSync } from "node:fs";
+      export const runJonesStagingJob = async (_job, { admit }) => {
+        await admit();
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        writeFileSync(${JSON.stringify(copied)}, "");
+      };`;
+    const hooks = `import { registerHooks } from "node:module";
+      registerHooks({ load: (url, context, next) => url.endsWith("/stagingJobs.ts")
+        ? { format: "module", shortCircuit: true, source: ${JSON.stringify(job)} }
+        : next(url, context) });`;
+    const child = NodeChildProcess.fork(workerEntry, [], {
+      execArgv: ["--import", `data:text/javascript,${encodeURIComponent(hooks)}`],
+    });
+    const exited = NodeEvents.EventEmitter.once(child, "exit");
+    child.send({ protocol: JONES_STAGING_WORKER_PROTOCOL, job: { kind: "prepare", token } });
+    await NodeEvents.EventEmitter.once(child, "message");
+    if (expected.decision !== undefined)
+      child.send({ type: "admit", jobId: token, decision: expected.decision });
+    child.disconnect();
+    expect((await exited)[0]).toBe(expected.code);
+    expect(await NodeFSP.readdir(home)).toEqual(expected.finished ? ["copied"] : []);
+  });
+
   it("reclaims a replaced payload in a separate process and reports refusals", async () => {
     const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
     await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });

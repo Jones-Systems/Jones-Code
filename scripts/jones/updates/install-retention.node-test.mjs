@@ -8,8 +8,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import { jonesNativeHelperSource } from "../../../apps/desktop/src/jones/updates/jonesNativeHelperSource.ts";
-import { proposeRuntimeStagingRetention } from "../../../apps/server/src/jones/cloud/runtimeStagingRetention.ts";
-import { withQualifiedRuntimeLock } from "../../../apps/server/src/jones/cloud/qualifiedRuntime.ts";
 import {
   INSTALL_RETENTION_STATUS_FILE,
   recordInstallRetentionReport,
@@ -588,42 +586,6 @@ value = subprocess.run([sys.executable, '-B', helper, '--manifest', str(manifest
 assert value.returncode != 0 and 'Unfinished manual installation requires reconciliation.' in value.stderr, value.stderr
 `,
       });
-    }),
-);
-
-NodeTest.test(
-  "runtime generations: known state and staged references are reported; unknown consumers hold",
-  () =>
-    fixture(async (root) => {
-      const runtime = NodePath.join(root, "runtime");
-      await NodeFSP.mkdir(NodePath.join(runtime, "versions", "old"), { recursive: true });
-      await NodeFSP.mkdir(NodePath.join(runtime, "versions", "active"));
-      await NodeFSP.writeFile(
-        NodePath.join(runtime, "service-state.json"),
-        JSON.stringify({ activeVersion: "active", update: { fromVersion: "old" } }),
-      );
-      await NodeFSP.mkdir(NodePath.join(runtime, "staged-updates"));
-      await NodeFSP.writeFile(
-        NodePath.join(runtime, "staged-updates", "stage.json"),
-        JSON.stringify({ receipt: { version: "old" } }),
-      );
-      await proposeRuntimeStagingRetention(root);
-      const plan = JSON.parse(
-        await NodeFSP.readFile(NodePath.join(runtime, "jones-runtime-retention-plan.json"), "utf8"),
-      );
-      NodeAssert.strict.equal(plan.held.length, 2);
-      NodeAssert.strict.deepEqual(plan.candidates, []);
-      NodeAssert.strict.deepEqual(plan.references[0].versions, ["active", "old"]);
-      await withQualifiedRuntimeLock(root, "qualified-runtime-lock", async () => {
-        await NodeAssert.strict.rejects(proposeRuntimeStagingRetention(root), /already owns/);
-      });
-      await proposeRuntimeStagingRetention(root);
-      NodeAssert.strict.equal(
-        (await NodeFSP.readdir(runtime)).filter((name) =>
-          name.startsWith("jones-runtime-retention-plan.json."),
-        ).length,
-        0,
-      );
     }),
 );
 

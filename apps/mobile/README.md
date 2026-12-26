@@ -46,6 +46,10 @@ arm64-v8a) serves every emulator and phone of that ABI. Build output goes to the
 (`bash infra/task-cache/install.sh`) can write. `T3_NATIVE_CLIENT_CACHE=read` skips the upload and
 `off` skips the shared cache. Physical iPhones still use `vp run ios:dev`.
 
+A build here uses a third of the CPUs, at most six jobs, and runs at low priority. Set
+`T3_NATIVE_CLIENT_JOBS` to use fewer; higher values stop at six. The job count limits Gradle
+workers, not the threads each NDK (ninja) build starts, which only get the low priority.
+
 A machine that must never build native clients (one short on memory, or shared with other work)
 can make this helper remote-only: create an empty `~/.config/t3-task-cache/remote-only` file, or set
 `T3_NATIVE_CLIENT_BUILD=remote`. The file wins over `T3_NATIVE_CLIENT_BUILD=local`, and a file the

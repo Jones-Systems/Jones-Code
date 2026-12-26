@@ -20,7 +20,8 @@ const healthClasses = {
 };
 const metricClasses = {
   healthy: "text-emerald-700 dark:text-emerald-300",
-  warning: "text-yellow-800 dark:text-yellow-200",
+  // Tailwind's readable light-theme yellows drift to brown, so the hue is pinned here.
+  warning: "text-[oklch(0.55_0.115_92)] dark:text-yellow-200",
   elevated: "text-orange-700 dark:text-orange-300",
   critical: "text-red-700 dark:text-red-300",
   unavailable: "text-muted-foreground",

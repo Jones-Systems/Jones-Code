@@ -137,8 +137,19 @@ export async function diff(
   const disclosure = await makeDisclosure(git, root, denied);
   const omissions = createOmissions();
   const changes: { path: string; mode: Patch["mode"] }[] = [];
+  let forkPoint = base;
   if (wantsCommitted && base !== null) {
-    const visible = await disclosure.filter(await commitPaths(git, root, base, head), omissions);
+    // An inferred upstream shows branch contributions. A supplied base asks for a direct comparison.
+    if (input.base === undefined) {
+      forkPoint =
+        (
+          await git.text(root, ["merge-base", base, head], { allowMissing: true, limit: 1024 })
+        ).trim() || base;
+    }
+    const visible = await disclosure.filter(
+      await commitPaths(git, root, forkPoint ?? base, head),
+      omissions,
+    );
     for (const path of visible) changes.push({ mode: "committed", path });
   }
   if (input.mode !== "committed") {
@@ -164,7 +175,7 @@ export async function diff(
         : await blobText(
             git,
             root,
-            mode === "committed" ? base : mode === "staged" ? head : null,
+            mode === "committed" ? forkPoint : mode === "staged" ? head : null,
             path,
           );
     const after =
@@ -278,28 +289,37 @@ export async function read(
   ).map((name) => name.replace(/\/$/, ""));
   const candidates = [...files, ...ignored];
   const prefix = path === "" ? "" : path + "/";
-  const matches =
-    state.kind === "directory"
-      ? candidates.filter((file) => file === path || file.startsWith(prefix))
-      : candidates.filter((file) => file === path);
-  const visible = await disclosure.filter(matches, omissions);
   const offset = input.offset ?? 0;
   const limit = input.limit ?? 80;
   if (state.kind === "directory") {
-    if (
-      path !== "" &&
-      !visible.has(path) &&
-      ![...visible].some((file) => file.startsWith(prefix))
-    ) {
-      return omitted("ignored");
+    const children = new Map<string, string[]>();
+    for (const file of new Set(candidates)) {
+      if (file === path || !file.startsWith(prefix)) continue;
+      const name = file.slice(prefix.length).split("/", 1)[0]!;
+      const files = children.get(name);
+      if (files === undefined) children.set(name, [file]);
+      else files.push(file);
     }
-    const names = [
-      ...new Set(
-        [...visible]
-          .filter((file) => file.startsWith(prefix) && file !== path)
-          .map((file) => file.slice(prefix.length).split("/")[0]!),
-      ),
-    ].sort();
+    // One permitted file shows a name, so the limited checks go to names that are still hidden.
+    const shown = new Set<string>();
+    let hidden = [...children].sort(([left], [right]) => (left < right ? -1 : 1));
+    const checkSelf = path !== "" && candidates.includes(path);
+    const self = checkSelf && (await disclosure.filter([path], omissions)).has(path);
+    let checks = MAX_PATHS - Number(checkSelf);
+    for (let from = 0, count = 1; hidden.length > 0; from += count, count *= 8) {
+      const batch = hidden.flatMap(([, files]) => files.slice(from, from + count));
+      for (const file of await disclosure.filter(batch.slice(0, checks), omissions))
+        shown.add(file.slice(prefix.length).split("/", 1)[0]!);
+      hidden = hidden.filter(([name, files]) => !shown.has(name) && files.length > from + count);
+      if (batch.length > checks) {
+        const later = hidden.reduce((total, [, files]) => total + files.length - from - count, 0);
+        omissions.add("entry_limit", batch.length - checks + later);
+        break;
+      }
+      checks -= batch.length;
+    }
+    if (path !== "" && !self && shown.size === 0) return omitted("ignored");
+    const names = [...shown].sort();
     const entries: Extract<WorkReadResult, { kind: "directory" }>["entries"][number][] = [];
     let i = offset;
     let bytes = 0;
@@ -321,6 +341,10 @@ export async function read(
       ...omissions.result(),
     };
   }
+  const visible = await disclosure.filter(
+    candidates.filter((file) => file === path),
+    omissions,
+  );
   if (!visible.has(path)) {
     return { kind: "omitted", path: "", nextOffset: null, ...omissions.result() };
   }

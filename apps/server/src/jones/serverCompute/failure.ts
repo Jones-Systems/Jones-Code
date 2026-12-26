@@ -27,6 +27,14 @@ export class ComputeFailure extends Schema.TaggedError<ComputeFailure>()("Comput
 
 export const isComputeFailure = Schema.is(ComputeFailure);
 
+/** The spawn call confirmed that no worker process was started. */
+export class WorkerNeverStarted extends Schema.TaggedError<WorkerNeverStarted>()(
+  "WorkerNeverStarted",
+  { cause: Schema.optional(Schema.Defect()) },
+) {}
+
+export const isWorkerNeverStarted = Schema.is(WorkerNeverStarted);
+
 export const computeFailure = (reason: ComputeFailureReason, cause?: unknown) =>
   isComputeFailure(cause) && cause.reason === reason
     ? cause

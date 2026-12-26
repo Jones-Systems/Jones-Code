@@ -1,5 +1,6 @@
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type { AttachmentAddition } from "@t3tools/client-runtime/state/attachments";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Dialog from "../../components/ui/Dialog";
 import { TextInputWrapper } from "expo-paste-input";
@@ -28,6 +29,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import {
   appendComposerDraftAttachments,
   composerDraftsAtom,
+  composerDraftsLoadedAtom,
   removeComposerDraftAttachment,
 } from "../../state/use-composer-drafts";
 import { questionAttachmentDraftKey } from "../../state/question-attachments";
@@ -36,7 +38,7 @@ import {
   startQuestionImagePreparation,
 } from "../../state/question-attachment-preparation";
 
-export function QuestionAttachments(props: {
+interface QuestionAttachmentsProps {
   messageMode?: boolean;
   hasChoice?: boolean;
   requestId: string;
@@ -46,7 +48,15 @@ export function QuestionAttachments(props: {
   value: string;
   onChangeText: (value: string) => void;
   onInputFocusChange?: ((focused: boolean) => void) | undefined;
-}) {
+}
+
+export function QuestionAttachments(props: QuestionAttachmentsProps) {
+  // The input reads its text once, so it starts over when the saved drafts arrive.
+  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+  return <QuestionAnswerInput key={String(draftsLoaded)} {...props} />;
+}
+
+function QuestionAnswerInput(props: QuestionAttachmentsProps) {
   const m = useMessages();
   const gt = useGT();
   const { selectedThread } = useThreadSelection();
@@ -89,6 +99,7 @@ export function QuestionAttachments(props: {
   const append = (
     key: string,
     attachments: Parameters<typeof appendComposerDraftAttachments>[1],
+    addition: AttachmentAddition,
   ) => {
     if (!selectedThread) return 0;
     const current = appAtomRegistry.get(composerDraftsAtom);
@@ -103,6 +114,7 @@ export function QuestionAttachments(props: {
     }, 0);
     return appendComposerDraftAttachments(key, attachments, {
       maxAttachments: Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - otherCount),
+      addition,
     });
   };
   const paste = useNativePaste((uris) => {
@@ -120,7 +132,7 @@ export function QuestionAttachments(props: {
       .then((result) =>
         preparation.complete(result, {
           isActive: () => scope.active,
-          append: (attachments) => append(key, attachments),
+          append: (attachments, addition) => append(key, attachments, addition),
         }),
       )
       .then(({ error, rejected }) => {
@@ -155,7 +167,7 @@ export function QuestionAttachments(props: {
         maxUploadBytes: capabilities?.fileAttachments?.maxUploadBytes,
         resizeImages: await loadResizeImageAttachments(),
         isActive: () => scope.active,
-        append: (attachments) => append(key, attachments),
+        append: (attachments, addition) => append(key, attachments, addition),
       });
       if (result.error || result.rejected > 0)
         Dialog.alert(gt`Could not attach file`, result.error ?? gt`Too many attachments.`);

@@ -49,7 +49,7 @@ const setup = Effect.gen(function* () {
   return { ...services, source, grant, calls: () => calls };
 });
 it.effect.each(["revoked", "expired"] as const)(
-  "a newly %s-blocked message links the exact current grant head; Restore leaves it held",
+  "a message held by %s access links the exact current grant head; Restore leaves it held",
   (state) =>
     Effect.gen(function* () {
       const { sql, intake, admissions, review, grant, calls } = yield* setup;
@@ -85,8 +85,9 @@ it.effect.each(["revoked", "expired"] as const)(
       const item = yield* review.item(blocked.id, p1Owner);
       expect(item.extension.grant).toBeNull();
       expect(item.extension.managedAccessGrantId).toBe(grant.grant_id);
-      expect(item.extension.blocked?.reason).toBe(
-        state === "revoked" ? "access_revoked" : "access_expired",
+      // A revoke blocks. An approval that only ran out asks again as an ordinary hold.
+      expect(item.extension.blocked?.reason ?? null).toBe(
+        state === "revoked" ? "access_revoked" : null,
       );
       const pane = yield* review.grants({ grantId: item.extension.managedAccessGrantId! }, p1Owner);
       expect(pane.grants[0]?.binding.originThreadId).toBe("origin");
@@ -138,7 +139,7 @@ it.effect.each(["revoked", "expired"] as const)(
       expect(
         (yield* sql`SELECT * FROM jones_remote_admission_blocked_marks WHERE admission_id=${blocked.id}`)
           .length,
-      ).toBe(1);
+      ).toBe(state === "revoked" ? 1 : 0);
     }).pipe(Effect.provide(receiverP1Layer)),
 );
 it.effect(

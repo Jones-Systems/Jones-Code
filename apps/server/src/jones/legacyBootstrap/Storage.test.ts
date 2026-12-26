@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
+import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
   RecordedAppThreadJson,
@@ -247,6 +248,67 @@ it.effect("a run batch shares one validated parent only within its snapshot", ()
     const missingClaim = yield* store.readThreadWithRuns(threadId, [runId]).pipe(Effect.exit);
     assert.isTrue(Exit.isFailure(missingClaim));
     assert.equal(parentChecks, 2);
+  }).pipe(Effect.provide(memory)),
+);
+
+const countStatements = () => {
+  const statements: Array<string> = [];
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options);
+      const end = span.end.bind(span);
+      span.end = (endTime, exit) => {
+        end(endTime, exit);
+        const query = span.attributes.get("db.query.text");
+        if (typeof query === "string") statements.push(query);
+      };
+      return span;
+    },
+  });
+  return { tracer, take: () => statements.splice(0) };
+};
+
+it.effect("reads any number of runs with one statement per table", () =>
+  Effect.gen(function* () {
+    const { sql, store } = yield* setup;
+    const ids = [runId];
+    for (let ordinal = 2; ordinal <= 200; ordinal++) {
+      const id = RunId.make(`legacy:R${ordinal}`);
+      ids.push(id);
+      yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES (${id},${threadId},${ordinal},${yield* encodePublicRunJson({ ...run, id, ordinal })})`;
+    }
+    const log = countStatements();
+    const read = (runIds: ReadonlyArray<RunId>) =>
+      store.readThreadWithRuns(threadId, runIds).pipe(Effect.withTracer(log.tracer));
+    // The first read also finds that the Jones tables exist.
+    yield* read(ids);
+    log.take();
+    const all = yield* read([...ids, RunId.make("legacy:unknown")]);
+    const forAll = log.take().filter((statement) => statement.includes("SELECT"));
+    yield* read([runId]);
+    const forOne = log.take().filter((statement) => statement.includes("SELECT"));
+    assert.deepStrictEqual(
+      all?.runs.map((row) => row?.run.id),
+      [...ids, undefined],
+    );
+    assert.lengthOf(forAll, 4);
+    assert.lengthOf(forOne, 4);
+  }).pipe(Effect.provide(memory)),
+);
+
+it.effect("sees a legacy row committed after earlier reads found the tables empty", () =>
+  Effect.gen(function* () {
+    const { sql, store, record } = yield* setup;
+    for (let read = 0; read < 3; read++) {
+      const before = yield* store.readThreadWithRuns(threadId, [runId]);
+      assert.isNull(before?.runs[0]?.revision);
+      assert.isUndefined(before?.thread.legacyBootstrapClaim);
+    }
+    yield* sql.withTransaction(record);
+    const after = yield* store.readThreadWithRuns(threadId, [runId]);
+    assert.equal(after?.runs[0]?.revision, 0);
+    assert.equal(after?.runs[0]?.run.workspaceRunSetupScript, true);
+    assert.isDefined(after?.thread.legacyBootstrapClaim);
   }).pipe(Effect.provide(memory)),
 );
 

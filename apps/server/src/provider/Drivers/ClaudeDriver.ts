@@ -32,6 +32,9 @@ import {
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeAuthReadiness } from "../../jones/provider/claudeAuthReadiness.ts";
+import { makeClaudeCompanionUsage } from "../../jones/provider/claudeCompanionUsage.ts";
+import { claudeResetAccount } from "../../jones/provider/claudeResetAccount.ts";
+import { showUnconfirmedResets } from "../../jones/provider/unconfirmedResets.ts";
 import { checkClaudeUsageLimits } from "../../jones/provider/claudeUsageProbe.ts";
 import { makeClaudeFullCapabilitiesProbe } from "../../jones/provider/claudeUsageProbe.full.ts";
 import { makeClaudeScopedLimitNames } from "../claudeUsageLimits.ts";
@@ -42,6 +45,7 @@ import {
   makePendingClaudeProvider,
   probeClaudeCapabilities,
   probeClaudeWorkspaceSnapshot,
+  type ClaudeCapabilitiesProbe,
 } from "../ClaudeProvider.ts";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
@@ -246,7 +250,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         Effect.provideService(Path.Path, path),
       );
 
+    const companionUsage = yield* makeClaudeCompanionUsage({
+      settings: effectiveConfig,
+      environment: processEnv,
+      cwd: stateDir,
+      configDir,
+      usageAccess,
+    });
     const probeIdentity = {
+      readCompanionUsage: (capabilities: ClaudeCapabilitiesProbe) =>
+        withProbeServices(companionUsage(capabilities)),
       oauthTokenOverridesSavedSignIn: [
         processEnv.CLAUDE_CODE_OAUTH_TOKEN,
         processEnv.CLAUDE_CODE_OAUTH_TOKEN_FILE,
@@ -317,7 +330,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     });
 
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
-    const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<ClaudeSettings>>({
+    const managed = yield* makeManagedServerProvider<ProviderSnapshotSettings<ClaudeSettings>>({
       resolveMaintenance,
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
@@ -358,7 +371,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           }),
       ),
     );
-    readCurrentSnapshot = snapshot.getSnapshot;
+    readCurrentSnapshot = managed.getSnapshot;
+    const resetRecords = { provider: "Claude" as const, stateDir, holder: instanceId };
+    const snapshot = yield* withProbeServices(
+      showUnconfirmedResets(managed, resetCreditCoordinator.resets, resetRecords),
+    );
     recheckAfterAuthChange = fullProbe.invalidate.pipe(
       Effect.andThen(snapshot.refresh),
       Effect.asVoid,
@@ -372,70 +389,42 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       onChanged: fullProbe.invalidate.pipe(Effect.andThen(snapshot.refresh), Effect.ignore),
     });
 
-    // Same rules as Codex: serialised on the config directory that holds the
-    // login, one request id kept until Claude answers (a cooldown or rate
-    // limit is an answer), then a re-probe.
-    const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = Effect.fn(
-      "ClaudeDriver.consumeResetCredit",
-    )(
-      function* (creditId) {
-        const current = yield* snapshot.getSnapshot;
-        const credits = current.usageLimits?.resetCredits;
-        const grantId =
-          creditId === undefined
-            ? credits?.nextCreditId
-            : credits?.options?.some((option) => option.creditId === creditId)
-              ? creditId
-              : undefined;
-        if (!grantId || !current.version) return "noCredit" as const;
-        const version = current.version;
-        return yield* resetCreditCoordinator.redeem(
-          configDir,
-          (requestId) =>
-            ClaudeResetCredits.consumeClaudeResetCredit({
-              configDir,
-              accountConfigPath,
-              version,
-              grantId,
-              requestId,
+    const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = (
+      creditId,
+      binding,
+    ) =>
+      resetCreditCoordinator.resets
+        .use({
+          ...resetRecords,
+          account: withProbeServices(
+            claudeResetAccount({ configDir, accountConfigPath, shown: managed.getSnapshot }),
+          ),
+          usageAccess,
+          requested: creditId,
+          binding,
+          refresh: (outcome) =>
+            ResetCreditCoordinator.refreshAfterRedemption({
+              outcome,
+              getSnapshot: snapshot.getSnapshot,
+              refresh: fullProbe.invalidate.pipe(Effect.andThen(snapshot.refresh)),
             }),
-          ClaudeResetCredits.isSettledClaudeResetCreditFailure,
-        );
-      },
-      Effect.provideService(HttpClient.HttpClient, httpClient),
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-      Effect.mapError(
-        (cause) =>
-          new ProviderDriverError({
-            driver: DRIVER_KIND,
-            instanceId,
-            detail:
-              cause._tag === "ClaudeResetCreditError"
-                ? cause.message
-                : "Claude could not redeem the reset.",
-            cause,
-          }),
-      ),
-      Effect.tap((outcome) =>
-        ResetCreditCoordinator.refreshAfterRedemption({
-          outcome,
-          getSnapshot: snapshot.getSnapshot,
-          refresh: fullProbe.invalidate.pipe(Effect.andThen(snapshot.refresh)),
-        }).pipe(
-          Effect.filterOrFail(
-            (confirmed) => confirmed,
-            () =>
+        })
+        .pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.mapError(
+            (cause) =>
               new ProviderDriverError({
                 driver: DRIVER_KIND,
                 instanceId,
                 detail:
-                  "The reset was applied, but Claude could not confirm the new limits. Refresh to check.",
+                  cause._tag === "PlatformError"
+                    ? "Claude could not redeem the reset."
+                    : cause.message,
+                cause,
               }),
           ),
-        ),
-      ),
-    );
+        );
 
     registerFamilyAdapter(orchestrationAdapter, {
       driverKind: DRIVER_KIND,
@@ -444,7 +433,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       shortResetSessionDetour: true,
       observe: Effect.fn("ClaudeDriver.observeAccount")(
         function* (cwd, runtimeMode, _snapshot, recordPaid) {
-          if (!(yield* usageAccess)) return "identityUnverified" as const;
+          if (!(yield* usageAccess)) return "usageAccessOff" as const;
           if (runtimeMode === "auto" || runtimeMode === "full-access") {
             // Jones: loaded lazily, as runtimeModeLimitsForCwd does, to keep it off the startup path.
             const modes = yield* Effect.tryPromise({

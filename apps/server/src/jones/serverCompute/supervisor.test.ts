@@ -263,6 +263,27 @@ it("fails already bound queued work on crash without replay, while fresh cached 
   );
 });
 
+it("resets the restart delay after a replacement completes search work", async () => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+  });
+  const f = fixture();
+  const first = await f.acquire(1);
+  const second = await f.acquire(2);
+  for (const child of f.children) child.crash();
+  const reopened = Promise.all([f.pool.ensure(first), f.pool.ensure(second)]);
+  await vi.advanceTimersByTimeAsync(1000);
+  await reopened;
+  await f.pool.run(first, "list", undefined);
+  for (const child of f.children.slice(2)) child.crash();
+  const reopenedAgain = f.pool.ensure(first);
+  await vi.advanceTimersByTimeAsync(1000);
+  const restarted = f.children[4]?.bootstrap.slotId;
+  await vi.advanceTimersByTimeAsync(1000);
+  await reopenedAgain;
+  expect(restarted).toBe(0);
+});
+
 it("uses spare allocations after partial readiness without interpreting it as native completion", async () => {
   const f = fixture();
   f.setScan({ scanning: true, warmupComplete: false });

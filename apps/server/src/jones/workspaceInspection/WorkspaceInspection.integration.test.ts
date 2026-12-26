@@ -7,18 +7,31 @@ import * as NodePath from "node:path";
 import { it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { expect, vi } from "vite-plus/test";
 
+import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import * as Config from "../../config.ts";
-import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import {
+  type McpCapability,
+  McpInvocationContext,
+  type McpInvocationScope,
+} from "../../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../../mcp/McpToolAccess.testkit.ts";
+import * as PeerForwarding from "../../peer/PeerForwarding.ts";
+import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import { runMigrations as runJonesMigrations } from "../persistence/JonesMigrations.ts";
 import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
+import { handlersLayer, toolkit } from "./tools.ts";
+import * as Fetch from "./WorkspaceFetch.ts";
 import * as Inspection from "./WorkspaceInspection.ts";
 
 const projectId = ProjectId.make("fixture-project");
@@ -431,3 +444,82 @@ it.effect(
       ).toBeNull();
     }).pipe(Effect.provide(testLayer)),
 );
+
+const linkedId = EnvironmentId.make("linked-host");
+const checkoutId = "a".repeat(64);
+const outsideClient: McpInvocationScope = {
+  ...caller,
+  thread: undefined,
+  client: { sessionId: "outside", label: "Fixture client", access: "read-only" },
+};
+
+it.effect.each([
+  ["t3_work_status", { threadId: sharedId }],
+  ["t3_work_diff", { threadId: sharedId, checkoutId, mode: "all" }],
+  ["t3_work_read", { threadId: sharedId, checkoutId, path: "" }],
+] as const)("%s runs on the linked environment it names, never here instead", ([name, input]) => {
+  const sent: unknown[] = [];
+  // Stands in for the linked environment's MCP transport.
+  const layerPeerClient = Layer.succeed(
+    PeerMcpClient.PeerMcpClient,
+    PeerMcpClient.PeerMcpClient.of({
+      call: (request) => {
+        sent.push({
+          environmentId: request.environmentId,
+          tool: request.tool,
+          arguments: request.arguments,
+        });
+        return Effect.fail(
+          new OrchestratorMcpFailure({ code: "orchestration_error", message: "answered there" }),
+        );
+      },
+    }),
+  );
+  const services = Layer.mergeAll(
+    Inspection.layer,
+    McpToolAccessTestkit.liveThreadsLayer,
+    Layer.succeed(
+      Fetch.WorkspaceFetch,
+      Fetch.WorkspaceFetch.of({ fetch: () => Effect.die("Inspection never copies a checkout.") }),
+    ),
+  ).pipe(
+    Layer.provideMerge(
+      McpToolkitSupport.makeMcpTestBaseLayer({ name: "workspace-inspection-forwarding" }),
+    ),
+  );
+  return Effect.gen(function* () {
+    const tools = yield* toolkit;
+    const call = (scope: McpInvocationScope, target?: EnvironmentId) =>
+      tools
+        .handle(name, { ...input, ...(target === undefined ? {} : { environmentId: target }) })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.map((results) => results.at(-1)?.result),
+          Effect.provideService(McpInvocationContext, scope),
+        );
+    const once = [{ environmentId: linkedId, tool: name, arguments: input }];
+    expect(yield* call(caller, linkedId)).toMatchObject({ message: "answered there" });
+    expect(sent).toEqual(once);
+
+    // This environment's link must not serve callers that hold no such access of their own.
+    for (const refused of [
+      outsideClient,
+      peerCaller,
+      { ...caller, linkedEnvironments: false },
+      { ...caller, capabilities: new Set<McpCapability>() },
+    ])
+      expect(yield* call(refused, linkedId)).toMatchObject({ code: "capability_denied" });
+    // No target, or this environment's own ID, stays here, where the thread does not exist.
+    expect(yield* call(caller)).toMatchObject({ code: "thread_not_found" });
+    expect(yield* call(caller, environmentId)).toMatchObject({ code: "thread_not_found" });
+    expect(sent).toEqual(once);
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(handlersLayer).pipe(
+        Layer.provide(PeerForwarding.layer.pipe(Layer.provide(layerPeerClient))),
+        Layer.provideMerge(services),
+      ),
+    ),
+  );
+});

@@ -48,20 +48,35 @@ function checkoutOwedReasons(thread: CheckoutOwedFacts): ReadonlyArray<CheckoutO
   return reasons;
 }
 
+const KEEP_REASONS: Readonly<Record<Exclude<CheckoutOwedReason, "unsettled">, string>> = {
+  pending_input: "thread is waiting for an answer",
+  pr_watch: "thread is watching a pull request",
+  pinned: "thread is pinned",
+  live_or_queued_work: "thread is running or has pending work",
+  pending_dependency: "thread is waiting on another thread",
+};
+
+/** Why the checkout must stay, in the owner's words; empty exactly when `threadOwesCheckout` is false. */
+export function checkoutKeepReasons(thread: CheckoutOwedFacts): ReadonlyArray<string> {
+  return checkoutOwedReasons(thread).flatMap((reason) =>
+    reason === "unsettled" ? [] : [KEEP_REASONS[reason]],
+  );
+}
+
 /**
  * Whether retirement or storage cleanup must keep the checkout. `unsettled` alone is advisory for
  * external tools: owner-approved retirement and inactivity cleanup may still take an unsettled
  * thread's checkout when nothing else is owed.
  */
 export function threadOwesCheckout(thread: CheckoutOwedFacts): boolean {
-  return checkoutOwedReasons(thread).some((reason) => reason !== "unsettled");
+  return checkoutKeepReasons(thread).length > 0;
 }
 
 /** Storage cleanup's keep reason for a pin or watch, which are not running work. */
 export function checkoutOwedKeepReason(threads: ReadonlyArray<CheckoutOwedFacts>): string | null {
   const reasons = new Set(threads.flatMap(checkoutOwedReasons));
-  if (reasons.has("pinned")) return "thread is pinned";
-  if (reasons.has("pr_watch")) return "thread is watching a pull request";
+  if (reasons.has("pinned")) return KEEP_REASONS.pinned;
+  if (reasons.has("pr_watch")) return KEEP_REASONS.pr_watch;
   return null;
 }
 

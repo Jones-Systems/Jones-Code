@@ -7,10 +7,12 @@ import {
   BoundedThreadSnapshotLoader,
   ThreadHistoryController,
 } from "@t3tools/client-runtime/state/threads";
+import { PageSaveConnections } from "@t3tools/client-runtime/jones/idlePageSaves";
 import * as Layer from "effect/Layer";
 import * as Atom from "effect/reactivity/Atom";
 import { Platform } from "nitro-ui-core";
 
+import { pageSaveConnection } from "../jones/idlePageSaves/pageSaveConnection.ts";
 import { RELAY_URL } from "../cloud/config.ts";
 import * as Crypto from "../platform/crypto.ts";
 import { platformFetch } from "../platform/globals.ts";
@@ -167,6 +169,7 @@ const layerConnection = layerClientState.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
       BackgroundActivity.layerReporter,
+      Layer.succeed(PageSaveConnections, pageSaveConnection),
       ShellSnapshotLoader.layer,
       BoundedThreadSnapshotLoader.layer,
       PullRequestDiffLoader.layer,

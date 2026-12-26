@@ -387,6 +387,10 @@ async function durableCreate(file: string, value: unknown): Promise<void> {
   try {
     await fd.writeFile(`${typeof value === "string" ? value : JSON.stringify(value)}\n`);
     await fd.sync();
+  } catch (cause) {
+    // A receipt that was cut off blocks its retry and holds its download slot for good.
+    await NodeFSP.unlink(file).catch(() => undefined);
+    throw cause;
   } finally {
     await fd.close();
   }

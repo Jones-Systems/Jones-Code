@@ -46,7 +46,6 @@ on:
       - packages/contracts/src/ipc.ts
       - packages/contracts/src/environment.ts
       - packages/contracts/src/orchestrationV2.ts
-      - packages/contracts/src/index.ts
       - packages/contracts/package.json
       - packages/client-runtime/src/jones/threadMonitor/**
       - packages/client-runtime/src/operations/commands.ts

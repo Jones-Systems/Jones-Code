@@ -835,7 +835,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  const makeClaudeResetRegistry = (usageAccess: "allowed" | undefined) =>
+  const makeClaudeResetRegistry = (
+    usageAccess: "allowed" | undefined,
+    { claimStatus = 200, failsAfterClaim = false } = {},
+  ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -848,7 +851,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       );
       yield* fs.writeFileString(
         path.join(fixtures.claudeHomePath, ".claude.json"),
-        '{"oauthAccount":{"organizationUuid":"fake-org"}}',
+        '{"oauthAccount":{"organizationUuid":"fake-org","accountUuid":"fake-person","emailAddress":"test@example.com"}}',
       );
       const client = HttpClient.make((request) =>
         Effect.gen(function* () {
@@ -867,7 +870,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
           }
           if (request.url.endsWith("/reset_rate_limits")) {
             yield* fs.writeFileString(marker, "redeemed").pipe(Effect.orDie);
-            return HttpClientResponse.fromWeb(request, Response.json({ result: "reset" }));
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({ result: "reset" }, { status: claimStatus }),
+            );
           }
           return HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" }));
         }),
@@ -877,7 +883,12 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         driver: ProviderDriverKind.make("claudeAgent"),
         enabled: true,
         ...(usageAccess === undefined ? {} : { usageAccess }),
-        environment: [{ name: "T3_CLAUDE_RESET_MARKER", value: marker, sensitive: false }],
+        environment: [
+          { name: "T3_CLAUDE_RESET_MARKER", value: marker, sensitive: false },
+          ...(failsAfterClaim
+            ? [{ name: "T3_CLAUDE_USAGE_FAILS_AFTER_CLAIM", value: "1", sensitive: false }]
+            : []),
+        ],
         config: makeClaudeConfig({
           enabled: true,
           binaryPath: fixtures.claudeBinaryPath,
@@ -928,7 +939,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       const before = yield* instance!.snapshot.refresh;
       expect(before.usageLimits?.windows[0]?.usedPercent).toBe(100);
       expect(before.usageLimits?.resetCredits?.nextCreditId).toBe("grant_a");
-      const outcome = yield* instance!.consumeResetCredit!(undefined).pipe(Effect.result);
+      const outcome = yield* instance!.consumeResetCredit!(
+        undefined,
+        before.usageLimits?.resetCredits?.binding,
+      ).pipe(Effect.result);
       const after = yield* instance!.snapshot.getSnapshot;
       expect(outcome).toMatchObject({ _tag: "Success", success: "reset" });
       expect(after.usageLimits?.windows[0]?.usedPercent).toBe(0);
@@ -938,6 +952,51 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       Effect.provide(layerTest),
     ),
   );
+
+  for (const failsAfterClaim of [false, true]) {
+    it.live.skipIf(windowsHost)(
+      failsAfterClaim
+        ? "shows a Claude reset that nobody confirmed, though the limits can't be read after it"
+        : "shows a Claude reset that nobody confirmed",
+      () =>
+        Effect.gen(function* () {
+          const { registry, instanceId } = yield* makeClaudeResetRegistry("allowed", {
+            claimStatus: 504,
+            failsAfterClaim,
+          });
+          const instance = yield* registry.getInstance(instanceId);
+          const before = yield* instance!.snapshot.refresh;
+          expect(before.usageLimits?.windows[0]?.usedPercent).toBe(100);
+          expect(before.usageLimits?.resetCredits?.availableCount).toBe(1);
+          expect(before.usageLimits?.resetCredits?.unconfirmed).toBeUndefined();
+          const seen = before.usageLimits?.resetCredits?.binding;
+          expect(seen).toBeDefined();
+          const use = (binding: string | undefined) =>
+            Effect.map(
+              Effect.flip(instance!.consumeResetCredit!("grant_a", binding)),
+              ({ detail }) => detail,
+            );
+          expect(yield* use(undefined)).toContain("so nothing was used now");
+          expect(yield* use(seen)).toContain("Claude did not confirm it");
+          expect(yield* use(seen)).toContain("This changed since your limits were shown");
+
+          for (const status of [
+            yield* instance!.snapshot.getSnapshot,
+            yield* instance!.snapshot.refresh,
+          ]) {
+            expect(status.usageLimits?.windows[0]?.usedPercent).toBe(failsAfterClaim ? 100 : 0);
+            expect(status.usageLimits?.resetCredits?.unconfirmed).toEqual({
+              email: "test@example.com",
+              workspaceId: "fake-org",
+            });
+            expect(status.usageLimits?.resetCredits?.options).toMatchObject([
+              { creditId: "grant_a" },
+              { creditId: expect.stringMatching(/^after:/) },
+            ]);
+          }
+        }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+    );
+  }
 
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (
     state: "signed-out" | "usage-failed",

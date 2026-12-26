@@ -1,0 +1,20 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "remote-delegation",
+  "jonesOwnedPaths": [
+    "packages/client-runtime/src/jones/remoteMatchNote.ts",
+    "packages/shared/src/jones/remoteMatch.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/client-runtime/src/state/threadExecution.ts",
+      "to": "packages/client-runtime/src/jones/remoteMatchNote.ts"
+    },
+    {
+      "from": "packages/shared/src/orchestrationV2PendingBackgroundWork.ts",
+      "to": "packages/shared/src/jones/remoteMatch.ts"
+    }
+  ]
+}

@@ -40,9 +40,14 @@ const fixture = Effect.fn("systemBootService.test.fixture")(function* (options?:
   readonly priorityBytes?: string;
   readonly foreignDropin?: boolean;
   readonly execStart?: string;
+  readonly launcherPointer?: boolean;
+  /** The program systemd runs, under `runtime/`; by default the one the adoption wrote. */
+  readonly program?: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-system-binding-" });
+  const pointer = options?.launcherPointer === true;
+  const program = `${baseDir}/runtime/${options?.program ?? (pointer ? "launcher/t3-launcher" : "versions/1.2.3/t3")}`;
   yield* fs.makeDirectory(`${baseDir}/runtime`);
   const unit = "t3code.service";
   const unitPath = `/etc/systemd/system/${unit}`;
@@ -85,6 +90,16 @@ const fixture = Effect.fn("systemBootService.test.fixture")(function* (options?:
     user: "fixture-user",
     systemUnit: unit,
     launcher: { version: "1.2.3" },
+    ...(pointer
+      ? {
+          launcherPointer: {
+            program,
+            currentVersion: "1.2.3",
+            shimSha256: "a".repeat(64),
+            previousServiceSha256: "b".repeat(64),
+          },
+        }
+      : {}),
     unit: {
       killMode: "control-group",
       slice: "system.slice",
@@ -176,7 +191,7 @@ const fixture = Effect.fn("systemBootService.test.fixture")(function* (options?:
             `ControlGroup=/system.slice/${unit}`,
             "ActiveState=active",
             "UnitFileState=enabled",
-            `ExecStart=${options?.execStart ?? `{ path=${baseDir}/runtime/versions/1.2.3/t3 ; argv[]=${baseDir}/runtime/versions/1.2.3/t3 __service-launcher ; ignore_errors=no ; }`}`,
+            `ExecStart=${options?.execStart ?? `{ path=${program} ; argv[]=${program} __service-launcher ; ignore_errors=no ; }`}`,
             "KillMode=control-group",
             "Slice=system.slice",
             "",
@@ -260,6 +275,16 @@ it.layer(NodeServices.layer)("system service binding", (it) => {
     }),
   );
 
+  it.effect("reports a unit adopted with the launcher pointer", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture({ launcherPointer: true });
+      const service = yield* f.service;
+      expect(service).toBeDefined();
+      if (service === undefined) return;
+      expect((yield* f.provide(service.status)).current).toBe(true);
+    }),
+  );
+
   it.effect.each([
     { nice: "0" },
     { priorityMode: 0o100664 },
@@ -270,6 +295,8 @@ it.layer(NodeServices.layer)("system service binding", (it) => {
     { beforePriority: true, priorityBytes: "[Service]\nNice=-15\nCPUWeight=1000\n" },
     { foreignDropin: true },
     { execStart: "{ path=/other/t3 ; argv[]=/other/t3 __service-launcher ; }" },
+    { program: "launcher/t3-launcher" },
+    { launcherPointer: true, program: "versions/1.2.3/t3" },
     {
       execStart:
         "{ path=/one/t3 ; argv[]=/one/t3 __service-launcher ; } { path=/two/t3 ; argv[]=/two/t3 __service-launcher ; }",

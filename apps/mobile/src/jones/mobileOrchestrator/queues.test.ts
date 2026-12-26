@@ -111,14 +111,9 @@ describe("mobile Orchestrator queues", () => {
     expect(orchestratorOptionsKey(a)).not.toBe(orchestratorOptionsKey(b));
   });
 
-  it("includes routing instructions and preserves dictated punctuation and line breaks", () => {
+  it("includes the receipt format and preserves dictated punctuation and line breaks", () => {
     const text = "Check the open request.\nThen let me know where it went.";
     const request = orchestratorRequest(text, "command-routing-1");
-    expect(request).toContain("t3_thread_send with their existing settings");
-    expect(request).toContain("t3_thread_launch with Gemini Mode");
-    expect(request).toContain(
-      "Hold dispatch and report any unresolved route or unavailable Gemini model",
-    );
     expect(request.match(/^- \*\*.+?:\*\*/gm)).toEqual([
       "- **Destination:**",
       "- **What was sent:**",

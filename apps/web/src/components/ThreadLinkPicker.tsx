@@ -133,6 +133,7 @@ export function ThreadLinkPicker({
     localPending: localSearch.isPending,
     localFailed: localSearch.failed,
     otherPending: otherSearch.isPending,
+    otherUnanswered: otherSearch.failed || otherSearch.incomplete,
     matchesElsewhere,
   });
   return (
@@ -158,7 +159,12 @@ export function ThreadLinkPicker({
                 </T>
               )
             ) : (
-              <T>No active threads found.</T>
+              <>
+                <p>
+                  <T>No active threads found.</T>
+                </p>
+                {notice === "incomplete" ? <p>{gt`Couldn't search some environments.`}</p> : null}
+              </>
             )}
           </div>
         ) : (
@@ -202,6 +208,11 @@ export function ThreadLinkPicker({
             );
           })
         )}
+        {candidates.length > 0 && localSearch.failed ? (
+          <div role="status" className="px-3 py-2 text-center text-xs text-muted-foreground">
+            {gt`Search failed`}
+          </div>
+        ) : null}
       </CommandList>
     </Command>
   );

@@ -809,6 +809,8 @@ interface Registration extends ProviderSessionClosureMatch {
 interface Closure {
   /** Done after the close exits and, for a registered scope, after its finalizers have run. */
   readonly completion: Deferred.Deferred<void>;
+  /** Set when a failed close can still be proved; done once its finalizers' work is proved. */
+  lateProof?: Deferred.Deferred<void>;
   readonly registration: Registration | undefined;
   started: boolean;
   clearedGenerations?: Map<ProviderThreadId, { generation: string; revision: number }>;
@@ -831,7 +833,7 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
   beforeWait: Effect.Effect<void>,
 ) {
   const closures = yield* Effect.sync(() => new WeakMap<Scope.Closeable, Closure>());
-  // Keep failures for subsequent sign-outs. A failed finalizer cannot prove retirement.
+  // Keep failures for subsequent sign-outs. A failed finalizer cannot prove retirement by itself.
   const registered = new Map<Scope.Closeable, Closure>();
   let closingAll = false;
   const getClosure = (scope: Scope.Closeable) => {
@@ -908,6 +910,18 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
         if (startup !== undefined) Deferred.doneUnsafe(startup, Exit.void);
       }),
     start,
+    /**
+     * Announces, before the close reports its failure, that it can still be proved. Run the
+     * returned effect once it is: sign-out and work the release left behind then settle.
+     */
+    expectLateProof: (scope: Scope.Closeable): Effect.Effect<Effect.Effect<void>> =>
+      Effect.sync(() => {
+        const proof = (getClosure(scope).lateProof ??= Deferred.makeUnsafe<void>());
+        return Effect.sync(() => {
+          registered.delete(scope);
+          Deferred.doneUnsafe(proof, Exit.void);
+        });
+      }),
     // A finalizer can clear its own generation. Only its committed boundary write
     // proves which generation the resulting identity revision retired.
     recordGenerationClear(
@@ -918,7 +932,7 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
       const closure = closures.get(scope);
       if (
         !closure?.started ||
-        Deferred.isDoneUnsafe(closure.completion) ||
+        Deferred.isDoneUnsafe(closure.lateProof ?? closure.completion) ||
         event?.type !== "provider-thread.updated"
       )
         return;
@@ -943,8 +957,8 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
         cleared.revision === current.runtimeIdentity?.evidenceRevision
       );
     },
-    // Subscriber drains can finish before close even starts. Only a timed-out
-    // releaser needs to wait for the original finalizers, without starting another close.
+    // Subscriber drains can finish before close even starts. Only a releaser whose close timed out
+    // or failed needs to wait for the original finalizers, without starting another close.
     closedSuccessfully: Effect.fnUntraced(function* (
       scope: Scope.Closeable,
       options?: { readonly wait: true },
@@ -953,7 +967,11 @@ export const makeProviderSessionClosures = Effect.fnUntraced(function* (
       if (!closure?.started || (!options?.wait && !Deferred.isDoneUnsafe(closure.completion))) {
         return false;
       }
-      return Exit.isSuccess(yield* Effect.exit(Deferred.await(closure.completion)));
+      if (Exit.isSuccess(yield* Effect.exit(Deferred.await(closure.completion)))) return true;
+      const { lateProof } = closure;
+      if (lateProof === undefined) return false;
+      if (options?.wait) yield* Deferred.await(lateProof);
+      return Deferred.isDoneUnsafe(lateProof);
     }),
     /** Parent shutdown starts the same joinable close for children that still need a closer. */
     closeAll: Effect.fnUntraced(function* (close: (scope: Scope.Closeable) => Effect.Effect<void>) {

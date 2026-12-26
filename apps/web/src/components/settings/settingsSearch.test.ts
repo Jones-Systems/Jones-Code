@@ -98,6 +98,10 @@ describe("searchSettings", () => {
       id: "thread-board-appearance",
       to: "/settings/jones-code/appearance",
     });
+    expect(searchSettings("status icons")[0]).toMatchObject({
+      id: "thread-status-icons",
+      to: "/settings/jones-code/appearance",
+    });
     expect(searchSettings("sidebar thread title brightness")[0]).toMatchObject({
       id: "sidebar-thread-title-brightness",
       to: "/settings/jones-code/appearance",
@@ -134,6 +138,7 @@ describe("searchSettings", () => {
       expect.arrayContaining(["unpin-confirmation", "terminal-close-confirmation"]),
     );
     expect(ids("opening threads")).toEqual(["open-threads-at-last-user-message"]);
+    expect(ids("checkouts")).toContain("project-overview");
   });
 
   it("matches query words across fields and ranks the strongest result first", () => {

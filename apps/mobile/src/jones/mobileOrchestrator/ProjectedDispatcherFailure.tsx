@@ -1,36 +1,25 @@
 import {
-  dispatcherRetryInput,
   dispatcherRoutingDestinations,
   dispatcherSlotFailure,
   type DispatcherFailureRecovery,
 } from "@t3tools/client-runtime/jones/dispatcher";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
-import { appAtomRegistry } from "../../state/atom-registry";
 import { useThreadShell } from "../../state/entities";
 import { useTurnItemDetail } from "../../state/queries";
-import { readEnvironmentScope } from "../../state/session";
-import {
-  environmentThreadDetails,
-  threadEnvironment,
-  useEnvironmentThread,
-} from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
-import { useComposerDraftSettings } from "../../state/use-composer-drafts";
+import { useEnvironmentThread } from "../../state/threads";
 import {
   deriveMobileDispatcherFailure,
   type DispatcherRecovery,
   type DispatcherRecoveryTarget,
 } from "./dispatcherFailure";
-import { readObservedDispatcherSlot } from "./dispatcherSync";
-import { orchestratorOptionsKey, readOrchestratorRequest } from "./draft";
+import { readOrchestratorRequest } from "./draft";
 import { DispatcherRequestNotice } from "./DispatcherRequestNotice";
 import {
   dispatcherNoticeKey,
@@ -40,6 +29,7 @@ import {
 import { observedRoutingEvidence } from "./receipts";
 import { confirmedDestinations } from "./DispatcherReceipt";
 import { resolveRequestIdentity, type RequestIdentity } from "./requestIdentity";
+import { useDispatcherResend } from "./useDispatcherResend";
 
 interface Actions {
   readonly target: DispatcherRecoveryTarget;
@@ -127,6 +117,15 @@ export function ProjectedDispatcherFailure({
   );
 }
 
+export function SendAgainNote() {
+  const gt = useGT();
+  return (
+    <Text className="text-sm text-foreground">
+      {gt`The first attempt reached the agent, then failed before it routed anything or replied. Sending again starts a second attempt.`}
+    </Text>
+  );
+}
+
 function RecoveryDestination({
   target,
   onOpen,
@@ -189,10 +188,7 @@ function ProjectedRecoveryCard({
 }) {
   const gt = useGT();
   const openThread = useOpenThreadLink(target.environmentId);
-  const options = useComposerDraftSettings(orchestratorOptionsKey(target));
-  const prepare = useAtomCommand(threadEnvironment.prepareTurn, { reportFailure: false });
-  const dispatch = useAtomCommand(threadEnvironment.dispatchPreparedTurn, { reportFailure: false });
-  const started = useRef(false);
+  const { canResend, resend } = useDispatcherResend(target, recovery);
   const [feedback, setFeedback] = useState<string>();
   const [retrySubmitted, setRetrySubmitted] = useState(false);
   const title =
@@ -208,70 +204,20 @@ function ProjectedRecoveryCard({
         ? gt`Mobile`
         : gt`Desktop/Web`;
 
-  const canRetry = !!recovery.retryId && !!shell && target.canOperate;
-  function currentRetry() {
-    const slot = target.slot && readObservedDispatcherSlot(target.environmentId);
-    if (
-      target.slot &&
-      (slot?.binding?.threadId !== target.threadId || slot.revision !== target.slot.revision)
-    ) {
-      return null;
-    }
-    const current = appAtomRegistry.get(environmentThreadDetails.stateAtom(target));
-    return deriveMobileDispatcherFailure(
-      target,
-      Option.getOrUndefined(current.data),
-      current.status === "live",
-    )?.retryId;
-  }
-
   async function retryPrompt() {
-    if (
-      !shell ||
-      !canRetry ||
-      started.current ||
-      !readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)
-    )
-      return;
-    if (currentRetry() !== recovery.retryId) return;
-    const input = dispatcherRetryInput(target, recovery, {
-      modelSelection: options.modelSelection ?? shell.modelSelection,
-      modelSelectionExplicit: options.modelSelection !== undefined,
-      runtimeMode: options.runtimeMode ?? shell.runtimeMode,
-      interactionMode: shell.interactionMode,
-    });
-    if (!input) return;
-    started.current = true;
     setRetrySubmitted(true);
-    setFeedback(gt`Submitting retry…`);
-    const environmentId = target.environmentId;
-
-    function preparedRetryInput(prepared: Awaited<ReturnType<typeof prepare>>) {
-      if (
-        prepared._tag !== "Success" ||
-        currentRetry() !== recovery.retryId ||
-        !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
-      ) {
-        return null;
-      }
-      return prepared.value;
-    }
-
-    try {
-      const prepared = preparedRetryInput(await prepare({ environmentId, input }));
-      if (prepared === null) {
-        started.current = false;
-        setRetrySubmitted(false);
-        setFeedback(gt`Could not prepare the Dispatcher retry. Check its latest state.`);
-        return;
-      }
-      const result = await dispatch({ environmentId, input: prepared });
-      if (result._tag === "Success") {
-        setFeedback(gt`Retry submitted.`);
-      } else {
-        setFeedback(gt`Retry delivery is unconfirmed. Check the Dispatcher before sending again.`);
-      }
-    } catch {
+    setFeedback(recovery.sendAgainId ? gt`Sending again…` : gt`Submitting retry…`);
+    const outcome = await resend();
+    if (outcome === null || outcome === "unprepared") {
+      setRetrySubmitted(false);
+      setFeedback(gt`Could not prepare the Dispatcher retry. Check its latest state.`);
+    } else if (outcome === "accepted") {
+      setFeedback(
+        recovery.sendAgainId
+          ? gt`Sent again. The failed turn stays in the Dispatcher.`
+          : gt`Retry submitted.`,
+      );
+    } else {
       setFeedback(gt`Retry delivery is unconfirmed. Check the Dispatcher before sending again.`);
     }
   }
@@ -314,10 +260,10 @@ function ProjectedRecoveryCard({
             : gt`Failure details unavailable.`)
       }
       actions={[
-        ...(canRetry
+        ...(canResend
           ? [
               {
-                label: gt`Retry prompt`,
+                label: recovery.sendAgainId ? gt`Send again` : gt`Retry prompt`,
                 disabled: retrySubmitted,
                 onPress: () => void retryPrompt(),
               },
@@ -373,6 +319,7 @@ function ProjectedRecoveryCard({
             onOpen={openThread}
           />
         ))}
+      {recovery.sendAgainId && canResend && <SendAgainNote />}
       {feedback && (
         <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
           {feedback}

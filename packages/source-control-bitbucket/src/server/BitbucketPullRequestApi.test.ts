@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 
 import * as BitbucketApi from "./BitbucketApi.ts";
 import * as BitbucketPullRequestApi from "./BitbucketPullRequestApi.ts";
+import { make as makeProvider } from "./BitbucketPullRequestProvider.ts";
 
 const mockedRequest = vi.fn<BitbucketApi.BitbucketApi["Service"]["request"]>();
 
@@ -136,23 +137,47 @@ layer("BitbucketPullRequestApi.layer", (it) => {
     }),
   );
 
-  it.effect("narrows by author and draft state in the same query", () =>
-    Effect.gen(function* () {
-      mockedRequest.mockReturnValueOnce(Effect.succeed(response(page(0, 1))));
-      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
+  it.effect.each([
+    {
+      involvement: "authored",
+      author: undefined,
+      filter: 'author.account_id = "acc-1" AND draft = false',
+    },
+    {
+      involvement: "reviewing",
+      author: "ana",
+      filter: 'reviewers.uuid = "{u-1}" AND draft = false',
+    },
+    { involvement: "all", author: "@me", filter: 'author.account_id = "acc-1" AND draft = false' },
+    {
+      involvement: "all",
+      author: "Bilal",
+      filter: 'author.account_id = "acc-1" AND draft = false',
+    },
+    { involvement: "all", author: "ana", filter: "draft = false" },
+  ] as const)(
+    "filters $involvement PRs by $author and draft state",
+    ({ involvement, author, filter }) =>
+      Effect.gen(function* () {
+        const account = involvement === "reviewing" ? { uuid: "{u-1}" } : { account_id: "acc-1" };
+        mockedRequest.mockImplementation(({ url }) =>
+          Effect.succeed(response(url === "/user" ? JSON.stringify(account) : page(0, 1))),
+        );
+        const provider = yield* makeProvider;
 
-      yield* api.listPullRequests({
-        repository: "acme/web",
-        state: "open",
-        limit: 50,
-        author: 'ana"',
-        draft: false,
-      });
+        yield* provider.listChangeRequests({
+          cwd: "/repo",
+          repository: "acme/web",
+          host: "bitbucket.org",
+          state: "open",
+          limit: 50,
+          involvement,
+          viewer: "bilal",
+          filters: { draft: "hide", ...(author === undefined ? {} : { author }) },
+        });
 
-      expect(filterOfCall(0)).toBe(
-        '(author.nickname = "ana\\"" OR author.display_name = "ana\\"") AND draft = false',
-      );
-    }),
+        expect(filterOfCall(mockedRequest.mock.calls.length - 1)).toBe(filter);
+      }),
   );
 
   it.effect("refuses a commit that is not a sha rather than reading it into a URL", () =>
@@ -266,6 +291,47 @@ layer("BitbucketPullRequestApi.layer", (it) => {
         url: "/repositories/acme/web/pullrequests/7/comments",
         body: '{"content":{"raw":"true"}}',
       });
+    }),
+  );
+
+  it.effect.each([
+    { kept: [], message: "Bitbucket returned HTTP 409" },
+    { kept: [21, 22], message: "2 comments of this review stayed on Bitbucket" },
+  ])("takes back the comments of a review that fails halfway, except $kept", ({ kept, message }) =>
+    Effect.gen(function* () {
+      const comments: Array<number> = [];
+      mockedRequest.mockImplementation(({ method, url }) => {
+        const removed = Number(/\/comments\/(\d+)$/.exec(url)?.[1]);
+        if (method === "DELETE" && !kept.includes(removed)) {
+          comments.splice(comments.indexOf(removed), 1);
+          return Effect.succeed(response(""));
+        }
+        if (method === "POST" && url.endsWith("/comments")) {
+          comments.push(21 + comments.length);
+          return Effect.succeed(response(JSON.stringify({ id: comments.at(-1) })));
+        }
+        return Effect.fail(
+          new BitbucketApi.BitbucketResponseError({
+            operation: "request",
+            status: 409,
+            responseBodyLength: 0,
+          }),
+        );
+      });
+      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
+
+      const error = yield* Effect.flip(
+        api.submitReview({
+          repository: "acme/web",
+          number: 7,
+          verdict: "approve",
+          body: "Looks right.",
+          comments: [{ path: "src/a.ts", position: { kind: "added", newLine: 4 }, body: "nit" }],
+        }),
+      );
+
+      expect(comments).toEqual(kept);
+      expect("detail" in error && error.detail).toContain(message);
     }),
   );
 

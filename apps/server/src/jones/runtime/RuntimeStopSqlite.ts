@@ -9,6 +9,7 @@ import {
   StopCurrentThreadRuntimeInput,
 } from "@t3tools/contracts/jones/runtimeStop";
 import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -149,7 +150,7 @@ export const makeRuntimeStopMethods = (
     const rows =
       yield* sql`SELECT 1 FROM jones_runtime_stop_fences WHERE thread_id=${threadId} AND run_id=${runId} LIMIT 1`;
     return rows.length !== 0;
-  });
+  }, NodeSqliteClient.readOnly);
   const readRunFences = Effect.fnUntraced(function* (
     threadId: ThreadId,
     runIds: ReadonlyArray<RunId>,
@@ -161,7 +162,7 @@ export const makeRuntimeStopMethods = (
       CROSS JOIN jones_runtime_stop_fences AS fence
         ON fence.thread_id = ${threadId} AND fence.run_id = affected.value
       ORDER BY fence.run_id, fence.command_id`;
-  });
+  }, NodeSqliteClient.readOnly);
   const matchesBinding = (binding: ProviderRuntimeBinding) => sql`
     intent.thread_id=${binding.threadId}
     AND json_extract(intent.identity_json,'$.request.target.binding.threadId')=${binding.threadId}

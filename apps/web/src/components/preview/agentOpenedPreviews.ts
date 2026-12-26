@@ -25,6 +25,7 @@ import {
   previewNavStatus,
   previewStateAtom,
   previewThreadRefsAtom,
+  readThreadPreviewState,
   setActivePreviewTab,
   type ThreadPreviewState,
 } from "../../previewStateStore";
@@ -35,16 +36,29 @@ import {
   useRightPanelStore,
 } from "../../rightPanelStore";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../rightPanelLayout";
+import { floatHostsOf, showPopupWhereOpenerIs } from "../../jones/previewHandoff/shownTabs";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { deviceEnvironment } from "../../state/device";
 import { readEnvironmentSupportsServerBrowser } from "../../state/entities";
 import { environmentSummaries } from "../../state/presentation";
 import { environmentServerConfigsAtom } from "../../state/server";
 
+function privateBrowserShown(threadRef: ScopedThreadRef): boolean {
+  const isPrivate = (owner: ScopedThreadRef, tabId: string) =>
+    readThreadPreviewState(owner).sessions[tabId]?.privateSignIn === true;
+  const floating = usePreviewMiniPlayerStore.getState().byThreadKey[scopedThreadKey(threadRef)];
+  if (floating?.source.kind === "browser") {
+    const { source } = floating;
+    if (isPrivate(previewMiniPlayerSourceThreadRef(threadRef, source), source.tabId)) return true;
+  }
+  const panel = selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef);
+  return panel?.kind === "preview" && !!panel.resourceId && isPrivate(threadRef, panel.resourceId);
+}
+
 /**
  * Shows browsers an agent or another client revealed for a thread: floating
  * over chat unless the open panel already has the tab, or focusing an existing
- * panel tab when the reveal is forced.
+ * panel tab when the reveal is forced. A popup takes the place its opener is shown in.
  */
 export function revealServerTabs(
   threadRef: ScopedThreadRef,
@@ -54,7 +68,9 @@ export function revealServerTabs(
   if (!readEnvironmentSupportsServerBrowser(threadRef.environmentId)) return;
   const hostRef = rightPanelHostRef(threadRef);
   for (const session of sessions) {
+    if (session.privateSignIn !== true && privateBrowserShown(hostRef)) continue;
     const force = session.revealRequest?.force === true;
+    if (force && showPopupWhereOpenerIs(threadRef, session)) continue;
     if (!options.autoShowFloatingPreview && !force) continue;
     if (hostRef !== threadRef) {
       // The host's panel cannot hold another thread's browser, so the tab floats over its chat.
@@ -139,8 +155,7 @@ export function followPreviewSessions(
     if (next?.kind === "preview" && next.resourceId)
       setActivePreviewTab(threadRef, next.resourceId);
   }
-  const hostRef = rightPanelHostRef(threadRef);
-  for (const floatRef of hostRef === threadRef ? [threadRef] : [threadRef, hostRef]) {
+  for (const floatRef of floatHostsOf(threadRef)) {
     const miniPlayer = usePreviewMiniPlayerStore.getState();
     const source = miniPlayer.byThreadKey[scopedThreadKey(floatRef)]?.source;
     if (source?.kind !== "browser") continue;
@@ -301,9 +316,12 @@ export function applyDeviceSnapshot(
       platform: device.platform,
       name: device.name,
     };
-    addAgentDeviceTab(threadRef, target, options);
+    const privateShown = privateBrowserShown(rightPanelHostRef(threadRef));
+    addAgentDeviceTab(threadRef, target, {
+      autoShowFloatingPreview: privateShown || options.autoShowFloatingPreview,
+    });
     const source: PreviewMiniPlayerSource = { kind: "device", ...target };
-    if (options.autoShowFloatingPreview && !panelShows(threadRef, source)) {
+    if (!privateShown && options.autoShowFloatingPreview && !panelShows(threadRef, source)) {
       usePreviewMiniPlayerStore.getState().open(threadRef, source);
     }
     dockFloatingPreviewInPanel(threadRef);

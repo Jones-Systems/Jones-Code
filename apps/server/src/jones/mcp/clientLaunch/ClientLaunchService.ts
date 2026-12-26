@@ -190,12 +190,24 @@ export const lookup = Effect.fn("jones.clientLaunch.lookup")(function* (
   const projection = yield* threads
     .getThreadProjection(ids.threadId)
     .pipe(Effect.mapError(unavailable));
-  const run = projection.runs.find((entry) => entry.userMessageId === ids.messageId);
+  let run = projection.runs.find((entry) => entry.userMessageId === ids.messageId);
+  let workspace: Pick<typeof shell, "branch" | "worktreePath"> = shell;
   let preparation: ClientLaunchLookup["preparation"] = "not_applicable";
   if (run !== undefined) {
+    const active = run.status === "preparing" && (yield* launches.preparationActive(ids.commandId));
+    if (run.status === "preparing" && !active) {
+      // Preparation can finish after the read above. It stores its outcome before it releases its
+      // reservation, so only a read made after seeing the release shows whether work is left.
+      const runId = run.id;
+      const latest = yield* threads
+        .getThreadRecords(ids.threadId, ["runs"], { runIds: [runId] })
+        .pipe(Effect.mapError(unavailable));
+      run = latest.runs.find((entry) => entry.id === runId) ?? run;
+      workspace = latest.thread;
+    }
     if (run.status !== "preparing") preparation = "left_preparation";
     else {
-      if (yield* launches.preparationActive(ids.commandId)) preparation = "in_progress";
+      if (active) preparation = "in_progress";
       else {
         const worktree = yield* readReceipt(CommandId.make(`${ids.commandId}:progress:worktree`));
         const setup = yield* readReceipt(CommandId.make(`${ids.commandId}:progress:setup`));
@@ -212,9 +224,9 @@ export const lookup = Effect.fn("jones.clientLaunch.lookup")(function* (
     runStatus: run?.status ?? null,
     preparation,
     workspace: {
-      type: shell.worktreePath === null ? "root" : "existing_worktree",
-      branch: shell.branch,
-      worktreePath: shell.worktreePath,
+      type: workspace.worktreePath === null ? "root" : "existing_worktree",
+      branch: workspace.branch,
+      worktreePath: workspace.worktreePath,
     },
   };
 });

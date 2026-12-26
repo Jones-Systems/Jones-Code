@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -31,7 +32,11 @@ import {
 import type { RepoFreshnessRemote, VerifiedRepoDefault } from "./repoFreshnessGit.ts";
 
 type Cadence = NonNullable<ProjectSettingsOverrides["repoFreshnessCadenceSeconds"]>;
-type AutomaticPull = { readonly automaticPullRoot: string };
+type AutomaticPull = {
+  readonly automaticPullRoot: string;
+  /** Accept remote evidence this recent, so checkouts of one repository share a pass's check. */
+  readonly checkedSinceMs?: number;
+};
 type BackgroundRefresh = AutomaticPull | { readonly scheduledRoot: string };
 type Verification = VerifiedRepoDefault & { readonly checkedAtMs: number };
 type Attempt =
@@ -82,7 +87,16 @@ export class RepoFreshness extends Context.Service<
     readonly status: (projectId: ProjectId) => Effect.Effect<RepoFreshnessStatus>;
     /** Fetch-only verification for launch. */
     readonly checkForLaunch: (projectId: ProjectId) => Effect.Effect<RepoFreshnessStatus>;
+    /** Marks a viewed project active. One that was idle is pulled now, not at its next pass. */
     readonly activateWorkspace: (cwd: string) => Effect.Effect<void>;
+    /**
+     * Runs one automatic pull pass. Projects with their own cadence belong to the scheduler, and
+     * projects nobody has used for an hour are pulled every five minutes.
+     */
+    readonly pullDueProjects: Effect.Effect<
+      void,
+      ProjectStore.ProjectStoreV2Error | ServerSettingsError
+    >;
     readonly health: Stream.Stream<ReadonlyArray<RepoFreshnessProjectHealth>>;
     readonly checkHealth: (
       projectId: ProjectId,
@@ -102,12 +116,19 @@ const attemptTime = (attempt: Attempt) =>
 const TICK_MS = 5_000;
 const ACTIVE_CADENCE_SECONDS = 300;
 const ACTIVE_LIFETIME_MS = 60 * 60 * 1_000;
+const IDLE_PULL_MS = 300_000;
+/** An idle project pulled this recently needs no extra pull when someone opens it. */
+const OPENED_FRESH_MS = 30_000;
 const MAX_EVIDENCE = 2_048;
-const staggerMs = (projectId: ProjectId) => {
+const hashProject = (projectId: ProjectId) => {
   let hash = 0;
   for (const character of projectId) hash = Math.imul(31, hash) + character.charCodeAt(0);
-  return (Math.abs(hash) % 6) * TICK_MS;
+  return Math.abs(hash);
 };
+const staggerMs = (projectId: ProjectId) => (hashProject(projectId) % 6) * TICK_MS;
+/** Each project's five-minute windows start at its own offset, which spreads the idle pulls. */
+const idlePullWindow = (projectId: ProjectId, atMs: number) =>
+  Math.floor((atMs + (hashProject(projectId) % IDLE_PULL_MS)) / IDLE_PULL_MS);
 
 const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
@@ -131,6 +152,7 @@ const make = Effect.gen(function* () {
     }
   >();
   const projectChecks = yield* KeyedLock.make<ProjectId>();
+  const lastPulls = new Map<ProjectId, { readonly root: string; readonly atMs: number }>();
 
   const publish = (row: RepoFreshnessProjectHealth) =>
     SubscriptionRef.update(health, (rows) => [
@@ -142,17 +164,10 @@ const make = Effect.gen(function* () {
     active.set(projectId, (yield* Clock.currentTimeMillis) + ACTIVE_LIFETIME_MS);
   });
 
-  const activateWorkspace = Effect.fn("RepoFreshness.activateWorkspace")(
-    function* (cwd: string) {
-      const project = yield* projects.findActiveByWorkspaceRoot(cwd);
-      if (Option.isSome(project)) yield* markActive(project.value.projectId);
-    },
-    (effect) => Effect.ignore(effect),
-  );
-
   const resolve = Effect.fn("RepoFreshness.resolve")(
     function* (
       projectId: ProjectId,
+      bound?: { readonly workspaceRoot: string; readonly remote: RepoFreshnessRemote },
     ): Effect.fn.Return<ProjectBinding, ProjectStore.ProjectStoreV2Error | ServerSettingsError> {
       const [current, project] = yield* Effect.all([
         settings.getSettings,
@@ -161,7 +176,10 @@ const make = Effect.gen(function* () {
       const cadence = cadenceFor(current, projectId);
       if (Option.isNone(project) || project.value.archivedAt != null)
         return { cadence, reason: "project-missing" } as const;
-      const remote = yield* git.resolveRepoFreshnessRemote(project.value.workspaceRoot);
+      const remote =
+        bound?.workspaceRoot === project.value.workspaceRoot
+          ? bound.remote
+          : yield* git.resolveRepoFreshnessRemote(project.value.workspaceRoot);
       return remote === null
         ? ({ cadence, reason: "remote-unresolved" } as const)
         : {
@@ -302,12 +320,23 @@ const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const cadence = binding.cadence || ACTIVE_CADENCE_SECONDS;
     const dueAt = prior === undefined ? 0 : attemptTime(prior.latestAttempt) + cadenceMs(cadence);
+    const checkedSinceMs =
+      background !== undefined && "automaticPullRoot" in background
+        ? background.checkedSinceMs
+        : undefined;
+    const reusable =
+      prior !== undefined &&
+      (scheduled
+        ? dueAt > now
+        : checkedSinceMs !== undefined && attemptTime(prior.latestAttempt) >= checkedSinceMs);
     // Only the remote evidence is shared. Each due project evaluates its own checkout and opt-in.
     const checked =
-      scheduled && pending === undefined && prior !== undefined && dueAt > now
+      pending === undefined && reusable
         ? prior
         : yield* Fiber.join(yield* startCheck(binding.remote));
-    const current = yield* resolve(projectId);
+    // Background work keeps its Git binding: the remote check and the checkout update each
+    // revalidate it, so binding again here would only repeat those commands.
+    const current = yield* resolve(projectId, background === undefined ? undefined : binding);
     if (!("remote" in current) || current.remote.identity !== identity) {
       return {
         status: yield* snapshot(projectId, current.cadence, {
@@ -412,14 +441,27 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => "target-unavailable" as const),
     ) satisfies Effect.Effect<RepoFreshnessCheckoutSkipReason | null>;
     const permission = action === "check" ? "inspection-only" : yield* authorize;
-    const checkout =
-      permission === null
-        ? yield* binding.remote.updateCheckout(verified, authorize)
-        : skipRepoFreshnessCheckout(permission);
-    const measurement = yield* binding.remote.inspectCheckout(
-      verified,
-      permission === null ? checkout : undefined,
-    );
+    // Most background passes have nothing to pull. One commit count settles that without the
+    // full checkout scan, and the checkout state does not change the health it reports.
+    const counted =
+      background !== undefined && permission === null
+        ? yield* binding.remote.inspectCheckout(verified, { status: "already-current" })
+        : null;
+    const settled =
+      counted !== null && (counted.behindCount === 0 || (counted.aheadCount ?? 0) > 0)
+        ? counted
+        : null;
+    const checkout: RepoFreshnessCheckout =
+      settled !== null
+        ? settled.behindCount === 0 && settled.aheadCount === 0
+          ? { status: "already-current" }
+          : skipRepoFreshnessCheckout("local-commits")
+        : permission === null
+          ? yield* binding.remote.updateCheckout(verified, authorize)
+          : skipRepoFreshnessCheckout(permission);
+    const measurement =
+      settled ??
+      (yield* binding.remote.inspectCheckout(verified, permission === null ? checkout : undefined));
     const usePrior = measurement.behindCount === null && prior?.branchName === verified.branchName;
     return yield* finish(
       {
@@ -465,6 +507,75 @@ const make = Effect.gen(function* () {
             : rows,
         ),
       ),
+  );
+
+  const pullProject = (projectId: ProjectId, root: string, startedAtMs: number) =>
+    // A check that already holds the project does the same work, so this pull yields to it.
+    projectChecks
+      .tryWithLock(
+        projectId,
+        Effect.suspend(() => {
+          lastPulls.set(projectId, { root, atMs: startedAtMs });
+          return runProject(projectId, "auto", {
+            automaticPullRoot: root,
+            checkedSinceMs: startedAtMs,
+          });
+        }),
+      )
+      .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true), Effect.asVoid);
+
+  const pullDueProjects = Effect.gen(function* () {
+    const [shells, current] = yield* Effect.all([projects.listShells(), settings.getSettings]);
+    const now = yield* Clock.currentTimeMillis;
+    const eligible = new Map(
+      shells
+        .filter(
+          (project) =>
+            project.archivedAt == null &&
+            cadenceFor(current, project.id) === 0 &&
+            resolveProjectSettings(current, project.id).settings.defaultAutoPull,
+        )
+        .map((project) => [project.id, project.workspaceRoot]),
+    );
+    for (const id of lastPulls.keys()) if (!eligible.has(id)) lastPulls.delete(id);
+    const ready = [...eligible].filter(([id, root]) => {
+      const last = lastPulls.get(id);
+      return (
+        last?.root !== root ||
+        (active.get(id) ?? 0) > now ||
+        idlePullWindow(id, last.atMs) !== idlePullWindow(id, now)
+      );
+    });
+    yield* Effect.forEach(ready, ([id, root]) => pullProject(id, root, now), {
+      concurrency: 2,
+      discard: true,
+    });
+  }).pipe(Effect.withSpan("RepoFreshness.pullDueProjects"));
+
+  const activateWorkspace = Effect.fn("RepoFreshness.activateWorkspace")(
+    function* (cwd: string) {
+      const project = yield* projects.findActiveByWorkspaceRoot(cwd);
+      if (Option.isNone(project)) return;
+      const { projectId, workspaceRoot } = project.value;
+      const now = yield* Clock.currentTimeMillis;
+      const opened = (active.get(projectId) ?? 0) <= now;
+      yield* markActive(projectId);
+      if (!opened) return;
+      const attemptedAt = Math.max(
+        lastPulls.get(projectId)?.atMs ?? 0,
+        localBindings.get(projectId)?.attemptedAt ?? 0,
+      );
+      const current = yield* settings.getSettings;
+      if (
+        now - attemptedAt < OPENED_FRESH_MS ||
+        !resolveProjectSettings(current, projectId).settings.defaultAutoPull
+      )
+        return;
+      yield* forkParked(pullProject(projectId, workspaceRoot, now)).pipe(
+        Effect.provideService(Scope.Scope, scope),
+      );
+    },
+    (effect) => Effect.ignore(effect),
   );
 
   const registeredProjects = Effect.fn("RepoFreshness.registeredProjects")(function* () {
@@ -564,6 +675,7 @@ const make = Effect.gen(function* () {
       return (yield* checkProject(projectId)).status;
     }),
     activateWorkspace,
+    pullDueProjects,
     health: Stream.unwrap(
       Effect.gen(function* () {
         yield* Effect.acquireRelease(

@@ -48,6 +48,7 @@ it("keeps searching until other environments answer, unless a match there alread
       localPending: false,
       localFailed: false,
       otherPending: false,
+      otherUnanswered: false,
       matchesElsewhere: false,
       ...input,
     });
@@ -55,5 +56,7 @@ it("keeps searching until other environments answer, unless a match there alread
   expect(notice({ localFailed: true, otherPending: true })).toBe("failed");
   expect(notice({ otherPending: true })).toBe("searching");
   expect(notice({ otherPending: true, matchesElsewhere: true })).toBe("elsewhere");
+  expect(notice({ otherUnanswered: true })).toBe("incomplete");
+  expect(notice({ otherUnanswered: true, matchesElsewhere: true })).toBe("elsewhere");
   expect(notice({})).toBe("none");
 });

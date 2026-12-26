@@ -234,8 +234,10 @@ function makeEnvironmentSessionAtoms<R, E>(
             }),
           ),
           Effect.tapError((error) => {
-            const delayMs = SESSION_RETRY_DELAYS_MS[consecutiveFailures];
-            if (delayMs === undefined || !isTransientSessionFailure(error)) return Effect.void;
+            if (!isTransientSessionFailure(error)) return Effect.void;
+            const delayMs =
+              SESSION_RETRY_DELAYS_MS[consecutiveFailures] ??
+              sessionStateRetryDelayMs(consecutiveFailures);
             consecutiveFailures += 1;
             return Effect.sleep(delayMs).pipe(
               Effect.andThen(Effect.sync(() => get.refreshSelf())),

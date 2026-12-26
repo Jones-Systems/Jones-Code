@@ -2,7 +2,7 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "ci-change-selection",
   "jonesOwnedPaths": [],
-  "hookPaths": [".github/workflows/ci.yml"],
+  "hookPaths": [".github/scripts/ci-changes.cjs", ".github/workflows/ci.yml"],
   "tombstones": [],
   "allowedImports": []
 }

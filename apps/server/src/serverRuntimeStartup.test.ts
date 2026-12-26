@@ -2,6 +2,7 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { ProjectId, CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerLifecycleStreamEvent } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -43,6 +44,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
+import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
@@ -70,6 +72,7 @@ it.effect.each([
   "existing-root",
   "subagent-only",
   "count-failure",
+  "refused-question",
 ] as const)("keeps bootstrap launch failures separate from project failures: %s", (scenario) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -173,7 +176,15 @@ it.effect.each([
           recoverSelfSettlements: Effect.void,
           recoverUsageLimitObligations: Effect.void,
           recoverDelegatedTasks: Effect.void,
-          recoverRemoteTaskQuestions: Effect.void,
+          recoverRemoteTaskQuestions:
+            scenario === "refused-question"
+              ? Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "synthetic refused question notice",
+                  }),
+                )
+              : Effect.void,
           recoverPlannedUpdateQueues: Effect.void,
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
@@ -212,6 +223,10 @@ it.effect.each([
           }),
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          relocateScratchProject: Effect.void,
+        }),
         Layer.mock(ProjectService.ProjectService)({
           snapshot: Effect.succeed({ projects: [], updatedAt: "2026-01-01T00:00:00Z" }),
           bootstrap: () =>
@@ -479,6 +494,10 @@ it.effect("parks automatic pull until activation without delaying command readin
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
           listShells: () => Effect.succeed(snapshot.projects),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          relocateScratchProject: Effect.void,
         }),
         Layer.mock(ProjectService.ProjectService)({ snapshot: Effect.succeed(snapshot) }),
         Layer.mock(ThreadManagement.ThreadManagementService)({

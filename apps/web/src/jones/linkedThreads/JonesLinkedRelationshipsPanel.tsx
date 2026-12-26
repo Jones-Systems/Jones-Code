@@ -4,6 +4,7 @@ import { groupLineageRows } from "../remoteAgentLineage/model";
 import { computeDescendantTreeStats } from "../remoteAgentLineage/subagentSummary";
 import { useMachineLocation } from "../remoteAgentLineage/useMachineLocation";
 import { useParentLink } from "../remoteAgentLineage/useParentLink";
+import { type ChildAgent, ChildBrowsers } from "../previewHandoff/ChildBrowsers";
 import { LinkedThreadsSection, LinkedContinuationFocusContext } from "./LinkedThreadsSection";
 import { LinkedLineageGroups } from "./LinkedLineageGroups";
 import { buildLinkedEntries, type LinkedEntry } from "./model";
@@ -75,11 +76,15 @@ import { buildThreadRouteParams } from "../../components/../threadRoutes";
 import {
   useHiddenThreadKeys,
   useProjects,
-  useThreadProjection,
+  useQuietThreadProjection,
   useThreadRelationshipShells,
 } from "../../components/../state/entities";
-import { useEnvironment, useEnvironmentProviders } from "../../components/../state/environments";
-import { environmentThreadShells, threadEnvironment } from "../../components/../state/threads";
+import {
+  useEnvironment,
+  useEnvironmentProvidersIgnoringCheckedAt,
+} from "../../components/../state/environments";
+import { threadEnvironment } from "../../components/../state/threads";
+import { quietAllThreadShellsAtom } from "../attentionNotifications/useAttentionStack";
 import { orchestrationEnvironment } from "../../components/../state/orchestration";
 import { useAtomCommand } from "../../components/../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
@@ -277,14 +282,14 @@ export function JonesLinkedRelationshipsPanel(props: {
 }) {
   const gt = useGT();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
-  const projection = useThreadProjection(ref)?.projection ?? null;
-  const providersByEnvironment = useEnvironmentProviders();
+  const projection = useQuietThreadProjection(ref)?.projection ?? null;
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const environment = useEnvironment(props.environmentId);
   const machine = useMachineLocation(props.environmentId);
   const relationshipShells = useThreadRelationshipShells(ref);
   const hiddenKeys = useHiddenThreadKeys();
-  // Every shell, including tag-hidden ones (upstream removed useThreadShells).
-  const allThreadShells = useAtomValue(environmentThreadShells.threadShellsAtom);
+  // Every shell, including tag-hidden ones, held quiet across streaming-only fields.
+  const allThreadShells = useAtomValue(quietAllThreadShellsAtom);
   const allProjects = useProjects();
   const archived = useArchivedThreadSnapshots([props.environmentId]);
   const archivedShells = archived.snapshots.find(
@@ -314,7 +319,7 @@ export function JonesLinkedRelationshipsPanel(props: {
     parentShell && isProviderNativeSubagentThread(parentShell)
       ? scopeThreadRef(props.environmentId, parentShell.id)
       : null;
-  const parentProjection = useThreadProjection(parentRef)?.projection;
+  const parentProjection = useQuietThreadProjection(parentRef)?.projection;
   const navigate = useNavigate();
   const view = useOwnerWindow();
   const trigger = useSideThreadTrigger();
@@ -576,6 +581,17 @@ export function JonesLinkedRelationshipsPanel(props: {
       directSubagentRoots.push(scopeThreadRef(props.environmentId, agent.childThreadId));
     }
   }
+  const childAgents = projected.flatMap((agent): ChildAgent[] => {
+    const childRef =
+      agent.remoteChild !== undefined
+        ? scopeThreadRef(agent.remoteChild.environmentId, agent.remoteChild.threadId)
+        : agent.childThreadId !== null
+          ? scopeThreadRef(props.environmentId, agent.childThreadId)
+          : null;
+    if (childRef === null) return [];
+    const title = graph.nodes.get(childRef.threadId)?.thread?.title ?? agent.title;
+    return [{ ref: childRef, title: title ? formatSubagentDisplayTitle(title) : null }];
+  });
   const descendantStats = computeDescendantTreeStats(directSubagentRoots, allThreadShells);
   const treeRunningCount = runningCount + descendantStats.nestedRunningCount;
   const totalSpawnedCount = entries.length + unattachedCount + descendantStats.nestedSpawnedCount;
@@ -589,6 +605,7 @@ export function JonesLinkedRelationshipsPanel(props: {
       count={entries.length}
       totalSpawnedCount={totalSpawnedCount}
       incomplete={linked.incomplete}
+      lead={<ChildBrowsers parentRef={ref} agents={childAgents.toReversed()} />}
       continued={entries.some((entry) =>
         entry.relations.some(
           ({ link }) => link.kind === "continuation" && sameEndpoint(link.from, ref),

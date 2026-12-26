@@ -1,6 +1,10 @@
 import * as Schema from "effect/Schema";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { readLocalStorageValue, writeLocalStorageValue } from "../../hooks/useLocalStorage";
+import {
+  readLocalStorageValue,
+  subscribeLocalStorageKey,
+  writeLocalStorageValue,
+} from "../../hooks/useLocalStorage";
 import {
   DEFAULT_SIDEBAR_APPEARANCE,
   ORIGINAL_SIDEBAR_APPEARANCE,
@@ -184,6 +188,59 @@ describe("storage policy with the shared reader and notifying writer", () => {
     expect(resolveSidebarAppearance(read())).toEqual(DEFAULT_SIDEBAR_APPEARANCE);
     expect(() => update({ cardScale: 1 })).not.toThrow();
     expect(values.size).toBe(0);
+  });
+
+  it("keeps duplicate key subscriptions independent, honors synchronous unsubscribes, and isolates listener errors", () => {
+    const target = new EventTarget();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+        removeItem: (key: string) => values.delete(key),
+      },
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target),
+    });
+
+    const shared = vi.fn();
+    const unsubA = subscribeLocalStorageKey("dup-key", shared);
+    const unsubB = subscribeLocalStorageKey("dup-key", shared);
+    unsubA();
+    unsubA();
+    target.dispatchEvent(
+      new CustomEvent("t3code:local_storage_change", { detail: { key: "dup-key" } }),
+    );
+    expect(shared).toHaveBeenCalledTimes(1);
+    unsubB();
+
+    const order: string[] = [];
+    let unsubRemoved: () => void = () => {};
+    const unsubThrower = subscribeLocalStorageKey("iso-key", () => {
+      order.push("thrower");
+      unsubRemoved();
+      throw new Error("boom");
+    });
+    unsubRemoved = subscribeLocalStorageKey("iso-key", () => {
+      order.push("removed");
+    });
+    const unsubSurvivor = subscribeLocalStorageKey("iso-key", () => {
+      order.push("survivor");
+    });
+    try {
+      target.dispatchEvent(
+        new CustomEvent("t3code:local_storage_change", { detail: { key: "iso-key" } }),
+      );
+      expect(order).toEqual(["thrower", "survivor"]);
+
+      order.length = 0;
+      target.dispatchEvent(Object.assign(new Event("storage"), { key: null }));
+      expect(order).toEqual(["thrower", "survivor"]);
+    } finally {
+      unsubThrower();
+      unsubRemoved();
+      unsubSurvivor();
+    }
   });
 });
 

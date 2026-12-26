@@ -1,11 +1,13 @@
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 
-const FALLBACK_TRIAGE_COMMAND = "npx t3 triage";
+// Jones: `npx t3` would run upstream's npm package; the Jones CLI keeps the `t3` command name.
+const FALLBACK_TRIAGE_COMMAND = "t3 triage";
 // Jones: replaces upstream's download link. Jones Code has no public download page, and an
 // upstream build shares this app's bundle ID and would replace it. Inline: this file loads alone.
 const JONES_BOOT_RECOVERY_HELP =
   "To reinstall or recover Jones Code, follow docs/user/updating.md and docs/user/install.md. Jones Code has no public download page. Do not install an upstream T3 Code build: it shares this app's bundle ID and would replace Jones Code.";
-const ISSUE_URL = "https://github.com/pingdotgg/t3code/issues/new";
+// Jones: this repository has the same bug_report.yml form, so the prefilled fields still apply.
+const ISSUE_URL = "https://github.com/Jones-Systems/Jones-Code/issues/new";
 const LAST_FAILURE_KEY = "t3code:boot-failed-at";
 const REPEAT_FAILURE_MS = 5 * 60_000;
 const MAX_CAUSES = 3;
@@ -26,7 +28,7 @@ function launcherCommand(launcherPath: string) {
     : `'${launcherPath.replaceAll("'", `'"'"'`)}'`;
 }
 
-/** Desktop can run its bundled launcher without Node; everything else falls back to npx. */
+/** Desktop can run its bundled launcher without Node; everything else names the CLI. */
 export async function resolveTriageCommand(bridge: DesktopBridge | undefined) {
   try {
     const state = await bridge?.cliCommand.getState();

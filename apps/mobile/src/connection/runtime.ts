@@ -1,3 +1,4 @@
+import { PageSaveConnections } from "@t3tools/client-runtime/jones/idlePageSaves";
 import * as ClientState from "@t3tools/client-runtime/state/client-state";
 import { Connection } from "@t3tools/client-runtime/connection";
 import { ClientCapabilities } from "@t3tools/client-runtime/platform";
@@ -11,6 +12,7 @@ import { Platform } from "react-native";
 import * as Layer from "effect/Layer";
 import * as Atom from "effect/reactivity/Atom";
 
+import { pageSaveConnection } from "../jones/idlePageSaves/pageSaveConnection";
 import type { FoundationHotModule } from "../lib/foundation-fast-refresh";
 import { hotSwappableAtomRuntime } from "../lib/hot-swappable-atom-runtime";
 import * as Runtime from "../lib/runtime";
@@ -28,6 +30,7 @@ const layerSnapshotLoader = Layer.mergeAll(
   ShellSnapshotLoader.layer,
   ThreadHistoryController.layer,
   Layer.succeed(ClientCapabilities.TimelineHistoryGaps, true),
+  Layer.succeed(PageSaveConnections, pageSaveConnection),
 );
 
 // The sessions' config subscription options; the server config state reuses that subscription.

@@ -382,6 +382,7 @@ export async function stageJonesMacApp(
   root: string,
   platform: NodeJS.Platform,
   admit?: () => Promise<void>,
+  worker?: { readonly pid: number; readonly processGroup: number },
 ): Promise<StagedMacApp> {
   if (platform !== "darwin" || artifact.candidate.platform !== "darwin")
     throw new Error("Mac staging requires macOS.");
@@ -415,11 +416,23 @@ export async function stageJonesMacApp(
   const identity = await NodeFSP.lstat(attempt.attemptRoot);
   const directory = attempt.directory;
   const receiptPath = NodePath.join(directory, receiptName);
+  const workerPath = NodePath.join(attempt.attemptRoot, "worker.json");
   const mount = NodePath.join(directory, "mount");
   const copier = { stopped: true };
   let detachProved = true;
   let failure: unknown;
   try {
+    if (worker !== undefined)
+      await writeJonesNativeFile(
+        workerPath,
+        JSON.stringify({
+          protocol: 1,
+          handle: artifact.stagedHandle,
+          source: artifact.candidate.source,
+          ...worker,
+        }) + "\n",
+        0o600,
+      );
     await NodeFSP.mkdir(mount, { mode: 0o700 });
     detachProved = false;
     await runNativeCommand("/usr/bin/hdiutil", [
@@ -482,6 +495,7 @@ export async function stageJonesMacApp(
   }
   if (failure === undefined) {
     try {
+      if (worker !== undefined) await NodeFSP.unlink(workerPath);
       const selected = await publishJonesCompletedStage(
         canonicalRoot,
         artifact.stagedHandle,

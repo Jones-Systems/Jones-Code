@@ -98,6 +98,20 @@ const check = (
     );
   });
 
+it.effect("sends a signed-out fleet account to the fleet's own sign-in", () =>
+  Effect.gen(function* () {
+    const signedOutStatus = (binaryPath: string) =>
+      checkClaudeProviderStatus({ ...settings, binaryPath }, () => signedOut, {
+        ANTHROPIC_BASE_URL: "",
+      });
+    const fleet = yield* signedOutStatus("/home/synthetic/bin/claude-fleet-umich");
+    assert.equal(fleet.auth.status, "unauthenticated");
+    assert.include(fleet.message ?? "", "auth-fleet login claude umich");
+    const ordinary = yield* signedOutStatus("/usr/local/bin/claude");
+    assert.include(ordinary.message ?? "", "or run `claude auth login`, then try again.");
+  }).pipe(Effect.scoped, Effect.provide(providers)),
+);
+
 describe("Claude readiness after an authentication failure", () => {
   it.effect("moves a ready instance to unauthenticated when its turn fails on authentication", () =>
     Effect.gen(function* () {

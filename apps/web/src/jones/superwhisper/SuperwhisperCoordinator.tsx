@@ -11,10 +11,16 @@ import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { cancelSuperwhisperArm, receiveSuperwhisperArm } from "./armSuperwhisperTarget";
+import { readCaptureRecords } from "./captureRecords";
+import { clearComposerCursor, migrateComposerCursor } from "./composerCursor";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
 import { trackTyping } from "./finishQuestionFill";
 import { startQuestionCaptureLeader } from "./questionCaptureRelay";
-import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
+import {
+  notifyLostSuperwhisperCaptures,
+  notifySuperwhisperArmEnded,
+  notifySuperwhisperArmWaiting,
+} from "./superwhisperPresentation";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 
 const DELIVERING_RECONCILE_INTERVAL_MS = 3_000;
@@ -44,6 +50,7 @@ export function SuperwhisperCoordinator() {
       switch (event.type) {
         case "arm-updated":
           receiveSuperwhisperArm(event.arm);
+          notifySuperwhisperArmWaiting(event.arm, router);
           break;
         case "arm-ended":
           store.removeArm(event.arm.armId, event.arm.state);
@@ -64,6 +71,8 @@ export function SuperwhisperCoordinator() {
     if (bridge === null) return;
 
     let active = true;
+    // What an earlier run left unfinished, until the desktop says which of it is still going on.
+    let earlier = Object.keys(readCaptureRecords());
     const readsFailed = (error: unknown) => {
       if (active) console.warn("Could not read Superwhisper status or recordings.", error);
     };
@@ -71,10 +80,27 @@ export function SuperwhisperCoordinator() {
       if (active) handleEvent(bridge, event);
     });
     const unsubscribeDrafts = useComposerDraftStore.subscribe((next, previous) => {
-      if (
-        next.draftThreadsByThreadKey === previous.draftThreadsByThreadKey ||
-        !useComposerDraftStore.persist.hasHydrated()
-      ) {
+      if (!useComposerDraftStore.persist.hasHydrated()) return;
+      if (next.draftsByThreadKey !== previous.draftsByThreadKey) {
+        for (const [key, prevDraft] of Object.entries(previous.draftsByThreadKey)) {
+          if (!prevDraft?.prompt) continue;
+          if (next.draftsByThreadKey[key]?.prompt) continue;
+          const promoted =
+            next.promotedDraftRedirects[key] ??
+            next.promotedRetainedDrafts[key] ??
+            next.draftThreadsByThreadKey[key]?.promotedTo;
+          if (promoted) {
+            const promotedKey = `${promoted.environmentId}:${promoted.threadId}`;
+            if (next.draftsByThreadKey[promotedKey]?.prompt) {
+              migrateComposerCursor(`draft:${key}`, promoted);
+              continue;
+            }
+          }
+          const isDraftKey = key in previous.draftThreadsByThreadKey || !key.includes(":");
+          clearComposerCursor(isDraftKey ? `draft:${key}` : `thread:${key}`);
+        }
+      }
+      if (next.draftThreadsByThreadKey === previous.draftThreadsByThreadKey) {
         return;
       }
       const { armsById, pendingByTarget } = useSuperwhisperStore.getState();
@@ -108,7 +134,14 @@ export function SuperwhisperCoordinator() {
       }
     });
     const reconcile = () => {
-      void store.refreshStatus(bridge, () => active).catch(readsFailed);
+      void store
+        .refreshStatus(bridge, () => active)
+        .then((applied) => {
+          if (!applied) return;
+          notifyLostSuperwhisperCaptures(earlier, router);
+          earlier = [];
+        })
+        .catch(readsFailed);
       void bridge
         .listPendingDeliveries()
         .then((deliveries) => {

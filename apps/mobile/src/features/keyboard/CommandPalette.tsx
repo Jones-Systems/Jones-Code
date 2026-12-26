@@ -56,7 +56,7 @@ import { readNewThreadProject } from "../../state/new-thread-project";
 import { environmentPresentations } from "../../state/presentation";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useThreadSearch } from "../../state/queries";
-import { requestThreadMessageJump } from "../threads/threadMessageJump";
+import { requestThreadMessageJump } from "@t3tools/client-runtime/thread-message-jump";
 import { useCanShareWithGuest } from "../threads/useCanShareWithGuest";
 import { useCanMoveThreads } from "../../state/threadHandoff";
 import { useCanMoveThreadWorkspace } from "../threads/useThreadWorkspace";
@@ -106,6 +106,7 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   toggleBoringSidebar: "folder",
   environments: "desktopcomputer",
   usage: "chart.bar.xaxis",
+  wrapped: "star",
   archive: "archivebox",
   files: "doc.text",
   agents: "person.2",
@@ -383,6 +384,13 @@ export function CommandPalette(props: {
         title: gt`MCP servers`,
         searchTerms: ["tools", "mcp", "sign in", "oauth"],
         run: () => openSettings(navigation, "SettingsTools"),
+      },
+      {
+        key: "wrapped",
+        kind: "action",
+        title: gt`Open Wrapped 2026`,
+        searchTerms: ["wrapped", "year", "recap", "review", "stats", "share"],
+        run: () => navigation.navigate("Wrapped"),
       },
       {
         key: "usage",
@@ -823,14 +831,22 @@ export function CommandPalette(props: {
                       ? gt`Searching…`
                       : search.failed
                         ? gt`Couldn't search messages`
-                        : gt`No results`}
+                        : search.incomplete
+                          ? gt`Couldn't search some environments`
+                          : gt`No results`}
                   </Text>
                 }
-                // Message results from slower environments may still arrive below.
+                // Message results from slower environments may still arrive below, or be missing.
                 ListFooterComponent={
-                  results.length > 0 && search.isPending && !query.startsWith(">") ? (
+                  results.length > 0 &&
+                  !query.startsWith(">") &&
+                  (search.isPending || search.failed || search.incomplete) ? (
                     <Text className="px-5 pt-2 text-xs text-foreground-muted">
-                      <T>Searching messages…</T>
+                      {search.isPending
+                        ? gt`Searching messages…`
+                        : search.failed
+                          ? gt`Couldn't search messages`
+                          : gt`Couldn't search some environments`}
                     </Text>
                   ) : undefined
                 }

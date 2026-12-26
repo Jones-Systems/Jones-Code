@@ -68,6 +68,7 @@ import {
 import { mSource, msg, T, useGT, useMessages, Var, plural, part, select } from "gt-react";
 
 import { observeIntersection } from "~/lib/observeIntersection";
+import { isElementOfAnyWindow } from "~/lib/ownerWindow";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useClientSettings, updateClientSettings } from "~/hooks/useSettings";
@@ -76,6 +77,7 @@ import { areAllDiffFilesCollapsed } from "~/lib/diffCollapse";
 import {
   pullRequestFindingKey,
   type PullRequestChatSubject,
+  type PullRequestCodeReveal,
   type PullRequestFinding,
 } from "./pullRequestDetail.logic";
 import {
@@ -437,22 +439,24 @@ interface DraftAnchor {
 }
 
 // The viewer remounts a file's annotations when a refresh re-keys it, so draft text lives outside.
-const draftCommentTexts = new WeakMap<DraftAnchor, string>();
+// It stays with its file: a push or another view closes the composer, and the next one there
+// opens with the text again.
+const draftCommentTexts = new Map<string, string>();
 
 function PullRequestDraftCommentAnnotation({
-  draft,
+  textKey,
   ...props
 }: Omit<ComponentProps<typeof DiffCommentAnnotation>, "text" | "onTextChange"> & {
-  readonly draft: DraftAnchor;
+  readonly textKey: string;
 }) {
-  const [text, setText] = useState(() => draftCommentTexts.get(draft) ?? "");
+  const [text, setText] = useState(() => draftCommentTexts.get(textKey) ?? "");
   return (
     <DiffCommentAnnotation
       {...props}
       text={text}
       onTextChange={(next) => {
         setText(next);
-        draftCommentTexts.set(draft, next);
+        draftCommentTexts.set(textKey, next);
       }}
     />
   );
@@ -522,7 +526,7 @@ function PullRequestCodeTab({
   /** A clicked link to a file or line range, until onRevealSettled reports it shown. */
   revealUrl?: string | undefined;
   onRevealSettled?: ((revealUrl: string) => void) | undefined;
-  revealRequest?: { readonly path: string; readonly nonce: number } | null;
+  revealRequest?: PullRequestCodeReveal | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -1227,6 +1231,14 @@ function PullRequestCodeTab({
     });
   };
 
+  const draftTextKey = (anchor: DraftAnchor) =>
+    JSON.stringify([environmentId, referenceKey, anchor.path]);
+  const closeDraft = (anchor: DraftAnchor) => {
+    draftCommentTexts.delete(draftTextKey(anchor));
+    setDraft(null);
+    setSelectedLines(null);
+  };
+
   const finishSelection = useStableCallback(
     (anchor: DraftAnchor, text: string, onFinish: (comment: ReviewCommentContext) => void) => {
       const comment =
@@ -1242,8 +1254,7 @@ function PullRequestCodeTab({
               range: anchor.range,
               text,
             });
-      setDraft(null);
-      setSelectedLines(null);
+      closeDraft(anchor);
       if (comment !== null) onFinish(comment);
     },
   );
@@ -1319,7 +1330,7 @@ function PullRequestCodeTab({
         beginComment(range, context, true),
     ),
     onPostRender: useStableCallback((fileContainer: HTMLElement, instance: object) => {
-      codeViewScroll.flush();
+      codeViewScroll.flushAfterRender();
       codeViewReveal.flush();
       // Containers are reused across files, so the flag is set or cleared on every render.
       fileContainer.toggleAttribute(
@@ -1470,7 +1481,7 @@ function PullRequestCodeTab({
         ))}
         {draft && canSelectLines ? (
           <PullRequestDraftCommentAnnotation
-            draft={draft}
+            textKey={draftTextKey(draft)}
             environmentId={environmentId}
             projectId={reference.projectId}
             ownerKey={JSON.stringify([environmentId, reviewKey, draft])}
@@ -1489,10 +1500,7 @@ function PullRequestCodeTab({
                   },
                 }
               : {})}
-            onCancel={() => {
-              setDraft(null);
-              setSelectedLines(null);
-            }}
+            onCancel={() => closeDraft(draft)}
             onComment={(body) => {
               if (!canCommentOnLines) {
                 if (onAddToAgentSelection) {
@@ -1512,8 +1520,7 @@ function PullRequestCodeTab({
                 position: draft.position,
                 body,
               });
-              setDraft(null);
-              setSelectedLines(null);
+              closeDraft(draft);
             }}
           />
         ) : null}
@@ -1944,7 +1951,15 @@ function PullRequestCodeTab({
       return;
     }
     answeredRevealNonce.current = revealRequest.nonce;
-    revealFile(revealRequest.path);
+    const { path, at } = revealRequest;
+    revealFile(
+      path,
+      at && {
+        start: at.start,
+        end: at.end,
+        side: toViewerSide(at.side === "old" ? "left" : "right"),
+      },
+    );
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the code view to a requested file once loaded, or pages forward until it arrives
   useEffect(() => {
@@ -2167,10 +2182,8 @@ function PullRequestCodeTab({
           onClickCapture={(event) => {
             const composedPath = event.nativeEvent.composedPath?.() ?? [];
             for (const node of composedPath) {
-              if (!(node instanceof HTMLElement)) continue;
-              if (node instanceof HTMLButtonElement || node instanceof HTMLAnchorElement) {
-                return;
-              }
+              if (!isElementOfAnyWindow(node)) continue;
+              if (node.matches("button, a")) return;
               if (node.hasAttribute("data-viewed-toggle")) return;
               if (node.hasAttribute("data-diffs-header")) {
                 const fileKey = getDiffHeaderFileKey(node);

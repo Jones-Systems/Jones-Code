@@ -1,6 +1,7 @@
 import * as RetirementOutcome from "../jones/workspaceRetirement/Outcome.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as WorkspaceInterrupt from "../jones/orchestration/WorkspaceInterrupt.ts";
 import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
 import {
@@ -286,16 +287,14 @@ export const make = Effect.gen(function* () {
     yield* TaskFolders.requireSomeRepository(taskPlan).pipe(
       Effect.mapError((error) => failure("invalid_request", error.detail)),
     );
-    if (taskPlan !== null && input.continuationPrompt !== undefined)
-      return yield* failure(
-        "operation_failed",
-        "Task folder handoff with a continuation requires a durable receipt for the whole workspace and its setup.",
-      );
     const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
-    const localStatus = yield* gitWorkflow
-      .localStatus({ cwd: projectCwd })
-      .pipe(asOperationFailed("Unable to read git status"));
-    if (projectIsRepository && !localStatus.isRepo) {
+    // Not the full status, which scans the whole checkout.
+    if (
+      projectIsRepository &&
+      (yield* gitWorkflow
+        .repositoryRoot(projectCwd)
+        .pipe(asOperationFailed("Unable to read the project's repository"))) === null
+    ) {
       return yield* failure(
         "invalid_request",
         `Project workspace '${projectCwd}' is not a git repository.`,
@@ -341,13 +340,16 @@ export const make = Effect.gen(function* () {
       // Each repository starts from its own default branch.
       baseRef = "HEAD";
     } else if (baseRef === undefined) {
-      if (localStatus.refName === null) {
+      const currentBranch = yield* gitWorkflow
+        .currentBranch(projectCwd)
+        .pipe(asOperationFailed("Unable to read the current branch"));
+      if (currentBranch === null) {
         return yield* failure(
           "invalid_request",
           "Could not determine the current branch of the project workspace (detached HEAD?). Pass baseRef explicitly.",
         );
       }
-      baseRef = localStatus.refName;
+      baseRef = currentBranch;
     }
 
     let worktreeBaseRef = freshness?.status === "selected" ? freshness.startRef : baseRef;
@@ -503,17 +505,9 @@ export const make = Effect.gen(function* () {
               worktreePath,
               expectedWorktreePath: null,
               // Binding detaches the session and ends the caller; a later send could lose the race.
-              ...(input.continuationPrompt !== undefined
-                ? {
-                    continuation: {
-                      messageId: ids.continuationMessageId,
-                      text: input.continuationPrompt,
-                      ...(resumeRunId === null ? {} : { resumeRunId }),
-                    },
-                  }
-                : resumeRunId === null
-                  ? {}
-                  : { continuation: { messageId: ids.continuationMessageId, resumeRunId } }),
+              ...(resumeRunId === null
+                ? {}
+                : { continuation: { messageId: ids.continuationMessageId, resumeRunId } }),
             })
             .pipe(
               Effect.catchCause((cause) => {
@@ -643,9 +637,10 @@ export const make = Effect.gen(function* () {
 
   const durableHandoff = Effect.fn("WorktreeMcpService.durableHandoff")(function* (
     threadId: ThreadId,
-    input: WorktreeMcpHandoffInput,
+    input: WorktreeMcpHandoffInput & { readonly continuationPrompt?: string | undefined },
     beforeWrite: Effect.Effect<void, WorktreeMcpFailure> = Effect.void,
     continuationAttachments: ReadonlyArray<ChatAttachment> = [],
+    callerRunId: RunId | null = null,
   ) {
     if (Option.isNone(conversationPolicy))
       return yield* failure("operation_failed", "Conversation handoff service unavailable.");
@@ -835,6 +830,10 @@ export const make = Effect.gen(function* () {
     if (worktreePath === null)
       return yield* failure("operation_failed", "Handoff journal has no checkout path.");
     const commandKey = `conversation-handoff:${encodeURIComponent(threadId)}:${encodeURIComponent(requestId)}`;
+    const bindCommandIds = (member: string) => {
+      const original = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
+      return [original, CommandId.make(`${original}:resume`)] as const;
+    };
     const duty = yield* WorkspaceDuty.hooks;
     return yield* Effect.uninterruptible(
       Effect.gen(function* () {
@@ -856,7 +855,7 @@ export const make = Effect.gen(function* () {
                   "already_in_worktree",
                   "A shared thread binding changed during handoff.",
                 );
-              const original = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
+              const [original, resumed] = bindCommandIds(member);
               let commandId = original;
               if (previous?.phase === "checkout_created" && binding !== null) {
                 // Only the old background-work refusal is recoverable. Leave
@@ -872,7 +871,7 @@ export const make = Effect.gen(function* () {
                   prior.value.status === "rejected" &&
                   prior.value.error === ConversationPolicy.backgroundWorkRefusal
                 )
-                  commandId = CommandId.make(`${original}:resume`);
+                  commandId = resumed;
               }
               yield* threadManagement
                 .dispatch({
@@ -965,13 +964,14 @@ export const make = Effect.gen(function* () {
               "handoff_unknown: setup was issued; retain its checkout and reconcile the original setup before continuing.",
             );
           if (record.phase === "setup_done") record = yield* step({ phase: "continuation_issued" });
+          const continueCommandId = CommandId.make(`${commandKey}:continue`);
           const continuation: WorktreeMcpContinuationStatus =
             input.continuationPrompt === undefined
               ? { status: "skipped" }
               : yield* threadManagement
                   .sendToThread({
                     projectId: project.id,
-                    commandId: CommandId.make(`${commandKey}:continue`),
+                    commandId: continueCommandId,
                     threadId,
                     messageId: MessageId.make(`${commandKey}:message`),
                     text: input.continuationPrompt,
@@ -985,6 +985,17 @@ export const make = Effect.gen(function* () {
                       status: "scheduled",
                       delivery: sent.delivery,
                     })),
+                    Effect.provideService(WorkspaceInterrupt.CurrentHandoffFollowUp, {
+                      commandId: continueCommandId,
+                      callerRunId,
+                      bindCommandIds: bindCommandIds(threadId),
+                    }),
+                    Effect.catchIf(
+                      (error) =>
+                        error._tag === "OrchestratorDispatchError" &&
+                        WorkspaceInterrupt.isHandoffFollowUpStopped(error.cause),
+                      () => Effect.succeed<WorktreeMcpContinuationStatus>({ status: "skipped" }),
+                    ),
                     asOperationFailed("Unable to queue handoff continuation"),
                   );
           const directory = yield* policy
@@ -1024,7 +1035,7 @@ export const make = Effect.gen(function* () {
           handoffThreadsInFlight.add(scope.thread.threadId);
           return restore(
             Option.isSome(conversationPolicy)
-              ? durableHandoff(scope.thread.threadId, input, beforeWrite)
+              ? durableHandoff(scope.thread.threadId, input, beforeWrite, [], activeRunId)
               : performHandoff(scope, input, beforeWrite, activeRunId),
           ).pipe(
             Effect.ensuring(

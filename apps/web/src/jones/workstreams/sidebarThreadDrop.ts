@@ -55,17 +55,26 @@ export async function reorderPersonalGroupPin(input: {
   readonly readPinnedInGroup: () => readonly EnvironmentThreadShell[];
   readonly canReorder: (thread: EnvironmentThreadShell) => boolean;
   readonly reorder: (thread: EnvironmentThreadShell, orderKey: string) => Promise<boolean>;
+  /** Pins a thread that is not pinned yet, in its slot. Without it, only pins can move. */
+  readonly pin?:
+    | ((thread: EnvironmentThreadShell, orderKey: string) => Promise<boolean>)
+    | undefined;
   readonly onWaiting: () => void;
   readonly onPositionFailure: (assignmentSaved: boolean, cause: unknown) => void;
 }): Promise<boolean> {
-  const { assign, thread, destinationId, readPinnedInGroup } = input;
-  if (thread.pinnedAt == null) return false;
+  const { assign, destinationId, readPinnedInGroup } = input;
+  const pin = input.thread.pinnedAt == null ? input.pin : undefined;
+  if (input.thread.pinnedAt == null && !pin) return false;
+  const thread = pin
+    ? { ...input.thread, pinnedAt: new Date().toISOString(), pinOrderKey: null }
+    : input.thread;
   const movedId = personalThreadKey(thread);
   const neighborId = personalThreadKey(input.neighbor);
   const destination = readPinnedInGroup();
-  if (assign && destination.some((pin) => personalThreadKey(pin) === movedId)) return false;
-  const pins = sortPinnedThreadsByOrderKey(assign ? [...destination, thread] : destination);
-  const byId = new Map(pins.map((pin) => [personalThreadKey(pin), pin]));
+  const arrives = assign !== undefined || pin !== undefined;
+  if (arrives && destination.some((row) => personalThreadKey(row) === movedId)) return false;
+  const pins = sortPinnedThreadsByOrderKey(arrives ? [...destination, thread] : destination);
+  const byId = new Map(pins.map((row) => [personalThreadKey(row), row]));
   const moved = byId.get(movedId);
   const neighbor = byId.get(neighborId);
   if (!moved || !neighbor || movedId === neighborId) return false;
@@ -75,21 +84,26 @@ export async function reorderPersonalGroupPin(input: {
   const order = [...byId.keys()].filter((id) => id !== movedId);
   const index = order.indexOf(neighborId) + (input.after ? 1 : 0);
   order.splice(index, 0, movedId);
-  const keys = new Map(pins.map((pin) => [personalThreadKey(pin), pin.pinOrderKey]));
+  const keys = new Map(pins.map((row) => [personalThreadKey(row), row.pinOrderKey ?? null]));
   const alreadyInSlot = order.every((id, position) => id === personalThreadKey(pins[position]!));
-  if (!assign && alreadyInSlot) return true;
-  const assignments = alreadyInSlot
-    ? []
-    : planWritableSidebarReorder(order, keys, movedId, writable);
+  if (!arrives && alreadyInSlot) return true;
+  // A new pin always saves its key: without one, pinning picks the last slot.
+  const assignments =
+    alreadyInSlot && !pin ? [] : planWritableSidebarReorder(order, keys, movedId, writable);
   if (!assignments || (!alreadyInSlot && !assignments.length)) return false;
   const planned = new Map(assignments.map(({ id, orderKey }) => [id, orderKey]));
+  const pinKey = planned.get(movedId);
+  if (pin && pinKey === undefined) return false;
   const final = sortPinnedThreadsByOrderKey(
-    pins.map((pin) => ({
-      ...pin,
-      pinOrderKey: planned.get(personalThreadKey(pin)) ?? pin.pinOrderKey,
+    pins.map((row) => ({
+      ...row,
+      pinOrderKey: planned.get(personalThreadKey(row)) ?? row.pinOrderKey,
     })),
   );
-  if (final.some((pin, position) => personalThreadKey(pin) !== order[position])) return false;
+  if (final.some((row, position) => personalThreadKey(row) !== order[position])) return false;
+  // The thread is not among the pins until the last write pins it, already holding its key.
+  const reorders = pin ? assignments.filter(({ id }) => id !== movedId) : assignments;
+  if (pin) keys.delete(movedId);
 
   return runPersonalPlacement(
     [moved, neighbor, ...assignments.map(({ id }) => byId.get(id)!)],
@@ -98,30 +112,36 @@ export async function reorderPersonalGroupPin(input: {
       let assignmentSaved = false;
       try {
         if (assign) {
-          if (!(await write(() => assign(thread, destinationId)))) return false;
+          if (!(await write(() => assign(input.thread, destinationId)))) return false;
           assignmentSaved = true;
         }
         const readUnchangedPins = () => {
           const live = readPinnedInGroup();
           if (
             live.length === keys.size &&
-            live.every((pin) => {
-              const key = personalThreadKey(pin);
-              return keys.has(key) && keys.get(key) === pin.pinOrderKey;
+            live.every((row) => {
+              const key = personalThreadKey(row);
+              return keys.has(key) && keys.get(key) === (row.pinOrderKey ?? null);
             })
           )
             return live;
           throw new Error("Pinned Workstream membership or order changed during placement");
         };
         if (!assignments.length) readUnchangedPins();
-        for (const { id, orderKey } of assignments) {
-          const target = readUnchangedPins().find((pin) => personalThreadKey(pin) === id);
+        for (const { id, orderKey } of reorders) {
+          const target = readUnchangedPins().find((row) => personalThreadKey(row) === id);
           if (!target || !input.canReorder(target))
             throw new Error("Pinned thread order is no longer writable");
           const saved = await write(() => input.reorder(target, orderKey));
           if (saved === undefined) return false;
           if (!saved) throw new Error("Pinned thread order was not confirmed");
           keys.set(id, orderKey);
+        }
+        if (pin && pinKey !== undefined) {
+          readUnchangedPins();
+          const saved = await write(() => pin(input.thread, pinKey));
+          if (saved === undefined) return false;
+          if (!saved) throw new Error("Thread pin was not confirmed");
         }
       } catch (cause) {
         input.onPositionFailure(assignmentSaved, cause);

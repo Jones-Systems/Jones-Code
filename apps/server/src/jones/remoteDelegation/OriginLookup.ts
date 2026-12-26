@@ -53,6 +53,7 @@ export const makeOriginLookup = (
     const launchKey = delegateLaunchKey(parent, input.clientRequestId);
     return yield* store.lookupSnapshot(parent, launchKey, (intents) =>
       Effect.gen(function* () {
+        if (intents.length === 0) return "never saved" as const;
         // Even a match on another target makes this reused parent key ambiguous.
         const [intent] = intents;
         if (intents.length !== 1 || intent === undefined) return undefined;
@@ -135,6 +136,7 @@ export const makeOriginLookup = (
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskLookupResult> {
     const snapshot = yield* local(scope, input).pipe(Effect.orElseSucceed(() => undefined));
     if (snapshot === undefined) return unknown;
+    if (snapshot === "never saved") return { ...unknown, launchSaved: false };
     const { intent, task, rejected } = snapshot;
     const status = task === undefined ? null : terminalStatus(task);
     const localTask = task === undefined ? null : { taskId: task.id, terminalStatus: status };
@@ -184,7 +186,7 @@ export const makeOriginLookup = (
         : child?.stoppedThere === false ||
             ((status === "cancelled" || status === "interrupted") && intent.launchStarted)
           ? "owed"
-          : task === undefined
+          : task === undefined || (status === "failed" && child !== undefined)
             ? "unknown"
             : "none";
     return {
@@ -205,7 +207,7 @@ export const makeOriginLookup = (
     failure: OrchestratorMcpFailure,
   ) {
     const snapshot = yield* local(scope, input).pipe(Effect.orElseSucceed(() => undefined));
-    return snapshot?.task === undefined
+    return snapshot === undefined || snapshot === "never saved" || snapshot.task === undefined
       ? failure
       : new OrchestratorMcpFailure({
           ...failure,

@@ -7,6 +7,7 @@ import {
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { findLatestProposedPlan, hasActionableProposedPlan } from "../../session-logic";
+import { messagesInTurnItemOrder } from "./entryOrder";
 import type { MonitorSelection } from "./store";
 
 export function projectMonitorDetail(input: {
@@ -39,12 +40,14 @@ export function projectMonitorDetail(input: {
       : null;
   let next: ThreadMonitorDetail = {
     ...detail,
-    entries: projection.messages.slice(-THREAD_MONITOR_LIMITS.detailEntries).map((message) => ({
-      id: message.id,
-      role: message.role,
-      text: message.text.slice(0, THREAD_MONITOR_LIMITS.detailEntryCodeUnits),
-      excerpt: message.text.length > THREAD_MONITOR_LIMITS.detailEntryCodeUnits,
-    })),
+    entries: messagesInTurnItemOrder(projection)
+      .slice(-THREAD_MONITOR_LIMITS.detailEntries)
+      .map((message) => ({
+        id: message.id,
+        role: message.role,
+        text: message.text.slice(0, THREAD_MONITOR_LIMITS.detailEntryCodeUnits),
+        excerpt: message.text.length > THREAD_MONITOR_LIMITS.detailEntryCodeUnits,
+      })),
     unavailableReason: unavailable ?? childReason,
     request: approval
       ? {

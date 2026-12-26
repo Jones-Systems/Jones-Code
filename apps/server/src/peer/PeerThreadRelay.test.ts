@@ -27,6 +27,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -227,6 +228,45 @@ it.effect("relays a linked thread's snapshot and live items, and stops when the 
         items: [],
       });
       expect(yield* a.relay.item({ ...input, itemId: boxItem })).toEqual({ item: null });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+// Jones: reading a linked thread is often the only use a link gets.
+it.effect("keeps the later end that each stream and read of a linked thread answers with", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const b = yield* serveBox();
+      const a = yield* makeLaptop;
+      const linked = yield* linkTo(a.links, b, "read-only");
+      const storedDays = a.links
+        .get(box.environmentId)
+        .pipe(
+          Effect.map((link) =>
+            Duration.toDays(DateTime.distance(linked.linkedAt, Option.getOrThrow(link).expiresAt)),
+          ),
+        );
+      expect(yield* storedDays).toBe(30);
+
+      yield* TestClock.adjust("10 days");
+      yield* a.relay.subscribe(input).pipe(Stream.take(1), Stream.runDrain);
+      expect(yield* storedDays).toBe(40);
+
+      yield* TestClock.adjust("10 days");
+      yield* a.relay.historyPage({
+        ...input,
+        cursor: encodeThreadHistoryCursor({
+          snapshotSequence: b.snapshotSequence,
+          sourceThreadId: boxThread,
+          sourceItemId: boxItem,
+          position: 0,
+        }),
+      });
+      expect(yield* storedDays).toBe(50);
+
+      yield* TestClock.adjust("10 days");
+      yield* a.relay.item({ ...input, itemId: boxItem });
+      expect(yield* storedDays).toBe(60);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

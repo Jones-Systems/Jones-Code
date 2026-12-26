@@ -37,10 +37,12 @@ const pageSource = Effect.fn("HtmlToolkit.pageSource")(function* (input: {
 }) {
   const { limits } = yield* loadCaller();
   const localImages = limits.runtimeMode === "full-access";
-  if (input.html !== undefined && input.path === undefined) {
-    return { html: input.html, localImages };
+  // Some models fill the unused html with a space and repeat the call when it is refused.
+  const html = input.path !== undefined && input.html?.trim() === "" ? undefined : input.html;
+  if (html !== undefined && input.path === undefined) {
+    return { html, localImages };
   }
-  if (input.path === undefined || input.html !== undefined) {
+  if (input.path === undefined || html !== undefined) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message: "Pass exactly one of html or path.",
@@ -81,21 +83,29 @@ const handlers = {
       };
     }),
   ),
-  html_render: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
-      const htmlRender = yield* HtmlRender.HtmlRender;
-      const source = yield* pageSource(input);
-      const reference = yield* htmlRender
-        .publish({ ...source, threadId: thread.threadId, title: input.title, height: input.height })
-        .pipe(Effect.mapError(toFailure));
-      return {
-        htmlRender: reference,
-        message:
-          "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.",
-      };
-    }),
+  html_render: McpToolAccess.actsAsCaller(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const { thread } = yield* McpInvocationContext.requireThreadScope(scope, "html_render");
+        const htmlRender = yield* HtmlRender.HtmlRender;
+        const source = yield* pageSource(input);
+        const reference = yield* htmlRender
+          .publish({
+            ...source,
+            threadId: thread.threadId,
+            title: input.title,
+            height: input.height,
+          })
+          .pipe(Effect.mapError(toFailure));
+        return {
+          htmlRender: reference,
+          message:
+            "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say.",
+        };
+      }),
+    // The page is stored in the server's own state, never in a checkout.
+    { allowUnattachedConversation: true },
   ),
 } satisfies McpToolAccess.Handlers<typeof HtmlToolkit.tools>;
 

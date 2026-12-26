@@ -174,9 +174,12 @@ it.effect("preserves installed status after probes and cleans failed agent activ
     expect((yield* host.summary).hubInstalled).toBe(true);
     const failed = yield* host.ensureAgentReady(() => Effect.void).pipe(Effect.result);
     expect(failed._tag).toBe("Failure");
-    expect(forwards).toBe(0);
-    expect(modes.at(-1)).toBe("stop-agent");
-    expect(yield* host.current).toBeNull();
+    expect(modes.slice(-2)).toEqual(["stop-agent", "start"]);
+    expect(forwards).toBe(1);
+    const restored = yield* host.current;
+    expect(restored).not.toBeNull();
+    expect(restored?.releaseAgentSession).toBeUndefined();
+    expect(yield* host.ensureReady(() => Effect.void)).toBe(restored);
     rejectConfig = false;
     yield* host.ensureAgentReady(() => Effect.void);
     yield* host.platformAvailability("ios");
@@ -449,6 +452,8 @@ it.effect("lists Android devices without probing the host again once it reports 
 
     modes.splice(0);
 
+    expect((yield* host.ensureReady(() => Effect.void)).hub).toBe(ready.hub);
+    expect(modes.splice(0)).toEqual(["probe"]);
     expect(yield* androidNames).toEqual([]);
     expect(modes.splice(0)).toEqual(["probe"]);
     expect(yield* androidNames).toEqual([]);
@@ -475,6 +480,21 @@ it.effect("lists Android devices without probing the host again once it reports 
     expect(modes.splice(0)).toEqual(["probe"]);
     expect(yield* androidNames).toEqual(["Pixel_8"]);
     expect(modes.splice(0)).toEqual([""]);
+
+    // The probes changed the inventory, but the running hub is still restricted to iOS.
+    const dual = yield* host.ensureReady(() => Effect.void);
+    expect(dual.hub).not.toBe(ready.hub);
+    expect(modes.splice(0)).toEqual(["start"]);
+    expect((yield* host.ensureReady(() => Effect.void)).hub).toBe(dual.hub);
+    expect(modes).toEqual([]);
+    // The panel also refreshes correctly without a preceding tool inspection.
+    yield* host.stop;
+    androidInstalled = false;
+    const restricted = yield* host.ensureReady(() => Effect.void);
+    modes.splice(0);
+    androidInstalled = true;
+    expect((yield* host.ensureReady(() => Effect.void)).hub).not.toBe(restricted.hub);
+    expect(modes).toEqual(["probe", "start"]);
     yield* host.stop;
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

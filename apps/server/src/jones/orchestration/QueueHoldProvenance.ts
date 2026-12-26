@@ -360,6 +360,8 @@ export const readAutomaticQueueHolds = Effect.fn("QueueHoldProvenance.read")(fun
   },
 ) {
   if (input.candidates.length === 0) return new Set<RunId>();
+  // Only the turn items the classifier reads count towards the bound: ordinary tool output
+  // would fill it in a busy thread and leave its proven holds unreleased.
   const rows = yield* sql<{
     sequence: number;
     event_id: string;
@@ -372,6 +374,9 @@ export const readAutomaticQueueHolds = Effect.fn("QueueHoldProvenance.read")(fun
      FROM orchestration_events
      WHERE aggregate_kind = 'thread' AND stream_id = ${input.threadId} AND application_event_version = 2
        AND event_type IN ('thread.created', 'run.created', 'run.updated', 'turn-item.updated')
+       AND (event_type <> 'turn-item.updated'
+         OR json_extract(payload_json, '$.type') IN ('error', 'run_interrupt_request')
+         OR json_extract(payload_json, '$.input') = ${WORKSPACE_PREPARATION_INPUT})
      ORDER BY sequence DESC LIMIT ${MAX_EVENTS + 1}`;
   if (
     rows.length > MAX_EVENTS ||

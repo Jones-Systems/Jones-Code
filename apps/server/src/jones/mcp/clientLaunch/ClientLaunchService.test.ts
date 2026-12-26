@@ -42,6 +42,7 @@ import {
   type DispatchModeRefusal,
 } from "../../../orchestration-v2/DispatchModeLimit.ts";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as Git from "../../../vcs/GitVcsDriver.ts";
@@ -1347,6 +1348,89 @@ it.effect(
         assert.lengthOf(h.createWorktree.mock.calls, 1);
       }).pipe(Effect.provide(h.layer));
     }),
+);
+
+it.effect.each([
+  { type: "root" as const },
+  { type: "worktree" as const, baseRef: "main", startFromOrigin: true, branch: "feature" },
+])("a $type retry that read the run just before preparation ended reports the end", (strategy) =>
+  Effect.gen(function* () {
+    const h = makeHarness();
+    yield* Effect.gen(function* () {
+      const context = yield* caller;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const { threadId } = clientLaunchIds(namespace, "key");
+      const request = { ...input, workspaceStrategy: strategy };
+      const fault = failAfter(launches, "message");
+      yield* Effect.exit(
+        ClientLaunch.launch(request, context, modes, gate).pipe(
+          Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+            ...launches,
+            launch: (value) =>
+              fault
+                .launch(value)
+                .pipe(Effect.provideService(ThreadManagement.ThreadManagementService, threads)),
+          }),
+        ),
+      );
+      const staleShell = yield* threads.getThreadShell(threadId);
+      const staleProjection = yield* threads.getThreadProjection(threadId);
+      assert.equal(staleProjection.runs[0]?.status, "preparing");
+      const afterSequence = yield* threads.getThreadEventSequence(threadId);
+      const resumed = vi.fn(launches.launch);
+      yield* ClientLaunch.launch(request, context, modes, gate).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, { ...launches, launch: resumed }),
+      );
+      assert.lengthOf(resumed.mock.calls, 1);
+      yield* threads
+        .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
+        .pipe(
+          Stream.filter(
+            ({ event }) => event.type === "run.updated" && event.payload.status !== "preparing",
+          ),
+          Stream.runHead,
+        );
+
+      // Preparation stores its outcome, then releases its reservation. This caller read the
+      // thread before the first step and the reservation after the second.
+      const relaunched = vi.fn(launches.launch);
+      const racing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ...threads,
+            getThreadShell: () => Effect.succeed(staleShell),
+            getThreadProjection: () => Effect.succeed(staleProjection),
+          }),
+          Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+            ...launches,
+            launch: relaunched,
+            preparationActive: () => Effect.succeed(false),
+          }),
+        );
+      const replay = yield* racing(ClientLaunch.launch(request, context, modes, gate));
+      assert.lengthOf(relaunched.mock.calls, 0);
+      assert.isTrue(replay.replayed);
+      assert.equal(replay.preparation, "left_preparation");
+      const state = yield* racing(ClientLaunch.lookup(namespace, "key"));
+      assert.equal(state.preparation, "left_preparation");
+      assert.notEqual(state.runStatus, "preparing");
+      const worktrees = strategy.type === "worktree" ? 1 : 0;
+      assert.equal(
+        state.workspace?.worktreePath,
+        worktrees === 1 ? "/repo-worktrees/feature" : null,
+      );
+
+      // A launch repeated at this point, as older builds did, adds and prepares nothing.
+      assert.lengthOf(h.runSetup.mock.calls, 1);
+      yield* launches.launch(resumed.mock.calls[0]![0]);
+      const final = yield* threads.getThreadProjection(threadId);
+      assert.lengthOf(final.runs, 1);
+      assert.lengthOf(final.messages, 1);
+      assert.lengthOf(h.createWorktree.mock.calls, worktrees);
+      assert.lengthOf(h.runSetup.mock.calls, 1);
+    }).pipe(Effect.provide(h.layer));
+  }),
 );
 
 it.effect("T15: a stale unscheduled retry holds progress recorded before reservation", () =>

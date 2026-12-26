@@ -121,7 +121,8 @@ export function attachTimelineViewport(
     if (event.ctrlKey || event.shiftKey) return;
     // A sideways swipe can scroll a table or move the timeline up. Wait for the native scroll.
     if (event.deltaY < 0 && isHorizontalWheel(event.deltaY, event)) {
-      lastDiagonalWheel = event.timeStamp;
+      // Jones: from now, not from the input, or a page busy as it arrives uses up the window.
+      lastDiagonalWheel = view.performance.now();
       return;
     }
     if (!isTimelineScrollTarget(event.target, scrollNode, event.deltaY, event)) return;

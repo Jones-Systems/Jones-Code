@@ -28,4 +28,10 @@ it("offers Jones recovery help instead of an upstream download link on desktop",
   expect(bootShell.textContent).not.toContain("Download and reinstall");
   const hrefs = [...bootShell.querySelectorAll("a")].map((link) => link.href);
   expect(hrefs.some((href) => href.includes("t3.codes"))).toBe(false);
+  expect(hrefs).toEqual([
+    expect.stringContaining(
+      "https://github.com/Jones-Systems/Jones-Code/issues/new?template=bug_report.yml",
+    ),
+  ]);
+  expect(bootShell.querySelector("#boot-error-command code")?.textContent).toBe("t3 triage");
 });

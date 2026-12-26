@@ -4,10 +4,13 @@ import {
 } from "@t3tools/client-runtime/jones/dispatcher";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
+import type {
+  DispatcherHeldRequest,
+  DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { toastManager } from "../../components/ui/toast";
@@ -28,10 +31,14 @@ import {
   type DispatcherAlertCursor,
   type DispatcherAlertSnapshot,
 } from "./dispatcherAlertTransitions";
-import type { DispatcherHost } from "./model";
+import { type DispatcherHost, heldRequestReason } from "./model";
 import { readObservedDispatcherSlot } from "./useDispatcherHosts";
 
+/** A thread can report its failure before the slot says that it is already recovering. */
+const SLOT_LAG_MS = 5_000;
+
 interface HostAlert {
+  readonly title?: string;
   readonly snapshot: DispatcherAlertSnapshot;
   readonly reason?: string | undefined;
   readonly target: ScopedThreadRef | null;
@@ -46,9 +53,14 @@ function setDispatcherBadge(count: number) {
 function DispatcherHostObserver({
   host,
   onObservation,
+  onHeldRequests,
 }: {
   readonly host: DispatcherHost;
   readonly onObservation: (host: DispatcherHost, alert: HostAlert | null) => void;
+  readonly onHeldRequests: (
+    host: DispatcherHost,
+    requests: readonly DispatcherHeldRequest[],
+  ) => void;
 }) {
   const id = host.slot?.binding?.threadId;
   const target = host.available && id ? { environmentId: host.environmentId, threadId: id } : null;
@@ -95,11 +107,26 @@ function DispatcherHostObserver({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes observed slot transitions to the imperative notification coordinator
   useEffect(() => {
     if (!host.available || !host.slot || waiting) return;
-    report(
-      alertKind ? { kind: alertKind, key: runId ?? id ?? String(host.slot.revision) } : null,
-      reason,
-    );
-  }, [host.available, host.slot, alertKind, waiting, runId, reason, id]);
+    // A recovery that ends within moments needs no alert. The slot reports one that does not.
+    const recovering = kind === "run_failed" && host.slot.recovery?.state === "recovering";
+    const snapshot =
+      alertKind && !recovering
+        ? { kind: alertKind, key: runId ?? id ?? String(host.slot.revision) }
+        : null;
+    if (kind !== null || alertKind !== "run_failed") {
+      report(snapshot, reason);
+      return;
+    }
+    const timer = setTimeout(() => report(snapshot, reason), SLOT_LAG_MS);
+    return () => clearTimeout(timer);
+  }, [host.available, host.slot, kind, alertKind, waiting, runId, reason, id]);
+  const reportHeld = useEffectEvent((slot: DispatcherSlotState) =>
+    onHeldRequests(host, slot.heldRequests ?? []),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes newly held requests to the imperative notification coordinator
+  useEffect(() => {
+    if (host.available && host.slot) reportHeld(host.slot);
+  }, [host.available, host.slot]);
   return null;
 }
 
@@ -115,10 +142,12 @@ export function DispatcherNotificationCoordinator({
   readonly onRotate: (host: DispatcherHost, slot: DispatcherSlotState) => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const hydrated = useClientSettingsHydrated();
   const enabled = useClientSettings((settings) => settings.dispatcherFailureNotifications);
   const hostCursors = useRef(new Map<DispatcherHost["environmentId"], DispatcherAlertCursor>());
+  const heldRuns = useRef(new Map<DispatcherHost["environmentId"], ReadonlySet<string>>());
   const availability = useRef<DispatcherAlertCursor | undefined>(undefined);
   const lastTarget = useRef<ScopedThreadRef | null>(null);
   const pendingBadge = useRef(0);
@@ -149,13 +178,14 @@ export function DispatcherNotificationCoordinator({
     if (!hydrated || !enabled) return;
     const kind = alert.snapshot.kind;
     const title =
-      kind === "run_failed"
+      alert.title ??
+      (kind === "run_failed"
         ? gt`Dispatcher turn failed`
         : kind === "needs_checkout"
           ? gt`Dispatcher needs checkout`
           : kind === "needs_reset"
             ? gt`Dispatcher needs reset`
-            : gt`Dispatcher unavailable`;
+            : gt`Dispatcher unavailable`);
     const detail =
       alert.reason ??
       (kind === "needs_checkout"
@@ -180,7 +210,8 @@ export function DispatcherNotificationCoordinator({
       actionProps: { children: alert.target ? gt`Open` : gt`Connections`, onClick: open },
       data: {
         fullDescription: true,
-        ...(host?.canRotate && slot
+        // A held request has a title of its own, and its Dispatcher is already replaced.
+        ...(host?.canRotate && slot && alert.title === undefined
           ? {
               secondaryActionProps: {
                 children: gt`Rotate`,
@@ -228,6 +259,27 @@ export function DispatcherNotificationCoordinator({
     if (next.notify && alert) notify(alert, host);
   }
 
+  function observeHeldRequests(host: DispatcherHost, requests: readonly DispatcherHeldRequest[]) {
+    const { environmentId } = host;
+    const seen = heldRuns.current.get(environmentId);
+    heldRuns.current.set(
+      environmentId,
+      new Set([...(seen ?? []), ...requests.map(({ runId }) => runId)]),
+    );
+    if (!seen) return;
+    for (const request of requests)
+      if (!seen.has(request.runId))
+        notify(
+          {
+            title: gt`A Dispatcher request was not sent again`,
+            snapshot: { kind: "run_failed", key: request.runId + ":held" },
+            reason: m(heldRequestReason(request)),
+            target: { environmentId, threadId: request.threadId },
+          },
+          host,
+        );
+  }
+
   const observeAvailability = useEffectEvent((currentHosts: readonly DispatcherHost[]) => {
     if (!currentHosts.length && !availability.current) return;
     const knownTarget = currentHosts.find((host) => host.slot?.binding);
@@ -250,6 +302,11 @@ export function DispatcherNotificationCoordinator({
   }, [hosts, ready]);
 
   return hosts.map((host) => (
-    <DispatcherHostObserver key={host.environmentId} host={host} onObservation={observeHost} />
+    <DispatcherHostObserver
+      key={host.environmentId}
+      host={host}
+      onObservation={observeHost}
+      onHeldRequests={observeHeldRequests}
+    />
   ));
 }

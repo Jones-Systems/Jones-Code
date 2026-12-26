@@ -27,7 +27,8 @@ import { SERVICE_LAUNCHER_PROTOCOL } from "../../../cloud/serviceProtocol.ts";
 import type { MigrationPlan } from "../migrationPlan.ts";
 import { PREPARATION_COMMAND, type PreparationHost } from "./protocol.ts";
 
-const PREFLIGHT_TIMEOUT_MS = 30_000;
+// A staged runtime's cold start can take over a minute on a loaded, swapping host.
+const PREFLIGHT_TIMEOUT_MS = 3 * 60_000;
 const DARWIN_TOOL_TIMEOUT_MS = 5 * 60_000;
 const OUTPUT_LIMIT = 8 * 1024 * 1024;
 

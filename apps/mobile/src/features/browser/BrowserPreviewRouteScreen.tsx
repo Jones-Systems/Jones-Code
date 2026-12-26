@@ -1,3 +1,4 @@
+import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import * as Dialog from "../../components/ui/Dialog";
@@ -92,7 +93,7 @@ function BrowserPreviewScreen({
   const [selectedTabId, setSelectedTabId] = useState(initialTabId);
   const [pictureInPicture, setPictureInPicture] = useState(NO_PICTURE_IN_PICTURE);
   const [streaming, setStreaming] = useState(false);
-  const [canControl, setCanControl] = useState(false);
+  const [control, setControl] = useState<PreviewStreamControl | null>(null);
   const streamRef = useRef<PreviewStreamRef>(null);
   const { tabs, loaded } = useThreadServerBrowserTabs({ environmentId, threadId, enabled: true });
   const tab = tabs.find((entry) => entry.tabId === selectedTabId) ?? latestBrowserTab(tabs);
@@ -100,6 +101,8 @@ function BrowserPreviewScreen({
     tab?.navStatus._tag === "Success" ? previewPdfAssetUrl(tab.navStatus.url, httpBaseUrl) : null;
   const tabId = tab?.tabId ?? null;
   if (tabId !== null && tabId !== selectedTabId) {
+    setControl(null);
+    setStreaming(false);
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
     setSelectedTabId(tabId);
   }
@@ -112,12 +115,17 @@ function BrowserPreviewScreen({
     if (detail) Dialog.alert(resolveMessage(msg("Picture in picture is unavailable")), detail);
   };
   const selectTab = (next: string) => {
+    setControl(null);
+    setStreaming(false);
     setPictureInPicture(NO_PICTURE_IN_PICTURE);
     setSelectedTabId(next);
   };
   const live = (focused && foreground) || pictureInPicture.active;
 
-  const ready = streaming && canControl;
+  const owned = control?.canOperate && control.controller === "you";
+  const releasing =
+    control?.phase === "releasing-input" || control?.phase === "releasing-navigation";
+  const ready = streaming && owned === true && !releasing;
   const command: PreviewStreamRef["command"] = (input) => streamRef.current?.command(input);
   const showPictureInPicture =
     // Android WebView cannot play video in picture in picture.
@@ -189,7 +197,17 @@ function BrowserPreviewScreen({
                   tab={tab}
                   streaming={streaming}
                   onPaste={ready ? () => streamRef.current?.paste() : undefined}
-                  onReleaseControl={ready ? () => command({ type: "releaseControl" }) : undefined}
+                  onReleaseControl={
+                    owned && !releasing ? () => command({ type: "releaseControl" }) : undefined
+                  }
+                  onEndPrivateSignIn={
+                    owned && control.phase !== undefined
+                      ? () => command({ type: "endPrivateSignIn" })
+                      : undefined
+                  }
+                  onCancelRelease={
+                    owned && releasing ? () => command({ type: "cancelRelease" }) : undefined
+                  }
                 />
               ) : null}
             </>
@@ -211,7 +229,7 @@ function BrowserPreviewScreen({
                 onPictureInPicture={onPictureInPicture}
                 onStreamingChange={setStreaming}
                 onScrollDirection={onScrollDirection}
-                onControl={(control) => setCanControl(control?.controller === "you")}
+                onControl={setControl}
               />
             ) : (
               <View className="flex-1" />

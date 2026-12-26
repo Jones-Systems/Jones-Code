@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId } from "../baseSchemas.ts";
 import {
   getSuperwhisperTargetKey,
+  isSuperwhisperKeyInThread,
   SuperwhisperDeliveryPayloadSchema,
   SuperwhisperStatusSchema,
   SuperwhisperTargetSchema,
@@ -57,6 +58,17 @@ describe("Superwhisper targets", () => {
     expect(getSuperwhisperTargetKey(question({ threadId: "a:b", requestId: "c" }))).not.toBe(
       getSuperwhisperTargetKey(question({ threadId: "a", requestId: "b:c" })),
     );
+  });
+
+  it.each([
+    { name: "its message box", target: { ...question(), kind: "thread" as const }, same: true },
+    { name: "another question", target: question({ requestId: "other" }), same: true },
+    { name: "a thread whose id begins alike", target: question({ threadId: "thr" }), same: false },
+    { name: "a draft", target: { kind: "draft" as const, draftId: "thread" }, same: false },
+  ])("counts a question and $name as one thread: $same", ({ target, same }) => {
+    const [key, other] = [question(), target].map(getSuperwhisperTargetKey);
+    expect(isSuperwhisperKeyInThread(key!, target)).toBe(same);
+    expect(isSuperwhisperKeyInThread(other!, question())).toBe(same);
   });
 
   it("keeps a question id that is a whole question, spacing included", () => {

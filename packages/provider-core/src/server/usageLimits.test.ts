@@ -73,6 +73,13 @@ describe("applyUsageLimitsUpdate", () => {
       },
     });
     expect(next).toBe(published);
+    expect(
+      applyUsageLimitsUpdate({
+        previous: published,
+        checkedAt,
+        update: { windows: [{ ...weekly, overageAllowed: true }] },
+      })?.windows.find((window) => window.id === weekly.id)?.overageAllowed,
+    ).toBe(true);
     const scoped = { checkedAt, windows: [{ ...weekly, modelIds: ["opencode/a"] }] };
     const providerScoped = { checkedAt, windows: [{ ...weekly, providerIds: ["opencode"] }] };
     expect(
@@ -110,6 +117,24 @@ describe("applyUsageLimitsUpdate", () => {
     expect(next).toEqual({
       checkedAt: "2026-09-03T12:00:05.000Z",
       windows: [{ ...session, usedPercent: 55 }, weekly],
+    });
+  });
+
+  it("drops a reset that has already passed when an update omits it", () => {
+    const afterReset = "2026-09-03T14:05:00.000Z";
+    const next = applyUsageLimitsUpdate({
+      previous: published,
+      checkedAt: afterReset,
+      update: {
+        windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent: 100 }],
+      },
+    });
+    expect(next?.windows[0]).toEqual({
+      id: "five_hour",
+      kind: "session",
+      label: "Session",
+      usedPercent: 100,
+      windowDurationMins: 300,
     });
   });
 });

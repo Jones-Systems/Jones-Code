@@ -49,7 +49,6 @@ export type SlotLaunchOutcome =
       readonly childRunId: RunId | null;
       readonly liveness: DelegatedTaskLiveness;
       readonly lastEvidenceAt: IsoDateTime | null;
-      readonly terminalStatus?: OrchestratorMcpTerminalDelegatedTaskStatus | undefined;
       readonly error?: string | null | undefined;
     }
   | {
@@ -76,7 +75,8 @@ export type SlotInspectionOutcome =
     }
   | {
       readonly kind: "terminal";
-      readonly taskId: NodeId;
+      /** Null for a leaf that never started. */
+      readonly taskId: NodeId | null;
       readonly childThreadId: ThreadId | null;
       readonly childRunId: RunId | null;
       readonly status: OrchestratorMcpTerminalDelegatedTaskStatus;
@@ -89,6 +89,21 @@ export type SlotInspectionOutcome =
       readonly childThreadId?: ThreadId | null | undefined;
       readonly childRunId?: RunId | null | undefined;
       readonly error: string;
+      readonly lastEvidenceAt: IsoDateTime | null;
+    };
+
+export type SlotLeafEnding =
+  | { readonly kind: "open" }
+  | {
+      /** It may still be running, whatever its task says. */
+      readonly kind: "unconfirmed";
+      readonly error: string;
+      readonly lastEvidenceAt: IsoDateTime | null;
+    }
+  | {
+      readonly kind: "ended";
+      readonly status: OrchestratorMcpTerminalDelegatedTaskStatus;
+      readonly error: string | null;
       readonly lastEvidenceAt: IsoDateTime | null;
     };
 
@@ -112,10 +127,23 @@ export class SlotPoolLauncher extends Context.Service<
       readonly clientRequestId: string;
     }) => SlotAdmissionTarget;
     readonly launchSlot: (request: SlotLaunchRequest) => Effect.Effect<SlotLaunchOutcome>;
+    /** Looks for what became of a slot's leaf. Never launches anything. */
     readonly inspectSlot: (
       pool: SlotPoolRecord,
       slot: SlotPoolSlotRecord,
     ) => Effect.Effect<SlotInspectionOutcome>;
+    /**
+     * Whether the leaf has ended, from its task here. Never asks another computer. Fails when the
+     * task can't be read, which says nothing about the leaf.
+     */
+    readonly readEnding: (
+      pool: SlotPoolRecord,
+      taskId: NodeId,
+    ) => Effect.Effect<SlotLeafEnding, OrchestratorMcpFailure>;
+    /** Whether the thread was archived or deleted. Fails when that can't be read. */
+    readonly isThreadStopped: (
+      threadId: ThreadId,
+    ) => Effect.Effect<boolean, OrchestratorMcpFailure>;
   }
 >()("t3/jones/slotPool/SlotPoolPorts/SlotPoolLauncher") {}
 
@@ -150,7 +178,8 @@ export type SlotPoolWakeEvent =
       readonly dedupeKey: string;
     }
   | {
-      readonly kind: "slot_unknown";
+      /** `slot_quarantined`: nobody could say what became of it, so a person has to. */
+      readonly kind: "slot_unknown" | "slot_quarantined";
       readonly poolId: SlotPoolId;
       readonly parentThreadId: ThreadId;
       readonly slotIndex: number;
@@ -158,6 +187,8 @@ export type SlotPoolWakeEvent =
       readonly taskId: NodeId | null;
       readonly childThreadId: ThreadId | null;
       readonly error: string;
+      /** When the slot got into this state. One leaf can get there more than once. */
+      readonly since: IsoDateTime;
     }
   | {
       readonly kind: "pool_drained";
@@ -167,9 +198,28 @@ export type SlotPoolWakeEvent =
       readonly failed: number;
     };
 
+/** Names one notice for good: saying it again under this key never tells the parent twice. */
+export const wakeEventKey = (event: SlotPoolWakeEvent): string => {
+  switch (event.kind) {
+    case "breaker_tripped":
+      return `breaker:${event.poolId}:trip:${event.tripCount}`;
+    case "slot_failed":
+      return `failed:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}`;
+    case "slot_needs_input":
+      return `needs-input:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.dedupeKey}`;
+    case "slot_unknown":
+      return `unknown:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.since}`;
+    case "slot_quarantined":
+      return `quarantined:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.since}`;
+    case "pool_drained":
+      return `drained:${event.poolId}`;
+  }
+};
+
 export class SlotPoolNotifier extends Context.Service<
   SlotPoolNotifier,
   {
-    readonly wakeParent: (event: SlotPoolWakeEvent) => Effect.Effect<void>;
+    /** Sending the same event again never tells the parent twice. */
+    readonly wakeParent: (event: SlotPoolWakeEvent) => Effect.Effect<void, OrchestratorMcpFailure>;
   }
 >()("t3/jones/slotPool/SlotPoolPorts/SlotPoolNotifier") {}

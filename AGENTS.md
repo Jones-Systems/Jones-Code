@@ -91,6 +91,10 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
   and delegate the execution lane with an explicit `target.environmentId`
   (Mac mini first, then VPS or Test Server), or push focused changes and let
   GitHub CI verify.
+- Lint with `vp exec effect-tsgo vp lint <files>`; plain `vp lint` stops with
+  `Unknown plugin: 'effecttsgo'`. If `vp` is not on PATH, use
+  `node_modules/.bin/vp` of an installed worktree;
+  `node scripts/setup-worktree.ts` prints one.
 - These instructions do not authorize credential access, shared route changes,
   process termination outside the task, privileged operations, release, or
   deployment. Ordinary PR publication and merge follow the contract below.
@@ -166,14 +170,6 @@ for metadata conventions (`--id`, `--name`, `--description`, `--branch`,
 `--commit`, `--source-label`), reusing the same `--id` when pushing updates
 (which preserves `createdAt` ordering and lights the unseen-update dot), and
 removing the variation (`--remove <slug>`) after its PR merges or is abandoned.
-
-## Requests panel on the installed laptop build
-
-M Jones reports that the Requests panel is currently nonfunctional on his
-laptop running Jones Code `0.1.9-preview.20261118.44414757277.1`. Use direct
-`t3_thread_send` for ordinary messages to known threads. Remove this note
-after Requests review and notification routing are verified on the shipped
-replacement build on that setup.
 
 ## Documentation
 
