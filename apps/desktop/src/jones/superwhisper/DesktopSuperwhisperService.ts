@@ -1699,9 +1699,6 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
     const getRoot = settings.get.pipe(
       Effect.flatMap((value) => resolveRoot(value.superwhisperRecordingsDir)),
     );
-    const listActiveArms = mutex.withPermit(
-      Effect.sync(() => [...activeArms.values()].map((arm) => arm.status)),
-    );
 
     // Only the mutex owner can prepare an arm. Cancellation must be able to
     // interrupt the read-only baseline without waiting for that same permit.
@@ -1709,6 +1706,17 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       status: SuperwhisperArmStatus;
       cancel: Deferred.Deferred<void>;
     } | null = null;
+    const clearPreparing = () => {
+      preparing = null;
+    };
+
+    // Snapshot the in-memory records without waiting for disk scans. The renderer
+    // treats an absent arm as ended, including one already announced during setup.
+    const listActiveArms = Effect.sync(() => {
+      const statuses = [...activeArms.values()].map((arm) => arm.status);
+      if (preparing?.status.state === "armed") statuses.push(preparing.status);
+      return statuses;
+    });
 
     const prepareArm = Effect.fnUntraced(function* (status: SuperwhisperArmStatus) {
       const resolution = yield* getRoot;
@@ -1905,12 +1913,9 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 "Superwhisper setup timed out. Check the recordings folder and try again.",
               ),
           }),
-          Effect.ensuring(
-            Effect.sync(() => {
-              preparing = null;
-            }),
-          ),
         );
+        // Hand off to activeArms or end the setup without yielding between states.
+        clearPreparing();
         if (setup.status.state === "cancelled" || typeof prepared === "string" || !prepared) {
           const ended: SuperwhisperArmStatus =
             setup.status.state === "cancelled"
@@ -1960,7 +1965,8 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         }
         return arm.status;
       },
-      (effect) => mutex.withPermit(effect),
+      // Interruption during setup must also clear it before the next arm takes the permit.
+      (effect) => mutex.withPermit(effect.pipe(Effect.ensuring(Effect.sync(clearPreparing)))),
     );
 
     const cancelActive = Effect.fnUntraced(
@@ -1999,7 +2005,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         return { cancelled: true, arm: setup.status };
       }),
       listActiveArms,
-      listPendingDeliveries: mutex.withPermit(Effect.sync(() => [...pendingDeliveries.values()])),
+      listPendingDeliveries: Effect.sync(() => [...pendingDeliveries.values()]),
       acknowledgeDelivery: Effect.fn("desktop.superwhisper.acknowledgeDelivery")(
         function* ({ armId, deliveryId }: SuperwhisperAckDeliveryRequest) {
           const arm = activeArms.get(armId);

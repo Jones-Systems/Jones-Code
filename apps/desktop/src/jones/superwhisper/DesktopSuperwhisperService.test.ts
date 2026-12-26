@@ -270,6 +270,49 @@ describe("DesktopSuperwhisperService", () => {
       ),
   );
 
+  check("keeps an earlier delivery and the next capture visible during slow setup", function* () {
+    const stalled = yield* Deferred.make<void>();
+    let stallNextRead = false;
+    const settings = Layer.mock(DesktopAppSettings.DesktopAppSettings, {
+      get: Effect.gen(function* () {
+        if (stallNextRead) {
+          stallNextRead = false;
+          yield* Deferred.succeed(stalled, undefined);
+          yield* Effect.never;
+        }
+        return DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
+      }),
+    });
+    const { service, writeFolder, settle, events, deliveries, acknowledge } = yield* fixture(
+      {},
+      settings,
+    );
+    const first = thread("first");
+    yield* service.arm({ target: first });
+    yield* writeFolder("first", { rawResult: "ready", modeName: "Voice" });
+    yield* settle;
+    const pending = yield* service.listPendingDeliveries;
+    assert.lengthOf(pending, 1);
+
+    stallNextRead = true;
+    const second = yield* service.arm({ target: draft("second") }).pipe(Effect.forkChild);
+    yield* Deferred.await(stalled);
+    const started = events.at(-1);
+    if (started?.type !== "arm-updated") return yield* Effect.die("Expected a second capture");
+
+    const { activeArms } = yield* service.getStatus;
+    assert.lengthOf(activeArms, 2);
+    assert.include(activeArms[0], { state: "delivering", deliveryId: pending[0]?.deliveryId });
+    assert.deepEqual(activeArms[1], started.arm);
+    assert.deepEqual(yield* service.listPendingDeliveries, pending);
+    assert.isTrue((yield* service.cancel({ armId: started.arm.armId })).cancelled);
+    assert.equal((yield* Fiber.join(second)).state, "cancelled");
+    yield* acknowledge;
+    assert.deepEqual(yield* service.listActiveArms, []);
+    assert.deepEqual(yield* service.listPendingDeliveries, []);
+    assert.deepEqual(deliveries(), [[first, "ready"]]);
+  });
+
   it.effect.each([
     { name: "with usable word timing", end: 0.2, timed: true },
     { name: "without unusable word timing", end: Number.NaN, timed: false },
