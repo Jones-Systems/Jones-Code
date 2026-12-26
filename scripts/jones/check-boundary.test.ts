@@ -160,6 +160,31 @@ describe("Jones boundary", () => {
   ])("finds %s references", (_, source) => {
     expect(imports(hook, source).map((entry) => entry.specifier)).toEqual(["./a", "./b"]);
   });
+  it("finds words at both ends of a long sequence of adjacent subtrees", () => {
+    const calls = Array.from({ length: 128 }, (_, index) => `require("./${index}");`);
+    const source = `import "./first";${calls.join("0;")}export * from "./last";`;
+    expect(imports(hook, source).map((entry) => entry.specifier)).toEqual([
+      "./first",
+      ...calls.map((_, index) => `./${index}`),
+      "./last",
+    ]);
+    expect(imports(hook, "const value = 1;")).toEqual([]);
+    expect(() => imports(hook, "const value = ;")).toThrow("Cannot parse source");
+  });
+  it("never treats a missing worker result as a file without imports", () => {
+    expect(() =>
+      checkBoundary(
+        inventory(),
+        [],
+        new Map([[hook, ""]]),
+        new Set([hook]),
+        [],
+        [],
+        undefined,
+        new Map(),
+      ),
+    ).toThrow(`Missing import scan result: ${hook}`);
+  });
   it("owns a directory entry's files but not its similarly named neighbours", () => {
     const nested = "apps/web/src/jones/usage/deep/view.ts";
     const neighbours = ["apps/web/src/jones/usage-old/view.ts", "apps/web/src/jones/usage.ts"];
@@ -235,6 +260,14 @@ describe("Jones boundary", () => {
     expect(() => check("", [{ ...fragment(), feature: "other" }, fragment()])).toThrow(
       "Overlapping ownership",
     );
+    const file = {
+      ...fragment(),
+      feature: "file",
+      jonesOwnedPaths: [implementation],
+      hookPaths: [],
+    };
+    expect(() => check("", [file, fragment()])).toThrow("Overlapping ownership");
+    expect(() => check("", [fragment(), file])).toThrow("Overlapping ownership");
   });
   it("rejects malformed provenance, unknown keys and unsafe option/path inputs", () => {
     expect(() => parseInventory({ ...inventory(), baseline: "HEAD" })).toThrow("full commit");
@@ -362,6 +395,156 @@ describe("Jones boundary", () => {
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }
+  });
+  function cliFixture(root: string) {
+    // Git hooks can export a worktree and index that would override the fixture's cwd.
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
+    );
+    const git = (...args: string[]) =>
+      NodeChildProcess.execFileSync("git", args, {
+        cwd: root,
+        env,
+        encoding: "utf8",
+      }).trim();
+    const write = (name: string, text: string) => {
+      const full = NodePath.join(root, name);
+      NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+      NodeFS.writeFileSync(full, text);
+    };
+    git("init", "-q", "--template=");
+    write(".git/info/exclude", "/scripts/\n/node_modules\n");
+    const tree = new Map<string, string>();
+    for (let i = 0; i < 128; i++) {
+      const name = `apps/web/src/${i.toString().padStart(3, "0")}.ts`;
+      tree.set(name, i % 31 === 0 ? `import "./missing-${i}";` : "const n = 1;");
+    }
+    const source = 'const value = \\u0072equire("./jones/usage/view"); import(destination);';
+    tree.set(hook, source);
+    for (const [name, text] of tree) write(name, text);
+    const upstream = new Set(tree.keys());
+    git("add", "apps");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "--no-gpg-sign",
+      "-qm",
+      "fixture",
+    );
+    const head = git("rev-parse", "HEAD");
+    const inv = inventory();
+    inv.upstream.commit = inv.baseline = head;
+    const owned = { ...fragment(), allowedImports: [], tombstones: ["retired.png"] };
+    const hash = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
+    const cases = [
+      {
+        from: hook,
+        sourceSha256: hash(source),
+        expression: "destination",
+        reason: "fixture",
+        anchors: [{ path: implementation, sha256: hash("owned bytes") }],
+        targets: [],
+      },
+    ];
+    tree.set(implementation, "owned bytes");
+    tree.set("retired.png", "");
+    write(implementation, "owned bytes");
+    write("retired.png", "");
+    const metadata = (name: string, value: unknown) =>
+      write(`scripts/jones/boundary/${name}.json`, JSON.stringify(value));
+    metadata("inventory", inv);
+    metadata("fragments/usage", owned);
+    metadata("resolutions", { schema: "jones.boundary-resolutions/v1", cases });
+    metadata("features", {
+      schema: "jones.boundary-features/v1",
+      baseline: head,
+      scopeReference: "",
+      features: [],
+    });
+    metadata("checks", { schema: "jones.boundary-checks/v1", groups: [] });
+    const cli = "scripts/jones/check-boundary.ts";
+    write(cli, NodeFS.readFileSync(new URL("./check-boundary.ts", import.meta.url), "utf8"));
+    NodeFS.symlinkSync(
+      NodePath.resolve(import.meta.dirname, "../node_modules"),
+      NodePath.join(root, "node_modules"),
+      "dir",
+    );
+    const run = (preload = "") => {
+      // Keep the fixture at two workers even on large CI hosts.
+      const setup = `import os from "node:os"; import { syncBuiltinESMExports } from "node:module";
+          os.availableParallelism = () => 3; syncBuiltinESMExports(); ${preload}`;
+      return NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--import",
+          `data:text/javascript,${encodeURIComponent(setup)}`,
+          cli,
+          "--strict",
+          "--json",
+        ],
+        { cwd: root, env, encoding: "utf8", timeout: 15_000 },
+      );
+    };
+    const expected = checkBoundary(
+      inv,
+      [owned],
+      tree,
+      upstream,
+      [implementation, "retired.png"],
+      cases,
+    );
+    return { inv, head, expected, run, write };
+  }
+  function scratchRepository() {
+    return NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "jones-boundary-cli-"));
+  }
+  it("matches synchronous findings in tree order across worker batches", () => {
+    using repo = scratchRepository();
+    const { inv, head, expected, run } = cliFixture(repo.path);
+    const result = run();
+    expect(result.status, result.stderr).toBe(1);
+    expect(JSON.parse(result.stdout)).toEqual({
+      upstream: inv.upstream,
+      baseline: head,
+      head,
+      surface: "working-tree",
+      ...expected,
+    });
+  });
+  it("rejects a status change between dispatch and worker completion", () => {
+    using repo = scratchRepository();
+    const { run } = cliFixture(repo.path);
+    const mutated = run(
+      'import fs from "node:fs"; process.once("worker", () => fs.writeFileSync("changed", ""));',
+    );
+    expect(mutated.status, mutated.stderr).toBe(2);
+    expect(mutated.stderr).toContain("Source identity/status changed");
+    expect(mutated.stdout).toBe("");
+  });
+  it("reports a worker parse error even when the file has no import words", () => {
+    using repo = scratchRepository();
+    const { run, write } = cliFixture(repo.path);
+    write("apps/web/src/000.ts", "const n = ;");
+    const broken = run();
+    expect(broken.status, broken.stderr).toBe(2);
+    expect(broken.stderr).toContain("Cannot parse source apps/web/src/000.ts");
+    expect(broken.stdout).toBe("");
+  });
+  it("rejects symlink ancestors in the working tree before dispatch", () => {
+    using repo = scratchRepository();
+    const { run } = cliFixture(repo.path);
+    const src = NodePath.join(repo.path, "apps/web/src");
+    NodeFS.renameSync(src, src + "-real");
+    NodeFS.symlinkSync(src + "-real", src, "dir");
+    const result = run();
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain("Symlink source is unsupported: apps/web/src/");
+    expect(result.stdout).toBe("");
   });
   it("checks imports in unchanged upstream files too", () => {
     const f = fragment();
