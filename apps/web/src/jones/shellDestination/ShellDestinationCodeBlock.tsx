@@ -17,7 +17,12 @@ import { terminalEnvironment } from "../../state/terminal";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomUUID } from "../../lib/utils";
 import { focusTerminal } from "../../lib/terminalFocus";
-import { ShellRunController, SHELL_RUN_THREAD_ID, type ShellTerminalPort } from "./controller";
+import {
+  ShellRunController,
+  SHELL_RUN_THREAD_ID,
+  sameShellDestination,
+  type ShellTerminalPort,
+} from "./controller";
 import { shellCommandEligibility } from "./model";
 import { legacyShellRunKey, shellRunKey, shellRunStore } from "./runStore";
 import { readShellDestination, useShellDestination } from "./useShellDestination";
@@ -151,11 +156,25 @@ export function ShellDestinationCodeBlock({
     sessions.isSuccess,
   ]);
 
+  const reportChangedRun = () =>
+    setError(
+      gt`The computer or the earlier run changed while you were deciding. No command was sent. Check them, then try again.`,
+    );
   const start = (again: boolean) => {
     if (reason || !enabled || !threadRef || !onRunShellCommand || (legacyBlocked && !again)) return;
     setError(null);
     const current = () => readShellDestination(fence, threadRef.environmentId);
-    if (current().status === "self") {
+    const now = current();
+    // The question can stay open for a while. Run only what it described.
+    if (
+      again &&
+      (!sameShellDestination(now, destination) ||
+        controller.store.get(key)?.terminalId !== run?.terminalId)
+    ) {
+      reportChangedRun();
+      return;
+    }
+    if (now.status === "self") {
       onRunShellCommand(eligibility.command);
       return;
     }
@@ -175,8 +194,10 @@ export function ShellDestinationCodeBlock({
         complete,
         destination: current,
         terminal,
-        again,
-        ...(run ? { expectedTerminalId: run.terminalId } : {}),
+        ...(again ? { again: { destination, terminalId: run?.terminalId } } : {}),
+      })
+      .then((result) => {
+        if (result === "changed") reportChangedRun();
       })
       .catch((error: unknown) => {
         setError(
@@ -202,21 +223,6 @@ export function ShellDestinationCodeBlock({
         : earlierRunEnded
           ? null
           : gt`The earlier run may still be going.`;
-    const startIfUnchanged = (confirmed: boolean) => {
-      if (!confirmed) return;
-      // The question can stay open for a while. Run only what it described.
-      const now = readShellDestination(fence, threadRef.environmentId);
-      if (
-        now.status !== destination.status ||
-        now.label !== destination.label ||
-        now.cwd !== destination.cwd ||
-        controller.store.get(key)?.terminalId !== run?.terminalId
-      )
-        setError(
-          gt`The computer or the earlier run changed while you were deciding. No command was sent. Check them, then try again.`,
-        );
-      else start(true);
-    };
     const asked = requestConfirmDialog(warning ? `${question}\n${warning}` : question, {
       confirmLabel: gt`Run again`,
       details: (
@@ -229,9 +235,13 @@ export function ShellDestinationCodeBlock({
     });
     if (!asked) return;
     askingToRunAgain.current = true;
-    void asked.then(startIfUnchanged).finally(() => {
-      askingToRunAgain.current = false;
-    });
+    void asked
+      .then((confirmed) => {
+        if (confirmed) start(true);
+      })
+      .finally(() => {
+        askingToRunAgain.current = false;
+      });
   };
   const isPending = run?.phase === "opening" || run?.phase === "writing";
   const sessionConfirmed = sessions.isSuccess && matchingSession !== undefined;
