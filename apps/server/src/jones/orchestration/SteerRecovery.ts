@@ -27,6 +27,31 @@ export const endedTurnCancellation = "Cancelled unclaimed because its turn ended
 export const failedSteerCancellation = (runId: string) =>
   `Run ${runId} failed during steer delivery.`;
 
+export type SteerEvidence =
+  | "unclaimed"
+  | "not-offered"
+  | "declined"
+  | "unknown"
+  | "unread"
+  | "read";
+export type SteerEnd =
+  | "completed"
+  | "failed"
+  | "continued"
+  | "deferred"
+  | "stopped"
+  | "exited"
+  | "restart";
+
+/** A claim is persisted before a provider can be called. From then on the offer
+ * is uncertain until a read, a rejection or a reliable unread report proves more.
+ * Stop ends outstanding user steers, including ones blocked behind another offer. */
+export function decideSteerDelivery(evidence: SteerEvidence, end: SteerEnd) {
+  if (evidence === "read") return "read";
+  if (evidence === "unknown" || end === "stopped") return "warn";
+  return end === "completed" || end === "continued" ? "queue" : "hold";
+}
+
 export const restoreSteerBatchRetry = "Restore accepted steer batch: ";
 export const restoreSteerBatchAfterProcessLoss =
   restoreSteerBatchRetry + "Recovered after process loss: ";
@@ -87,6 +112,26 @@ export const unconfirmedSteer = "unconfirmed";
 /** The same for a provider that never reports reads, so its message already shows as read. */
 export const unreportedSteer = "unreported";
 
+/** A live native refusal remains evidence while its receipt write retries. It
+ * belongs only to this outbox and this exact attempt. If the server dies the
+ * persisted claim still prevents replay without a durable refusal. */
+export function pendingSteerRefusals() {
+  const pending = new Map<string, { attempt: number; offer: string }>();
+  return {
+    remember(effect: OrchestrationEffectV2, offer: string) {
+      const record = { attempt: effect.attemptCount, offer };
+      pending.set(effect.id, record);
+      return () => {
+        if (pending.get(effect.id) === record) pending.delete(effect.id);
+      };
+    },
+    get(effect: OrchestrationEffectV2) {
+      const record = pending.get(effect.id);
+      return record?.attempt === effect.attemptCount ? record.offer : undefined;
+    },
+  };
+}
+
 /**
  * Steers the provider refused or left unclear, saved before anything reacts to that. Neither is
  * offered again. The first message stays `pending` unless the agent read it, and at the end of the
@@ -111,6 +156,7 @@ export function makeDiscardedSteerBatchStore(
       AND effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')
       AND attempt_count = ${effect.attemptCount} AND attempt_count > 0
       AND (status IN ('succeeded', 'failed')
+        OR (status = 'cancelled' AND last_error GLOB ${failedSteerCancellation("*")})
         OR (status = 'running' AND lease_owner = ${effect.leaseOwner}))
     ON CONFLICT(effect_id) DO UPDATE SET
       claim_attempt = excluded.claim_attempt, native_offer_id = excluded.native_offer_id`;
@@ -159,24 +205,37 @@ export function makeDiscardedSteerBatchStore(
     AND CASE WHEN json_valid(effect.payload_json)
       THEN json_extract(effect.payload_json, '$.noReadReceipt') = 1 ELSE 0 END`;
 
-  const list = Effect.fnUntraced(function* (threadId: SteeringEffect["threadId"]) {
+  const list = Effect.fnUntraced(function* (
+    threadId: SteeringEffect["threadId"],
+    pending: ReadonlySet<MessageId | undefined>,
+  ) {
     if (!(yield* available)) return new Map<string, string>();
-    const rows = yield* sql<{ readonly effect_id: string; readonly native_offer_id: string }>`
-    SELECT effect.effect_id, discard.native_offer_id
+    const rows = yield* sql<{
+      readonly effect_id: string;
+      readonly native_offer_id: string;
+      readonly implicit: MessageId | null;
+    }>`
+    SELECT effect.effect_id, discard.native_offer_id, NULL AS implicit
     FROM jones_discarded_steer_batches AS discard
     CROSS JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
       AND effect.attempt_count = discard.claim_attempt
     WHERE effect.thread_id = ${threadId}
       AND effect.effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')
     UNION ALL
-    SELECT effect.effect_id, ${unreportedSteer}
+    SELECT effect.effect_id, ${unreportedSteer}, json_extract(effect.payload_json, '$.messageId')
     FROM orchestration_v2_effect_outbox AS effect
     WHERE effect.thread_id = ${threadId} AND ${lostUnreported}
       AND NOT EXISTS (SELECT 1 FROM jones_discarded_steer_batches AS discard
         WHERE discard.effect_id = effect.effect_id AND discard.claim_attempt = effect.attempt_count)`.pipe(
       NodeSqliteClient.readOnly,
     );
-    return new Map(rows.map((row) => [row.effect_id, row.native_offer_id]));
+    // An adapter whose items start completed can still explicitly report a queued
+    // prompt. Never replace that evidence with the no-receipt fallback.
+    return new Map(
+      rows
+        .filter((row) => row.implicit === null || !pending.has(row.implicit))
+        .map((row) => [row.effect_id, row.native_offer_id]),
+    );
   });
 
   const recoveryUnion = available.pipe(
@@ -288,11 +347,11 @@ export type SteerRecoveryCandidate = {
     readonly effect: SteeringEffect;
     readonly resultSequence: number;
   };
+  readonly hold: boolean;
   readonly proof:
     | {
         readonly effect: SteeringEffect;
         readonly resultSequence: number;
-        readonly hold: boolean;
       }
     | undefined;
 };
@@ -320,19 +379,6 @@ export function recoveredSteerPromotions(deliveries: ReadonlyArray<SteerRecovery
   // Undo removals in reverse acceptance order. Later promotions could only
   // record predecessors that earlier promotions had left in the queue.
   return promotions.sort((left, right) => right.resultSequence - left.resultSequence);
-}
-
-/** Whether no read of the steer an item belongs to was reported. A batch is read with its first message. */
-export function offerUnread(
-  effect: OrchestrationEffectV2 | undefined,
-  nativeOfferId: string | undefined,
-  pending: ReadonlySet<MessageId | undefined>,
-) {
-  return (
-    effect !== undefined &&
-    "messageId" in effect.request &&
-    (nativeOfferId === unreportedSteer || pending.has(effect.request.messageId))
-  );
 }
 
 export function indexSteerEffects(effects: ReadonlyArray<OrchestrationEffectV2>) {
@@ -437,6 +483,31 @@ function replacementDroppedSteer(
         replacement.promptDropped === true,
     )
   );
+}
+
+export function steerEvidence(
+  effect: SteeringEffect,
+  nativeOfferId: string | undefined,
+  pending: boolean,
+  turn: OrchestrationV2ProviderTurn | undefined,
+  settlement: OrchestrationV2ProviderSettlement | null | undefined,
+  replacement?: {
+    readonly run: OrchestrationV2Run;
+    readonly records: Pick<OrchestrationV2ThreadProjection, "attempts" | "providerTurns">;
+  },
+): SteerEvidence {
+  if (unclaimedRetiredSteer(effect, replacement?.run)) return "unclaimed";
+  if (nativeOfferId === unreportedSteer) return "unknown";
+  if (hasSteerBatchRestoration(effect) || nativeOfferId === unofferedSteer) return "not-offered";
+  if (!pending) return "read";
+  if (nativeOfferId === unconfirmedSteer || turn?.nativeTurnRef == null) return "unknown";
+  // A pending item from a receipt-reporting adapter predates the send. When
+  // failure cancelled its claim, even a native terminal cannot prove refusal.
+  // For other adapters pending is a provider event, never the initial status.
+  if (nativeOfferId === undefined && effect.status !== "succeeded" && !effect.request.noReadReceipt)
+    return "unknown";
+  if (leavesReadUnknown(effect, nativeOfferId, turn, settlement, replacement)) return "unknown";
+  return nativeOfferId === undefined ? "unread" : "declined";
 }
 
 /**

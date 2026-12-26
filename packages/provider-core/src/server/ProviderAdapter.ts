@@ -971,6 +971,8 @@ export type ProviderAdapterSteerOutcomeCallback = (
 ) => Effect.Effect<void>;
 
 export interface ProviderAdapterSteerInput {
+  /** Positive evidence from the adapter that preparation failed before the provider could receive input. */
+  readonly onPreparationFailure?: () => void;
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly providerThread: OrchestrationV2ProviderThread;

@@ -152,6 +152,7 @@ NodeFS.writeFileSync(output(traceName), "", { flag: "wx", mode: 0o600 });
 let sequence = 0;
 let thread;
 let active;
+let delayedSteer;
 let timer;
 let closing;
 let closeTimer;
@@ -418,6 +419,16 @@ const markerTimer = setInterval(() => {
   try {
     release();
     closeThread();
+    if (delayedSteer) {
+      try {
+        if (read("release-steer") === "SYNTHETIC_RELEASE\n") {
+          write(delayedSteer);
+          delayedSteer = undefined;
+        }
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
   } catch {
     fail();
   }
@@ -786,6 +797,11 @@ const handle = ({ id, method, params = {} }) => {
       return refuse();
     }
     // An error that does not say whether Codex took the message.
+    if (options["--steer"] === "end-then-error") {
+      finish("completed");
+      delayedSteer = { id, error: { code: -32000, message: "Synthetic lost response" } };
+      return;
+    }
     if (options["--steer"] === "error" || options["--steer"] === "error-then-read") {
       write({ id, error: { code: -32000, message: "Synthetic server error" } });
       return options["--steer"] === "error" ? undefined : read();

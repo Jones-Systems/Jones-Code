@@ -17,7 +17,7 @@ import {
   SteerOutcomeUnknown,
   verifyCodexProcessExit,
 } from "./LateSteer.ts";
-import { leavesReadUnknown } from "./SteerRecovery.ts";
+import { decideSteerDelivery, leavesReadUnknown } from "./SteerRecovery.ts";
 
 const binding: ControlAdmission.ControlDispatchBinding = {
   instanceId: "codex-a",
@@ -252,6 +252,31 @@ describe("captured child exit proof", () => {
       yield* Fiber.join(readback);
     }).pipe(Effect.scoped),
   );
+});
+
+describe("steer delivery at turn end", () => {
+  const endings = [
+    "completed",
+    "failed",
+    "continued",
+    "deferred",
+    "stopped",
+    "exited",
+    "restart",
+  ] as const;
+  it.each([
+    ["unclaimed", ["queue", "hold", "queue", "hold", "warn", "hold", "hold"]],
+    ["not-offered", ["queue", "hold", "queue", "hold", "warn", "hold", "hold"]],
+    ["declined", ["queue", "hold", "queue", "hold", "warn", "hold", "hold"]],
+    ["unknown", ["warn", "warn", "warn", "warn", "warn", "warn", "warn"]],
+    ["unread", ["queue", "hold", "queue", "hold", "warn", "hold", "hold"]],
+    ["read", ["read", "read", "read", "read", "read", "read", "read"]],
+  ] as const)("accounts for %s input across every terminal path", (evidence, outcomes) => {
+    assert.deepEqual(
+      endings.map((end) => decideSteerDelivery(evidence, end)),
+      [...outcomes],
+    );
+  });
 });
 
 describe("whether Codex said what it read before a turn ended", () => {

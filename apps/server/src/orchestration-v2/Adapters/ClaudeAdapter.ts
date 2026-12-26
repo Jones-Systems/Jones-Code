@@ -19959,37 +19959,42 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (command !== undefined && hookSkills.has(command)) existing.hasSkillHooks = true;
               yield* existing.query.offer(userMessage, commitOffer);
             }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, Number.POSITIVE_INFINITY));
-            yield* Effect.uninterruptibleMask((restore) =>
-              restore(send).pipe(Effect.tap(() => Effect.sync(commitOffer))),
-            ).pipe(
-              Effect.onError(() =>
-                Effect.gen(function* () {
-                  if (!currentTurn.pendingSteers.has(steerUuid)) return;
-                  const unconfirmed = turnInput.onUnconfirmed;
-                  currentTurn.pendingSteers.delete(steerUuid);
-                  if (offerCommitted && unconfirmed !== undefined && (yield* unconfirmed)) {
-                    // A late report that Claude read it still counts.
-                    (currentTurn.refusedSteers ??= new Map()).set(steerUuid, messageId);
-                    return;
-                  }
-                  // It never entered Claude's input.
-                  if (turnInput.onRefused !== undefined && !offerCommitted)
-                    return yield* turnInput.onRefused(steerUuid);
-                  // A steer Claude did not take was not read; a person's steer shows the failure.
-                  yield* emitSteerStatus(
-                    currentTurn,
-                    messageId,
-                    requeuedIfUnread || unconfirmed !== undefined ? "cancelled" : "completed",
-                  );
-                }),
-              ),
-            );
-            yield* scheduleSteerBackgroundMoves(currentTurn, existing);
-            if (turnInput.onNativeSteerOutcome !== undefined)
-              return "awaiting_native_delivery" as const;
+            // The continuation is the first code that can offer the prompt.
+            return Effect.gen(function* () {
+              yield* Effect.uninterruptibleMask((restore) =>
+                restore(send).pipe(Effect.tap(() => Effect.sync(commitOffer))),
+              ).pipe(
+                Effect.onError(() =>
+                  Effect.gen(function* () {
+                    if (!currentTurn.pendingSteers.has(steerUuid)) return;
+                    const unconfirmed = turnInput.onUnconfirmed;
+                    currentTurn.pendingSteers.delete(steerUuid);
+                    if (offerCommitted && unconfirmed !== undefined && (yield* unconfirmed)) {
+                      // A late report that Claude read it still counts.
+                      (currentTurn.refusedSteers ??= new Map()).set(steerUuid, messageId);
+                      return;
+                    }
+                    // It never entered Claude's input.
+                    if (turnInput.onRefused !== undefined && !offerCommitted)
+                      return yield* turnInput.onRefused(steerUuid);
+                    // A steer Claude did not take was not read; a person's steer shows the failure.
+                    yield* emitSteerStatus(
+                      currentTurn,
+                      messageId,
+                      requeuedIfUnread || unconfirmed !== undefined ? "cancelled" : "completed",
+                    );
+                  }),
+                ),
+              );
+              yield* scheduleSteerBackgroundMoves(currentTurn, existing);
+              if (turnInput.onNativeSteerOutcome !== undefined)
+                return "awaiting_native_delivery" as const;
+            });
           },
           (effect, turnInput) =>
             effect.pipe(
+              Effect.tapError(() => Effect.sync(() => turnInput.onPreparationFailure?.())),
+              Effect.flatten,
               Effect.scoped,
               Effect.mapError((cause) =>
                 cause._tag === "ProviderAdapterSteerDeclinedError"

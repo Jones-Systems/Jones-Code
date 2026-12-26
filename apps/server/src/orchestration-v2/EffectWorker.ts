@@ -171,6 +171,7 @@ export interface OrchestrationEffectExecutorV2Shape {
     effect: EffectOutbox.OrchestrationEffectV2,
     options?: {
       readonly willRetry: boolean;
+      readonly pendingSteerRefusals?: EffectOutbox.EffectOutboxV2Shape["pendingSteerRefusals"];
       readonly launchSlot?: LaunchSlot;
       readonly retainSteerBatchRestoration?: Effect.Effect<
         void,
@@ -810,6 +811,7 @@ export const layerExecutor: Layer.Layer<
               // and the effect stays unsettled until the refusal is saved.
               let unsavedRefusal: Fiber.Fiber<void, SteerDeliveryReceiptError> | undefined;
               const saveRefusal = (nativeOfferId: string) => {
+                const release = options?.pendingSteerRefusals?.remember(effect, nativeOfferId);
                 const save =
                   discardedSteerBatches?.record(effect, nativeOfferId).pipe(Effect.asVoid) ??
                   Effect.void;
@@ -827,12 +829,18 @@ export const layerExecutor: Layer.Layer<
                           Effect.mapError(
                             (error) => new SteerDeliveryReceiptError({ cause: error }),
                           ),
+                          Effect.ensuring(Effect.sync(() => release?.())),
                           Effect.forkIn(wakeSettlementScope),
                         ),
                       ),
                       Effect.tap((fiber) => Effect.sync(() => (unsavedRefusal = fiber))),
                       Effect.asVoid,
                     ),
+                  ),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      if (unsavedRefusal === undefined) release?.();
+                    }),
                   ),
                 );
               };
@@ -942,13 +950,15 @@ export const layerExecutor: Layer.Layer<
                         yield* reconcileUnconfirmed;
                         return yield* new SteerDeliveryReceiptError({ cause: error });
                       }
+                      const steerFailure = findSteerFailure(error);
                       const steerDeclined =
-                        "steerDeclined" in error && error.steerDeclined === true;
+                        ("steerDeclined" in error && error.steerDeclined === true) ||
+                        (steerMessage?.notification === undefined &&
+                          steerFailure?._tag === "SteerNotDispatched");
                       if (steerDeclined && request.type === "provider-turn.steer" && !delegatedWake)
                         yield* saveRefusal(unofferedSteer).pipe(Effect.andThen(refusalSaved));
                       const turnCompleted =
                         "turnCompleted" in error && error.turnCompleted === true;
-                      const steerFailure = findSteerFailure(error);
                       if (delegatedWake) {
                         if (
                           steerDeclined ||
@@ -994,6 +1004,7 @@ export const layerExecutor: Layer.Layer<
                       }
                       // Nothing was sent, and nothing else puts a batch back.
                       if (
+                        !steerDeclined &&
                         steerFailure !== undefined &&
                         (steerFailure._tag === "SteerOutcomeUnknown" ||
                           request.type === "provider-turn.steer")
@@ -1946,6 +1957,7 @@ export const layerWithOptions = (
               const execution = executor
                 .execute(effect, {
                   willRetry: !singleAttempt && effect.attemptCount < maxAttempts,
+                  pendingSteerRefusals: outbox.pendingSteerRefusals,
                   ...(slot && { launchSlot: slot }),
                   ...(effect.request.type === "provider-turn.steer-batch"
                     ? {

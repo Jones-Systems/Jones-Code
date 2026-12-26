@@ -384,6 +384,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
       readonly creationSource?: ProviderAdapter.ProviderAdapterTurnMessage["creationSource"];
       readonly scheduledTaskId?: ScheduledTaskId;
       readonly requeuedIfUnread?: boolean;
+      readonly onPreparationFailure?: () => void;
       readonly onUnconfirmed?: Effect.Effect<boolean>;
     } = {},
   ) =>
@@ -396,6 +397,9 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
         nativeTurnId: `turn:${turn.attemptId}`,
       }),
       ...(opts.requeuedIfUnread === undefined ? {} : { requeuedIfUnread: opts.requeuedIfUnread }),
+      ...(opts.onPreparationFailure === undefined
+        ? {}
+        : { onPreparationFailure: opts.onPreparationFailure }),
       ...(opts.onUnconfirmed === undefined ? {} : { onUnconfirmed: opts.onUnconfirmed }),
       message: {
         createdBy: "user",
@@ -4339,6 +4343,24 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
 });
 
 describe("ClaudeAdapter skills, steering & model/selection updates", () => {
+  it.effect("reports a steer that failed validation before Claude had a live query", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const turn = yield* h.buildTurnInput("not running");
+      let preparationFailures = 0;
+      const error = yield* h
+        .steerTurn(turn, "follow-up", {
+          onPreparationFailure: () => {
+            preparationFailures++;
+          },
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterSteerRunError");
+      assert.equal(preparationFailures, 1);
+      assert.isEmpty(h.claude.offers());
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("carries earlier user-only skill instructions on sends with attachments", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

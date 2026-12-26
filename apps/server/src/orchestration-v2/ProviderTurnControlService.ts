@@ -789,8 +789,12 @@ export const layer: Layer.Layer<
               ingressProvenance: Option.getOrUndefined(ingressProvenance),
             }));
           const reportsReads = loaded.session.value.reportsSteerAcceptance === true;
+          let preparationFailed = false;
           return yield* loaded.session.value
             .steerTurn({
+              onPreparationFailure: () => {
+                preparationFailed = true;
+              },
               threadId: input.threadId,
               runId: run.id,
               providerThread: loaded.providerThread,
@@ -847,6 +851,18 @@ export const layer: Layer.Layer<
               Effect.catch((cause) =>
                 Effect.gen(function* () {
                   if (isProviderTurnControlError(cause)) return yield* cause;
+                  if (
+                    preparationFailed &&
+                    message.notification === undefined &&
+                    ownership === undefined
+                  )
+                    return yield* new ProviderTurnControlError({
+                      threadId: input.threadId,
+                      operation: "steer",
+                      providerTurnId: input.providerTurnId,
+                      steerDeclined: true,
+                      cause,
+                    });
                   // A provider can accept a steer and lose its reply. Only an explicit
                   // decline or a typed pre-dispatch failure proves it was never sent.
                   const steerFailure = findSteerFailure(cause);

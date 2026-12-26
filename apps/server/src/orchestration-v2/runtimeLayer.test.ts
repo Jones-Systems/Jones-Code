@@ -1796,6 +1796,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const threadId = ThreadId.make("runtime-delivery-intent");
+      // This fixture supplies provider events without running a worker. A steer left
+      // unclaimed now correctly starts its own run, so settle the simulated calls too.
+      const delivered = Effect.fnUntraced(function* (
+        type: "provider-turn.start" | "provider-turn.steer",
+      ) {
+        const workerId = "delivery-intent";
+        const claim = Option.getOrThrow(yield* outbox.claimNext({ workerId, lane: "turns" }));
+        assert.equal(claim.threadId, threadId);
+        assert.equal(claim.request.type, type);
+        assert.isTrue(yield* outbox.succeed({ effectId: claim.id, workerId, claim }));
+      });
       yield* orchestrator.dispatch({
         type: "thread.create",
         createdBy: "user",
@@ -1821,6 +1832,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         attachments: [],
         dispatchMode: { type: "start_immediately" },
       });
+      yield* delivered("provider-turn.start");
       const initial = yield* orchestrator.getThreadProjection(threadId);
       const run = initial.runs[0]!;
       const providerThread = initial.providerThreads[0]!;
@@ -1920,6 +1932,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         ],
       );
 
+      yield* delivered("provider-turn.steer");
       yield* eventSink.write({
         commandId: CommandId.make("runtime-delivery-intent-completed"),
         events: [
@@ -1963,7 +1976,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         (yield* outbox.listByCommandId(nextCommandId)).map((effect) => effect.request.type),
         ["provider-turn.start"],
       );
-    }),
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   // regression: #37412 one thread's busy lock held up every other thread's run-end reaction

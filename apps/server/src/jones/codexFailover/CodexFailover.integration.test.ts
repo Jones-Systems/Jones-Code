@@ -9,6 +9,8 @@ import {
   CommandId,
   RuntimeRequestId,
   MessageId,
+  NodeId,
+  ProviderThreadId,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -31,7 +33,9 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -1451,6 +1455,74 @@ describe("a steer Codex never confirms", () => {
   const moved = (projection: OrchestrationV2ThreadProjection) =>
     isIdle(projection) && projection.runs.at(-1)?.status === "completed";
 
+  it.live.each(["late", "blocked"] as const)(
+    "does not replay a steer when a usage limit cancels the claim before its %s answer",
+    (answer) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(
+          "cancelled-" + answer,
+          {
+            A:
+              "--hold-marker SYNTHETIC_ORIGINAL --steer " +
+              (answer === "late" ? "end-then-error" : "error"),
+          },
+          ["A", "C"],
+        );
+        const writeBlocked = yield* Deferred.make<void>();
+        const observeWrite = Logger.make(({ message }) => {
+          if (Array.isArray(message) && message.includes("Retrying unconfirmed steer persistence"))
+            Deferred.doneUnsafe(writeBlocked, Effect.void);
+        });
+        yield* server
+          .run(
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              if (answer === "blocked")
+                yield* sql`CREATE TEMP TRIGGER block_uncertain BEFORE INSERT ON jones_discarded_steer_batches
+            BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`;
+              yield* send("SYNTHETIC_ORIGINAL");
+              const { run, nativeTurnId } = yield* awaitHeldOn("A");
+              const sink = yield* Sink.EventSinkV2;
+              const ended = yield* sink.stream({ threadId }).pipe(
+                Stream.filter(
+                  ({ event }) =>
+                    event.type === "run.updated" &&
+                    event.payload.id === run.id &&
+                    event.payload.status === "failed",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+                Effect.forkScoped,
+              );
+              yield* send("SYNTHETIC_STEER", {
+                dispatchMode: { type: "steer_active", targetRunId: run.id },
+              });
+              if (answer === "blocked") {
+                yield* Deferred.await(writeBlocked).pipe(Effect.timeout("10 seconds"));
+                yield* server.release(nativeTurnId);
+              }
+              yield* Fiber.join(ended).pipe(Effect.timeout("10 seconds"));
+              if (answer === "late") yield* server.release("steer");
+              const after = yield* awaitThread(
+                (p) =>
+                  moved(p) &&
+                  p.runs.some((r) => r.modelSelection.instanceId === selectionOn("C").instanceId),
+              );
+              if (answer === "blocked") yield* sql`DROP TRIGGER block_uncertain`;
+              assert.deepEqual(
+                fate(after, "SYNTHETIC_STEER"),
+                unclear,
+                JSON.stringify(describeRuns(after)),
+              );
+            }).pipe(Effect.scoped),
+          )
+          .pipe(Effect.provide(Logger.layer([observeWrite])));
+        assert.deepEqual(fate(yield* server.run(awaitThread(isIdle)), "SYNTHETIC_STEER"), unclear);
+        assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+      }).pipe(provideFailoverTest),
+  );
+
   it.live("is shown as uncertain after an error that does not say if Codex took it", () =>
     Effect.gen(function* () {
       const server = yield* makeServer("steer-error", { A: "--hold --steer error" });
@@ -1561,6 +1633,76 @@ describe("messages waiting when Codex moves to another account", () => {
       });
       yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
     });
+
+  it.live("shows a held queue when missing native child evidence defers failover", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("deferred-queue", { B: "--hold" });
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { run, nativeTurnId } = yield* awaitHeldOn("B");
+          yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
+          const sink = yield* Sink.EventSinkV2;
+          const now = yield* DateTime.now;
+          const driver = CodexAdapterSupport.CODEX_DRIVER_KIND;
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make("missing-native"),
+                type: "subagent.updated",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  id: NodeId.make("missing-native"),
+                  threadId,
+                  runId: run.id,
+                  parentNodeId: run.rootNodeId!,
+                  origin: "provider_native",
+                  createdBy: "agent",
+                  driver,
+                  providerInstanceId: run.providerInstanceId,
+                  providerThreadId: ProviderThreadId.make("missing-provider"),
+                  childThreadId: ThreadId.make("missing-child"),
+                  nativeTaskRef: { driver, nativeId: "native-child", strength: "strong" },
+                  prompt: "child",
+                  title: "child",
+                  model: run.modelSelection.model,
+                  status: "completed",
+                  result: null,
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
+          });
+          yield* server.release(nativeTurnId);
+          yield* awaitThread((p) => p.runs.some((r) => r.id === run.id && r.status === "failed"));
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          yield* orchestrator.resumeQueuedRuns;
+          const sql = yield* SqlClient.SqlClient;
+          const states = yield* sql`SELECT d.state, d.decision FROM jones_codex_failover_decisions d
+          JOIN jones_codex_failover_evidence e USING(provider_turn_id) WHERE e.run_id = ${run.id}`;
+          assert.deepEqual(
+            states.map((s) => s.state),
+            ["deferred"],
+            JSON.stringify(states),
+          );
+          const after = yield* orchestrator.getThreadProjection(threadId);
+          assert.isTrue(
+            runOf(after, "SYNTHETIC_BEHIND")?.queueHeld,
+            JSON.stringify(describeRuns(after)),
+          );
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            threadId,
+            commandId: CommandId.make("resume"),
+          });
+          yield* awaitThread((p) => runOf(p, "SYNTHETIC_BEHIND")?.status !== "queued");
+        }),
+      );
+    }).pipe(provideFailoverTest),
+  );
 
   it.live.each(["continue", "Stop, restart and Send now"] as const)(
     "a queued cancellation reacts after a 503 and before failover (%s)",

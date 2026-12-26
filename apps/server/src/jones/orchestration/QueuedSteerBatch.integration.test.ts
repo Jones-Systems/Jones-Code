@@ -88,6 +88,7 @@ const failedOffers = [
   "process loss during batch write",
   "never reports",
   "not offered",
+  "single not offered",
   "refused",
   "unconfirmed",
   "write fails",
@@ -241,20 +242,19 @@ const makeQueuedProviderFixture = ({
                   yield* Deferred.succeed(preparing, undefined);
                   yield* Deferred.await(prepared);
                 }
-                if (
-                  failSteer === "turn ends before offer" ||
-                  failSteer === "validation before offer"
-                )
+                if (failSteer === "turn ends before offer")
                   return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                     driver,
                     providerThreadId: turn.providerThread.id,
                     providerTurnId: turn.providerTurnId,
                   });
                 if (failSteer === "accepted after the turn ended") return;
+                if (failSteer === "validation before offer") turn.onPreparationFailure?.();
                 if (
                   reportsReads &&
+                  failSteer !== "validation before offer" &&
                   !failSteer?.endsWith("lost response without offer callback") &&
-                  failSteer !== "not offered"
+                  !failSteer?.endsWith("not offered")
                 ) {
                   yield* Queue.offer(events, {
                     type: "steer.updated",
@@ -282,10 +282,9 @@ const makeQueuedProviderFixture = ({
                     driver,
                     providerThreadId: turn.providerThread.id,
                     providerTurnId: turn.providerTurnId,
-                    cause:
-                      failSteer === "not offered"
-                        ? new SteerNotDispatched({ instanceId })
-                        : "synthetic failure",
+                    cause: failSteer.endsWith("not offered")
+                      ? new SteerNotDispatched({ instanceId })
+                      : "synthetic failure",
                   });
                 if (declineSteer)
                   return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
@@ -2070,6 +2069,33 @@ it.effect.each(batchScenarios)(
     ),
 );
 
+it.effect("warns the user when Pi clears a queued steer at Stop", () => {
+  const thread = Thread.ref("pi-dropped-steer");
+  const pi = Story.make({ name: "pi-dropped-steer", providers: { pi: {} } });
+  return pi(
+    Story.runningTurn(thread, "first"),
+    Story.when(Thread.steer(thread, "review the receipt")),
+    Story.call(Provider.steerTurn, { threadId: thread }),
+    Story.succeed(Provider.steerTurn),
+    Story.emit(Provider.steerUpdated(thread, { status: "pending" })),
+    Story.when(Thread.stop(thread)),
+    Story.call(Provider.interruptTurn, { threadId: thread }),
+    Story.succeed(Provider.interruptTurn),
+    Story.emit(Provider.steerUpdated(thread, { status: "cancelled" })),
+    Story.emit(Provider.turnCompleted(thread)),
+    Story.projection(thread, (projection) => {
+      const notices = projection.turnItems.flatMap((item) =>
+        item.type === "system_notice" && item.title === "Steer delivery not confirmed"
+          ? [item.message]
+          : [],
+      );
+      assert.lengthOf(notices, 1);
+      assert.include(notices[0]!, "review the receipt");
+      assert.isEmpty(queuedRunsInDeliveryOrder(projection));
+    }),
+  );
+});
+
 it.effect(
   "holds the queue but never replays an accepted steer when the Codex stream ends without a terminal",
   () => {
@@ -2122,7 +2148,9 @@ it.effect.each([
   ["codex", "failed"],
   ["codex", "watch sync"],
   ["pi", "completed"],
+  ["pi", "restart during recovery"],
   ["pi", "failed"],
+  ["pi", "Stop"],
 ] as const)("settles two automatic steers after the first fails (%s, %s)", ([driverName, end]) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2259,14 +2287,25 @@ it.effect.each([
           );
         }
         const failed = end === "failed";
-        const status = failed ? "failed" : "completed";
-        const decision = yield* until(
-          (e) =>
-            (e.type === "run.updated" || e.type === "run.created") &&
-            e.payload.userMessageId === second[0] &&
-            (e.payload.status === "starting" || e.payload.queueHeld === true),
+        const stopped = end === "Stop";
+        const status = failed ? "failed" : stopped ? "interrupted" : "completed";
+        const decision = yield* until((e) =>
+          stopped
+            ? e.type === "turn-item.updated" && e.payload.type === "system_notice"
+            : (e.type === "run.updated" || e.type === "run.created") &&
+              e.payload.userMessageId === second[0] &&
+              (e.payload.status === "starting" || e.payload.queueHeld === true),
         );
         const ended = yield* until((e) => e.type === "run.updated" && e.payload.status === status);
+        if (stopped) {
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop"),
+            threadId,
+            runId: run.id,
+            holdQueue: true,
+          });
+        }
         yield* emitForThread(threadId, {
           type: "turn.terminal",
           driver,
@@ -2287,8 +2326,15 @@ it.effect.each([
                 evidenceKind: "provider_result" as const,
                 failureItemOrdinal: 99,
               }
-            : { status: "completed" as const, failure: null }),
+            : stopped
+              ? {
+                  status: "interrupted" as const,
+                  failure: null,
+                  evidenceKind: "attributed_abort" as const,
+                }
+              : { status: "completed" as const, failure: null }),
         });
+        if (stopped) yield* worker.drain();
         yield* Fiber.join(ended);
         // Finish the checkpoint while the live watch still precedes the run-end reaction.
         yield* worker.drain();
@@ -2305,7 +2351,35 @@ it.effect.each([
           yield* Deferred.succeed(release, undefined);
         }
         yield* Fiber.join(decision);
+        // The recovered message owns the next run before its provider starts.
+        // A composer send in this window must also survive and keep its place.
+        const restart = end === "restart during recovery";
+        if (restart) {
+          const recovering = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(
+            recovering.runs.find((r) => r.status === "starting")?.userMessageId,
+            "second",
+          );
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("send:restart"),
+            threadId,
+            messageId: MessageId.make("restart"),
+            text: "restart",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+            dispatchMode: { type: "start_immediately" },
+            deliveryIntent: "restart",
+          });
+        }
+        const recoveredRunning = restart
+          ? yield* until(
+              (e) => e.type === "provider-turn.updated" && e.payload.status === "running",
+            )
+          : undefined;
         yield* worker.drain();
+        if (recoveredRunning) yield* Fiber.join(recoveredRunning);
         const after = yield* orchestrator.getThreadProjection(threadId);
         const queued = queuedRunsInDeliveryOrder(after);
         assert.deepEqual(yield* effects, [
@@ -2315,12 +2389,12 @@ it.effect.each([
         assert.lengthOf(steered, 1);
         assert.deepEqual(
           started.map((row) => row.message.text),
-          failed ? ["host"] : ["host", "second"],
+          failed || stopped ? ["host"] : ["host", "second"],
           JSON.stringify(after.runs),
         );
         assert.deepEqual(
           queued.map((row) => [row.userMessageId, row.queueHeld === true]),
-          (failed ? second : second.slice(1)).map((id) => [id, failed]),
+          (failed ? second : restart ? ["restart"] : second.slice(1)).map((id) => [id, failed]),
           JSON.stringify(after.runs),
         );
         const notices = after.turnItems.flatMap((item) =>
@@ -2328,9 +2402,50 @@ it.effect.each([
             ? [item.message]
             : [],
         );
-        assert.lengthOf(notices, first.length);
-        for (const id of first)
+        const uncertain = stopped ? [...first, ...second] : first;
+        assert.lengthOf(notices, uncertain.length);
+        for (const id of uncertain)
           assert.isTrue(notices.some((message) => message.includes('"' + id + '"')));
+        if (restart) {
+          const recovered = after.runs.find(
+            (r) => r.userMessageId === "second" && r.status === "running",
+          )!;
+          const active = after.providerTurns.find(
+            (t) => t.runAttemptId === recovered.activeAttemptId,
+          )!;
+          const finished = yield* until(
+            (e) =>
+              e.type === "run.updated" &&
+              e.payload.id === recovered.id &&
+              e.payload.status === "completed",
+          );
+          const next = yield* until(
+            (e) =>
+              e.type === "run.updated" &&
+              e.payload.userMessageId === "restart" &&
+              e.payload.status === "starting",
+          );
+          yield* emitForThread(threadId, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: active.providerThreadId,
+            providerTurnId: active.id,
+            providerTurn: { ...active, status: "completed", completedAt: yield* DateTime.now },
+            runOrdinal: recovered.ordinal,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(finished);
+          yield* worker.drain();
+          yield* Fiber.join(next);
+          yield* worker.drain();
+          assert.deepEqual(
+            started.map((row) => row.message.text),
+            ["host", "second", "restart"],
+          );
+          assert.lengthOf(steered, 1);
+        }
       }).pipe(
         Effect.provide(
           ProviderReplayHarness.layerWithRegistryAndServices(
@@ -2420,6 +2535,7 @@ it.effect.each(failedOffers)(
           const single =
             restartSingle ||
             failSteer === "single" ||
+            failSteer === "single not offered" ||
             failSteer === "single lost response without offer callback" ||
             failSteer === "process loss during single write";
           const members = (single ? ["one"] : ["one", "two"]).map((id) => MessageId.make(id));
@@ -2727,7 +2843,7 @@ it.effect.each(failedOffers)(
                 ),
               ),
             },
-            failSteer === "not offered" ||
+            failSteer.endsWith("not offered") ||
               failSteer === "refused" ||
               unclaimed ||
               failSteer === "turn ends before offer" ||

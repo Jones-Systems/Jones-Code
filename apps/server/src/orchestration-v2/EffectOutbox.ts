@@ -12,6 +12,7 @@ import { sameOperationRequest } from "../jones/workspaceLifecycle/NativeOperatio
 import {
   pendingSteerBatchRestoration,
   makeDiscardedSteerBatchStore,
+  pendingSteerRefusals,
   processLossCancellation,
   recordedSteerBatchRestoration,
   endedTurnCancellation,
@@ -204,6 +205,7 @@ export interface ClaimOptions {
 }
 
 export interface EffectOutboxV2Shape {
+  readonly pendingSteerRefusals?: ReturnType<typeof pendingSteerRefusals>;
   readonly awaitAvailable: (lane: EffectLane) => Effect.Effect<void>;
   /** Wakes up to `count` idle workers in each given lane (every lane by default). */
   readonly notifyAvailable: (
@@ -697,6 +699,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       );
 
     const service: EffectOutboxV2Shape = {
+      pendingSteerRefusals: pendingSteerRefusals(),
       enqueue: (effects) =>
         enqueueEffects(effects).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
       get: (effectId) =>
