@@ -771,7 +771,20 @@ function runNativeCompare(comparison) {
   const mockGitHub = `
     gh() {
       [[ "$1" == api && "$2" == repos/fixture/repository/compare/main...fixture && "$3" == --jq ]] || return 1
-      jq -r "$4" <<< "$COMPARISON_FOR_TEST"
+      if command -v jq >/dev/null 2>&1; then
+        jq -r "$4" <<< "$COMPARISON_FOR_TEST"
+        return $?
+      fi
+      "$NODE_FOR_TEST" -e '
+        const expected = "if (.files | type) == \\"array\\" then .files[] | [.filename, (.previous_filename // empty)] | @tsv else error(\\"Expected a comparison files array\\") end";
+        if (process.argv[1] !== expected) process.exit(2);
+        const data = JSON.parse(process.env.COMPARISON_FOR_TEST);
+        if (!Array.isArray(data.files)) process.exit(5);
+        for (const f of data.files) {
+          const cols = f.previous_filename ? [f.filename, f.previous_filename] : [f.filename];
+          process.stdout.write(cols.join("\\t") + "\\n");
+        }
+      ' "$4"
     }
   `;
   const scratch = mkdtempSync(join(tmpdir(), "jones-native-gate-"));
@@ -782,6 +795,7 @@ function runNativeCompare(comparison) {
       env: {
         ...process.env,
         COMPARISON_FOR_TEST: JSON.stringify(comparison),
+        NODE_FOR_TEST: process.execPath,
         DEFAULT_BRANCH: "main",
         EVENT_NAME: "workflow_dispatch",
         FORCE_NATIVE: "false",
