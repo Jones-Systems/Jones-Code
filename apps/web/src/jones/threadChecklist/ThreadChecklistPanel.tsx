@@ -489,11 +489,8 @@ export function ThreadChecklistPanelView(props: {
       ? items.find((item) => item.id === edit.itemId && item.createdAt === edit.createdAt)
       : undefined;
   const activeEdit = editedItem ? edit : null;
-  // A capability change can switch subscriptions. Only a snapshot can confirm deletion.
-  const awaitingSnapshot =
-    checklist === null &&
-    (!state.capabilityKnown || state.loading || state.reconnecting || state.failed);
-  if (edit && !editedItem && !awaitingSnapshot) setEdit(null);
+  // Access and capability changes can leave the list empty until the next live snapshot.
+  if (edit && !editedItem && state.hasLiveSnapshot) setEdit(null);
 
   if (!state.capabilityKnown) {
     return (

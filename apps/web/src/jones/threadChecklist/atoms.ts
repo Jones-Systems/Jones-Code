@@ -39,6 +39,7 @@ export interface ThreadChecklistViewState {
   /** The server keeps several named checklists per thread and accepts `checklistId`. */
   readonly multipleSupported: boolean;
   readonly enhancedSupported: boolean;
+  readonly hasLiveSnapshot: boolean;
   readonly loading: boolean;
   readonly failed: boolean;
   readonly reconnecting: boolean;
@@ -102,6 +103,7 @@ export function useThreadChecklist(
     supported,
     multipleSupported,
     enhancedSupported,
+    hasLiveSnapshot: subscribed && connected && state?.status === "live",
     loading,
     failed,
     reconnecting,

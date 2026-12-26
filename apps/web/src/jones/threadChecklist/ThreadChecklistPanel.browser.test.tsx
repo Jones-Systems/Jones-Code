@@ -107,6 +107,7 @@ const viewState = (
   supported: true,
   multipleSupported: true,
   enhancedSupported: true,
+  hasLiveSnapshot: true,
   loading: false,
   failed: false,
   reconnecting: false,
@@ -482,6 +483,37 @@ describe("ThreadChecklist web components", () => {
     });
   });
 
+  it("preserves an unsaved edit while read access recovers on reconnect", async () => {
+    const onUpdateItem = vi.fn(async () => true);
+    const item = makeItem("a", "Review", "open", null, 0);
+    const panel = (state: ThreadChecklistViewState) => (
+      <ThreadChecklistPanelView
+        state={state}
+        callbacks={noopCallbacks({ onUpdateItem })}
+        selectedChecklistId={null}
+        onSelectChecklist={() => {}}
+      />
+    );
+    await using screen = await render(panel(viewState([makeChecklist("qa", "QA", [item])])));
+    await screen.getByRole("button", { name: "Edit item" }).click();
+    const details = screen.getByRole("textbox", { name: "Details" });
+    await userEvent.fill(details, "Unsaved details");
+
+    await screen.rerender(
+      panel(viewState([], { hasLiveSnapshot: false, noAccess: true, canEdit: false })),
+    );
+    await expect.element(screen.getByText("No access")).toBeVisible();
+    expect(details.all()).toHaveLength(0);
+    await screen.rerender(panel(viewState([makeChecklist("qa", "QA", [{ ...item }])])));
+    await expect.element(details).toHaveValue("Unsaved details");
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    expect(onUpdateItem).toHaveBeenCalledExactlyOnceWith({
+      checklistId: "qa",
+      itemId: "a",
+      details: "Unsaved details",
+    });
+  });
+
   it("discards a deleted item's draft even when its ID is reused between snapshots", async () => {
     const onUpdateItem = vi.fn(async () => true);
     const panel = (...items: ThreadChecklistItem[]) => (
@@ -524,7 +556,11 @@ describe("ThreadChecklist web components", () => {
     ]);
     const panel = (enhancedSupported: boolean, loading = false) => (
       <ThreadChecklistPanelView
-        state={viewState(loading ? [] : [list], { enhancedSupported, loading })}
+        state={viewState(loading ? [] : [list], {
+          enhancedSupported,
+          loading,
+          hasLiveSnapshot: !loading,
+        })}
         callbacks={noopCallbacks({ onUpdateItem })}
         selectedChecklistId={null}
         onSelectChecklist={() => {}}
@@ -968,7 +1004,11 @@ describe("ThreadChecklist web components", () => {
     await using reconnectingScreen = await render(
       <div className="h-[640px] w-[380px]">
         <ThreadChecklistPanelView
-          state={viewState([checklist], { reconnecting: true, canEdit: false })}
+          state={viewState([checklist], {
+            hasLiveSnapshot: false,
+            reconnecting: true,
+            canEdit: false,
+          })}
           callbacks={noopCallbacks()}
           selectedChecklistId={null}
           onSelectChecklist={() => {}}
@@ -984,7 +1024,7 @@ describe("ThreadChecklist web components", () => {
     await using noAccessScreen = await render(
       <div className="h-[640px] w-[380px]">
         <ThreadChecklistPanelView
-          state={viewState([], { noAccess: true, canEdit: false })}
+          state={viewState([], { hasLiveSnapshot: false, noAccess: true, canEdit: false })}
           callbacks={noopCallbacks()}
           selectedChecklistId={null}
           onSelectChecklist={() => {}}
