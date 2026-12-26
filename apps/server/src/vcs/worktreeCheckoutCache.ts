@@ -677,9 +677,11 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       if (target === null || (yield* fileSystem.exists(target.indexHook))) return null;
       const worktreeFingerprint = yield* fingerprint(worktreePath, target.commonDir);
       if (worktreeFingerprint === null) return null;
-      const prepared = input.prepared === undefined ? null : yield* input.prepared;
-      const isPrepared = (entry: CacheEntry) => entry.directory === prepared?.entry.directory;
       const compatible = entries.filter((entry) => entry.fingerprint === worktreeFingerprint);
+      const managed = input.managed;
+      const prepared =
+        managed !== undefined || input.prepared === undefined ? null : yield* input.prepared;
+      const isPrepared = (entry: CacheEntry) => entry.directory === prepared?.entry.directory;
       const closest = yield* closestEntry(
         worktreePath,
         [...compatible.filter(isPrepared), ...compatible.filter((entry) => !isPrepared(entry))],
@@ -687,30 +689,64 @@ export const makeWorktreeCheckoutCache = Effect.fn("WorktreeCheckoutCache.make")
       );
       if (closest === null) return null;
       const { entry: base, changes } = closest;
-      yield* Effect.all([touch(base.directory), touch(requested.bucket)], { discard: true });
-      const staged = isPrepared(base)
-        ? prepared
-        : yield* Effect.acquireRelease(
-            stage(base),
-            (own) => (own === null ? Effect.void : inBackground(discard(own.directory))),
-            { interruptible: true },
-          );
-      if (staged === null) return null;
-      if (input.managed) yield* input.managed.verifyCreated;
-      yield* place(staged, worktreePath);
-      // A tracked hooks folder only exists once the files do; Git would have run this hook.
-      if (yield* fileSystem.exists(target.indexHook)) return null;
-      if (input.managed) yield* input.managed.verifyCreated;
+      let populated: {
+        readonly paths: ReadonlyArray<string>;
+        readonly stats: ReadonlyArray<IndexEntryStat | undefined>;
+      };
+      if (managed !== undefined) {
+        // Managed worktrees track the checkout folder's inode; clone in place rather than renaming over it.
+        if (!(yield* directoriesUnchanged(base))) return yield* reject(base);
+        yield* Effect.all([touch(base.directory), touch(requested.bucket)], { discard: true });
+        const files = path.join(base.directory, "files");
+        yield* managed.verifyCreated;
+        // The worktree folder already holds Git's `.git` file, so its entries are cloned one by one.
+        yield* Effect.forEach(
+          yield* fileSystem.readDirectory(files),
+          (name) =>
+            clone(path.join(files, name), path.join(worktreePath, name)).pipe(
+              // Interrupting the wait cannot prove a native clone stopped writing.
+              Effect.onInterrupt(() => managed.preserve),
+            ),
+          { discard: true },
+        );
+        // Checked again: a file added during the clone would otherwise come along unnoticed.
+        if (!(yield* directoriesUnchanged(base))) return yield* reject(base);
+        // A tracked hooks folder only exists once the files do; Git would have run this hook.
+        if (yield* fileSystem.exists(target.indexHook)) return null;
+        yield* managed.verifyCreated;
+        const restated = yield* restate({
+          source: path.join(base.directory, "index"),
+          root: worktreePath,
+          verify: true,
+        });
+        if (restated === null) return yield* reject(base);
+        yield* writeIndex(path.join(yield* gitDirOf(worktreePath), "index"), restated.index);
+        populated = restated;
+      } else {
+        yield* Effect.all([touch(base.directory), touch(requested.bucket)], { discard: true });
+        const staged = isPrepared(base)
+          ? prepared
+          : yield* Effect.acquireRelease(
+              stage(base),
+              (own) => (own === null ? Effect.void : inBackground(discard(own.directory))),
+              { interruptible: true },
+            );
+        if (staged === null) return null;
+        yield* place(staged, worktreePath);
+        // A tracked hooks folder only exists once the files do; Git would have run this hook.
+        if (yield* fileSystem.exists(target.indexHook)) return null;
+        populated = staged;
+      }
       if (changes === null) return { commit: target.commit, wroteFiles: false };
       if (changes.added.length > 0) {
         // On a case-insensitive volume an added path can land on a file the cached tree kept.
         const deleted = new Set(changes.deleted);
-        const kept = staged.paths.filter((file) => !deleted.has(file));
+        const kept = populated.paths.filter((file) => !deleted.has(file));
         const names = new Set(kept.map((file) => foldCase(file)));
         // A new folder whose name differs only in case would keep the cached spelling.
         const keptFolders = parentDirectories(kept);
-        for (const [index, file] of staged.paths.entries()) {
-          if (staged.stats[index]?.kind === "directory" && !deleted.has(file))
+        for (const [index, file] of populated.paths.entries()) {
+          if (populated.stats[index]?.kind === "directory" && !deleted.has(file))
             keptFolders.add(file);
         }
         const spellings = new Map(

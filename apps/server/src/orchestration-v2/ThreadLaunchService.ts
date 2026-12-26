@@ -1342,14 +1342,6 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           yield* setupTracker.stageStatus(threadId, "fetch", shouldFetch ? "running" : "skipped");
         }
         let fetchedBase = false;
-        // Closed once the worktree exists: the setup script this waits for can run for minutes.
-        const checkoutScope = yield* Scope.fork(yield* Effect.scope);
-        const preparedCheckout =
-          remote !== null && taskPlan === null
-            ? yield* git
-                .prepareWorktreeCheckout(project.workspaceRoot, requestedBaseRef)
-                .pipe(Scope.provide(checkoutScope))
-            : undefined;
         if (remote !== null) {
           const remoteBase = yield* git
             .fetchWorktreeBaseCommit({
@@ -1489,7 +1481,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
               baseRefName,
               path: null,
             },
-            { progress, preparedCheckout },
+            { progress },
           ).pipe(
             Effect.catchIf(
               (error) => error.reason === "ref_not_found",
@@ -1542,7 +1534,6 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
           if (created.taskFolder.projectIsWorktree && !created.laidOutByProject)
             provenanceBaseRef = baseRefName;
         }
-        yield* Scope.close(checkoutScope, Exit.void);
         createdWorktreePath = worktreePath;
         createdBranch = branch;
         yield* setupTracker.update(threadId, (snapshot) => ({
@@ -2326,15 +2317,20 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       // A replay can carry an earlier retry's receipt while the same run is preparing again.
       if (!(yield* isPreparing(threadId, runId, input.retryStartedAt))) return;
       if (afterSequence === undefined) return yield* preparingWorkspace;
-      // Only the first status after "preparing" counts: a Stop after the run is released ends
-      // the turn, not the background setup script its worktree still needs.
+      // For ordinary launches only the first status after "preparing" counts: a Stop after the run
+      // is released ends the turn, not the background setup script its worktree still needs.
+      // Jones: delegated existing-worktree launches observe async setup through cancellation even
+      // after the child run is released.
       const interruption = threads
         .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
         .pipe(
           Stream.filterMap((stored) =>
             stored.event.type === "run.updated" &&
             stored.event.payload.id === runId &&
-            stored.event.payload.status !== "preparing"
+            (observeExistingSetup
+              ? stored.event.payload.status === "interrupted" ||
+                stored.event.payload.status === "cancelled"
+              : stored.event.payload.status !== "preparing")
               ? Result.succeed(stored.event.payload.status)
               : Result.failVoid,
           ),

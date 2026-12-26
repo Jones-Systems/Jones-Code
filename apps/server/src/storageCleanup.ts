@@ -91,12 +91,7 @@ import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirect
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
-import {
-  isLinkedWorktree,
-  linkedAdminDir,
-  REMOVAL_MARK,
-  undoStoppedRemoval,
-} from "./vcs/worktreeRemoval.ts";
+import { isLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -2128,16 +2123,6 @@ const make = Effect.gen(function* () {
         if (!eligible) return yield* keepNotDue(notDueReason);
         // Only the merged pull request's head may stay detached through the recheck below.
         const mergedHead = detached ? head.commitSha : undefined;
-        // Its missing files would count as local changes and keep it forever.
-        const stoppedAdminDir = Option.getOrNull(yield* linkedAdminDir(worktreePath));
-        if (
-          stoppedAdminDir !== null &&
-          (yield* fs.exists(path.join(stoppedAdminDir, REMOVAL_MARK)))
-        )
-          yield* withWorkspaceLease(
-            worktreePath,
-            undoStoppedRemoval(worktreePath, stoppedAdminDir),
-          );
         // A full status walks the whole checkout, so only a removable worktree pays for it.
         const changes = yield* localChangesReason(worktreePath, settings);
         if (changes !== null) {

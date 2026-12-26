@@ -619,7 +619,6 @@ describe("t3_worktree_handoff", () => {
       });
       expect(harness.createWorktree).toHaveBeenCalledWith(
         expect.objectContaining({ refName: "dev", baseRefName: "dev" }),
-        expect.anything(),
       );
       expect(result.startedFromOrigin).toBe(false);
     });
@@ -631,6 +630,21 @@ describe("t3_worktree_handoff", () => {
       const result = yield* runHandoff(harness, { branch: "feature/project-origin" });
       expect(harness.fetchWorktreeBaseCommit).toHaveBeenCalled();
       expect(result.startedFromOrigin).toBe(true);
+    });
+  });
+
+  it.effect("skips prepareWorktreeCheckout for managed handoff destinations", () => {
+    const prepareWorktreeCheckout = vi.fn(() => Effect.succeed(Effect.succeed(null)));
+    const harness = makeHarness({
+      git: { prepareWorktreeCheckout },
+    });
+    return Effect.gen(function* () {
+      const result = yield* runHandoff(harness, {
+        branch: "feature/no-prepare",
+        startFromOrigin: true,
+      });
+      expect(result.startedFromOrigin).toBe(true);
+      expect(prepareWorktreeCheckout).not.toHaveBeenCalled();
     });
   });
 
@@ -762,10 +776,7 @@ describe("t3_worktree_handoff", () => {
         path: "/home/user/.ssh/checkout",
       });
       const result = yield* runHandoff(harness, input);
-      expect(harness.createWorktree).toHaveBeenCalledWith(
-        expect.objectContaining({ path: null }),
-        expect.anything(),
-      );
+      expect(harness.createWorktree).toHaveBeenCalledWith(expect.objectContaining({ path: null }));
       expect(result.worktreePath).toBe("/worktrees/project/feature/elsewhere");
     });
   });
@@ -893,7 +904,6 @@ describe("project root recovery before the handoff reads Git", () => {
       expect(yield* read(recoveryState)).toBe("recreated");
       expect(harness.createWorktree).toHaveBeenLastCalledWith(
         expect.objectContaining({ cwd: acquired.root }),
-        { preparedCheckout: undefined },
       );
     }),
   );

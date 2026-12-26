@@ -8050,6 +8050,32 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.equal(wrongOwner.code, "task_not_found");
           assert.include(wrongOwner.message, parentThreadId);
 
+          // Jones keeps idle parent credentials unable to write cross-thread while only an app-owned
+          // child runs; start a live parent turn before queueing the follow-up and cancelling.
+          const idleSend = yield* service
+            .sendToThread(owner, {
+              threadId: childThreadId,
+              message: "Should not send while idle",
+              mode: "queue",
+              clientRequestId: "idle-follow-up",
+            })
+            .pipe(Effect.flip);
+          assert.equal(idleSend.code, "parent_not_active");
+          const parentActiveAgain = yield* turnRunning();
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("resume-parent"),
+            threadId: parentThreadId,
+            messageId: MessageId.make("message:resume-parent"),
+            text: "Follow up and cancel",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          yield* Fiber.join(parentActiveAgain);
+
           // Queue a follow-up in the child via sendToThread, then cancel the delegated task.
           onInterrupt = Effect.forEach(
             [

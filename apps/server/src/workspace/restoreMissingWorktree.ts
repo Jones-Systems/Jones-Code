@@ -16,8 +16,8 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { linkedAdminDir, REMOVAL_MARK, undoStoppedRemoval } from "../vcs/worktreeRemoval.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
+import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { isWithinRoot } from "./KnownWorkspaces.ts";
@@ -195,43 +195,35 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
       Effect.uninterruptible,
     );
   const taskFolders = yield* TaskFolders.TaskFolders;
-  const recordPendingSubmodules = Effect.fn("restoreMissingWorktree.recordPendingSubmodules")(
+  const pendingSubmodulesMark = Effect.fn("restoreMissingWorktree.pendingSubmodulesMark")(
     function* (worktreePath: string) {
-      const adminDir = Option.getOrNull(yield* linkedAdminDir(worktreePath));
-      if (adminDir === null) return null;
-      const mark = path.join(adminDir, PENDING_SUBMODULES_MARK);
-      yield* fileSystem.writeFileString(mark, "");
-      return mark;
+      const adminDir = parseGitfileTarget(
+        yield* fileSystem.readFileString(path.join(worktreePath, ".git")),
+      );
+      return adminDir === undefined
+        ? null
+        : path.join(path.resolve(worktreePath, adminDir), PENDING_SUBMODULES_MARK);
     },
-    Effect.provideService(FileSystem.FileSystem, fileSystem),
-    Effect.provideService(Path.Path, path),
-  );
-  // Every turn start asks, so one listing of the small admin folder answers for both marks.
-  const findInterrupted = Effect.fn("restoreMissingWorktree.findInterrupted")(
-    function* (worktreePath: string) {
-      const adminDir = Option.getOrNull(yield* linkedAdminDir(worktreePath));
-      if (adminDir === null) return null;
-      const names = yield* fileSystem.readDirectory(adminDir);
-      return {
-        adminDir,
-        removal: names.includes(REMOVAL_MARK),
-        submodules: names.includes(PENDING_SUBMODULES_MARK),
-      };
-    },
-    Effect.provideService(FileSystem.FileSystem, fileSystem),
-    Effect.provideService(Path.Path, path),
     Effect.orElseSucceed(() => null),
   );
-  const finishInterrupted = Effect.fn("restoreMissingWorktree.finishInterrupted")(
+  const recordPendingSubmodules = Effect.fn("restoreMissingWorktree.recordPendingSubmodules")(
+    function* (worktreePath: string) {
+      const mark = yield* pendingSubmodulesMark(worktreePath);
+      if (mark !== null) yield* fileSystem.writeFileString(mark, "");
+      return mark;
+    },
+  );
+  const findPendingSubmodules = Effect.fn("restoreMissingWorktree.findPendingSubmodules")(
+    function* (worktreePath: string) {
+      const mark = yield* pendingSubmodulesMark(worktreePath);
+      return mark !== null && (yield* fileSystem.exists(mark)) ? mark : null;
+    },
+    Effect.orElseSucceed(() => null),
+  );
+  const finishPendingSubmodules = Effect.fn("restoreMissingWorktree.finishPendingSubmodules")(
     function* (checkout: { readonly cwd: string; readonly worktreePath: string }) {
-      const interrupted = yield* findInterrupted(checkout.worktreePath);
-      if (interrupted?.removal)
-        yield* undoStoppedRemoval(checkout.worktreePath, interrupted.adminDir).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        );
-      if (!interrupted?.submodules) return;
-      const mark = path.join(interrupted.adminDir, PENDING_SUBMODULES_MARK);
+      const mark = yield* findPendingSubmodules(checkout.worktreePath);
+      if (mark === null) return;
       yield* Effect.logWarning("finishing an interrupted worktree checkout", checkout);
       yield* gitWorkflow.updateWorktreeSubmodules(checkout);
       yield* fileSystem.remove(mark, { force: true });
@@ -403,7 +395,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
                   worktreePath: repository.worktreePath,
                 })),
               ],
-              finishInterrupted,
+              finishPendingSubmodules,
               { discard: true },
             ),
           ),
@@ -425,15 +417,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     }
     const exists = yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true));
     const leftover = exists && (yield* isLeftoverFolder(worktreePath));
-    const interrupted = exists && !leftover ? yield* findInterrupted(worktreePath) : null;
-    if (interrupted?.removal) {
-      yield* undoStoppedRemoval(worktreePath, interrupted.adminDir).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
-      );
-    }
-    const pending = interrupted?.submodules === true;
+    const pending = exists && !leftover && (yield* findPendingSubmodules(worktreePath)) !== null;
     if ((exists && !leftover && !pending) || !(yield* isManagedWorktreePath(worktreePath))) return;
     const project = yield* projects.getById(thread.projectId).pipe(
       Effect.map(Option.getOrUndefined),
@@ -441,7 +425,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     );
     if (project === undefined) return;
     if (pending) {
-      yield* finishInterrupted({ cwd: project.workspaceRoot, worktreePath }).pipe(
+      yield* finishPendingSubmodules({ cwd: project.workspaceRoot, worktreePath }).pipe(
         Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
       );
     } else {

@@ -3778,7 +3778,7 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.live("removes a worktree whose earlier removal was stopped while it moved files", () =>
+  it.live("leaves a stopped-removal marker and aside folder untouched during storage cleanup", () =>
     runCleanupTest(
       Effect.gen(function* () {
         const { service, fs, worktree, command } = yield* cleanupFixture();
@@ -3790,9 +3790,10 @@ describe("storage cleanup reports and local file policies", () => {
         yield* fs.makeDirectory(aside);
         yield* fs.rename(`${worktree}/tracked.txt`, `${aside}/tracked.txt`);
         yield* fs.writeFileString(`${adminDir}/t3-removing`, aside);
-        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
-        expect(yield* fs.exists(worktree)).toBe(false);
-        expect(yield* fs.exists(aside)).toBe(false);
+        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
+        expect(yield* fs.exists(`${adminDir}/t3-removing`)).toBe(true);
+        expect(yield* fs.exists(`${aside}/tracked.txt`)).toBe(true);
+        expect(yield* fs.exists(`${worktree}/tracked.txt`)).toBe(false);
       }),
     ),
   );
