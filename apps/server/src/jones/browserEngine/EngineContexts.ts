@@ -7,6 +7,12 @@ import type { PreviewTabEngineInfo } from "@t3tools/contracts/jones/browserHando
 import type { BrowserContext, CDPSession } from "playwright-core";
 
 import { ServerBrowserContexts } from "../../preview/ServerBrowserContexts.ts";
+import {
+  PreviewProfileError,
+  type ServerBrowserProfile,
+} from "@t3tools/contracts/jones/browserProfiles";
+import { verifyClearDirectory } from "../browserProfiles/profileDirectories.ts";
+import { ManagedChrome } from "./ManagedChrome.ts";
 import { onFirstPaint } from "./firstPaint.ts";
 import { installedChromeType, watchdogScript, type InstalledChrome } from "./installedChrome.ts";
 
@@ -19,6 +25,7 @@ type Pool = Pick<
 interface Engine {
   /** The person's choice, read whenever a tab opens. Open tabs keep the browser they have. */
   readonly useInstalledChrome: () => Promise<boolean>;
+  readonly profile?: (id: string) => ServerBrowserProfile | undefined;
   readonly find: () => Promise<InstalledChrome | null>;
   readonly onMissing?: () => void;
   readonly createPool?: (options: Options) => Pool;
@@ -31,8 +38,10 @@ const major = (version: string) => version.split(".")[0];
  * folders, so neither can damage the other's, and switching back finds the old sign-ins.
  */
 export class EngineContexts implements Pool {
+  private readonly legacyRoots: readonly string[];
   private readonly builtIn: Pool;
   private readonly chrome: Pool;
+  readonly managed: ManagedChrome;
   private readonly engine: Engine;
   private readonly idleMs: number | undefined;
   private readonly builtInLabel: string;
@@ -47,8 +56,10 @@ export class EngineContexts implements Pool {
     this.builtInLabel = `Built-in browser ${major(options.chrome.version)}`;
     const createPool = engine.createPool ?? ((input) => new ServerBrowserContexts(input));
     this.builtIn = createPool(options);
+    this.managed = new ManagedChrome(options, createPool);
 
     const root = NodePath.join(NodePath.dirname(options.profilesDir), "installed-chrome");
+    this.legacyRoots = [options.profilesDir, NodePath.join(root, "profiles")];
     const requireChrome = async () => {
       const chrome = await engine.find();
       if (!chrome) throw new Error("Google Chrome is no longer installed on this computer.");
@@ -74,8 +85,12 @@ export class EngineContexts implements Pool {
     });
   }
 
-  private async choose() {
-    if (!(await this.engine.useInstalledChrome())) {
+  private async choose(profile?: ServerBrowserProfile) {
+    // Profiles created on the server have a fixed store. Existing profiles retain the engine switch.
+    const installed = profile?.id.startsWith("server-")
+      ? profile.storeClass === "isolated-chrome"
+      : await this.engine.useInstalledChrome();
+    if (!installed) {
       return { pool: this.builtIn, label: this.builtInLabel };
     }
     const chrome = await this.engine.find();
@@ -109,7 +124,18 @@ export class EngineContexts implements Pool {
   }
 
   async contextFor(profileId: string, isolationKey?: string) {
-    const { pool, label, fallbackReason } = await this.choose();
+    const profile = this.engine.profile?.(profileId);
+    if (profile?.archived)
+      throw new PreviewProfileError({ message: "This browser profile is archived." });
+    if (profileId.startsWith("managed-") || profile?.storeClass === "managed-chrome") {
+      if (!profile || profile.storeClass !== "managed-chrome" || isolationKey !== undefined)
+        throw new PreviewProfileError({ message: "Unknown managed Chrome profile." });
+      const context = await this.managed.contextFor(profile);
+      this.engines.set(context, { kind: "managed-chrome", label: "Managed Chrome" });
+      this.chromeContexts.add(context);
+      return context;
+    }
+    const { pool, label, fallbackReason } = await this.choose(profile);
     const persistent = isolationKey === undefined && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
     const retires = pool === this.chrome && persistent;
     if (retires) await this.retiring.get(profileId);
@@ -162,11 +188,18 @@ export class EngineContexts implements Pool {
   }
 
   async clearProfile(profileId: string) {
+    if (
+      profileId.startsWith("managed-") ||
+      this.engine.profile?.(profileId)?.storeClass === "managed-chrome"
+    )
+      throw new PreviewProfileError({ message: "Managed Chrome profiles cannot be cleared." });
     await this.retiring.get(profileId);
+    // Validate both stores before clearing either. Each real pool checks again at removal.
+    await Promise.all(this.legacyRoots.map((root) => verifyClearDirectory(root, profileId)));
     await Promise.all([this.builtIn.clearProfile(profileId), this.chrome.clearProfile(profileId)]);
   }
 
   async close() {
-    await Promise.all([this.builtIn.close(), this.chrome.close()]);
+    await Promise.all([this.builtIn.close(), this.chrome.close(), this.managed.close()]);
   }
 }

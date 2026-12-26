@@ -1,0 +1,47 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BrowserProfile } from "@t3tools/contracts/browserProfile";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { previewEnvironment } from "~/state/preview";
+import { useEnvironmentQuery } from "~/state/query";
+import { environmentServerConfigsAtom } from "~/state/server";
+
+/** Leaving the profile out lets the host apply its default at open time, even after another client edits it. */
+export function serverProfileSelection(
+  environmentId: EnvironmentId,
+  runtime: string | undefined,
+  explicit: string | undefined,
+  legacy: string,
+) {
+  if (
+    explicit === undefined &&
+    runtime === "server" &&
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .previewManagedProfiles
+  )
+    return {};
+  return { profileId: explicit ?? legacy };
+}
+
+export function useBrowserProfiles(
+  environmentId: EnvironmentId | null,
+  legacy: ReadonlyArray<BrowserProfile>,
+) {
+  const supported = useAtomValue(
+    environmentServerConfigsAtom,
+    (configs) =>
+      environmentId !== null &&
+      configs.get(environmentId)?.environment.capabilities.previewManagedProfiles === true,
+  );
+  const query = useEnvironmentQuery(
+    supported && environmentId
+      ? previewEnvironment.listProfiles({ environmentId, input: {} })
+      : null,
+  );
+  return {
+    profiles: supported
+      ? (query.data?.profiles.filter((profile) => !profile.archived) ?? [])
+      : legacy,
+    refresh: supported ? query.refresh : undefined,
+  };
+}

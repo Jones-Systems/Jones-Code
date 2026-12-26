@@ -1,0 +1,126 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Shared with the Promise-based Playwright pool.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+import type { ServerBrowserProfile } from "@t3tools/contracts/jones/browserProfiles";
+import * as Schema from "effect/Schema";
+
+const sentinel = ".jones-managed-profile";
+const marker = Schema.Struct({
+  version: Schema.Literal(1),
+  profileId: Schema.String,
+  createdAt: Schema.String,
+});
+const decodeMarker = Schema.decodeSync(Schema.fromJsonString(marker));
+const extension = "aeblfdkhhhdcdjpifhhbdiojplfjncoa";
+
+export function profileLeaf(id: string) {
+  if (!id) throw new Error("A browser profile ID is required.");
+  return id === "." || id === ".." ? id.replaceAll(".", "%2E") : encodeURIComponent(id);
+}
+
+const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
+const stat = (file: string) =>
+  NodeFSP.lstat(file).catch((error: unknown) => {
+    if (!missing(error)) throw error;
+    return undefined;
+  });
+
+// Walk from the trusted state directory. Checking only the final component would allow a
+// redirected profiles root, including one that points at the person's normal Chrome.
+async function directory(parent: string, parts: readonly string[], create = false) {
+  let current = parent;
+  for (const part of parts) {
+    const next = NodePath.join(current, part);
+    if (NodePath.dirname(next) !== current || !part) throw new Error("Invalid browser directory.");
+    if (create)
+      await NodeFSP.mkdir(next, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+    const info = await stat(next);
+    if (!info) return undefined;
+    if (
+      !info.isDirectory() ||
+      info.isSymbolicLink() ||
+      (await NodeFSP.realpath(next)) !== NodePath.join(await NodeFSP.realpath(current), part)
+    )
+      throw new Error("Unsafe browser profile directory.");
+    current = next;
+  }
+  return current;
+}
+
+async function checkMarker(folder: string, id: string, required: boolean) {
+  const file = NodePath.join(folder, sentinel);
+  const info = await stat(file);
+  if (!info && !required) return;
+  if (
+    !info?.isFile() ||
+    info.size > 1024 ||
+    decodeMarker(await NodeFSP.readFile(file, "utf8")).profileId !== id
+  )
+    throw new Error("The browser profile marker is missing or does not match.");
+}
+
+export async function verifyClearDirectory(profilesDir: string, id: string) {
+  const installed = NodePath.basename(NodePath.dirname(profilesDir)) === "installed-chrome";
+  const browser = installed
+    ? NodePath.dirname(NodePath.dirname(profilesDir))
+    : NodePath.dirname(profilesDir);
+  const parts = [
+    NodePath.basename(browser),
+    ...(installed ? ["installed-chrome"] : []),
+    NodePath.basename(profilesDir),
+    profileLeaf(id),
+  ];
+  const folder = await directory(NodePath.dirname(browser), parts);
+  if (folder) await checkMarker(folder, id, false);
+}
+
+const managedParts = ["server-browser", "managed-chrome", "profiles"];
+export async function prepareManagedDirectory(stateDir: string, profile: ServerBrowserProfile) {
+  if (profile.storeClass !== "managed-chrome" || !/^managed-[a-f0-9-]{36}$/.test(profile.id))
+    throw new Error("Invalid managed profile.");
+  const root = await directory(stateDir, managedParts, true);
+  if (!root) throw new Error("Cannot prepare the managed profile directory.");
+  await NodeFSP.chmod(root, 0o700);
+  const folder = NodePath.join(root, profile.id);
+  const created = await NodeFSP.mkdir(folder, { mode: 0o700 }).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+      return false;
+    },
+  );
+  if (!(await directory(root, [profile.id]))) throw new Error("Missing managed profile.");
+  if (created)
+    await NodeFSP.writeFile(
+      NodePath.join(folder, sentinel),
+      JSON.stringify({ version: 1, profileId: profile.id, createdAt: profile.createdAt }),
+      { flag: "wx", mode: 0o600 },
+    );
+  await checkMarker(folder, profile.id, true);
+  await NodeFSP.chmod(folder, 0o700);
+  return folder;
+}
+
+export async function profilePresence(stateDir: string, profile: ServerBrowserProfile) {
+  const managed = profile.storeClass === "managed-chrome";
+  const parts = managed
+    ? managedParts
+    : profile.storeClass === "isolated-chrome"
+      ? ["server-browser", "installed-chrome", "profiles"]
+      : ["server-browser", "profiles"];
+  const folder = await directory(stateDir, [...parts, profileLeaf(profile.id)]).catch(
+    () => undefined,
+  );
+  if (!managed || !folder)
+    return { hasLocalProfileDir: !!folder, detected1PasswordExtension: false };
+  await checkMarker(folder, profile.id, true);
+  // Only directory existence. Never read extension files, preferences or any browser database.
+  const detected = async (parts: string[]) =>
+    !!(await directory(folder, [...parts, "Extensions", extension]).catch(() => undefined));
+  return {
+    hasLocalProfileDir: true,
+    detected1PasswordExtension: (await detected(["Default"])) || (await detected([])),
+  };
+}

@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns Playwright resources and their idle timer outside the Effect runtime.
+import { profileLeaf, verifyClearDirectory } from "../jones/browserProfiles/profileDirectories.ts";
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import * as Function from "effect/Function";
 import * as NodeFSP from "node:fs/promises";
@@ -387,11 +388,7 @@ export class ServerBrowserContexts {
   }
 
   private profileDirectory(profileId: string) {
-    const encoded = encodeURIComponent(profileId);
-    return NodePath.join(
-      this.options.profilesDir,
-      profileId === "." || profileId === ".." ? encoded.replaceAll(".", "%2E") : encoded,
-    );
+    return NodePath.join(this.options.profilesDir, profileLeaf(profileId));
   }
 
   async scratchPage() {
@@ -431,6 +428,7 @@ export class ServerBrowserContexts {
         const context = await pending.catch(() => undefined);
         await context?.close();
       }
+      if (!this.options.fs) await verifyClearDirectory(this.options.profilesDir, profileId);
       await this.fs().rm(this.profileDirectory(profileId), { recursive: true, force: true });
     })();
     this.clearing.set(key, clearing);

@@ -37,7 +37,7 @@ const reportTargetsAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("browser-profile-report-targets"));
 
 /**
- * Keeps every operable server browser on this client's profiles. An environment is reported
+ * Sends recording preferences to operable browsers, plus profiles to legacy servers. An environment is reported
  * again when a new session connects (a restarted server has forgotten them), when it becomes
  * operable, and when the profile settings change.
  */
@@ -57,7 +57,17 @@ export function startBrowserProfileReporting(): () => void {
       runAtomCommand(
         appAtomRegistry,
         previewEnvironment.reportProfiles,
-        { environmentId, input: reportInput },
+        {
+          environmentId,
+          input: appAtomRegistry.get(environmentPresentations.serverConfigsAtom).get(environmentId)
+            ?.environment.capabilities.previewManagedProfiles
+            ? {
+                profiles: [],
+                defaultProfileId: "default",
+                recordingFrameRate: reportInput.recordingFrameRate,
+              }
+            : reportInput,
+        },
         { reportFailure: false },
       ),
     );

@@ -5,6 +5,7 @@ import { getMessages, msg } from "gt-react";
 import { toastManager } from "~/components/ui/toast";
 import * as Schema from "effect/Schema";
 
+import { serverProfileSelection } from "~/jones/browserEngine/serverProfiles";
 import { resolveBrowserDefaults } from "~/browser/browserDefaults";
 import { isWebUrl, resolveBrowserLinkTargetPreference } from "~/browser/browserLinkTarget";
 import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
@@ -72,7 +73,7 @@ export async function openTerminalLinkInPreview<E>(
       threadId: input.threadRef.threadId,
       url: input.url,
       viewport: defaults.viewport,
-      profileId,
+      ...serverProfileSelection(input.threadRef.environmentId, runtime, undefined, profileId),
       ...(runtime === undefined
         ? {}
         : { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }),

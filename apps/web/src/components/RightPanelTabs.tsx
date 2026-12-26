@@ -97,6 +97,7 @@ import {
   MenuSubTrigger,
   MenuTrigger,
 } from "~/components/ui/menu";
+import { useBrowserProfiles } from "~/jones/browserEngine/serverProfiles";
 import { useBrowserDefaults } from "~/browser/browserDefaults";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
@@ -393,6 +394,7 @@ function RightPanelEmptyState(props: {
   onAddBrowserInProfile: (profileId: string) => void;
   browserHost: string;
   browserProfiles: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  refreshProfiles: (() => void) | undefined;
   onAddTerminal: () => void;
   onAddDiff: () => void;
   onAddFiles: () => void;
@@ -649,7 +651,11 @@ function RightPanelEmptyState(props: {
                   <Kbd>{action.shortcut}</Kbd>
                 </button>
                 {action.label === "Browser" && props.browserProfiles.length > 1 ? (
-                  <Menu>
+                  <Menu
+                    onOpenChange={(open) => {
+                      if (open) props.refreshProfiles?.();
+                    }}
+                  >
                     <MenuTrigger
                       render={
                         <Button
@@ -1354,7 +1360,10 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const messages = useMessages();
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
-  const browserProfiles = useBrowserDefaults().profiles;
+  const { profiles: browserProfiles, refresh: refreshProfiles } = useBrowserProfiles(
+    props.environmentId,
+    useBrowserDefaults().profiles,
+  );
   const browserHost = useEnvironmentLabel(props.environmentId) ?? gt`This computer`;
   const { resolvedTheme } = useTheme();
   const tabListRef = useRef<HTMLDivElement>(null);
@@ -1956,7 +1965,12 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       const Icon = action.icon;
                       if (action.label === "Browser" && action.available) {
                         return (
-                          <MenuSub key={action.label}>
+                          <MenuSub
+                            key={action.label}
+                            onOpenChange={(open) => {
+                              if (open) refreshProfiles?.();
+                            }}
+                          >
                             <MenuSubTrigger
                               className="[&>svg:last-child]:ms-0"
                               aria-keyshortcuts={action.shortcut}
@@ -2073,6 +2087,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddBrowser={props.onAddBrowser}
             onAddBrowserInProfile={props.onAddBrowserInProfile}
             browserProfiles={browserProfiles}
+            refreshProfiles={refreshProfiles}
             browserHost={browserHost}
             onAddTerminal={props.onAddTerminal}
             onAddDiff={props.onAddDiff}

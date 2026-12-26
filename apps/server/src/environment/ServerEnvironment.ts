@@ -50,6 +50,7 @@ import * as ServerConfig from "../config.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { findManagedChrome } from "../jones/browserEngine/installedChrome.ts";
 import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
@@ -392,6 +393,8 @@ export const make = Effect.gen(function* () {
       ...(desktopAppUpdate ? { desktopAppUpdate: true, desktopAppChannelSwitch: true } : {}),
       serverBrowser: true,
       previewPrivateSignIn: true,
+      previewManagedProfiles: true,
+      previewManagedChrome: (yield* Effect.promise(() => findManagedChrome(hostPlatform))) !== null,
       previewHandoffV2: true,
       peerLinks: true,
       threadHandoffBlocked: true,

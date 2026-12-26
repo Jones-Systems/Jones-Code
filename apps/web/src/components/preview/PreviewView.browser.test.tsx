@@ -665,6 +665,42 @@ describe("BrowserSessionBar", () => {
     expect(open).toHaveBeenCalledWith("home");
   });
 
+  it("labels managed profiles and prevents opening a profile in setup", async () => {
+    const open = vi.fn();
+    const refresh = vi.fn();
+    await using screen = await render(
+      <BrowserSessionBar
+        {...defaults}
+        profiles={[
+          {
+            id: "managed-1",
+            name: "Work",
+            storeClass: "managed-chrome",
+            provisioningState: "ready",
+          },
+          {
+            id: "managed-2",
+            name: "Home",
+            storeClass: "managed-chrome",
+            provisioningState: "setup-open",
+          },
+        ]}
+        onOpenProfile={open}
+        onRefreshProfiles={refresh}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Mac mini/ }));
+    expect(refresh).toHaveBeenCalledOnce();
+    await userEvent.hover(
+      page.getByRole("menuitem", { name: "Open this page in another profile" }),
+    );
+    await expect
+      .element(page.getByRole("menuitem", { name: /Home.*Setup open/ }))
+      .toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(page.getByRole("menuitem", { name: /Work.*Managed Chrome/ }));
+    expect(open).toHaveBeenCalledWith("managed-1");
+  });
+
   it("prevents a copy of a private page and keeps the typing guard mounted during reconnect", async () => {
     const open = vi.fn();
     const action = vi.fn();

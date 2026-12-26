@@ -27,7 +27,7 @@ Some sites refuse the small browser that draws streamed tabs. On a Mac, those ta
 2. Open a new tab. Tabs that are already open keep the browser they started with.
 3. Select the computer name below the address bar to see the browser and profile.
 
-Chrome runs hidden, with its own profile folders. It never uses your own Chrome's profile, windows, or sign-ins. A browser profile here starts signed out in Chrome, and turning the setting off returns you to the earlier sign-ins. Clearing a profile clears it in both.
+Chrome runs hidden, with its own profile folders. It never uses your own Chrome's profile, windows, or sign-ins. A browser profile here starts signed out in Chrome, and turning the setting off returns you to the earlier sign-ins. Clearing a legacy profile clears it in both.
 
 A Chrome profile quits after five minutes without tabs. Sites you stay signed in to keep working, but a sign-in that a site ends when the browser closes ends then too.
 
@@ -38,6 +38,14 @@ If Chrome is missing, or the computer is not a Mac, new tabs use the built-in br
 - **Element picker & annotations**: Pick elements or annotate regions on the page to attach them directly into the composer as inline context chips.
 - **Screen recordings**: Record browser interactions directly from the tab toolbar. Configure **Browser recording frame rate**, **Show key presses in recordings**, and **Show mouse presses in recordings** in **Settings → Browser**.
 
+## Managed Chrome profiles
+
+In **Settings → Browser**, choose the Mac that will run your tabs. Under **Browser profiles**, enter a name, choose **Managed Chrome**, and select **Create profile**. This requires Google Chrome in Applications on that Mac.
+
+Select **Open setup window** and use the visible Chrome window on the Mac to sign in and install the official 1Password extension from the Chrome Web Store. Quit that window’s Chrome session to resume streaming. The detection indicator only tells you whether the extension is installed. Jones Code keeps this profile separate from personal Chrome and never copies its sign-ins.
+
+Choose the profile explicitly from the Browser menu. Managed Chrome always streams from that Mac, even in the desktop app. Up to two idle profiles stay open to preserve temporary sign-ins. They can expire on eviction or server shutdown. You can rename or archive the profile. Archiving hides it without deleting its folder. Managed profiles cannot be the default or be cleared from Jones Code.
+
 ## Agent browser access
 
 Agents can open tabs, navigate, click, type, inspect accessibility snapshots, and take screenshots using T3 Code's `preview_*` tools.
@@ -46,7 +54,7 @@ Agents can open tabs, navigate, click, type, inspect accessibility snapshots, an
 - **Floating preview**: By default, agent-opened tabs float over chat, and closing the right panel floats its browser tab (**Settings → Browser → Auto-show floating preview**). Turn this off to open agent tabs in the right panel instead and to close the panel without a float.
 - **Find an agent's tab**: Pressing **Browser** in a thread shows the tab its agent keeps in the background, with the page as the agent left it, before it opens a blank one. In a parent thread, the details panel lists each delegated agent that has a browser tab. Click it to float that tab over the chat, or, when the agent runs on another machine, to go to its thread.
 - **Take control**: Looking at an agent's tab, or coming back to one, leaves the agent in control. Press the page or **Take control** to take over; the first press in an agent's tab only takes over and does not click the page. Release control when you want the agent to resume. The thread's agent, including one that starts later, continues in the same tab after a fresh look at the page. Anything it had queued before you took control never runs.
-- **Private sign-in**: Choose **⋮ → Sign in privately** before you type a password, or let the agent ask for it, which brings the tab to you. Agents in every thread are then shut out: they get no picture, text, address, title, console or network details, download or recording, only that the tab is private. Pop-ups and links opened from the tab are private too. Press **End private sign-in** when you are done; the agent continues after a fresh look at the page. Closing the tab ends it as well. Nothing else does: a lost connection or crashed page leaves it private, and if the server or desktop app restarts the tab closes.
+- **Private sign-in**: Choose **⋮ → Sign in privately** before you type a password, or let the agent ask for it, which brings the tab to you. Agents in every thread are then shut out: they get no picture, text, address, title, console or network details, download or recording, only that the tab is private. Only the viewer session handling sign-in can see or operate the stream. Pop-ups and links opened from the tab are private too. Press **End private sign-in** when you are done; the agent continues after a fresh look at the page. Closing the tab ends it as well. Nothing else does: a lost connection or crashed page leaves it private, and if the server or desktop app restarts the tab closes.
   - Agents see whatever is on the page and its open pop-ups when you end it, so leave or close pages that show a password or code first. Your sign-in stays in the browser profile, and other tabs that use the profile are signed in too.
   - Agents never learn of a file that was downloading at any point while the tab was private, even if it finishes later. One that has not begun when you end private sign-in counts as a normal download, so wait for it to begin.
   - It covers T3 Code's browser tools. It is not a barrier against an agent that runs commands on the same computer.

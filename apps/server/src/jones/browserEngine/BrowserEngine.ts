@@ -21,8 +21,10 @@ export const layer = Layer.effect(
       Effect.orElseSucceed(() => false),
     );
     return {
-      create: (options) =>
+      useInstalledChrome: () => Effect.runPromiseWith(context)(useInstalledChrome),
+      create: (options, profile) =>
         new EngineContexts(options, {
+          profile,
           useInstalledChrome: () => Effect.runPromiseWith(context)(useInstalledChrome),
           find: () => findInstalledChrome(platform),
           onMissing: () =>

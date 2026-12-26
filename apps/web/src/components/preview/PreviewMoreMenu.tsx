@@ -46,6 +46,7 @@ export interface PreviewMoreMenuActions {
 
 interface Props {
   enabled: boolean;
+  managed?: boolean;
   actions: PreviewMoreMenuActions;
   zoomFactor: number;
   colorScheme: DesktopPreviewColorScheme;
@@ -84,6 +85,7 @@ const MenuTriggerButton = () => {
 export function PreviewMoreMenu({
   enabled,
   actions,
+  managed,
   zoomFactor,
   colorScheme,
   deviceToolbarVisible,
@@ -223,8 +225,8 @@ export function PreviewMoreMenu({
               </span>
             </MenuGroupLabel>
           ) : null}
-          {protectedItem(gt`Clear cookies`, actions.clearCookies)}
-          <MenuItem onClick={actions.clearCache}>
+          {protectedItem(gt`Clear cookies`, actions.clearCookies, managed)}
+          <MenuItem disabled={managed} onClick={actions.clearCache}>
             <T>Clear cache</T>
           </MenuItem>
         </MenuGroup>

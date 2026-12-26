@@ -60,6 +60,8 @@ export function resolveSessionState(input: SessionInput, m: M = mSource): Sessio
       action: "reconnect",
       label: m(msg("Reconnect")),
     };
+  if (input.privateSignIn && input.control?.canOperate === false)
+    return { status: m(msg("Private sign-in is active in another viewer.")) };
   // A connected viewer can still hand back control even when no pixels arrive.
   const control = resolveControlState(input, m);
   if (stream === "stalled" || stream === "stale")
@@ -85,6 +87,12 @@ export function resolveSessionState(input: SessionInput, m: M = mSource): Sessio
 
 function resolveControlState(input: SessionInput, m: M): SessionState {
   const { host, stream, control, privateSignIn, tunnelHost } = input;
+  if (privateSignIn && control?.controller === "unclaimed" && control.canOperate)
+    return {
+      status: m(msg("Private sign-in")),
+      action: "takeControl",
+      label: m(msg("Take control")),
+    };
   if (privateSignIn)
     return {
       status: m(msg("Private sign-in. Agents can't see this tab.")),
