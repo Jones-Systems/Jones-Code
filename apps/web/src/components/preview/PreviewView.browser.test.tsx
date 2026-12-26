@@ -483,6 +483,7 @@ describe("PreviewView", () => {
         dialog: null,
       }),
     );
+    expect(screen.getByRole("button", { name: "Open in system browser" }).query()).toBeNull();
     await expect
       .element(screen.getByText("Private sign-in is active in another viewer."))
       .toBeVisible();
