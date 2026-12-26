@@ -331,7 +331,8 @@ async function sendTranscript(
   const inDraft = located.kind === "draft";
   const liveCursorKey = superwhisperCursorKeyForComposerTarget(target);
   const originalCursorKey = superwhisperCursorKeyForComposerTarget(originalTarget);
-  const recordedCursor = alone || inDraft ? null : readComposerCursor(liveCursorKey, originalCursorKey);
+  const recordedCursor =
+    alone || inDraft ? null : readComposerCursor(liveCursorKey, originalCursorKey);
   const insertion =
     alone || inDraft ? null : insertSuperwhisperTranscript(written, delivery.text, recordedCursor);
   const prompt = alone || inDraft ? written : insertion!.prompt;

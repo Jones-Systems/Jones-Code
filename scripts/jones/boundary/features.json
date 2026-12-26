@@ -312,7 +312,6 @@
         "apps/desktop/src/jones/superwhisper/ipcMethods.test.ts",
         "apps/desktop/src/settings/DesktopAppSettings.test.ts",
         "apps/desktop/src/window/DesktopWindow.test.ts",
-        "apps/web/src/jones/superwhisper/composerCursor.test.ts",
         "apps/web/src/jones/superwhisper/draftRetention.test.ts",
         "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
         "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx",

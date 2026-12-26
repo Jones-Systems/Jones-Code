@@ -125,11 +125,6 @@ export function readDeliveryRecord({ armId, deliveryId }: DeliveryRef): {
     : { step: record.step };
 }
 
-/** How far this same delivery got before, also before a reload. */
-export function readDeliveryStep(ref: DeliveryRef): CaptureStep {
-  return readDeliveryRecord(ref).step;
-}
-
 export function removeCaptureRecord(armId: string) {
   const { [armId]: removed, ...kept } = readCaptureRecords();
   if (removed) write(kept);

@@ -361,7 +361,10 @@ function isClosingDelimiterAfter(right: string): boolean {
   return false;
 }
 
-function appendTranscriptFallback(written: string, transcript: string): SuperwhisperTranscriptInsertion {
+function appendTranscriptFallback(
+  written: string,
+  transcript: string,
+): SuperwhisperTranscriptInsertion {
   if (!written.trim()) {
     return {
       prompt: transcript,
