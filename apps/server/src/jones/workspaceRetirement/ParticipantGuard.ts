@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeTimersPromises from "node:timers/promises";
-import { exists, openAbsolute, physicalPath } from "./Filesystem.ts";
+import { exists, openAbsolute } from "./Filesystem.ts";
 import type { Binding } from "./OutputAttestation.ts";
 
 export const RESERVATION_DDL =
@@ -12,40 +12,53 @@ export const RESERVATION_DDL =
 const transactions = new Map<string, Promise<unknown>>();
 export const reservationQueueSizeForTesting = () => transactions.size;
 
+async function commonDirectoryId(path: string) {
+  if (path.includes("\ufffd")) throw new Error("identity_mismatch");
+  const common = await openAbsolute(path, true);
+  try {
+    const stat = await common.stat({ bigint: true });
+    return `${stat.dev}:${stat.ino}`;
+  } finally {
+    await common.close();
+  }
+}
+
 export async function reservationTransaction<T>(
   bound: Pick<Binding, "git_common_dir" | "admin_id">,
   action: (db: NodeSqlite.DatabaseSync) => Promise<T>,
   timeoutMs = 5000,
 ): Promise<T> {
-  if (!(await exists(bound.git_common_dir))) throw new Error("reservation_store_absent");
-  const path = NodePath.join(
-    await physicalPath(bound.git_common_dir),
-    "workspace-lifecycle",
-    "reservations.sqlite3",
-  );
+  const commonDir = bound.git_common_dir;
+  if (!(await exists(commonDir))) throw new Error("reservation_store_absent");
+  const queueKey = await commonDirectoryId(commonDir);
   // Queue before opening the store. A synchronous SQLite wait would also block
   // the current holder from resuming its asynchronous action and committing.
-  const previous = transactions.get(path) ?? Promise.resolve();
-  const current = previous.catch(() => undefined).then(() => transact(path, action, timeoutMs));
-  transactions.set(path, current);
+  const previous = transactions.get(queueKey) ?? Promise.resolve();
+  const current = previous
+    .catch(() => undefined)
+    .then(() => transact(commonDir, queueKey, action, timeoutMs));
+  transactions.set(queueKey, current);
   try {
     return await current;
   } finally {
-    if (transactions.get(path) === current) transactions.delete(path);
+    if (transactions.get(queueKey) === current) transactions.delete(queueKey);
   }
 }
 
 const SQLITE_BUSY = 5;
 const SQLITE_LOCKED = 6;
 
-async function beginImmediate(db: NodeSqlite.DatabaseSync, timeoutMs: number) {
-  db.exec("PRAGMA busy_timeout=0");
+async function execRetryingBusy(
+  db: NodeSqlite.DatabaseSync,
+  statement: "BEGIN IMMEDIATE" | "COMMIT",
+  timeoutMs: number,
+) {
   const budget = Number.isFinite(timeoutMs) ? Math.max(0, Math.trunc(timeoutMs)) : 0;
   const deadline = performance.now() + budget;
   let delay = 5;
   for (;;) {
     try {
-      db.exec("BEGIN IMMEDIATE");
+      db.exec(statement);
       return;
     } catch (cause) {
       // node:sqlite exposes SQLite's primary result code in the low byte.
@@ -54,27 +67,28 @@ async function beginImmediate(db: NodeSqlite.DatabaseSync, timeoutMs: number) {
       const code = errcode & 0xff;
       const remaining = deadline - performance.now();
       if (remaining <= 0 || (code !== SQLITE_BUSY && code !== SQLITE_LOCKED)) throw cause;
-      // Leave room for another attempt when the remaining budget is shorter than the backoff.
-      await NodeTimersPromises.setTimeout(Math.min(delay, remaining / 2));
-      if (performance.now() >= deadline) throw cause;
+      // A reader can block COMMIT. Retry only the still-open transaction, never its action.
+      if (statement === "COMMIT" && !db.isTransaction) throw cause;
+      await NodeTimersPromises.setTimeout(Math.min(delay, remaining));
       delay = Math.min(delay * 2, 50);
     }
   }
 }
 
 async function transact<T>(
-  path: string,
+  commonDir: string,
+  queueKey: string,
   action: (db: NodeSqlite.DatabaseSync) => Promise<T>,
   timeoutMs: number,
 ): Promise<T> {
-  const parent = NodePath.dirname(path);
-  const common = await openAbsolute(NodePath.dirname(parent), true);
-  await common.close();
+  if ((await commonDirectoryId(commonDir)) !== queueKey) throw new Error("identity_mismatch");
+  const parent = NodePath.join(commonDir, "workspace-lifecycle");
   await NodeFSP.mkdir(parent, { mode: 0o700 }).catch((cause) => {
     if (cause.code !== "EEXIST") throw cause;
   });
   const directory = await openAbsolute(parent, true);
   await directory.close();
+  const path = NodePath.join(parent, "reservations.sqlite3");
   if (!(await exists(path))) {
     const temp = await NodeFSP.mkdtemp(NodePath.join(parent, ".reservation-init-"));
     try {
@@ -101,7 +115,8 @@ async function transact<T>(
   }
   const db = new NodeSqlite.DatabaseSync(path);
   try {
-    await beginImmediate(db, timeoutMs);
+    db.exec("PRAGMA busy_timeout=0");
+    await execRetryingBusy(db, "BEGIN IMMEDIATE", timeoutMs);
     if (
       db.prepare("PRAGMA user_version").get()?.user_version !== 1 ||
       db.prepare("SELECT sql FROM sqlite_master WHERE name='reservations'").get()?.sql !==
@@ -109,16 +124,17 @@ async function transact<T>(
     )
       throw new Error("reservation_unverifiable");
     const result = await action(db);
-    db.exec("COMMIT");
+    await execRetryingBusy(db, "COMMIT", timeoutMs);
     return result;
-  } finally {
-    if (db.isOpen) {
-      try {
-        if (db.isTransaction) db.exec("ROLLBACK");
-      } finally {
-        db.close();
-      }
+  } catch (cause) {
+    try {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    } catch {
+      // Callers classify the original failure by its exact message.
     }
+    throw cause;
+  } finally {
+    if (db.isOpen) db.close();
   }
 }
 
