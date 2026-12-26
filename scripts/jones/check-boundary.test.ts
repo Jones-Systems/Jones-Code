@@ -560,14 +560,20 @@ describe("Jones boundary", () => {
     expect(result.stderr).toBe("joined\njoined\nBoundary check incomplete: worker failure\n");
     expect(result.stdout).toBe("");
   });
-  it("treats deleted tracked assets as missing and resolves surviving assets", () => {
+  it("treats deleted and skip-worktree absent tracked assets as missing while resolving surviving assets", () => {
     using repo = scratchRepository();
     const { run, write, git } = cliFixture(repo.path);
-    write("apps/web/src/000.ts", 'import "./kept.png"; import "./gone.png";');
+    write(
+      "apps/web/src/000.ts",
+      'import "./kept.png"; import "./gone.png"; import "./sparse.png";',
+    );
     write("apps/web/src/kept.png", "");
     write("apps/web/src/gone.png", "");
-    git("add", "apps/web/src/kept.png", "apps/web/src/gone.png");
+    write("apps/web/src/sparse.png", "");
+    git("add", "apps/web/src/kept.png", "apps/web/src/gone.png", "apps/web/src/sparse.png");
+    git("update-index", "--skip-worktree", "apps/web/src/sparse.png");
     NodeFS.unlinkSync(NodePath.join(repo.path, "apps/web/src/gone.png"));
+    NodeFS.unlinkSync(NodePath.join(repo.path, "apps/web/src/sparse.png"));
     const result = run();
     expect(result.status, result.stderr).toBe(1);
     const { violations } = JSON.parse(result.stdout);
@@ -576,7 +582,33 @@ describe("Jones boundary", () => {
       path: "apps/web/src/000.ts",
       detail: "./gone.png",
     });
+    expect(violations).toContainEqual({
+      code: "unresolved-import",
+      path: "apps/web/src/000.ts",
+      detail: "./sparse.png",
+    });
     expect(violations).not.toContainEqual(expect.objectContaining({ detail: "./kept.png" }));
+  });
+  it("strips eval flags when runCli is called from node -e", () => {
+    using repo = scratchRepository();
+    const { expected } = cliFixture(repo.path);
+    const result = NodeChildProcess.spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `
+          if (process.env.WS3_REENTERED === "1") throw new Error("re-entered -e caller");
+          process.env.WS3_REENTERED = "1";
+          const { runCli } = await import("./scripts/jones/check-boundary.ts");
+          process.exitCode = runCli(["--strict", "--json"]);
+        `,
+      ],
+      { cwd: repo.path, encoding: "utf8" },
+    );
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout).violations).toEqual(expected.violations);
   });
   it("rejects a status change between dispatch and worker completion", () => {
     using repo = scratchRepository();

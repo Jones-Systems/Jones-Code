@@ -904,11 +904,11 @@ function runWorker(
       for (const result of batch) results.set(result.name, result);
       dispatch();
     });
-    worker.once("error", (error) => {
-      failure = error;
+    worker.on("error", (error) => {
+      failure ??= error;
     });
-    worker.once("messageerror", (error) => {
-      failure = error;
+    worker.on("messageerror", (error) => {
+      failure ??= error;
       void worker.terminate();
     });
     worker.once("exit", (code) => {
@@ -971,12 +971,36 @@ function validateCliArgs(args: string[]): boolean {
   return true;
 }
 
+const evalValueFlags = new Set(["-e", "--eval", "-p", "--print", "--input-type"]);
+const evalBooleanFlags = new Set(["-c", "--check", "-i", "--interactive"]);
+function childExecArgv(execArgv: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let index = 0; index < execArgv.length; index += 1) {
+    const arg = execArgv[index]!;
+    if (arg === "--") break;
+    if (evalValueFlags.has(arg) || /^-[ci]*[ep]+$/.test(arg)) {
+      index += 1;
+      continue;
+    }
+    if (
+      evalBooleanFlags.has(arg) ||
+      arg.startsWith("--eval=") ||
+      arg.startsWith("--print=") ||
+      arg.startsWith("--input-type=") ||
+      /^-[ci]{2,}$/.test(arg)
+    )
+      continue;
+    result.push(arg);
+  }
+  return result;
+}
+
 // Keep the synchronous programmatic API without maintaining a second Git/scan pipeline.
 export function runCli(args: string[]): number {
   if (!validateCliArgs(args)) return 0;
   const child = NodeChildProcess.spawnSync(
     process.execPath,
-    [...process.execArgv, NodeURL.fileURLToPath(import.meta.url), ...args],
+    [...childExecArgv(process.execArgv), NodeURL.fileURLToPath(import.meta.url), ...args],
     {
       stdio: ["ignore", "pipe", "pipe"],
       maxBuffer: 64 * 1024 * 1024,
@@ -1027,9 +1051,9 @@ async function discoverSources(root: string, inventory: Inventory) {
       NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/checks.json"), "utf8"),
     ),
   );
-  const [upstream, tracked, others, removed] = await Promise.all([
+  const [upstream, trackedVerbose, others, removed] = await Promise.all([
     git(root, ["ls-tree", "-r", "--name-only", "-z", inventory.upstream.commit]),
-    git(root, ["ls-files", "-z", "--cached"]),
+    git(root, ["ls-files", "-v", "-z", "--cached"]),
     git(root, ["ls-files", "-z", "--others", "--exclude-standard"]),
     git(root, ["ls-files", "-z", "--deleted"]),
     git(root, ["merge-base", "--is-ancestor", inventory.upstream.commit, inventory.baseline]),
@@ -1038,8 +1062,20 @@ async function discoverSources(root: string, inventory: Inventory) {
   const upstreamPaths = new Set(upstream.split("\0").filter(Boolean));
   const untracked = new Set(others.split("\0").filter(Boolean));
   const deleted = new Set(removed.split("\0").filter(Boolean));
+  const trackedPaths: string[] = [];
+  const statCheckRequired = new Set<string>();
+  for (const entry of trackedVerbose.split("\0")) {
+    if (!entry) continue;
+    if (entry.length < 3 || entry[1] !== " ")
+      throw new Error(`Unexpected git ls-files -v entry: ${entry}`);
+    const name = entry.slice(2);
+    trackedPaths.push(name);
+    // Sparse-checkout skip-worktree ('S') and assume-unchanged ('h') entries are omitted by
+    // `git ls-files --deleted`, so check their physical presence directly.
+    if (entry[0] !== "H") statCheckRequired.add(name);
+  }
   // Git lists untracked paths first. Preserve the old source-first insertion order for reports.
-  const files = new Set([...untracked, ...tracked.split("\0").filter(Boolean)]);
+  const files = new Set([...untracked, ...trackedPaths]);
   const { scanKind } = sourceRules(inventory, fragments, upstreamPaths);
   const requiredSnapshots = new Set(
     resolutionCases.flatMap((entry) => [entry.from, ...entry.anchors.map((anchor) => anchor.path)]),
@@ -1055,7 +1091,7 @@ async function discoverSources(root: string, inventory: Inventory) {
     if (!isSource(name) && !snapshot) {
       safePath(name);
       if (
-        untracked.has(name)
+        untracked.has(name) || statCheckRequired.has(name)
           ? NodeFS.lstatSync(NodePath.join(root, name), { throwIfNoEntry: false })
           : !deleted.has(name)
       )
