@@ -23,13 +23,32 @@ export function executionProjection<P extends Projection>(projection: P): P {
         (run) => run.startedAt !== null && run.status !== "queued" && run.status !== "rolled_back",
       )
       .toSorted((a, b) => b.ordinal - a.ordinal)[0];
-  const provider = projection.providerThreads.find(
-    (row) => row.id === (captured?.providerThreadId ?? projection.thread.activeProviderThreadId),
+  const activeProvider = projection.providerThreads.find(
+    (row) => row.id === projection.thread.activeProviderThreadId,
   );
-  const modelSelection: ModelSelection = captured?.modelSelection ?? {
-    ...projection.thread.modelSelection,
-    instanceId: provider?.providerInstanceId ?? projection.thread.modelSelection.instanceId,
-  };
+  const capturedProvider =
+    captured === undefined
+      ? undefined
+      : projection.providerThreads.find((row) => row.id === captured.providerThreadId);
+  // A cross-account steering restart that failed before releasing the source account restores
+  // activeProviderThreadId to the unreleased owner while the failed run retains its unstarted
+  // destination providerThreadId. Classify subsequent switches against that restored owner.
+  const unreleasedActiveOwner =
+    live === undefined &&
+    captured?.status === "failed" &&
+    activeProvider !== undefined &&
+    capturedProvider !== undefined &&
+    activeProvider.id !== capturedProvider.id &&
+    capturedProvider.status === "not_loaded" &&
+    capturedProvider.runtimeIdentity === undefined;
+  const provider = unreleasedActiveOwner ? activeProvider : (capturedProvider ?? activeProvider);
+  const modelSelection: ModelSelection =
+    unreleasedActiveOwner || captured === undefined
+      ? {
+          ...projection.thread.modelSelection,
+          instanceId: provider?.providerInstanceId ?? projection.thread.modelSelection.instanceId,
+        }
+      : captured.modelSelection;
   return {
     ...projection,
     thread: {

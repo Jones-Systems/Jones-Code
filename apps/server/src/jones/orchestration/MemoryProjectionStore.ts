@@ -11,7 +11,10 @@ import {
   isDelegatedAppThread,
   OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
+  type OrchestrationV2DelegatedCompletionTaskDeliveryState,
+  type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
   type OrchestrationV2DomainEvent as OrchestrationV2RecordedEvent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ProjectedTurnItem,
@@ -1813,9 +1816,261 @@ export const makeMemoryLayer = (
           ),
         getThreadRecords: Effect.fn("ProjectionStore.getThreadRecords")(
           function* (threadId, fields, filter) {
-            const projection = (yield* Ref.get(replayState)).projections.get(threadId);
+            const state = yield* Ref.get(replayState);
+            const projection = state.projections.get(threadId);
             if (projection === undefined)
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+
+            const compareBinary = (left: string, right: string): number =>
+              left < right ? -1 : left > right ? 1 : 0;
+
+            const ENDED_SUBAGENT_STATUSES = new Set<OrchestrationV2Subagent["status"]>([
+              "completed",
+              "failed",
+              "cancelled",
+              "interrupted",
+            ]);
+            const SETTLED_DELIVERY_STATES =
+              new Set<OrchestrationV2DelegatedCompletionTaskDeliveryState>([
+                "acknowledged",
+                "delivered",
+                "disposed",
+              ]);
+            const ACTIVE_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
+              "queued",
+              "preparing",
+              "starting",
+              "running",
+              "waiting",
+            ]);
+
+            const activeRunIds = new Set(
+              projection.runs
+                .filter((run) => ACTIVE_RUN_STATUSES.has(run.status))
+                .map((run) => run.id),
+            );
+            const isUnsettledSubagent = (subagent: OrchestrationV2Subagent): boolean => {
+              if (!ENDED_SUBAGENT_STATUSES.has(subagent.status)) return true;
+              if (subagent.runId !== null && activeRunIds.has(subagent.runId)) return true;
+              const deliveryState = subagent.completionDelivery?.state;
+              if (deliveryState === undefined) return subagent.origin === "app_owned";
+              return !SETTLED_DELIVERY_STATES.has(deliveryState);
+            };
+
+            const latestStartedRunId =
+              filter?.latestStartedRunOnly === true
+                ? projection.runs
+                    .filter(
+                      (run) =>
+                        run.status !== "queued" &&
+                        !(
+                          run.status === "cancelled" &&
+                          run.startedAt === null &&
+                          run.restartContinuationOfRunId === undefined
+                        ),
+                    )
+                    .toSorted((left, right) => right.ordinal - left.ordinal)[0]?.id
+                : undefined;
+
+            const latestExecutedRunId =
+              filter?.includeLatestExecutedRun === true
+                ? projection.runs
+                    .filter(
+                      (run) =>
+                        run.status !== "queued" &&
+                        !(run.status === "cancelled" && run.startedAt === null),
+                    )
+                    .toSorted((left, right) => {
+                      const leftNull = left.completedAt === null ? 0 : 1;
+                      const rightNull = right.completedAt === null ? 0 : 1;
+                      if (leftNull !== rightNull) return leftNull - rightNull;
+                      if (left.completedAt !== null && right.completedAt !== null) {
+                        const completedCmp = compareBinary(
+                          DateTime.formatIso(right.completedAt),
+                          DateTime.formatIso(left.completedAt),
+                        );
+                        if (completedCmp !== 0) return completedCmp;
+                      }
+                      if (left.ordinal !== right.ordinal) return right.ordinal - left.ordinal;
+                      return compareBinary(right.id, left.id);
+                    })[0]?.id
+                : undefined;
+
+            const latestRunId =
+              filter?.includeLatestRun === true
+                ? projection.runs
+                    .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
+                    .toSorted((left, right) => right.ordinal - left.ordinal)[0]?.id
+                : undefined;
+
+            const latestLimitedRunIds =
+              filter?.latestRunLimit !== undefined
+                ? new Set(
+                    projection.runs
+                      .toSorted((left, right) => right.ordinal - left.ordinal)
+                      .slice(0, Math.max(0, filter.latestRunLimit))
+                      .map((run) => run.id),
+                  )
+                : undefined;
+
+            const runsEmptyByStatus =
+              filter?.runStatuses !== undefined &&
+              filter.runStatuses.length === 0 &&
+              filter.includeLatestRun !== true &&
+              filter.includeLatestExecutedRun !== true &&
+              filter.latestRunLimit === undefined;
+
+            const filteredRuns = runsEmptyByStatus
+              ? []
+              : projection.runs
+                  .filter((row) => {
+                    if (filter?.runIds !== undefined && !filter.runIds.includes(row.id)) {
+                      return false;
+                    }
+                    if (filter?.latestStartedRunOnly === true && row.id !== latestStartedRunId) {
+                      return false;
+                    }
+                    if (latestLimitedRunIds !== undefined) {
+                      if (
+                        !latestLimitedRunIds.has(row.id) &&
+                        (filter?.runStatuses === undefined ||
+                          !filter.runStatuses.includes(row.status))
+                      ) {
+                        return false;
+                      }
+                    } else if (filter?.runStatuses !== undefined) {
+                      const statusMatches = filter.runStatuses.includes(row.status);
+                      const keepLatestExecuted =
+                        filter.includeLatestExecutedRun === true && row.id === latestExecutedRunId;
+                      const keepLatest =
+                        filter.includeLatestRun === true &&
+                        filter.includeLatestExecutedRun !== true &&
+                        row.id === latestRunId;
+                      if (!statusMatches && !keepLatestExecuted && !keepLatest) {
+                        return false;
+                      }
+                    }
+                    return true;
+                  })
+                  .toSorted((left, right) => left.ordinal - right.ordinal);
+
+            const filteredSubagents = projection.subagents
+              .filter((row) => {
+                if (
+                  filter?.subagentStatuses !== undefined &&
+                  !filter.subagentStatuses.includes(row.status)
+                ) {
+                  return false;
+                }
+                if (filter?.subagentIds !== undefined && !filter.subagentIds.includes(row.id)) {
+                  return false;
+                }
+                if (
+                  filter?.subagentChildThreadIds !== undefined &&
+                  (row.childThreadId === null ||
+                    !filter.subagentChildThreadIds.includes(row.childThreadId))
+                ) {
+                  return false;
+                }
+                if (
+                  filter?.subagentRunIds !== undefined &&
+                  (row.runId === null || !filter.subagentRunIds.includes(row.runId))
+                ) {
+                  return false;
+                }
+                if (filter?.omitSettledSubagents === true && !isUnsettledSubagent(row)) {
+                  return false;
+                }
+                if (
+                  filter?.omitSettledSubagents !== undefined &&
+                  filter.omitSettledSubagents !== true &&
+                  !isUnsettledSubagent(row) &&
+                  !filter.omitSettledSubagents.except.includes(row.id)
+                ) {
+                  return false;
+                }
+                if (filter?.subagentOrigin !== undefined && row.origin !== filter.subagentOrigin) {
+                  return false;
+                }
+                if (filter?.archiveWorkOnly === true && row.origin !== "app_owned") {
+                  return false;
+                }
+                return true;
+              })
+              .toSorted(
+                (left, right) =>
+                  compareBinary(
+                    left.startedAt === null ? "" : DateTime.formatIso(left.startedAt),
+                    right.startedAt === null ? "" : DateTime.formatIso(right.startedAt),
+                  ) || compareBinary(left.id, right.id),
+              );
+
+            const visibleProviderThreads = (() => {
+              if (
+                filter?.providerThreadIds !== undefined &&
+                filter.providerThreadIds.length === 0
+              ) {
+                return [];
+              }
+              const ownerNodeIds = new Set(projection.nodes.map((node) => node.id));
+              const boundSessionIds = new Set(
+                projection.providerSessions.map((session) => session.id),
+              );
+              const allSubagentProviderThreadIds = new Set(
+                projection.subagents.flatMap((subagent) =>
+                  subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
+                ),
+              );
+              const unsettledSubagentProviderThreadIds = new Set(
+                projection.subagents.flatMap((subagent) =>
+                  subagent.providerThreadId !== null && isUnsettledSubagent(subagent)
+                    ? [subagent.providerThreadId]
+                    : [],
+                ),
+              );
+              const byId = new Map<ProviderThreadId, OrchestrationV2ProviderThread>();
+              for (const row of projection.providerThreads) {
+                byId.set(row.id, row);
+              }
+              for (const other of state.projections.values()) {
+                for (const row of other.providerThreads) {
+                  if (byId.has(row.id)) continue;
+                  const ownedByNode = row.ownerNodeId !== null && ownerNodeIds.has(row.ownerNodeId);
+                  const linkedSubagent =
+                    filter?.omitSettledSubagentRecords === true
+                      ? unsettledSubagentProviderThreadIds.has(row.id) ||
+                        (row.providerSessionId !== null &&
+                          boundSessionIds.has(row.providerSessionId) &&
+                          allSubagentProviderThreadIds.has(row.id))
+                      : allSubagentProviderThreadIds.has(row.id);
+                  if (ownedByNode || linkedSubagent) {
+                    byId.set(row.id, row);
+                  }
+                }
+              }
+              return [...byId.values()]
+                .filter((row) => {
+                  if (
+                    filter?.providerThreadsWithPendingBackgroundTasksOnly === true &&
+                    (row.pendingBackgroundTasks?.length ?? 0) === 0
+                  ) {
+                    return false;
+                  }
+                  if (
+                    filter?.providerThreadIds !== undefined &&
+                    !filter.providerThreadIds.includes(row.id)
+                  ) {
+                    return false;
+                  }
+                  return true;
+                })
+                .toSorted(
+                  (left, right) =>
+                    (left.firstRunOrdinal ?? 0) - (right.firstRunOrdinal ?? 0) ||
+                    compareBinary(left.id, right.id),
+                );
+            })();
+
             const selected = {
               ...projection,
               checkpoints:
@@ -1831,10 +2086,8 @@ export const makeMemoryLayer = (
                   (filter?.messageIds === undefined || filter.messageIds.includes(row.id)) &&
                   (filter?.messageRoles === undefined || filter.messageRoles.includes(row.role)),
               ),
-              runs:
-                filter?.runIds === undefined
-                  ? projection.runs
-                  : projection.runs.filter((row) => filter.runIds!.includes(row.id)),
+              runs: filteredRuns,
+              providerThreads: visibleProviderThreads,
               turnItems: projection.turnItems.filter(
                 (row) =>
                   (filter?.turnItemRunIds === undefined ||
@@ -1849,10 +2102,7 @@ export const makeMemoryLayer = (
                 filter?.omitSettledLeafNodes === true
                   ? projection.nodes.filter((node) => !isSettledLeafNode(node, projection.runs))
                   : projection.nodes,
-              subagents:
-                filter?.subagentOrigin === undefined
-                  ? projection.subagents
-                  : projection.subagents.filter((row) => row.origin === filter.subagentOrigin),
+              subagents: filteredSubagents,
             };
             return Object.fromEntries([
               ["thread", projection.thread],

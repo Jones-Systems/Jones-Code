@@ -11,7 +11,10 @@ const remoteChild = {
 };
 
 describe("Spec: Delegated Completion Delivery", () => {
-  const story = Story.make({ name: "delegated-completion" });
+  const story = Story.make({
+    name: "delegated-completion",
+    useProductionThreadManagement: true,
+  });
 
   const referenceStory = Story.make({
     name: "delegated-references",

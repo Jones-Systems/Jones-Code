@@ -1481,6 +1481,7 @@
     "apps/server/src/orchestration-v2/Adapters/KiroAdapter.testkit.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/Adapters/MuseAdapter.testkit.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/orchestration-v2/Adapters/OpenCode2Adapter.testkit.ts": "accepted-shared",
     "apps/server/src/orchestration-v2/CheckpointCaptureService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/CheckpointRollbackService.test.ts": "jones-tests-in-upstream",

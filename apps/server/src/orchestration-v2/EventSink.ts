@@ -1201,9 +1201,11 @@ const layerBase: Layer.Layer<
       const update = input.events.find((event) => event.type === "provider-thread.updated");
       if (input.runtimeIdentityBoundary !== undefined) {
         if (update?.type !== "provider-thread.updated") return null;
-        const records = yield* projectionStore.getThreadRecords(update.threadId, [
-          "providerThreads",
-        ]);
+        const records = yield* projectionStore.getThreadRecords(
+          update.threadId,
+          ["providerThreads"],
+          { providerThreadIds: [update.payload.id] },
+        );
         const current =
           records.providerThreads.find((thread) => thread.id === update.payload.id) ?? null;
         const expectedIdentity = input.runtimeIdentityBoundary.expectedProviderThreadIdentity;
@@ -1240,23 +1242,50 @@ const layerBase: Layer.Layer<
               current.driver !== update.payload.driver))
         )
           return null;
-        return input.events.map((event) =>
-          event.type === "provider-thread.updated" && event.payload.id === update.payload.id
-            ? {
-                ...event,
-                payload: {
-                  ...event.payload,
-                  runtimeIdentity:
-                    event.payload.runtimeIdentity === undefined
-                      ? undefined
-                      : {
-                          ...event.payload.runtimeIdentity,
-                          evidenceRevision: (current?.runtimeIdentity?.evidenceRevision ?? 0) + 1,
-                        },
-                },
-              }
-            : event,
-        );
+        return input.events.map((event) => {
+          if (event.type !== "provider-thread.updated" || event.payload.id !== update.payload.id) {
+            return event;
+          }
+          // Preserve stored background-task rosters when publishing a runtime identity boundary
+          // so work that ended while the thread loaded is never reinstated by a stale snapshot.
+          const {
+            pendingBackgroundTasks: _staleTasks,
+            unconfirmedBackgroundTasks: _staleUnconfirmed,
+            ...payloadWithoutRoster
+          } = event.payload;
+          const preservedRoster =
+            current === null
+              ? {
+                  ...(event.payload.pendingBackgroundTasks === undefined
+                    ? {}
+                    : { pendingBackgroundTasks: event.payload.pendingBackgroundTasks }),
+                  ...(event.payload.unconfirmedBackgroundTasks === undefined
+                    ? {}
+                    : { unconfirmedBackgroundTasks: event.payload.unconfirmedBackgroundTasks }),
+                }
+              : {
+                  ...(current.pendingBackgroundTasks === undefined
+                    ? {}
+                    : { pendingBackgroundTasks: current.pendingBackgroundTasks }),
+                  ...(current.unconfirmedBackgroundTasks === undefined
+                    ? {}
+                    : { unconfirmedBackgroundTasks: current.unconfirmedBackgroundTasks }),
+                };
+          return {
+            ...event,
+            payload: {
+              ...payloadWithoutRoster,
+              ...preservedRoster,
+              runtimeIdentity:
+                event.payload.runtimeIdentity === undefined
+                  ? undefined
+                  : {
+                      ...event.payload.runtimeIdentity,
+                      evidenceRevision: (current?.runtimeIdentity?.evidenceRevision ?? 0) + 1,
+                    },
+            },
+          };
+        });
       }
       if (capture === undefined)
         return yield* runtimeEvidenceGuard.retainStoredIdentity(
@@ -1264,9 +1293,9 @@ const layerBase: Layer.Layer<
           input.keepCursorBackgroundRoster,
         );
       const current =
-        (yield* projectionStore.getThreadRecords(capture.threadId, [
-          "providerThreads",
-        ])).providerThreads.find((thread) => thread.id === capture.providerThreadId) ?? null;
+        (yield* projectionStore.getThreadRecords(capture.threadId, ["providerThreads"], {
+          providerThreadIds: [capture.providerThreadId],
+        })).providerThreads.find((thread) => thread.id === capture.providerThreadId) ?? null;
       const mismatch = RuntimeEvidenceGuard.runtimeEvidenceMismatch(current, capture);
       if (mismatch !== undefined || current === null)
         return yield* runtimeEvidenceGuard.rejected({

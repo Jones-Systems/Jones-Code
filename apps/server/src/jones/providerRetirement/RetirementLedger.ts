@@ -69,9 +69,30 @@ export function makeRetirementLedger() {
       Effect.andThen(Deferred.succeed(record.completion, undefined)),
       Effect.asVoid,
     );
+  // Atomically replaces a failed transfer retirement with a fresh pending record so the
+  // writer fence never drops while a subsequent detach retries release.
+  const retry = (prior: Retirement): Retirement | undefined => {
+    if (!pending.has(prior) || prior.kind !== "transfer" || prior.bindings.length === 0)
+      return undefined;
+    pending.delete(prior);
+    const next: Retirement = {
+      source: prior.source,
+      scope: prior.scope,
+      providerSessionId: prior.providerSessionId,
+      threadIds: prior.threadIds,
+      kind: prior.kind,
+      sessionWide: prior.sessionWide,
+      ...(prior.conversationKey === undefined ? {} : { conversationKey: prior.conversationKey }),
+      bindings: prior.bindings,
+      completion: Deferred.makeUnsafe<void, WriterRetirementError>(),
+    };
+    pending.add(next);
+    return next;
+  };
   return {
     retain,
     complete,
+    retry,
     retiredWriter: (source: object, threadId: ThreadId) =>
       retiredWriters.get(source)?.has(threadId) === true,
     pendingConversation: (threadId: ThreadId, destinationKey: string | undefined) =>

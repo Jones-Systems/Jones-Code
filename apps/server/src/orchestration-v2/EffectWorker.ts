@@ -428,7 +428,9 @@ export const layerExecutor: Layer.Layer<
               const run = yield* projectionStore.getRun(effect.threadId, handoffRunId);
               if (run?.status !== "starting") return;
               yield* detach.pipe(
-                Effect.catch((cause) => failUnreleasedHandoff(effect.threadId, run, cause)),
+                Effect.catch((cause) =>
+                  failUnreleasedHandoff(effect.threadId, run, cause, request.handoffProviderThread),
+                ),
               );
             }).pipe(
               Effect.mapError(
@@ -1107,28 +1109,38 @@ export const layerExecutor: Layer.Layer<
                             }),
                           );
                           if (Result.isFailure(released)) {
+                            // Pending retirement means the captured worker is still closing the
+                            // source writer; pass it to RestartPreparation for its two-minute
+                            // observation instead of failing the handoff prematurely.
+                            if (released.failure._tag === "WriterRetirementPendingError") {
+                              return yield* released.failure;
+                            }
                             unreleasedHandoffFailed = true;
-                            const run = yield* projectionStore.getRun(
-                              effect.threadId,
-                              request.runId,
+                            yield* Effect.gen(function* () {
+                              const run = yield* projectionStore.getRun(
+                                effect.threadId,
+                                request.runId,
+                              );
+                              yield* failUnreleasedHandoff(
+                                effect.threadId,
+                                run,
+                                released.failure,
+                                handoff,
+                              );
+                            }).pipe(
+                              Effect.mapError(
+                                (cause) =>
+                                  new RestartPreparation.RestartPreparationError({
+                                    threadId: effect.threadId,
+                                    stage: "detach",
+                                    cause,
+                                  }),
+                              ),
                             );
-                            yield* failUnreleasedHandoff(
-                              effect.threadId,
-                              run,
-                              released.failure,
-                              handoff,
-                            );
+                            return { settled: true as const };
                           }
-                        }).pipe(
-                          Effect.mapError(
-                            (cause) =>
-                              new RestartPreparation.RestartPreparationError({
-                                threadId: effect.threadId,
-                                stage: "detach",
-                                cause,
-                              }),
-                          ),
-                        )
+                          return undefined;
+                        })
                       : providerSessions.detach({
                           providerSessionId: request.providerSessionId,
                           threadId: effect.threadId,

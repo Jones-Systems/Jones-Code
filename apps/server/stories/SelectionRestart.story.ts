@@ -242,8 +242,12 @@ describe("Spec: Selection Restart & Account Switches", () => {
       Story.emit(Provider.turnCompleted(t1)),
       Story.runs(t1, ["failed", "completed"]),
       Story.projection(t1, (p) => {
-        assert.lengthOf(p.providerThreads, 1);
-        assert.equal(p.providerThreads[0]?.providerInstanceId, shadowId);
+        // Jones: each account owns its runtime binding to the shared native conversation.
+        assert.lengthOf(p.providerThreads, 2);
+        const active = p.providerThreads.find((pt) => pt.id === p.thread.activeProviderThreadId);
+        assert.equal(active?.providerInstanceId, shadowId);
+        const primaryThread = p.providerThreads.find((pt) => pt.providerInstanceId === primaryId);
+        assert.deepEqual(active?.nativeThreadRef, primaryThread?.nativeThreadRef);
       }),
     );
   });

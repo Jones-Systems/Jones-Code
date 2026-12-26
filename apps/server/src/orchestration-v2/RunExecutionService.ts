@@ -48,7 +48,6 @@ import {
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -872,11 +871,6 @@ export interface RunExecutionServiceV2StartRootRunInput {
     ProviderAdapter.ProviderAdapterError
   >;
   readonly message: ProviderAdapter.ProviderAdapterTurnMessage;
-  /** Joins the write that stores the provider's turn, which then waits until the prompt is taken. */
-  readonly onPromptAccepted?: Effect.Effect<
-    void,
-    EventSink.EventSinkV2Error | IdAllocator.IdAllocatorV2Error | ProjectionStoreV2Error
-  >;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
 }
@@ -1742,7 +1736,6 @@ export const layer: Layer.Layer<
         const childSnapshotPendingWork = new Set<ProviderThreadId>();
         let rootTurnOwnershipTracked = false;
         let rootTurnOwnershipRetry: Fiber.Fiber<void, unknown> | undefined;
-        const promptAccepted = yield* Deferred.make<boolean>();
         const usage = makeTurnUsageCheckpoints();
         // The turn and threshold whose background compaction trigger was last stored at once.
         let compactionTrigger: string | undefined;
@@ -2671,36 +2664,26 @@ export const layer: Layer.Layer<
               : undefined;
           const shouldStartProviderTurn = input.shouldStartProviderTurn;
           if (deliveredEvent && startedRootTurn !== undefined && shouldStartProviderTurn) {
-            const { onPromptAccepted } = input;
-            // Some providers report the turn before a send that can still be refused.
-            if (onPromptAccepted && !(yield* Deferred.await(promptAccepted))) return;
             // Stop plans under this lock from stored turns. Storing the first turn and rechecking
             // the attempt under it means Stop either saw the turn or already settled the run.
             const checkOwnership = Effect.suspend(shouldStartProviderTurn).pipe(
               Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), Effect.fail),
             );
-            const storeTurn = Effect.all([
-              ingestDelivered(event, deliveredEvent),
-              checkOwnership.pipe(
-                Effect.retry({ times: 2 }),
-                Effect.catch((cause) =>
-                  Effect.logWarning("Provider acknowledgement ownership read unavailable", {
-                    runId: input.run.id,
-                    providerTurnId: startedRootTurn.id,
-                    cause,
-                  }).pipe(Effect.as(undefined)),
-                ),
-              ),
-            ]);
             const [stored, owned] = yield* threadCommands.withLock(
               input.run.threadId,
-              onPromptAccepted === undefined
-                ? storeTurn
-                : eventSink.withProviderBatch(
-                    Effect.tap(storeTurn, ([, owned]) =>
-                      owned !== false ? onPromptAccepted : Effect.void,
-                    ),
+              Effect.all([
+                ingestDelivered(event, deliveredEvent),
+                checkOwnership.pipe(
+                  Effect.retry({ times: 2 }),
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Provider acknowledgement ownership read unavailable", {
+                      runId: input.run.id,
+                      providerTurnId: startedRootTurn.id,
+                      cause,
+                    }).pipe(Effect.as(undefined)),
                   ),
+                ),
+              ]),
             );
             rootTurnOwnershipTracked = true;
             storedEventCount = stored;
@@ -3345,13 +3328,6 @@ export const layer: Layer.Layer<
           Effect.andThen(input.checkContinuity?.() ?? Effect.void, startTurn),
         ).pipe(
           guardClaim,
-          // An interrupted send may have arrived, so only an error counts as a refusal.
-          Effect.onExit((exit) =>
-            Deferred.succeed(
-              promptAccepted,
-              Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause),
-            ),
-          ),
           Effect.tap(() => launches.accepted(input.attempt.id)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
