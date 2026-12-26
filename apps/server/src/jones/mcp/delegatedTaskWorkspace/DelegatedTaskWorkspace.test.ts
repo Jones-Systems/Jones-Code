@@ -114,7 +114,11 @@ describe("explicit delegated task workspace", () => {
       const refused = yield* resolveExplicitDelegatedTaskWorkspace({
         request: { workspaceStrategy: { type: "existing_worktree", worktreePath: "/gone" } },
         project: Effect.succeed(project),
-        git: { ...unusedGit, findWorktreePath: () => Effect.succeed(null) },
+        git: {
+          ...unusedGit,
+          listWorktreePaths: () => Effect.succeed([]),
+          findWorktreePath: () => Effect.succeed(null),
+        },
         launches: unusedLaunches,
       }).pipe(Effect.flip);
       assert.equal(refused.code, "invalid_request");
@@ -129,7 +133,10 @@ describe("explicit delegated task workspace", () => {
           ? Effect.succeed(worktreePath === "/repo-worktrees/lane" ? worktreePath : null)
           : Effect.die(`unexpected lookup cwd ${cwd}`),
       );
-      const git = { ...unusedGit, findWorktreePath };
+      const git = {
+        listWorktreePaths: () => Effect.succeed([]),
+        findWorktreePath,
+      };
       const admitted = yield* resolveExplicitDelegatedTaskWorkspace({
         request: {
           workspaceStrategy: {
@@ -187,7 +194,7 @@ describe("explicit delegated task workspace", () => {
   it.effect("refuses a lookup result that resolves to a different checkout", () =>
     Effect.gen(function* () {
       const refused = yield* registeredDelegatedWorktree(
-        { findWorktreePath: () => Effect.succeed("/repo-worktrees/other") },
+        { ...unusedGit, findWorktreePath: () => Effect.succeed("/repo-worktrees/other") },
         project,
         "/repo-worktrees/lane",
       ).pipe(Effect.flip);
@@ -208,7 +215,7 @@ describe("explicit delegated task workspace", () => {
       const physical = yield* fs.realPath(checkout);
 
       const resolved = yield* registeredDelegatedWorktree(
-        { findWorktreePath: () => Effect.succeed(alias) },
+        { ...unusedGit, findWorktreePath: () => Effect.succeed(alias) },
         project,
         physical,
       );
@@ -423,7 +430,8 @@ describe("registered delegated worktree with Git", () => {
       const pathMissing = yield* registeredDelegatedWorktree(git, nonGitProject, missing).pipe(
         Effect.flip,
       );
-      assert.equal(pathMissing.code, "invalid_request");
+      assert.equal(pathMissing.code, "orchestration_error");
+      assert.include(pathMissing.message, "Could not list the git worktrees");
     }).pipe(Effect.scoped, Effect.provide(dependencies)),
   );
 });
@@ -585,7 +593,10 @@ function makeHarness(
     { databaseLayer: database, runEffectWorker: false, settings: settingsOverrides },
   ).pipe(
     Layer.provide(
-      Layer.mock(GitVcsDriver.GitVcsDriver)({ findWorktreePath: receivingFindWorktree }),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({
+        findWorktreePath: receivingFindWorktree,
+        listWorktreePaths: () => Effect.succeed([]),
+      }),
     ),
   );
   const serverSettings = ServerSettings.layerTest(settingsOverrides);
@@ -771,6 +782,7 @@ function makeHarness(
     Layer.provide(
       Layer.mock(GitVcsDriver.GitVcsDriver)({
         findWorktreePath: findWorktree,
+        listWorktreePaths: () => Effect.succeed([]),
         resolveCommit: () => Effect.die("explicit strategies do not use the parent commit"),
       }),
     ),

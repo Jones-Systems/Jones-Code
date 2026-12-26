@@ -39,20 +39,26 @@ const realPath = (path: string) =>
 export const registeredDelegatedWorktree = Effect.fn(
   "jones.delegatedTaskWorkspace.registeredWorktree",
 )(function* (
-  git: Pick<GitVcsDriver.GitVcsDriver["Service"], "findWorktreePath">,
+  git: DelegatedTaskWorkspaceInput["git"],
   project: { readonly id: ProjectId; readonly workspaceRoot: string },
   worktreePath: string,
 ) {
-  const registered = yield* git.findWorktreePath(project.workspaceRoot, worktreePath).pipe(
-    Effect.mapError(
-      (error) =>
-        new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: `Could not list the git worktrees of project ${project.id}, so worktreePath was not checked: ${error.message} No task was created.`,
-        }),
-    ),
-  );
-  if (registered !== null) {
+  const listingError = (error: { readonly message: string }) =>
+    new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: `Could not list the git worktrees of project ${project.id}, so worktreePath was not checked: ${error.message} No task was created.`,
+    });
+  const registered = yield* git
+    .findWorktreePath(project.workspaceRoot, worktreePath)
+    .pipe(Effect.mapError(listingError));
+  if (registered === null) {
+    // findWorktreePath returns null before invoking Git when worktreePath is missing on disk.
+    // Check that the project repository is still listable with zero candidate probes so repository
+    // failures keep precedence over invalid_request.
+    yield* git
+      .listWorktreePaths(project.workspaceRoot, () => false)
+      .pipe(Effect.mapError(listingError));
+  } else {
     // Git can return an alias. Dispatch compares the result with the account's physical binding.
     const requested = yield* realPath(worktreePath);
     const canonical = yield* realPath(registered);
