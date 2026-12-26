@@ -1158,27 +1158,40 @@ export class Replica {
   }
 
   /**
-   * Whole threads eviction took that have not changed since and that `maxBytes` has no room for.
-   * Fetching them again would only evict them again. The newest are given the room there is.
+   * What to do about threads eviction took, whole or only their text, that have not changed since.
+   * The newest are given the room `maxBytes` has. `leftOut` are missing threads that do not fit:
+   * fetching them again would only evict them again. `restore` are stored ones whose text fits.
    */
-  evictedWithoutRoom(source: ReadonlyMap<string, string>, maxBytes: number): ReadonlySet<string> {
+  planEvicted(source: ReadonlyMap<string, string>, maxBytes: number) {
     return this.#run(() => {
+      // A copy an older version evicted from never recorded sizes: assume the most a thread keeps.
       const rows = this.#db
         .prepare(
-          `SELECT thread_id, updated_at, bytes FROM mirror_evictions e
+          `SELECT thread_id, updated_at, bytes, 0 AS stored FROM mirror_evictions e
             WHERE NOT EXISTS (SELECT 1 FROM mirror_threads t WHERE t.thread_id = e.thread_id)
-            ORDER BY updated_at DESC, thread_id`,
+          UNION ALL
+          SELECT t.thread_id, t.updated_at, COALESCE(e.bytes, ?), 1 FROM mirror_threads t
+            LEFT JOIN mirror_evictions e ON e.thread_id = t.thread_id WHERE t.body_evicted = 1
+          ORDER BY updated_at DESC, thread_id`,
         )
-        .all() as Array<{ thread_id: string; updated_at: string; bytes: number }>;
+        .all(HISTORY_MIRROR_LIMITS.threadTextBytes * STORED_PER_TEXT_BYTE) as Array<{
+        thread_id: string;
+        updated_at: string;
+        bytes: number;
+        stored: number;
+      }>;
       // Up to where eviction starts, not down to where it stops.
       let room = maxBytes * EVICT_ABOVE - this.liveBytes();
       const leftOut = new Set<string>();
+      const restore = new Set<string>();
       for (const row of rows) {
         if (source.get(row.thread_id) !== row.updated_at) continue;
-        if (row.bytes > room) leftOut.add(row.thread_id);
-        else room -= row.bytes;
+        if (row.bytes <= room) {
+          room -= row.bytes;
+          if (row.stored === 1) restore.add(row.thread_id);
+        } else if (row.stored === 0) leftOut.add(row.thread_id);
       }
-      return leftOut;
+      return { leftOut, restore };
     });
   }
 

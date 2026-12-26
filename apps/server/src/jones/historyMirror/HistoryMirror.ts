@@ -40,6 +40,7 @@ import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import * as HttpClient from "effect/http/HttpClient";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -372,13 +373,11 @@ export const make = Effect.gen(function* () {
    * purge ends the rest. One that finds another file than the first slice used fails too: a read
    * in between found that file corrupt and replaced it, and the cursor is reset.
    */
-  const sliceRunner = (
-    source: EnvironmentId,
-    write: SyncSession["write"],
-    meter: SyncMeter,
-  ): SyncSession["inSlices"] => {
+  const sliceRunner = (source: EnvironmentId, write: SyncSession["write"], meter: SyncMeter) => {
     let bound: Replica | undefined;
-    return Effect.fnUntraced(function* <A>(make: (replica: Replica) => Slices<A>) {
+    const inSlices: SyncSession["inSlices"] = Effect.fnUntraced(function* <A>(
+      make: (replica: Replica) => Slices<A>,
+    ) {
       let slices: Slices<A> | undefined;
       while (true) {
         const step = yield* write(
@@ -398,6 +397,23 @@ export const make = Effect.gen(function* () {
         if (step!.done === true) return step!.value;
       }
     });
+    /** Saves a cursor only while it still describes the file on disk; a reset waits for `lock`. */
+    const saveCursor = (changes: SubscriptionPatch) =>
+      write(
+        lock.withPermits(1)(
+          Effect.suspend((): Effect.Effect<void, SqlError.SqlError | ReplicaFailure> =>
+            replicas.get(source) === bound
+              ? control.patchSubscription(source, changes)
+              : Effect.fail(
+                  new ReplicaFailure({
+                    corrupt: false,
+                    cause: new Error("The history mirror copy was replaced."),
+                  }),
+                ),
+          ),
+        ),
+      );
+    return { inSlices, saveCursor };
   };
 
   const purge: HistoryMirror["Service"]["purge"] = Effect.fn("HistoryMirror.purge")(
@@ -581,12 +597,13 @@ export const make = Effect.gen(function* () {
       const initial = yield* control.getSubscription(source).pipe(backgroundRead);
       if (initial === null || initial.enabled !== 1) return "disabled" as const;
       // Opening first: a corrupt replica is rebuilt here and its cursor reset before it is read.
-      yield* write(
-        withReplica(source, () => undefined, { create: true }).pipe(
-          Effect.catchIf(
-            (error) => error.corrupt,
-            () => Effect.void,
-          ),
+      // The round stays with this file, so one replaced during a request ends it.
+      const { inSlices, saveCursor } = sliceRunner(source, write, meter);
+      const open = inSlices(function* () {});
+      yield* open.pipe(
+        Effect.catchIf(
+          (error) => error instanceof ReplicaFailure && error.corrupt,
+          () => open,
         ),
       );
       const row = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? initial;
@@ -652,7 +669,6 @@ export const make = Effect.gen(function* () {
             return write(Effect.void);
           }),
         );
-      const inSlices = sliceRunner(source, write, meter);
       const session: SyncSession = { source, row, meter, post, postSync, write, inSlices };
 
       let state: CursorState =
@@ -732,7 +748,7 @@ export const make = Effect.gen(function* () {
             lastInventoryAt: state.lastInventoryAt,
           };
         }
-        yield* patch({
+        yield* saveCursor({
           cursorJson: encodeCursor(state),
           sourceEpoch: epoch,
           grantRevision,
@@ -772,7 +788,7 @@ export const make = Effect.gen(function* () {
         ),
       );
       const finishedAt = yield* nowIso;
-      yield* patch({
+      yield* saveCursor({
         cursorJson: encodeCursor(state),
         lastSyncedAt: finishedAt,
         lastError: null,
@@ -901,11 +917,13 @@ export const make = Effect.gen(function* () {
     const plan = yield* inSlices(function* (replica) {
       return meter.step("reconcile", () => {
         const local = replica.inventory();
-        const leftOut = replica.evictedWithoutRoom(remote, row.max_bytes);
+        const { leftOut, restore } = replica.planEvicted(remote, row.max_bytes);
         return {
           gone: [...local.keys()].filter((threadId) => !remote.has(threadId)),
           differ: [...remote].flatMap(([threadId, updatedAt]) =>
-            local.get(threadId) === updatedAt || leftOut.has(threadId) ? [] : [threadId],
+            (local.get(threadId) === updatedAt && !restore.has(threadId)) || leftOut.has(threadId)
+              ? []
+              : [threadId],
           ),
           leftOut: [...leftOut],
         };
@@ -1233,9 +1251,17 @@ export const make = Effect.gen(function* () {
         const source = row.source_environment_id as EnvironmentId;
         if (row.enabled !== 1) continue;
         // Expiry purges even while no attempt runs, or while the source answers but refuses.
-        const expiresAt = yield* copyExpiry(source, row);
-        if (expiresAt !== null && expiresAt <= isoAt(nowMs)) {
-          yield* purge(source, "lease_expired");
+        const expired = (current: SubscriptionRow) =>
+          copyExpiry(source, current).pipe(
+            Effect.map((expiresAt) => expiresAt !== null && expiresAt <= isoAt(nowMs)),
+          );
+        if (yield* expired(row)) {
+          // "Sync now" may have renewed it while this pass was busy with another source.
+          const latest = yield* control.getSubscription(source).pipe(
+            backgroundRead,
+            Effect.orElseSucceed(() => null),
+          );
+          if (latest !== null && (yield* expired(latest))) yield* purge(source, "lease_expired");
         }
         if ((due.get(source) ?? 0) > nowMs) continue;
         const outcome = yield* syncOnce(source);

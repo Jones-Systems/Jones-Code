@@ -1530,6 +1530,75 @@ describe("thread history mirror across synthetic environments", () => {
     }),
   );
 
+  it.effect("brings back the text of a settled thread once there is room", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* insertThread(laptop, {
+        id: "t-settled",
+        projectId: P1,
+        title: "Settled",
+        at: START,
+        payload: { settledAt: iso(START) },
+      });
+      const texts = ["question", "first answer", "second answer"];
+      for (const [index, text] of texts.entries())
+        yield* insertMessage(laptop, {
+          id: `m-settled-${index}`,
+          threadId: "t-settled",
+          role: index === 0 ? "user" : "assistant",
+          text,
+          at: START + 6000 + index,
+        });
+      const stored = () => {
+        const { replica } = Replica.open(mirror.stateDir, laptop.id);
+        const rows = replica.items("t-settled", { kind: "newest", before: 1e9, limit: 10 });
+        replica.close();
+        return rows.map((row) => row.text);
+      };
+      yield* subscribe(1);
+      yield* mirror.mirror.syncOnce(laptop.id);
+      expect(stored()).toEqual(["question", null, null]);
+      yield* subscribe(64 * 1024 * 1024);
+      yield* TestClock.adjust("1 day");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(stored()).toEqual(texts);
+    }),
+  );
+
+  it.effect("starts over when a read replaces a corrupt copy while an answer is on its way", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      yield* touchThread(laptop, "t-beta", START + 60_000, "touch");
+      const held = holdAnswer(network, laptop, HISTORY_MIRROR_SYNC_ROUTE);
+      const syncing = yield* Effect.forkChild(mirror.mirror.syncOnce(laptop.id));
+      yield* eventually(() => held.held, "held answer");
+      const db = new NodeSqlite.DatabaseSync(replicaPath(mirror.stateDir, laptop.id), {
+        defensive: false,
+      });
+      db.exec("UPDATE mirror_messages_fts_data SET block = x'00ff00ff00ff00ff'");
+      db.close();
+      const searched = yield* Effect.exit(
+        mirror.mirror.mirrorRead(laptop.id, {
+          type: "search",
+          input: { query: "needle" },
+        } as HistoryMirror.MirrorOperation),
+      );
+      expect(searched._tag).toBe("Failure");
+      held.release();
+      expect(yield* Fiber.join(syncing)).toBe("error");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual([
+        "t-alpha",
+        "t-beta",
+        "t-private",
+      ]);
+    }),
+  );
+
   it.effect("keeps the replica when the source is busy authenticating, then syncs again", () =>
     Effect.gen(function* () {
       const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
@@ -2042,8 +2111,12 @@ describe("thread history mirror across synthetic environments", () => {
       yield* TestClock.adjust("350 seconds");
       for (let turn = 0; turn < 20; turn++) yield* settle;
       expect(syncHits(network)).toBe(afterFirst);
-      yield* TestClock.adjust("140 seconds");
-      yield* eventually(() => syncHits(network) > afterFirst);
+      // In steps, so no request is in flight for the 60 s after which the mirror gives up on it.
+      for (let step = 0; step < 28 && syncHits(network) === afterFirst; step++) {
+        yield* TestClock.adjust("5 seconds");
+        for (let turn = 0; turn < 20; turn++) yield* settle;
+      }
+      expect(syncHits(network)).toBeGreaterThan(afterFirst);
       yield* nextSyncFinished;
 
       // Offline: attempts back off 15, 30, 60 s. Step the clock 5 s at a time and time them.

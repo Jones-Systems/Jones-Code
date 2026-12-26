@@ -608,14 +608,42 @@ describe("history mirror replica slices", () => {
     replica.evict(1);
     expect(replica.countThreads()).toBe(0);
     const remote = new Map(threads.map((entry) => [entry.threadId as string, entry.updatedAt]));
-    expect(replica.evictedWithoutRoom(remote, 1)).toEqual(new Set(["old", "middle", "new"]));
-    expect(replica.evictedWithoutRoom(remote, full * 10)).toEqual(new Set());
+    expect(replica.planEvicted(remote, 1).leftOut).toEqual(new Set(["old", "middle", "new"]));
+    expect(replica.planEvicted(remote, full * 10).leftOut).toEqual(new Set());
     // Room for one: the newest comes back.
     const room = (replica.liveBytes() + 200 * 1024) / 0.9;
-    expect(replica.evictedWithoutRoom(remote, room)).toEqual(new Set(["old", "middle"]));
+    expect(replica.planEvicted(remote, room).leftOut).toEqual(new Set(["old", "middle"]));
     // A thread that changed since is wanted again, whatever the room.
     remote.set("old", "2026-01-09T00:00:00.000Z");
-    expect(replica.evictedWithoutRoom(remote, 1)).toEqual(new Set(["middle", "new"]));
+    expect(replica.planEvicted(remote, 1).leftOut).toEqual(new Set(["middle", "new"]));
+    replica.close();
+  });
+
+  it("shares the room there is between missing threads and stored ones without their text", () => {
+    const { replica } = Replica.open(stateDir(), source);
+    const big = (id: string, day: number, overrides: Partial<HistoryMirrorThread>) =>
+      own(id, [item(0, id, "user"), item(1, `${id} `.repeat(12_000).slice(0, 60 * 1024))], {
+        ...overrides,
+        updatedAt: `2026-01-0${day}T00:00:00.000Z`,
+      });
+    const threads = [
+      big("settled-old", 1, { settledAt: date }),
+      big("archived", 2, { archivedAt: date }),
+      big("settled-new", 3, { settledAt: date }),
+    ];
+    replica.applyPage(page(threads), date);
+    replica.evict(1);
+    expect([...replica.inventory().keys()].toSorted()).toEqual(["settled-new", "settled-old"]);
+    const remote = new Map(threads.map((entry) => [entry.threadId as string, entry.updatedAt]));
+    const plan = (rooms: number) =>
+      replica.planEvicted(remote, (replica.liveBytes() + rooms * 200 * 1024) / 0.9);
+    expect(plan(0)).toEqual({ leftOut: new Set(["archived"]), restore: new Set() });
+    expect(plan(1)).toEqual({ leftOut: new Set(["archived"]), restore: new Set(["settled-new"]) });
+    expect(plan(2)).toEqual({ leftOut: new Set(), restore: new Set(["settled-new"]) });
+    expect(plan(3)).toEqual({
+      leftOut: new Set(),
+      restore: new Set(["settled-new", "settled-old"]),
+    });
     replica.close();
   });
 
@@ -631,7 +659,7 @@ describe("history mirror replica slices", () => {
     expect(replica.thread("archived", [])).toBeNull();
     const maxBytes = Math.floor(replica.liveBytes() / 0.85);
     const remote = new Map([["archived", archived.updatedAt]]);
-    expect(replica.evictedWithoutRoom(remote, maxBytes)).toEqual(new Set());
+    expect(replica.planEvicted(remote, maxBytes).leftOut).toEqual(new Set());
     replica.applyPage(page([archived]), date);
     expect(replica.evict(maxBytes, { leftOut: [] })).toMatchObject({
       bodiesEvicted: 0,
