@@ -16,11 +16,11 @@ export function isAppModalPage(pathname: string) {
 
 export function isSidebarUtilityPage(pathname: string) {
   return (
-    pathname === "/settings" ||
-    pathname.startsWith("/settings/") ||
     pathname.startsWith("/projects/") ||
-    // Jones navigation pages, with or without a trailing slash.
-    /^\/(usage|voice-review|pull-requests|work-queue|requests|install-status)\/?$/.test(pathname)
+    // Jones navigation pages and upstream utility pages, with or without a trailing slash.
+    /^\/(voice-review|pull-requests|issues|workflows|wrapped|work-queue|requests|install-status)\/?$/.test(
+      pathname,
+    )
   );
 }
 

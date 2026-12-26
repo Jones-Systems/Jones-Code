@@ -9,6 +9,7 @@ import {
   type HistoryMirrorProject,
   type HistoryMirrorRun,
   HistoryMirrorThread,
+  HistoryMirrorThreadDelta,
 } from "@t3tools/contracts/jones/historyMirror";
 import {
   ThreadTimelineAttachment,
@@ -18,14 +19,17 @@ import { findSqliteReaderAdmissionFailure } from "@t3tools/shared/jones/sqliteRe
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { withoutWebhookUrlToken } from "../../scheduledTasks/webhookUrlToken.ts";
 import { truncateUtf8 } from "./replica.ts";
+import { positionRanges, windowDigest } from "./windowDigest.ts";
 
 const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeThread = Schema.encodeSync(Schema.fromJsonString(HistoryMirrorThread));
+const encodeDelta = Schema.encodeSync(Schema.fromJsonString(HistoryMirrorThreadDelta));
 const encodeItem = Schema.encodeSync(Schema.fromJsonString(HistoryMirrorItem));
 const decodePayload = Schema.decodeOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
@@ -164,6 +168,16 @@ const inventoryLine = ({ threadId, updatedAt }: HistoryMirrorInventoryEntry) =>
 
 export const inventoryDigest = (entries: ReadonlyArray<HistoryMirrorInventoryEntry>) =>
   NodeCrypto.createHash("sha256").update(entries.map(inventoryLine).join("")).digest("hex");
+
+/**
+ * What a mirror that synced at `since` needs of `thread`. The digest still covers every exported
+ * item, so a change no timestamp shows sends the mirror back for the whole thread.
+ */
+const threadDelta = (thread: HistoryMirrorThread, since: string): HistoryMirrorThreadDelta => ({
+  ...thread,
+  items: thread.items.filter((item) => item.updatedAt >= since),
+  window: { positions: positionRanges(thread.items), digest: windowDigest(thread.items) },
+});
 
 /**
  * Reads this environment's thread history for a mirror. Read-only over the upstream projections:
@@ -371,20 +385,32 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
     readonly since: string | null;
     readonly threadIds?: ReadonlyArray<string> | undefined;
     readonly limit: number;
+    readonly acceptsThreadDeltas?: boolean | undefined;
+    readonly pageBytes?: number | undefined;
   }) {
+    const since = input.since === null ? Option.none() : DateTime.make(input.since);
+    const overlapped = Option.map(since, (from) =>
+      DateTime.formatIso(DateTime.subtract(from, { milliseconds: DELTA_OVERLAP_MS })),
+    );
     let start = input.cursor;
-    if (start === null && input.since !== null) {
-      const since = DateTime.make(input.since);
-      const overlapped =
-        since._tag === "Some"
-          ? DateTime.formatIso(DateTime.subtract(since.value, { milliseconds: DELTA_OVERLAP_MS }))
-          : "";
-      start = { updatedAt: overlapped, threadId: "" };
-    }
+    if (start === null && input.since !== null)
+      start = { updatedAt: Option.getOrElse(overlapped, () => ""), threadId: "" };
+    const stats = { selectMs: 0, exportMs: 0, messagesSent: 0, messagesInWindow: 0 };
     if (input.excludedProjectIds.includes("*"))
-      return { threads: [], projects: [], nextCursor: start, hasMore: false };
+      return {
+        threads: [],
+        threadDeltas: [],
+        projects: [],
+        nextCursor: start,
+        hasMore: false,
+        stats,
+      };
     const excluded = notExcluded(input.excludedProjectIds);
     const targeted = input.threadIds !== undefined && input.threadIds.length > 0;
+    // A targeted page answers a mirror that could not use a delta, or never had the thread.
+    const deltaSince =
+      input.acceptsThreadDeltas === true && !targeted ? Option.getOrNull(overlapped) : null;
+    const budgetBytes = Math.min(input.pageBytes ?? Infinity, SYNC_PAGE_BUDGET_BYTES);
     // The page budget covers selection too, so a slow thread scan counts against it.
     const startedMs = yield* monotonicMs;
     const rows = yield* (
@@ -402,12 +428,16 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
             AND t.deleted_at IS NULL ${excluded} ${sideChatLast}
           ORDER BY t.updated_at, t.thread_id LIMIT ${input.limit + 1}`
     ).pipe(NodeSqliteClient.readOnly);
+    const selectedMs = yield* monotonicMs;
+    stats.selectMs = selectedMs - startedMs;
     const threads: Array<HistoryMirrorThread> = [];
+    const threadDeltas: Array<HistoryMirrorThreadDelta> = [];
+    let last: HistoryMirrorThread | undefined;
     let bytes = 0;
     let truncatedByBudget = false;
     for (const row of rows.slice(0, targeted ? rows.length : input.limit)) {
       // A page always admits its first thread, so a slow thread never stalls paging.
-      if (threads.length > 0 && (yield* monotonicMs) - startedMs >= SYNC_PAGE_BUDGET_MS) {
+      if (last !== undefined && (yield* monotonicMs) - startedMs >= SYNC_PAGE_BUDGET_MS) {
         truncatedByBudget = true;
         break;
       }
@@ -415,7 +445,7 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
       if (exported._tag === "Failure") {
         // Busy readers after progress end the page early; the cursor carries on from there.
         if (
-          threads.length > 0 &&
+          last !== undefined &&
           findSqliteReaderAdmissionFailure(exported.failure) !== undefined
         ) {
           truncatedByBudget = true;
@@ -424,23 +454,33 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
         return yield* exported.failure;
       }
       const thread = exported.success;
-      const size = Buffer.byteLength(encodeThread(thread), "utf8");
-      if (threads.length > 0 && bytes + size > SYNC_PAGE_BUDGET_BYTES) {
+      const delta = deltaSince === null ? null : threadDelta(thread, deltaSince);
+      const size = Buffer.byteLength(
+        delta === null ? encodeThread(thread) : encodeDelta(delta),
+        "utf8",
+      );
+      if (last !== undefined && bytes + size > budgetBytes) {
         truncatedByBudget = true;
         break;
       }
       bytes += size;
-      threads.push(thread);
+      last = thread;
+      if (delta === null) threads.push(thread);
+      else threadDeltas.push(delta);
+      stats.messagesSent += (delta ?? thread).items.length;
+      stats.messagesInWindow += thread.items.length;
       // Outside the closed per-thread transaction: let other fibers run between threads.
       yield* Effect.yieldNow;
     }
-    const last = threads.at(-1);
+    stats.exportMs = (yield* monotonicMs) - selectedMs;
     // A targeted page cut short by a budget simply omits the rest; the mirror asks again for the
     // ids it did not get, so `hasMore` keeps its meaning for keyset pages only.
     const hasMore = !targeted && (rows.length > input.limit || truncatedByBudget);
     const nextCursor: HistoryMirrorCursor | null =
       last === undefined ? start : { updatedAt: last.updatedAt, threadId: last.threadId };
-    const projectIds = [...new Set(threads.map((thread) => thread.projectId))];
+    const projectIds = [
+      ...new Set([...threads, ...threadDeltas].map((thread) => thread.projectId)),
+    ];
     const projects =
       projectIds.length === 0
         ? []
@@ -451,6 +491,8 @@ export function makeSourceExport(sql: SqlClient.SqlClient) {
           );
     return {
       threads,
+      threadDeltas,
+      stats,
       projects: projects.map((project): HistoryMirrorProject => ({
         projectId: ProjectId.make(project.project_id),
         title: project.title,

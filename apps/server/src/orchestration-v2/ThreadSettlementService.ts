@@ -1,3 +1,4 @@
+import { pendingGuardHolds } from "../jones/destructiveGuardHold/threadState.ts";
 import * as RetirementReceipts from "../jones/workspaceRetirement/Receipts.ts";
 import * as RetirementRuntime from "../jones/workspaceRetirement/Runtime.ts";
 import * as SettlementRecovery from "../jones/workspaceRetirement/SettlementRecovery.ts";
@@ -133,15 +134,17 @@ function branchPullRequestKey(pullRequest: GitManager.GitBranchPullRequest): str
   });
 }
 
-function branchSettlementResult(
+const branchSettlementResult = <E, R>(
   pullRequest: GitManager.GitBranchPullRequest | null,
-  explicitlyLinked: ReadonlySet<string>,
-): SettlementPullRequest | null {
-  if (pullRequest === null || pullRequest.state === "open") return pullRequest;
+  explicitlyLinked: Effect.Effect<ReadonlySet<string>, E, R>,
+): Effect.Effect<SettlementPullRequest | null, E, R> => {
+  if (pullRequest === null || pullRequest.state === "open") return Effect.succeed(pullRequest);
   const key = branchPullRequestKey(pullRequest);
-  if (key === null || !explicitlyLinked.has(key)) return pullRequest;
-  return { ...pullRequest, explicitlyLinkedKey: key };
-}
+  if (key === null) return Effect.succeed(pullRequest);
+  return Effect.map(explicitlyLinked, (linked) =>
+    linked.has(key) ? { ...pullRequest, explicitlyLinkedKey: key } : pullRequest,
+  );
+};
 
 type SettlementPullRequestLink = NonNullable<
   ProjectionStore.ProjectionSettlementCandidate["pullRequests"]
@@ -452,6 +455,7 @@ function autoSettlementSettingsKey(
 }
 
 export const make = Effect.gen(function* () {
+  const guardState = yield* pendingGuardHolds;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -766,6 +770,7 @@ export const make = Effect.gen(function* () {
         if (settlement === null) return null;
         // Terminal activity during a forge read need not advance the thread event sequence.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        if ((yield* guardState(thread.id).pipe(backgroundRead)).pendingGuardHoldCount) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
@@ -887,15 +892,21 @@ export const make = Effect.gen(function* () {
     };
     const groups = Map.groupBy(lookupCandidates, lookupKey);
     // A thread with no link of its own does not settle from a pull request another thread links,
-    // archived threads included.
-    const explicitlyLinked = new Set(
-      groups.size === 0
-        ? []
-        : (yield* projections.getThreadsWithPullRequests(undefined, {
-            includeArchived: true,
-          })).flatMap((thread) =>
-            visibleThreadPullRequests(thread.pullRequests ?? []).map(threadPullRequestKeyOf),
+    // archived threads included. This reads every thread's links, and most lookups find no
+    // finished pull request to compare, so only the first one that does pays for it.
+    const explicitlyLinked = yield* Effect.cached(
+      projections
+        .getThreadsWithPullRequests(undefined, { includeArchived: true })
+        .pipe(
+          Effect.map(
+            (threads): ReadonlySet<string> =>
+              new Set(
+                threads.flatMap((thread) =>
+                  visibleThreadPullRequests(thread.pullRequests ?? []).map(threadPullRequestKeyOf),
+                ),
+              ),
           ),
+        ),
     );
 
     // wouldSettle and pullRequestFor run per lookup group; the git and pull request reads they make carry the spans.
@@ -928,7 +939,7 @@ export const make = Effect.gen(function* () {
       if (
         thread.linkedPullRequest == null &&
         reference != null &&
-        explicitlyLinked.has(threadPullRequestKeyOf(legacyThreadPullRequestKey(reference)))
+        (yield* explicitlyLinked).has(threadPullRequestKeyOf(legacyThreadPullRequestKey(reference)))
       ) {
         return undefined;
       }
@@ -1014,7 +1025,7 @@ export const make = Effect.gen(function* () {
         { refresh, confirmTerminal: false },
       );
       noPullRequestRechecks.record(key, nowMs, remembered !== null);
-      const result = branchSettlementResult(remembered, explicitlyLinked);
+      const result = yield* branchSettlementResult(remembered, explicitlyLinked);
       if (refresh || result === null || result.state === "open") return result;
       // A deferred thread confirms first: a reused branch can have a new open PR.
       if (!hasDeferred && !(yield* wouldSettle(group, result))) {
@@ -1024,7 +1035,7 @@ export const make = Effect.gen(function* () {
         { cwd, branch: thread.branch },
         { freshGitState: true },
       );
-      return branchSettlementResult(fresh, explicitlyLinked);
+      return yield* branchSettlementResult(fresh, explicitlyLinked);
     });
 
     // A merge, a shell close and a thread's own events read at once; only scheduled sweeps wait.

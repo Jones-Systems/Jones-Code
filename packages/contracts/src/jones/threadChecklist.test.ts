@@ -8,10 +8,12 @@ import {
   THREAD_CHECKLIST_DEFAULT_ID,
   ThreadChecklist,
   ThreadChecklistError,
+  ThreadChecklistSummary,
   ThreadChecklistUpsertInput,
   threadChecklistsFromSnapshot,
 } from "./threadChecklist.ts";
 
+const decodeSummary = Schema.decodeSync(ThreadChecklistSummary);
 const decodeChecklist = Schema.decodeSync(ThreadChecklist);
 const decodeUpsert = Schema.decodeSync(ThreadChecklistUpsertInput);
 const encodeChecklist = Schema.encodeSync(ThreadChecklist);
@@ -77,6 +79,7 @@ describe("threadChecklist contracts", () => {
       total: 4,
       done: 1,
       open: 1,
+      needsYou: 0,
       waiting: 1,
       blocked: 1,
     });
@@ -84,9 +87,24 @@ describe("threadChecklist contracts", () => {
       total: 0,
       done: 0,
       open: 0,
+      needsYou: 0,
       waiting: 0,
       blocked: 0,
     });
+  });
+
+  it("decodes earlier summaries and validates details on owner requests", () => {
+    const legacy = { total: 1, open: 1, done: 0, waiting: 0, blocked: 0 };
+    expect(decodeSummary(legacy)).toEqual({ ...legacy, needsYou: 0 });
+    const input = {
+      threadId: ThreadId.make("thread"),
+      items: [{ text: "Choose", status: "needs_you" as const, details: "a".repeat(4000) }],
+    };
+    expect(decodeUpsert(input)).toEqual(input);
+    expect(() =>
+      decodeUpsert({ ...input, items: [{ text: "Choose", details: "a".repeat(4001) }] }),
+    ).toThrow();
+    expect(() => decodeUpsert({ ...input, items: [{ text: "Choose", details: " " }] })).toThrow();
   });
 
   it("rejects blank item text and exposes structured error messages", () => {
@@ -140,10 +158,23 @@ describe("threadChecklist contracts", () => {
     expect(
       threadChecklistsFromSnapshot({ checklist: legacy, checklists: [legacy, second] }),
     ).toEqual([legacy, second]);
+    const owner = {
+      ...second,
+      items: [{ ...legacy.items[0]!, status: "needs_you" as const, completedAt: null }],
+    };
+    expect(summarizeThreadChecklists([legacy, owner])).toEqual({
+      total: 2,
+      done: 1,
+      needsYou: 1,
+      open: 0,
+      waiting: 0,
+      blocked: 0,
+    });
     expect(summarizeThreadChecklists([legacy, second])).toEqual({
       total: 1,
       done: 1,
       open: 0,
+      needsYou: 0,
       waiting: 0,
       blocked: 0,
     });

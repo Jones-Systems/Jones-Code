@@ -53,6 +53,22 @@ manifest and bind the installed artifact before enabling placement. A compiled
 helper or passing rejection test does not prove delegation, positive placement,
 live responsiveness, or installed release provenance.
 
+## macOS workload priority
+
+A macOS host can run the server at a negative nice value, which its children
+inherit. [`macWorkloadPriority.ts`](../../apps/server/src/jones/processPlacement/macWorkloadPriority.ts)
+then starts workloads through `/usr/bin/nice` with the increment that cancels the
+server's own value. The value rises in the child before the workload runs, so
+its descendants inherit nice 0. At nice 0 or above nothing changes.
+
+It covers `AgentScope` launches (agents, terminals, MCP servers), native Claude
+and MCP launches, and these commands on the server's shared spawner: Git, shell
+commands, agents' own terminals, and direct `claude` and `codex` runs. Other
+commands on that spawner are the server's helpers and keep its priority; add a
+new workload to the module's list. An executable inside the server's app bundle
+and an environment with `DYLD_*` variables also start unchanged; the module
+explains why.
+
 ## Systemd descendant binding (v2 source contract)
 
 Version 2 adds `workloadMode: "systemd-descendant"`. Control and workload remain

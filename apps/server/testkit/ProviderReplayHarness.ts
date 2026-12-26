@@ -57,6 +57,7 @@ import type * as McpSessionRegistry from "../src/mcp/McpSessionRegistry.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
+import * as AgentPullRequestEnds from "../src/orchestration-v2/AgentPullRequestEnds.ts";
 import * as CheckpointCaptureService from "../src/orchestration-v2/CheckpointCaptureService.ts";
 import * as CheckpointService from "../src/orchestration-v2/CheckpointService.ts";
 import * as CheckpointRollbackService from "../src/orchestration-v2/CheckpointRollbackService.ts";
@@ -531,7 +532,8 @@ export function layerWithRegistry<Error>(
   | RestartPreparation.RestartPreparation
   | RuntimePolicy.RuntimePolicyV2
   | ThreadTitleRegenerationService.ThreadTitleRegenerationService
-  | BackgroundCompactionService.BackgroundCompactions,
+  | BackgroundCompactionService.BackgroundCompactions
+  | AgentPullRequestEnds.AgentPullRequestEnds,
   Error | ReplayInfrastructureError
 > {
   // Narrow the runtime context too: leaked mocks override consumers' real services.
@@ -597,6 +599,10 @@ export function layerWithRegistry<Error>(
     Layer.effect(
       BackgroundCompactionService.BackgroundCompactions,
       BackgroundCompactionService.BackgroundCompactions,
+    ),
+    Layer.effect(
+      AgentPullRequestEnds.AgentPullRequestEnds,
+      AgentPullRequestEnds.AgentPullRequestEnds,
     ),
   ).pipe(Layer.provide(layerWithRegistryAndServices(...args)));
 }
@@ -698,7 +704,8 @@ export function layerWithRegistryAndServices<Error>(
   | RestartPreparation.RestartPreparation
   | RuntimePolicy.RuntimePolicyV2
   | ThreadTitleRegenerationService.ThreadTitleRegenerationService
-  | BackgroundCompactionService.BackgroundCompactions,
+  | BackgroundCompactionService.BackgroundCompactions
+  | AgentPullRequestEnds.AgentPullRequestEnds,
   Error | ReplayInfrastructureError
 > {
   const layerServerConfig =
@@ -890,6 +897,7 @@ export function layerWithRegistryAndServices<Error>(
   }).pipe(
     Layer.provide(
       Layer.mergeAll(
+        AgentPullRequestEnds.layer,
         layerCommandOutputHubProvided,
         layerProvidedRegistry,
         layerEventSinkProvided,
@@ -1214,6 +1222,7 @@ export function layerWithRegistryAndServices<Error>(
     ),
   );
   const layerReplayRuntime = Layer.mergeAll(
+    AgentPullRequestEnds.layer,
     layerCurrentRuntimeStop,
     PreviewAgentActivity.layer,
     layerRuntimeRecoveryProvided,

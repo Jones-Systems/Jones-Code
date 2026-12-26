@@ -12,6 +12,7 @@ const checklistResult = (itemCount: number) => {
     status: index % 3 === 0 ? "done" : "open",
     section: `Section ${index % 5}`,
     note: null,
+    details: "項".repeat(4000),
   }));
   return JSON.stringify({
     threadId: card.threadId,
@@ -24,7 +25,7 @@ const checklistResult = (itemCount: number) => {
 describe("thread checklist chat cards", () => {
   it("keeps the card marker of a large checklist result through compaction", () => {
     const text = checklistResult(200);
-    expect(text.length).toBeGreaterThan(64 * 1024);
+    expect(text.length).toBeGreaterThan(512 * 1024);
     for (const tool of [
       "mcp__t3-code__t3_thread_checklist_update",
       "mcp__t3-code__t3_thread_checklist_read",

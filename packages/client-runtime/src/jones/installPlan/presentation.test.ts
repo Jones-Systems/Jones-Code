@@ -1,5 +1,6 @@
 import { expect, it } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FleetFollowerStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlan,
   JonesInstallPlanHostOperation,
@@ -1112,4 +1113,115 @@ it("marks a staged auto-install device as auto-installing until an install attem
     autoInstallActive: true,
     text: "Downloaded · auto-installing…",
   });
+});
+
+it("calls a refused download waiting only when the host proves its build is newer", () => {
+  const { host, opened, state } = rollout();
+  const enrollmentId = "33333333-3333-4333-8333-333333333333";
+  const present = (
+    receipt: Pick<JonesOperationReceipt, "phase" | "code">,
+    follower?: Partial<FleetFollowerStatus>,
+  ) => {
+    const recorded: JonesOperationReceipt = {
+      protocol: 1,
+      operationId: planId,
+      environmentId: host,
+      expectedInstalledSource: "c".repeat(40),
+      action: { kind: "download-exact", targetSource: source },
+      updatedAt: now,
+      ...receipt,
+    };
+    const plan: JonesInstallPlan = {
+      ...opened,
+      devices: [
+        {
+          ...opened.devices[0]!,
+          route: "follower-operations",
+          enrollmentId,
+          operations: [
+            {
+              operationId: planId,
+              step: "download",
+              lease: { claimant: "fixture", reservedAt: now, leaseUntil: now },
+              request: { kind: "operation-start", input: recorded },
+              receipt: recorded,
+            },
+          ],
+        },
+      ],
+    };
+    return installPlanPresentation(
+      {
+        schema: 1,
+        current: plan,
+        last: null,
+        view: { complete: false },
+        laptop: { observedAt: now, activationBlocked: false },
+      },
+      {
+        now: Date.parse(now),
+        devices: new Map([
+          [
+            host,
+            {
+              observation: { freshness: "fresh", state: { ...state, phase: "available" } },
+              canOperate: true,
+              fleetStatus: {
+                operationProtocol: 1,
+                environmentId: host,
+                enrollment: {
+                  enrollmentId,
+                  environmentId: host,
+                  enabled: true,
+                  continueRunningThreads: true,
+                },
+                operation: null,
+                update: null,
+                ...(follower === undefined
+                  ? {}
+                  : {
+                      follower: {
+                        protocol: 1,
+                        leaderSource: null,
+                        state: "waiting-for-leader",
+                        ...follower,
+                      },
+                    }),
+              },
+            },
+          ],
+        ]),
+      },
+    ).rows[0]!;
+  };
+  const refused = { phase: "refused", code: "admission-route-changed" } as const;
+  for (const row of [
+    present(refused, { newerThanSource: source }),
+    present({ phase: "failed", code: "target-older-than-installed" }),
+  ]) {
+    expect(row).toMatchObject({
+      runsNewerBuild: true,
+      text: "Already on a newer build than this plan",
+      actions: { download: false, install: false },
+    });
+    expect(row.stages.stages.find((stage) => stage.key === "download")).toMatchObject({
+      status: "skipped",
+      skipped: "newer-build",
+    });
+  }
+  for (const row of [
+    present(refused),
+    present(refused, {}),
+    present(refused, { newerThanSource: "d".repeat(40) }),
+    present({ phase: "refused", code: "busy" }, { newerThanSource: source }),
+    present({ phase: "failed", code: "download-failed" }, { newerThanSource: source }),
+  ]) {
+    expect(row).toMatchObject({
+      runsNewerBuild: false,
+      phase: "not-updated",
+      downloadLabel: "Retry download",
+      actions: { download: true },
+    });
+    expect(row.text).not.toContain("newer build");
+  }
 });

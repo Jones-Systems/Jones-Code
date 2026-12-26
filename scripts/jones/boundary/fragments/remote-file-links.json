@@ -4,6 +4,7 @@
   "jonesOwnedPaths": ["apps/web/src/jones/remoteFileLinks/"],
   "hookPaths": [
     "apps/web/src/components/chat/RightPanelSurfaceContent.tsx",
+    "apps/web/src/components/chat/markdownUrlTransform.ts",
     "apps/web/src/components/files/FilePreviewDialog.tsx",
     "apps/web/src/components/files/fileLinkOpener.ts",
     "apps/web/src/rightPanelStore.ts",
@@ -15,6 +16,10 @@
   "allowedImports": [
     {
       "from": "apps/web/src/components/ChatMarkdown.tsx",
+      "to": "apps/web/src/jones/remoteFileLinks/remoteFileLink.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/markdownUrlTransform.ts",
       "to": "apps/web/src/jones/remoteFileLinks/remoteFileLink.ts"
     },
     {

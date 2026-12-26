@@ -1,27 +1,22 @@
 import {
   type LocalEnvironmentProvidersInput,
   buildLocalEnvironmentUpdateGroups,
-  providerUpdateNotificationKey,
-  hasOneClickUpdateProviderCandidate,
-  getProviderUpdateRunToastView,
-} from "./ProviderUpdateLaunchNotification.logic";
-import {
+  canOneClickUpdateProviderCandidate,
   collectProviderUpdateCandidates,
   environmentGroupsWithUpdates,
+  getProviderUpdateSidebarPillView,
+  hasOneClickUpdateProviderCandidate,
+  isProviderUpdateCandidate,
+  providerUpdateNotificationKey,
+  reuseProviderUpdateCandidates,
+  type ProviderUpdateCandidate,
 } from "./ProviderUpdateLaunchNotification.logic";
+import { getJonesProviderUpdateRunToastView as getProviderUpdateRunToastView } from "../jones/updates/providerRunOutcomes";
 import { canUpdateProvider } from "@t3tools/client-runtime/provider-update";
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-
-import {
-  canOneClickUpdateProviderCandidate,
-  getProviderUpdateSidebarPillView,
-  isProviderUpdateCandidate,
-  reuseProviderUpdateCandidates,
-  type ProviderUpdateCandidate,
-} from "./ProviderUpdateLaunchNotification.logic";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 

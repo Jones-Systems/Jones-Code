@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import { applyServerConfigProjection } from "../state/serverConfigProjection.ts";
-import { settingsFileIssuesOf } from "./settingsFileIssues.ts";
+import { pullRequestWatchIssueOf, settingsFileIssuesOf } from "./settingsFileIssues.ts";
 
 const decodeConfigEvent = Schema.decodeSync(ServerConfigStreamEvent);
 
@@ -87,6 +87,7 @@ describe("settings file issues in the config projection", () => {
       settingsPatched([settingsIssue, watchIssue]),
     );
     expect(down).toEqual([keybindingIssue, settingsIssue, watchIssue]);
+    expect(pullRequestWatchIssueOf(down)).toEqual(watchIssue);
     const keybindingsUpdated: ServerConfigStreamEvent = {
       version: 1,
       type: "keybindingsUpdated",
@@ -94,9 +95,11 @@ describe("settings file issues in the config projection", () => {
     };
     const afterKeybindings = issuesAfter(projection(down), keybindingsUpdated);
     expect(afterKeybindings).toEqual([settingsIssue, watchIssue]);
-    expect(issuesAfter(projection(afterKeybindings), settingsPatched([settingsIssue]))).toEqual([
-      settingsIssue,
-    ]);
+    expect(pullRequestWatchIssueOf(afterKeybindings)).toEqual(watchIssue);
+    const recovered = issuesAfter(projection(afterKeybindings), settingsPatched([settingsIssue]));
+    expect(settingsFileIssuesOf(recovered)).toEqual([settingsIssue]);
+    expect(pullRequestWatchIssueOf(recovered)).toBeUndefined();
+    expect(pullRequestWatchIssueOf(undefined)).toBeUndefined();
   });
 });
 

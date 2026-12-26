@@ -123,6 +123,7 @@ vi.mock("./use-composer-drafts", async () => {
       services.chat = "";
     }),
     consumeSubmittedComposerModelPick: vi.fn(),
+    flushComposerDrafts: vi.fn(async () => undefined),
     scheduleUnusedComposerAttachmentCleanup: vi.fn(),
     setComposerDraftText: (key: string, text: string) => {
       if (key.includes(":question-"))

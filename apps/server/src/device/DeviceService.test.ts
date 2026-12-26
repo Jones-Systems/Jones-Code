@@ -249,7 +249,9 @@ const fixture = Effect.fn("fixture")(function* (
         );
       }
       if (request.url.endsWith("/grid/api/start")) {
-        return HttpClientResponse.fromWeb(request, Response.json({ ok: true }));
+        return devices.some((device) => device.platform === "ios")
+          ? HttpClientResponse.fromWeb(request, Response.json({ ok: true }))
+          : HttpClientResponse.fromWeb(request, Response.json({ ok: false }, { status: 500 }));
       }
       if (request.url.includes("/vendor/serve-emu/health")) {
         return HttpClientResponse.fromWeb(
@@ -532,6 +534,49 @@ describe("device setup consent", () => {
       const state = yield* service.state;
       expect(state.devices.map((device) => device.id)).toEqual(["emulator-5554"]);
       expect(state.bootingDevices).toEqual([]);
+    }),
+  );
+
+  it.effect("opens a listed simulator without listing again and names one that is gone", () =>
+    Effect.gen(function* () {
+      const { service, devices, listing, requests } = yield* fixture();
+      const simulator = {
+        id: DeviceId.make("iphone"),
+        name: "iPhone",
+        platform: "ios",
+        version: "iOS 26",
+        booted: false,
+        physical: false,
+      } as const;
+      devices.push(simulator);
+      yield* service.configure({ enabled: true });
+      const oldListingReady = yield* Deferred.make<void>();
+      const releaseOldListing = yield* Deferred.make<void>();
+      listing.afterNextResult = Deferred.succeed(oldListingReady, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseOldListing)),
+      );
+      const oldList = yield* Effect.forkChild(service.list);
+      yield* Deferred.await(oldListingReady);
+      requests.length = 0;
+      const open = service.open({
+        threadId: ThreadId.make("listed-simulator"),
+        deviceId: simulator.id,
+        platform: "ios",
+      });
+      yield* open;
+      expect(requests.map((url) => new URL(url).pathname)).toEqual([
+        "/api/devices/boot",
+        "/vendor/serve-sim/grid/api/start",
+      ]);
+      // The listing under way saw the simulator off.
+      yield* Deferred.succeed(releaseOldListing, undefined);
+      yield* Fiber.join(oldList);
+      expect(
+        (yield* service.state).devices.find((device) => device.id === simulator.id)?.booted,
+      ).toBe(true);
+
+      devices.length = 0;
+      expect((yield* open.pipe(Effect.flip))._tag).toBe("DeviceNotFoundError");
     }),
   );
 
@@ -1224,8 +1269,8 @@ it.effect.each([{ hubReports: "off", outcome: "succeeds" }] as const)(
 );
 
 describe("Android close with shutdown", () => {
-  const openEmulator = Effect.fn("openEmulator")(function* () {
-    const harness = yield* fixture();
+  const openEmulator = Effect.fn("openEmulator")(function* (failListAfterShutdown = false) {
+    const harness = yield* fixture(undefined, undefined, failListAfterShutdown);
     yield* harness.service.configure({ enabled: true });
     const threadId = ThreadId.make("android-close");
     const session = yield* harness.service.open({
@@ -1250,6 +1295,108 @@ describe("Android close with shutdown", () => {
       yield* service.close({ threadId, shutdown: true });
       expect((yield* service.state).sessions).toEqual([]);
     }),
+  );
+
+  it.effect("rejects an AVD open during direct power-off and allows a later reboot", () =>
+    Effect.gen(function* () {
+      const { service, connection, shutdownRequested } = yield* openEmulator();
+      const input = {
+        threadId: ThreadId.make("reopen-android"),
+        deviceId: "Pixel_API_35",
+        platform: "android" as const,
+      };
+      connection.shutdownDelay = "1 second";
+      const poweringOff = yield* service
+        .shutdown({ ...input, deviceId: "emulator-5554" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(shutdownRequested);
+      const overlapping = yield* Effect.exit(service.open(input));
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(poweringOff);
+      expect(Exit.isFailure(overlapping)).toBe(true);
+      expect((yield* service.state).sessions).toEqual([]);
+
+      const reopened = yield* service.open(input);
+      expect(reopened.deviceId).toBe("emulator-5554");
+      expect((yield* service.state).sessions).toEqual([reopened]);
+    }),
+  );
+
+  it.effect("opens an emulator that boots into the serial of one just powered off", () =>
+    Effect.gen(function* () {
+      const poweredOff = yield* Deferred.make<void>();
+      const { service, connection, devices, shutdownRequested } = yield* fixture(
+        Deferred.await(poweredOff),
+      );
+      devices.push({
+        id: DeviceId.make("emulator-5554"),
+        name: "Other_AVD",
+        platform: "android",
+        version: "Android 15",
+        booted: true,
+        physical: false,
+      });
+      yield* service.configure({ enabled: true });
+      connection.shutdownDelay = "1 second";
+      const poweringOff = yield* service
+        .shutdown({ deviceId: "emulator-5554", platform: "android" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(shutdownRequested);
+      devices.pop();
+      const opening = yield* service
+        .open({
+          threadId: ThreadId.make("next-android"),
+          deviceId: "Pixel_API_35",
+          platform: "android",
+        })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(poweringOff);
+      yield* Deferred.succeed(poweredOff, undefined);
+      const opened = yield* Fiber.join(opening);
+      expect(opened.deviceId).toBe("emulator-5554");
+      expect((yield* service.state).sessions).toEqual([opened]);
+    }),
+  );
+
+  it.effect("rejects an open whose device list predates a finished power-off", () =>
+    Effect.gen(function* () {
+      const { service, listing } = yield* openEmulator(true);
+      const input = {
+        threadId: ThreadId.make("reopen-android"),
+        deviceId: "Pixel_API_35",
+        platform: "android" as const,
+      };
+      listing.afterNextResult = service
+        .shutdown({ deviceId: "emulator-5554", platform: "android" })
+        .pipe(Effect.orDie);
+      const opening = yield* Effect.exit(service.open(input));
+      expect(Exit.isFailure(opening)).toBe(true);
+      expect((yield* service.state).sessions).toEqual([]);
+    }),
+  );
+
+  it.effect.each(["failed", "interrupted"] as const)(
+    "opens the emulator again after a $0 power-off",
+    (outcome) =>
+      Effect.gen(function* () {
+        const { service, connection, shutdownRequested } = yield* openEmulator();
+        const input = {
+          threadId: ThreadId.make("reopen-android"),
+          deviceId: "Pixel_API_35",
+          platform: "android" as const,
+        };
+        if (outcome === "failed") connection.failShutdown = true;
+        else connection.shutdownDelay = "1 hour";
+        const poweringOff = yield* service
+          .shutdown({ ...input, deviceId: "emulator-5554" })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(shutdownRequested);
+        if (outcome === "interrupted") yield* Fiber.interrupt(poweringOff);
+        expect(Exit.isFailure(yield* Fiber.await(poweringOff))).toBe(true);
+        const reopened = yield* service.open(input);
+        expect((yield* service.state).sessions).toEqual([reopened]);
+      }),
   );
 });
 
@@ -1593,6 +1740,10 @@ describe("agent session release on close", () => {
       yield* openClaim(service, other, session.deviceId);
       yield* service.close({ threadId, deviceId: session.deviceId });
       yield* service.close({ threadId, deviceId: session.deviceId });
+      const error = yield* service
+        .close({ threadId, deviceId: session.deviceId, shutdown: true })
+        .pipe(Effect.flip);
+      expect(error.message).toContain("no shutdown was attempted");
       const name = yield* agentDeviceSession(threadId, session.hostId, session.deviceId).pipe(
         Effect.provide(NodeCrypto.layer),
       );

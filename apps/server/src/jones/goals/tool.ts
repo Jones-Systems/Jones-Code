@@ -4,6 +4,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Effect from "effect/Effect";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as GoalControl from "./GoalControl.ts";
 
 export const ThreadGoalTool = Tool.make("t3_thread_goal", {
@@ -13,16 +14,23 @@ export const ThreadGoalTool = Tool.make("t3_thread_goal", {
   success: ThreadGoalResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies: [Invocation.McpInvocationContext, GoalControl.GoalControl],
+  dependencies: [
+    Invocation.McpInvocationContext,
+    Threads.ThreadManagementService,
+    GoalControl.GoalControl,
+  ],
 })
   .annotate(Tool.Title, "Control a native thread goal")
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, true);
 
 // Access is action-dependent; the service rechecks both caller and target before each native effect.
-export const threadGoalHandler = McpToolAccess.reads((input: ThreadGoalInput) =>
-  Effect.gen(function* () {
-    const service = yield* GoalControl.GoalControl;
-    return yield* service.execute(yield* Invocation.McpInvocationContext, input);
-  }),
+export const threadGoalHandler = McpToolAccess.readsOrWritesThreads(
+  (input: ThreadGoalInput) => input.action === "read",
+  (input) => [input.threadId],
+  (input) =>
+    Effect.gen(function* () {
+      const service = yield* GoalControl.GoalControl;
+      return yield* service.execute(yield* Invocation.McpInvocationContext, input);
+    }),
 );

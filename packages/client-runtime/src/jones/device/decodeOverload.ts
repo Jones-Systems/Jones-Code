@@ -1,5 +1,6 @@
 /** Abort reason for a video request the client dropped because its own decoder fell behind. */
 export const DECODER_OVERLOAD = new Error("The device video decoder fell behind.");
+export const DEVICE_STREAM_FIRST_FRAME_TIMEOUT_MS = 15_000;
 
 const DECODER_RECOVERY_INTERVAL_MS = 1_000;
 

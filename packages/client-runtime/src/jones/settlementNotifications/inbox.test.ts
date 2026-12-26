@@ -50,6 +50,18 @@ describe("settlement inbox", () => {
     ).toBe(400);
   });
 
+  it("keeps an answer until it is dismissed itself, then drops its text", () => {
+    const answered = { ...entry(), answer: "Yes." };
+    const settledAgain = entry("thread-a", 300);
+    const inbox = mergeInbox(withEntries(answered), withEntries(entry(), settledAgain));
+    expect(visibleEntries(inbox)).toEqual([settledAgain, answered]);
+    expect(visibleEntries(dismiss(inbox, [settledAgain.id]))).toEqual([answered]);
+    const dismissed = dismiss(inbox, [answered.id]);
+    expect(visibleEntries(dismissed)).toEqual([settledAgain]);
+    expect(encodeSettlementInbox(dismissed)).not.toContain("Yes.");
+    expect(visibleEntries(mergeInbox(dismissed, withEntries(answered)))).toEqual([settledAgain]);
+  });
+
   it("refreshes titles, preserves identities and retains missing thread labels", () => {
     const first = entry();
     const gone = entry("gone");

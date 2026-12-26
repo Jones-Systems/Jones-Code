@@ -6,6 +6,7 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   AuthSessionId,
   CommandId,
+  EnvironmentId,
   MessageId,
   EventId,
   NodeId,
@@ -26,6 +27,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -47,6 +49,22 @@ import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.t
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ServerConfig from "../../config.ts";
+import * as Environment from "../../environment/ServerEnvironment.ts";
+import * as ProviderRuntimeRecoveryService from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import * as ContinuityAdmissionTestkit from "../goals/continuity/admission.testkit.ts";
+import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
+import * as UnattendedStartAdmission from "../provider/UnattendedStartAdmission.ts";
+import * as StartRefusals from "../startRefusal/Store.ts";
+import * as PreparedStartCheckout from "../workspaceLifecycle/PreparedStartCheckout.ts";
+import type { ProviderEventBuilder } from "../../../testkit/story/ProviderEvents.ts";
+import { Provider, Story, Thread } from "../../../testkit/story/Story.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("codex");
@@ -2305,4 +2323,420 @@ it.effect("holds a plain send behind the stopped queue until explicit resume", (
       assert.isFalse(resumed.some((run) => run?.queueHeld === true));
     }).pipe(Effect.provide(layer));
   }),
+);
+
+// Valid successful terminal-first snapshot without any prior running provider_turn.updated event.
+const terminalFirstCompleted = (threadId: ThreadId): ProviderEventBuilder => ({
+  _tag: "ProviderEventBuilder",
+  label: "terminal-first completed",
+  threadId,
+  build: (turn) =>
+    DateTime.now.pipe(
+      Effect.map((now) => ({
+        events: [
+          {
+            type: "turn.terminal",
+            driver: turn.driver,
+            providerThreadId: turn.providerThreadId,
+            providerTurnId: turn.providerTurnId,
+            runOrdinal: turn.runOrdinal,
+            status: "completed",
+            evidenceKind: "provider_result",
+            providerTurn: {
+              id: turn.providerTurnId,
+              providerThreadId: turn.providerThreadId,
+              nodeId: turn.rootNodeId,
+              runAttemptId: turn.attemptId,
+              nativeTurnRef: {
+                driver: turn.driver,
+                nativeId: `native:${turn.attemptId}`,
+                strength: "strong",
+              },
+              ordinal: turn.ordinal,
+              status: "completed",
+              startedAt: turn.startedAt,
+              completedAt: now,
+            },
+            failure: null,
+            threadDisposition: "reusable",
+          },
+        ],
+        ingested: (event) =>
+          event.type === "run.updated" &&
+          event.threadId === turn.threadId &&
+          event.payload.id === turn.runId &&
+          event.payload.status === "completed",
+      })),
+    ),
+});
+
+const deferredSteerStory = Story.make({
+  name: "deferred-steer-delivery",
+  continueThreadsAfterServerUpdate: true,
+  providers: {
+    codex: {
+      driver: "codex",
+      scriptEnsureThread: true,
+    },
+  },
+});
+
+it.effect(
+  "delivers a deferred steer exactly once on terminal-first turn completion without first-prompt joining",
+  () => {
+    const thread = Thread.ref("terminal-first");
+    return deferredSteerStory(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "A")),
+      Story.call(Provider.ensureThread),
+      Story.when(Thread.steer(thread, "B")),
+      Story.runs(thread, ["starting", "queued"]),
+
+      Story.succeed(Provider.ensureThread),
+      Story.call(Provider.startTurn, { threadId: thread, text: "A" }),
+      Story.succeed(Provider.startTurn),
+      // Terminal-first completion without an intermediate running provider-turn snapshot:
+      // A settles alone, and B is promoted and delivered once as its own turn.
+      Story.emit(terminalFirstCompleted(thread)),
+      Story.turnStarts(thread, "B"),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.runs(thread, ["completed", "completed"]),
+      Story.projection(thread, (projection) => {
+        assert.deepEqual(
+          projection.messages
+            .filter((message) => message.role === "user")
+            .map((message) => message.text),
+          ["A", "B"],
+        );
+      }),
+    );
+  },
+);
+
+it.effect(
+  "never sends a deferred steer that was cancelled during turn startup without first-prompt joining",
+  () => {
+    const thread = Thread.ref("cancelled-during-startup");
+    return deferredSteerStory(
+      Story.when(Thread.create(thread)),
+      Story.when(Thread.send(thread, "A")),
+      Story.call(Provider.ensureThread),
+      Story.when(Thread.steer(thread, "B")),
+      Story.runs(thread, ["starting", "queued"]),
+      Story.when(Thread.cancelQueued(thread, 0)),
+      Story.runs(thread, ["starting", "cancelled"]),
+
+      Story.succeed(Provider.ensureThread),
+      Story.call(Provider.startTurn, { threadId: thread, text: "A" }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(thread)),
+      Story.emit(Provider.turnCompleted(thread)),
+      Story.runs(thread, ["completed", "cancelled"]),
+    );
+  },
+);
+
+it.effect(
+  "keeps a restart-held steer queued until explicitly released without first-prompt joining",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "deferred-steer-restart-hold-" }),
+      );
+      const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+      const started: ProviderAdapter.ProviderAdapterTurnInput[] = [];
+      let steerCalls = 0;
+
+      const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
+        instanceId,
+        driver,
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+        planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+        openSession: (input) =>
+          Effect.gen(function* () {
+            const now = yield* DateTime.now;
+            return yield* ProviderReplayHarness.withReplayThreadPublication(input, {
+              instanceId,
+              driver,
+              providerSessionId: input.providerSessionId,
+              providerSession: {
+                id: input.providerSessionId,
+                driver,
+                providerInstanceId: instanceId,
+                status: "ready",
+                cwd,
+                model: modelSelection.model,
+                capabilities: CodexProviderCapabilities,
+                createdAt: now,
+                updatedAt: now,
+                lastError: null,
+              },
+              events: Stream.fromQueue(events),
+              ensureThread: ({ threadId }) =>
+                Effect.succeed({
+                  id: ProviderThreadId.make(`provider-thread:${threadId}`),
+                  driver,
+                  providerInstanceId: instanceId,
+                  providerSessionId: input.providerSessionId,
+                  appThreadId: threadId,
+                  ownerNodeId: null,
+                  nativeThreadRef: { driver, nativeId: "native-thread", strength: "strong" },
+                  nativeConversationHeadRef: null,
+                  status: "idle",
+                  firstRunOrdinal: null,
+                  lastRunOrdinal: null,
+                  handoffIds: [],
+                  forkedFrom: null,
+                  createdAt: now,
+                  updatedAt: now,
+                }),
+              resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
+              startTurn: (turn) =>
+                Effect.gen(function* () {
+                  started.push(turn);
+                  const turnNow = yield* DateTime.now;
+                  yield* Queue.offer(events, {
+                    type: "provider_turn.updated",
+                    driver,
+                    providerTurn: {
+                      id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+                      providerThreadId: turn.providerThread.id,
+                      nodeId: turn.rootNodeId,
+                      runAttemptId: turn.attemptId,
+                      nativeTurnRef: {
+                        driver,
+                        nativeId: `native:${turn.attemptId}`,
+                        strength: "strong",
+                      },
+                      ordinal: turn.providerTurnOrdinal,
+                      status: "running",
+                      startedAt: turnNow,
+                      completedAt: null,
+                    },
+                  });
+                }),
+              steerTurn: () =>
+                Effect.sync(() => {
+                  steerCalls += 1;
+                }),
+              interruptTurn: () => Effect.void,
+              respondToRuntimeRequest: () => Effect.void,
+              readThreadSnapshot: () => Effect.die("unused"),
+              rollbackThread: () => Effect.die("unused"),
+              forkThread: () => Effect.die("unused"),
+            });
+          }),
+      };
+
+      const database = SqlitePersistence.layerMemory;
+      const environment = Layer.succeed(
+        Environment.ServerEnvironmentIdentity,
+        Environment.ServerEnvironmentIdentity.of({
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("deferred-steer-restart-hold")),
+        }),
+      );
+      const checkout = PreparedStartCheckout.layer.pipe(
+        Layer.provide(GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer))),
+        Layer.provide(
+          ServerConfig.ServerConfig.layerTest(cwd, { prefix: "deferred-steer-restart-hold-" }),
+        ),
+        Layer.provide(environment),
+        Layer.provide(database),
+        Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+      );
+      const harnessLayer = ProviderReplayHarness.layerWithRegistryAndServices(
+        { name: "deferred-steer-restart-hold", runtimePolicyOverride: { cwd } },
+        ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        {
+          databaseLayer: database,
+          preparedStartCheckoutLayer: checkout,
+          runEffectWorker: false,
+          continueThreadsAfterServerUpdate: true,
+        },
+      );
+      const testLayer = Layer.fresh(ProviderRuntimeRecoveryService.layer).pipe(
+        Layer.provide(UnattendedStartAdmission.layer),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            harnessLayer,
+            checkout,
+            Layer.mergeAll(StartRefusals.layer, ControlAdmission.layer).pipe(
+              Layer.provide(database),
+            ),
+            environment,
+            ContinuityAdmissionTestkit.layerAbsent,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+            NodeServices.layer,
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const recoveryWithUnattended =
+          yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+
+        const threadId = ThreadId.make("thread:held-steer-after-restart");
+        const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(predicate),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+        const completeLatestTurn = Effect.gen(function* () {
+          const turn = started.at(-1)!;
+          const completed = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === turn.runId &&
+              event.payload.status === "completed",
+          );
+          yield* Queue.offer(events, {
+            type: "turn.terminal",
+            driver,
+            providerThreadId: turn.providerThread.id,
+            providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+            runOrdinal: turn.runOrdinal,
+            status: "completed",
+            failure: null,
+            threadDisposition: "reusable",
+          });
+          yield* Fiber.join(completed);
+          yield* worker.drain();
+        });
+
+        const sql = yield* SqlClient.SqlClient;
+        const projectId = ProjectId.make("project:held-steer-after-restart");
+        const createdAtIso = DateTime.formatIso(yield* DateTime.now);
+        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+          VALUES(${projectId},'Restart held steer',${cwd},'[]',${createdAtIso},${createdAtIso})`;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId,
+          title: "Restart held steer",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        // Warm up the provider thread so a subsequent unsent MCP start is certified resendable.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("warmup"),
+          threadId,
+          messageId: MessageId.make("message:warmup"),
+          text: "warmup",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const warmupRunning = yield* watch(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        );
+        yield* worker.drain();
+        yield* Fiber.join(warmupRunning);
+        yield* completeLatestTurn;
+
+        // Dispatch A (unclaimed starting MCP run) and steer B onto A before startup recovery runs.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("send-a"),
+          threadId,
+          messageId: MessageId.make("message:a"),
+          text: "A",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const beforeSteer = yield* orchestrator.getThreadProjection(threadId);
+        const runA = beforeSteer.runs.find(
+          (run) => run.userMessageId === MessageId.make("message:a"),
+        )!;
+        assert.equal(runA.status, "starting");
+
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("steer-b"),
+          threadId,
+          messageId: MessageId.make("message:b"),
+          text: "B",
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: runA.id },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const beforeRestart = yield* orchestrator.getThreadProjection(threadId);
+        const runBBefore = beforeRestart.runs.find(
+          (run) => run.userMessageId === MessageId.make("message:b"),
+        )!;
+        assert.equal(runBBefore.status, "queued");
+        assert.equal(runBBefore.steerWhenReadyRunId, runA.id);
+
+        // Restart recovery resends certified-unsent A and holds B while clearing its steer binding.
+        yield* recoveryWithUnattended.reconcile("startup");
+        const afterRestart = yield* orchestrator.getThreadProjection(threadId);
+        const runAAfterRestart = afterRestart.runs.find((run) => run.id === runA.id)!;
+        assert.equal(runAAfterRestart.status, "starting");
+        const runBAfterRestart = afterRestart.runs.find((run) => run.id === runBBefore.id)!;
+        assert.equal(runBAfterRestart.status, "queued");
+        assert.equal(runBAfterRestart.queueHeld, true);
+        assert.isUndefined(runBAfterRestart.steerWhenReadyRunId);
+
+        // Resent A must start with only "A" (never joining held B) and must not promote B.
+        const aRunning = yield* watch(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        );
+        yield* worker.drain();
+        assert.equal(started.length, 2);
+        yield* Fiber.join(aRunning);
+        assert.equal(
+          started[1]!.message.text,
+          "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nA",
+        );
+        assert.isFalse(started[1]!.message.text.includes("B"));
+        assert.equal(steerCalls, 0);
+
+        yield* completeLatestTurn;
+        assert.equal(started.length, 2);
+        assert.equal(steerCalls, 0);
+        const afterA = yield* orchestrator.getThreadProjection(threadId);
+        const runBAfterA = afterA.runs.find((run) => run.id === runBBefore.id)!;
+        assert.equal(runBAfterA.status, "queued");
+        assert.equal(runBAfterA.queueHeld, true);
+
+        // Releasing the queue delivers B once as its own turn.
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("resume-queue"),
+          threadId,
+        });
+        const bRunning = yield* watch(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        );
+        yield* worker.drain();
+        assert.equal(started.length, 3);
+        yield* Fiber.join(bRunning);
+        assert.equal(started[2]!.message.text, "B");
+        assert.equal(steerCalls, 0);
+
+        yield* completeLatestTurn;
+        const finalProjection = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          finalProjection.runs.map((run) => run.status),
+          ["completed", "completed", "completed"],
+        );
+      }).pipe(Effect.scoped, Effect.provide(testLayer));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

@@ -86,7 +86,7 @@ import {
   unavailable,
 } from "../../threadAccess.ts";
 import { ThreadToolkit } from "../thread/tools.ts";
-import { ProjectToolkit } from "./tools.ts";
+import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 
@@ -143,15 +143,10 @@ const projectWorktreePath = Effect.fn("mcp.assertProjectWorktree")(function* (
   worktreePath: string,
 ) {
   const git = yield* GitVcsDriver.GitVcsDriver;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const real = (path: string) => fileSystem.realPath(path).pipe(Effect.orElseSucceed(() => null));
   const registered = yield* git
-    .listWorktreePaths(workspaceRoot)
-    .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-  const requested = yield* real(worktreePath);
-  for (const candidate of registered) {
-    if (requested !== null && (yield* real(candidate)) === requested) return candidate;
-  }
+    .findWorktreePath(workspaceRoot, worktreePath)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (registered !== null) return registered;
   return yield* new OrchestratorMcpFailure({
     code: "invalid_request",
     message:
@@ -317,6 +312,27 @@ const linkedWorkflowRun = (
     ? workflowRun
     : undefined;
 };
+
+/** Clients outside a thread keep the full row: the CLI and linked environments can run an older version. */
+const agentProjectRow = ({
+  id,
+  title,
+  workspaceRoot,
+  repositoryIdentity,
+  trackedFolders,
+  pinnedAt,
+  archivedAt,
+}: ProjectListRow): ProjectListRow => ({
+  id,
+  title,
+  workspaceRoot,
+  ...(repositoryIdentity == null
+    ? {}
+    : { repositoryIdentity: { canonicalKey: repositoryIdentity.canonicalKey } }),
+  ...(trackedFolders === undefined || trackedFolders.length === 0 ? {} : { trackedFolders }),
+  ...(pinnedAt == null ? {} : { pinnedAt }),
+  ...(archivedAt == null ? {} : { archivedAt }),
+});
 
 /**
  * For `notifyOnCompletion`: sends one message to the caller once the launch's first run and the
@@ -615,11 +631,6 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
         explicitAuto,
         linkOrigin === undefined && input.scratch !== true,
       );
-  const pinnedSelection = concreteLaunchSelection(input.modelSelection);
-  const validatedModelSelection =
-    !replaying && routing === undefined && pinnedSelection !== undefined
-      ? yield* validateLaunchModel(context, pinnedSelection, cwd)
-      : pinnedSelection;
   const projectSettings =
     replaying || project === undefined
       ? undefined
@@ -628,6 +639,18 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
           Effect.mapError(unavailable),
           Effect.map((settings) => resolveProjectSettings(settings, projectId, project).settings),
         );
+  const pinnedSelection = concreteLaunchSelection(input.modelSelection);
+  const validatedModelSelection =
+    !replaying && routing === undefined && pinnedSelection !== undefined
+      ? yield* validateLaunchModel(
+          context,
+          pinnedSelection,
+          cwd,
+          linkOrigin !== undefined && input.delegatedFrom !== undefined
+            ? projectSettings
+            : undefined,
+        )
+      : pinnedSelection;
   // An outside caller that names no workspace follows the new-threads-in-a-worktree
   // default, as the composer does.
   const wantsDefaultWorktree =
@@ -1053,15 +1076,26 @@ const handlers = (
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
   ),
-  t3_project_list: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const projects = yield* access;
-      // Identities are resolved: linked environments find this side's project by repository.
-      const page = yield* projects
-        .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
-        .pipe(Effect.mapError(unavailable));
-      return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
-    }),
+  t3_project_list: McpToolAccess.afterForwarding(
+    McpToolAccess.reads((input) =>
+      Effect.gen(function* () {
+        const projects = yield* access;
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        // Identities are resolved: linked environments find this side's project by repository.
+        const page = yield* projects
+          .listPage({ cursor: input.cursor ?? 0, limit: input.limit ?? 20 })
+          .pipe(Effect.mapError(unavailable));
+        if (scope.thread !== undefined)
+          return { ...page, projects: page.projects.map(agentProjectRow) };
+        return { ...page, projects: page.projects.map(yield* withSavedProjectSettings) };
+      }),
+    ),
+    (_input, _environmentId, listed) =>
+      Effect.map(McpInvocationContext.McpInvocationContext, (scope) =>
+        scope.thread === undefined
+          ? listed
+          : { ...listed, projects: listed.projects.map(agentProjectRow) },
+      ),
   ),
   t3_project_read: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

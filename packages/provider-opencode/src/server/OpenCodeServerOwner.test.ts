@@ -173,6 +173,82 @@ it.effect("closeIdle stops an idle server at once but leaves a borrowed one runn
   }),
 );
 
+it.effect("a retired server is not lent again and closes on its last release", () =>
+  Effect.gen(function* () {
+    const testRuntime = yield* makeRuntime;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const owner = yield* OpenCodeServerOwner.make({
+          binaryPath: "opencode",
+          directory: "/project",
+        });
+        const borrowed = yield* owner
+          .withServer((server) => owner.retire(server).pipe(Effect.andThen(Effect.never)))
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(testRuntime.started);
+
+        expect(yield* owner.withServer((server) => Effect.succeed(server.url))).toBe(
+          "http://127.0.0.1:2",
+        );
+        expect(yield* Ref.get(testRuntime.closes)).toBe(0);
+
+        yield* Fiber.interrupt(borrowed);
+        expect(yield* owner.isRunning).toBe(true);
+        expect(yield* Ref.get(testRuntime.closes)).toBe(1);
+      }),
+    ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, testRuntime.runtime));
+  }),
+);
+
+it.effect("waits off-mutex for a retired server's cleanup when the last borrower releases it", () =>
+  Effect.gen(function* () {
+    const stalling = yield* makeStallingRuntime;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const owner = yield* OpenCodeServerOwner.make({
+          binaryPath: "opencode",
+          directory: "/project",
+        });
+        const entered = yield* Deferred.make<void>();
+        const releaseBorrow = yield* Deferred.make<void>();
+        const borrowed = yield* owner
+          .withServer((server) =>
+            owner
+              .retire(server)
+              .pipe(
+                Effect.andThen(Deferred.succeed(entered, undefined)),
+                Effect.andThen(Deferred.await(releaseBorrow)),
+              ),
+          )
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(entered);
+
+        // Releasing the last borrow triggers retirement and waits for cleanup to settle.
+        yield* Deferred.succeed(releaseBorrow, undefined);
+        yield* Deferred.await(stalling.cleanupStarted);
+        yield* TestClock.adjust("4 seconds");
+        expect(borrowed.pollUnsafe()).toBeUndefined();
+
+        // The mutex is not held while cleanup stalls, so another caller can reach the fence.
+        const borrowing = yield* owner
+          .withServer((next) => Effect.succeed(next.url))
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        expect(borrowed.pollUnsafe()).toBeDefined();
+        yield* Fiber.join(borrowed);
+        yield* TestClock.adjust("4 seconds");
+        expect((yield* Fiber.join(borrowing)).operation).toBe("retireOpenCodeServerProcess");
+        expect(yield* Ref.get(stalling.starts)).toBe(1);
+
+        yield* stalling.settleFirstProcess;
+        expect(yield* owner.withServer((next) => Effect.succeed(next.url))).toBe(
+          "http://127.0.0.1:2",
+        );
+      }).pipe(Effect.ensuring(stalling.settleFirstProcess)),
+    ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, stalling.runtime));
+  }).pipe(Effect.provide(TestClock.layer())),
+);
+
 it.effect("retries a failed start and closes on owner scope shutdown", () =>
   Effect.gen(function* () {
     const testRuntime = yield* makeRuntime;
@@ -1041,4 +1117,182 @@ it.effect("retries a start that met a locked database until it succeeds", () =>
       expect(yield* Fiber.join(borrowing)).toBe("http://127.0.0.1:3");
     }).pipe(Effect.scoped);
   }),
+);
+
+it.effect("does not block a new borrow when a replaced server's teardown stalls", () =>
+  Effect.gen(function* () {
+    const stalling = yield* makeStallingRuntime;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const owner = yield* OpenCodeServerOwner.make({
+          binaryPath: "opencode",
+          directory: "/project",
+        });
+        const entered = yield* Deferred.make<void>();
+        const releaseBorrow = yield* Deferred.make<void>();
+        const borrowed = yield* owner
+          .withServer((server) =>
+            owner
+              .retire(server)
+              .pipe(
+                Effect.andThen(Deferred.succeed(entered, undefined)),
+                Effect.andThen(Deferred.await(releaseBorrow)),
+              ),
+          )
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.await(entered);
+
+        // Replacing the retired borrowed server moves server 1 into `replaced` and activates server 2.
+        expect(yield* owner.withServer((next) => Effect.succeed(next.url))).toBe(
+          "http://127.0.0.1:2",
+        );
+
+        // Releasing server 1's last borrow starts its stalled teardown off the owner lock.
+        yield* Deferred.succeed(releaseBorrow, undefined);
+        yield* Deferred.await(stalling.cleanupStarted);
+
+        // A new borrow must not be blocked by server 1's stalled teardown.
+        const nextBorrow = yield* owner
+          .withServer((next) => Effect.succeed(next.url))
+          .pipe(Effect.timeoutOption("1 second"), Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        expect(yield* Fiber.join(nextBorrow)).toEqual(Option.some("http://127.0.0.1:2"));
+
+        // Release finishes within the retirement timeout even while cleanup remains stalled.
+        yield* TestClock.adjust("4 seconds");
+        expect(borrowed.pollUnsafe()).toBeDefined();
+        yield* Fiber.join(borrowed);
+
+        // Once server 2 is closed, starting a third process stays fenced until server 1 settles.
+        yield* owner.closeIdle;
+        const fenced = yield* owner
+          .withServer((next) => Effect.succeed(next.url))
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust("5 seconds");
+        expect((yield* Fiber.join(fenced)).operation).toBe("retireOpenCodeServerProcess");
+        expect(yield* Ref.get(stalling.starts)).toBe(2);
+
+        yield* stalling.settleFirstProcess;
+        expect(yield* owner.withServer((next) => Effect.succeed(next.url))).toBe(
+          "http://127.0.0.1:3",
+        );
+      }).pipe(Effect.ensuring(stalling.settleFirstProcess)),
+    ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, stalling.runtime));
+  }).pipe(Effect.provide(TestClock.layer())),
+);
+
+it.effect("retires a replaced server immediately when retire is called on it", () =>
+  Effect.gen(function* () {
+    const stalling = yield* makeStallingRuntime;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const owner = yield* OpenCodeServerOwner.make({
+          binaryPath: "opencode",
+          directory: "/project",
+        });
+        const firstServer = yield* Deferred.make<OpenCodeRuntime.OpenCodeServerProcess>();
+        const releaseBorrow = yield* Deferred.make<void>();
+        const borrowed = yield* owner
+          .withServer((server) =>
+            owner
+              .retire(server)
+              .pipe(
+                Effect.andThen(Deferred.succeed(firstServer, server)),
+                Effect.andThen(Deferred.await(releaseBorrow)),
+              ),
+          )
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        const replaced = yield* Deferred.await(firstServer);
+
+        // Move server 1 into `replaced` while its first borrower still holds it.
+        expect(yield* owner.withServer((next) => Effect.succeed(next.url))).toBe(
+          "http://127.0.0.1:2",
+        );
+
+        // Calling retire on the now-replaced server runs retireImmediately through the fence.
+        const retiring = yield* owner.retire(replaced).pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(stalling.cleanupStarted);
+        expect(retiring.pollUnsafe()).toBeUndefined();
+
+        // Borrowing server 2 still succeeds while server 1's immediate retirement waits off-mutex.
+        const activeBorrow = yield* owner
+          .withServer((next) => Effect.succeed(next.url))
+          .pipe(Effect.timeoutOption("1 second"), Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        expect(yield* Fiber.join(activeBorrow)).toEqual(Option.some("http://127.0.0.1:2"));
+
+        yield* TestClock.adjust("4 seconds");
+        expect((yield* Fiber.join(retiring)).operation).toBe("retireOpenCodeServerProcess");
+
+        yield* stalling.settleFirstProcess;
+        yield* Deferred.succeed(releaseBorrow, undefined);
+        yield* Fiber.join(borrowed);
+        expect(yield* Ref.get(stalling.closes)).toBe(1);
+      }).pipe(Effect.ensuring(stalling.settleFirstProcess)),
+    ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, stalling.runtime));
+  }).pipe(Effect.provide(TestClock.layer())),
+);
+
+it.effect("waits for and fences replaced servers during owner shutdown", () =>
+  Effect.gen(function* () {
+    const stalling = yield* makeStallingRuntime;
+    const makeOwner = (scope: Scope.Scope) =>
+      OpenCodeServerOwner.make({
+        binaryPath: "opencode",
+        directory: "/project",
+        retirementKeys: ["replaced-shutdown-fence"],
+      }).pipe(
+        Effect.provideService(Scope.Scope, scope),
+        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, stalling.runtime),
+      );
+    yield* Effect.gen(function* () {
+      const firstScope = yield* Scope.make();
+      const first = yield* makeOwner(firstScope);
+      const entered = yield* Deferred.make<void>();
+      const releaseBorrow = yield* Deferred.make<void>();
+      const borrowed = yield* first
+        .withServer((server) =>
+          first
+            .retire(server)
+            .pipe(
+              Effect.andThen(Deferred.succeed(entered, undefined)),
+              Effect.andThen(Deferred.await(releaseBorrow)),
+            ),
+        )
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(entered);
+
+      // Server 1 is in `replaced` (still borrowed) while server 2 is active.
+      expect(yield* first.withServer((next) => Effect.succeed(next.url))).toBe(
+        "http://127.0.0.1:2",
+      );
+
+      // Shutdown retires both active and replaced servers, waits within the bound, and finishes.
+      const closing = yield* Effect.forkChild(Scope.close(firstScope, Exit.void), {
+        startImmediately: true,
+      });
+      yield* Deferred.await(stalling.cleanupStarted);
+      yield* TestClock.adjust("4 seconds");
+      expect(closing.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(closing);
+
+      // A replacement owner sharing the key stays fenced until the replaced server settles.
+      const replacement = yield* makeOwner(yield* Scope.Scope);
+      const fenced = yield* replacement
+        .withServer((next) => Effect.succeed(next.url))
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("5 seconds");
+      expect((yield* Fiber.join(fenced)).operation).toBe("retireOpenCodeServerProcess");
+      expect(yield* Ref.get(stalling.starts)).toBe(2);
+
+      yield* stalling.settleFirstProcess;
+      expect(yield* replacement.withServer((next) => Effect.succeed(next.url))).toBe(
+        "http://127.0.0.1:3",
+      );
+
+      yield* Deferred.succeed(releaseBorrow, undefined);
+      yield* Fiber.join(borrowed);
+    }).pipe(Effect.ensuring(stalling.settleFirstProcess), Effect.scoped);
+  }).pipe(Effect.provide(TestClock.layer())),
 );

@@ -66,7 +66,7 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
+          "sha256": "5365445275d0f57c4ed607bf8c3315990d643e17e9865e9c783ae0267bfb7eb7"
         }
       ],
       "targets": []
@@ -116,7 +116,7 @@
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "02e47c4a0a80747c5451538b82f455b7d0cd28cd046c5213f1b9597378026696"
+          "sha256": "01802c79534a01947a839b5ad95cc6aa69b5582906fa7d1bab63bbee90dc7edd"
         },
         {
           "path": "apps/mobile/metro.config.js",
@@ -144,17 +144,17 @@
     },
     {
       "from": "apps/mobile/scripts/sync-context-chip-icons.mjs",
-      "sourceSha256": "971c2c93f0a455a99deb76556d5910f1bc98a1efc75e56ac903ab8ecfe7562af",
+      "sourceSha256": "8f9c01bc5fb03840dd532d63a5e692e2ee2133d8d67f0b523e885a39fb55578f",
       "expression": "NodeURL.pathToFileURL(NodePath.join(lucideIconsDirectory, `${name}.js`)).href",
       "reason": "The upstream icon generator loads the finite checked-in lucideIcons name list from the lucide-react external dependency resolved through the web manifest. Dependency-internal file-URL loading is unsupported; exact source and manifest hashes bind the loader and icon list. Generated assets are not read or claimed verified.",
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "b270463fef6e9a947ed26ac460731303a0bb110d31b988287e13a1202e5e7189"
+          "sha256": "cb37a496f9bdc675d10f9a8e79b8f7ad6424d40216a5dd1d6cbc11f25b79ddd2"
         },
         {
           "path": "scripts/package.json",
-          "sha256": "bb1f313808824f5419a38d80fc366c8bf10a457fb1cfda2d5c09a2707bc545a9"
+          "sha256": "70df2b76d3f0716041fd22e1e6a85a9a6c4f32d74e16c02506c1e2fdeb9b41e9"
         }
       ],
       "targets": []
@@ -167,11 +167,11 @@
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "02e47c4a0a80747c5451538b82f455b7d0cd28cd046c5213f1b9597378026696"
+          "sha256": "01802c79534a01947a839b5ad95cc6aa69b5582906fa7d1bab63bbee90dc7edd"
         },
         {
           "path": "pnpm-workspace.yaml",
-          "sha256": "d464237ecd9efa48f0b547d86b13067690c35a68e032d06a09838ad0a2daabd0"
+          "sha256": "044eec5110f019c12a6eab954cf9983fd3ed07b505c2843b33bf402350e38184"
         }
       ],
       "targets": []
@@ -184,7 +184,7 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "30d851d59fdce7db0fcec150bc880d8a09642e1cfff84f1a3acd0e8cda7f85c1"
+          "sha256": "9094f9f441744e65f6f93a820a4c01b904f35bbc12a8675bb9189ab215524424"
         },
         {
           "path": "apps/server/src/binCli.ts",
@@ -199,11 +199,12 @@
     },
     {
       "from": "apps/mobile/scripts/sync-context-chip-icons.mjs",
-      "sourceSha256": "971c2c93f0a455a99deb76556d5910f1bc98a1efc75e56ac903ab8ecfe7562af",
+      "sourceSha256": "8f9c01bc5fb03840dd532d63a5e692e2ee2133d8d67f0b523e885a39fb55578f",
       "expression": "NodeURL.pathToFileURL(\n        NodePath.join(repositoryRoot, `packages/provider-${name}/src/client.ts`),\n      ).href",
       "reason": "The upstream icon generator loads each provider client module from a finite checked-in provider name list. File-URL loading is unsupported; exact source bytes bind the list and the targets name every loaded client source. Generated assets are not read or claimed verified.",
       "anchors": [],
       "targets": [
+        "packages/provider-copilot/src/client.ts",
         "packages/provider-cursor/src/client.ts",
         "packages/provider-fx/src/client.ts",
         "packages/provider-kiro/src/client.ts",
@@ -220,11 +221,11 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "30d851d59fdce7db0fcec150bc880d8a09642e1cfff84f1a3acd0e8cda7f85c1"
+          "sha256": "9094f9f441744e65f6f93a820a4c01b904f35bbc12a8675bb9189ab215524424"
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "be066d02b20101557504aae5b9e60e588417cd35d426456747b40c10cde0a9b6"
+          "sha256": "465cce3afaf27cb8c2671953a346d354fda3fcc3e5b66c20e9bb4878de06b726"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -241,7 +242,7 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "30d851d59fdce7db0fcec150bc880d8a09642e1cfff84f1a3acd0e8cda7f85c1"
+          "sha256": "9094f9f441744e65f6f93a820a4c01b904f35bbc12a8675bb9189ab215524424"
         },
         {
           "path": "apps/server/scripts/cli.ts",
@@ -258,7 +259,7 @@
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "02e47c4a0a80747c5451538b82f455b7d0cd28cd046c5213f1b9597378026696"
+          "sha256": "01802c79534a01947a839b5ad95cc6aa69b5582906fa7d1bab63bbee90dc7edd"
         },
         {
           "path": "apps/mobile/modules/t3-highlights/package.json",
@@ -283,47 +284,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "fb57f9157d631ba4c8b500cc9899e261256c516b9f5e50f6d7ffaec66d3e4ca6"
+          "sha256": "c9a9304d8dd1c8255c7fa87cdf78d3dc76d5dfe5d1b4b5516144715892e5d5d8"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "aaf9369183ae0d4d09e240bc3988ed7c24575622c31c738767f6a9379a6baa18"
+          "sha256": "2008c66f26579ea255a639a7c7b6209ad5e9d6787dfa972dfa4f6320bc18cd40"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "5f7f36656d08414cbb937838a76ad5087d4d535ba22c04206a9e49334f44892a"
+          "sha256": "b83ab34fb49fbaee089474c04c1bbdc8e0e1dfca6311843b23488cadd56c1484"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "acc6482efaf99c38c382fe88841fc729f099987f976ddb7c0f1c2551afa5d0ad"
+          "sha256": "d9f36a4c11771a521072c6d8b58a6c94fbaa0335cde4312c52175ee9e8f1550e"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "bd836e1365181f2dc4fb4d83240fa7894413df68abd114e86124f4263599e2ab"
+          "sha256": "fd0cfc8fb2ff691c7a2ae5796b0e3e3d3f663e5cc07d91c4695994ce2f786b52"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "500434b8e4b30911bef653229237bd5cda232f105de80204945516cdf7e08d16"
+          "sha256": "d2d50b285a2a702e5995c12a630222ce4de1ad0fa516e08a1ce93723b3ac5a4f"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "48e26514f38c6541322405a5c86b1861fbb0ef68a09013a3a7428a4bd372cae5"
+          "sha256": "faaae65e2574dad3b7cd23625c20b052e0debbd9fe85c5967c05dd6e63a50e2d"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "6a02cc4a2f00bb001ac8dec560fca4907fda2f2631a278a4601a1c39b1bca34e"
+          "sha256": "922e2cc28c5701f001ca6ee70b87c9e4183ae3ef0179f248f34e20a49c864165"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "5d71eab1411651965b2f0b9b7f015564379b3f65018c5ac81d1fd7f26c49ae00"
+          "sha256": "84e87be4518e2880a009baad565afcc23add905233d59a8eaae91795074d304d"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "58fd43ca85bd98fb451a38cc6c8f173896e43b1e15ffc3ba205219af07cceb24"
+          "sha256": "128ddeb2b6d916a72f2fed30cfd1e6aa380ad2a69fcf788bf270995872e1b729"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "fe4a4a1228732a0b3f943b5450f2b53e357f3477301b7ca0caab79f5f4a80846"
+          "sha256": "940ef4193738e4133205c311e800166f97517335c12ecbc1fa8a2c8618d372a1"
         }
       ],
       "targets": [
@@ -348,7 +349,7 @@
       "anchors": [
         {
           "path": "apps/mobile/package.json",
-          "sha256": "02e47c4a0a80747c5451538b82f455b7d0cd28cd046c5213f1b9597378026696"
+          "sha256": "01802c79534a01947a839b5ad95cc6aa69b5582906fa7d1bab63bbee90dc7edd"
         }
       ],
       "targets": []
@@ -398,7 +399,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "b270463fef6e9a947ed26ac460731303a0bb110d31b988287e13a1202e5e7189"
+          "sha256": "cb37a496f9bdc675d10f9a8e79b8f7ad6424d40216a5dd1d6cbc11f25b79ddd2"
         }
       ],
       "targets": []
@@ -435,7 +436,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "b270463fef6e9a947ed26ac460731303a0bb110d31b988287e13a1202e5e7189"
+          "sha256": "cb37a496f9bdc675d10f9a8e79b8f7ad6424d40216a5dd1d6cbc11f25b79ddd2"
         }
       ],
       "targets": []
@@ -458,7 +459,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3Markdown/src/T3MarkdownView.nitro.ts",
-      "sourceSha256": "8b8a55571d9cbc350f1b9ae6f9fbcadf0b34a9c7def8219085dd879a63ec50d3",
+      "sourceSha256": "b70df93c0ddea63c6cd6aaf60bc9fb4ad81957c7295dceedfe963871bc005b0f",
       "expression": "\"#nitro/T3MarkdownView\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],
@@ -514,8 +515,16 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3UIKit/src/ComposerEditorView.nitro.ts",
-      "sourceSha256": "a21e1fd2a3933be5534fdd5612b67be24e02b515f8a76df51a9c92d690fe4df8",
+      "sourceSha256": "8930675fef73e4e2194caaa64193c1d7596d50eccf184e113d66dcc716c7b524",
       "expression": "\"#nitro/ComposerEditorView\"",
+      "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
+      "anchors": [],
+      "targets": []
+    },
+    {
+      "from": "apps/mobile-nitro/Modules/T3UIKit/src/SwitchView.nitro.ts",
+      "sourceSha256": "c8c994ac093a8659b84f4a8d37fd019c7472345fbf2610f15ef38dff96d976e7",
+      "expression": "\"#nitro/SwitchView\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],
       "targets": []
@@ -610,7 +619,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3UIKit/src/T3UIKit.nitro.ts",
-      "sourceSha256": "6ac81c61325a07e44dda6e3ac709056b6e7c6b3240e07eeacaec406bd360c095",
+      "sourceSha256": "221a3fb0011a96058e6a39c35960617cc98153e5d687cd6e5262e2e30bd3dd5c",
       "expression": "\"#nitro/T3UIKit\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],
@@ -720,7 +729,7 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
+          "sha256": "5365445275d0f57c4ed607bf8c3315990d643e17e9865e9c783ae0267bfb7eb7"
         }
       ],
       "targets": []
@@ -806,7 +815,7 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
+          "sha256": "5365445275d0f57c4ed607bf8c3315990d643e17e9865e9c783ae0267bfb7eb7"
         }
       ],
       "targets": []
@@ -819,7 +828,7 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
+          "sha256": "5365445275d0f57c4ed607bf8c3315990d643e17e9865e9c783ae0267bfb7eb7"
         }
       ],
       "targets": []
@@ -832,7 +841,7 @@
       "anchors": [
         {
           "path": "apps/server/package.json",
-          "sha256": "376c60afbc1bc54d20bf32bb013e61696d712fab8d17bd74e16f0ca92b0767b8"
+          "sha256": "5365445275d0f57c4ed607bf8c3315990d643e17e9865e9c783ae0267bfb7eb7"
         }
       ],
       "targets": []

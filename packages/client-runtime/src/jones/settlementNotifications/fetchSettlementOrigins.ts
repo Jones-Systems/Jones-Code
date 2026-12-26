@@ -57,9 +57,10 @@ export const fetchSettlementOrigins = Effect.fn("clientRuntime.settlementNotific
       )
         return yield* new SettlementOriginsResponseMismatch();
       origins.push(
-        ...response.items.map(({ origin, projectRemaining }) => ({
+        ...response.items.map(({ origin, projectRemaining, answer }) => ({
           origin,
           ...(projectRemaining === undefined ? {} : { projectRemaining }),
+          ...(answer === undefined ? {} : { answer }),
         })),
       );
     }

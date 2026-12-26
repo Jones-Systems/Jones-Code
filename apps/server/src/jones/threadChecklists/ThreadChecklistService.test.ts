@@ -4,6 +4,7 @@ import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSch
 import {
   summarizeThreadChecklist,
   THREAD_CHECKLIST_MAX_CHECKLISTS,
+  THREAD_CHECKLIST_MAX_ITEMS,
   type ThreadChecklist,
   type ThreadChecklistEvent,
 } from "@t3tools/contracts/jones/threadChecklist";
@@ -20,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
@@ -299,6 +301,61 @@ describe("ThreadChecklistService", () => {
     }).pipe(Effect.provide(makeSqliteHarness())),
   );
 
+  it.effect("retains a checklist update while another thread fills the notification buffer", () =>
+    Effect.gen(function* () {
+      const service = yield* ThreadChecklistService.ThreadChecklistService;
+      const threadId = ThreadId.make("thread-slow");
+      const busyThreadId = ThreadId.make("thread-busy");
+      yield* seedThread(threadId);
+      yield* seedThread(busyThreadId);
+
+      const pull = yield* Stream.toPull(service.subscribe(threadId));
+      const [initial] = yield* pull;
+      assert.isNull(initial?.checklist);
+
+      yield* service.addItem({ threadId, text: "First update" });
+      const latest = yield* service.addItem({ threadId, text: "Second update" });
+      for (let index = 0; index < 256; index++) {
+        yield* service.setTitle({ threadId: busyThreadId, title: `Update ${index}` });
+      }
+
+      const update = yield* pull.pipe(Effect.timeout("1 second"), Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      const [event] = yield* Fiber.join(update);
+      assert.deepEqual(event?.checklists, [latest]);
+    }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
+  it.effect("keeps a thread's viewers updated as others leave and return", () =>
+    Effect.gen(function* () {
+      const service = yield* ThreadChecklistService.ThreadChecklistService;
+      const threadId = ThreadId.make("thread-viewers");
+      yield* seedThread(threadId);
+      const viewer = Effect.gen(function* () {
+        const pull = yield* Stream.toPull(service.subscribe(threadId));
+        const [initial] = yield* pull;
+        return { initial, pull };
+      });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const staying = yield* viewer;
+          yield* Effect.scoped(viewer);
+          const first = yield* service.addItem({ threadId, text: "First" });
+          const [event] = yield* staying.pull;
+          assert.deepEqual(event?.checklists, [first]);
+        }),
+      );
+      // With nobody subscribed a write still commits, and the next viewer starts from it.
+      const second = yield* service.addItem({ threadId, text: "Second" });
+      const returned = yield* viewer;
+      assert.deepEqual(returned.initial?.checklists, [second]);
+      const third = yield* service.addItem({ threadId, text: "Third" });
+      const [event] = yield* returned.pull;
+      assert.deepEqual(event?.checklists, [third]);
+    }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
   it.effect(
     "persists checklist state across service restarts against the same SQLite database",
     () =>
@@ -317,6 +374,7 @@ describe("ThreadChecklistService", () => {
             threadId,
             title: "Restart test",
             text: "Survives restart",
+            details: "Retained",
             status: "done",
           });
           assert.strictEqual(created.revision, 1);
@@ -330,8 +388,205 @@ describe("ThreadChecklistService", () => {
           assert.strictEqual(reloaded?.items.length, 1);
           assert.strictEqual(reloaded?.items[0]!.text, "Survives restart");
           assert.strictEqual(reloaded?.items[0]!.status, "done");
+          assert.strictEqual(reloaded?.items[0]!.details, "Retained");
         }).pipe(Effect.provide(sqliteLayer));
       }),
+  );
+
+  it.effect(
+    "negotiates owner requests on reads, subscriptions and write replies without losing details",
+    () =>
+      Effect.gen(function* () {
+        const handlers = yield* threadChecklistRpcHandlers();
+        const threadId = ThreadId.make("thread-enhanced");
+        yield* seedThread(threadId);
+        const enhanced = { threadId, acceptsEnhancedChecklist: true };
+        const added = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.addItem]({
+          ...enhanced,
+          id: "choice",
+          text: "Choose plan",
+          status: "needs_you",
+          details: "- A\n- B",
+        });
+        assert.strictEqual(added.items[0]?.status, "needs_you");
+        const legacy = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.get]({ threadId });
+        assert.strictEqual(legacy.checklist?.items[0]?.status, "open");
+        assert.isUndefined(legacy.checklists?.[0]?.items[0]?.details);
+        const oldPull = yield* Stream.toPull(
+          handlers[THREAD_CHECKLIST_RPC_METHODS.subscribe]({ threadId }),
+        );
+        const newPull = yield* Stream.toPull(
+          handlers[THREAD_CHECKLIST_RPC_METHODS.subscribe](enhanced),
+        );
+        assert.strictEqual((yield* oldPull)[0]?.checklists?.[0]?.items[0]?.status, "open");
+        assert.strictEqual((yield* newPull)[0]?.checklist?.items[0]?.status, "needs_you");
+        const edited = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.updateItem]({
+          threadId,
+          itemId: "choice",
+          text: "Pick plan",
+        });
+        assert.strictEqual(edited.items[0]?.status, "open");
+        const read = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.get](enhanced);
+        assert.strictEqual(read.checklist?.items[0]?.status, "needs_you");
+        assert.strictEqual(read.checklist?.items[0]?.details, "- A\n- B");
+        const cleared = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.updateItem]({
+          ...enhanced,
+          itemId: "choice",
+          details: null,
+        });
+        assert.isNull(cleared.items[0]?.details);
+      }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
+  it.effect("restores owner requests and completed details on legacy Remove and Undo", () =>
+    Effect.gen(function* () {
+      const handlers = yield* threadChecklistRpcHandlers();
+      const threadId = ThreadId.make("thread-undo");
+      yield* seedThread(threadId);
+      const enhanced = { threadId, acceptsEnhancedChecklist: true };
+      const items = [
+        {
+          id: "a",
+          text: "Choose",
+          status: "needs_you",
+          section: "Plan",
+          note: "Today",
+          details: "A or B",
+        },
+        { id: "b", text: "Check", status: "done", details: "Log" },
+        { id: "c", text: "Ship", status: "done", details: "Receipt" },
+      ] as const;
+      yield* handlers[THREAD_CHECKLIST_RPC_METHODS.create]({
+        ...enhanced,
+        checklistId: "primary",
+        title: "Tasks",
+        items,
+      });
+      const legacy = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.get]({ threadId });
+      for (const item of legacy.checklist!.items) {
+        yield* handlers[THREAD_CHECKLIST_RPC_METHODS.removeItem]({ threadId, itemId: item.id });
+      }
+      for (const { id, text, status, section, note, position } of legacy.checklist!.items) {
+        const reply = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.addItem]({
+          threadId,
+          checklistId: "primary",
+          id,
+          text,
+          status,
+          section,
+          note,
+          position,
+        });
+        assert.isUndefined(reply.items.at(-1)?.details);
+        assert.strictEqual(reply.items.at(-1)?.status, status);
+      }
+      const restored = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.get](enhanced);
+      assert.deepStrictEqual(
+        restored.checklist!.items.map(({ id, status, details }) => ({ id, status, details })),
+        items.map(({ id, status, details }) => ({ id, status, details })),
+      );
+    }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
+  it.effect(
+    "preserves legacy Undo across a full batch removal and ignores non-legacy removals",
+    () =>
+      Effect.gen(function* () {
+        const handlers = yield* threadChecklistRpcHandlers();
+        const service = yield* ThreadChecklistService.ThreadChecklistService;
+        const threadId = ThreadId.make("thread-undo-pressure");
+        yield* seedThread(threadId);
+        const add = handlers[THREAD_CHECKLIST_RPC_METHODS.addItem];
+        const remove = handlers[THREAD_CHECKLIST_RPC_METHODS.removeItem];
+        const draft = { id: "a", text: "Review" };
+        const original = { ...draft, status: "needs_you", details: "Compare both plans" } as const;
+        const primary = { threadId, checklistId: "primary" };
+        const other = { threadId, checklistId: "other" };
+        yield* service.addItem({ ...primary, ...original });
+        yield* remove({ ...primary, itemId: draft.id });
+
+        const items = Array.from({ length: THREAD_CHECKLIST_MAX_ITEMS }, (_, index) => ({
+          ...original,
+          id: String(index),
+        }));
+        yield* service.addItems({ ...other, items });
+        // MCP removes through the batch service, enhanced clients through the single-item RPC.
+        yield* service.removeItems({ ...other, itemIds: items.map((item) => item.id) });
+        yield* service.addItem({ ...other, ...original });
+        yield* remove({ ...other, itemId: draft.id, acceptsEnhancedChecklist: true });
+        yield* add({ ...primary, ...draft });
+        const restored = (yield* service.get(threadId, primary.checklistId))!.items[0]!;
+        assert.strictEqual(restored.status, original.status);
+        assert.strictEqual(restored.details, original.details);
+        for (const id of ["0", draft.id]) {
+          yield* add({ ...other, ...draft, id });
+        }
+        const replacements = (yield* service.get(threadId, other.checklistId))!.items;
+        assert.deepStrictEqual(
+          replacements.map((item) => item.details),
+          [null, null],
+        );
+        assert.deepStrictEqual(
+          replacements.map((item) => item.status),
+          ["open", "open"],
+        );
+      }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
+  it.effect("limits legacy recovery to a recent matching removal on the same list", () =>
+    Effect.gen(function* () {
+      const handlers = yield* threadChecklistRpcHandlers();
+      const service = yield* ThreadChecklistService.ThreadChecklistService;
+      const threadId = ThreadId.make("thread-undo-scope");
+      yield* seedThread(threadId);
+      const add = handlers[THREAD_CHECKLIST_RPC_METHODS.addItem];
+      const remove = handlers[THREAD_CHECKLIST_RPC_METHODS.removeItem];
+      const draft = {
+        threadId,
+        id: "a",
+        text: "Review",
+        status: "open",
+        note: "Today",
+        section: "QA",
+      } as const;
+      const original = {
+        ...draft,
+        status: "needs_you",
+        details: "Private",
+        acceptsEnhancedChecklist: true,
+      } as const;
+      const target = { threadId, itemId: "a" };
+      yield* add(original);
+      yield* remove(target);
+      yield* add({ ...draft, checklistId: "other" });
+      assert.isNull((yield* service.get(threadId, "other"))!.items[0]!.details);
+      yield* add(draft);
+      assert.strictEqual((yield* service.get(threadId))!.items[0]!.details, "Private");
+      yield* remove(target);
+      for (const change of [
+        { text: "Another" },
+        { note: null },
+        { section: "Other" },
+        { status: "waiting" },
+        { acceptsEnhancedChecklist: true },
+      ] as const) {
+        yield* add({ ...draft, ...change });
+        assert.isNull((yield* service.get(threadId))!.items[0]!.details);
+        yield* remove(target);
+        yield* add(draft);
+        assert.strictEqual((yield* service.get(threadId))!.items[0]!.status, "open");
+        yield* remove(target);
+        yield* add(original);
+        yield* remove(target);
+      }
+      yield* TestClock.adjust("14 minutes");
+      yield* add(draft);
+      assert.strictEqual((yield* service.get(threadId))!.items[0]!.details, "Private");
+      yield* remove(target);
+      yield* TestClock.adjust("15 minutes");
+      yield* add(draft);
+      assert.isNull((yield* service.get(threadId))!.items[0]!.details);
+    }).pipe(Effect.provide(makeSqliteHarness())),
   );
 
   it.effect("returns storage_unavailable from RPC handlers when service is absent", () =>
@@ -449,7 +704,7 @@ describe("ThreadChecklistService", () => {
             action: "update_items",
             updates: [
               { itemId: "db", checked: true },
-              { itemId: "ui", status: "waiting", note: "Awaiting screenshot" },
+              { itemId: "ui", status: "waiting", note: "Awaiting screenshot", details: "Proof" },
             ],
           }),
         );
@@ -462,7 +717,13 @@ describe("ThreadChecklistService", () => {
             items: [
               { id: "db", text: "Apply SQLite migration v196", section: "Server" },
               { id: "ui", text: "Check side panel", section: "Web" },
-              { id: "merge", text: "Merge PR", section: "Ship" },
+              {
+                id: "merge",
+                text: "Merge PR",
+                section: "Ship",
+                status: "needs_you",
+                details: "Approve",
+              },
             ],
           }),
         );
@@ -471,6 +732,25 @@ describe("ThreadChecklistService", () => {
         assert.strictEqual(updated.summary.waiting, 1);
         assert.strictEqual(updated.checklist.items[0].status, "done");
         assert.strictEqual(updated.checklist.items[1].note, "Awaiting screenshot");
+        assert.strictEqual(updated.checklist.items[1].details, "Proof");
+        assert.strictEqual(updated.summary.needsYou, 1);
+        assert.strictEqual(updated.checklist.items[2].details, "Approve");
+        const added = parseToolResult(
+          yield* call("t3_thread_checklist_update", {
+            action: "add_items",
+            items: [{ id: "pick", text: "Decide", status: "needs_you", details: "Plan B" }],
+          }),
+        );
+        assert.strictEqual(added.summary.needsYou, 2);
+        const read = parseToolResult(yield* call("t3_thread_checklist_read", {}));
+        assert.strictEqual(read.checklist.items[3].details, "Plan B");
+        const clearedDetails = parseToolResult(
+          yield* call("t3_thread_checklist_update", {
+            action: "update_items",
+            updates: [{ itemId: "pick", details: null }],
+          }),
+        );
+        assert.isNull(clearedDetails.checklist.items[3].details);
 
         const cleared = parseToolResult(
           yield* call("t3_thread_checklist_update", {
@@ -743,6 +1023,23 @@ describe("ThreadChecklist CLI helpers", () => {
     assert.include(rendered, "3. [~] Check side panel (ui)   waiting: Awaiting screenshot");
   });
 
+  it("prints owner input and indents multiline details in CLI output", () => {
+    const checklist = {
+      ...sampleChecklist,
+      items: [
+        { ...sampleChecklist.items[0]!, status: "needs_you" as const, details: "- One\n- Two" },
+      ],
+    };
+    const rendered = renderChecklistText({
+      threadId: checklist.threadId,
+      checklist,
+      summary: summarizeThreadChecklist(checklist),
+    });
+    assert.include(rendered, "1 needs you");
+    assert.include(rendered, "[?] Apply SQLite migration (db)   needs you");
+    assert.include(rendered, "Details: - One\n              - Two");
+  });
+
   it("labels the shown checklist and lists the thread's checklists when there are several", () => {
     const result = {
       threadId: sampleChecklist.threadId,
@@ -761,7 +1058,7 @@ describe("ThreadChecklist CLI helpers", () => {
           title: "QA pass",
           primary: false,
           revision: 1,
-          summary: { total: 2, done: 2, open: 0, waiting: 0, blocked: 0 },
+          summary: { total: 2, done: 2, open: 0, needsYou: 0, waiting: 0, blocked: 0 },
         },
       ],
     };
@@ -1093,7 +1390,13 @@ describe("Jones migration 199 ThreadChecklistsMulti", () => {
         `;
       }
 
+      yield* runJonesMigrationEntries(jonesMigrationEntries.filter(([id]) => id <= 216));
+      const before = yield* sql`SELECT * FROM jones_thread_checklist_items ORDER BY position`;
       yield* runJonesMigrationEntries(jonesMigrationEntries);
+      assert.deepStrictEqual(
+        yield* sql`SELECT * FROM jones_thread_checklist_items ORDER BY position`,
+        before.map((row) => ({ ...row, details: null })),
+      );
 
       assert.deepStrictEqual(
         yield* sql`SELECT thread_id, checklist_id, title, position, revision FROM jones_thread_checklists`,
@@ -1232,11 +1535,12 @@ describe("ThreadChecklist MCP tools with multiple checklists", () => {
           action: "create_checklist",
           checklistId: "qa",
           title: "QA pass",
-          items: [{ id: "tag", text: "Smoke test", checked: true }],
+          items: [{ id: "tag", text: "Smoke test", checked: true, details: "Check devices" }],
           showInChat: true,
         }),
       );
       assert.strictEqual(created.checklist.checklistId, "qa");
+      assert.strictEqual(created.checklist.items[0].details, "Check devices");
       assert.deepStrictEqual(created.threadChecklistCard, { threadId, checklistId: "qa" });
       assert.deepStrictEqual(
         created.checklists.map((entry: { checklistId: string; primary: boolean }) => [

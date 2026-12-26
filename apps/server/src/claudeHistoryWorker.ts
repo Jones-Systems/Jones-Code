@@ -16,6 +16,7 @@ const decodeHistoryOptions = Schema.decodeSync(
       title: Schema.optionalKey(Schema.String),
       agentId: Schema.optionalKey(Schema.String),
       limit: Schema.optionalKey(Schema.Number),
+      readHead: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 );
@@ -40,7 +41,7 @@ export async function runClaudeHistoryWorker(
   sessionId: string | undefined,
   rawOptions: string | undefined,
 ): Promise<void> {
-  const { agentId, ...options } = decodeHistoryOptions(rawOptions ?? "{}");
+  const { agentId, readHead = true, ...options } = decodeHistoryOptions(rawOptions ?? "{}");
   if (!sessionId) throw new Error("Claude history session id is required.");
   const result =
     method === "getSessionMessages"
@@ -48,6 +49,7 @@ export async function runClaudeHistoryWorker(
       : method === "forkSession"
         ? await forkClaudeHistorySession(sessionId, options).then(async (forked) => {
             if ("unappliedSourceNativeId" in forked) return forked;
+            if (!readHead) return forked;
             const headMessageId = await getSessionMessages(forked.sessionId, options)
               .then((messages) => messages.at(-1)?.uuid)
               .catch(() => undefined);
