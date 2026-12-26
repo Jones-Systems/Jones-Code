@@ -1,5 +1,8 @@
+import { DEFAULT_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import { getMessages, msg } from "gt-react";
+import { toastManager } from "~/components/ui/toast";
 import * as Schema from "effect/Schema";
 
 import { resolveBrowserDefaults } from "~/browser/browserDefaults";
@@ -8,6 +11,8 @@ import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
 import { isPreviewAvailableFor, previewRuntimeFor } from "~/browser/previewRuntime";
 import { recordVisitForThread } from "~/browserHistoryStore";
 import { applyPreviewServerSnapshot } from "~/previewStateStore";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import { useRightPanelStore } from "~/rightPanelStore";
 
 const terminalLinkErrorContext = {
@@ -56,14 +61,18 @@ export async function openTerminalLinkInPreview<E>(
   };
 
   const defaults = await resolveBrowserDefaults();
-  const runtime = previewRuntimeFor(input.threadRef.environmentId);
+  const profileId = defaults.profileId;
+  const runtime = previewRuntimeFor(input.threadRef.environmentId, {
+    url: input.url,
+    managedProfile: profileId !== DEFAULT_BROWSER_PROFILE_ID,
+  });
   const result = await input.openPreview({
     environmentId: input.threadRef.environmentId,
     input: {
       threadId: input.threadRef.threadId,
       url: input.url,
       viewport: defaults.viewport,
-      profileId: defaults.profileId,
+      profileId,
       ...(runtime === undefined
         ? {}
         : { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }),
@@ -79,7 +88,16 @@ export async function openTerminalLinkInPreview<E>(
         cause: result.cause,
       }),
     );
-    input.fallbackToBrowser();
+    if (
+      runtime === "server" &&
+      input.threadRef.environmentId !== appAtomRegistry.get(primaryEnvironmentIdAtom)
+    ) {
+      const messages = await getMessages();
+      toastManager.add({
+        type: "error",
+        title: messages(msg("Could not open the link in the environment’s browser.")),
+      });
+    } else input.fallbackToBrowser();
     return;
   }
   recordVisitForThread(input.threadRef, input.url);

@@ -1,0 +1,17 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "openrouter-sign-in-pending",
+  "jonesOwnedPaths": [],
+  "hookPaths": [
+    "apps/mobile/src/features/settings/OpenRouterSignIn.tsx",
+    "apps/server/src/speech/OpenRouterSignIn.test.ts",
+    "apps/server/src/speech/OpenRouterSignIn.ts",
+    "apps/web/src/components/settings/CloudVoiceConfiguration.browser.test.tsx",
+    "apps/web/src/components/settings/OpenRouterSignIn.tsx",
+    "packages/client-runtime/src/voice-input/environment.test.ts",
+    "packages/client-runtime/src/voice-input/environment.ts",
+    "packages/client-runtime/src/voice-input/index.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": []
+}

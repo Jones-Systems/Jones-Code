@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -25,6 +26,7 @@ export interface PrivateSignInControl {
 export function usePrivateSignIn(
   threadRef: ScopedThreadRef,
   snapshot: PreviewSessionSnapshot | null,
+  endOnStream?: () => boolean | undefined,
 ): PrivateSignInControl | null {
   const gt = useGT();
   const messages = useMessages();
@@ -32,16 +34,26 @@ export function usePrivateSignIn(
     useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId))?.environment
       .capabilities.previewPrivateSignIn === true;
   const setPrivateSignIn = useAtomCommand(previewEnvironment.setPrivateSignIn, "private sign-in");
-  const [busy, setBusy] = useState(false);
+  const [busyTabs, setBusyTabs] = useState<ReadonlySet<string>>(() => new Set());
   if (!supported || snapshot?.runtime !== "server") return null;
 
+  const key = `${scopedThreadKey(threadRef)}\0${snapshot.tabId}`;
+  const busy = busyTabs.has(key);
   const set = async (active: boolean) => {
-    setBusy(true);
+    if (busy) return;
+    // On a capable stream, queue the handoff behind typing. Older servers only have the RPC.
+    if (!active && endOnStream?.()) return;
+    setBusyTabs((tabs) => new Set(tabs).add(key));
     const result = await setPrivateSignIn({
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId, tabId: snapshot.tabId, private: active },
+    }).finally(() => {
+      setBusyTabs((tabs) => {
+        const next = new Set(tabs);
+        next.delete(key);
+        return next;
+      });
     });
-    setBusy(false);
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     toastManager.add({
       type: "error",

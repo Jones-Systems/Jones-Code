@@ -1075,6 +1075,20 @@
   "8a1f9bbe21d7c3c8": "Wstecz",
   "bbfee7d6375fc94b": [["position"], " of ", ["count"]],
   "5eb8c8980296dbfb": "Dalej",
+  "f7633c6bf9b583b6": ["Zapisano na komputerach: ", ["saved"], " z ", ["total"], "."],
+  "495cbc8bac0b34de": [["count", "plural", { "few": [["names"], " są offline, więc nic tam nie zmieniono."], "many": [["names"], " są offline, więc nic tam nie zmieniono."], "one": [["names"], " jest offline, więc nic tam nie zmieniono."], "other": [["names"], " są offline, więc nic tam nie zmieniono."] }]],
+  "6b771402fc9f4036": [
+    ["count", "plural", { "few": [["names"], " nie były gotowe, więc nic tam nie zmieniono."], "many": [["names"], " nie były gotowe, więc nic tam nie zmieniono."], "one": [["names"], " nie był gotowy, więc nic tam nie zmieniono."], "other": [["names"], " nie były gotowe, więc nic tam nie zmieniono."] }]
+  ],
+  "2f046484feec7d4e": ["Połączone komputery: ", ["connected"], " z ", ["total"]],
+  "fde6bceb61468c16": [["count", "plural", { "few": [["names"], " są offline, więc nic się tam nie zmieni"], "many": [["names"], " są offline, więc nic się tam nie zmieni"], "one": [["names"], " jest offline, więc nic się tam nie zmieni"], "other": [["names"], " są offline, więc nic się tam nie zmieni"] }]],
+  "53bc95510e376b0b": [
+    [
+      "count",
+      "plural",
+      { "few": [["names"], " jeszcze się wczytują, więc nic się tam nie zmieni"], "many": [["names"], " jeszcze się wczytują, więc nic się tam nie zmieni"], "one": [["names"], " jeszcze się wczytuje, więc nic się tam nie zmieni"], "other": [["names"], " jeszcze się wczytują, więc nic się tam nie zmieni"] }
+    ]
+  ],
   "0637c5c7790d4260": ["The settings file on ", { "i": 1, "v": "v" }, " cannot be used"],
   "6e3c06abba891abf": "Settings changes are not saved until the file is fixed.",
   "ed08b8eb78b72fce": ["Show remaining work for ", ["title"]],
@@ -5929,6 +5943,7 @@
   "6b8d559d76312da4": [["count", "plural", { "few": ["Odłożone kredyty resetu: ", ["count"]], "many": ["Odłożonych kredytów resetu: ", ["count"]], "one": ["Odłożony kredyt resetu: ", ["count"]], "other": ["Odłożonych kredytów resetu: ", ["count"]] }]],
   "c654435483563cc5": "Użyj resetu",
   "6db8626a6ba79629": "To realizuje jeden kredyt na Twoim koncie i czyści bieżące okna limitów szybkości. Nie można tego cofnąć.",
+  "f6813b944ba5adc8": "Od czasu pytania coś się zmieniło, więc nic nie zostało użyte. Sprawdź ponownie limity, zanim użyjesz resetu.",
   "83f1507db48c66df": "resetuje się teraz",
   "39adbae8d6cc5a6e": ["za ", ["duration"]],
   "ef8e07afd76da1f0": ["↻ ", ["duration"]],

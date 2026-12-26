@@ -387,10 +387,18 @@ export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(functi
       message: "Uploaded attachments need a thread id at launch.",
     });
   }
-  const claimed = yield* AttachmentClaims.claimPendingAttachments({
+  const claim = yield* AttachmentClaims.claimPendingAttachments({
     threadId: input.threadId,
     attachments: input.initialMessage.attachments,
-  });
+  }).pipe(Effect.result);
+  if (claim._tag === "Failure") {
+    // A retry replays its recorded first message even after the upload is gone.
+    const { initialMessage } = yield* launches.getDeliveryEvidence(input);
+    if (initialMessage.status === "accepted" || initialMessage.status === "rejected")
+      return yield* launches.launch(input);
+    return yield* claim.failure;
+  }
+  const claimed = claim.success;
   return yield* launches
     .launch({
       ...input,

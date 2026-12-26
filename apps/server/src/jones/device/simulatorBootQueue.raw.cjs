@@ -11,7 +11,7 @@ const [udid, waitSeconds, giveUpMs] = process.argv.slice(1);
 const giveUpAt = Date.now() + Number(giveUpMs);
 const POLL_MS = 2000;
 const COMMAND_TIMEOUT_MS = 10000;
-const label = "Jones Code simulator boot " + randomUUID().slice(0, 8);
+const label = "Jones Code simulator boot " + randomUUID();
 
 let gate;
 let job;
@@ -74,7 +74,7 @@ const startJob = () => {
     { detached: true, stdio: ["ignore", log, log] },
   );
   child.unref();
-  const started = { child, log, code: undefined };
+  const started = { log, code: undefined };
   started.ended = new Promise((resolve) => {
     const end = (code) => {
       started.code ??= code;
@@ -93,16 +93,77 @@ const output = () => {
 };
 const notStarted = () => /^build-gate: not started: (.*)$/m.exec(output())?.[1];
 
-/** Whether our boot is still in line; undefined when the gate does not say. */
-const isQueued = async () => {
-  const status = await readJson(gate, ["status", "--json"]);
-  if (status?.waiting?.some((entry) => entry.label === label)) return true;
-  return status?.running?.label === label ? false : undefined;
-};
-const withdraw = async () => {
-  job.child.kill("SIGTERM");
-  await Promise.race([job.ended, sleep(5000)]);
-};
+// build-gate's cancel command also stops running jobs. Use the same lock and in-place
+// ticket transition as Store.start/Store.cancel in host-tooling's build_gate/state.py.
+// A missing or incompatible queue is left alone, and the gate's wait timeout still applies.
+const withdrawSource = `
+import fcntl, json, os, pwd, stat, sys, time
+from pathlib import Path
+
+label = sys.argv[1]
+root = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local/state/host-tooling/build-gate"
+
+def open_private(path):
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    file = os.fdopen(fd, "r+b", buffering=0)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        file.close()
+        raise PermissionError(path)
+    return file
+
+def withdraw():
+    for directory in (root, root / "tickets"):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise PermissionError(directory)
+    with open_private(root / "queue.lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for path in sorted((root / "tickets").glob("*.json")):
+            if not path.stem.isascii() or not path.stem.isdecimal():
+                continue
+            try:
+                ticket = open_private(path)
+            except OSError:
+                continue
+            with ticket:
+                try:
+                    record = json.load(ticket)
+                except (OSError, ValueError, RecursionError):
+                    continue
+                if not isinstance(record, dict) or record.get("label") != label or record.get("kind") != "simulator":
+                    continue
+                if record.get("state") != "waiting":
+                    return False
+                record["state"] = "cancelled"
+                data = json.dumps(record).encode()
+                os.pwrite(ticket.fileno(), data, 0)
+                ticket.truncate(len(data))
+                return True
+
+# The gate may still be starting up when the caller disappears.
+deadline = time.monotonic() + 2
+while time.monotonic() < deadline:
+    try:
+        result = withdraw()
+        if result is not None:
+            sys.exit(0 if result else 1)
+    except (FileNotFoundError, BlockingIOError):
+        pass
+    time.sleep(0.05)
+sys.exit(1)
+`;
+const withdraw = () =>
+  (job.withdrawal ??= new Promise((resolve) => {
+    // Allow cleanup to finish even if the caller's supervisor ends this wrapper.
+    const child = spawn("python3", ["-I", "-B", "-c", withdrawSource, label], {
+      detached: true,
+      stdio: "ignore",
+    });
+    child.once("error", () => resolve(false));
+    child.once("exit", (code) => resolve(code === 0));
+    child.unref();
+  }));
 
 const finish = (outcome) => {
   process.stdout.write("\n" + JSON.stringify(outcome) + "\n", () => process.exit(0));
@@ -124,9 +185,8 @@ const waiting = (simulators, reason) =>
 const cancel = () => {
   if (cancelled) return;
   cancelled = true;
-  if (!job || job.code !== undefined || bootSeen) process.exit(1);
-  job.child.kill("SIGTERM");
-  void Promise.race([job.ended, sleep(900)]).then(() => process.exit(1));
+  if (!job || job.code !== undefined) process.exit(1);
+  void withdraw().then(() => process.exit(1));
 };
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, cancel);
 // SSH sends no signal when its client disconnects and neither does a server that died, but
@@ -147,7 +207,7 @@ const main = async () => {
     if (cancelled) return;
     if (state === "Booting" || state === "Booted") {
       // Another caller may be starting it, and then our own place in line is no longer needed.
-      if (!bootSeen && job && code === undefined && (await isQueued())) await withdraw();
+      if (!bootSeen && job && code === undefined) await withdraw();
       bootSeen = true;
       if (state === "Booted") return finish({ outcome: "booted" });
     } else if (bootSeen && state === "Shutdown") {
@@ -167,10 +227,8 @@ const main = async () => {
       job = startJob();
     }
     if (Date.now() >= giveUpAt) {
-      if (!bootSeen && job && job.code === undefined && (await isQueued()) !== false) {
-        await withdraw();
-        const reason = notStarted();
-        if (reason) return waiting(simulators, "the build queue did not answer in time");
+      if (!bootSeen && job && (job.code === 75 || (job.code === undefined && (await withdraw())))) {
+        return waiting(simulators, "the build queue did not answer in time");
       }
       return finish({ outcome: "starting" });
     }

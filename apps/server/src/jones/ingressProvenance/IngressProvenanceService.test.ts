@@ -9,6 +9,7 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { mobileDispatcherRequestPrefix } from "@t3tools/contracts/jones/dispatcher";
 import type { IngressProvenance, MessageOrigin } from "@t3tools/contracts/jones/ingressProvenance";
 import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -37,6 +38,7 @@ import { AGENT_INGRESS_PRINCIPAL, classifyIngressSession } from "./principal.ts"
 import {
   applyMessageOriginNote,
   DISPATCHER_JARVIS_CHECK_NOTE,
+  DISPATCHER_MOBILE_DEFAULTS_NOTE,
   DISPATCHER_ROUTING_NOTE,
   formatMessageOriginNote,
   type MessageOriginReader,
@@ -756,15 +758,39 @@ describe("Dispatcher routing note", () => {
           }),
           `${DISPATCHER_ROUTING_NOTE}\n\nClean up storage across every environment`,
         );
-        assert.include(DISPATCHER_ROUTING_NOTE, "t3_routing_index first");
-        assert.include(DISPATCHER_ROUTING_NOTE, "at most one targeted t3_thread_read");
-        assert.include(DISPATCHER_ROUTING_NOTE, "expectedThreadCreatedAt");
-        assert.include(DISPATCHER_ROUTING_NOTE, "t3_thread_launch");
-        assert.include(DISPATCHER_ROUTING_NOTE, "Workstream");
-        assert.include(DISPATCHER_ROUTING_NOTE, "Always Show");
-        assert.include(DISPATCHER_ROUTING_NOTE, "Reuse the visible thread that owns the work");
-        assert.include(DISPATCHER_ROUTING_NOTE, "Do not use awaitResult");
-        assert.include(DISPATCHER_ROUTING_NOTE, "dedicated coordinator thread");
+        for (const rule of [
+          "override older rules in a client preamble",
+          "request ID, answer heading and receipt format still apply",
+          "may skip the general startup documents",
+          "t3_routing_index first, on this computer",
+          "only when local evidence is insufficient",
+          "at most one targeted t3_thread_read",
+          "expectedThreadCreatedAt",
+          "Reuse the visible thread that owns the work",
+          "launch a visible standalone thread with t3_thread_launch; the owner need not ask",
+          "When two threads could both be right, ask the owner",
+          "owner's words verbatim",
+          "stable clientRequestId and reconcile an unknown delivery before retrying",
+          "unreachable, hold and report",
+          "Workstream",
+          "Always Show",
+          "destructive, credential, release and deployment requests keep their normal approval",
+          "Do not use awaitResult",
+          "dedicated coordinator thread",
+          "answer quick questions directly",
+          "Send research to the thread doing the work and return its link",
+        ]) {
+          assert.include(DISPATCHER_ROUTING_NOTE, rule);
+        }
+        for (const rule of [
+          "Gemini Mode",
+          "hold and report",
+          "low-interruption posture",
+          "handle routine and reversible choices autonomously",
+          "Goal Autonomy or no responses mode take precedence",
+        ]) {
+          assert.include(DISPATCHER_MOBILE_DEFAULTS_NOTE, rule);
+        }
 
         // A Jarvis request keeps its origin marker ahead of the routing note and misrecording check.
         assert.equal(
@@ -778,7 +804,7 @@ describe("Dispatcher routing note", () => {
           `[Jones Code message origin: channel=voice, label="Jarvis"]\n${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_JARVIS_CHECK_NOTE}\n\ndo a storage cleanup`,
         );
 
-        // Other threads, agent and relayed messages, mobile envelopes and commands are unchanged.
+        // Other threads, agent and relayed messages, and commands are unchanged.
         assert.equal(
           yield* prompt(service, {
             id: MessageId.make("message-other-thread"),
@@ -810,18 +836,6 @@ describe("Dispatcher routing note", () => {
           }),
           "Status update",
         );
-        const mobileRequest =
-          "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: request-1\nCheck the build";
-        assert.equal(
-          yield* prompt(service, {
-            id: MessageId.make("message-mobile"),
-            threadId: dispatcherThreadId,
-            text: mobileRequest,
-            createdBy: "user",
-            creationSource: "mobile",
-          }),
-          `[Jones Code message origin: channel=mobile_ui, label="Mobile"]\n\n${mobileRequest}`,
-        );
         assert.equal(
           yield* prompt(service, {
             id: MessageId.make("message-command"),
@@ -834,6 +848,46 @@ describe("Dispatcher routing note", () => {
         );
       }),
     ),
+  );
+
+  it.effect(
+    "puts the current rules ahead of every phone request, whatever preamble it carries",
+    () =>
+      run({}, (service) =>
+        Effect.gen(function* () {
+          yield* bindDispatcher;
+          const envelope = (preamble: string) =>
+            `${mobileDispatcherRequestPrefix}request-1\n${preamble}\n\nCheck the build`;
+          const oldPreamble =
+            "Use t3_routing_index first. Before asking about a nontrivial design or approach tradeoff, get independent recommendations from the Three-provider Council. Apply the garbled-transcript check only to messages specifically from Jarvis ([voice-control-plane continuation] on older servers).";
+          const marker = '[Jones Code message origin: channel=mobile_ui, label="Mobile"]';
+          for (const text of [
+            envelope(oldPreamble),
+            envelope("Dispatcher message for this established Jones Code Orchestrator thread."),
+            `${mobileDispatcherRequestPrefix}request-1\nCheck the build`,
+          ]) {
+            for (const creationSource of ["mobile", "server"] as const) {
+              const message = {
+                id: MessageId.make("message-mobile"),
+                threadId: dispatcherThreadId,
+                text,
+                createdBy: "user",
+                creationSource,
+              } as const;
+              // The exact prompt also proves one note, no Jarvis check and an unchanged envelope.
+              assert.equal(
+                yield* prompt(service, message),
+                `${marker}\n${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_MOBILE_DEFAULTS_NOTE}\n\n${text}`,
+              );
+              // The same request in any other thread gets only its origin.
+              assert.equal(
+                yield* prompt(service, { ...message, threadId: ThreadId.make("thread-elsewhere") }),
+                `${marker}\n\n${text}`,
+              );
+            }
+          }
+        }),
+      ),
   );
 
   it.effect("asks the Dispatcher to hold a garbled transcript only for Jarvis messages", () =>
@@ -855,6 +909,17 @@ describe("Dispatcher routing note", () => {
             name: "typed desktop quoting a transcript",
             channel: "interactive_ui",
             text: legacyContinuation,
+            held: false,
+          },
+          {
+            name: "typed phone quoting a transcript, unrecorded",
+            creationSource: "mobile",
+            text: legacyContinuation,
+            held: false,
+          },
+          {
+            name: "phone envelope quoting a transcript, unrecorded",
+            text: `${mobileDispatcherRequestPrefix}request-1\nGuidance\n\n${legacyContinuation}`,
             held: false,
           },
           { name: "queue", channel: "queue_cli", held: false },
@@ -906,6 +971,11 @@ describe("Dispatcher routing note", () => {
             ingressProvenance: reader,
           });
           assert.equal(result.includes(DISPATCHER_JARVIS_CHECK_NOTE), entry.held, entry.name);
+          assert.equal(
+            result.includes(DISPATCHER_MOBILE_DEFAULTS_NOTE),
+            entry.name.includes("phone"),
+            entry.name,
+          );
         }
       }),
     ),

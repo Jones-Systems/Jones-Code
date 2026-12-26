@@ -20,7 +20,7 @@ import {
   SpeechSynthesisTimings,
   SpeechSynthesisTimingsRequest,
 } from "./readAloud.ts";
-import { BrowserLinkTarget } from "./settings.ts";
+import { PreviewCliOpenReceipt, PreviewCliStatusResult } from "./jones/browserHandoff.ts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -214,6 +214,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "orchestration_dispatch_failed",
   "orchestration_command_observation_failed",
   "preview_open_failed",
+  "preview_status_failed",
   "internal_error",
 ]);
 export type EnvironmentInternalErrorReason = typeof EnvironmentInternalErrorReason.Type;
@@ -1059,14 +1060,21 @@ export const EnvironmentPreviewOpenUrl = TrimmedNonEmptyString.check(
 export const EnvironmentPreviewOpenRequest = Schema.Struct({
   threadId: ThreadId,
   url: EnvironmentPreviewOpenUrl,
+  profileId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 export type EnvironmentPreviewOpenRequest = typeof EnvironmentPreviewOpenRequest.Type;
 
 /** `"app"`: the page opened as a tab in the thread. `"system"`: no tab, so open it on the host. */
-export const EnvironmentPreviewOpenResult = Schema.Struct({ target: BrowserLinkTarget });
+export const EnvironmentPreviewOpenResult = PreviewCliOpenReceipt;
 export type EnvironmentPreviewOpenResult = typeof EnvironmentPreviewOpenResult.Type;
 
 class EnvironmentPreviewHttpApi extends HttpApiGroup.make("preview").add(
+  HttpApiEndpoint.get("status", "/api/preview/status", {
+    headers: OptionalBearerHeaders,
+    query: { threadId: Schema.optional(ThreadId) },
+    success: PreviewCliStatusResult,
+    error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+  }).middleware(EnvironmentAuthenticatedAuth),
   HttpApiEndpoint.post("open", "/api/preview/open", {
     headers: OptionalBearerHeaders,
     payload: EnvironmentPreviewOpenRequest,

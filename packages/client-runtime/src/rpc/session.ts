@@ -1091,12 +1091,22 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     };
     const probe = initialConfig.pipe(
       Effect.flatMap((config) =>
-        (config.environment.capabilities.connectionProbe === true
-          ? protocolClient[WS_METHODS.serverProbe]({})
-          : protocolClient[WS_METHODS.serverGetConfig]({})
-        ).pipe(Effect.mapError(mapRpcError)),
+        Effect.gen(function* () {
+          const requestedAtMs = yield* Clock.currentTimeMillis;
+          const { serverTime } = yield* (
+            config.environment.capabilities.connectionProbe === true
+              ? protocolClient[WS_METHODS.serverProbe]({})
+              : protocolClient[WS_METHODS.serverGetConfig]({})
+          ).pipe(Effect.mapError(mapRpcError));
+          if (serverTime !== undefined) {
+            recordServerClock(connection.environmentId, {
+              serverTimeMs: Date.parse(serverTime),
+              requestedAtMs,
+              receivedAtMs: yield* Clock.currentTimeMillis,
+            });
+          }
+        }),
       ),
-      Effect.asVoid,
       Effect.withSpan("clientRuntime.connection.rpcSession.probe", {
         attributes: { "connection.environment.id": connection.environmentId },
       }),

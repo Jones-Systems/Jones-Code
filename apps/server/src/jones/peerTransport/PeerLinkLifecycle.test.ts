@@ -234,7 +234,7 @@ describe("Peer status", () => {
           expect(yield* status).toBe("unreachable");
           yield* Ref.set(peer.descriptor, target);
           expect(yield* status).toBe("reachable");
-          yield* sql`UPDATE jones_peer_environment_links SET expires_at = linked_at`;
+          yield* sql`UPDATE jones_peer_environment_links SET expires_at = linked_at, last_reached_at = NULL`;
           expect(yield* status).toBe("expired");
         }),
       ).pipe(Effect.provide(NodeHttpServer.layerTest)),

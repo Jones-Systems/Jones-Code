@@ -1,5 +1,9 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
+  createInstalledAppMenu,
+  installedAppTarget,
+} from "@t3tools/client-runtime/jones/device/installed-apps";
+import {
   deviceToolUpdateOwnership,
   deviceToolUpdatePolicy,
   deviceToolVersionLabels,
@@ -9,7 +13,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -26,7 +30,7 @@ import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
-import { alert, impactHaptic } from "../../ui/uikit.ts";
+import { alert, chooseOption, impactHaptic } from "../../ui/uikit.ts";
 import { browserInk, RoundButton } from "../browser/BrowserChrome.tsx";
 import { DeviceStreamWebView, type DeviceStreamRef } from "./DeviceStreamWebView.tsx";
 import { createShakeDetector } from "./shakeDetector.ts";
@@ -77,6 +81,27 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
 
   const previews = threadDevicePreviews(stateData, threadId);
   const preview = selectedThreadDevicePreview(previews, selectedKey);
+  const [appProgress, setAppProgress] = useState<string | null>(null);
+  const [appMenu] = useState(() =>
+    createInstalledAppMenu({
+      detail: (request, options) =>
+        runAtomCommand(appAtomRegistry, deviceEnvironment.detail, request, {
+          ...options,
+          reportFailure: false,
+        }),
+      action: (request, options) =>
+        runAtomCommand(appAtomRegistry, deviceEnvironment.action, request, {
+          ...options,
+          reportFailure: false,
+        }),
+      progress: setAppProgress,
+      alert,
+      choose: async (title, apps, select) => select(await chooseOption(title, apps)),
+    }),
+  );
+  const appTarget = installedAppTarget(environmentId, preview?.session, stateData);
+  const activeAppKey = focused && foreground && !shuttingDown ? (appTarget?.key ?? null) : null;
+  useLayoutEffect(() => appMenu.bind(activeAppKey), [appMenu, activeAppKey]);
 
   const onInputConnected = (connected: boolean) => {
     setInputConnected(connected);
@@ -186,6 +211,19 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
           },
         ]
       : []),
+    ...(appTarget
+      ? [
+          {
+            id: appTarget.key,
+            title: m(msg("Open app")),
+            icon: "square.grid.2x2",
+            group: "",
+            on: false,
+            disabled: !activeAppKey || appProgress !== null,
+            subtitle: shuttingDown ? m(msg("Shutting down…")) : (appProgress ?? undefined),
+          },
+        ]
+      : []),
     {
       id: "app-switcher",
       title: m(msg("App switcher")),
@@ -218,6 +256,10 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
   ];
 
   const handleMenuSelect = (id: string) => {
+    if (appTarget && id === appTarget.key) {
+      void appMenu.open(appTarget, m);
+      return;
+    }
     if (id.startsWith("device:")) {
       const next = id.slice("device:".length);
       setSelectedKey(next);
@@ -345,7 +387,7 @@ export function DevicePreviewScreen(props?: { readonly inspector?: DevicePreview
                 textAlign="center"
                 layout={{ flex: 1 }}
               >
-                {preview?.name ?? m(msg({ context: "screen title" })`Devices`)}
+                {appProgress ?? preview?.name ?? m(msg({ context: "screen title" })`Devices`)}
               </Text>
               {inspector !== undefined ? (
                 <RoundButton

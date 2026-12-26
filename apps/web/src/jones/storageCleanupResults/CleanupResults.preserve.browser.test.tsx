@@ -245,3 +245,48 @@ it("labels every preserve reason code a held retirement reports", async () => {
     expect(label?.textContent, code).not.toContain(code);
   }
 });
+
+it("keeps a checkout its threads need: the reason and a link to each, and no Retire", async () => {
+  const needed = (path: string, patch: Partial<Entry>, retirement: Partial<Retirement> = {}) =>
+    entry({ reasonCodes: ["thread_needs_checkout"], ...retirement }, { path, ...patch });
+  const pinned = {
+    threadId: "pinned" as ThreadId,
+    title: "Pinned work",
+    reason: "thread is pinned",
+  };
+  const unreadable = {
+    threadId: "unreadable" as ThreadId,
+    title: null,
+    reason: "thread could not be read",
+  };
+  await using screen = await renderEntries(
+    [
+      // Kept at the last check, so the entry still carries the fingerprint and verdict of its proposal.
+      needed(
+        "/work/one",
+        { reason: "Thread is pinned" },
+        { state: "not_retired", keptFor: [pinned], recoverability: preservable("origin") },
+      ),
+      needed(
+        "/work/two",
+        { reason: "Thread is pinned, thread could not be read" },
+        { fingerprint: null, keptFor: [pinned, unreadable] },
+      ),
+    ],
+    vi.fn(),
+  );
+  await expect
+    .element(screen.getByRole("region", { name: "Mini: Kept", exact: true }))
+    .toBeVisible();
+  expect(screen.container.textContent).not.toContain("Needs attention");
+  expect(screen.container.textContent).not.toContain("Ready to retire");
+  expect(retireButton(screen).query()).toBeNull();
+  await expect.element(screen.getByText("Thread is pinned", { exact: true })).toBeVisible();
+  const links = screen.getByRole("link");
+  expect(links.elements().map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+    ["Pinned work", "/env/pinned"],
+    ["Pinned work", "/env/pinned"],
+    ["Open thread", "/env/unreadable"],
+  ]);
+  expect(screen.container.textContent).toContain("Open thread · thread could not be read");
+});

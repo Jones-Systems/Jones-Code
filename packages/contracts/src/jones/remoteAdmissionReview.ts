@@ -223,6 +223,8 @@ export const RemoteAdmissionReviewExtension = Schema.Struct({
   // Exact retained managed scope/restore head, independent of a grant issued by this request.
   managedAccessGrantId: Schema.optionalKey(Schema.NullOr(Id)),
   grantable: Schema.Boolean,
+  /** An open code, so a client must accept values it does not know and rely on `grantable`.
+   * Known: `operation_not_covered`, `risky_request`, `malicious_request`, `screening_incomplete`. */
   grantUnavailableReason: Schema.NullOr(Id),
   grant: Schema.NullOr(RemoteAdmissionGrant),
   evaluator: Schema.NullOr(RemoteAdmissionEvaluation),

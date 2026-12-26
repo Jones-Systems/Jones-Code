@@ -78,27 +78,49 @@ export const toolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff),
 );
 
+/**
+ * The peer sees only this environment's link and its grant, so a client that may not inspect
+ * worktrees here is refused before the call leaves. Another link's grant stops at this environment.
+ */
+const forwardsForThreads = () =>
+  McpInvocationContext.McpInvocationContext.pipe(
+    Effect.flatMap((scope) =>
+      scope.thread === undefined
+        ? new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Workspace inspection in a linked environment requires a local thread.",
+          })
+        : Effect.void,
+    ),
+  );
+
 const handlers = {
-  t3_work_status: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const inspection = yield* WorkspaceInspection;
-      return yield* inspection.status(scope, input);
-    }),
+  t3_work_status: McpToolAccess.reads(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const inspection = yield* WorkspaceInspection;
+        return yield* inspection.status(scope, input);
+      }),
+    forwardsForThreads,
   ),
-  t3_work_diff: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const inspection = yield* WorkspaceInspection;
-      return yield* inspection.diff(scope, input);
-    }),
+  t3_work_diff: McpToolAccess.reads(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const inspection = yield* WorkspaceInspection;
+        return yield* inspection.diff(scope, input);
+      }),
+    forwardsForThreads,
   ),
-  t3_work_read: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const inspection = yield* WorkspaceInspection;
-      return yield* inspection.read(scope, input);
-    }),
+  t3_work_read: McpToolAccess.reads(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const inspection = yield* WorkspaceInspection;
+        return yield* inspection.read(scope, input);
+      }),
+    forwardsForThreads,
   ),
   t3_work_fetch: McpToolAccess.writesEnvironment((input, check) =>
     Effect.gen(function* () {

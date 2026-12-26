@@ -41,6 +41,7 @@ import { SettingsProjectOverridesSection } from "./components/SettingsProjectOve
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { useSettingsWriter } from "./useSettingsWriter";
 import { SettingsFileHealthNotice } from "../../jones/settings/SettingsFileHealthNotice";
+import { useSkippedComputers } from "../../jones/settings/SkippedComputers";
 import {
   managedSettingReason,
   planMobileScopedSettingsClear,
@@ -202,15 +203,20 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const environmentMenu = useSettingsEnvironmentMenu();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
-  const { selectedTargets, scopeConfigPending, projectGroups, selectedProjectKey } =
+  const { selectedTargets, selectedIds, scopeConfigPending, projectGroups, selectedProjectKey } =
     useSettingsEnvironmentFilter();
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
   const writableEnvironments = useEnvironmentsWithScope(selectedTargets, AuthSettingsWriteScope);
   const projectSelected = selectedProjectKey !== null;
-  const targets = resolveMobileSettingsTargets(
-    selectedTargets,
-    projectSelected ? (selectedProject?.members.map((member) => member.project) ?? []) : null,
-  );
+  const projectMembers = projectSelected
+    ? (selectedProject?.members.map((member) => member.project) ?? [])
+    : null;
+  const targets = resolveMobileSettingsTargets(selectedTargets, projectMembers);
+  const skippedComputers = useSkippedComputers({
+    selectedIds,
+    members: projectMembers,
+    targets: selectedTargets,
+  });
   const [pendingWrites, setPendingWrites] = useState(0);
   const writeInFlight = useRef(false);
   // Closing views can save after controls disable; queue those patches behind the pending write.
@@ -258,16 +264,19 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
     writeInFlight.current = true;
     setPendingTargets(targets);
     setPendingWrites((count) => count + 1);
-    void writeSettings(targets, writes).finally(() => {
-      writeInFlight.current = false;
-      setPendingTargets(null);
-      setPendingWrites((count) => count - 1);
-      const queued = queuedPatch.current;
-      queuedPatch.current = null;
-      // These targets may not show this write yet, so send it again with the
-      // queued patch; project overrides are replaced whole.
-      if (queued?.key === targetsKey) write({ ...patch, ...queued.patch });
-    });
+    const reportSaved = skippedComputers.startSave();
+    void writeSettings(targets, writes)
+      .then((saved) => reportSaved(saved.size))
+      .finally(() => {
+        writeInFlight.current = false;
+        setPendingTargets(null);
+        setPendingWrites((count) => count - 1);
+        const queued = queuedPatch.current;
+        queuedPatch.current = null;
+        // These targets may not show this write yet, so send it again with the
+        // queued patch; project overrides are replaced whole.
+        if (queued?.key === targetsKey) write({ ...patch, ...queued.patch });
+      });
   };
   const clearProjectOverrides = () => {
     if (
@@ -282,13 +291,24 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
     writeInFlight.current = true;
     setPendingTargets(targets);
     setPendingWrites((count) => count + 1);
-    void writeSettings(targets, writes).finally(() => {
-      writeInFlight.current = false;
-      // Resending a draft over these pre-clear targets would undo the clear.
-      queuedPatch.current = null;
-      setPendingTargets(null);
-      setPendingWrites((count) => count - 1);
-    });
+    const reportSaved = skippedComputers.startSave();
+    void writeSettings(targets, writes)
+      .then((saved) => reportSaved(saved.size))
+      .finally(() => {
+        writeInFlight.current = false;
+        // Resending a draft over these pre-clear targets would undo the clear.
+        queuedPatch.current = null;
+        setPendingTargets(null);
+        setPendingWrites((count) => count - 1);
+      });
+  };
+  const resetApprovals = async () => {
+    const writes = revokeToolApprovalWrites(rememberedApprovals);
+    const reportSaved = skippedComputers.startSave();
+    const saved = await writeSettings(targets, writes);
+    // A connected computer without approvals needed no write.
+    const connected = new Set(targets.map((target) => target.environment.environmentId));
+    reportSaved(connected.size - (writes.length - saved.size));
   };
   const disabled = !canWriteSettings || pendingWrites > 0 || !hasConnectedSelection;
   const managed = (...keys: string[]) => managedSettingReason(targets, keys, m);
@@ -329,6 +349,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
           </Text>
         ) : (
           <>
+            {skippedComputers.scopeNotice}
             <SettingsFileHealthNotice targets={targets.map((target) => target.environment)} />
             <ManagedPolicyNotice targets={targets} />
             {projectSelected ? (
@@ -519,12 +540,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                               writableEnvironments.has(environmentId),
                             )
                           }
-                          onPress={() =>
-                            void writeSettings(
-                              targets,
-                              revokeToolApprovalWrites(rememberedApprovals),
-                            )
-                          }
+                          onPress={() => void resetApprovals()}
                         >
                           <Text
                             textRole="body"
@@ -740,6 +756,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
           </>
         )}
       </ScrollView>
+      {skippedComputers.savedNotice}
     </SettingsScreen>
   );
 }

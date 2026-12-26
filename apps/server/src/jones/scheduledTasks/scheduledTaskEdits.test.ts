@@ -10,16 +10,20 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { afterEach, vi } from "vite-plus/test";
 
+import { makeScheduledTaskServiceLayer } from "../../../testkit/ScheduledTaskHarness.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import * as ProcessRunner from "../../processRunner.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ScheduledTaskService from "../../scheduledTasks/ScheduledTaskService.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
@@ -430,4 +434,143 @@ it.effect.each(["current", "legacy"] as const)(
       Effect.provideService(ServerActivation, Effect.never),
       Effect.provide(SqlitePersistence.layerMemory),
     ),
+);
+
+const gateOutput = (stdout: string, code = 1): ProcessRunner.ProcessRunOutput => ({
+  stdout,
+  stderr: "",
+  code: ChildProcessSpawner.ExitCode(code),
+  timedOut: false,
+  stdoutTruncated: false,
+  stderrTruncated: false,
+  stdoutInvalidUtf8: false,
+  stderrInvalidUtf8: false,
+});
+const mainReport = (fields: Record<string, unknown>) =>
+  JSON.stringify({
+    schema: "jones.main-status/v1",
+    repository: "acme/atlas",
+    branch: "main",
+    state: "green",
+    finishedAt: "2026-11-01T08:50:00+01:00",
+    redSince: null,
+    failure: null,
+    runUrl: "https://github.com/acme/atlas/actions/runs/42",
+    ...fields,
+  });
+const red = { state: "red", redSince: "2026-11-01T07:40:00Z" };
+const greenStatus = {
+  repository: "acme/atlas",
+  branch: "main",
+  state: "green",
+  finishedAt: "2026-11-01T07:50:00.000Z",
+  redSince: null,
+  failure: null,
+  runUrl: "https://github.com/acme/atlas/actions/runs/42",
+};
+const unknownStatus = { ...greenStatus, state: "unknown" };
+const spawnError = new ProcessRunner.ProcessSpawnError({
+  command: "/bin/sh",
+  argumentCount: 1,
+  cwd: "/repo",
+  cause: "ENOENT",
+});
+
+it.effect("keeps what a gate reports about main without changing whether the agent starts", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
+    const gate = yield* Ref.make<
+      Effect.Effect<ProcessRunner.ProcessRunOutput, ProcessRunner.ProcessSpawnError>
+    >(Effect.succeed(gateOutput("nothing to report")));
+    const launched = yield* Deferred.make<void>();
+    const layer = makeScheduledTaskServiceLayer({
+      decorateLaunch: (real) => ({
+        ...real,
+        launch: () =>
+          Deferred.succeed(launched, undefined).pipe(Effect.andThen(Effect.die("synthetic"))),
+        isNonGitProject: () => Effect.succeed(false),
+      }),
+      processRunner: { run: () => Effect.flatten(Ref.get(gate)) },
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const gated = {
+        ...input,
+        gateScript: "main-status",
+        workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo" },
+        schedule: { type: "interval", everyMs: 60_000 },
+      };
+      const { task } = yield* service.upsert(yield* decodeInput(gated));
+      const current = service.list().pipe(Effect.map(({ tasks }) => tasks[0]!));
+      /** The task as subscribers see it once a gate with this result has kept the agent asleep. */
+      const afterGate = Effect.fn(function* (
+        result: Effect.Effect<ProcessRunner.ProcessRunOutput, ProcessRunner.ProcessSpawnError>,
+      ) {
+        const { nextRunAt } = yield* current;
+        yield* Ref.set(gate, result);
+        yield* TestClock.adjust("66 seconds");
+        yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) => tasks[0]?.nextRunAt !== nextRunAt),
+          Stream.runHead,
+        );
+        expect(yield* Deferred.isDone(launched)).toBe(false);
+        const next = yield* current;
+        expect(next.runCount).toBe(0);
+        return next;
+      });
+      const report = (fields: Record<string, unknown>) =>
+        Effect.succeed(gateOutput(`checking\n${mainReport(fields)}\n`));
+
+      // A gate that has never reported is an ordinary gate.
+      expect((yield* afterGate(yield* Ref.get(gate))).mainStatus).toBeUndefined();
+      expect((yield* afterGate(report({ runUrl: "https://example.com/1" }))).mainStatus).toBe(
+        undefined,
+      );
+
+      const green = yield* afterGate(report({}));
+      expect(green.lastRunError).toBe("Gate script did not pass.");
+      expect(green.mainStatus).toMatchObject(greenStatus);
+
+      expect(
+        (yield* afterGate(report({ ...red, failure: ` Server\u202e tests\n${"x".repeat(300)}` })))
+          .mainStatus,
+      ).toMatchObject({
+        state: "red",
+        redSince: "2026-11-01T07:40:00.000Z",
+        failure: `Server tests ${"x".repeat(187)}`,
+      });
+
+      // Every way a gate can stop reporting retires the last result instead of leaving it current.
+      for (const failed of [
+        Effect.succeed(gateOutput("")),
+        report({ state: "yellow" }),
+        Effect.succeed({ ...gateOutput(mainReport({})), code: null, timedOut: true }),
+        Effect.fail(spawnError),
+      ]) {
+        const before = (yield* afterGate(report({}))).mainStatus;
+        expect(before).toMatchObject(greenStatus);
+        const after = (yield* afterGate(failed)).mainStatus;
+        expect(after).toMatchObject(unknownStatus);
+        expect(after!.checkedAt > before!.checkedAt).toBe(true);
+      }
+
+      // Another script's result says nothing about this one.
+      yield* afterGate(report({}));
+      const edited = yield* service.upsert(
+        yield* decodeInput({
+          ...gated,
+          id: task.id,
+          commandId: "replace-gate",
+          gateScript: "test -f ready",
+        }),
+      );
+      expect(edited.task.mainStatus).toBeUndefined();
+      expect((yield* current).mainStatus).toBeUndefined();
+
+      yield* Ref.set(gate, Effect.succeed(gateOutput(mainReport(red), 0)));
+      yield* TestClock.adjust("66 seconds");
+      yield* Deferred.await(launched);
+      expect((yield* current).mainStatus).toMatchObject({ state: "red" });
+    }).pipe(Effect.provide(layer));
+  }),
 );

@@ -5,7 +5,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-export const HISTORY_MIRROR_SYNC_LOG = "history-mirror-syncs.ndjson";
+const HISTORY_MIRROR_SYNC_LOG = "history-mirror-syncs.ndjson";
 const MAX_BYTES = 1024 * 1024;
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 

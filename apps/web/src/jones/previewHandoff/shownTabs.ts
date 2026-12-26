@@ -7,7 +7,7 @@ import {
   previewMiniPlayerSourceThreadRef,
   usePreviewMiniPlayerStore,
 } from "../../previewMiniPlayerStore";
-import { setActivePreviewTab } from "../../previewStateStore";
+import { readThreadPreviewState, setActivePreviewTab } from "../../previewStateStore";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
 
 /** The chats that float one of this thread's browser tabs: its own, a side chat's host, a parent. */
@@ -31,6 +31,12 @@ export function showPopupWhereOpenerIs(
   popup: PreviewSessionSnapshot,
 ): boolean {
   if (popup.openerTabId === undefined) return false;
+  if (
+    popup.privateSignIn !== true &&
+    readThreadPreviewState(threadRef).sessions[popup.openerTabId]?.privateSignIn === true
+  ) {
+    return false;
+  }
   let shown = false;
   const active = selectActiveRightPanelSurface(
     useRightPanelStore.getState().byThreadKey,

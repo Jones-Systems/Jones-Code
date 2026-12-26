@@ -269,6 +269,47 @@ layer("BitbucketPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect.each([
+    { kept: [], message: "Bitbucket returned HTTP 409" },
+    { kept: [21, 22], message: "2 comments of this review stayed on Bitbucket" },
+  ])("takes back the comments of a review that fails halfway, except $kept", ({ kept, message }) =>
+    Effect.gen(function* () {
+      const comments: Array<number> = [];
+      mockedRequest.mockImplementation(({ method, url }) => {
+        const removed = Number(/\/comments\/(\d+)$/.exec(url)?.[1]);
+        if (method === "DELETE" && !kept.includes(removed)) {
+          comments.splice(comments.indexOf(removed), 1);
+          return Effect.succeed(response(""));
+        }
+        if (method === "POST" && url.endsWith("/comments")) {
+          comments.push(21 + comments.length);
+          return Effect.succeed(response(JSON.stringify({ id: comments.at(-1) })));
+        }
+        return Effect.fail(
+          new BitbucketApi.BitbucketResponseError({
+            operation: "request",
+            status: 409,
+            responseBodyLength: 0,
+          }),
+        );
+      });
+      const api = yield* BitbucketPullRequestApi.BitbucketPullRequestApi;
+
+      const error = yield* Effect.flip(
+        api.submitReview({
+          repository: "acme/web",
+          number: 7,
+          verdict: "approve",
+          body: "Looks right.",
+          comments: [{ path: "src/a.ts", position: { kind: "added", newLine: 4 }, body: "nit" }],
+        }),
+      );
+
+      expect(comments).toEqual(kept);
+      expect("detail" in error && error.detail).toContain(message);
+    }),
+  );
+
   it.effect("reassembles a thread from the flat comment list, replies included", () =>
     Effect.gen(function* () {
       mockedRequest.mockReturnValueOnce(

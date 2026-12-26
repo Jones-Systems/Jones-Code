@@ -281,8 +281,12 @@ export const make = Effect.gen(function* () {
       );
   };
 
-  /** The replica is empty: the next sync copies everything, and until then there is no copy. */
-  const resetCursor = (source: EnvironmentId) =>
+  /**
+   * The replica is empty: the next sync copies everything, and until then there is no copy. If that
+   * cannot be saved the file is closed again, so the next use finds it empty and retries; carrying
+   * on would let the old cursor call an empty copy complete.
+   */
+  const resetCursor = (source: EnvironmentId, replica: Replica) =>
     control
       .patchSubscription(source, {
         cursorJson: null,
@@ -290,7 +294,13 @@ export const make = Effect.gen(function* () {
         lastSyncedAt: null,
         syncState: "idle",
       })
-      .pipe(Effect.ignore);
+      .pipe(
+        Effect.mapError((cause) => {
+          replica.close();
+          replicas.delete(source);
+          return new ReplicaFailure({ corrupt: false, cause });
+        }),
+      );
 
   /** Whether the subscription is still on, read between pages so a disable stops a long round. */
   const stillEnabled = (source: EnvironmentId) =>
@@ -299,6 +309,16 @@ export const make = Effect.gen(function* () {
       Effect.map((current) => current !== null && current.enabled === 1),
       Effect.orElseSucceed(() => false),
     );
+
+  const openReplica = (source: EnvironmentId) =>
+    Effect.try({
+      try: () => {
+        const { replica } = Replica.open(config.stateDir, source);
+        replicas.set(source, replica);
+        return replica;
+      },
+      catch: (cause) => new ReplicaFailure({ corrupt: false, cause }),
+    });
 
   /** Runs inside `lock`. */
   const attempt = <A>(source: EnvironmentId, replica: Replica, run: () => A) =>
@@ -314,8 +334,7 @@ export const make = Effect.gen(function* () {
             yield* Effect.logWarning("History mirror replica was corrupt; rebuilding it.");
             replica.destroy();
             replicas.delete(source);
-            replicas.set(source, Replica.open(config.stateDir, source).replica);
-            yield* resetCursor(source);
+            yield* resetCursor(source, yield* openReplica(source));
             return yield* error;
           }),
       ),
@@ -333,13 +352,12 @@ export const make = Effect.gen(function* () {
         if (replica === undefined) {
           if (options?.create !== true && !Replica.exists(config.stateDir, source))
             return undefined;
-          replica = Replica.open(config.stateDir, source).replica;
-          replicas.set(source, replica);
+          replica = yield* openReplica(source);
           // No page was ever applied to this file: it is new, or it replaced one that was lost,
           // corrupt or written by a newer server. The saved cursor describes that other file.
           const opened = replica;
           if (yield* attempt(source, opened, () => opened.meta().syncedAt === null))
-            yield* resetCursor(source);
+            yield* resetCursor(source, opened);
         }
         const current = replica;
         return yield* attempt(source, current, () => use(current));
@@ -382,18 +400,21 @@ export const make = Effect.gen(function* () {
   const purge: HistoryMirror["Service"]["purge"] = Effect.fn("HistoryMirror.purge")(
     function* (source, reason) {
       purges.set(source, (purges.get(source) ?? 0) + 1);
-      const existed = yield* lock
+      const deletion = yield* lock
         .withPermits(1)(
-          Effect.sync(() => {
-            const open = replicas.get(source);
-            replicas.delete(source);
-            const present = open !== undefined || Replica.exists(config.stateDir, source);
-            if (open !== undefined) open.destroy();
-            else Replica.removeFiles(replicaPath(config.stateDir, source));
-            return present;
+          Effect.try({
+            try: () => {
+              const open = replicas.get(source);
+              replicas.delete(source);
+              const present = open !== undefined || Replica.exists(config.stateDir, source);
+              if (open !== undefined) open.destroy();
+              else Replica.removeFiles(replicaPath(config.stateDir, source));
+              return present;
+            },
+            catch: (cause) => new ReplicaFailure({ corrupt: false, cause }),
           }),
         )
-        .pipe(Effect.orElseSucceed(() => false));
+        .pipe(Effect.result);
       yield* secrets.remove(mirrorKeyName(source)).pipe(Effect.ignore);
       yield* control
         .patchSubscription(source, {
@@ -402,23 +423,44 @@ export const make = Effect.gen(function* () {
           leaseExpiresAt: null,
           lastSyncedAt: null,
           evictedThreadCount: 0,
-          lastError: reason,
+          lastError:
+            deletion._tag === "Success"
+              ? reason
+              : "The copy could not be deleted from disk. It is no longer used.",
           syncState:
             reason === "grant_disabled" || reason === "session_revoked" ? "revoked" : "idle",
         })
         .pipe(Effect.ignore);
+      if (deletion._tag === "Failure") {
+        // The worker meets a file left behind again on its next pass; other sources still sync.
+        yield* Effect.logWarning("History mirror copy could not be deleted").pipe(
+          Effect.annotateLogs({ source, reason, error: String(deletion.failure.cause) }),
+        );
+        return false;
+      }
       yield* Effect.logInfo("History mirror purged").pipe(Effect.annotateLogs({ source, reason }));
-      return existed;
+      return deletion.success;
     },
     (effect) => writes.withPermits(1)(effect),
   );
 
-  const view = Effect.fn("HistoryMirror.view")(function* (row: SubscriptionRow) {
-    const stats = yield* withReplica(row.source_environment_id as EnvironmentId, (replica) => ({
-      bytes: replica.fileBytes(),
-      threads: replica.countThreads(),
-    })).pipe(Effect.orElseSucceed(() => undefined));
-    const recent = recentSyncs.get(row.source_environment_id) ?? [];
+  const view = Effect.fn("HistoryMirror.view")(function* (stored: SubscriptionRow) {
+    const source = stored.source_environment_id as EnvironmentId;
+    const opened = yield* Effect.result(
+      withReplica(source, (replica) => ({
+        bytes: replica.fileBytes(),
+        threads: replica.countThreads(),
+      })),
+    );
+    const stats = opened._tag === "Success" ? opened.success : undefined;
+    // Opening an empty or replaced file resets the row; a missing file has no copy to call fresh.
+    const current =
+      (yield* control.getSubscription(source).pipe(Effect.orElseSucceed(() => null))) ?? stored;
+    const row =
+      opened._tag === "Success" && stats === undefined && current.sync_state === "fresh"
+        ? { ...current, sync_state: "idle", last_synced_at: null }
+        : current;
+    const recent = recentSyncs.get(source) ?? [];
     const lastSync = recent.at(-1);
     return {
       sourceEnvironmentId: row.source_environment_id as EnvironmentId,
@@ -475,21 +517,28 @@ export const make = Effect.gen(function* () {
     yield* secrets.set(mirrorKeyName(source), bytes).pipe(Effect.ignore);
   });
 
+  /** When the source's retention ends the copy here; null when there is none. */
+  const copyExpiry = Effect.fn("HistoryMirror.copyExpiry")(function* (
+    source: EnvironmentId,
+    row: SubscriptionRow,
+  ) {
+    if (row.lease_expires_at !== null) return row.lease_expires_at;
+    // The first round never finished, so no lease was written. Its last page counts instead.
+    const meta = yield* withReplica(source, (replica) => replica.meta()).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    return meta === undefined || meta.syncedAt === null
+      ? null
+      : addMillis(meta.syncedAt, meta.offlineRetentionDays * DAY_MS);
+  });
+
   const offline = Effect.fn("HistoryMirror.offline")(function* (
     source: EnvironmentId,
     row: SubscriptionRow,
     message: string,
   ) {
     const now = yield* nowIso;
-    let expiresAt = row.lease_expires_at;
-    if (expiresAt === null) {
-      // The first round never finished, so no lease was written. Its last page counts instead.
-      const meta = yield* withReplica(source, (replica) => replica.meta()).pipe(
-        Effect.orElseSucceed(() => undefined),
-      );
-      if (meta !== undefined && meta.syncedAt !== null)
-        expiresAt = addMillis(meta.syncedAt, meta.offlineRetentionDays * DAY_MS);
-    }
+    const expiresAt = yield* copyExpiry(source, row);
     if (expiresAt !== null && expiresAt <= now) {
       yield* purge(source, "lease_expired");
       return "purged" as const;
@@ -525,7 +574,14 @@ export const make = Effect.gen(function* () {
       const initial = yield* control.getSubscription(source).pipe(backgroundRead);
       if (initial === null || initial.enabled !== 1) return "disabled" as const;
       // Opening first: a corrupt replica is rebuilt here and its cursor reset before it is read.
-      yield* write(withReplica(source, () => undefined, { create: true }).pipe(Effect.ignore));
+      yield* write(
+        withReplica(source, () => undefined, { create: true }).pipe(
+          Effect.catchIf(
+            (error) => error.corrupt,
+            () => Effect.void,
+          ),
+        ),
+      );
       const row = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? initial;
       const startedAt = yield* nowIso;
       yield* patch({ lastAttemptAt: startedAt });
@@ -702,7 +758,11 @@ export const make = Effect.gen(function* () {
 
       const subscription = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? row;
       const eviction = yield* inSlices((replica) =>
-        replica.evictSlices(subscription.max_bytes, leftOut, { meter }),
+        replica.evictSlices(
+          subscription.max_bytes,
+          { leftOut, counted: subscription.evicted_thread_count },
+          { meter },
+        ),
       );
       const finishedAt = yield* nowIso;
       yield* patch({
@@ -1165,8 +1225,9 @@ export const make = Effect.gen(function* () {
       for (const row of rows) {
         const source = row.source_environment_id as EnvironmentId;
         if (row.enabled !== 1) continue;
-        // Lease expiry purges even while no attempt runs.
-        if (row.lease_expires_at !== null && row.lease_expires_at <= isoAt(nowMs)) {
+        // Expiry purges even while no attempt runs, or while the source answers but refuses.
+        const expiresAt = yield* copyExpiry(source, row);
+        if (expiresAt !== null && expiresAt <= isoAt(nowMs)) {
           yield* purge(source, "lease_expired");
         }
         if ((due.get(source) ?? 0) > nowMs) continue;

@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   PreviewAppearancePreference,
@@ -41,14 +42,20 @@ export async function openPreviewSession<E>(
   if (isBrowserSettingsReadError(defaults)) {
     return AsyncResult.failure(Cause.fail(defaults));
   }
-  const runtime = input.runtime ?? previewRuntimeFor(input.threadRef.environmentId);
+  const profileId = input.profileId ?? defaults.profileId;
+  const runtime =
+    input.runtime ??
+    previewRuntimeFor(input.threadRef.environmentId, {
+      url: input.url,
+      managedProfile: profileId !== DEFAULT_BROWSER_PROFILE_ID,
+    });
   const result = await input.openPreview({
     environmentId: input.threadRef.environmentId,
     input: {
       threadId: input.threadRef.threadId,
       ...(input.url === undefined ? {} : { url: input.url }),
       viewport: input.viewport ?? defaults.viewport,
-      profileId: input.profileId ?? defaults.profileId,
+      profileId,
       ...(runtime === undefined || runtime === "desktop"
         ? {}
         : {

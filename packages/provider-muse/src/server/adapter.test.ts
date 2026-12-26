@@ -15,7 +15,7 @@ import { MUSE_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
@@ -235,23 +235,28 @@ describe("MuseAdapter", () => {
           runtimePolicy: { runtimeMode: "full-access", cwd: null },
           initialNativeThreadId: "missing-session",
         });
-        fake.queueResponse(
-          "session/resume",
-          new MspError({ code: -32000, message: "Saved session is absent", data: { kind } }),
-        );
-        yield* assertFails(
-          harness.ensureThread({
-            existingProviderThread: {
-              ...allocated,
-              nativeThreadRef: {
-                driver: MUSE_DRIVER,
-                nativeId: "missing-session",
-                strength: "strong",
-              },
-            },
-          }),
+        const source: OrchestrationV2ProviderThread = {
+          ...allocated,
+          providerSessionId: harness.session.providerSessionId,
+          nativeThreadRef: { driver: MUSE_DRIVER, nativeId: "missing-session", strength: "strong" },
+        };
+        const queueMissing = () =>
+          fake.queueResponse(
+            "session/resume",
+            new MspError({ code: -32000, message: "Saved session is absent", data: { kind } }),
+          );
+        queueMissing();
+        yield* assertFails(harness.ensureThread({ existingProviderThread: source }));
+        queueMissing();
+        const error = yield* harness.session
+          .resumeThread({ providerThread: source })
+          .pipe(Effect.flip);
+        assert.strictEqual(
+          ProviderAdapter.isUnappliedSourceResume(error, source),
+          kind === "sessionNotFound",
         );
         assert.strictEqual(fake.closeCount(), 0);
+        assert.isFalse(fake.calls.some((call) => call.method === "turn/start"));
 
         const thread = yield* harness.ensureThread({ existingProviderThread: allocated });
         assert.strictEqual(thread.currentProviderThread().id, allocated.id);
@@ -265,6 +270,10 @@ describe("MuseAdapter", () => {
         assert.strictEqual(admitted.params.reasoningEffort, "max");
         yield* fake.emit("turn/completed", { turnId: admitted.commandId, terminal: "completed" });
         assert.strictEqual((yield* turn.awaitTerminal()).status, "completed");
+        assert.lengthOf(
+          fake.calls.filter((call) => call.method === "turn/start"),
+          1,
+        );
       }
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );

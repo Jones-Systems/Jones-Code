@@ -42,6 +42,7 @@ const hub = {
   sourceId: UsageLimitSourceId.make("hub"),
   accountId: "codex-account",
   creditId: "banked",
+  binding: "seen-on-hub",
 };
 
 const before: ServerProviderUsageLimits = {
@@ -122,10 +123,12 @@ const fixture = (
   const providerRefreshes: Array<ProviderInstanceId | undefined> = [];
   const sourceRefreshes: Array<true> = [];
   const localRedemptions: Array<string | undefined> = [];
+  const localBindings: Array<string | undefined> = [];
   const hubRedemptions: Array<UsageLimitSourceConsumeResetCreditInput> = [];
-  const redeemLocal = (creditId: string | undefined) =>
+  const redeemLocal = (creditId: string | undefined, binding?: string) =>
     Effect.sync(() => {
       localRedemptions.push(creditId);
+      localBindings.push(binding);
       if (outcome === "reset") localLimits = after;
       return outcome;
     });
@@ -215,7 +218,14 @@ const fixture = (
       ),
     ),
   );
-  return { layer, providerRefreshes, sourceRefreshes, localRedemptions, hubRedemptions };
+  return {
+    layer,
+    providerRefreshes,
+    sourceRefreshes,
+    localRedemptions,
+    localBindings,
+    hubRedemptions,
+  };
 };
 
 const call = (
@@ -321,10 +331,11 @@ it.effect.each([
     const result = yield* call(consume, {
       environmentId: fullAccess.environmentId,
       instanceId: codex,
-      ...(creditId === undefined ? {} : { creditId }),
+      ...(creditId === undefined ? {} : { creditId, binding: "seen" }),
     });
     expect(result.structuredContent).toEqual({ outcome, usageLimits });
     expect(test.localRedemptions).toEqual([creditId]);
+    expect(test.localBindings).toEqual([creditId && "seen"]);
     expect(test.hubRedemptions).toEqual([]);
   }).pipe(Effect.provide(test.layer));
 });

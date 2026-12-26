@@ -361,6 +361,11 @@ export interface EvictionResult {
   readonly evictedThreadCount?: number | undefined;
 }
 
+interface KnownEvictions {
+  readonly leftOut?: ReadonlyArray<string> | undefined;
+  readonly counted?: number;
+}
+
 /** Excluded projects as a SQL-safe JSON array; `*` excludes everything. */
 const exclusionJson = (excluded: ReadonlyArray<string>) => JSON.stringify([...excluded]);
 const NOT_EXCLUDED = `NOT EXISTS (SELECT 1 FROM json_each(:excluded) e
@@ -1117,21 +1122,22 @@ export class Replica {
   /**
    * Past 90% of `maxBytes`, evicts down to 80%: bodies of the oldest archived, then settled,
    * threads, then whole archived threads. `leftOut` is what an inventory just found missing and
-   * did not bring back: with it, only those and this call's evictions are missing.
+   * did not bring back: with it, only those and this call's evictions are missing. `counted` is how
+   * many the subscription reports; if a copy that never recorded which has any, only that can say.
    */
-  evict(maxBytes: number, leftOut?: ReadonlyArray<string>): EvictionResult {
-    return drain(this.evictSlices(maxBytes, leftOut));
+  evict(maxBytes: number, known?: KnownEvictions): EvictionResult {
+    return drain(this.evictSlices(maxBytes, known));
   }
 
   *evictSlices(
     maxBytes: number,
-    leftOut?: ReadonlyArray<string>,
+    { leftOut, counted = 0 }: KnownEvictions = {},
     options: SliceOptions = {},
   ): Slices<EvictionResult> {
     const { meter = new SyncMeter() } = options;
     const { evicted, ...result } = yield* this.#evictSlices(maxBytes, options);
     return meter.step("evict", () => {
-      const before = leftOut ?? this.#evictedThreadIds();
+      const before = leftOut ?? this.#evictedThreadIds() ?? (counted === 0 ? [] : null);
       if (before === null) return result;
       const known = new Set([...before, ...evicted]);
       if (known.size > 0) for (const threadId of this.inventory().keys()) known.delete(threadId);
@@ -1400,18 +1406,17 @@ export class Replica {
       .filter((term) => term.length > 0)
       .map((term) => `"${term.replaceAll('"', '""')}"*`);
     if (terms.length === 0) return [];
+    const match = terms.join(" ");
     return this.#run(() => {
       // Read hits until enough threads are found: a limit on hits would let one thread that
-      // matches many times hide every other. Equal hits go to the earliest message, whatever order
-      // the search rows were written in.
+      // matches many times hide every other. Every match is sorted, so a hit carries only its
+      // keys here; the snippet, which tokenizes the whole message, waits for the winners. Equal
+      // hits go to the earliest message, whatever order the search rows were written in.
       const hits = this.#db
         .prepare(
-          `SELECT f.thread_id, f.kind, f.position, t.project_id, t.title,
-            snippet(mirror_messages_fts, 3, '', '', '…', 24) AS snippet,
-            i.created_at AS message_created_at
+          `SELECT f.rowid AS search_rowid, f.thread_id
           FROM mirror_messages_fts f
           JOIN mirror_threads t ON t.thread_id = f.thread_id
-          LEFT JOIN mirror_timeline_items i ON i.thread_id = f.thread_id AND i.position = f.position
           WHERE mirror_messages_fts MATCH :match AND ${NOT_EXCLUDED}
             AND (:project IS NULL OR t.project_id = :project)
             AND t.relationship_to_parent IS NOT 'subagent'
@@ -1419,24 +1424,37 @@ export class Replica {
             t.updated_at DESC, t.thread_id, f.position`,
         )
         .iterate({
-          match: terms.join(" "),
+          match,
           excluded: exclusionJson(input.excluded),
           project: input.projectId ?? null,
-        }) as Iterable<{
-        thread_id: string;
-        kind: string;
-        position: number;
-        project_id: string;
-        title: string;
-        snippet: string;
-        message_created_at: string | null;
-      }>;
-      const best = new Map<string, typeof hits extends Iterable<infer Hit> ? Hit : never>();
+        }) as Iterable<{ search_rowid: number; thread_id: string }>;
+      const best = new Map<string, number>();
       for (const hit of hits) {
-        if (!best.has(hit.thread_id)) best.set(hit.thread_id, hit);
+        if (!best.has(hit.thread_id)) best.set(hit.thread_id, hit.search_rowid);
         if (best.size >= input.limit) break;
       }
-      return [...best.values()];
+      // Numbers bind as REAL, and FTS5 ignores a rowid that is not an INTEGER.
+      const winner = this.#db.prepare(
+        `SELECT f.thread_id, f.kind, f.position, t.project_id, t.title,
+          snippet(mirror_messages_fts, 3, '', '', '…', 24) AS snippet,
+          i.created_at AS message_created_at
+        FROM mirror_messages_fts f
+        JOIN mirror_threads t ON t.thread_id = f.thread_id
+        LEFT JOIN mirror_timeline_items i ON i.thread_id = f.thread_id AND i.position = f.position
+        WHERE mirror_messages_fts MATCH ? AND f.rowid = CAST(? AS INTEGER)`,
+      );
+      return [...best.values()].map(
+        (rowid) =>
+          winner.get(match, rowid) as {
+            thread_id: string;
+            kind: string;
+            position: number;
+            project_id: string;
+            title: string;
+            snippet: string;
+            message_created_at: string | null;
+          },
+      );
     });
   }
 }

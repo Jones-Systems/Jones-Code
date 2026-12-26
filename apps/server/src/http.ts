@@ -85,6 +85,7 @@ import {
 } from "./httpCors.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
+import { openStaticFile, withinStaticRoot } from "./jones/staticFiles.ts";
 import { browserApiCorsMethodGroup } from "./jones/httpCors.ts";
 import { resolveUiVariationStaticOverride } from "./jones/uiVariations/staticOverride.ts";
 import { requestUrl } from "./requestUrl.ts";
@@ -1018,22 +1019,6 @@ const loadImmutableBuildAssets = Effect.gen(function* () {
   );
 });
 
-const openStaticFile = Effect.fn("openStaticFile")(function* (filePath: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  const pathInfo = yield* fileSystem.stat(filePath).pipe(Effect.orElseSucceed(() => null));
-  if (pathInfo?.type !== "File") return null;
-  const file = yield* fileSystem.open(filePath, { flag: "r" }).pipe(
-    Effect.catchTags({
-      PlatformError: (error) =>
-        error.reason._tag === "NotFound" ? Effect.succeed(null) : Effect.fail(error),
-    }),
-  );
-  // Electron asar can stat and read files even when opening a handle returns NotFound.
-  // Refresh path metadata because the file may have been replaced since the first stat.
-  const info = yield* file === null ? fileSystem.stat(filePath) : file.stat;
-  return info.type === "File" ? { file, info } : null;
-});
-
 const streamStaticFile = (file: FileSystem.File, size: bigint) =>
   Stream.unfold(
     0n,
@@ -1102,7 +1087,9 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     }
 
     const path = yield* Path.Path;
-    const staticRoot = path.resolve(staticDir);
+    const fileSystem = yield* FileSystem.FileSystem;
+    const staticRoot = yield* fileSystem.realPath(staticDir).pipe(Effect.orElseSucceed(() => null));
+    if (staticRoot === null) return HttpServerResponse.text("Not Found", { status: 404 });
     const staticRequestPath = url.value.pathname === "/" ? "/index.html" : url.value.pathname;
     const rawStaticRelativePath = staticRequestPath.replace(/^[/\\]+/, "");
     const hasRawLeadingParentSegment = rawStaticRelativePath.startsWith("..");
@@ -1117,30 +1104,26 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       return HttpServerResponse.text("Invalid static file path", { status: 400 });
     }
 
-    const isWithinStaticRoot = (candidate: string) =>
-      candidate === staticRoot ||
-      candidate.startsWith(staticRoot.endsWith(path.sep) ? staticRoot : `${staticRoot}${path.sep}`);
-
     let filePath = path.resolve(staticRoot, staticRelativePath);
-    if (!isWithinStaticRoot(filePath)) {
+    if (!withinStaticRoot(path, staticRoot, filePath)) {
       return HttpServerResponse.text("Invalid static file path", { status: 400 });
     }
 
     const ext = path.extname(filePath);
     if (!ext) {
       filePath = path.resolve(filePath, "index.html");
-      if (!isWithinStaticRoot(filePath)) {
+      if (!withinStaticRoot(path, staticRoot, filePath)) {
         return HttpServerResponse.text("Invalid static file path", { status: 400 });
       }
     }
 
-    let opened = yield* openStaticFile(filePath);
-    if (!opened) {
+    let opened = yield* openStaticFile(staticRoot, filePath);
+    if (opened === null) {
       filePath = path.resolve(staticRoot, "index.html");
-      opened = yield* openStaticFile(filePath);
-      if (!opened) {
-        return HttpServerResponse.text("Not Found", { status: 404 });
-      }
+      opened = yield* openStaticFile(staticRoot, filePath);
+    }
+    if (opened === null || opened === "rejected") {
+      return HttpServerResponse.text("Not Found", { status: 404 });
     }
     const fileInfo = opened.info;
     const mimeType = Option.getOrElse(
@@ -1212,10 +1195,12 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       return response;
     };
     if (opened.file === null && request.method !== "HEAD") {
-      const fileSystem = yield* FileSystem.FileSystem;
       // Complete fallback reads before success headers; stream errors arrive too late for a 500.
-      const bytes = yield* fileSystem.readFile(filePath);
-      const info = yield* fileSystem.stat(filePath);
+      const bytes = yield* fileSystem.readFile(opened.target);
+      const info = yield* fileSystem.stat(opened.target);
+      if (info.type !== "File" || (yield* fileSystem.realPath(opened.target)) !== opened.target) {
+        return HttpServerResponse.text("Not Found", { status: 404 });
+      }
       const fallbackValidators = validators({ ...info, size: ByteSize.bytes(bytes.byteLength) });
       return cacheEncodings(
         HttpServerResponse.uint8Array(bytes, {
