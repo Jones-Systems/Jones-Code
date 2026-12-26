@@ -22,7 +22,6 @@ export interface DeviceStreamState {
   readonly hasFrame: boolean;
   readonly screen: DeviceScreenSize | null;
   readonly mjpegUrl: string | null;
-  readonly mjpegGeneration: number;
   readonly input: { readonly connected: boolean; readonly detail?: string };
   readonly duoControl: DuoControlState;
   readonly phoneUnavailable: boolean;
@@ -32,6 +31,8 @@ export interface DeviceStreamSession {
   readonly stream: DeviceStreamClient;
   /** The stream draws here; the view mounts it and the 3D viewers sample it. */
   readonly canvas: HTMLCanvasElement;
+  /** The same multipart connection can continue when a warmed session becomes visible. */
+  readonly image: HTMLImageElement;
   readonly setFrameListener: (listener: (() => void) | null) => void;
   /** Called when the hub rejects a Duo control, so the 3D viewer drops its optimistic pose. */
   readonly setControlRejectedListener: (listener: (() => void) | null) => void;
@@ -41,8 +42,15 @@ export interface DeviceStreamSession {
 }
 
 export interface DeviceStreamLifecycle {
-  readonly bind: (retire: () => void) => () => void;
-  readonly report: (channel: "video" | "input", connected: boolean, detail?: string) => void;
+  readonly bind: (retire: () => void, reveal: () => void) => () => void;
+  readonly isSelected?: () => boolean;
+  readonly report: (
+    channel: "video" | "input",
+    connected: boolean,
+    detail?: string,
+    isReady?: () => boolean,
+  ) => void;
+  readonly videoRecovering?: () => void;
   readonly unauthorized: () => void;
 }
 
@@ -66,7 +74,6 @@ export const IDLE_DEVICE_STREAM_STATE: DeviceStreamState = {
   hasFrame: false,
   screen: null,
   mjpegUrl: null,
-  mjpegGeneration: 0,
   input: { connected: false },
   duoControl: { pending: false, requested: null, error: null },
   phoneUnavailable: false,
@@ -80,11 +87,18 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     canvas.style.display = "block";
     canvas.style.width = "100%";
     canvas.style.height = "100%";
+    const image = document.createElement("img");
+    image.alt = "";
+    image.draggable = false;
+    image.style.width = "100%";
+    image.style.height = "100%";
+    image.style.objectFit = "contain";
     let frameListener: (() => void) | null = null;
     let controlRejectedListener: (() => void) | null = null;
     let state = IDLE_DEVICE_STREAM_STATE;
     let session: DeviceStreamSession;
     let active = true;
+    let ownsScreen = key.lifecycle?.isSelected?.() ?? true;
     const update = (patch: Partial<DeviceStreamState>) => {
       if (!active) return;
       state = { ...state, ...patch };
@@ -97,6 +111,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
         deviceId: key.deviceId,
         access: key.access,
         serveSimOnly: key.serveSimOnly,
+        requireLiveReadiness: !ownsScreen,
       },
       createCanvasFrameSink(canvas, () => frameListener?.()),
       {
@@ -107,18 +122,25 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
           update({ duoControl });
         },
         onDuoUnavailable: () => update({ phoneUnavailable: true }),
-        onStatus: (status, detail) => {
+        onStatus: (status, detail, reason) => {
           if (!active) return;
-          key.lifecycle?.report(
-            "video",
-            status === "streaming",
-            status === "error" ? (detail ?? "Video failed") : detail,
-          );
+          if (reason === "recovering") key.lifecycle?.videoRecovering?.();
+          else {
+            key.lifecycle?.report(
+              "video",
+              status === "streaming",
+              status === "error" ? (detail ?? "Video failed") : detail,
+              client.isVideoReady,
+            );
+          }
           update({ status, detail, ...(status === "streaming" ? { hasFrame: true } : {}) });
+        },
+        onVideoRecovering: () => {
+          if (active) key.lifecycle?.videoRecovering?.();
         },
         onScreen: (screen) => {
           if (!active) return;
-          get.set(screenAtom, screen);
+          if (ownsScreen) get.set(screenAtom, screen);
           update({ screen });
         },
         onUnauthorized: () => {
@@ -126,13 +148,20 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
           if (key.lifecycle) key.lifecycle.unauthorized();
           else refreshDeviceHubAccess(key.environmentId);
         },
-        onMjpegFallback: (mjpegUrl) =>
-          update({ mjpegUrl, mjpegGeneration: state.mjpegGeneration + 1 }),
-        onCanvasVideo: () => update({ mjpegUrl: null }),
+        onMjpegFallback: (mjpegUrl) => {
+          if (!active) return;
+          update({ mjpegUrl });
+          client.setMjpegImage(image);
+        },
+        onCanvasVideo: () => {
+          if (!active) return;
+          client.setMjpegImage(null);
+          update({ mjpegUrl: null });
+        },
         onInputConnected: (connected, detail) => {
           if (!active) return;
-          key.lifecycle?.report("input", connected, detail);
           update({ input: { connected, ...(detail ? { detail } : {}) } });
+          key.lifecycle?.report("input", connected, detail, client.isInputReady);
         },
       },
       key.resolve,
@@ -140,6 +169,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
     session = {
       stream: client,
       canvas,
+      image,
       setFrameListener: (listener) => {
         frameListener = active ? listener : null;
       },
@@ -150,7 +180,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       reconnect: () => {
         if (!active) return;
         client.stop();
-        update({ phoneUnavailable: false });
+        update({ phoneUnavailable: false, mjpegUrl: null });
         client.start();
       },
       state,
@@ -165,9 +195,13 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
       get.setSelf(session);
       client.stop();
       // Registry disposal removes all nodes before finalizers; no screen remains to clear.
-      if (get.registry.getNodes().has(screenAtom)) get.registry.set(screenAtom, null);
+      if (ownsScreen && get.registry.getNodes().has(screenAtom)) get.registry.set(screenAtom, null);
     };
-    const unbind = key.lifecycle?.bind(retire);
+    const unbind = key.lifecycle?.bind(retire, () => {
+      if (!active) return;
+      ownsScreen = true;
+      get.set(screenAtom, state.screen);
+    });
     get.addFinalizer(() => {
       retire();
       unbind?.();

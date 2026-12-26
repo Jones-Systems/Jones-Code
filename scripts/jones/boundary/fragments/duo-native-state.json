@@ -1,0 +1,21 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "duo-native-state",
+  "jonesOwnedPaths": ["packages/client-runtime/src/jones/device/duoHingeState.ts"],
+  "hookPaths": [
+    "apps/web/src/components/device/DeviceDuoControls.tsx",
+    "packages/client-runtime/src/device/duoControl.test.ts",
+    "packages/client-runtime/src/device/duoControl.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/client-runtime/src/device/duoControl.ts",
+      "to": "packages/client-runtime/src/jones/device/duoHingeState.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/device/stream.ts",
+      "to": "packages/client-runtime/src/jones/device/duoHingeState.ts"
+    }
+  ]
+}
