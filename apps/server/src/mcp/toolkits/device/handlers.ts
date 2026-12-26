@@ -17,6 +17,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
 import * as AgentDeviceInteraction from "../../../device/AgentDeviceInteraction.ts";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -368,7 +369,10 @@ const handlers = {
             deviceId: target.id,
             platform: target.platform,
           },
-          { workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId) },
+          {
+            workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId),
+            failureScope: yield* Scope.Scope,
+          },
         )
         .pipe(
           Effect.mapError((error) =>
@@ -429,7 +433,7 @@ const handlers = {
           ),
         ].join("\n"),
       };
-    }).pipe(Effect.mapError(toolError)),
+    }).pipe(Effect.scoped, Effect.mapError(toolError)),
   ),
   device_open_app: McpToolAccess.actsAsCaller((input) =>
     mutateDevice(input, { kind: "open", appId: input.appId, relaunch: input.relaunch }),

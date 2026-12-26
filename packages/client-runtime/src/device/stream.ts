@@ -653,8 +653,15 @@ export function createDeviceStreamClient(
     else {
       diagnostics?.reconnected(reason);
       closeDecoder();
-      connecting(resolve(msg("Video decoder restarted.")));
-      requestKeyframe();
+      if (reason === "decoder-overload") {
+        // SEMU keeps input and video on one healthy socket. Preserve the route while
+        // waiting for a new SPS/keyframe, with the same deadline and pacing as AVCC.
+        awaitFrame();
+        scheduleRetry("video", requestKeyframe, decoderRecovery.nextDelayMs());
+      } else {
+        connecting(resolve(msg("Video decoder restarted.")));
+        requestKeyframe();
+      }
     }
   };
 
@@ -1369,7 +1376,7 @@ export function createDeviceStreamClient(
         }
         return;
       }
-      if (!(event.data instanceof ArrayBuffer)) return;
+      if (!(event.data instanceof ArrayBuffer) || retryTimers.has("video")) return;
       const packet = parseSemuPacket(event.data);
       const needsScan =
         packet.isKey === null ||
@@ -1411,6 +1418,8 @@ export function createDeviceStreamClient(
         return handleUnauthorized();
       events.onInputConnected(false, event.reason || `closed ${event.code}`);
       if (!inputOnly) {
+        clearTimeout(retryTimers.get("video"));
+        retryTimers.delete("video");
         diagnostics?.reconnected("network");
         configuring = false;
         connecting(event.reason || undefined);

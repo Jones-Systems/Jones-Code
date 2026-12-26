@@ -3,9 +3,10 @@
   "feature": "serve-sim-isolation",
   "jonesOwnedPaths": [
     "apps/server/src/jones/device/serveSimIsolation.ts",
-    "apps/server/src/jones/device/serveSimIsolation.test.ts"
+    "apps/server/src/jones/device/serveSimIsolation.test.ts",
+    "apps/server/src/jones/device/simulatorSession.raw.mjs"
   ],
-  "hookPaths": [],
+  "hookPaths": ["apps/server/src/device/sshDevice.raw.cjs"],
   "tombstones": [],
   "allowedImports": [
     {

@@ -1,0 +1,8 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "device-open-cleanup",
+  "jonesOwnedPaths": ["apps/server/src/jones/device/deviceOpen.test.ts"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}
