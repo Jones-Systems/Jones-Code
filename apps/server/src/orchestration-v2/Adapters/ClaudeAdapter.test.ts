@@ -380,6 +380,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
       readonly creationSource?: ProviderAdapter.ProviderAdapterTurnMessage["creationSource"];
       readonly scheduledTaskId?: ScheduledTaskId;
       readonly requeuedIfUnread?: boolean;
+      readonly onUnconfirmed?: Effect.Effect<boolean>;
     } = {},
   ) =>
     harness.session.steerTurn({
@@ -391,6 +392,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
         nativeTurnId: `turn:${turn.attemptId}`,
       }),
       ...(opts.requeuedIfUnread === undefined ? {} : { requeuedIfUnread: opts.requeuedIfUnread }),
+      ...(opts.onUnconfirmed === undefined ? {} : { onUnconfirmed: opts.onUnconfirmed }),
       message: {
         createdBy: "user",
         creationSource: opts.creationSource ?? "web",
@@ -4516,6 +4518,39 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       assert.isDefined(undelivered);
       assert.match(undelivered ?? "", /resend|send it again|re-send/i);
       assert.include(undelivered, "PELICAN");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("Stop finishes and reports unread steers while their outcome cannot be saved", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const turn = yield* h.startTurn("Start working.");
+      yield* h.claude.emitAndWait(
+        F.assistantText("Working.", { userMessageUuids: [h.claude.promptUuid(0)] }),
+      );
+      for (const text of ["Codeword: PELICAN.", "Codeword: HERON."])
+        yield* h.steerTurn(turn, text, { onUnconfirmed: Effect.never });
+      const stopping = yield* h.runtime
+        .interruptTurn({
+          providerThread: h.providerThread,
+          providerTurnId: h.lastProviderTurn().id,
+        })
+        .pipe(Effect.forkScoped);
+      yield* TestClock.adjust("3 seconds");
+      assert.equal((yield* h.awaitTerminal(1)).status, "interrupted");
+      yield* Fiber.join(stopping);
+      const notices = h.harness
+        .events()
+        .flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
+            ? [event.turnItem.message ?? ""]
+            : [],
+        );
+      for (const word of ["PELICAN", "HERON"])
+        assert.lengthOf(
+          notices.filter((notice) => notice.includes(word)),
+          1,
+        );
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

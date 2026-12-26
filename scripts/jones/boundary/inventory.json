@@ -892,7 +892,6 @@
     "apps/server/src/jones/codexFailover/CodexFailoverEvidence.test.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailoverEvidence.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailoverLineage.ts": "jones-owned",
-    "apps/server/src/jones/codexFailover/CodexFailoverNativeEvidence.test.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailoverNativeEvidence.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailoverStore.test.ts": "jones-owned",
     "apps/server/src/jones/codexFailover/CodexFailoverStore.ts": "jones-owned",
@@ -4605,7 +4604,14 @@
     "evals/globals.d.ts": "jones-owned",
     "apps/web/src/components/chat/threadSelections.ts": "accepted-shared",
     "apps/server/testkit/story/Story.ts": "accepted-shared",
-    "apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx": "jones-tests-in-upstream"
+    "apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/mobile-nitro/src/state/threadRun.ts": "hook",
+    "apps/mobile/src/state/queued-run-edit.ts": "hook",
+    "apps/mobile/src/state/thread-model-selection.ts": "hook",
+    "packages/client-runtime/src/queuedRunEdit.ts": "hook",
+    "apps/mobile/src/state/queued-run-edit.test.ts": "accepted-shared",
+    "apps/web/src/components/chat/useQueuedRunEdit.browser.test.tsx": "accepted-shared",
+    "packages/client-runtime/src/queuedRunEdit.test.ts": "accepted-shared"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

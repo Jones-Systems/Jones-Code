@@ -50,6 +50,7 @@ import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2Pend
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Data from "effect/Data";
+import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
@@ -361,6 +362,10 @@ export interface RetryWorkspacePreparationInput extends ThreadCommandInput {
 
 export interface EditQueuedRunInput extends ThreadCommandInput {
   readonly modelSelection?: ModelSelection;
+  /** Whether the person picked this account in the edit; omit when that is unknown. */
+  readonly modelSelectionExplicit?: boolean | undefined;
+  /** The `updatedAt` of the message this edit is based on; a newer message refuses the save. */
+  readonly basedOnUpdatedAt?: DateTime.Utc | undefined;
   readonly runId: RunId;
   readonly text: string;
   /**
@@ -1608,24 +1613,26 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
     input.edit === undefined
       ? undefined
       : yield* persistAttachments(input.threadId, input.edit.messageId, input.edit.attachments);
-  return yield* dispatch({
+  const context =
+    input.edit && attachments
+      ? remapComposerContextAttachments(input.edit.context, input.edit.attachments, attachments)
+      : undefined;
+  const receipt = yield* dispatch({
     type: "queued-run.edit",
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     runId: input.runId,
     text: input.text,
     ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
+    ...(input.modelSelectionExplicit === undefined
+      ? {}
+      : { modelSelectionExplicit: input.modelSelectionExplicit }),
+    ...(input.basedOnUpdatedAt ? { basedOnUpdatedAt: input.basedOnUpdatedAt } : {}),
     ...(attachments === undefined ? {} : { attachments }),
-    ...(input.edit?.context && attachments
-      ? {
-          context: remapComposerContextAttachments(
-            input.edit.context,
-            input.edit.attachments,
-            attachments,
-          ),
-        }
-      : {}),
+    ...(context === undefined ? {} : { context }),
   });
+  // A draft kept open during dispatch must compare the same attachment IDs we sent.
+  return { ...receipt, attachments, context };
 });
 
 export type LinkThreadPullRequestInput = Omit<

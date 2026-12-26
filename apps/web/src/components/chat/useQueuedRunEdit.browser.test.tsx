@@ -5,6 +5,7 @@ import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { useImperativeHandle, useLayoutEffect, useRef, type RefObject } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -21,7 +22,7 @@ import {
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
 import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
-import { threadContextReference } from "../../lib/composerContextRecords";
+import { attachmentContextRecord, threadContextReference } from "../../lib/composerContextRecords";
 import { deriveComposerSendState } from "../ChatView.logic";
 import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
@@ -48,6 +49,9 @@ const mocks = await vi.hoisted(async () => {
     // The projection's runs per thread, written by each test to stand in for the server.
     threadRuns: Atom.family((_key: string) =>
       Atom.make<ReadonlyArray<RunStatus> | null>(null).pipe(Atom.keepAlive),
+    ),
+    threadMessages: Atom.family((_key: string) =>
+      Atom.make<ReadonlyArray<unknown>>([]).pipe(Atom.keepAlive),
     ),
   };
 });
@@ -88,7 +92,7 @@ vi.mock("../../state/threads", async () => {
             projection: {
               thread: { id: ref.threadId, activeProviderThreadId: null },
               runs,
-              messages: [],
+              messages: get(mocks.threadMessages(key(ref))),
               turnItems: [],
               providerThreads: [],
               providerSessions: [
@@ -632,6 +636,98 @@ describe("useQueuedRunEdit", () => {
   };
   const typeMore = ({ hook }: MidSave) =>
     act(() => useComposerDraftStore.getState().setPrompt(requireHook(hook).draftTarget, "newer"));
+  it.each([
+    ["before", false, false],
+    ["before", false, true],
+    ["after", false, false],
+    ["after", false, true],
+    ["after", true, false],
+  ] as const)(
+    "saves text typed during a save when the projection arrives %s acknowledgement (account picked: %s, image: %s)",
+    async (when, picked, withImage) => {
+      const { hook } = setup();
+      const persisted = {
+        type: "image" as const,
+        id: ChatAttachmentId.make("server-image"),
+        name: "added.png",
+        mimeType: "image/png",
+        sizeBytes: 1,
+      };
+      const image = {
+        ...persisted,
+        id: ChatAttachmentId.make("draft-image"),
+        file: new File(["x"], persisted.name, { type: persisted.mimeType }),
+        previewUrl: "data:image/png;base64,eA==",
+      };
+      const images = withImage ? [image] : [];
+      const saved = {
+        attachments: withImage ? [persisted] : [],
+        context: {
+          version: 1 as const,
+          records: images.map((attachment) =>
+            attachmentContextRecord({ attachment, attachmentId: persisted.id }),
+          ),
+        },
+      };
+      const { promise, resolve } = Promise.withResolvers<{
+        readonly _tag: "Success";
+        readonly value: typeof saved;
+      }>();
+      mocks.editQueuedRun.mockReturnValueOnce(promise).mockResolvedValue({ _tag: "Success" });
+      const message = {
+        id: MessageId.make("message-1"),
+        text: "original",
+        attachments: [],
+        updatedAt: DateTime.makeUnsafe(1),
+      };
+      const key = runsKey(THREAD_A);
+      appAtomRegistry.set(mocks.threadRuns(key), [
+        { id: RUN, status: "queued", modelSelection: savedContent("").modelSelection },
+      ]);
+      appAtomRegistry.set(mocks.threadMessages(key), [message]);
+      await using screen = await render(view(THREAD_A, "queued", hook, [message]));
+      await beginChangedEdit(hook);
+      const modelSelection = picked
+        ? { ...savedContent("").modelSelection, instanceId: ProviderInstanceId.make("next") }
+        : savedContent("").modelSelection;
+      if (picked) await act(() => requireHook(hook).markAccountPicked());
+      const error = vi.fn();
+      const first = requireHook(hook).saveEdit(
+        { ...savedContent("changed"), images, modelSelection },
+        error,
+      );
+      await vi.waitFor(() => expect(mocks.editQueuedRun).toHaveBeenCalledOnce());
+      await typeMore({ hook, screen });
+      const publish = () =>
+        act(() => {
+          appAtomRegistry.set(mocks.threadRuns(key), [
+            { id: RUN, status: "queued", modelSelection },
+          ]);
+          appAtomRegistry.set(mocks.threadMessages(key), [
+            { ...message, ...saved, text: "changed", updatedAt: DateTime.makeUnsafe(2) },
+          ]);
+        });
+      if (when === "before") await publish();
+      resolve({ _tag: "Success", value: saved });
+      await act(() => first);
+      if (when === "after") await publish();
+      expect(promptOf(requireHook(hook).draftTarget)).toBe("newer");
+      await act(() =>
+        requireHook(hook).saveEdit({ ...savedContent("newer"), images, modelSelection }, error),
+      );
+      expect(mocks.editQueuedRun).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: expect.objectContaining({
+            text: "newer",
+            basedOnUpdatedAt: DateTime.makeUnsafe(2),
+          }),
+        }),
+      );
+      expect(requireHook(hook).editingRunId).toBeNull();
+      appAtomRegistry.set(mocks.threadMessages(key), []);
+    },
+  );
+
   const runStarts = async ({ hook, screen }: MidSave) => {
     await act(() => setRuns(THREAD_A, "running"));
     await screen.rerender(view(THREAD_A, "running", hook));
@@ -760,3 +856,115 @@ it.each([false, true])(
       );
   },
 );
+
+it.each(["nothing", "an option", "the same account"])(
+  "an open edit follows its message to a new account after the person picked %s",
+  async (choice) => {
+    const { hook } = setup();
+    mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+    const messageAt = (at: number, text = "original") => ({
+      id: MessageId.make("message-1"),
+      text,
+      attachments: [],
+      updatedAt: DateTime.makeUnsafe(at),
+    });
+    await using _screen = await render(view(THREAD_A, "queued", hook, [messageAt(1)]));
+    await beginChangedEdit(hook);
+    const on = (account: string, effort?: string) => ({
+      instanceId: ProviderInstanceId.make(account),
+      model: "gpt-5.4",
+      ...(effort ? { options: [{ id: "effort", value: effort }] } : {}),
+    });
+    const target = requireHook(hook).draftTarget;
+    if (choice === "an option")
+      await act(() =>
+        useComposerDraftStore
+          .getState()
+          .setModelSelection(target, on("codex", "high"), { explicit: true }),
+      );
+    if (choice === "the same account") await act(() => requireHook(hook).markAccountPicked());
+    await act(() => {
+      appAtomRegistry.set(mocks.threadRuns(runsKey(THREAD_A)), [
+        { id: RUN, status: "queued", modelSelection: on("next") },
+      ]);
+      appAtomRegistry.set(mocks.threadMessages(runsKey(THREAD_A)), [messageAt(2)]);
+    });
+    const draft = useComposerDraftStore.getState().getComposerDraft(target);
+    const picked = choice === "the same account";
+    expect(draft?.activeProvider).toBe(picked ? "codex" : "next");
+    expect(draft?.prompt).toBe("changed");
+    if (choice === "an option")
+      expect(draft?.modelSelectionByProvider[draft.activeProvider!]).toEqual(on("next", "high"));
+
+    await act(() => requireHook(hook).saveEdit(savedContent("changed"), () => {}));
+    expect(mocks.editQueuedRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          modelSelectionExplicit: picked,
+          // Over a pick, the new account was not taken over, so the server asks for a review.
+          basedOnUpdatedAt: DateTime.makeUnsafe(picked ? 1 : 2),
+        }),
+      }),
+    );
+    appAtomRegistry.set(mocks.threadMessages(runsKey(THREAD_A)), []);
+  },
+);
+
+it("saves the account picked again for a message that only followed the thread", async () => {
+  const { hook } = setup();
+  mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+  const message = {
+    id: MessageId.make("message-1"),
+    text: "original",
+    attachments: [],
+    followsThreadSelection: true,
+    updatedAt: DateTime.makeUnsafe(1),
+  };
+  await using _screen = await render(view(THREAD_A, "queued", hook, [message]));
+  await beginChangedEdit(hook);
+  const target = requireHook(hook).draftTarget;
+  const shown = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  await act(() => requireHook(hook).markAccountPicked(shown));
+  const draft = useComposerDraftStore.getState().getComposerDraft(target);
+  expect(draft?.modelSelectionByProvider[draft.activeProvider!]).toMatchObject(shown);
+  await act(() =>
+    requireHook(hook).saveEdit({ ...savedContent("changed"), modelSelection: shown }, () => {}),
+  );
+  expect(mocks.editQueuedRun).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      input: expect.objectContaining({ modelSelection: shown, modelSelectionExplicit: true }),
+    }),
+  );
+});
+
+it("a save over text changed elsewhere is refused once, then goes through after a review", async () => {
+  const { hook } = setup();
+  mocks.editQueuedRun
+    .mockResolvedValueOnce({ _tag: "Failure" })
+    .mockResolvedValue({ _tag: "Success" });
+  const messageAt = (at: number, text: string) => ({
+    id: MessageId.make("message-1"),
+    text,
+    attachments: [],
+    updatedAt: DateTime.makeUnsafe(at),
+  });
+  await using _screen = await render(view(THREAD_A, "queued", hook, [messageAt(1, "original")]));
+  await beginChangedEdit(hook);
+  await act(() =>
+    appAtomRegistry.set(mocks.threadMessages(runsKey(THREAD_A)), [messageAt(2, "elsewhere")]),
+  );
+  const setThreadError = vi.fn();
+  await act(() => requireHook(hook).saveEdit(savedContent("changed"), setThreadError));
+  expect(setThreadError).toHaveBeenLastCalledWith(
+    THREAD_A.threadId,
+    "This message changed while you were editing it. Review it and save again.",
+  );
+  expect(promptOf(requireHook(hook).draftTarget)).toBe("changed");
+  await act(() => requireHook(hook).saveEdit(savedContent("changed"), setThreadError));
+  expect(
+    mocks.editQueuedRun.mock.calls.map(
+      ([call]) => (call as { input: { basedOnUpdatedAt: unknown } }).input.basedOnUpdatedAt,
+    ),
+  ).toEqual([DateTime.makeUnsafe(1), DateTime.makeUnsafe(2)]);
+  appAtomRegistry.set(mocks.threadMessages(runsKey(THREAD_A)), []);
+});

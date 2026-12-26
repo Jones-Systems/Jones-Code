@@ -579,6 +579,7 @@ export interface ThreadManagementServiceShape
     command: LegacyGuardRejectionDeleteCommand,
   ) => Effect.Effect<Orchestrator.OrchestratorV2DispatchResult, Orchestrator.OrchestratorV2Error>;
   readonly hasUnreadSteer: Orchestrator.OrchestratorV2["Service"]["hasUnreadSteer"];
+  readonly reconcileUnconfirmedSteer: Orchestrator.OrchestratorV2["Service"]["reconcileUnconfirmedSteer"];
   readonly awaitActiveSteerDelivery: Orchestrator.OrchestratorV2["Service"]["awaitActiveSteerDelivery"];
   readonly getThreadProjection: (
     threadId: ThreadId,
@@ -3111,6 +3112,7 @@ const make = Effect.gen(function* () {
     getWorkspaceMoveBlocker: orchestrator.getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
     hasUnreadSteer: orchestrator.hasUnreadSteer,
+    reconcileUnconfirmedSteer: orchestrator.reconcileUnconfirmedSteer,
     awaitActiveSteerDelivery: orchestrator.awaitActiveSteerDelivery,
     getLegacyBootstrapRecords,
     ...(orchestrator.dispatchLegacyFailureDelete === undefined

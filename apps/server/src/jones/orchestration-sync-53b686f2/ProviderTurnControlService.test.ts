@@ -608,12 +608,13 @@ it.effect.each([
           );
           assert.isFalse(result.failure.turnCompleted === true);
         }
-        if (scenario === "generic_projection_error") {
+        if (scenario === "generic_projection_error" || scenario === "generic_completed") {
+          // Observing completion after the error cannot prove the steer missed that turn.
           assert.strictEqual(result.failure.cause, adapterFailure);
+          assert.equal(result.failure.steerUncertain, "unreported");
           assert.isFalse(result.failure.turnCompleted === true);
         }
-        if (scenario === "not_delivered" || scenario === "generic_completed")
-          assert.isTrue(result.failure.turnCompleted);
+        if (scenario === "not_delivered") assert.isTrue(result.failure.turnCompleted);
       }
     }
   }),

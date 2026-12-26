@@ -36,6 +36,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import { ClaudeAgentSdkQueryRunnerError } from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1415,6 +1416,8 @@ it.effect.each([
           (run) => run.userMessageId === steerId || run.userMessageId === "steer-tail",
         );
         assert.lengthOf(queuedMembers, 2);
+        // Promotion itself marks the head pending. The adapter's identical update is a no-op.
+        const unread = yield* pending(queuedMembers[0]!.userMessageId);
         yield* orchestrator.dispatch({
           type: "queued-message.promote-batch-to-steer",
           commandId: CommandId.make("promote-batch"),
@@ -1429,8 +1432,8 @@ it.effect.each([
             ),
           })),
         });
+        yield* Fiber.join(unread);
         if (discardedBatch || unknownBatch) {
-          const unread = yield* pending();
           const thirdId = MessageId.make("third");
           const thirdUnread = discardedMixed ? yield* pending(thirdId) : undefined;
           if (discardedMixed) {
@@ -1446,7 +1449,6 @@ it.effect.each([
             yield* send("after", { type: "queue_after_active" });
           }
           yield* worker.drain();
-          yield* Fiber.join(unread);
           if (thirdUnread !== undefined) yield* Fiber.join(thirdUnread);
           assert.lengthOf(offers, discardedMixed ? 3 : 2);
           assert.include(offeredText(offers[1]), "Message steer");
@@ -2339,4 +2341,337 @@ it.effect("wakes the agent when Claude's process exits while it awaits backgroun
 
 it.effect("records but does not wake for an unawaited shell lost when Claude's process exits", () =>
   exitWhileIdle({ awaited: false, signal: "SIGKILL" }),
+);
+
+const steerRefusals = [
+  "the exiting process refuses it",
+  "the exiting process refuses it before a restart",
+  "Claude discards it before a restart",
+  "Claude discards it and then reads it",
+  "Claude reads it and then discards it",
+  "Claude's turn fails before it discards it",
+] as const;
+
+it.live.each(steerRefusals)("delivers a refused steer once: %s", (refusalCase) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const offerFails = refusalCase.startsWith("the exiting process");
+      const restarts = refusalCase.endsWith("before a restart");
+      const read = refusalCase.includes("reads it");
+      const cwd = yield* checkpointWorkspace("claude-refused-steer");
+      const files = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const snapshot = path.join(yield* files.makeTempDirectoryScoped(), "restart.sqlite");
+      const threadId = ThreadId.make("thread:refused-steer");
+      const steerId = MessageId.make("refused-steer");
+      const processes: Array<Queue.Queue<SDKMessage, Cause.Done>> = [];
+      const offers: SDKUserMessage[] = [];
+      // Claude can resume the session only while its transcript exists.
+      const claudeHome = yield* files.makeTempDirectoryScoped();
+      const claudeProject = path.join(claudeHome, "projects", "-workspace");
+      yield* files.makeDirectory(claudeProject, { recursive: true });
+      yield* files.writeFileString(
+        path.join(claudeProject, `${sessionId}.jsonl`),
+        `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"${sessionId}"}\n`,
+      );
+      const makeAdapter = ClaudeAdapter.makeClaudeAdapter({
+        instanceId: modelSelection.instanceId,
+        settings,
+        environment: { CLAUDE_CONFIG_DIR: claudeHome },
+        attachmentsDir: cwd,
+        fileSystem: files,
+        path,
+        random: yield* SecureRandom.SecureRandom,
+        idAllocator: yield* IdAllocator.IdAllocatorV2,
+        queryRunner: {
+          allocateSessionId: Effect.succeed(sessionId),
+          open: () =>
+            Effect.gen(function* () {
+              const sdkMessages = yield* Queue.unbounded<SDKMessage, Cause.Done>();
+              processes.push(sdkMessages);
+              return {
+                hasListeningServer: Effect.succeed(false),
+                messages: Stream.fromQueue(sdkMessages),
+                offer: (message: SDKUserMessage) => {
+                  if (!offerFails || processes.length > 1 || offers.length === 0) {
+                    return Effect.sync(() => void offers.push(message));
+                  }
+                  return Effect.fail(
+                    new ClaudeAgentSdkQueryRunnerError({
+                      method: "offer",
+                      cause: "the process is exiting",
+                    }),
+                  );
+                },
+                setModel: () => Effect.void,
+                applyFlagSettings: () => Effect.void,
+                setPermissionMode: () => Effect.void,
+                renameSession: () => Effect.void,
+                backgroundTasks: () => Effect.succeed(false),
+                mcpServerStatus: Effect.succeed([]),
+                readMcpResource: () => Effect.die("unexpected MCP resource read"),
+                callMcpTool: () => Effect.die("unexpected MCP tool call"),
+                mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+                mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+                reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+                listPermissionRules: Effect.die("unexpected permission rules read"),
+                stopTask: () => Effect.void,
+                interrupt: Effect.void,
+                close: Queue.end(sdkMessages).pipe(Effect.asVoid),
+                termination: Effect.void,
+              };
+            }),
+          forkSession: () => Effect.die("unused"),
+          subagentLaunchToolUseId: () => Effect.succeed(null),
+          subagentModel: () => Effect.succeed(null),
+          assertComplete: Effect.void,
+        },
+      });
+      const resumeAndFinish = Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const restarted = yield* orchestrator.streamDomainEvents.pipe(
+          Stream.filter(
+            (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("resume"),
+          threadId,
+        });
+        yield* worker.drain();
+        yield* Fiber.join(restarted);
+        if (!restarts) {
+          yield* completeActiveTurn(threadId, processes.at(-1)!);
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+        }
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          after.runs.map((run) => [run.userMessageId, run.status]),
+          [
+            ["first", restarts ? "cancelled" : "failed"],
+            [steerId, restarts ? "running" : "completed"],
+          ],
+        );
+        assert.lengthOf(
+          offers.filter((offer) => JSON.stringify(offer.message).includes("PELICAN")),
+          offerFails ? 1 : 2,
+        );
+      });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+          orchestrator.streamDomainEvents.pipe(
+            Stream.filter(predicate),
+            Stream.take(1),
+            Stream.runDrain,
+            Effect.forkScoped,
+          );
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId: ProjectId.make("project:refused-steer"),
+          title: "Refused steer",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const running = yield* watch(
+          (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+        );
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("first"),
+          threadId,
+          messageId: MessageId.make("first"),
+          text: "Build it.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        yield* Fiber.join(running);
+        const first = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("steer"),
+          threadId,
+          messageId: steerId,
+          text: "Codeword: PELICAN.",
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: first.id },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* worker.drain();
+        const native = processes[0]!;
+        const report = (state: "started" | "discarded") =>
+          Queue.offer(
+            native,
+            frame({
+              type: "command_lifecycle",
+              command_uuid: offers[1]!.uuid,
+              state,
+              uuid: `steer-${state}`,
+              session_id: sessionId,
+            }),
+          );
+        const steerRead = yield* watch(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "user_message" &&
+            event.payload.messageId === steerId &&
+            event.payload.status === "completed",
+        );
+        if (refusalCase === "Claude reads it and then discards it") {
+          yield* report("started");
+          yield* Fiber.join(steerRead);
+        }
+        if (refusalCase === "Claude's turn fails before it discards it") {
+          const ended = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === first.id &&
+              event.payload.status === "failed",
+          );
+          yield* Queue.offer(native, {
+            ...result("failed", false),
+            subtype: "error_during_execution",
+            is_error: true,
+            errors: ["synthetic failure"],
+          } as unknown as SDKMessage);
+          yield* Fiber.join(ended);
+          yield* report("discarded");
+          yield* Queue.end(native);
+          yield* worker.drain();
+          yield* orchestrator.resumeQueuedRuns;
+          const projection = yield* orchestrator.getThreadProjection(threadId);
+          assert.isTrue(
+            projection.turnItems.some(
+              (item) =>
+                item.type === "system_notice" &&
+                item.title === "Steer delivery not confirmed" &&
+                item.message.includes("PELICAN"),
+            ),
+            "a steer Claude may still have must not vanish",
+          );
+          assert.lengthOf(projection.runs, 1);
+          assert.lengthOf(offers, 2);
+          return;
+        }
+        if (!offerFails) {
+          // Claude's frames are handled in order, so its next words prove the refusal was handled.
+          const spoke = yield* watch(
+            (event) =>
+              event.type === "turn-item.updated" && event.payload.type === "assistant_message",
+          );
+          yield* report("discarded");
+          yield* Queue.offer(native, wakeAssistant("after-discard"));
+          yield* Fiber.join(spoke);
+        }
+        if (refusalCase === "Claude discards it and then reads it") {
+          yield* report("started");
+          yield* Fiber.join(steerRead);
+        }
+        const sql = yield* SqlClient.SqlClient;
+        if (read) {
+          yield* completeActiveTurn(threadId, native);
+          yield* worker.drain();
+          yield* orchestrator.resumeQueuedRuns;
+          yield* worker.drain();
+        }
+        if (read || restarts) yield* sql`VACUUM INTO ${snapshot}`;
+        if (read) return;
+        if (restarts) {
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop-old-fixture"),
+            threadId,
+            runId: first.id,
+          });
+          yield* worker.drain();
+          return;
+        }
+        const failed = yield* watch(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === first.id &&
+            event.payload.status === "failed",
+        );
+        yield* Queue.end(processes[0]!);
+        yield* Fiber.join(failed);
+        yield* worker.drain();
+
+        const failure = yield* orchestrator.getThreadProjection(threadId);
+        assert.deepEqual(
+          failure.runs.map((run) => [run.userMessageId, run.status]),
+          [
+            ["first", "failed"],
+            [steerId, "queued"],
+          ],
+          "the refused steer must wait in the queue, not look sent",
+        );
+        yield* resumeAndFinish;
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "claude-refused-steer" },
+            ProviderAdapterRegistry.layerSingle(yield* makeAdapter),
+            { runEffectWorker: false },
+          ),
+        ),
+      );
+      if (!read && !restarts) return;
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const recovered = yield* orchestrator.getThreadProjection(threadId);
+        if (read) {
+          assert.deepEqual(
+            recovered.runs.map((run) => run.userMessageId),
+            [MessageId.make("first")],
+          );
+          assert.lengthOf(offers, 2);
+          return;
+        }
+        assert.deepEqual(
+          recovered.runs
+            .filter((run) => run.status === "queued")
+            .map((run) => [run.userMessageId, run.queueHeld]),
+          [[steerId, true]],
+        );
+        yield* resumeAndFinish;
+      }).pipe(
+        Effect.provide(
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "claude-refused-steer-restart" },
+            ProviderAdapterRegistry.layerSingle(yield* makeAdapter),
+            {
+              databaseLayer: NodeSqliteClient.layer({ filename: snapshot }),
+              recoverOnStartup: true,
+              continueThreadsAfterServerUpdate: false,
+              runEffectWorker: false,
+            },
+          ),
+        ),
+      );
+    }),
+  ).pipe(
+    Effect.provide(
+      Layer.mergeAll(layerIdAllocatorWithRandom, McpProviderSessions.layer).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );

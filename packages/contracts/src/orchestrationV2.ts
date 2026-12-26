@@ -4302,6 +4302,16 @@ export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("queued-run.edit"),
     modelSelection: Schema.optional(ModelSelection),
+    /**
+     * True when the person picked this account in the edit. False keeps the account the message has
+     * and applies only the model and options. Absent preserves older clients' behavior.
+     */
+    modelSelectionExplicit: Schema.optional(Schema.Boolean),
+    /**
+     * The message's `updatedAt` the edit is based on. A newer message refuses the save. Without it,
+     * the save is refused once an edit that named its version changed the text, context or files.
+     */
+    basedOnUpdatedAt: Schema.optional(Schema.DateTimeUtc),
     context: Schema.optional(OrchestrationMessageContext),
     commandId: CommandId,
     threadId: ThreadId,

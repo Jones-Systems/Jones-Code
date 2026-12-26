@@ -277,6 +277,8 @@ import {
   provesPriorSteerRestoration,
   recordedSteerSource,
   provesRecoverableSteer,
+  leavesReadUnknown,
+  offerUnread,
   findPromotedSteerRun,
   makeDiscardedSteerBatchStore,
   recordedSteerBatchFollowUps,
@@ -284,6 +286,9 @@ import {
   recoveredSteerPromotions,
   retiredSteer,
   restoreSteerBatchAfterProcessLoss,
+  steerBatchOutcomeOpen,
+  endedTurnCancellation,
+  neverOfferedSteer,
   SteerBatchFollowUps,
   SteerBatchQueuePredecessors,
   SteerFollowUpQueuePlacement,
@@ -1006,6 +1011,11 @@ export interface OrchestratorV2Shape extends Required<RemoteObservationHooks.Obs
     threadId: ThreadId,
     messageId: MessageId,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
+  /** The provider can answer after the terminal reaction already checked this run. */
+  readonly reconcileUnconfirmedSteer: (
+    threadId: ThreadId,
+    messageId: MessageId,
+  ) => Effect.Effect<void>;
   /** Wait for all in-flight steers, or one message and the checkpoint blocking its requeue. */
   readonly awaitActiveSteerDelivery: (
     threadId: ThreadId,
@@ -5461,6 +5471,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     (effect) => Effect.ignore(effect),
   );
 
+  const openSteerBatches = new Set<string>();
+  const requeueAfterSteerBatch = (
+    threadId: ThreadId,
+    runId: RunId,
+    effectId: string,
+  ): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (openSteerBatches.has(effectId)) return Effect.void;
+      openSteerBatches.add(effectId);
+      return effectOutbox.awaitSettled(effectId).pipe(
+        Effect.ensuring(Effect.sync(() => openSteerBatches.delete(effectId))),
+        Effect.andThen(
+          threadDispatch
+            .withLock(threadId, requeueUnreadSteers(threadId, [runId]))
+            .pipe(Effect.retry({ times: 2 })),
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not reconcile a settled steer batch", {
+            threadId,
+            effectId,
+            cause,
+          }),
+        ),
+        Effect.forkIn(mailboxScope),
+        Effect.asVoid,
+      );
+    });
+
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
@@ -5507,12 +5545,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Completed items require retained recovery evidence. Probe the indexed outbox
       // states before scanning historical steer attempts for their membership proof.
       const evidence = yield* effectOutbox.listSteersByMessageIds(threadId, messageIds, [
-        ...discarded,
+        ...discarded.keys(),
       ]);
       if (evidence.length === 0) return;
     }
     const steersByMessage = indexSteerEffects(
       yield* effectOutbox.listSteersByMessageIds(threadId, messageIds),
+    );
+    const pendingIds = new Set(
+      unread.flatMap((item) => (item.status === "pending" ? [itemMessageId(item)] : [])),
     );
     const candidates = unread.filter(
       (item) =>
@@ -5524,7 +5565,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (effect) =>
                 unclaimedRetiredSteer(effect) ||
                 hasSteerBatchRestoration(effect) ||
-                discarded.has(effect.id),
+                discarded.has(effect.id) ||
+                pendingIds.has(effect.request.messageId),
             ) === true),
     );
     if (candidates.length === 0) return;
@@ -5535,6 +5577,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         messageIds: candidates.flatMap((item) => itemMessageId(item) ?? []),
         providerTurnIds: candidates.flatMap((item) =>
           item.providerTurnId == null ? [] : [item.providerTurnId],
+        ),
+      },
+    );
+    const steeredRuns = new Set(candidates.flatMap((item) => item.runId ?? []));
+    const steerRecords = yield* projectionStore.getThreadRecords(
+      threadId,
+      ["attempts", "providerTurns"],
+      {
+        attemptRunIds: [...steeredRuns],
+        providerTurnAttemptIds: projection.runs.flatMap((run) =>
+          steeredRuns.has(run.id) ? (run.activeAttemptId ?? []) : [],
         ),
       },
     );
@@ -5554,7 +5607,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       steerReceipts.set(commandId, recorded);
       return recorded;
     });
+    const neverOffered = new Set<string>();
     const placed: SteerRecoveryCandidate[] = [];
+    // Written together: a batch is known to be unread only while its first message is pending.
+    const unconfirmed: Array<Parameters<typeof writeSystemEvents>[0][number]> = [];
     for (const item of candidates) {
       const run = projection.runs.find((candidate) => candidate.id === item.runId);
       const messageId = itemMessageId(item);
@@ -5570,8 +5626,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       const attempts = steersByMessage.get(message.id) ?? [];
-      const latest = attempts.at(-1);
+      const promoted = attempts.at(-1);
       if (message.delegatedCompletion !== undefined) continue;
+      // Jones: an unclaimed batch returns to the queue now. Its worker may never get to it, because
+      // a failed steer blocks the later ones of its turn. A claimed one is looked at again once its
+      // effect settles, unless the worker restores it first.
+      const open =
+        steerBatchOutcomeOpen(promoted, discarded) && !(yield* hasRunStop(threadId, run.id))
+          ? promoted
+          : undefined;
+      if (open !== undefined && !neverOffered.has(open.id)) {
+        if (mode === "validate" || !(yield* effectOutbox.retireUnclaimedSteerBatch(open.id))) {
+          if (!orderedOnly) yield* requeueAfterSteerBatch(threadId, run.id, open.id);
+          continue;
+        }
+        neverOffered.add(open.id);
+      }
+      const latest =
+        promoted === undefined || open === undefined
+          ? promoted
+          : {
+              ...promoted,
+              status: "cancelled" as const,
+              lastError: endedTurnCancellation,
+              completedAt: DateTime.formatIso(yield* DateTime.now),
+            };
       const systemDelivery = message.notification !== undefined;
       const lostProcess =
         recovering ||
@@ -5581,22 +5660,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (retiredSteer(effect) ||
               effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true),
         );
-      const refusedBatch =
-        latest !== undefined && (discarded.has(latest.id) || hasSteerBatchRestoration(latest));
+      // A completed offer was read, whatever the provider answered.
+      const offerPending =
+        latest !== undefined && offerUnread(latest, discarded.get(latest.id), pendingIds);
+      const refusedUnread = offerPending && discarded.has(latest.id);
+      const providerTurn = projection.providerTurns.find(
+        (candidate) => candidate.id === item.providerTurnId,
+      );
+      const readUnknown =
+        offerPending &&
+        !systemDelivery &&
+        leavesReadUnknown(
+          latest,
+          discarded.get(latest.id),
+          providerTurn,
+          steerRecords.attempts.find((attempt) => attempt.id === providerTurn?.runAttemptId)
+            ?.providerSettlement,
+          { run, records: steerRecords },
+        );
+      const refused =
+        latest !== undefined &&
+        (hasSteerBatchRestoration(latest) || (refusedUnread && !readUnknown));
       let proof: SteerRecoveryCandidate["proof"];
       if (
         !systemDelivery &&
         item.type === "user_message" &&
         latest !== undefined &&
-        ((lostProcess && unclaimedRetiredSteer(latest)) || refusedBatch)
+        (((lostProcess || neverOfferedSteer(latest)) && unclaimedRetiredSteer(latest)) || refused)
       ) {
         const { receipt, events } = yield* readSteerReceipt(latest.commandId);
-        const turn = projection.providerTurns.find(
-          (candidate) => candidate.id === item.providerTurnId,
-        );
         if (
           receipt !== undefined &&
-          provesRecoverableSteer(latest, receipt, item, run, turn, refusedBatch) &&
+          provesRecoverableSteer(latest, receipt, item, run, providerTurn, refused) &&
           recordedSteerMembership(latest, receipt, run, events)
         ) {
           proof = { effect: latest, resultSequence: receipt.resultSequence, hold: lostProcess };
@@ -5638,18 +5733,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
       const provedUnsent = proof !== undefined;
-      if (item.status !== "pending" && !provedUnsent) continue;
-      const stopped = yield* hasRunStop(threadId, run.id);
       const uncertainBatch = latest?.request.type === "provider-turn.steer-batch";
+      const unreadMember = offerPending && uncertainBatch;
+      if (item.status !== "pending" && !provedUnsent && !readUnknown && !unreadMember) continue;
+      const stopped = yield* hasRunStop(threadId, run.id);
       // Stop drops user steers. An unread launch result joins the held queue instead.
       if (
         (stopped && item.type === "user_message") ||
-        ((lostProcess || uncertainBatch) && !provedUnsent && !systemDelivery)
+        ((lostProcess || uncertainBatch || readUnknown) && !provedUnsent && !systemDelivery)
       ) {
         if (orderedOnly) continue;
         const before = stopped ? "Stop" : lostProcess ? "the server stopped" : "the turn ended";
         const now = yield* DateTime.now;
-        yield* writeSystemEvents([
+        unconfirmed.push(
           {
             type: "turn-item.updated",
             threadId,
@@ -5688,7 +5784,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               updatedAt: now,
             },
           },
-        ]);
+        );
         continue;
       }
       // Keep live single promotions in the same ordering as proved batch restores.
@@ -5742,6 +5838,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuePosition: steerFollowUpPosition(projection, placement),
       });
     }
+    if (unconfirmed.length > 0) yield* writeSystemEvents(unconfirmed);
     const ordinary = placed.filter(
       (delivery) =>
         delivery.livePromotion === undefined &&
@@ -10166,6 +10263,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: input.command.threadId,
           request: {
             type: "provider-turn.steer",
+            ...(session.reportsSteerAcceptance || input.notification || input.delegatedCompletion
+              ? {}
+              : { noReadReceipt: true as const }),
             providerSessionId,
             providerThreadId: providerThread.id,
             providerTurnId: providerTurn.id,
@@ -11347,6 +11447,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ownerPreparationRebound = true;
     }
     let modelSelection = resolveMessageModelSelection(command, projection.thread.modelSelection);
+    if (command.steerFollowUpOfRunId !== undefined)
+      modelSelection = yield* codexFailover
+        .followUpSelection(
+          { messageId: command.messageId, sourceRunId: command.steerFollowUpOfRunId },
+          projection,
+          modelSelection,
+        )
+        .pipe(mapDispatchError(command));
     if (
       remembersSelection &&
       !ownerPreparationRebound &&
@@ -17873,8 +17981,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     const ordinal = yield* nextTurnItemOrdinal(projection);
-    for (const event of queuedSteerBatchEvents(batch, command, now, ordinal, (messageId) =>
-      idAllocator.derive.userTurnItem({ messageId }),
+    const reportsReads = liveSession.value.reportsSteerAcceptance === true;
+    for (const event of queuedSteerBatchEvents(
+      batch,
+      command,
+      now,
+      ordinal,
+      reportsReads,
+      (messageId) => idAllocator.derive.userTurnItem({ messageId }),
     ))
       yield* emitEvent<OrchestrationV2DomainEvent>(event);
     yield* Ref.update(effects, (existing) => [
@@ -17885,6 +17999,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
         request: {
           type: "provider-turn.steer-batch",
+          ...(reportsReads ? {} : { noReadReceipt: true as const }),
           providerSessionId: batch.session.id,
           providerThreadId: batch.provider.id,
           providerTurnId: batch.turn.id,
@@ -18012,7 +18127,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: "A guest's message cannot be edited. Cancel it instead.",
       });
     }
-    const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);
+    if (
+      yield* codexFailover.isOutdatedEdit(command, queuedMessage).pipe(mapDispatchError(command))
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          command.basedOnUpdatedAt === undefined
+            ? "This message was changed before, and this app version cannot tell whether you saw that. Update the app, or cancel the message and send it again."
+            : "This message changed while you were editing it. Review it and save again.",
+      });
+    }
+    const modelSelection = yield* codexFailover
+      .editedSelection(command, queuedRun, queuedRunModelSelection(projection, queuedRun))
+      .pipe(mapDispatchError(command));
     yield* ensureGoalCommandSupported(
       command,
       { text: command.text, attachments: command.attachments ?? queuedMessage.attachments },
@@ -18087,7 +18216,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         text: command.text,
         ...editedAttachments,
         ...(command.context ? { context: command.context } : {}),
-        updatedAt: now,
+        // Only the message version advances. Dating the entire thread ahead would
+        // make an earlier composer pick outrank the selection saved on this run.
+        updatedAt: CodexFailover.nextMessageVersion(queuedMessage.updatedAt, now),
       }),
     });
     if (queuedTurnItem !== undefined && queuedTurnItem.type === "user_message") {
@@ -27534,10 +27665,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         stored.event.threadId,
         Effect.gen(function* () {
           const childThreadId = stored.event.threadId;
-          yield* codexFailover.afterChildWorkSettled(childThreadId);
-          const parentThreadId = yield* appOwnedSubagentParentThreadId(childThreadId);
-          if (parentThreadId === undefined) return;
-          yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(childThreadId));
+          // A native helper's last work can close the limit decision that held an ancestor's result.
+          for (const owner of yield* codexFailover.afterChildWorkSettled(childThreadId)) {
+            const parentThreadId = yield* appOwnedSubagentParentThreadId(owner);
+            if (parentThreadId === undefined) continue;
+            yield* threadDispatch.withLock(parentThreadId, finalizeAppOwnedSubagent(owner));
+          }
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to finalize a delegated child after its work settled", {
@@ -28528,6 +28661,26 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (effect, threadId) =>
         effect.pipe(
           Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+        ),
+    ),
+    reconcileUnconfirmedSteer: Effect.fn("Orchestrator.reconcileUnconfirmedSteer")(
+      function* (threadId: ThreadId, messageId: MessageId) {
+        const runId = (yield* projectionStore.getMessagesById(threadId, [messageId])).get(
+          messageId,
+        )?.runId;
+        if (runId != null)
+          yield* threadDispatch.withLock(threadId, requeueUnreadSteers(threadId, [runId]));
+      },
+      // The durable marker also admits startup recovery. Never retry the offer on a read failure.
+      (effect, threadId, messageId) =>
+        effect.pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not reconcile a late steer receipt", {
+              threadId,
+              messageId,
+              cause,
+            }),
+          ),
         ),
     ),
     awaitActiveSteerDelivery,

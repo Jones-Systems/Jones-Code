@@ -17,6 +17,7 @@ import {
   SteerOutcomeUnknown,
   verifyCodexProcessExit,
 } from "./LateSteer.ts";
+import { leavesReadUnknown } from "./SteerRecovery.ts";
 
 const binding: ControlAdmission.ControlDispatchBinding = {
   instanceId: "codex-a",
@@ -251,4 +252,59 @@ describe("captured child exit proof", () => {
       yield* Fiber.join(readback);
     }).pipe(Effect.scoped),
   );
+});
+
+describe("whether Codex said what it read before a turn ended", () => {
+  type Args = Parameters<typeof leavesReadUnknown>;
+  const unknown = (
+    status: string,
+    proof: "native" | "different turn" | "different attempt" | "local" | "legacy",
+    offer = "offer",
+  ) =>
+    leavesReadUnknown(
+      { attemptCount: 1 } as Args[0],
+      offer,
+      {
+        id: "turn",
+        runAttemptId: "attempt",
+        status,
+        nativeTurnRef: { driver: "codex" },
+      } as unknown as Args[2],
+      proof === "local"
+        ? null
+        : proof === "legacy"
+          ? undefined
+          : ({
+              runAttemptId: proof === "different attempt" ? "other" : "attempt",
+              providerTurnId: proof === "different turn" ? "other" : "turn",
+              status,
+            } as unknown as Args[3]),
+    );
+
+  it.each(["completed", "interrupted", "failed"])(
+    "only a matching native %s terminal permits replay",
+    (status) => {
+      assert.isFalse(unknown(status, "native"));
+      assert.isTrue(unknown(status, "different turn"));
+      assert.isTrue(unknown(status, "different attempt"));
+      assert.isTrue(unknown(status, "legacy"));
+      assert.isTrue(unknown(status, "local"));
+    },
+  );
+
+  it("leaves an OOM-killed process without native settlement unknown regardless of its diagnostic code", () => {
+    assert.isTrue(leavesReadUnknown({ attemptCount: 1 } as Args[0], "offer", undefined, null));
+    assert.isTrue(unknown("failed", "local"));
+    assert.isTrue(unknown("running", "local"));
+    assert.isTrue(unknown("cancelled", "native"));
+  });
+
+  it("never applies to a steer that was not offered", () => {
+    assert.isFalse(unknown("failed", "local", "not-offered"));
+  });
+
+  it.each(["unconfirmed", "unreported"])("always applies to an offer saved as %s", (offer) => {
+    assert.isTrue(unknown("completed", "native", offer));
+    assert.isTrue(unknown("failed", "native", offer));
+  });
 });

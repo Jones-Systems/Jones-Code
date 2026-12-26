@@ -241,6 +241,19 @@ Saving a different model or option for the same account keeps **Steer all** avai
 running turn. For Codex, **Steer** also uses the running turn's settings. The saved settings
 apply to a subsequent turn.
 
+If the agent refuses your steer, or its turn fails before reading it, the message returns to the
+queue. It is sent once: a steer the agent did read is not sent again. If it is not clear whether the agent
+got it, the thread shows "Steer delivery not confirmed" with the text, and you decide whether to send
+it again. This can happen after a provider error, a Stop or a restart. **Steer all** shows one notice
+for each message.
+
+When Codex automatically continues a thread on another account, waiting messages move with it and
+show the new account. A message you sent to an account you picked stays on that account. To choose
+the account of a waiting message, edit it and pick a model under that account, even one that is
+already selected. Changing only the text or an option leaves the choice as it was. If the message
+changed elsewhere while you were editing, saving asks you to review it first. An older app that
+cannot make this check may not save over an earlier edit.
+
 If you stop the agent or the server restarts, queued messages keep their order and are held.
 Press **Resume** in an empty composer on web and desktop, or **Resume queue** on mobile, to
 continue. Sending a new message does not release messages held by Stop. A new
@@ -366,6 +379,10 @@ row above the composer shows the goal and its progress.
 - `/goal` alone shows the current goal. `/goal clear` removes it.
 - Codex also supports `/goal pause` and `/goal resume`. Stopping a Codex goal
   pauses it.
+- If a usage limit stops a Codex goal, the goal continues when the thread automatically moves to
+  another account or resumes after the reset. A goal you paused, replaced or changed in the
+  meantime stays as you left it. If Jones Code cannot confirm that the goal is unchanged, it leaves
+  the goal stopped and says so in the thread. Send `/goal resume` to continue it.
 - Stopping Claude ends the current turn, but the goal stays set. Claude checks it
   again at the end of your next message.
 

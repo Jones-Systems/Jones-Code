@@ -8,6 +8,9 @@ import {
   type OrchestrationMessageContext,
 } from "@t3tools/contracts/composerContext";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { QueuedRunStatus } from "@t3tools/client-runtime/queued-run-edit";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { appAtomRegistry } from "./atom-registry";
 import {
   beginQueuedRunEdit,
@@ -16,6 +19,8 @@ import {
   resolveQueuedEditPayload,
   type QueuedRunEdit,
 } from "./queued-run-edit";
+import { selectThreadModel } from "./thread-model-selection";
+import { scopedThreadKey } from "../lib/scopedEntities";
 import { threadComposerErrorsAtom } from "./thread-composer-error";
 import {
   flushComposerDrafts,
@@ -132,6 +137,46 @@ describe("resolveQueuedEditPayload", () => {
 });
 
 describe("beginQueuedRunEdit", () => {
+  it.each(["nothing", "an option", "the same account"])(
+    "follows its message to a new account after the person picked %s",
+    (choice) => {
+      const environmentId = "env-move" as EnvironmentId;
+      const threadId = choice as ThreadId;
+      const threadKey = scopedThreadKey(environmentId, threadId);
+      const runId = RunId.make("run-1");
+      const on = (account: string, effort?: string) => ({
+        instanceId: ProviderInstanceId.make(account),
+        model: "gpt-5.4",
+        ...(effort ? { options: [{ id: "effort", value: effort }] } : {}),
+      });
+      const runs = Atom.make<ReadonlyArray<QueuedRunStatus> | null>([
+        { id: runId, status: "queued", modelSelection: on("limited") },
+      ]);
+      beginQueuedRunEdit(threadKey, { ...edit([]), modelSelection: on("limited") }, runs);
+      const draftKey = queuedEditDraftKey(threadKey, runId);
+      if (choice !== "nothing")
+        selectThreadModel(
+          { environmentId, threadId, draftKey },
+          choice === "an option" ? on("limited", "high") : on("limited"),
+          ((message: string) => message) as Parameters<typeof selectThreadModel>[2],
+          { accountPicked: choice === "the same account" },
+        );
+
+      appAtomRegistry.set(runs, [{ id: runId, status: "queued", modelSelection: on("next") }]);
+
+      expect(getComposerDraftSnapshot(draftKey).modelSelection).toEqual(
+        choice === "nothing"
+          ? on("next")
+          : choice === "an option"
+            ? on("next", "high")
+            : on("limited"),
+      );
+      expect(getQueuedRunEdit(threadKey)?.accountPicked).toBe(
+        choice === "the same account" ? true : undefined,
+      );
+    },
+  );
+
   it("silently drops an untouched edit when its run starts", () => {
     const threadKey = "env-exit:thread-untouched";
     const runId = RunId.make("run-1");

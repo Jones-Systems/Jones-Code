@@ -23,6 +23,7 @@ import type {
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";
@@ -64,7 +65,11 @@ export function queueEntry(
   const run = projection.runs.find((run) => run.id === runId && run.status === "queued");
   const message = projection.messages.find((message) => message.id === run?.userMessageId);
   if (run === undefined || message === undefined) return undefined;
-  return { queuedRunId: run.id, ...cutQueuedText(message.text, limit) };
+  return {
+    queuedRunId: run.id,
+    updatedAt: DateTime.formatIso(message.updatedAt),
+    ...cutQueuedText(message.text, limit),
+  };
 }
 // Jones content guard stays local while threadAccess follows the upstream read API.
 const readMessageWritableThread = Effect.fn("mcp.readMessageWritableThread")(function* <
@@ -545,6 +550,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               threadId: projection.thread.id,
               runId,
               text,
+              ...(input.basedOnUpdatedAt === undefined
+                ? {}
+                : { basedOnUpdatedAt: input.basedOnUpdatedAt }),
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
             }).pipe(
               Effect.mapError((error) =>

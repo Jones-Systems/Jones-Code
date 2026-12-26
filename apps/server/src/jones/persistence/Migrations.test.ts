@@ -542,6 +542,8 @@ it.effect(
           [212, "ClaudeBillingReadings"],
           [213, "ClaudeAccountLinks"],
           [216, "SelfSettlementAnswers"],
+          [217, "CodexGoalRestarts"],
+          [218, "MessageAccountChoices"],
         ],
       );
       assert.deepStrictEqual(
@@ -579,6 +581,47 @@ it.effect("rejects a future ledger gap instead of skipping a pending lower regis
       yield* sql`SELECT name FROM sqlite_master WHERE name = 'jones_future_probe'`,
       [],
     );
+  }).pipe(Effect.provide(memory)),
+);
+
+it.effect("a database at 216 adds goal restarts and then backfills message account choices", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const through = (limit: number) => jonesMigrationEntries.filter(([id]) => id <= limit);
+    yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
+    yield* runJonesMigrations(through(216));
+    // That release already knew which queued messages had inherited their account.
+    yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider,
+        status, requested_at, payload_json)
+      VALUES ('run-inherited', 'thread', 1, 'codex', 'queued', '2026-12-01T00:00:00.000Z',
+        '{"userMessageId":"message-inherited"}'),
+        ('run-picked', 'thread', 2, 'codex', 'queued', '2026-12-01T00:00:00.000Z',
+        '{"userMessageId":"message-picked"}')`;
+    yield* sql`INSERT INTO jones_codex_failover_queued_runs
+      (run_id, thread_id, inherited_at, updated_at) VALUES ('run-inherited', 'thread',
+        '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z')`;
+    assert.deepStrictEqual(yield* runJonesMigrations(through(217)), [[217, "CodexGoalRestarts"]]);
+    assert.deepStrictEqual(
+      yield* sql`SELECT name FROM sqlite_master
+        WHERE name IN ('jones_codex_goal_restarts', 'jones_message_account_choices')`,
+      [{ name: "jones_codex_goal_restarts" }],
+    );
+    assert.deepStrictEqual(yield* runJonesMigrations(through(218)), [
+      [218, "MessageAccountChoices"],
+    ]);
+    assert.deepStrictEqual(
+      yield* sql`SELECT message_id, thread_id, choice, updated_at FROM jones_message_account_choices`,
+      [
+        {
+          message_id: "message-inherited",
+          thread_id: "thread",
+          choice: "inherited",
+          updated_at: "2026-12-02T00:00:00.000Z",
+        },
+      ],
+    );
+    assert.deepStrictEqual(yield* runJonesMigrations(through(218)), []);
+    assert.deepStrictEqual(yield* runMigrations(), []);
   }).pipe(Effect.provide(memory)),
 );
 
@@ -833,6 +876,8 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [212, "ClaudeBillingReadings"],
       [213, "ClaudeAccountLinks"],
       [216, "SelfSettlementAnswers"],
+      [217, "CodexGoalRestarts"],
+      [218, "MessageAccountChoices"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

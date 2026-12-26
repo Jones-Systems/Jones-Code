@@ -129,6 +129,7 @@ import {
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { queuedEditBasedOn } from "@t3tools/client-runtime/queued-run-edit";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { prepareTurnAttachments } from "../lib/attachmentUpload";
 import { DEFAULT_FOLLOW_UP_BEHAVIOR } from "../lib/followUpBehavior";
@@ -140,6 +141,7 @@ import {
   isQueuedRunEditSaving,
   keptQueuedEditAttachments,
   queuedEditDraftKey,
+  rebaseQueuedRunEdit,
   removeQueuedRunEditAttachment,
   resolveQueuedEditPayload,
   startQueuedRunEditSave,
@@ -684,6 +686,20 @@ export function useThreadComposerState(input: {
       draftAttachments: draft.attachments,
       uploaded: prepared.value.attachments,
     });
+    const latestVersion = () => {
+      const projection = appAtomRegistry.get(
+        environmentThreadDetails.quietThreadAtom({
+          environmentId: thread.environmentId,
+          threadId: thread.id,
+        }),
+      )?.projection;
+      const message = projection?.messages.find((message) => message.id === edit.messageId);
+      const run = projection?.runs.find((run) => run.id === edit.runId);
+      return {
+        message,
+        basedOnUpdatedAt: queuedEditBasedOn(edit, { message, modelSelection: run?.modelSelection }),
+      };
+    };
     const result = await editQueuedRun({
       environmentId: thread.environmentId,
       input: {
@@ -693,6 +709,10 @@ export function useThreadComposerState(input: {
         ...(!edit.followsThreadSelection || draft.modelSelection
           ? { modelSelection: draft.modelSelection ?? thread.modelSelection }
           : {}),
+        ...(edit.accountPicked || !edit.followsThreadSelection
+          ? { modelSelectionExplicit: edit.accountPicked === true }
+          : {}),
+        basedOnUpdatedAt: latestVersion().basedOnUpdatedAt,
         edit: {
           messageId: edit.messageId,
           attachments: payload.attachments,
@@ -705,9 +725,17 @@ export function useThreadComposerState(input: {
     if (result._tag !== "Success") {
       // The run left the queue during the save; its exit already told the composer what happened.
       if (!finishSave(false)) return;
+      const { message: latest, basedOnUpdatedAt } = latestVersion();
+      const changed =
+        edit.base !== undefined && latest !== undefined && basedOnUpdatedAt !== latest.updatedAt;
+      rebaseQueuedRunEdit(threadKey, latest);
       Dialog.alert(
         resolve(msg("Could not save the queued message")),
-        resolve(msg("It may have already started. Your edit is still in the composer.")),
+        changed
+          ? resolve(
+              msg("This message changed while you were editing it. Review it and save again."),
+            )
+          : resolve(msg("It may have already started. Your edit is still in the composer.")),
       );
       return;
     }

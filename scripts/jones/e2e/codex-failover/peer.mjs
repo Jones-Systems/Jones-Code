@@ -19,6 +19,8 @@ for (let i = 0; i < args.length; i++) {
   if (
     [
       "--hold",
+      "--goal",
+      "--goal-unread",
       "--version",
       "--defer-close",
       "--shared-producer",
@@ -28,7 +30,18 @@ for (let i = 0; i < args.length; i++) {
   )
     options[arg] = true;
   else if (
-    ["--state-dir", "--account", "--mode", "--outcome", "--hold-marker"].includes(arg) &&
+    [
+      "--state-dir",
+      "--account",
+      "--mode",
+      "--outcome",
+      "--hold-marker",
+      "--steer",
+      "--limit",
+      "--goal-change",
+      "--goal-limit",
+      "--goal-reply",
+    ].includes(arg) &&
     args[i + 1]
   )
     options[arg] = args[++i];
@@ -92,7 +105,9 @@ const currentInputMarker = (text) => {
       ? value
       : value === "Continue where you left off."
         ? "SYNTHETIC_CONTINUATION"
-        : null;
+        : value.includes("Delegated task finished.")
+          ? "SYNTHETIC_DELEGATED_RESULT"
+          : null;
   if (mode === "auto-keyed") {
     const prefix =
       "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n";
@@ -235,12 +250,75 @@ const threadResult = () => ({
   activePermissionProfile: null,
   multiAgentMode: "explicitRequestOnly",
 });
+// Codex 0.180 goal rules: a failed turn stops an active goal, as usageLimited at the account
+// limit and as blocked otherwise. Only an active goal starts another turn, and an ordinary turn
+// never reactivates a stopped one.
+const setGoal = (status, changes) => {
+  thread.syntheticGoal = {
+    threadId: thread.id,
+    objective: "SYNTHETIC_GOAL",
+    tokensUsed: 0,
+    tokenBudget: null,
+    timeUsedSeconds: 0,
+    createdAt: 1,
+    ...thread.syntheticGoal,
+    status,
+    updatedAt: (thread.syntheticGoal?.updatedAt ?? 0) + 1,
+    ...changes,
+  };
+  persist();
+  trace("synthetic/goal", { status });
+};
+// With --goal-unread, Codex does not report the goal or answer a read of it until the file exists.
+const goalUnread = () =>
+  options["--goal-unread"] && !NodeFS.existsSync(NodePath.join(root, "release-goal"));
+const reportGoal = () =>
+  thread?.syntheticGoal &&
+  !goalUnread() &&
+  notify("thread/goal/updated", { threadId: thread.id, turnId: null, goal: thread.syntheticGoal });
+const continueGoal = () => {
+  if (active || thread?.syntheticGoal?.status !== "active") return;
+  active = {
+    id: NodeCrypto.randomUUID(),
+    items: [],
+    status: "inProgress",
+    error: null,
+    startedAt: Math.floor(Date.now() / 1000),
+    completedAt: null,
+    durationMs: null,
+  };
+  thread.turns.push(active);
+  thread.status = { type: "active", activeFlags: [] };
+  persist();
+  trace("synthetic/goal-turn");
+  notify("turn/started", { threadId: thread.id, turn: active });
+  timer = setTimeout(() => {
+    setGoal("complete");
+    reportGoal();
+    finish("completed");
+  }, 20);
+};
+// With --limit, the account is out of usage for that many seconds from its first failed turn.
+const limitPath = NodePath.join(root, `limit-${instance}`);
+const limitedUntil = () =>
+  NodeFS.existsSync(limitPath) ? Number(NodeFS.readFileSync(limitPath, "utf8")) : 0;
+const outOfUsage = () => {
+  if (!options["--limit"]) return true;
+  if (limitedUntil() === 0)
+    NodeFS.writeFileSync(
+      limitPath,
+      String(Math.floor(Date.now() / 1000) + Number(options["--limit"])),
+    );
+  return limitedUntil() > Date.now() / 1000;
+};
 const finish = (status) => {
   if (!active) return;
   clearTimeout(timer);
   let error = null;
   if (status !== "interrupted") {
-    if (options["--outcome"] !== "success" && instance === "A")
+    // With --goal-reply after-limit, this account runs out as soon as the goal is active.
+    const usageLimited = instance === "A" || options["--goal-reply"] === "after-limit";
+    if (options["--outcome"] !== "success" && usageLimited && outOfUsage())
       error = {
         message: "SYNTHETIC_A_USAGE_LIMIT",
         codexErrorInfo: "usageLimitExceeded",
@@ -254,6 +332,10 @@ const finish = (status) => {
       };
     if (error) {
       status = "failed";
+      if (thread.syntheticGoal?.status === "active") {
+        setGoal(error.codexErrorInfo === "usageLimitExceeded" ? "usageLimited" : "blocked");
+        if (!options["--goal-limit"]) reportGoal();
+      }
       notify("error", { threadId: thread.id, turnId: active.id, error, willRetry: false });
     } else {
       const item = {
@@ -301,7 +383,10 @@ const finish = (status) => {
       (status === "interrupted" ? "SYNTHETIC_INTERRUPTED" : `SYNTHETIC_${instance}_COMPLETED`),
   });
   notify("turn/completed", { threadId: thread.id, turn: active });
+  // With --goal-limit, the limit's own goal update follows the failed turn, or never arrives.
+  if (options["--goal-limit"] === "late" && status === "failed") reportGoal();
   active = undefined;
+  if (status === "completed") setTimeout(continueGoal, 5);
 };
 const release = () => {
   if (!active) return;
@@ -417,10 +502,46 @@ const handle = ({ id, method, params = {} }) => {
       },
     });
   }
+  if (method === "account/rateLimits/read" && options["--limit"])
+    return respond({
+      rateLimits: {
+        limitId: "codex",
+        primary: {
+          usedPercent: limitedUntil() > Date.now() / 1000 ? 100 : 0,
+          windowDurationMins: 300,
+          resetsAt: limitedUntil() || Math.floor(Date.now() / 1000) + 18_000,
+        },
+      },
+    });
   if (method === "account/rateLimits/read")
     return write({ id, error: { code: -32000, message: "Synthetic usage unavailable" } });
   if (method === "skills/list") return respond({ data: [] });
-  if (method === "thread/goal/get") return respond({ goal: null });
+  if (method === "thread/goal/get") {
+    trace("synthetic/goal-read", { status: goalUnread() ? "unavailable" : "answered" });
+    if (goalUnread())
+      return write({ id, error: { code: -32000, message: "Synthetic goal unavailable" } });
+    const goal = thread?.syntheticGoal ?? null;
+    // Someone else changes the goal while Codex answers this read.
+    if (goal && options["--goal-change"] === "during-read") {
+      setGoal("usageLimited");
+      reportGoal();
+    }
+    return respond({ goal });
+  }
+  if (method === "thread/goal/set" && thread?.syntheticGoal) {
+    setGoal(params.status);
+    if (options["--goal-reply"] === "after-limit") {
+      const goal = { ...thread.syntheticGoal };
+      reportGoal();
+      finish("completed");
+      setTimeout(() => respond({ goal }), 250);
+      return;
+    }
+    respond({ goal: thread.syntheticGoal });
+    reportGoal();
+    setTimeout(continueGoal, 5);
+    return;
+  }
   if (method === "model/list")
     return respond({
       data: [
@@ -506,7 +627,9 @@ const handle = ({ id, method, params = {} }) => {
     }
     thread = resumed;
     trace(method);
-    return respond(threadResult());
+    respond(threadResult());
+    reportGoal();
+    return;
   }
   if (method === "turn/start") {
     if (!thread || params.threadId !== thread.id || active || thread.turns.length >= 64)
@@ -546,11 +669,27 @@ const handle = ({ id, method, params = {} }) => {
       recoveredContext: input[0].text.startsWith("Context handoff ("),
       textLength: input[0].text.length,
     });
+    // The agent took on a goal in its first turn.
+    if (options["--goal"] && !thread.syntheticGoal) {
+      setGoal("active");
+      reportGoal();
+    }
     if (mode === "auto-lost") process.exit(1);
     if (mode === "auto-post")
       return write({ id, error: { code: -32001, message: "synthetic-private-post-send" } });
+    // Someone else changes the stopped goal just as the continued turn starts, and Codex has not
+    // reported it yet.
+    const change = options["--goal-change"];
+    if (change && change !== "during-read" && thread.syntheticGoal) {
+      if (change === "replaced")
+        setGoal("usageLimited", { createdAt: 2, objective: "SYNTHETIC_OTHER_GOAL" });
+      else if (change === "edited") setGoal("usageLimited");
+      else setGoal(change);
+    }
     respond({ turn: active });
     notify("turn/started", { threadId: thread.id, turn: active });
+    // Like a real model request, a goal thread's turn outlasts the recording of its start.
+    const turnMs = thread.syntheticGoal ? 500 : 0;
     if (options["--hold"] || currentInputMarker(input[0].text) === options["--hold-marker"]) {
       trace("synthetic/held");
       timer = setTimeout(fail, 30000);
@@ -562,7 +701,7 @@ const handle = ({ id, method, params = {} }) => {
         } catch {
           fail();
         }
-      }, 0);
+      }, turnMs);
     return;
   }
   if (method === "thread/loaded/list")
@@ -603,6 +742,73 @@ const handle = ({ id, method, params = {} }) => {
     if (options["--defer-close"]) closeTimer = setTimeout(fail, 60000);
     closeThread();
     return;
+  }
+  if (method === "turn/steer") {
+    trace(method, { inputMarker: currentInputMarker(params.input?.[0]?.text) });
+    // Codex's own refusal when the turn is already over.
+    const refuse = () => write({ id, error: { code: -32600, message: "no active turn to steer" } });
+    if (!active || params.threadId !== thread.id) return refuse();
+    if (options["--steer"] === "refuse") return refuse();
+    // Codex records a message it reads as an item of the running turn, with the sender's id.
+    const record = () => {
+      const item = {
+        type: "userMessage",
+        id: NodeCrypto.randomUUID(),
+        clientId: params.clientUserMessageId,
+        content: params.input,
+      };
+      active.items.push(item);
+      persist();
+      trace("synthetic/steer-read", { inputMarker: currentInputMarker(params.input?.[0]?.text) });
+      const scope = { threadId: thread.id, turnId: active.id, item };
+      return () => {
+        notify("item/started", { startedAtMs: Date.now(), ...scope });
+        notify("item/completed", { completedAtMs: Date.now(), ...scope });
+      };
+    };
+    const read = () => record()();
+    // The turn's closing items are the first report of the read; its own item follows the end.
+    if (options["--steer"] === "record-refuse-end" || options["--steer"] === "record-end-refuse") {
+      const reportLate = record();
+      if (options["--steer"] === "record-refuse-end") refuse();
+      finish("completed");
+      if (options["--steer"] === "record-end-refuse") refuse();
+      return reportLate();
+    }
+    // Codex dies having read the steer, before anything says so.
+    if (options["--steer"] === "record-refuse-exit") {
+      record();
+      refuse();
+      return fail();
+    }
+    if (options["--steer"] === "record-refuse") {
+      record();
+      return refuse();
+    }
+    // An error that does not say whether Codex took the message.
+    if (options["--steer"] === "error" || options["--steer"] === "error-then-read") {
+      write({ id, error: { code: -32000, message: "Synthetic server error" } });
+      return options["--steer"] === "error" ? undefined : read();
+    }
+    if (options["--steer"] === "read-then-refuse") {
+      read();
+      return refuse();
+    }
+    if (options["--steer"] === "refuse-then-read") {
+      refuse();
+      return read();
+    }
+    if (options["--steer"] === "refuse-then-end") {
+      refuse();
+      return finish("completed");
+    }
+    if (options["--steer"] === "end-then-refuse") {
+      finish("completed");
+      return refuse();
+    }
+    if (options["--steer"]) throw new Error("Unsupported synthetic steer answer");
+    // Accepted, and never read before the turn ends.
+    return respond({ turnId: active.id });
   }
   if (method === "turn/interrupt") {
     if (!active || params.threadId !== thread.id || params.turnId !== active.id)

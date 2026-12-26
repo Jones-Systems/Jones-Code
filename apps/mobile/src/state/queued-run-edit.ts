@@ -18,7 +18,10 @@ import { markdownMathRanges } from "@t3tools/shared/markdownMath";
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
 import {
   makeQueuedRunEditStore,
+  movedQueuedEditSelection,
   resolveQueuedEditExit,
+  type QueuedEditBase,
+  type QueuedRunStatus,
   type QueuedRunsAtom,
 } from "@t3tools/client-runtime/queued-run-edit";
 
@@ -40,6 +43,10 @@ import {
 export interface QueuedRunEdit {
   readonly modelSelection?: ModelSelection;
   readonly followsThreadSelection?: boolean;
+  /** The person picked the account in this edit, even the one it already had. */
+  readonly accountPicked?: true;
+  /** The message as last shown to the person. */
+  readonly base?: QueuedEditBase | undefined;
   readonly runId: RunId;
   readonly messageId: MessageId;
   readonly originalText: string;
@@ -150,6 +157,29 @@ function exitQueuedRunEdit(threadKey: string, edit: QueuedRunEdit): void {
   );
 }
 
+/** The server moved the message to another account; the draft goes along unless one was picked. */
+function followMovedRun(threadKey: string, edit: QueuedRunEdit, run: QueuedRunStatus): void {
+  const { modelSelection } = run;
+  if (edit.followsThreadSelection || modelSelection === undefined) return;
+  const draftKey = queuedEditDraftKey(threadKey, edit.runId);
+  const moved = movedQueuedEditSelection({
+    accountPicked: edit.accountPicked === true,
+    original: edit.modelSelection,
+    drafted: getComposerDraftSnapshot(draftKey).modelSelection,
+    current: modelSelection,
+  });
+  if (moved === null) return;
+  updateComposerDraftSettings(draftKey, { modelSelection: moved });
+  queuedRunEdits.update(threadKey, (current) => ({ ...current, modelSelection }));
+}
+
+export const markQueuedRunEditAccountPicked = (threadKey: string): void =>
+  queuedRunEdits.update(threadKey, (edit) => ({ ...edit, accountPicked: true }));
+
+/** After a refused save the person reviews the message as it is now. */
+export const rebaseQueuedRunEdit = (threadKey: string, base: QueuedEditBase | undefined): void =>
+  queuedRunEdits.update(threadKey, (edit) => (edit.base && base ? { ...edit, base } : edit));
+
 /** `runs` is the thread's runs; the edit ends when its run leaves the queue. */
 export function beginQueuedRunEdit(
   threadKey: string,
@@ -183,7 +213,7 @@ export function beginQueuedRunEdit(
   queuedRunEdits.begin(
     threadKey,
     { ...edit, originalText },
-    { runs, onRunLeftQueue: exitQueuedRunEdit },
+    { runs, onRunLeftQueue: exitQueuedRunEdit, onRunQueued: followMovedRun },
   );
 }
 

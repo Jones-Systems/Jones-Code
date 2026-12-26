@@ -1900,6 +1900,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         [
           {
             type: "provider-turn.steer",
+            noReadReceipt: true,
             providerSessionId: providerSession.id,
             providerThreadId: providerThread.id,
             providerTurnId: providerTurn.id,

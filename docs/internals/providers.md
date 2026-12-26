@@ -70,14 +70,28 @@ The durable evidence and switch step bridge crashes between the failure, saved-s
 change and continuation. The continuation's transaction revalidates selection revision and
 live admission before committing queue overrides. Only queued sends with recorded proof of
 inherited intent follow the switch; explicit selections and older unmarked runs remain fixed.
+The transaction rewrites each following run's selection and its message's `updatedAt`, so
+clients show the account it will use and an edit that never saw the move is refused.
+
+`jones_message_account_choices` records whether a message's account was picked or inherited when
+it was sent or edited, keyed by message, because a steered or returned message has no queued run.
+Each run of a returned batch takes the choice of its own message. Cleanup after 30 days skips
+messages that still wait. Migration 218 fills it from the inherited markers earlier builds kept for
+queued runs.
+`queued-run.edit` carries that fact as `modelSelectionExplicit` and its base version as
+`basedOnUpdatedAt`. Never derive the choice by comparing selections. Clients that omit both keep
+the older rule: another account pins the message, and the same account keeps the stored target with
+the options they sent. The table also records an edit of a message's text, context or files that
+named its base version. A save without one is refused from then on. Older clients never send one, so
+their own edits do not count and they can edit again.
 A refused continuation leaves the saved target visible and applies the existing failure hold.
 
 Account runtimes keep separate provider-thread records while sharing the native conversation,
 so explicitly returning to an earlier account preserves its runtime-generation ownership.
 Detaching a Codex session interrupts native children, so failover waits for its owned native
 descendants to settle, including descendants of completed parents. Final turn-item updates
-wake deferred ancestors. The same pending decision holds delegated-child result delivery until continuation or
-exhaustion, preventing a transient failure from finalizing its parent. Startup reconciles these
+wake deferred ancestors and tell each one's parent once its limit is final. The same pending
+decision holds delegated-child result delivery until continuation or exhaustion, preventing a transient failure from finalizing its parent. Startup reconciles these
 decisions after native runtime recovery and before delegated-result recovery and effect workers;
 evidence older than 24 hours cannot start an automatic continuation. Rejected command receipts
 are terminal and never become retry permission.
@@ -242,6 +256,28 @@ offer is acknowledged. Recovery can send a replacement after an explicit
 refusal or a proved unclaimed effect. When delivery is uncertain, the result
 remains available through `task_status` and the timeline records the uncertainty.
 
+Codex and Claude steers stay `pending` until the provider reports reading them. A refusal is saved
+before anything reacts to it, and the steer is never offered again. If that save fails, the outbox
+effect stays unsettled and only the save is retried. When the run ends, or at startup, a refused
+steer that is still `pending` returns to its queue position, held after a restart. A read report
+completes the item and cancels that return, in either order. Codex can report the read only in the
+turn's closing items, so those are checked before the turn is released. When Codex never reported
+the end of the turn, because it or the server stopped, a steer it was offered is cancelled with the
+"Steer delivery not confirmed" notice instead of returning to the queue. A failed turn
+counts as reported only when its saved error came from Codex.
+
+An offer that may have been taken is saved as unconfirmed and gets the same notice: the provider
+answered with an error that does not reject it, never answered, or its turn failed or was stopped
+before Claude read it. A later read or refusal still wins until the run ends. **Steer all** follows
+its first message, so a same-account restart that carries it must include every message and
+attachment. A batch no worker has claimed when the run ends was never offered, so it is cancelled
+and returns to the queue. A claimed one is left alone: the worker restores it, or it is reconciled
+once its effect settles. Stop can interrupt the turn while the
+worker retries saving the outcome, and Claude waits at most two seconds for that save when a turn
+ends before it reports the steers itself. For providers
+without read receipts the message already looks complete, so the outbox records this distinction
+before dispatch. Losing a claimed offer before its outcome is saved also produces a notice.
+
 A linked task Stop follows the original run and its attributable automatic
 successors. The receiver records the scoped acceptance before dispatching
 provider interrupts and stopping owned descendants. Manual restarts, newer
@@ -273,6 +309,23 @@ and adds that turn to it. One run can therefore own several native turns. `/goal
 start no Codex turn settle on a provider turn without a native ref, which native rollback must
 not count. Claude's SDK mode emits no goal events; its adapter reads goal state from the
 synthetic command output and Stop hook feedback in the transcript.
+
+Codex marks a goal `usageLimited` when its account runs out, and an ordinary turn never restarts
+it. When a limit ends a turn that was working on a goal, Jones saves that goal's native identity
+and revision with the evidence of the limit, in `jones_codex_goal_restarts`. The revision must come
+from the Codex process that ran the turn: either before the turn ends, or as that process's first
+goal update after it. Only the run that recovery continues from that exact turn, on the account the
+move chose or after the reset on the same one, can claim the restart. It sends its prompt once,
+checks its saved claim and the owner's Stop, reads the goal, and sets it active only if Codex still
+has that goal at that exact revision and has not reported another since. Otherwise the goal stays
+as it is, and one the limit still holds gets a "Goal still stopped" notice. If Codex cannot answer,
+the restart stays saved: the run asks again every few seconds, and after that the thread's next
+turn on that same account does. Codex has no compare-and-set for goals, so a change it has not
+reported by the time of the update is not detected. A `blocked` goal also stays as it is: Codex uses that
+status both for an outage and for an agent that is stuck, and records no reason that tells them
+apart.
+A run settles only the restart it holds, so a late reply cannot remove one a newer limit saved. A
+restart that cannot be read or saved is tried again while the turn runs, and the same notice says so.
 
 Jones [goal continuity](../../apps/server/src/jones/goals/continuity/GoalContinuity.ts)
 stores semantic progress separately from native goal lifecycle. Its durable owner names the exact

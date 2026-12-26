@@ -2220,13 +2220,24 @@ describe("orchestrator MCP toolkit", () => {
             expect(declaredFailure(missingThreadRead)).toMatchObject({
               _tag: "OrchestratorMcpFailure",
             });
+            const observed = queueRaceQueued.messages.find(
+              (message) => message.id === queuedUserMessageId,
+            )!.updatedAt;
+            const updatedAt = DateTime.formatIso(observed);
             const queueSecondPage = yield* invoke("t3_queue", {
               action: "list",
               cursor: 1,
               limit: 1,
             });
             expect(queueSecondPage.structuredContent).toEqual({
-              items: [{ queuedRunId: queuedUserRun.id, text: "🙂".repeat(1000), truncated: true }],
+              items: [
+                {
+                  queuedRunId: queuedUserRun.id,
+                  updatedAt,
+                  text: "🙂".repeat(1000),
+                  truncated: true,
+                },
+              ],
               nextCursor: null,
             });
             const queueRead = yield* invoke("t3_queue", {
@@ -2236,8 +2247,46 @@ describe("orchestrator MCP toolkit", () => {
             expect(queueRead.structuredContent).toEqual({
               queuedRunId: queuedUserRun.id,
               text: "🙂".repeat(16000),
+              updatedAt,
               truncated: true,
             });
+            // A web edit after the tool's read must survive stale and unversioned tool calls.
+            yield* orchestrator.dispatch({
+              type: "queued-run.edit",
+              commandId: CommandId.make("command:mcp-parent:queue-race:web-edit"),
+              threadId: parentThreadId,
+              runId: queuedUserRun.id,
+              text: "Changed on web",
+              basedOnUpdatedAt: observed,
+            });
+            const edit = {
+              action: "edit",
+              queuedRunId: queuedUserRun.id,
+              text: "Changed by agent",
+            } as const;
+            for (const stale of [
+              { basedOnUpdatedAt: updatedAt },
+              {},
+              {
+                basedOnUpdatedAt: DateTime.formatIso(DateTime.add(observed, { days: 1 })),
+              },
+            ]) {
+              expect(
+                (yield* invoke("t3_queue", { ...edit, ...stale })).isError,
+                JSON.stringify(stale),
+              ).toBe(true);
+            }
+            const currentMessage = (yield* orchestrator.getThreadProjection(
+              parentThreadId,
+            )).messages.find((message) => message.id === queuedUserMessageId)!;
+            expect(currentMessage.text).toBe("Changed on web");
+            expect(DateTime.isGreaterThan(currentMessage.updatedAt, observed)).toBe(true);
+            expect(
+              (yield* invoke("t3_queue", {
+                ...edit,
+                basedOnUpdatedAt: DateTime.formatIso(currentMessage.updatedAt),
+              })).isError,
+            ).toBe(false);
             const missingQueueRead = yield* invoke("t3_queue", {
               action: "read",
               queuedRunId: parentRun.id,

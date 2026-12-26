@@ -967,8 +967,8 @@ export interface ProviderAdapterSteerInput {
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes. The adapter sends notes the agent has not seen yet. */
   readonly appContext?: ProviderAdapterTurnInput["appContext"];
-  /** Records authoritative refusal of the one native offer carrying a queued batch. */
-  readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
+  /** Receipt-reporting adapters call this synchronously before a steer can reach the provider. */
+  readonly onOffer?: () => void;
   /** Reports native evidence for this exact offer, including after the caller returns. */
   readonly onNativeSteerOutcome?: ProviderAdapterSteerOutcomeCallback;
   /** Rechecks this steer’s control authority after asynchronous preparation. */
@@ -978,6 +978,18 @@ export interface ProviderAdapterSteerInput {
    * that could not be submitted as `cancelled`, and tell nobody to resend one dropped unread.
    */
   readonly requeuedIfUnread?: boolean;
+  /**
+   * Called on proof that the provider refused this offer, before `steerTurn` fails or the turn ends.
+   * The caller saves the refusal and never offers the steer again, so leave it `pending`: the end of
+   * the turn restores it, unless the provider still reports that the agent read it.
+   */
+  readonly onRefused?: (nativeOfferId: string) => Effect.Effect<void>;
+  /**
+   * Called when nobody can tell whether the provider took this offer: it answered with an error, or
+   * its turn failed or was stopped first. True means the caller saved this, so leave the steer
+   * `pending`: a later read or refusal still counts, and the end of the turn tells the user.
+   */
+  readonly onUnconfirmed?: Effect.Effect<boolean>;
 }
 
 export interface ProviderAdapterInterruptInput {
@@ -1362,7 +1374,10 @@ export interface ProviderAdapterSessionRuntime {
   readonly prefersMessageReferences?: boolean;
   /** Whether the running provider can confirm which restart prompt it recorded. */
   readonly supportsRestartSteerReceipts?: () => boolean;
-  /** Native steers stay pending from submission until this session reports a receipt. */
+  /**
+   * Native steers stay pending until a receipt. These sessions must call onOffer before
+   * dispatch so that a local validation error can safely return the input to the queue.
+   */
   readonly reportsSteerAcceptance?: boolean;
   readonly steerTurn: (
     input: ProviderAdapterSteerInput,

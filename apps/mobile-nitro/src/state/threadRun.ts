@@ -3,6 +3,8 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
 import {
   makeQueuedRunEditStore,
   makeQueuedRunsAtom,
+  queuedEditBasedOn,
+  type QueuedEditBase,
   resolveQueuedEditExit,
 } from "@t3tools/client-runtime/queued-run-edit";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
@@ -262,6 +264,8 @@ export interface QueuedRunEdit {
   readonly context?: OrchestrationMessageContext | undefined;
   readonly modelSelection: ModelSelection;
   readonly followsThreadSelection: boolean;
+  /** The message as it was when the edit opened. */
+  readonly base: QueuedEditBase | undefined;
 }
 
 const queuedRunEdits = makeQueuedRunEditStore<QueuedRunEdit>({
@@ -537,13 +541,23 @@ export async function saveQueuedRunEdit(
   );
   const recordsChanged =
     addedRecords.length > 0 || keptRecords.length !== (edit.context?.records.length ?? 0);
+  const latest = () =>
+    appAtomRegistry
+      .get(environmentThreadDetails.quietThreadAtom(ref))
+      ?.projection.messages.find((message) => message.id === edit.messageId);
+  // An edit here changes no account or option, so only the message itself can be outdated.
+  const basedOn = () =>
+    queuedEditBasedOn(
+      { ...edit, modelSelection: undefined },
+      { message: latest(), modelSelection: undefined },
+    );
   const result = await runAtomCommand(appAtomRegistry, threadEnvironment.editQueuedRun, {
     environmentId: ref.environmentId,
     input: {
       threadId: ref.threadId,
       runId: edit.runId,
       text: restoreAttachmentOnlyBootstrapPrompt(trimMessageText(text), attachments.length > 0),
-      ...(edit.followsThreadSelection ? {} : { modelSelection: edit.modelSelection }),
+      basedOnUpdatedAt: basedOn(),
       edit: {
         messageId: edit.messageId,
         attachments,
@@ -568,7 +582,11 @@ export async function saveQueuedRunEdit(
     if (finish(true)) discardEditDraft(ref, edit.runId);
     return null;
   }
-  return finish(false)
-    ? mNow(msg("It may have already started. Your edit is still in the composer."))
-    : null;
+  if (!finish(false)) return null;
+  const message = latest();
+  if (edit.base !== undefined && message !== undefined && basedOn() !== message.updatedAt) {
+    queuedRunEdits.update(key, (current) => ({ ...current, base: message }));
+    return mNow(msg("This message changed while you were editing it. Review it and save again."));
+  }
+  return mNow(msg("It may have already started. Your edit is still in the composer."));
 }

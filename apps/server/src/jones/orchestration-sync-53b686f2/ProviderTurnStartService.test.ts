@@ -391,6 +391,7 @@ function startWithMissingWorktree(
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        Layer.mock(EffectOutbox.EffectOutboxV2)({}),
         ThreadViewers.layer,
         BackgroundCompactionService.layer,
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
@@ -2131,6 +2132,7 @@ function makeLocalCommandHarness(
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        Layer.mock(EffectOutbox.EffectOutboxV2)({}),
         ThreadViewers.layer,
         BackgroundCompactionService.layer,
         Layer.mock(ProviderSwitchService.ProviderSwitchServiceV2)({

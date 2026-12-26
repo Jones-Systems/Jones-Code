@@ -29,6 +29,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -46,6 +47,16 @@ import {
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
 import { ThreadToolkit } from "./tools.ts";
+
+it.effect("reads the queue of a linked server from before queue entries had a version", () =>
+  Effect.gen(function* () {
+    const entry = { queuedRunId: RunId.make("run:queued"), text: "Queued", truncated: false };
+    const decode = Schema.decodeUnknownEffect(ThreadToolkit.tools.t3_queue.successSchema);
+    expect(yield* decode(entry)).toEqual(entry);
+    const list = { items: [entry], nextCursor: null };
+    expect(yield* decode(list)).toEqual(list);
+  }),
+);
 
 it.effect("blocks foreign text edits and answers while preserving self controls and readback", () =>
   Effect.gen(function* () {
@@ -98,6 +109,9 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       const now = DateTime.makeUnsafe("2026-10-04T00:00:00Z");
       return {
         ...projection,
+        runs: [
+          { id: RunId.make("run:queued"), status: "queued", userMessageId: queuedMessageId },
+        ] as unknown as typeof projection.runs,
         runtimeRequests: [
           {
             id: requestId,
@@ -134,6 +148,9 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
         ],
       };
     };
+    const queuedMessageId = MessageId.make("message:queued");
+    const queuedAt = DateTime.makeUnsafe("2026-10-04T00:00:05Z");
+    const observed = DateTime.subtract(queuedAt, { seconds: 1 });
     const commands: OrchestrationV2ServerCommand[] = [];
     const dependencies = Layer.mergeAll(
       Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({}),
@@ -144,6 +161,10 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
       Layer.mock(ThreadManagement.ThreadManagementService)({
         getThreadShell: () => Effect.succeed(shells.get(callerId)!),
         getProjectThreadRecords: ({ threadId }) => Effect.succeed(records(threadId)),
+        getMessagesById: () =>
+          Effect.succeed(
+            new Map([[queuedMessageId, { id: queuedMessageId, updatedAt: queuedAt }]]) as never,
+          ),
         dispatch: (command) =>
           Effect.sync(() => {
             commands.push(command);
@@ -208,6 +229,7 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
         threadId,
         queuedRunId: RunId.make("run:queued"),
         text: "Allowed edit",
+        ...(threadId === callerId ? { basedOnUpdatedAt: DateTime.formatIso(observed) } : {}),
       });
       expect(edit.isFailure).toBe(false);
       expect(commands.at(-1)).toMatchObject({
@@ -216,6 +238,9 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
         threadId,
         text: "Allowed edit",
       });
+      if (threadId === callerId)
+        expect(commands.at(-1)).toMatchObject({ basedOnUpdatedAt: observed });
+      else expect(commands.at(-1)).not.toHaveProperty("basedOnUpdatedAt");
       expect(edit.encodedResult).toEqual(edit.result);
       const answer = yield* invoke("t3_pending_request", {
         action: "respond",
@@ -681,7 +706,7 @@ it("queueEntry cuts queued text at a whole grapheme", () => {
     ThreadHandlers.queueEntry(
       {
         runs: [{ id: runId, status: "queued", userMessageId: MessageId.make("message-1") }],
-        messages: [{ id: MessageId.make("message-1"), text }],
+        messages: [{ id: MessageId.make("message-1"), text, updatedAt: DateTime.makeUnsafe(1) }],
       } as unknown as Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
       runId,
       1000,

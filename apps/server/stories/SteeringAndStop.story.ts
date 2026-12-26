@@ -142,7 +142,7 @@ describe("Spec: Steering & Completion Races", () => {
 
         // Before steerTurn responds, turn 1 finishes and the provider rejects the late steer.
         Story.emit(Provider.turnCompleted(t1)),
-        Story.fail(Provider.steerTurn, Provider.steerError("turn already completed")),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
 
         // Server automatically starts a fresh run for the steering message.
         Story.turnStarts(t1, "follow-up"),
@@ -184,7 +184,7 @@ describe("Spec: Steering & Completion Races", () => {
       Story.call(Provider.interruptTurn, { threadId: t1 }),
       Story.succeed(Provider.interruptTurn),
       Story.emit(Provider.turnCompleted(t1)),
-      Story.fail(Provider.steerTurn, Provider.steerError("turn already completed")),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
       Story.runs(t1, ["interrupted", "queued:held"]),
     );
   });
@@ -1038,9 +1038,11 @@ describe("Regressions: Steering & Stop Safety", () => {
     "holds queued messages including an unread steer in order when the provider stream ends",
     () => {
       const t1 = Thread.ref("unread-steer-stream-exit");
-      const codex = ProviderInstanceId.make("codex");
-      const altModel = { instanceId: codex, model: "alt-model" };
-      return story(
+      // Jones: Pi reports pending when it confirms the steer is queued. Codex reports it
+      // before submission and can lose the read receipt with the stream.
+      const pi = Story.make({ name: "unread-steer-stream-exit", providers: { pi: {} } });
+      const altModel = { instanceId: ProviderInstanceId.make("pi"), model: "alt-model" };
+      return pi(
         Story.runningTurn(t1, "first"),
         Story.when(Thread.queue(t1, "before")),
         Story.when(Thread.steer(t1, "steer")),

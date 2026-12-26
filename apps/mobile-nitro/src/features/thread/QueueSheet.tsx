@@ -167,6 +167,7 @@ function ThreadQueue(props: { readonly target: QueueTarget }) {
         originalText,
         existingAttachments: entry.attachments,
         context: entry.context,
+        base: entry.message,
         followsThreadSelection,
         modelSelection: followsThreadSelection
           ? (thread?.projection.thread.modelSelection ?? entry.run.modelSelection)
