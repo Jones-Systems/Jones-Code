@@ -101,6 +101,7 @@ test("only Jones CI selection scripts and shared Vite helpers add full qualifica
 
 test("ciNotes names the split jobs CI runs and when CI runs everything", () => {
   const joined = (files) => ciNotes(files, packages).join("\n");
+  assert.match(joined(["apps/server-swap-cli/core.test.cjs"]), /Split CI jobs: .*Test Swap CLI/);
   assert.match(joined(["apps/desktop/src/main.ts"]), /Split CI jobs: .*Test Desktop/);
   assert.match(joined(["apps/mobile/src/app.tsx"]), /Split CI jobs: .*Test Mobile/);
   assert.match(joined(["packages/client-runtime/src/jones/example.ts"]), /Test Client Runtime/);

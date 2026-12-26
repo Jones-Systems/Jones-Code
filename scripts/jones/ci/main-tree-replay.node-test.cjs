@@ -712,9 +712,10 @@ test("replay selects out the redundant Linux suites and keeps typecheck and nati
   assert.equal(replayed.main_tree_replay, "true");
   for (const gate of REPLAYED_GATES) assert.equal(replayed[gate], false, gate);
   assert.equal(replayed.test_packages, "[]");
+  assert.equal(replayed.test_swap_cli, false);
   assert.equal(replayed.typecheck, true);
   const untouched = Object.keys(selected).filter(
-    (key) => !REPLAYED_GATES.includes(key) && key !== "test_packages",
+    (key) => !REPLAYED_GATES.includes(key) && key !== "test_packages" && key !== "test_swap_cli",
   );
   for (const key of untouched) assert.deepEqual(replayed[key], selected[key], key);
   // The caller's selection is never edited in place.
@@ -753,13 +754,16 @@ test("a replayed run that selected every gate still leaves main its package test
   assert.equal(full.scope, "full");
   const replayed = applyMainTreeReplay(selected, full);
   assert.equal(replayed.test_packages, selected.test_packages);
+  assert.equal(replayed.test_swap_cli, true);
   for (const gate of REPLAYED_GATES) assert.equal(replayed[gate], false, gate);
 
   // A partial run replays only on a base that passed Check, which ran the other packages.
   const part = decide((w) => {
     w.artifacts[900][0].name = markerName({ tree: TREE, base: BASE, scope: "part", attempt: 1 });
   }).result;
-  assert.equal(applyMainTreeReplay(selected, part).test_packages, "[]");
+  const partialReplay = applyMainTreeReplay(selected, part);
+  assert.equal(partialReplay.test_packages, "[]");
+  assert.equal(partialReplay.test_swap_cli, false);
 });
 
 const results = (outputs, overrides = {}) => ({

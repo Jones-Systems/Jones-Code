@@ -35,6 +35,7 @@ function splitTests(tests) {
 }
 
 const SPLIT_JOB_NAMES = {
+  test_swap_cli: "Test Swap CLI",
   test_desktop: "Test Desktop",
   test_mobile: "Test Mobile",
   test_client_runtime: "Test Client Runtime",

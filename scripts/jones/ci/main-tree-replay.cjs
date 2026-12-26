@@ -386,10 +386,12 @@ function applyMainTreeReplay(outputs, decision) {
   const result = { ...outputs, main_tree_replay: decision.replay === true ? "true" : "false" };
   if (decision.replay !== true) return result;
   for (const gate of REPLAYED_GATES) result[gate] = false;
-  // Standalone checks still run; only the affected-package batch is replayed. A full scope says
-  // every gate was on, not that every package was selected, and nobody asked whether its base
-  // passed, so main keeps the batch.
-  if (decision.scope !== "full") result.test_packages = "[]";
+  // Standalone checks still run. A full marker can cover only some packages, so main still
+  // tests every package from the batch, including the swap CLI that now runs in its own job.
+  if (decision.scope !== "full") {
+    result.test_packages = "[]";
+    result.test_swap_cli = false;
+  }
   return result;
 }
 

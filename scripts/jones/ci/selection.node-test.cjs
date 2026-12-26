@@ -50,6 +50,7 @@ test("docs-only changes skip package work; all unknown/global/manifest changes s
   for (const job of [
     "typecheck",
     "build",
+    "test_swap_cli",
     "test_web",
     "test_web_install_rehearsal",
     "test_server",
@@ -203,6 +204,7 @@ test("the split and package batch partition every previously enrolled workspace 
   const batch = packageBatch(packages);
   const split = [
     "t3",
+    "@jones/server-swap-cli",
     "@t3tools/web",
     "@t3tools/desktop",
     "@t3tools/mobile",
@@ -214,6 +216,8 @@ test("the split and package batch partition every previously enrolled workspace 
   assert.equal(new Set([...batch, ...split]).size, all.length);
   assert.deepEqual([...batch, ...split].sort(), all.sort());
   assert.deepEqual(JSON.parse(select(null, packages).test_packages), batch);
+  assert.equal(select(["apps/server-swap-cli/core.test.cjs"], packages).test_swap_cli, true);
+  assert.equal(select(["packages/shared/src/git.ts"], packages).test_swap_cli, true);
 });
 
 test("exact PR diffs include both rename sides without line-oriented filename loss", () => {

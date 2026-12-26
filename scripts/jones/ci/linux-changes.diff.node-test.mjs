@@ -39,6 +39,7 @@ const WEB_REHEARSAL_CONFIGS = new Set([
 // runs in the Test job's package batch, which consumes `test_packages`.
 const OWN_JOB = {
   t3: "test_server",
+  "@jones/server-swap-cli": "test_swap_cli",
   "@t3tools/web": "test_web",
   "@t3tools/desktop": "test_desktop",
   "@t3tools/mobile": "test_mobile",
@@ -47,6 +48,7 @@ const OWN_JOB = {
 const JOBS = [
   "typecheck",
   "build",
+  "test_swap_cli",
   "test_web",
   "test_server",
   "test_desktop",
