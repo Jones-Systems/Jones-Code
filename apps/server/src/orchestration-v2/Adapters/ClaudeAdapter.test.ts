@@ -4525,6 +4525,9 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();
       const turn = yield* h.startTurn("Start working.");
+      yield* h.claude.emitAndWait(
+        F.assistantText("Working.", { userMessageUuids: [h.claude.promptUuid(0)] }),
+      );
       for (const text of ["Codeword: PELICAN.", "Codeword: HERON."])
         yield* h.steerTurn(turn, text, { onUnconfirmed: Effect.never });
       const stopping = yield* h.runtime

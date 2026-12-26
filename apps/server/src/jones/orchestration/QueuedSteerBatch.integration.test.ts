@@ -73,6 +73,7 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
 );
 
 const failedOffers = [
+  "turn ends before claim",
   "turn ends before offer",
   "accepted after the turn ended",
   "validation before offer",
@@ -115,6 +116,9 @@ const makeQueuedProviderFixture = ({
     const started: ProviderAdapter.ProviderAdapterTurnInput[] = [];
     const steered: ProviderAdapter.ProviderAdapterTurnMessage[] = [];
     const interrupted: ProviderAdapter.ProviderAdapterInterruptInput[] = [];
+    // Holds a steer in the adapter's preparation, before it is offered.
+    const preparing = Deferred.makeUnsafe<void>();
+    const prepared = Deferred.makeUnsafe<void>();
     const lost = failSteer?.startsWith("process loss") === true;
     const reportsReads =
       failSteer !== undefined && failSteer !== "never reports" && failSteer !== "single" && !lost;
@@ -222,6 +226,13 @@ const makeQueuedProviderFixture = ({
             steerTurn: (turn) =>
               Effect.gen(function* () {
                 steered.push(turn.message);
+                if (
+                  failSteer === "turn ends before offer" ||
+                  failSteer === "accepted after the turn ended"
+                ) {
+                  yield* Deferred.succeed(preparing, undefined);
+                  yield* Deferred.await(prepared);
+                }
                 if (failSteer === "turn ends before offer")
                   return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                     driver,
@@ -323,7 +334,7 @@ const makeQueuedProviderFixture = ({
           };
         }),
     };
-    return { adapter, emitForThread, started, steered, interrupted };
+    return { adapter, emitForThread, started, steered, interrupted, preparing, prepared };
   });
 
 it.effect("replay start requires the original worker claim and accepted command receipt", () =>
@@ -2107,7 +2118,7 @@ it.effect.each(failedOffers)(
           instanceId: ProviderInstanceId.make("codex"),
           model: "test-model",
         };
-        const { adapter, emitForThread, started, steered, interrupted } =
+        const { adapter, emitForThread, started, steered, interrupted, preparing, prepared } =
           yield* makeQueuedProviderFixture({
             driver,
             modelSelection,
@@ -2316,13 +2327,22 @@ it.effect.each(failedOffers)(
               1,
             );
           }
-          const endsFirst =
+          const settleSteers = Effect.gen(function* () {
+            for (let attempt = 0; attempt < 5; attempt++) {
+              yield* worker.drain();
+              yield* TestClock.adjust("30 seconds");
+            }
+          });
+          const unclaimed = failSteer === "turn ends before claim";
+          const inPreparation =
             failSteer === "turn ends before offer" || failSteer === "accepted after the turn ended";
-          for (let attempt = 0; attempt < (endsFirst ? 0 : 5); attempt++) {
-            yield* worker.drain();
-            yield* TestClock.adjust("30 seconds");
-          }
-          if (failSteer !== "not offered") assert.lengthOf(steered, endsFirst ? 0 : 1);
+          const endsFirst = unclaimed || inPreparation;
+          const offering = inPreparation
+            ? yield* worker.drain().pipe(Effect.forkScoped)
+            : undefined;
+          if (inPreparation) yield* Deferred.await(preparing);
+          if (!endsFirst) yield* settleSteers;
+          if (failSteer !== "not offered") assert.lengthOf(steered, unclaimed ? 0 : 1);
           if (
             failSteer === "refused" ||
             failSteer === "unconfirmed" ||
@@ -2365,7 +2385,7 @@ it.effect.each(failedOffers)(
           yield* Fiber.join(failed);
           const isNotice = (item: { readonly type: string }) => item.type === "system_notice";
           if (endsFirst) {
-            // The run-end reaction, while the worker has not taken the batch yet.
+            // The run-end reaction, while the worker can still deliver or restore the batch.
             yield* orchestrator.reconcileUnconfirmedSteer(threadId, members[0]!);
             const ended = yield* orchestrator.getThreadProjection(threadId);
             assert.isEmpty(ended.turnItems.filter(isNotice));
@@ -2373,8 +2393,10 @@ it.effect.each(failedOffers)(
           const noticed = yield* until(
             (event) => event.type === "turn-item.updated" && isNotice(event.payload),
           );
-          yield* worker.drain();
-          if (endsFirst) assert.lengthOf(steered, 1);
+          yield* Deferred.succeed(prepared, undefined);
+          if (offering !== undefined) yield* Fiber.join(offering);
+          yield* unclaimed ? settleSteers : worker.drain();
+          if (endsFirst) assert.lengthOf(steered, unclaimed ? 0 : 1);
           if (failSteer === "accepted after the turn ended") yield* Fiber.join(noticed);
           if (failSteer === "single") {
             const persisted = yield* orchestrator.getThreadProjection(threadId);
@@ -2405,6 +2427,7 @@ it.effect.each(failedOffers)(
             },
             failSteer === "not offered" ||
               failSteer === "refused" ||
+              failSteer === "turn ends before claim" ||
               failSteer === "turn ends before offer" ||
               failSteer === "validation before offer"
               ? { queued: members, warned: [] }
