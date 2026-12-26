@@ -61,9 +61,9 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   ProviderSessionId,
+  ProviderThreadId,
   ThreadId,
   type RunId,
-  type ProviderThreadId,
   type ProviderTurnId,
 } from "@t3tools/contracts/baseSchemas";
 import {
@@ -932,7 +932,9 @@ export const layerWithOptions = (
         });
         const readThread = (threadId: ThreadId, id: string) =>
           projectionStore
-            .getThreadRecords(threadId, ["providerThreads"])
+            .getThreadRecords(threadId, ["providerThreads"], {
+              providerThreadIds: [ProviderThreadId.make(id)],
+            })
             .pipe(
               Effect.map((records) => records.providerThreads.find((thread) => thread.id === id)),
             );
@@ -5295,9 +5297,11 @@ export const layerWithOptions = (
                   driver: runtime.driver,
                   detail: "The captured runtime no longer owns this attachment.",
                 });
-              const records = yield* projectionStore.getThreadRecords(input.threadId, [
-                "providerThreads",
-              ]);
+              const records = yield* projectionStore.getThreadRecords(
+                input.threadId,
+                ["providerThreads"],
+                { providerThreadIds: [expected.id] },
+              );
               const current = records.providerThreads.find((row) => row.id === expected.id);
               const generation = current?.runtimeIdentity?.runtimeGeneration;
               const binding =
@@ -5364,9 +5368,11 @@ export const layerWithOptions = (
                   detail: "The captured control runtime attachment changed.",
                 });
               if (strictProjection) {
-                const records = yield* projectionStore.getThreadRecords(ownerThreadId, [
-                  "providerThreads",
-                ]);
+                const records = yield* projectionStore.getThreadRecords(
+                  ownerThreadId,
+                  ["providerThreads"],
+                  { providerThreadIds: [provider.id] },
+                );
                 const current = records.providerThreads.find((row) => row.id === provider.id);
                 if (
                   current?.providerSessionId !== providerSessionId ||

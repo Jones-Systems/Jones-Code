@@ -558,7 +558,7 @@ export function createServerInputs(options) {
     // reviewed `.pipe(Effect.orDie)` only unwraps the conversion error.
     const workerPipeHash = {
       "src/vcs/worktreeRemoval.ts":
-        "1c28f028ea6878d48f16dde86fe4ce28fec56bfadbb063de38db21a61f772e1a",
+        "4582623380efb137e034cd70e3596adaf12db3d55a01e582980cb841a0493962",
       "src/provider/ProviderOrchestrationAdapterInfrastructure.ts":
         "d41fb7f53c3b05ef75368a6de2ed445e9baa1de5b3e9531c7f2010d81a03648c",
     }[posix(NodePath.relative(server, file))];

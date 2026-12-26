@@ -727,7 +727,9 @@ export const layer: Layer.Layer<
               )
                 return [];
               const current = (yield* retryAdmissionUnavailable(
-                projections.getThreadRecords(binding.threadId, ["providerThreads"]),
+                projections.getThreadRecords(binding.threadId, ["providerThreads"], {
+                  providerThreadIds: [binding.providerThreadId],
+                }),
               )).providerThreads.find((thread) => thread.id === binding.providerThreadId);
               if (current?.runtimeIdentity === undefined) return [];
               return [

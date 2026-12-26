@@ -278,7 +278,9 @@ describe("Spec: Run Execution", () => {
       Story.call(Provider.startTurn, { threadId: parent, pendingBackgroundTaskIds: ["watcher"] }),
       Story.succeed(Provider.startTurn),
       Story.projection(parent, () => {
-        assert.deepEqual(rowsRead, [1]);
+        // Jones: turn start performs loadPendingBackgroundTasks plus two revalidateStartAdmission
+        // checks; each is narrowed to the parent's single providerThreadId (never reading subagents).
+        assert.deepEqual(rowsRead, [1, 1, 1]);
       }),
     );
   });

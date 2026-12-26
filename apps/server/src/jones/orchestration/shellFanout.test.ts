@@ -5,8 +5,11 @@ import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2GetShellSnapshotError,
   type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import { seedForkShell, withNativeWatchdog } from "./shellCost.testFixtures.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -425,6 +428,7 @@ for (const clients of [1, 2, 8, 32]) {
                   sequence: 512,
                   location: "active",
                   threadId,
+                  deleted: true,
                 });
               }
             }
@@ -440,6 +444,139 @@ for (const clients of [1, 2, 8, 32]) {
     );
   }
 }
+
+it.effect("non-deletion thread.removed (archive) does not carry deleted: true", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
+    const threadId = ThreadId.make("fanout-archived-thread");
+    const archivedShell: OrchestrationV2ThreadShell = {
+      id: threadId,
+      projectId: ProjectId.make("project:fanout-archived"),
+      title: "Archived thread",
+      createdBy: "user",
+      creationSource: "web",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: threadId,
+      },
+      forkedFrom: null,
+      latestRunId: null,
+      activeRunId: null,
+      status: "idle",
+      pendingRuntimeRequest: null,
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      hasActionableProposedPlan: false,
+      pendingBackgroundTasks: [],
+      providerInstanceHistory: [],
+      itemCount: 0,
+      visibleItemCount: 0,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: now,
+      deletedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+    };
+    const changes = yield* PubSub.unbounded<ProjectEnrichmentService.ProjectEnrichmentChange>();
+    const eventBus = yield* PubSub.unbounded<ApplicationStoredEvent>();
+    const ready = yield* Deferred.make<void, OrchestrationV2GetShellSnapshotError>();
+    let committedSequence = 0;
+    const events = Array.from({ length: 512 }, (_, index) => ({
+      sequence: index + 1,
+      event: { threadId },
+    })) as ApplicationStoredEvent[];
+    const live = Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(eventBus);
+        yield* Deferred.succeed(ready, undefined);
+        return Stream.fromSubscription(subscription);
+      }),
+    );
+    const threadManagement = boundedService<
+      ThreadManagementService.ThreadManagementService["Service"]
+    >({
+      listActiveShellIndex: () =>
+        Effect.die("untrimmed shell subscription must not read the shell index"),
+      readShellSnapshot: () =>
+        Effect.succeed(
+          Effect.succeed({
+            schemaVersion: 1,
+            snapshotSequence: 0,
+            threads: [],
+            archivedThreads: [],
+          }),
+        ),
+      getThreadShell: () => Effect.succeed(archivedShell),
+    });
+    const applicationEvents = boundedService<
+      OrchestrationEventStore.OrchestrationEventStore["Service"]
+    >({
+      eventLogId: "test-event-log",
+      latestApplicationSequence: Effect.sync(() => committedSequence),
+      streamProjectedApplicationEvents: ({ project }) => live.pipe(Stream.map(project)),
+    });
+    const materializationContext = yield* Layer.build(ShellMaterialization.layer).pipe(
+      Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
+      Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, applicationEvents),
+    );
+    const materialization = Context.get(
+      materializationContext,
+      ShellMaterialization.ShellMaterialization,
+    );
+    const enrichment = boundedService<ProjectEnrichmentService.ProjectEnrichmentService["Service"]>(
+      {
+        subscribeChanges: PubSub.subscribe(changes),
+      },
+    );
+    const fiber = yield* Effect.forkChild(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const stream = yield* subscribeOrchestrationV2Shell({});
+          return yield* Stream.runCollect(stream.pipe(Stream.take(2)));
+        }),
+      ).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.provideService(ShellMaterialization.ShellMaterialization, materialization),
+        Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
+        Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, applicationEvents),
+        Effect.provideService(
+          ProjectStore.ProjectStoreV2,
+          boundedService<ProjectStore.ProjectStoreV2["Service"]>({
+            listShells: () => Effect.succeed([]),
+          }),
+        ),
+        Effect.provideService(
+          ProjectService.ProjectService,
+          boundedService<ProjectService.ProjectService["Service"]>({}),
+        ),
+        Effect.provideService(ProjectEnrichmentService.ProjectEnrichmentService, enrichment),
+      ),
+    );
+    yield* Deferred.await(ready);
+    committedSequence = 512;
+    yield* PubSub.publishAll(eventBus, events);
+    const items = Array.from(yield* Fiber.join(fiber));
+    assert.strictEqual(items[0]?.kind, "snapshot");
+    assert.deepEqual(items[1], {
+      kind: "thread.removed",
+      sequence: 512,
+      location: "active",
+      threadId,
+    });
+    assert.isFalse("deleted" in (items[1] ?? {}));
+  }).pipe(Effect.scoped, Effect.provide(SqlitePersistence.layerMemory)),
+);
 
 describe("shell fanout diagnostics", () => {
   const stages = ["live", "grouped", "buffered", "merged"] as const;

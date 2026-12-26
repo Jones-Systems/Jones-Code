@@ -16282,6 +16282,113 @@ it.effect.each(["unsupported", "wrong-generation"] as const)(
     }),
 );
 
+it.effect.each(["missing-generation", "wrong-selector"] as const)(
+  "a %s transfer rejects on both attempts and keeps the fence without calling retirement",
+  (mode) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      let retirementCount = 0;
+      const proof: NonNullable<ProviderAdapterSessionRuntime["retireThreadForTransfer"]> = ({
+        providerThread,
+      }) =>
+        Effect.sync(() => {
+          retirementCount += 1;
+          return {
+            binding: runtimeBinding(
+              providerThread,
+              providerThread.runtimeIdentity!.runtimeGeneration!,
+            )!,
+            evidence: "thread_closed" as const,
+          };
+        });
+      yield* Effect.gen(function* () {
+        let fixture: {
+          readonly manager: ProviderSessionManager.ProviderSessionManagerV2Shape;
+          readonly threadId: ThreadId;
+          readonly providerSessionId: ProviderSessionId;
+          readonly input: Parameters<
+            ProviderSessionManager.ProviderSessionManagerV2Shape["open"]
+          >[0];
+        };
+        if (mode === "missing-generation") {
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const sink = yield* EventSink.EventSinkV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make(`transfer-retry-reject-${mode}`);
+          const providerSessionId = idAllocator.derive.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+          });
+          const providerThread = makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+          });
+          yield* sink.write({
+            events: [
+              yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+              {
+                id: yield* idAllocator.allocate.event({ threadId }),
+                type: "provider-thread.updated",
+                threadId,
+                occurredAt: now,
+                payload: providerThread,
+              },
+            ],
+          });
+          const input = {
+            ...makeTestAdmission().input,
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+          };
+          yield* manager.open(input);
+          fixture = { manager, threadId, providerSessionId, input };
+        } else {
+          fixture = yield* openTransferFixture(`transfer-retry-reject-${mode}`);
+        }
+        const firstInput = {
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          requireWriterRetirement: true,
+          ...(mode === "wrong-selector"
+            ? { providerThreadId: ProviderThreadId.make("provider-thread:wrong-selector") }
+            : {}),
+        };
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.detach(firstInput))));
+        // Even a second attempt (including with a corrected selector) must reject and keep the fence.
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              fixture.manager.detach({
+                providerSessionId: fixture.providerSessionId,
+                threadId: fixture.threadId,
+                requireWriterRetirement: true,
+              }),
+            ),
+          ),
+        );
+        assert.equal(retirementCount, 0);
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              fixture.manager.open({
+                ...fixture.input,
+                providerSessionId: ProviderSessionId.make(`replacement-${mode}`),
+              }),
+            ),
+          ),
+        );
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+        yield* fixture.manager.close(fixture.providerSessionId);
+      }).pipe(
+        Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, retireThreadForTransfer: proof })),
+      );
+    }),
+);
+
 it.effect(
   "cancelled and duplicate closes cannot release a changed-session admission fence before late teardown",
   () =>
