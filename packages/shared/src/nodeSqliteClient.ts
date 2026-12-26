@@ -311,33 +311,34 @@ const readSafeInt = (value) => {
 // handles are cached (cleared on close/reopen); pragma values are always read live.
 const observeWal = () => {
   if (!canObserveWal || db === undefined || fenced) return undefined;
+  let journalSizeLimit;
   try {
-    walNoop ??= db.prepare("PRAGMA wal_checkpoint(NOOP)");
     walSizeLimit ??= db.prepare("PRAGMA journal_size_limit");
+    journalSizeLimit = readSafeInt(walSizeLimit.get()?.journal_size_limit);
+    if (journalSizeLimit === undefined) return { ok: false };
+    walNoop ??= db.prepare("PRAGMA wal_checkpoint(NOOP)");
     const state = walNoop.get();
-    const limit = walSizeLimit.get();
     const log = readSafeInt(state?.log);
     const checkpointed = readSafeInt(state?.checkpointed);
-    const journalSizeLimit = readSafeInt(limit?.journal_size_limit);
-    if (log === undefined || checkpointed === undefined || journalSizeLimit === undefined) {
-      return { ok: false };
+    if (log === undefined || checkpointed === undefined) {
+      return { ok: false, journalSizeLimit };
     }
     let oversized = null;
     if (journalSizeLimit >= 0) {
       try {
         const size = fs.statSync(workerData.filename + "-wal").size;
-        if (typeof size !== "number" || !Number.isFinite(size)) return { ok: false };
+        if (typeof size !== "number" || !Number.isFinite(size)) return { ok: false, journalSizeLimit };
         oversized = size > journalSizeLimit;
       } catch (cause) {
         if (cause && cause.code === "ENOENT") oversized = false;
-        else return { ok: false };
+        else return { ok: false, journalSizeLimit };
       }
     }
     return { ok: true, log, checkpointed, journalSizeLimit, oversized };
   } catch {
     walNoop = undefined;
     walSizeLimit = undefined;
-    return { ok: false };
+    return { ok: false, journalSizeLimit };
   }
 };
 try {
@@ -641,6 +642,7 @@ type WorkerWalObservation =
     }
   | {
       readonly ok: false;
+      readonly journalSizeLimit?: number | undefined;
     };
 
 interface WalObservationCarrier {
@@ -2430,6 +2432,8 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   let log = 0;
   let checkpointed = 0;
   let sizeLimit: number | undefined;
+  let refreshingSizeLimit = false;
+  let sizeLimitFailure: SqlError.SqlError | undefined;
   let lastWriterSizeLimitExceeded: boolean | null = null;
   let sampled = false;
   readers.onSnapshot(() => ({
@@ -2523,22 +2527,64 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     acknowledged = true;
     send({ type: "truncate", truncateId: truncate });
   };
+  const refreshSizeLimit = () => {
+    // The limit is connection-local. Recover it on the writer while admission is closed.
+    const refreshGeneration = generation;
+    refreshingSizeLimit = true;
+    sizeLimitFailure = undefined;
+    runFork(
+      query("PRAGMA journal_size_limit").pipe(
+        Effect.exit,
+        Effect.flatMap((reply) =>
+          Effect.sync(() => {
+            refreshingSizeLimit = false;
+            if (stopped) return;
+            if (generation !== refreshGeneration) {
+              request();
+              return;
+            }
+            const limit = Exit.isSuccess(reply)
+              ? readSafeSqliteInteger(reply.value[0]?.journal_size_limit)
+              : undefined;
+            if (limit === undefined) {
+              sizeLimitFailure = failed(
+                Exit.isFailure(reply) ? reply.cause : new Error("SQLite returned an invalid limit"),
+                "Failed to read the SQLite writer journal size limit",
+                "execute",
+              );
+              publish();
+              return;
+            }
+            sizeLimit = limit;
+            request();
+          }),
+        ),
+      ),
+    );
+  };
   const request = (force = false) => {
     if (stopped || active > 0 || inTransaction()) return;
     if (truncate !== undefined) {
       acknowledge();
       return;
     }
-    if (inFlight !== undefined) return;
+    if (inFlight !== undefined || refreshingSizeLimit) return;
     const urgent =
       force || uncertain || pressure || age.due() || (readerReleasePending && restartable());
     readerReleasePending = false;
     if (!urgent && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
+    if (uncertain && sizeLimit === undefined) {
+      refreshSizeLimit();
+      return;
+    }
     age.requested();
     inFlight = ++nextId;
     send({ type: "check", id: inFlight, generation, journalSizeLimit: sizeLimit, force: urgent });
   };
   const applyWalObservation = (wal: WorkerWalObservation | undefined) => {
+    // A file size error can leave the limit known. A missing limit disqualifies older checks.
+    const walLimit = readSafeSqliteInteger(wal?.journalSizeLimit);
+    sizeLimit = walLimit;
     if (wal?.ok !== true) {
       lastWriterSizeLimitExceeded = null;
       uncertain = true;
@@ -2546,7 +2592,6 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     }
     const nextLog = readSafeSqliteInteger(wal.log);
     const nextCheckpointed = readSafeSqliteInteger(wal.checkpointed);
-    const walLimit = readSafeSqliteInteger(wal.journalSizeLimit);
     const oversizedValid =
       walLimit !== undefined &&
       (walLimit >= 0 ? typeof wal.oversized === "boolean" : wal.oversized === null);
@@ -2562,7 +2607,6 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     }
     log = Math.max(0, nextLog);
     checkpointed = Math.max(0, nextCheckpointed);
-    sizeLimit = walLimit;
     lastWriterSizeLimitExceeded = walLimit >= 0 ? wal.oversized : null;
     sampled = true;
     pressure = log >= CHECKPOINT_BACKPRESSURE_FRAMES || wal.oversized === true;
@@ -2570,18 +2614,19 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   };
   const observeFallback = Effect.gen(function* () {
     if (stopped || inTransaction()) return;
+    sizeLimit = undefined;
     const [state] = yield* query("PRAGMA wal_checkpoint(NOOP)");
     const [limit] = yield* query("PRAGMA journal_size_limit");
     const nextLog = readSafeSqliteInteger(state?.log);
     const nextCheckpointed = readSafeSqliteInteger(state?.checkpointed);
     const walLimit = readSafeSqliteInteger(limit?.journal_size_limit);
+    sizeLimit = walLimit;
     if (nextLog === undefined || nextCheckpointed === undefined || walLimit === undefined) {
       lastWriterSizeLimitExceeded = null;
       uncertain = true;
     } else {
       log = Math.max(0, nextLog);
       checkpointed = Math.max(0, nextCheckpointed);
-      sizeLimit = walLimit;
       // A failed size observation stays uncertain through the catchCause below.
       const oversized =
         walLimit >= 0
@@ -2632,11 +2677,19 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       acknowledge();
     } else if (message.type === "checkpoint") {
       const completed = truncate !== undefined && state.truncateId === truncate;
+      const current = state.generation === generation;
+      const answersCheck = inFlight !== undefined && state.id === inFlight;
       if (completed) {
         truncate = undefined;
         acknowledged = false;
       }
-      if ((completed || state.generation === generation) && active === 0 && !inTransaction()) {
+      // After an observation failure, only a check sent for the current limit can reopen admission.
+      const writerIdle =
+        (completed || current) &&
+        active === 0 &&
+        !inTransaction() &&
+        (!uncertain || (current && answersCheck && sizeLimit !== undefined));
+      if (writerIdle) {
         const nextLog = readSafeSqliteInteger(state.log);
         const nextCheckpointed = readSafeSqliteInteger(state.checkpointed);
         if (
@@ -2651,7 +2704,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
           uncertain = false;
         }
       }
-      if (state.id === inFlight) inFlight = undefined;
+      if (answersCheck) inFlight = undefined;
       // A reply sent while a reset is pending repeats an older attempt.
       if (truncate === undefined) {
         readers.outside.sample({
@@ -2659,13 +2712,13 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
           checkpointedFrames: Number(state.checkpointed),
           blocked: state.blocked === true,
           attempted: state.attempted === true,
-          writerIdle:
-            (completed || state.generation === generation) && active === 0 && !inTransaction(),
+          writerIdle,
         });
       }
       publish();
-      const stale = !completed && (state.generation !== generation || age.due());
-      if (stale || readerReleasePending) request(stale && restartable());
+      const stale = !completed && (!current || age.due());
+      if (stale || readerReleasePending || (completed && uncertain))
+        request(stale && restartable());
     }
   });
   yield* Effect.addFinalizer(() =>
@@ -2688,10 +2741,15 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   });
   const wait = Effect.callback<void, SqlError.SqlError>((resume) => {
     const ready = () => {
-      if (fallbackFailure !== undefined) {
+      const failure =
+        fallbackFailure ??
+        (!stopped && uncertain && sizeLimit === undefined && !inTransaction()
+          ? sizeLimitFailure
+          : undefined);
+      if (failure !== undefined) {
         listeners.delete(ready);
         worker.unref();
-        resume(Effect.fail(fallbackFailure));
+        resume(Effect.fail(failure));
         return;
       }
       if (

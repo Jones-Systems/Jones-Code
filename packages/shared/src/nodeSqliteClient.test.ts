@@ -238,8 +238,17 @@ __walSqlite.prepare = function (sql, ...args) {
     Atomics.add(__walControl, 2, 1);
     const get = statement.get.bind(statement);
     statement.get = (...params) => {
-      if (Atomics.load(__walControl, 0) === 3) return { journal_size_limit: Number.NaN };
+      if (Atomics.load(__walControl, 0) === 7 || Atomics.compareExchange(__walControl, 0, 3, 0) === 3) {
+        return { journal_size_limit: Number.NaN };
+      }
       return get(...params);
+    };
+    const iterate = statement.iterate.bind(statement);
+    statement.iterate = (...params) => {
+      if (Atomics.load(__walControl, 0) === 7) {
+        throw new Error("synthetic journal size limit query failure");
+      }
+      return iterate(...params);
     };
   }
   return statement;
@@ -249,7 +258,9 @@ __walFs.statSync = function (target, ...args) {
   if (target === __walFilename) {
     Atomics.add(__walControl, 3, 1);
     const mode = Atomics.load(__walControl, 0);
-    if (mode === 1) throw Object.assign(new Error("synthetic EACCES"), { code: "EACCES" });
+    if (mode === 1 || Atomics.compareExchange(__walControl, 0, 6, 0) === 6) {
+      throw Object.assign(new Error("synthetic EACCES"), { code: "EACCES" });
+    }
     if (mode === 5) throw Object.assign(new Error("synthetic ENOENT"), { code: "ENOENT" });
   }
   return Reflect.apply(__walStatSync, this, [target, ...args]);
@@ -2707,12 +2718,16 @@ const withWalObservationControl = <A, E, R>(use: (control: Int32Array) => Effect
 const holdCheckpointMessages = (checkpoint: NodeWorkerThreads.Worker) => {
   const send = checkpoint.postMessage.bind(checkpoint);
   const queued: Array<Parameters<typeof checkpoint.postMessage>> = [];
+  const check = Promise.withResolvers<{ id: number; journalSizeLimit?: number; force?: boolean }>();
   let released = false;
   const spy = vi.spyOn(checkpoint, "postMessage").mockImplementation((...args) => {
     queued.push(args);
+    const [message] = args;
+    if (message?.type === "check" && typeof message.id === "number") check.resolve(message);
   });
   return {
     queued,
+    firstCheck: Effect.promise(() => check.promise),
     release() {
       if (released) return;
       released = true;
@@ -2955,6 +2970,104 @@ it.effect(
     ),
 );
 
+it.effect.each(["WAL stat fails", "the second batch group cannot be cloned"] as const)(
+  "keeps writers behind the live journal size limit when %s",
+  (failure) =>
+    withWalObservationControl((control) =>
+      withFileClient(
+        (sql, filename) =>
+          Effect.gen(function* () {
+            yield* sql`PRAGMA journal_mode = WAL`;
+            yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+            yield* sql`PRAGMA journal_size_limit = 16777216`;
+            yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+            const writer = startedWorkers.findLast(
+              (worker) => !checkpointWorkers.includes(worker),
+            )!;
+            const checkpoint = checkpointWorkers.at(-1)!;
+            const pinned = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const reader = yield* Effect.forkChild(
+              sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    yield* countEntries(sql);
+                    yield* Deferred.succeed(pinned, undefined);
+                    yield* Deferred.await(release);
+                  }),
+                )
+                .pipe(SqliteClient.readOnly, withReadPriority("background")),
+              { startImmediately: true },
+            );
+            yield* Deferred.await(pinned);
+            yield* sql`INSERT INTO entries VALUES (${"x".repeat(70_000)})`;
+            assert.isAbove(NodeFS.statSync(`${filename}-wal`).size, 12_000);
+
+            const hold = holdCheckpointMessages(checkpoint);
+            yield* Effect.gen(function* () {
+              if (failure === "WAL stat fails") {
+                Atomics.store(control, 0, 6);
+                yield* sql`PRAGMA journal_size_limit = 12000`;
+                assert.equal(Atomics.load(control, 0), 0, "the writer hit the one-shot stat fault");
+              } else {
+                const large = "y".repeat(70_000);
+                const exit = yield* Effect.scoped(
+                  Effect.flatMap(sql.reserve, (connection) =>
+                    connection.executeBatch!([
+                      ["PRAGMA journal_size_limit = 12000", []],
+                      ["INSERT INTO entries VALUES (?)", [large]],
+                      ["INSERT INTO entries VALUES (? || ?)", [large, Symbol("uncloneable")]],
+                    ]),
+                  ),
+                ).pipe(Effect.exit);
+                assert(Exit.isFailure(exit));
+                assert.include(Cause.pretty(exit.cause), "could not be cloned");
+              }
+
+              const check = yield* hold.firstCheck;
+              assert.equal(check.journalSizeLimit, 12_000);
+              assert.equal(check.force, true);
+              using posts = vi.spyOn(writer, "postMessage");
+              const waiter = yield* Effect.forkChild(
+                sql`INSERT INTO entries VALUES ('after-pin')`,
+                {
+                  startImmediately: true,
+                },
+              );
+              const blocked = yield* Effect.callback<boolean>((resume) => {
+                const onMessage = (reply: { type?: unknown; id?: unknown; blocked?: unknown }) => {
+                  if (reply?.type === "checkpoint" && reply.id === check.id) {
+                    resume(Effect.succeed(reply.blocked === true));
+                  }
+                };
+                checkpoint.on("message", onMessage);
+                hold.release();
+                return Effect.sync(() => {
+                  checkpoint.off("message", onMessage);
+                });
+              });
+              assert.isTrue(blocked, "the actual checkpoint must respect the lower limit");
+              yield* eventLoopTurn;
+              assert.lengthOf(posts.mock.calls, 0, "the queued write must wait for the pin");
+              yield* Deferred.succeed(release, undefined);
+              yield* Fiber.join(reader);
+              yield* Fiber.join(waiter);
+              assert.equal(yield* countEntries(sql), failure === "WAL stat fails" ? 2 : 3);
+            }).pipe(
+              Effect.ensuring(Deferred.succeed(release, undefined)),
+              Effect.ensuring(Effect.sync(hold.release)),
+            );
+          }),
+        {
+          writerWorker: true,
+          checkpointWorker: true,
+          readerPool: readerPoolOptions(2),
+          readerFailureMode: "fail",
+        },
+      ),
+    ),
+);
+
 it.effect(
   "fails closed on piggybacked WAL statSync errors, invalid pragmas, and omitted observations, while allowing ENOENT",
   () =>
@@ -3003,26 +3116,20 @@ it.effect(
 
               // Non-ENOENT statSync error, invalid pragma integers, and omitted WAL all fail closed.
               for (const [label, mode, expectWal] of [
-                ["stat-eacces", 1, { ok: false }],
-                ["invalid-noop", 2, { ok: false }],
+                ["stat-eacces", 1, { ok: false, journalSizeLimit: 16_777_216 }],
+                ["invalid-noop", 2, { ok: false, journalSizeLimit: 16_777_216 }],
                 ["invalid-limit", 3, { ok: false }],
                 ["omitted-wal", 4, undefined],
               ] as const) {
                 const hold = holdCheckpointMessages(checkpoint);
                 Atomics.store(control, 0, mode);
                 yield* Effect.gen(function* () {
+                  const writeReply = replies.length;
                   yield* sql`INSERT INTO entries VALUES (${label})`;
-                  assert.deepEqual(replies.at(-1)?.wal, expectWal, label);
-                  assert.isTrue(
-                    hold.queued.some(
-                      ([msg]) =>
-                        typeof msg === "object" &&
-                        msg !== null &&
-                        msg.type === "check" &&
-                        msg.force === true,
-                    ),
-                    `${label}: expected urgent checkpoint check`,
-                  );
+                  assert.deepEqual(replies[writeReply]?.wal, expectWal, label);
+                  const check = yield* hold.firstCheck;
+                  assert.equal(check.force, true, `${label}: expected urgent checkpoint check`);
+                  assert.equal(check.journalSizeLimit, 16_777_216, label);
                   const blockedWrite = yield* Effect.forkChild(
                     sql`INSERT INTO entries VALUES (${`after-${label}`})`,
                     { startImmediately: true },
@@ -3049,6 +3156,26 @@ it.effect(
                 );
               }
 
+              {
+                const hold = holdCheckpointMessages(checkpoint);
+                Atomics.store(control, 0, 7);
+                yield* Effect.gen(function* () {
+                  yield* sql`INSERT INTO entries VALUES ('unreadable-limit')`;
+                  const failure = yield* sql`INSERT INTO entries VALUES ('must-not-run')`.pipe(
+                    Effect.flip,
+                  );
+                  assert.equal(failure._tag, "SqlError");
+                  assert.isEmpty(hold.queued, "no checkpoint may use the old limit");
+                }).pipe(
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      Atomics.store(control, 0, 0);
+                      hold.release();
+                    }),
+                  ),
+                );
+              }
+
               // Normal piggybacked observation works again once faults clear.
               yield* sql`INSERT INTO entries VALUES ('recovered')`;
               assert.deepInclude(replies.at(-1)?.wal, {
@@ -3056,6 +3183,10 @@ it.effect(
                 journalSizeLimit: 16_777_216,
                 oversized: false,
               });
+              assert.deepEqual(
+                yield* sql`SELECT COUNT(*) FROM entries WHERE name = 'must-not-run'`.values,
+                [[0]],
+              );
             }).pipe(Effect.ensuring(Effect.sync(() => writer.off("message", recordReply))));
           }),
         {
@@ -3323,8 +3454,9 @@ it.effect(
               ).pipe(Effect.exit);
               assert.isTrue(Exit.isFailure(exit));
               assert.isTrue(threwOnGroup2);
+              const check = yield* hold.firstCheck;
               assert.isTrue(
-                hasUrgentCheck(hold.queued),
+                check.force === true,
                 "failed group 2 must clear group 1 WAL observation and fail closed",
               );
               postSpy.mockRestore();
