@@ -234,17 +234,18 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     key: string,
     operation: Effect.Effect<void, E>,
   ) {
-    const result = yield* Effect.result(operation);
-    if (
-      leaveToWait &&
-      result._tag === "Failure" &&
-      isWriterRetirementPending(result.failure) &&
-      !retirement.passed.has(key)
-    ) {
-      retirement.passed.add(key);
-      return yield* result.failure;
-    }
-    yield* awaitRetirementForAdmission(Effect.fromResult(result), deadline, revalidateReplacement);
+    yield* awaitRetirementForAdmission(
+      operation,
+      deadline,
+      revalidateReplacement,
+      leaveToWait && !retirement.passed.has(key),
+    ).pipe(
+      Effect.tapError((failure) =>
+        Effect.sync(() => {
+          if (isWriterRetirementPending(failure)) retirement.passed.add(key);
+        }),
+      ),
+    );
   });
   const events: Array<OrchestrationV2DomainEvent> = [];
   const previousWorkspaceSession =

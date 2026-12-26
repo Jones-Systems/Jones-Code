@@ -45,7 +45,7 @@ const sourceGeneration = "previous-account-generation";
 export function registerRetirementLeaseTests<E extends Error>(
   makeHarness: (input: Input) => Harness<E>,
 ) {
-  const makeThreads = Effect.fnUntraced(function* (ownWorktree: boolean) {
+  const makeThreads = Effect.fnUntraced(function* (ownWorktree: boolean, threadWait = Effect.void) {
     const fileSystem = yield* FileSystem.FileSystem;
     const folder = yield* fileSystem.makeTempDirectoryScoped({ prefix: "retirement-lease-" });
     const workspace = { workspaceRoot: folder, ...(ownWorktree ? { worktreePath: folder } : {}) };
@@ -68,6 +68,7 @@ export function registerRetirementLeaseTests<E extends Error>(
         }),
       manager: {
         detach,
+        awaitThreadRetirement: () => threadWait,
         captureThreadRetirement: (binding) =>
           Effect.succeed({
             binding,
@@ -173,6 +174,29 @@ export function registerRetirementLeaseTests<E extends Error>(
         // Leaving the lease never releases the old session a second time.
         expect(detach).toHaveBeenCalledTimes(1);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a second initial wait after reacquiring the lease uses the original deadline", () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const threadWait = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Effect.sleep("2 seconds")),
+      );
+      const { waiting, observed, proof, detach } = yield* makeThreads(false, threadWait);
+      const first = yield* waiting.startWithRetry.pipe(Effect.forkChild);
+      yield* eventually(() => expect(observed).toHaveBeenCalled());
+      yield* TestClock.adjust("109 seconds");
+      yield* Deferred.succeed(proof, undefined);
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust("2 seconds");
+      yield* Fiber.join(first);
+      expect(latestRun(waiting)?.status).toBe("failed");
+      expect(waiting.projection().turnItems.at(-1)?.title).toBe(
+        "Previous provider is still releasing this conversation",
+      );
+      expect(waiting.open).not.toHaveBeenCalled();
+      expect(detach).toHaveBeenCalledTimes(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("a wait inside a shared worktree ends within the budget and frees the worktree", () =>

@@ -24,10 +24,11 @@ export class WriterRetirementPendingError extends Schema.TaggedError<WriterRetir
 
 export class WriterRetirementWaitExpiredError extends Schema.TaggedError<WriterRetirementWaitExpiredError>()(
   "WriterRetirementWaitExpiredError",
-  { providerSessionId: ProviderSessionId },
+  { providerSessionId: Schema.optional(ProviderSessionId) },
 ) {
   override get message(): string {
-    return `The previous provider session ${this.providerSessionId} is still releasing this conversation. Retirement proof was not observed within ${RETIREMENT_ADMISSION_BUDGET_MS / 1_000} seconds. Please retry.`;
+    const session = this.providerSessionId === undefined ? "" : ` ${this.providerSessionId}`;
+    return `The previous provider session${session} is still releasing this conversation. Retirement proof was not observed within ${RETIREMENT_ADMISSION_BUDGET_MS / 1_000} seconds. Please retry.`;
   }
 }
 export const isWriterRetirementWaitExpired = Schema.is(WriterRetirementWaitExpiredError);
@@ -56,18 +57,26 @@ export const awaitWriterRetirements = Effect.fn("jones.awaitWriterRetirements")(
   records: ReadonlyArray<Retirement>,
   timeoutMs: number,
 ) {
-  yield* Effect.forEach(records, (record) => awaitWriterRetirement(record, timeoutMs), {
-    concurrency: 1,
-    discard: true,
-  }).pipe(
-    Effect.catchTags({
-      WriterRetirementPendingError: (pending) =>
+  // One lease-bound wait for the entire set. When the caller leaves its lease it
+  // rejoins these exact deferreds, including records it hasn't reached yet.
+  const first = records[0];
+  if (first === undefined) return;
+  let current = first;
+  const awaitCompletion = Effect.forEach(
+    records,
+    (record) => {
+      current = record;
+      return Deferred.await(record.completion);
+    },
+    { concurrency: 1, discard: true },
+  );
+  yield* awaitCompletion.pipe(
+    Effect.timeoutOrElse({
+      duration: timeoutMs,
+      orElse: () =>
         new WriterRetirementPendingError({
-          providerSessionId: pending.providerSessionId,
-          awaitCompletion: Effect.forEach(records, (record) => Deferred.await(record.completion), {
-            concurrency: 1,
-            discard: true,
-          }),
+          providerSessionId: current.providerSessionId,
+          awaitCompletion,
         }),
     }),
   );
@@ -93,22 +102,32 @@ export const awaitRetirementForAdmission = Effect.fn("jones.awaitRetirementForAd
     operation: Effect.Effect<void, E, R>,
     deadline: number,
     revalidate: Effect.Effect<void, E2, R2>,
+    leaveToWait = false,
   ) {
-    const result = yield* Effect.result(operation);
-    if (result._tag === "Success") return;
-    if (!isWriterRetirementPending(result.failure)) return yield* Effect.fail(result.failure);
+    // Start the clock before detach, the thread barrier or a writer's grace period.
+    // Only the caller is interrupted. The manager owns the detached retirement worker.
+    const initial = deadline - (yield* Clock.currentTimeMillis);
+    const expired = () => new WriterRetirementWaitExpiredError({});
+    if (initial <= 0) return yield* expired();
+    const result = yield* Effect.result(
+      operation.pipe(Effect.timeoutOrElse({ duration: initial, orElse: expired })),
+    );
+    if (result._tag === "Success") {
+      if ((yield* Clock.currentTimeMillis) >= deadline) return yield* expired();
+      return;
+    }
+    if (!isWriterRetirementPending(result.failure) || leaveToWait)
+      return yield* Effect.fail(result.failure);
     const pending = result.failure;
-    const remaining = Math.max(0, deadline - (yield* Clock.currentTimeMillis));
+    const remaining = deadline - (yield* Clock.currentTimeMillis);
+    const expiredPending = () =>
+      new WriterRetirementWaitExpiredError({ providerSessionId: pending.providerSessionId });
+    if (remaining <= 0) return yield* expiredPending();
     // Run cancellation/currentness must remain responsive even when native closure takes minutes.
     yield* Effect.raceFirst(
       pending.awaitCompletion,
       Effect.forever(Effect.sleep("1 second").pipe(Effect.andThen(revalidate))),
-    ).pipe(
-      Effect.timeoutOrElse({
-        duration: remaining,
-        orElse: () =>
-          new WriterRetirementWaitExpiredError({ providerSessionId: pending.providerSessionId }),
-      }),
-    );
+    ).pipe(Effect.timeoutOrElse({ duration: remaining, orElse: expiredPending }));
+    if ((yield* Clock.currentTimeMillis) >= deadline) return yield* expiredPending();
   },
 );
