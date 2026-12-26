@@ -8,13 +8,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { PreviewSavedDownload } from "@t3tools/contracts/jones/previewDownloads";
+import { PreviewSavedDownload } from "@t3tools/contracts/jones/previewDownloads";
 import { type PreviewEvent, PreviewTabId } from "@t3tools/contracts/preview";
-import type {
-  PreviewAutomationOperation,
-  PreviewAutomationResizeResult,
-  PreviewAutomationSnapshot,
-  PreviewAutomationSnapshotMetadata,
+import {
+  type PreviewAutomationOperation,
+  type PreviewAutomationResizeResult,
+  type PreviewAutomationSnapshot,
+  type PreviewAutomationSnapshotMetadata,
   PreviewAutomationStatus,
 } from "@t3tools/contracts/previewAutomation";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -32,6 +32,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
@@ -50,8 +51,13 @@ import {
 } from "../jones/previewDownloads/saveDownload.ts";
 import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
 import { makePrivateSignIn } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import { liveThreadsLayer } from "../mcp/McpToolAccess.testkit.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
+import { layerStandard } from "../mcp/toolkits/preview/handlers.ts";
+import { PreviewStandardToolkit } from "../mcp/toolkits/preview/tools.ts";
 import * as DesktopChannel from "./DesktopBrowserChannel.ts";
 import * as Manager from "./Manager.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
@@ -3256,7 +3262,7 @@ it.effect("a page's file picker goes to the controller and takes its uploaded fi
 );
 
 /** A controlling viewer on a real Chromium page; `click` presses and releases at a point. */
-const realSelectPage = (html: string) =>
+const realViewerPage = (html: string) =>
   Effect.gen(function* () {
     const chromiumBrowser = yield* Effect.acquireRelease(
       Effect.promise(() => chromium.launch({ headless: true })),
@@ -3281,14 +3287,14 @@ const realSelectPage = (html: string) =>
         Effect.map((items) => items.filter((item) => (item as { _tag: string })._tag === tag)),
       ) as Effect.Effect<Array<{ _tag: string; id: string; options?: unknown }>>;
     const evaluate = (expression: string) => Effect.promise(() => page.evaluate(expression));
-    return { page, viewer, click, output, evaluate };
+    return { page, viewer, tabId, click, output, evaluate };
   });
 
 it.live("a click on a native select offers its options to the viewer and takes its choice", () =>
   Effect.scoped(
     Effect.gen(function* () {
       // Chromium draws the select popup outside the page, so the screencast never shows it.
-      const { viewer, click, output, evaluate } = yield* realSelectPage(
+      const { viewer, click, output, evaluate } = yield* realViewerPage(
         `<select style="position: absolute; left: 40px; top: 60px; width: 200px; height: 30px">
           <option>One</option><option disabled>Two</option><option selected>Three</option>
           <option>${"a".repeat(149)}😀</option>
@@ -3339,7 +3345,7 @@ it.live("a select in a same-origin frame is offered where the viewer sees it", (
   Effect.scoped(
     Effect.gen(function* () {
       const frame = `<body style='margin: 0'><select style='position: absolute; left: 10px; top: 20px; width: 100px; height: 20px'><option>One</option><option selected>Two</option></select>`;
-      const { viewer, click, output, evaluate } = yield* realSelectPage(
+      const { viewer, click, output, evaluate } = yield* realViewerPage(
         `<iframe style="position: absolute; left: 20px; top: 30px; width: 300px; height: 200px; border: 5px solid; padding: 0; transform: scale(2); transform-origin: 0 0" srcdoc="${frame}"></iframe>
         <iframe sandbox style="position: absolute; left: 20px; top: 500px; width: 300px; height: 200px; border: 0" srcdoc="${frame}"></iframe>`,
       );
@@ -3365,7 +3371,7 @@ it.live("a select in a same-origin frame is offered where the viewer sees it", (
 it.live("a select that page handlers leave empty or unopenable offers no menu", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { click, output } = yield* realSelectPage(
+      const { click, output } = yield* realViewerPage(
         `<select id="emptied" style="position: absolute; left: 40px; top: 60px; width: 200px; height: 30px">
           <option>One</option><option>Two</option>
         </select>
@@ -5294,6 +5300,63 @@ describe("assertSeen", () => {
     refused();
   });
 });
+
+// Jones: exercise the same encoded tool results an agent uses, with a real browser download.
+const decodeStatus = Schema.decodeUnknownEffect(PreviewAutomationStatus);
+const decodeSavedDownload = Schema.decodeUnknownEffect(PreviewSavedDownload);
+
+it.live("the path from preview_save_download still holds the Chromium download after cleanup", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const bytes = Buffer.from([0, 255, 128, 13, 10, 42]);
+    const { saved, temporaryPath } = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const toolkit = yield* PreviewStandardToolkit.pipe(
+          Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
+        );
+        const { viewer, tabId, click } = yield* realViewerPage(
+          `<a style="position:fixed;inset:0" download="sample.bin"
+              href="data:application/octet-stream;base64,${bytes.toString("base64")}">Save</a>`,
+        );
+        yield* click(40, 40);
+        let offered = yield* Queue.take(viewer.output);
+        while (offered._tag !== "download") offered = yield* Queue.take(viewer.output);
+        yield* viewer.input({ type: "releaseControl" });
+        yield* invokeAs(scope, tabId)("snapshot");
+
+        const statuses = yield* toolkit
+          .handle("preview_status", { tabId })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const status = yield* decodeStatus(statuses.at(-1)?.encodedResult);
+        const download = status.downloads?.[0];
+        expect(download).toMatchObject({
+          id: offered.id,
+          state: "complete",
+          fileName: "sample.bin",
+        });
+        if (!download?.id || !download.path) throw new Error("Missing completed download");
+        const results = yield* toolkit
+          .handle("preview_save_download", { tabId, downloadId: download.id })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        const saved = yield* decodeSavedDownload(results.at(-1)?.encodedResult);
+        expect(saved).toMatchObject({ fileName: "sample.bin", sizeBytes: bytes.length });
+        yield* invokeAs(scope, tabId)("close");
+        return { saved, temporaryPath: download.path };
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
+            liveThreadsLayer,
+            ServerBrowser.layer,
+          ),
+        ),
+      ),
+    );
+    yield* Effect.scoped(Layer.build(ServerBrowser.layer));
+    expect(yield* fs.exists(temporaryPath)).toBe(false);
+    expect(Buffer.from(yield* fs.readFile(saved.path))).toEqual(bytes);
+  }).pipe(Effect.provide(dependencies)),
+);
 
 // Jones: saved downloads. They need this file's fake browser.
 const fakeDownload = (fileName: string, content: string, failure: Promise<string | null>) => {
