@@ -293,6 +293,8 @@ describe("DesktopSuperwhisperService", () => {
     yield* settle;
     const pending = yield* service.listPendingDeliveries;
     assert.lengthOf(pending, 1);
+    const [delivery] = pending;
+    if (!delivery) return yield* Effect.die("Expected the first capture's delivery");
 
     stallNextRead = true;
     const second = yield* service.arm({ target: draft("second") }).pipe(Effect.forkChild);
@@ -302,7 +304,7 @@ describe("DesktopSuperwhisperService", () => {
 
     const { activeArms } = yield* service.getStatus;
     assert.lengthOf(activeArms, 2);
-    assert.include(activeArms[0], { state: "delivering", deliveryId: pending[0]?.deliveryId });
+    assert.include(activeArms[0], { state: "delivering", deliveryId: delivery.deliveryId });
     assert.deepEqual(activeArms[1], started.arm);
     assert.deepEqual(yield* service.listPendingDeliveries, pending);
     assert.isTrue((yield* service.cancel({ armId: started.arm.armId })).cancelled);
