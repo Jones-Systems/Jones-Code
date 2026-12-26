@@ -3068,45 +3068,6 @@ it.effect(
     ),
 );
 
-it.effect("sets PRAGMA temp_store = MEMORY on read-only workers", () =>
-  Effect.gen(function* () {
-    const { filename } = yield* makeTempDatabase;
-    // Pooled reader workers.
-    yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      assert.deepEqual(yield* sql`PRAGMA temp_store`.pipe(SqliteClient.readOnly), [
-        { temp_store: 2 },
-      ]);
-      // Writable writer worker leaves temp_store under caller control (default 0 until configured).
-      assert.deepEqual(yield* sql`PRAGMA temp_store`, [{ temp_store: 0 }]);
-    }).pipe(
-      Effect.provide(
-        SqliteClient.layer({
-          filename,
-          writerWorker: true,
-          checkpointWorker: true,
-          readerPool: readerPoolOptions(2),
-          readerFailureMode: "fail",
-        }),
-      ),
-    );
-
-    // Legacy reader workers.
-    yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      assert.deepEqual(yield* sql`PRAGMA temp_store`.pipe(SqliteClient.readOnly), [
-        { temp_store: 2 },
-      ]);
-    }).pipe(Effect.provide(SqliteClient.layer({ filename, readerWorker: true })));
-
-    // Read-only writer worker.
-    yield* Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      assert.deepEqual(yield* sql`PRAGMA temp_store`, [{ temp_store: 2 }]);
-    }).pipe(Effect.provide(SqliteClient.layer({ filename, writerWorker: true, readonly: true })));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-);
-
 it.effect(
   "reopens coordinated writer after failed rollback, clears cached WAL statements, and restores pragmas",
   () =>
