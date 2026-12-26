@@ -84,6 +84,84 @@ const observed = (
   },
 });
 
+it.each(["observed", "fallback"] as const)(
+  "tracks an approval once across observed and fallback reads (first read: %s)",
+  (firstRead) => {
+    const held = { ...check("CI", "action-required"), url: run(1) };
+    const green = check("lint", "success");
+    const other = { ...held, url: run(2) };
+    const checks = [green, held, { ...held }];
+    const first = evaluatePullRequestWatch(
+      watch(),
+      firstRead === "observed" ? observed(checks) : detail({ checks }),
+      [],
+    );
+    assert.deepEqual(first.changes, [{ kind: "checks-awaiting-approval", checks: [held] }]);
+    assert.deepEqual(first.next.failedChecks, []);
+    assert.deepEqual(first.next.awaitingApproval, [`${run(1)}/`]);
+
+    const omitted = evaluatePullRequestWatch(first.next, observed([green]), []);
+    assert.deepEqual(omitted.changes, []);
+    assert.isFalse(omitted.next.passed);
+    assert.deepEqual(omitted.next.awaitingApproval, first.next.awaitingApproval);
+
+    const again = evaluatePullRequestWatch(
+      omitted.next,
+      firstRead === "observed" ? detail({ checks }) : observed(checks),
+      [],
+    );
+    assert.deepEqual(again.changes, []);
+    const another = evaluatePullRequestWatch(
+      again.next,
+      observed([...checks, other, { ...other }], { enumerationComplete: false }),
+      [],
+    );
+    assert.deepEqual(another.changes, [{ kind: "checks-awaiting-approval", checks: [other] }]);
+
+    const approved = observed([
+      green,
+      { ...check("test", "success"), url: `${run(1)}/job/10` },
+      { ...check("build", "success"), url: `${run(2)}/job/20` },
+    ]);
+    const finished = evaluatePullRequestWatch(another.next, approved, []);
+    assert.deepEqual(finished.next.awaitingApproval, []);
+    assert.deepEqual(finished.changes, [
+      {
+        kind: "checks-passed",
+        count: 3,
+        required: false,
+        observed: { successful: 3, skipped: 0, neutral: 0 },
+      },
+    ]);
+    assert.deepEqual(evaluatePullRequestWatch(finished.next, approved, []).changes, []);
+  },
+);
+
+it("reports a known passing gate and lists each advisory approval once", () => {
+  const gate = { ...check("Check", "success"), required: true };
+  const held = { ...check("deploy", "action-required"), url: `${run(1)}/job/10` };
+  const report = evaluatePullRequestWatch(
+    watch(),
+    observed([gate, held, { ...held }], {
+      requiredSetKnown: true,
+      requiredState: "success",
+      requiredChecks: [gate.name],
+    }),
+    [],
+  );
+  assert.deepEqual(report.changes, [
+    {
+      kind: "checks-passed",
+      count: 1,
+      required: true,
+      observed: { successful: 1, skipped: 0, neutral: 0 },
+    },
+    { kind: "checks-awaiting-approval", checks: [held] },
+  ]);
+  assert.deepEqual(report.next.failedChecks, []);
+  assert.deepEqual(report.next.passedChecks, [gate.name]);
+});
+
 it("does not announce visible required successes while the bound aggregator is missing", () => {
   const current = observed([{ ...check("classifier", "success"), required: true }], {
     workflowState: "pending",

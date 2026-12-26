@@ -23,9 +23,11 @@ type VideoSizeState = VideoSize | "loading" | "unknown" | "unsupported";
 interface Target {
   readonly access: DeviceHubAccess;
   readonly deviceId: string;
+  /** Mints a fresh media ticket, or null when it cannot. Part of the atom key: keep it stable. */
+  readonly renewAccess: (signal: AbortSignal) => Promise<DeviceHubAccess | null>;
 }
 
-async function requestVideoSize({ access, deviceId }: Target, init: RequestInit) {
+async function requestVideoSize(access: DeviceHubAccess, deviceId: string, init: RequestInit) {
   const response = await fetch(
     withDeviceHubQuery(
       `${access.httpBase}/vendor/serve-sim/helper/${encodeURIComponent(deviceId)}/stream-settings`,
@@ -44,12 +46,40 @@ async function requestVideoSize({ access, deviceId }: Target, init: RequestInit)
   return { status: response.status, size };
 }
 
+/**
+ * Reads and saves share one ticket while Tools is mounted. A media ticket lasts five minutes, so a
+ * 401 renews it and tries once more. `denied` says the hub refused a ticket it should accept.
+ */
+const videoSizeRequestAtom = Atom.family((target: Target) =>
+  Atom.make(() => {
+    let access = target.access;
+    let renewal: Promise<DeviceHubAccess | null> | undefined;
+    const renew = async () => {
+      const next = await target.renewAccess(AbortSignal.timeout(10000)).catch(() => null);
+      if (next !== null) access = next;
+      renewal = undefined;
+      return next;
+    };
+    return async (init: () => RequestInit) => {
+      const used = access;
+      const first = await requestVideoSize(used, target.deviceId, init());
+      if (first.status !== 401) return { ...first, denied: first.status === 403 };
+      // Another request may have renewed the ticket while this one was out.
+      const renewed = access === used ? await (renewal ??= renew()) : access;
+      if (renewed === null) return { ...first, denied: false };
+      const second = await requestVideoSize(renewed, target.deviceId, init());
+      return { ...second, denied: second.status === 401 || second.status === 403 };
+    };
+  }).pipe(Atom.withLabel(`simulator-video-size-request:${target.deviceId}`)),
+);
+
 type Selection = { readonly size: VideoSizeState; readonly saving: boolean };
 
 /** Other viewers can change the size. Keep one read in flight while Tools is mounted. */
 const videoSizeAtom = Atom.family((target: Target) =>
   Atom.writable<Selection, Selection>(
     (get) => {
+      const request = get(videoSizeRequestAtom(target));
       const controller = new AbortController();
       let timer: ReturnType<typeof setTimeout> | undefined;
       get.addFinalizer(() => {
@@ -61,16 +91,16 @@ const videoSizeAtom = Atom.family((target: Target) =>
       const read = async () => {
         const before = current();
         if (!before.saving) {
-          const result = await requestVideoSize(target, {
+          const result = await request(() => ({
             signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-          }).catch(() => null);
+          })).catch(() => null);
           if (controller.signal.aborted) return;
           // A save may have started and finished since this read left.
           if (current() === before) {
             const size = result?.size ?? (result?.status === 404 ? "unsupported" : null);
             if (size !== null && size !== before.size) get.setSelf({ size, saving: false });
             else if (before.size === "loading") get.setSelf({ size: "unknown", saving: false });
-            if (size === "unsupported" || result?.status === 401 || result?.status === 403) return;
+            if (size === "unsupported" || result?.denied) return;
           }
         }
         timer = setTimeout(() => void read(), 3000);
@@ -83,9 +113,11 @@ const videoSizeAtom = Atom.family((target: Target) =>
 );
 
 export function SimulatorVideoSize(props: Target & { readonly environmentId: EnvironmentId }) {
-  const { access, deviceId, environmentId } = props;
+  const { access, deviceId, environmentId, renewAccess } = props;
   const gt = useGT();
-  const atom = videoSizeAtom({ access, deviceId });
+  const target = { access, deviceId, renewAccess };
+  const atom = videoSizeAtom(target);
+  const request = useAtomValue(videoSizeRequestAtom(target));
   const { size, saving } = useAtomValue(atom);
   const setSize = useAtomSet(atom);
   const label = gt`Video size`;
@@ -93,11 +125,11 @@ export function SimulatorVideoSize(props: Target & { readonly environmentId: Env
 
   const save = async (next: VideoSize) => {
     setSize({ size, saving: true });
-    const result = await requestVideoSize(props, {
+    const result = await request(() => ({
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ maxDimension: MAX_DIMENSION[next] }),
-    }).catch(() => null);
+    })).catch(() => null);
     setSize({ size: result?.size ?? size, saving: false });
     if (result?.size) return;
     if (result?.status === 401) refreshDeviceHubAccess(environmentId);

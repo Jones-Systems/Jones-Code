@@ -32,6 +32,18 @@ const keybindings: ServerConfigIssue = {
   kind: "keybindings.malformed-config",
   message: "bad keybindings",
 };
+const watchUnavailable: ServerConfigIssue = {
+  kind: "pull-request-watch.unavailable",
+  message: "The pull request watcher could not recover after repeated restarts.",
+};
+
+const settingsPatched = (
+  settingsIssues: ReadonlyArray<ServerConfigIssue>,
+): ServerConfigStreamEvent => ({
+  version: 1,
+  type: "settingsPatched",
+  payload: { set: {}, settingsIssues },
+});
 
 const settingsUpdated = (settingsIssues?: ReadonlyArray<ServerConfigIssue>) =>
   ({
@@ -83,6 +95,24 @@ const show = (...environments: ReadonlyArray<ReturnType<typeof environment>>) =>
   );
 
 describe("SettingsFileHealthNotice", () => {
+  it("shows the affected environment's watcher outage until a patch clears it", () => {
+    const laptop = environment("laptop", "Laptop", [malformed]);
+    const desktop = environment("desktop", "Desktop");
+    desktop.receive(settingsPatched([watchUnavailable]));
+    show(laptop, desktop);
+
+    expect(container.textContent).toContain(`Desktop${watchUnavailable.message}`);
+    expect(container.textContent).not.toContain("The settings file on Desktop cannot be used");
+    expect(container.textContent).toContain("The settings file on Laptop cannot be used");
+
+    desktop.receive(settingsPatched([]));
+    show(laptop, desktop);
+
+    expect(container.textContent).not.toContain(watchUnavailable.message);
+    expect(container.textContent).not.toContain("Desktop");
+    expect(container.textContent).toContain(malformed.message);
+  });
+
   it("names the environment whose settings file cannot be used, and only that one", () => {
     show(
       environment("laptop", "Laptop", [keybindings, malformed]),

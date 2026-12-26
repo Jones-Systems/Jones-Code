@@ -35,7 +35,10 @@ export function startsAwaitingChecks(
 }
 
 const failedCheck = (check: PullRequestCheck) =>
-  check.status === "failure" || check.status === "cancelled" || check.status === "action-required";
+  check.status === "failure" || check.status === "cancelled";
+// A held check waits for a maintainer: it has no result yet, but nothing of it is running either.
+const heldCheck = (check: PullRequestCheck) => check.status === "action-required";
+const unresolvedCheck = (check: PullRequestCheck) => check.status === "pending" || heldCheck(check);
 
 // Old watches and GraphQL fallbacks have names only. Resolve a name in either direction only
 // when it points to a single key. A partial read cannot choose between same-named suites.
@@ -99,6 +102,8 @@ export function evaluateObservedChecks(input: {
   readonly passed: boolean;
   readonly passedChecks: ReadonlyArray<string>;
   readonly owedChecks: ReadonlyArray<string>;
+  /** Whether an approval is still awaited, including one this read left out. */
+  readonly awaitingApproval?: boolean;
   /** The watch's first read of the head it started on. */
   readonly baseline?: boolean;
   /** See `baselineIsNews`; read only for a baseline. */
@@ -106,6 +111,9 @@ export function evaluateObservedChecks(input: {
 }) {
   const state = classifyCheckObservation(input.headSha, input.checks, input.observation);
   const checks = state.sameHead ? input.checks : [];
+  const awaitingApproval = input.awaitingApproval === true || checks.some(heldCheck);
+  // A bound required gate can pass while an approval is awaited. Without one, every check counts.
+  const ready = state.ready && (state.required || !awaitingApproval);
   const { previousKey, watchKey } = watchIdentities(
     checks,
     state.complete ? [] : [...input.failedChecks, ...input.passedChecks],
@@ -117,7 +125,7 @@ export function evaluateObservedChecks(input: {
   // Only an observed result can contradict a prior one during a partial read.
   const visible = new Set(checks.map(watchKey));
   const unfinished = new Set(
-    checks.filter((check) => check.status === "pending" || failedCheck(check)).map(watchKey),
+    checks.filter((check) => unresolvedCheck(check) || failedCheck(check)).map(watchKey),
   );
   const failedChecks = state.complete
     ? failures.map(watchKey)
@@ -126,7 +134,7 @@ export function evaluateObservedChecks(input: {
   const passedChecks = [...visible].filter((key) => !unfinished.has(key));
   const grew = passedChecks.some((key) => !previousPasses.has(key));
   const pass: ObservedPass | undefined =
-    state.ready && (!input.passed || grew)
+    ready && (!input.passed || grew)
       ? {
           kind: "checks-passed",
           count: state.required ? state.gate.length : passedChecks.length,
@@ -143,20 +151,22 @@ export function evaluateObservedChecks(input: {
     state.complete &&
     (input.observation.workflowState === "pending" ||
       input.checks.some((check) => check.status === "pending"));
-  // Nothing left to run: only then can a failed gate be called finished.
-  const quiet = settled && !input.checks.some((check) => check.status === "pending");
+  const idle = settled && !input.checks.some((check) => check.status === "pending");
+  // Nothing left to run or approve: only then can a failed gate be called finished.
+  const quiet = idle && !awaitingApproval;
+  const heldApart = idle && !state.required && awaitingApproval && failures.length === 0;
   const baseline = input.baseline === true;
   const changes: Array<ObservedChange> = [];
   if (newlyFailed.length > 0 && (!baseline || input.baselineIsNews === true)) {
     changes.push({ kind: "checks-failed", failed: newlyFailed });
   }
   // A gate that had already passed while optional checks still ran is not news at the start.
-  if (pass !== undefined && (!baseline || (input.baselineIsNews === true && quiet))) {
+  if (pass !== undefined && (!baseline || (input.baselineIsNews === true && idle))) {
     changes.push(pass);
   }
   let owedChecks = settled ? [] : input.owedChecks;
   // A partial read can omit a failure that still stands, so the kept keys decide, not the rows.
-  if (failedChecks.length > 0 && !state.ready) {
+  if (failedChecks.length > 0 && !ready) {
     // A failure seen while other checks still run, or a failed check that ran again, owes one
     // wake once every check has finished: the first failure wake came before the full result.
     // A partial read drops only the failures it saw change, and no later read shows that again.
@@ -180,12 +190,14 @@ export function evaluateObservedChecks(input: {
     newlyFailed,
     pass,
     failedChecks,
-    passed: state.ready ? true : settled || pending ? false : input.passed,
-    passedChecks: state.ready
-      ? passedChecks
-      : settled || pending
-        ? []
-        : [...previousPasses].filter((key) => !unfinished.has(key)),
+    passed: ready ? true : settled || pending ? false : input.passed,
+    // What passed beside a hold stays known, so a fallback read does not announce it as new.
+    passedChecks:
+      ready || heldApart
+        ? passedChecks
+        : settled || pending
+          ? []
+          : [...previousPasses].filter((key) => !unfinished.has(key)),
     owedChecks,
     // Jobs appear as they become ready, so a running workflow can briefly show none pending.
     running: state.complete && input.observation.workflowState === "pending",
@@ -216,6 +228,6 @@ export function classifyCheckObservation(
         ? observation.requiredState === "success" && gate.length > 0
         : observation.workflowState === "complete" &&
           successful > 0 &&
-          checks.every((check) => check.status !== "pending" && !failedCheck(check))),
+          checks.every((check) => !unresolvedCheck(check) && !failedCheck(check))),
   };
 }
