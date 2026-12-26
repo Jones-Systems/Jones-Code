@@ -6101,7 +6101,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const threadId of threadIds) {
       const resumedThread = yield* Effect.gen(function* () {
         if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
-        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+        yield* threadDispatch.withLock(
+          threadId,
+          startNextQueuedRun(threadId, { latestRunEnded: true }),
+        );
         return true;
       }).pipe(
         Effect.catch((cause) =>
@@ -26314,7 +26317,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       yield* mapDispatchError(command)(
         startNextQueuedRun(command.threadId, {
-          userStarted: command.type !== "thread.runtime-mode.set",
+          ...(command.type === "thread.runtime-mode.set"
+            ? { latestRunEnded: true }
+            : { userStarted: true }),
           ...(command.type === "queued-run.start" ? { queuedRunId: command.runId } : {}),
         }),
       );
@@ -27268,10 +27273,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);
                     if (latestStartedRun(runs)?.id !== run.id) return;
                   }
+                  // Promoting steers cancels their queued runs. Those cancellations can reach
+                  // this reactor after the active turn failed, before its own hold was written.
                   yield* startNextQueuedRun(threadId, {
-                    endedRunId: run.id,
+                    latestRunEnded: true,
                     restoredSteerSourceRunId: run.id,
-                    ...(run.status === "failed" ? { failedRunId: run.id } : {}),
                     ...(isCompletedRestartContinuation(run)
                       ? { completedRestartContinuation: run }
                       : {}),

@@ -74,6 +74,7 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
 
 const failedOffers = [
   "turn ends before claim",
+  "turn ends before claim, recovery first",
   "turn ends before offer",
   "accepted after the turn ended",
   "validation before offer",
@@ -2118,6 +2119,9 @@ it.effect.each(failedOffers)(
           instanceId: ProviderInstanceId.make("codex"),
           model: "test-model",
         };
+        const recoveryFirst = failSteer === "turn ends before claim, recovery first";
+        const unclaimed = recoveryFirst || failSteer === "turn ends before claim";
+        const releaseCancellations = yield* Deferred.make<void>();
         const { adapter, emitForThread, started, steered, interrupted, preparing, prepared } =
           yield* makeQueuedProviderFixture({
             driver,
@@ -2333,7 +2337,6 @@ it.effect.each(failedOffers)(
               yield* TestClock.adjust("30 seconds");
             }
           });
-          const unclaimed = failSteer === "turn ends before claim";
           const inPreparation =
             failSteer === "turn ends before offer" || failSteer === "accepted after the turn ended";
           const endsFirst = unclaimed || inPreparation;
@@ -2393,6 +2396,28 @@ it.effect.each(failedOffers)(
             assert.deepEqual(
               queuedRunsInDeliveryOrder(ended).map((run) => run.userMessageId),
               unclaimed ? members : [],
+              JSON.stringify(ended.runs, null, 2),
+            );
+          }
+          if (unclaimed) {
+            const [batch] = yield* (yield* EffectOutbox.EffectOutboxV2).listByCommandId(
+              CommandId.make("batch"),
+            );
+            assert.include(batch, { status: "cancelled", attemptCount: 0 });
+            const decision = yield* until(
+              (event) =>
+                event.type === "run.updated" &&
+                event.payload.userMessageId === members[0] &&
+                (event.payload.status === "starting" || event.payload.queueHeld === true),
+            );
+            if (recoveryFirst) yield* orchestrator.resumeQueuedRuns;
+            yield* Deferred.succeed(releaseCancellations, undefined);
+            yield* Fiber.join(decision);
+            const settled = yield* orchestrator.getThreadProjection(threadId);
+            assert.deepEqual(
+              queuedRunsInDeliveryOrder(settled).map((run) => [run.userMessageId, run.queueHeld]),
+              members.map((id) => [id, true]),
+              JSON.stringify(settled.runs, null, 2),
             );
           }
           const noticed = yield* until(
@@ -2432,11 +2457,12 @@ it.effect.each(failedOffers)(
             },
             failSteer === "not offered" ||
               failSteer === "refused" ||
-              failSteer === "turn ends before claim" ||
+              unclaimed ||
               failSteer === "turn ends before offer" ||
               failSteer === "validation before offer"
               ? { queued: members, warned: [] }
               : { queued: [], warned: members },
+            JSON.stringify(after.runs, null, 2),
           );
           assert.lengthOf(started, 1);
         }).pipe(
@@ -2444,7 +2470,24 @@ it.effect.each(failedOffers)(
             ProviderReplayHarness.layerWithRegistryAndServices(
               { name: "failed-batch" },
               ProviderAdapterRegistry.layerFromAdapters([adapter]),
-              { runEffectWorker: false },
+              {
+                runEffectWorker: false,
+                wrapEventSink: (sink) => ({
+                  ...sink,
+                  stream: (input) => {
+                    const events = sink.stream(input);
+                    if (!unclaimed || input?.eventType !== "run.updated") return events;
+                    // Deliver the old queue cancellations to the reactor only after the turn fails.
+                    return events.pipe(
+                      Stream.tap(({ event }) =>
+                        event.type === "run.updated" && event.payload.status === "cancelled"
+                          ? Deferred.await(releaseCancellations)
+                          : Effect.void,
+                      ),
+                    );
+                  },
+                }),
+              },
             ),
           ),
         );
