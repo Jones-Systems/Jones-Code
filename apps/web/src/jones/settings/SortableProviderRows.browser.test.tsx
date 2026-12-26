@@ -126,7 +126,12 @@ async function setupTest(modal = false): Promise<AsyncDisposable> {
   }
 }
 
-async function render(readOnly = false, environment = "test", modal = false) {
+async function render(
+  readOnly = false,
+  environment = "test",
+  modal = false,
+  layout: "vertical" | "responsive" = "vertical",
+) {
   const rows = Object.entries(state.instances).map(([id, instance]) => ({
     instanceId: ProviderInstanceId.make(id),
     driver: instance.driver,
@@ -138,6 +143,7 @@ async function render(readOnly = false, environment = "test", modal = false) {
       environmentId={EnvironmentId.make(environment)}
       rows={rows}
       readOnly={readOnly}
+      layout={layout}
       renderRow={(row) => (
         <div style={{ height: 72, paddingLeft: 16 }}>
           <button
@@ -407,4 +413,17 @@ it("adds a ChatGPT account without dropping one another device added meanwhile",
     "Added on the phone",
     "ChatGPT - Personal",
   ]);
+});
+
+it("reorders with the keyboard in responsive split layout on both wide and narrow containers", async () => {
+  await using _fixture = await setupTest();
+  container.className = "@container/providers";
+  container.style.width = "900px";
+  await render(false, "test", false, "responsive");
+  await moveMalcolm();
+  expect(state.persist).toHaveBeenCalledTimes(1);
+  expect(state.persist.mock.calls[0]![0].input.patch).toEqual({
+    setProviderInstanceOrder: ["jace", "malcolm", "wallace"],
+  });
+  expect(order()).toEqual([defaultId, "jace", "malcolm", "wallace", "claude"]);
 });

@@ -3,7 +3,6 @@ import { isProviderUpdateActive } from "@t3tools/client-runtime/provider-update"
 import { SettingsGroup } from "./SettingsGroup";
 import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
-import { ProviderInstanceCard } from "~/jones/settings/ProviderInstanceCard";
 import { SettingsFileHealthNotice } from "~/jones/settings/SettingsFileHealthNotice";
 import { SortableProviderRows } from "~/jones/settings/SortableProviderRows";
 import { AccountRoutingSettings } from "~/jones/accountRouting/AccountRoutingSettings";
@@ -79,7 +78,7 @@ import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Result from "effect/Result";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { PlusIcon } from "lucide-react";
+import { InfoIcon, PlusIcon } from "lucide-react";
 import { type ComponentProps, useContext, useRef, useState, type ReactNode } from "react";
 import { getMessages, plural, T, useGT, useMessages, Var } from "gt-react";
 
@@ -107,6 +106,7 @@ import { useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRelativeTimeState } from "../../hooks/useRelativeTimeState";
 import { ProviderUpdatesAction } from "../ProviderUpdatesAction";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import {
@@ -123,6 +123,8 @@ import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
+import { ProviderInstanceDetail } from "./ProviderInstanceDetail";
+import { ProviderInstanceRow } from "./ProviderInstanceRow";
 import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
@@ -164,28 +166,37 @@ function configuredBinaryPath(config: unknown): string {
 }
 
 // Subscribe only in the label so checkedAt updates and manual refreshes do not rerender the panel.
-function ProviderLastChecked({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function ProviderLastChecked({
+  environmentId,
+  isRefreshing,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly isRefreshing: boolean;
+}) {
   const lastCheckedAt = useAtomValue(providerLastCheckedAtAtom(environmentId));
   const lastCheckedRelative = useRelativeTimeState(lastCheckedAt);
   const gt = useGT();
 
-  if (lastCheckedRelative.status !== "relative") return gt`Refresh`;
+  if (!isRefreshing && lastCheckedRelative.status !== "relative") return null;
 
-  return lastCheckedRelative.suffix ? (
-    <T context="the time is an elapsed time such as 5m">
-      Checked{" "}
-      <span className="tabular-nums">
-        <Var>{lastCheckedRelative.value}</Var>
-      </span>{" "}
-      ago
-    </T>
-  ) : (
-    gt`Checked ${{ time: lastCheckedRelative.value }}`
+  return (
+    <span aria-live="polite" className="hidden truncate text-xs text-muted-foreground sm:inline">
+      {isRefreshing || lastCheckedRelative.status !== "relative" ? (
+        <T>Checking…</T>
+      ) : lastCheckedRelative.suffix ? (
+        <T context="the time is an elapsed time such as 5m">
+          Checked{" "}
+          <span className="tabular-nums">
+            <Var>{lastCheckedRelative.value}</Var>
+          </span>{" "}
+          ago
+        </T>
+      ) : (
+        gt`Checked ${{ time: lastCheckedRelative.value }}`
+      )}
+    </span>
   );
 }
-
-const providerCardHeightClassName =
-  "@min-[48rem]/providers:h-[min(44rem,calc(100dvh-11rem))] @min-[48rem]/providers:min-h-[32rem]";
 
 function ProviderSettingsPlaceholder({
   icon,
@@ -201,13 +212,7 @@ function ProviderSettingsPlaceholder({
   const searchableSetting = useSearchableSetting();
   return (
     <SettingsSection {...searchableSetting("providers")} variant="plain">
-      <SettingsGroup
-        divided={false}
-        className={cn(
-          providerCardHeightClassName,
-          "scrollbar-gutter-both flex overflow-x-hidden overflow-y-auto",
-        )}
-      >
+      <SettingsGroup divided={false} className="flex min-h-80">
         <Empty>
           <EmptyMedia variant="icon">{icon}</EmptyMedia>
           <EmptyHeader>
@@ -656,7 +661,26 @@ export function EnvironmentProviderSettings({
       supportsProjectProviderOverrides,
     );
 
-  const renderProviderInstance = (row: ProviderInstanceRowModel, mode: "list" | "editor") => {
+  const renderRow = (row: ProviderInstanceRowModel) => {
+    const enablement = enablementOf(row);
+    return (
+      <ProviderInstanceRow
+        key={row.instanceId}
+        instance={row.explicitInstance ?? { driver: row.driver }}
+        provider={serverProviders.find((candidate) => candidate.instanceId === row.instanceId)}
+        projectOverride={
+          enablement.projectScoped
+            ? { effectiveEnabled: enablement.enabled, mixed: enablement.mixed }
+            : undefined
+        }
+        isUpdateDispatching={updatingProviderInstanceIds.has(row.instanceId)}
+        selected={row.instanceId === openRow?.instanceId}
+        onSelect={() => onOpenInstance(row.instanceId)}
+      />
+    );
+  };
+
+  const renderOpenProvider = (row: ProviderInstanceRowModel) => {
     const enablement = enablementOf(row);
     return (
       <ProviderInstanceEntry
@@ -667,9 +691,6 @@ export function EnvironmentProviderSettings({
         driver={row.driver}
         explicitInstance={row.explicitInstance}
         isDefault={row.isDefault}
-        mode={mode}
-        selected={row.instanceId === openRow?.instanceId}
-        onSelect={mode === "list" ? () => onOpenInstance(row.instanceId) : undefined}
         readOnly={readOnly}
         canWriteSettings={canWriteSettings}
         liveProvider={serverProviders.find((candidate) => candidate.instanceId === row.instanceId)}
@@ -695,112 +716,81 @@ export function EnvironmentProviderSettings({
     );
   };
 
+  const readOnlyNotice = readOnly ? (
+    <Alert variant="info" role="note">
+      <InfoIcon />
+      <AlertTitle>
+        <T>Limited permissions</T>
+      </AlertTitle>
+      <AlertDescription>
+        {gt`This session can view ${{ environment: environmentLabel }}'s providers but can't change their settings.`}
+      </AlertDescription>
+    </Alert>
+  ) : null;
+
   return (
     <>
+      {readOnlyNotice}
       <SettingsSection
         {...searchableSetting("providers")}
         variant="plain"
-        titleAction={
-          canAddProvider ? (
+        headerAction={
+          <div className="flex min-w-0 items-center gap-2">
+            <ProviderLastChecked
+              environmentId={environmentId}
+              isRefreshing={isRefreshingProviders}
+            />
             <SharedTooltipTrigger
               render={
                 <Button
                   size="icon-xs"
                   variant="ghost-muted"
-                  onClick={openAddDialog}
-                  aria-label={gt`Add provider`}
-                >
-                  <PlusIcon />
-                </Button>
-              }
-              label={
-                <>
-                  <T>Add provider</T>
-                </>
-              }
-            />
-          ) : null
-        }
-        headerAction={
-          // The ghost button's padding would inset its label, so pull the text to the card edge.
-          <div className="-me-2 flex min-w-0 items-center gap-2">
-            <ProviderUpdatesAction />
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  size="xs"
-                  variant="ghost-muted"
                   disabled={isRefreshingProviders || !canRefreshProviders}
                   aria-busy={isRefreshingProviders}
                   onClick={refreshProviders}
+                  aria-label={gt`Refresh provider status`}
                 >
                   <RefreshIcon refreshing={isRefreshingProviders} />
-                  <span className="sr-only">
-                    <T>Refresh provider status</T>
-                  </span>
-                  <span className="hidden min-w-0 truncate sm:inline">
-                    {isRefreshingProviders ? (
-                      gt`Refreshing providers`
-                    ) : (
-                      <ProviderLastChecked environmentId={environmentId} />
-                    )}
-                  </span>
                 </Button>
               }
-              label={
-                <>
-                  <T>Refresh provider status</T>
-                </>
-              }
+              label={gt`Refresh provider status`}
             />
+            <ProviderUpdatesAction />
+            {canAddProvider ? (
+              <Button size="xs" variant="outline" onClick={openAddDialog}>
+                <PlusIcon />
+                <T>Add provider</T>
+              </Button>
+            ) : null}
           </div>
         }
       >
-        {readOnly ? (
-          <SettingsGroup divided={false} className="overflow-hidden">
-            <SettingsRow
-              title={gt`Limited permissions`}
-              description={gt`This session can view ${{ environment: environmentLabel }}'s providers but can't change their settings.`}
-            />
-          </SettingsGroup>
-        ) : null}
         <SettingsFileHealthNotice
           environmentId={environmentId}
           environmentLabel={environmentLabel}
         />
         <SettingsGroup
           divided={false}
-          className={cn(
-            providerCardHeightClassName,
-            "overflow-hidden @min-[48rem]/providers:grid @min-[48rem]/providers:grid-cols-[17rem_minmax(0,1fr)]",
-          )}
+          className="overflow-hidden @min-[48rem]/providers:grid @min-[48rem]/providers:h-[min(48rem,calc(100dvh-16.5rem))] @min-[48rem]/providers:min-h-[28rem] @min-[48rem]/providers:grid-cols-[15rem_minmax(0,1fr)]"
         >
-          <div className="border-b border-border/60 bg-muted/10 @min-[48rem]/providers:flex @min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-col @min-[48rem]/providers:border-r @min-[48rem]/providers:border-b-0">
-            <ScrollArea
-              scrollFade
-              chainVerticalScroll
-              className="@min-[48rem]/providers:min-h-0 @min-[48rem]/providers:flex-1"
-            >
-              <nav aria-label={gt`Providers`} className="divide-y divide-border/50">
-                <SortableProviderRows
-                  environmentId={environmentId}
-                  rows={rows}
-                  readOnly={readOnly}
-                  renderRow={(row) => renderProviderInstance(row, "list")}
-                />
-                {canAddProvider ? (
-                  <button
-                    type="button"
-                    className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left text-sm text-muted-foreground transition-colors outline-none hover:bg-muted/25 hover:text-foreground focus-visible:bg-muted/25 focus-visible:text-foreground sm:px-4"
-                    onClick={openAddDialog}
-                  >
-                    <PlusIcon className="size-4 shrink-0" />
-                    <T>Add provider</T>
-                  </button>
-                ) : null}
-              </nav>
-            </ScrollArea>
-          </div>
+          {rows.length > 0 ? (
+            <div className="min-h-0 border-b border-border/60 @min-[48rem]/providers:border-r @min-[48rem]/providers:border-b-0">
+              <ScrollArea scrollFade chainVerticalScroll hideScrollbars radius="none">
+                <nav
+                  aria-label={gt`Providers`}
+                  className="flex w-max gap-0.5 p-1.5 @min-[48rem]/providers:w-full @min-[48rem]/providers:flex-col"
+                >
+                  <SortableProviderRows
+                    environmentId={environmentId}
+                    rows={rows}
+                    readOnly={readOnly}
+                    layout="responsive"
+                    renderRow={renderRow}
+                  />
+                </nav>
+              </ScrollArea>
+            </div>
+          ) : null}
           <div data-provider-detail className="min-w-0 @min-[48rem]/providers:min-h-0">
             {openRow ? (
               <ScrollArea
@@ -809,13 +799,12 @@ export function EnvironmentProviderSettings({
                 chainVerticalScroll
                 className="@min-[48rem]/providers:h-full"
               >
-                {/* Flat sections run dividers edge to edge and inset text like the list beside them. */}
-                <div className="space-y-6 py-4">{renderProviderInstance(openRow, "editor")}</div>
+                <div className="space-y-6 py-4">{renderOpenProvider(openRow)}</div>
               </ScrollArea>
             ) : (
               <p className="px-3 py-6 text-sm text-muted-foreground sm:px-4">
                 {rows.length > 0 ? (
-                  gt`This provider instance is no longer available on this device.`
+                  gt`This provider is no longer available on this device.`
                 ) : (
                   <T>No providers yet. Add one to start working with an agent.</T>
                 )}
@@ -955,6 +944,7 @@ export function EnvironmentProviderSettings({
           onCreated={(instanceId) => {
             createdInstanceId.current = instanceId;
           }}
+          signInAfterAdding={false}
         />
       ) : null}
     </>
@@ -993,9 +983,6 @@ function ProviderInstanceEntry({
   driver,
   explicitInstance,
   isDefault,
-  mode,
-  selected,
-  onSelect,
   readOnly,
   canWriteSettings,
   liveProvider,
@@ -1016,9 +1003,6 @@ function ProviderInstanceEntry({
   readonly driver: ProviderDriverKind;
   readonly explicitInstance: ProviderInstanceConfig | undefined;
   readonly isDefault: boolean;
-  readonly mode: "list" | "editor";
-  readonly selected: boolean;
-  readonly onSelect: (() => void) | undefined;
   readonly readOnly: boolean;
   readonly canWriteSettings: boolean;
   readonly liveProvider: ServerProvider | undefined;
@@ -1041,7 +1025,7 @@ function ProviderInstanceEntry({
   const sidebarProjectGroups = useSidebarProjectGroups();
   const secretSources = useSecretSources(environmentId);
   const acpProjects =
-    mode === "editor" && liveProvider?.driver === "acpRegistry"
+    liveProvider?.driver === "acpRegistry"
       ? sortProjectsByGroupOrder(
           allProjects.filter((project) => project.environmentId === environmentId),
           sidebarProjectGroups,
@@ -1052,7 +1036,6 @@ function ProviderInstanceEntry({
   if (saves !== storedSaves) setSaves(saves);
   const instance = (saves.reply ? saves.reply.instance : explicitInstance) ?? { driver };
   const driverOption = providerClients.get(driver);
-  const resetLabel = driverOption?.label ?? String(driver);
   const hiddenModels = modelPreferences?.hiddenModels ?? NO_MODELS;
   const modelOrder = modelPreferences?.modelOrder ?? NO_MODELS;
   const favoriteModels = Arr.filterMap(favorites, (favorite) =>
@@ -1065,7 +1048,7 @@ function ProviderInstanceEntry({
         effectiveEnabled: projectOverrideEffectiveEnabled,
         disabled: projectOverrideDisabled,
         denial: projectOverrideDenied
-          ? gt`This environment does not support this setting. Update T3 Code on it.`
+          ? gt`This environment does not support this setting. Update Jones Code on it.`
           : undefined,
         onChange: (next: boolean) => actions.writeProjectOverride(instanceId, next),
         onReset: () => actions.writeProjectOverride(instanceId, undefined),
@@ -1124,13 +1107,11 @@ function ProviderInstanceEntry({
   const programActions = useProviderProgramActions({
     ...setupProps,
     readOnly:
-      mode !== "editor" ||
       readOnly ||
       codexSetupMode === "managed" ||
       (driver !== "antigravity" && liveProvider?.setup?.canInstall !== true),
   });
-  const row = { instanceId, driver, explicitInstance, isDefault };
-  const renderSetup: ComponentProps<typeof ProviderInstanceCard>["setup"] = ({
+  const account: ComponentProps<typeof ProviderInstanceDetail>["account"] = ({
     signInKey,
     keyRow,
   }) =>
@@ -1182,51 +1163,46 @@ function ProviderInstanceEntry({
     ) : null;
 
   return (
-    <ProviderInstanceCard
+    <ProviderInstanceDetail
       environmentId={environmentId}
-      secretSources={secretSources}
-      acpProjects={acpProjects}
-      projectOverride={projectOverride}
-      onAcceptUrlAuth={
-        readOnly ? undefined : (action) => actions.acceptUrlAuthentication(instanceId, action)
-      }
       instanceId={instanceId}
       instance={instance}
       driverOption={driverOption}
-      liveProvider={liveProvider}
-      mode={mode}
-      selected={selected}
-      onSelect={onSelect}
+      provider={liveProvider}
       readOnly={readOnly}
       canWriteSettings={canWriteSettings}
-      runtime={
-        mode === "editor" && codexSetupMode === "managed" ? (
+      projectOverride={projectOverride}
+      secretSources={secretSources}
+      account={account}
+      managedRuntime={
+        codexSetupMode === "managed" ? (
           <CodexManagedRuntimeFields
             environmentId={environmentId}
             instanceId={instanceId}
             provider={liveProvider}
           />
-        ) : undefined
-      }
-      programActions={mode === "editor" ? programActions : undefined}
-      setup={mode === "editor" ? renderSetup : undefined}
-      onUpdate={onUpdate}
-      onDelete={
-        mode === "editor" && !isDefault ? () => void actions.removeInstance(row) : undefined
-      }
-      headerAction={
-        mode === "editor" && isDefault && explicitInstance !== undefined ? (
-          <SettingResetButton
-            ariaLabel={gt`Reset ${{ provider: resetLabel }} provider settings to default`}
-            onClick={() => void actions.removeInstance(row)}
-          />
         ) : null
       }
+      acpProjects={acpProjects}
       hiddenModels={hiddenModels}
       favoriteModels={favoriteModels}
       modelOrder={modelOrder}
-      onRunUpdate={onRunUpdate}
       isUpdateDispatching={isUpdateDispatching}
+      onUpdate={onUpdate}
+      onRemove={
+        isDefault && explicitInstance === undefined
+          ? undefined
+          : {
+              kind: isDefault ? "reset" : "remove",
+              run: () =>
+                void actions.removeInstance({ instanceId, driver, explicitInstance, isDefault }),
+            }
+      }
+      programActions={programActions}
+      onRunUpdate={onRunUpdate}
+      onAcceptUrlAuth={
+        readOnly ? undefined : (action) => actions.acceptUrlAuthentication(instanceId, action)
+      }
       onHiddenModelsChange={(next, affectedModels) => {
         const hidden = new Set(next);
         return actions.updateModelPreferences({
