@@ -33,6 +33,7 @@ const isTestCode = (path) =>
   /(?:^|\/)(?:testkit|testFixtures|fixtures|testUtils|testing|[^/]+-testing)\//i.test(path) ||
   /\.(?:test|spec|story|stories|testkit|fixture)\.[^.]+$/.test(path);
 
+const desktopInstallHash = "9ec1b77288fffb18655c82743af7073d4a8654a40f9f9a3b3eda93a4a5bd38ca";
 const selfPath = NodeURL.fileURLToPath(import.meta.url);
 
 /** The shared files every server test depends on, relative to the repository root. */
@@ -342,6 +343,8 @@ export function createServerInputs(options) {
     return NodeFS.readFileSync(file);
   }
 
+  const invalidPath = (error) =>
+    error?.code === "ERR_INVALID_ARG_VALUE" || error?.code === "ENAMETOOLONG";
   const canonicalPaths = new Map();
   function canonical(file) {
     if (canonicalPaths.has(file)) return canonicalPaths.get(file);
@@ -351,7 +354,8 @@ export function createServerInputs(options) {
       try {
         const real = NodeFS.realpathSync(file);
         if (inside(real)) result = real;
-      } catch {
+      } catch (error) {
+        if (invalidPath(error)) throw error;
         result = null;
       }
     }
@@ -644,17 +648,6 @@ export function createServerInputs(options) {
     }
     const knownString = (node) =>
       node?.type === "Identifier" ? constantStrings.get(binding(node)) : literal(node);
-    function constInitializer(node) {
-      if (node?.type !== "Identifier") return;
-      const id = binding(node);
-      const declaration = parents.get(id);
-      if (
-        declaration?.type === "VariableDeclarator" &&
-        declaration.id === id &&
-        parents.get(declaration)?.kind === "const"
-      )
-        return declaration.init;
-    }
     const property = (node) =>
       node?.computed
         ? knownString(node.property ?? node.key)
@@ -855,35 +848,13 @@ export function createServerInputs(options) {
     const wrappers =
       /^(?:AwaitExpression|YieldExpression|ChainExpression|ParenthesizedExpression|TSAsExpression|TSSatisfiesExpression|TSNonNullExpression|TSTypeAssertion)$/;
 
-    // Evaluate only at an I/O sink. A relative join stays relative until resolve
-    // or the filesystem uses the server working directory.
-    const ioPaths = new Map();
-    function staticIoPath(node) {
-      if (!node) return;
-      const text = knownString(node);
-      if (text !== undefined) return text;
-      if (node.type === "Identifier") {
-        const init = constInitializer(node);
-        if (!init) return;
-        if (!ioPaths.has(init)) {
-          ioPaths.set(init, undefined);
-          ioPaths.set(init, staticIoPath(init));
-        }
-        return ioPaths.get(init);
-      }
-      if (wrappers.test(node.type)) return staticIoPath(node.argument ?? node.expression);
-      if (node.type !== "CallExpression") return;
-      const operation = pathOperation(node.callee);
-      if (operation !== "resolve" && operation !== "join") return;
-      const segments = node.arguments.map(staticIoPath);
-      if (segments.includes(undefined)) return;
-      return operation === "resolve"
-        ? NodePath.resolve(server, ...segments)
-        : NodePath.join(...segments);
-    }
-
-    // The pinned config always creates a new scoped directory for a prefix
-    // object. Strings instead select an existing base, so prove their origin.
+    // A prefix asks config.ts to allocate its own directory. A local override
+    // of that allocator can redirect even a prefix into the checkout.
+    const overridesTempDirectory =
+      testCode &&
+      nodes.some(
+        (node) => node.type === "Property" && property(node) === "makeTempDirectoryScoped",
+      );
     function prefixOptions(node) {
       if (node?.type !== "ObjectExpression" || node.properties.length !== 1) return false;
       const [entry] = node.properties;
@@ -894,27 +865,25 @@ export function createServerInputs(options) {
         property(entry) === "prefix"
       );
     }
-    function scratchBase(node, allowRealPath = true) {
-      if (allowRealPath && prefixOptions(node)) return true;
-      const init = constInitializer(node);
-      if (init?.type !== "YieldExpression" || !init.delegate) return false;
-      const call = init.argument;
-      if (call?.type !== "CallExpression" || call.callee.type !== "MemberExpression") return false;
-      const service = constInitializer(call.callee.object);
-      if (
-        service?.type !== "YieldExpression" ||
-        !service.delegate ||
-        !namespace(service, filesystemNamespaces)
-      )
-        return false;
-      const [options] = call.arguments;
-      if (allowRealPath && method(call.callee) === "realPath" && call.arguments.length === 1)
-        return scratchBase(options, false);
-      return (
-        method(call.callee) === "makeTempDirectoryScoped" &&
-        (!call.arguments.length || (call.arguments.length === 1 && prefixOptions(options)))
-      );
-    }
+
+    // These callers allocate their explicit bases under NodeServices.layer.
+    // A FileSystem service in any other caller could return a checkout directory.
+    const vettedScratchBase =
+      {
+        "src/desktopUpdate/DesktopAppUpdate.test.ts":
+          "64b145be6fa21e971d7c560f8c67ca6037e37710517fd199592f706f62dfe5f4",
+        "src/environmentTheme.test.ts":
+          "12825401d0868dec406f4888a22146dd180656fdf30a4c473b9999774add8d3b",
+        "src/jones/orchestration/DelegatedNoticeDisposition.integration.test.ts":
+          "4704c97bcf6e3466835cb4df10b1e6368b9feb3ca36eb072629b776433727b24",
+        "src/jones/settings/AgentSettingsService.test.ts":
+          "86bfd6718bcf2d3f9576382cf3ac29ef30125b56e29cf32aed4a56753a9c3d76",
+        "src/jones/startRefusal/integration.testkit.ts":
+          "bf3cc16c73ac8ecdcc6c05ba574de75fa081d98a847c64479f625602b9022c31",
+        "src/jones/updates/desktopInstall.test.ts": desktopInstallHash,
+        "src/jones/updates/launcherHandoff.test.ts":
+          "3a6c6d05d61398b3feee0b9534b76516afeadb2345efef315caebe1f9ee949ce",
+      }[posix(NodePath.relative(server, file))] === info.hash;
 
     function pathChildren(node) {
       if (wrappers.test(node.type)) return [node.argument ?? node.expression];
@@ -1115,6 +1084,12 @@ export function createServerInputs(options) {
         "001adfdcaebacad90eafe78bf82c7151f94766c96fcb1fc13753569c0d9c6291" &&
       rawFile(NodePath.join(server, migrationSetup)).hash ===
         "08a3c4919e9aef1a83f21489d87c256a9c1d239f79b4d0c370c773b3d3c83caa";
+    function checkLiteralPath(text) {
+      if (text === undefined) return;
+      const target = NodePath.resolve(server, text);
+      if (gitMetadata(target) || (inside(target) && gitMetadata(canonical(target) ?? target)))
+        fail("git-metadata");
+    }
     const pathIo =
       /^(?:access|exists|stat|lstat|real[Pp]ath|readFile|readFileString|writeFile|writeFileString|copyFile|rename|open|createReadStream|createWriteStream|readlink|mkdir|rm|remove|unlink|chmod)(?:Sync)?$/;
 
@@ -1356,6 +1331,16 @@ export function createServerInputs(options) {
         continue;
       }
       if (pathMethod.test(pathMethodName) || (node.type === "NewExpression" && name === "URL")) {
+        if (pathMethodName === "join" || pathMethodName === "resolve") {
+          const parts = node.arguments.map(knownString);
+          if (!parts.includes(undefined))
+            checkLiteralPath(
+              pathMethodName === "join"
+                ? NodePath.join(...parts)
+                : NodePath.resolve(server, ...parts),
+            );
+          else if (parts.includes(".git") && implicitCheckout(node)) fail("git-metadata");
+        }
         const composed = anchor(node);
         if (composed === null && /^(?:join|resolve)$/.test(pathMethodName) && !vettedMonitor)
           fail("dynamic-path");
@@ -1423,7 +1408,8 @@ export function createServerInputs(options) {
             info.hash === "db9b46aa14960b174f5e6e9469ec790f5d871bde59577883647c99d311bfdd7f" &&
             sourceText(first) === "options?.baseDir ?? process.cwd()")) &&
         anchor(node.arguments[1]) === undefined &&
-        scratchBase(node.arguments[1]) &&
+        ((!overridesTempDirectory && prefixOptions(node.arguments[1])) ||
+          (vettedScratchBase && node.arguments[1].type === "Identifier")) &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
           "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
       if (
@@ -1450,12 +1436,7 @@ export function createServerInputs(options) {
         for (const path of paths) {
           const input = anchor(path);
           if (input !== undefined) track(input, { navigation: realPath.test(fileMethodName) });
-          const text = staticIoPath(path);
-          if (text !== undefined) {
-            const target = NodePath.resolve(server, text);
-            if (gitMetadata(target) || (inside(target) && gitMetadata(canonical(target) ?? target)))
-              fail("git-metadata");
-          }
+          checkLiteralPath(knownString(path));
         }
         // An ambient cwd in a production runtime descriptor is not a module-relative
         // path. An explicit cwd lookup in I/O, path construction, tests or a local
@@ -1499,23 +1480,50 @@ export function createServerInputs(options) {
   }
 
   // Path-like string literals that name an existing file or directory.
-  function literalInputs(file, source, typeOffsets, hash) {
+  function literalInputs(file, source, typeOffsets, info, program) {
     const found = new Set();
     const dir = NodePath.dirname(file);
-    // Git fixtures use names like .git/index in their own temporary repositories.
-    // Never probe the checkout's metadata for a speculative literal match.
-    const literalTarget = (path) => {
-      if (gitMetadata(path)) return null;
-      const target = canonical(path);
-      return target && !gitMetadata(target) ? target : null;
-    };
+    const serverPath = posix(NodePath.relative(server, file));
+    // Only these exact files use the Git metadata names below for temporary
+    // repositories or synthetic checkout records. Any edit needs a new review.
+    const gitFixture =
+      {
+        "src/git/GitManager.test.ts":
+          "e8f8ad8ddf58f95be015d88bca675384dca655023c9d411e0cccdcdca9a2260b",
+        "src/jones/ordinaryCheckout/CheckoutCommit.testkit.ts":
+          "90403572c766e243cb65f3d6ff48f9eff47b8ad0972d153dfee2773750b0531b",
+        "src/jones/ordinaryCheckout/LaunchPreparation.testkit.ts":
+          "102a55868e490564a345ba1cc92026cbe5a35d4f59d1218eaf129e2853245f31",
+        "src/mcp/toolkits/project/handlers.test.ts":
+          "f1445cb8dc477fabac26ff2359c1f6aa78b83d4008e57ac09208614f9124bc6c",
+        "src/workspace/WorkspaceEntries.test.ts":
+          "1c62d638757b56121d0bcfddcaa2e57d9791b712ddf8cb2359f0290e459cb5b7",
+        "src/workspace/WorkspaceSearchIndex.test.ts":
+          "4f444efb720fac0dbc07be20371975fc639035fd8300da90bdc25a577b62c2de",
+      }[serverPath] === info.hash;
+    // Look at decoded literal segments independently of how a reader combines
+    // them. Comments and synthetic absolute paths outside the checkout are not
+    // checkout metadata. A leading slash may continue a path from another segment.
+    if (!gitFixture && /\.git|\\[ux]/.test(source)) {
+      for (const node of syntaxNodes(program)) {
+        const text = node.type === "TemplateElement" ? node.value.cooked : literal(node);
+        if (!text?.includes(".git") || text === ".git") continue;
+        if (
+          text.startsWith("/.git/") ||
+          [root, server, dir].some((base) => gitMetadata(NodePath.resolve(base, text)))
+        ) {
+          info.problem ??= "git-metadata:" + relative(file);
+          return found;
+        }
+      }
+    }
     // A literal that climbs to an ancestor only navigates; the files below it are named separately.
     const navigates = (target) => dir === target || dir.startsWith(target + NodePath.sep);
     const relativeLiteral = /(["'`])(\.{1,2}\/[^"'`\\\n$]*)\1/g;
     for (const match of source.matchAll(relativeLiteral)) {
       if (typeOffsets.has(match.index)) continue;
       const text = match[2];
-      const target = literalTarget(NodePath.resolve(dir, text));
+      const target = canonical(NodePath.resolve(dir, text));
       if (target && !navigates(target)) found.add(target);
     }
     if (pathAnchor.test(source)) {
@@ -1526,13 +1534,13 @@ export function createServerInputs(options) {
         {
           "src/jones/cloud/qualifiedRuntime.ts":
             "9800658cd83d4ea135a524d99acdc5e77e4d84ad457b831095c66842862c6a9e",
-          "src/jones/updates/desktopInstall.test.ts":
-            "9ec1b77288fffb18655c82743af7073d4a8654a40f9f9a3b3eda93a4a5bd38ca",
-        }[posix(NodePath.relative(server, file))] === hash;
+          "src/jones/updates/desktopInstall.test.ts": desktopInstallHash,
+        }[serverPath] === info.hash;
       const plain = /(["'`])([\w@+.-]+(?:\/[\w@+.-]+)*)\1/g;
       for (const match of source.matchAll(plain)) {
         if (typeOffsets.has(match.index)) continue;
         const text = match[2];
+        if (gitFixture && text.startsWith(".git/")) continue;
         if (
           workflowIdentifiers &&
           /^\.github\/workflows\/artifact-(?:desktop-mac|cli-linux|cli-mac)\.yml$/.test(text)
@@ -1541,7 +1549,7 @@ export function createServerInputs(options) {
         if (text.length > 200 || (!text.includes("/") && !/\.\w{1,8}$/.test(text))) continue;
         for (const base of [dir, root]) {
           if (base === root && !text.includes("/")) continue;
-          const target = literalTarget(NodePath.resolve(base, text));
+          const target = canonical(NodePath.resolve(base, text));
           if (target && !navigates(target)) found.add(target);
         }
       }
@@ -1574,6 +1582,18 @@ export function createServerInputs(options) {
     if (known) return known;
     const info = { hash: "", size: 0, deps: [], trees: [], problem: undefined };
     files.set(file, info);
+    try {
+      return scanFile(file, info);
+    } catch (error) {
+      // Cache the failure with this file. A partially scanned module must never
+      // become reusable on the next traversal through a different importer.
+      if (!invalidPath(error)) throw error;
+      info.problem = "invalid-path:" + relative(file);
+      return info;
+    }
+  }
+
+  function scanFile(file, info) {
     let bytes;
     try {
       bytes = readFile(file);
@@ -1679,7 +1699,7 @@ export function createServerInputs(options) {
       }
     }
     info.runtimeDeps = [...deps];
-    const found = literalInputs(file, source, typeOffsets, info.hash);
+    const found = literalInputs(file, source, typeOffsets, info, parsed.program);
     if (vettedRawAsset) found.clear();
     else if (
       (importedFiles.size &&
@@ -1692,6 +1712,10 @@ export function createServerInputs(options) {
     )
       pathInputs(file, source, parsed.program, found, info, importedFiles);
     for (const target of found) {
+      if (gitMetadata(target)) {
+        info.problem ??= "git-metadata:" + relative(file);
+        continue;
+      }
       let stat;
       try {
         stat = NodeFS.statSync(target);
@@ -1825,7 +1849,13 @@ export function createServerInputs(options) {
     if (common.problem)
       return { eligible: false, reason: "shared-inputs:" + common.problem, chain: common.chain };
     const absolute = NodePath.join(server, test);
-    const real = canonical(absolute);
+    let real;
+    try {
+      real = canonical(absolute);
+    } catch (error) {
+      if (!invalidPath(error)) throw error;
+      return { eligible: false, reason: "invalid-path:" + test };
+    }
     if (!real || real !== absolute) return { eligible: false, reason: "not-canonical:" + test };
     const result = closure([real]);
     if (result.problem) return { eligible: false, reason: result.problem, chain: result.chain() };

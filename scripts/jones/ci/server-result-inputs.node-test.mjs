@@ -141,17 +141,8 @@ const claudeEntry = "apps/server/src/claude-history-worker.ts";
 const claudeWorker = "apps/server/src/claudeHistoryWorker.ts";
 const claudeCommand = "apps/server/src/cli/claudeHistory.ts";
 
-function claudeRepository(t) {
-  // Exercise the exact pinned launch and its worker imports with a small editable caller.
-  const source = (file) =>
-    NodeFS.readFileSync(NodePath.resolve(import.meta.dirname, "../../..", file), "utf8");
-  const packages = [
-    "effect",
-    "@anthropic-ai/claude-agent-sdk",
-    "@t3tools/provider-core",
-    "@t3tools/shared",
-  ];
-  return repository(t, {
+function lockedPackages(packages) {
+  return {
     "pnpm-lock.yaml": packages.map((name) => "  '" + name + "@1.0.0': {}").join("\n"),
     ...Object.fromEntries(
       packages.map((name) => [
@@ -159,6 +150,20 @@ function claudeRepository(t) {
         JSON.stringify({ name, version: "1.0.0" }),
       ]),
     ),
+  };
+}
+
+function claudeRepository(t) {
+  // Exercise the exact pinned launch and its worker imports with a small editable caller.
+  const source = (file) =>
+    NodeFS.readFileSync(NodePath.resolve(import.meta.dirname, "../../..", file), "utf8");
+  return repository(t, {
+    ...lockedPackages([
+      "effect",
+      "@anthropic-ai/claude-agent-sdk",
+      "@t3tools/provider-core",
+      "@t3tools/shared",
+    ]),
     "apps/server/src/feature.ts": 'import "./orchestration-v2/Adapters/ClaudeAdapter.ts";',
     [claudeAdapter]: 'import "../../jones/provider/claudeHistoryWorkerLaunch.ts";',
     [claudeLaunch]: source(claudeLaunch),
@@ -315,10 +320,44 @@ export const tree = NodeFS.readdirSync(new URL("./fixtures/tree", import.meta.ur
   NodeAssert.equal(digest(root, "src/other.test.ts"), digest(repository(t), "src/other.test.ts"));
 });
 
+function configFixture(packages = []) {
+  return {
+    ...lockedPackages(["effect", "@t3tools/shared", ...packages]),
+    "apps/server/src/config.ts": NodeFS.readFileSync(
+      new URL("../../../apps/server/src/config.ts", import.meta.url),
+    ),
+    "apps/server/src/attachmentStore.ts": "export {};",
+    "apps/server/src/noCopyOnWrite.ts": "export {};",
+    "apps/server/src/jones/serverParallelism/config.ts": "export {};",
+    "apps/server/src/jones/updates/configComposition.ts": "export {};",
+  };
+}
+
 NodeTest.test(
-  "Git fixture names ignore the checkout index but explicit metadata reads run fresh",
+  "only the pinned Git fixtures ignore the checkout index and explicit metadata reads run fresh",
   (t) => {
+    const file = "apps/server/src/git/GitManager.test.ts";
+    const source = NodeFS.readFileSync(
+      NodePath.resolve(import.meta.dirname, "../../..", file),
+      "utf8",
+    );
     const root = repository(t, {
+      [file]: source,
+      ...Object.fromEntries(
+        Array.from(source.matchAll(/from "(\.[^"]+)"/g), ([, name]) => {
+          const path = NodePath.join(NodePath.dirname(file), name);
+          NodeAssert.ok(path.startsWith("apps/server/"));
+          return [path, "export {};"];
+        }),
+      ),
+      ...configFixture([
+        "@t3tools/contracts",
+        "@effect/platform-node",
+        "@effect/vitest",
+        "vite-plus",
+        "@t3tools/provider-core",
+        "@t3tools/source-control-core",
+      ]),
       ".git/index": "checkout",
       ".git/hooks/pre-commit": "hook",
       ".github/workflows/example.yml": "workflow",
@@ -327,12 +366,23 @@ NodeTest.test(
       const fixtures = [".git/index", ".git/hooks", "../../../.git", "../../../.git/index",
         ".github/workflows/example.yml"];`,
     });
+    NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^git-metadata:/);
+    write(
+      root,
+      "apps/server/src/feature.test.ts",
+      `
+      import "./git/GitManager.test.ts";
+      const here = import.meta.url;
+      const workflow = ".github/workflows/example.yml";`,
+    );
     const before = digest(root);
     append(root, ".git/index");
     append(root, ".git/hooks/pre-commit");
     NodeAssert.equal(digest(root), before);
     append(root, ".github/workflows/example.yml");
     NodeAssert.notEqual(digest(root), before);
+    append(root, file);
+    NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^git-metadata:/);
     for (const target of [
       'new URL("../../../.git/index", import.meta.url)',
       '"../../.git/index"',
@@ -356,13 +406,12 @@ NodeTest.test("composed and symlinked checkout metadata reads run fresh", (t) =>
     import { createRequire } from "node:module";
     const require = createRequire(import.meta.url);
     const root = "../..";
-    const head = path.join(root, ".git", "HEAD");
   `;
   for (const target of [
     'path.resolve("../..", ".git/HEAD")',
     'path.join("../..", ".git/HEAD")',
     'path.join(path.resolve(root), ".git", "HEAD")',
-    "head",
+    'path.join(root, ".git", "HEAD")',
     '"metadata/HEAD"',
     'path.resolve("metadata", "HEAD")',
     'path.join("metadata", "HEAD")',
@@ -372,8 +421,81 @@ NodeTest.test("composed and symlinked checkout metadata reads run fresh", (t) =>
     NodeAssert.equal(result.eligible, false, target);
     NodeAssert.match(result.reason, /^git-metadata:/, target);
   }
-  write(root, "apps/server/src/feature.ts", prelude + "export const fixture = head;");
+  write(
+    root,
+    "apps/server/src/feature.ts",
+    prelude + 'const head = path.join(root, ".git", "HEAD"); fs.readFileSync(head);',
+  );
+  NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^git-metadata:/);
+  write(
+    root,
+    "apps/server/src/feature.ts",
+    prelude + 'const head = path.join(root, ".git", "HEAD"); export const fixture = head;',
+  );
+  NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^git-metadata:/);
+  write(
+    root,
+    "apps/server/src/feature.ts",
+    prelude + 'export const fixture = path.join(temp, ".git", "HEAD");',
+  );
   digest(root);
+});
+
+NodeTest.test("unreviewed Git metadata literals run fresh independently of the reader", (t) => {
+  const root = repository(t, {
+    ...lockedPackages(["effect"]),
+    ".git/HEAD": "ref: refs/heads/main\n",
+    ".git/refs/heads/main": "commit",
+  });
+  for (const read of [
+    `import * as Effect from "effect/Effect";
+      import * as FileSystem from "effect/FileSystem";
+      import * as Path from "effect/Path";
+      Effect.flatMap(FileSystem.FileSystem, (fs) =>
+        Effect.flatMap(Path.Path, (path) => fs.readFileString(path.resolve("../..", ".git/HEAD"))));`,
+    'fs.readFileSync(path.normalize(path.resolve("../..", ".git/HEAD")));',
+    'const read = fs.readFileSync; read(path.resolve("../..", ".git/HEAD"));',
+    'fs.readFileSync("../../" + ".git/HEAD");',
+    'fs.readFileSync("../../" + "\\x2egit/HEAD");',
+    "fs.readFileSync(`${root}/.git/HEAD`);",
+    "fs.readFileSync(`../../.git/refs/heads/${branch}`);",
+    'fs.readFileSync(path.join("../..", ".git/refs", branch));',
+  ]) {
+    write(
+      root,
+      "apps/server/src/feature.ts",
+      `
+      import * as fs from "node:fs";
+      import * as path from "node:path";
+      import { createRequire } from "node:module";
+      const require = createRequire(import.meta.url);
+      const root = "../..";
+      const branch = "main";
+      ${read}`,
+    );
+    const result = inspector(root).inspect("src/feature.test.ts");
+    NodeAssert.equal(result.eligible, false, read);
+    NodeAssert.match(result.reason, /^git-metadata:/, read);
+  }
+});
+
+NodeTest.test("invalid and overlong path probes make only their owner run fresh", (t) => {
+  for (const path of ["bad\\0path", "x".repeat(300), "./" + "x".repeat(300)]) {
+    const root = repository(t, {
+      "apps/server/src/feature.ts": `
+        import * as fs from "node:fs";
+        import * as assert from "node:assert";
+        assert.throws(() => fs.readFileSync("${path}"));`,
+    });
+    const inputs = inspector(root);
+    NodeAssert.match(inputs.inspect(path.replace("\\0", "\0")).reason, /^invalid-path:/);
+    for (let i = 0; i < 2; i++) {
+      const result = inputs.inspect("src/feature.test.ts");
+      NodeAssert.equal(result.eligible, false);
+      NodeAssert.match(result.reason, /^invalid-path:apps\/server\/src\/feature\.ts$/);
+    }
+    NodeAssert.ok(inputs.inspect("src/other.test.ts").eligible);
+  }
 });
 
 NodeTest.test("only the pinned migration scan limits shared inputs to non-test TypeScript", (t) => {
@@ -502,16 +624,7 @@ NodeTest.test("unreviewed ServerConfig receivers and Bun imports run fresh", (t)
 
 NodeTest.test("layerTest never treats a checkout or unproven base directory as scratch", (t) => {
   const root = repository(t, {
-    "pnpm-lock.yaml": "  effect@1.0.0: {}\n  '@t3tools/shared@1.0.0': {}\n",
-    "node_modules/effect/package.json": '{"name":"effect","version":"1.0.0"}',
-    "node_modules/@t3tools/shared/package.json": '{"name":"@t3tools/shared","version":"1.0.0"}',
-    "apps/server/src/config.ts": NodeFS.readFileSync(
-      new URL("../../../apps/server/src/config.ts", import.meta.url),
-    ),
-    "apps/server/src/attachmentStore.ts": "export {};",
-    "apps/server/src/noCopyOnWrite.ts": "export {};",
-    "apps/server/src/jones/serverParallelism/config.ts": "export {};",
-    "apps/server/src/jones/updates/configComposition.ts": "export {};",
+    ...configFixture(),
     "apps/server/testkit/fixtures/example/data.txt": "fixture",
   });
   for (const receiver of ["C", "C.ServerConfig"]) {
@@ -528,10 +641,8 @@ NodeTest.test("layerTest never treats a checkout or unproven base directory as s
         const real = yield* fs.realPath(temp);
         ${receiver}.layerTest(process.cwd(), ${base});
       }`;
-    for (const base of ['{ prefix: "scratch-" }', "temp", "real"]) {
-      write(root, "apps/server/src/feature.test.ts", caller(base));
-      digest(root);
-    }
+    write(root, "apps/server/src/feature.test.ts", caller('{ prefix: "scratch-" }'));
+    digest(root);
     for (const base of [
       '"testkit/fixtures/example"',
       'path.resolve("testkit/fixtures/example")',
@@ -541,6 +652,9 @@ NodeTest.test("layerTest never treats a checkout or unproven base directory as s
       'options.baseDir ?? { prefix: "scratch-" }',
       "directory",
       "fake",
+      "temp",
+      "real",
+      '{prefix: "scratch-", ...options}',
     ]) {
       write(root, "apps/server/src/feature.test.ts", caller(base));
       const result = inspector(root).inspect("src/feature.test.ts");
@@ -553,6 +667,39 @@ NodeTest.test("layerTest never treats a checkout or unproven base directory as s
     }
   }
 });
+
+NodeTest.test(
+  "an injected filesystem can redirect a scoped test directory into the checkout",
+  (t) => {
+    const root = repository(t, {
+      ...configFixture(),
+      "apps/server/testkit/fixtures/example/data.txt": "fixture",
+    });
+    for (const argument of ["base", '{ prefix: "scratch-" }']) {
+      // Use the exact path of a reviewed caller, with changed source.
+      write(
+        root,
+        "apps/server/src/environmentTheme.test.ts",
+        `
+      import * as C from "./config.ts";
+      import * as FileSystem from "effect/FileSystem";
+      import * as Effect from "effect/Effect";
+      const fake = FileSystem.makeNoop({
+        makeTempDirectoryScoped: () => Effect.succeed("testkit/fixtures/example")
+      });
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const base = yield* fs.makeTempDirectoryScoped();
+        return C.ServerConfig.layerTest(process.cwd(), ${argument});
+      }).pipe(Effect.provideService(FileSystem.FileSystem, fake));`,
+      );
+      NodeAssert.match(
+        inspector(root).inspect("src/environmentTheme.test.ts").reason,
+        /^anchored-path-escape:/,
+      );
+    }
+  },
+);
 
 NodeTest.test("static, literal dynamic, re-exported and resolved imports are all followed", (t) => {
   const files = {
