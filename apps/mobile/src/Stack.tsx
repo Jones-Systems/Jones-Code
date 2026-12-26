@@ -89,6 +89,7 @@ import {
   orchestratorDirectThreadOptions,
 } from "./jones/mobileOrchestrator/OrchestratorDirectThreadScreen";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./jones/mobileOrchestrator/directThreadNavigation";
+import { OrchestratorMainsSheet } from "./jones/mobileOrchestrator/OrchestratorMainsSheet";
 import { McpAppFullscreenScreen } from "./features/threads/McpAppFullscreenScreen";
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import { WelcomeRouteScreen } from "./features/connection/WelcomeRouteScreen";
@@ -830,6 +831,10 @@ const RootStackConfig = createWorkspaceStackNavigator({
     [ORCHESTRATOR_DIRECT_THREAD_ROUTE]: createNativeStackScreen({
       screen: OrchestratorDirectThreadScreen,
       options: orchestratorDirectThreadOptions,
+    }),
+    OrchestratorMains: createNativeStackScreen({
+      screen: OrchestratorMainsSheet,
+      options: sheetRoute({ detent: 0.55, androidFit: true }),
     }),
     ThreadDevicePreview: createNativeStackScreen({
       screen: DevicePreviewRouteScreen,

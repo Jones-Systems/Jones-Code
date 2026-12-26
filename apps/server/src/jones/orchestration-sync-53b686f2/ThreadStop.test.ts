@@ -2856,6 +2856,7 @@ describe("ThreadManagementService waits and recovery (597f909c sync)", () => {
       const records = {
         thread: { id: threadId, projectId, deletedAt: null },
         runs,
+        attempts: [],
         messages: alreadyHasWake
           ? [ownedMessage]
           : scenario === "steered-wake"

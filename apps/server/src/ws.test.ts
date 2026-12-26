@@ -290,7 +290,9 @@ import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import { layerReaderDatabase } from "./persistence/testkit/SqliteRouting.ts";
 import { mockSessionInvalidation } from "./jones/auth/SessionInvalidation.testkit.ts";
 import { vi } from "vite-plus/test";
+import { withControlledSettings } from "./jones/settingsHealth/ControlledWatch.testkit.ts";
 import { type SettingsChange } from "./jones/settingsHealth/SettingsFileHealth.ts";
+import { SECRET_REDACTED } from "./settingsSecrets.ts";
 
 const makeConfigDiscoveryRpc = Effect.fn(function* (
   discoveries: {
@@ -310,6 +312,7 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (
   },
   // Jones: a settings service to serve the config instead of the test's own.
   settings?: ServerSettings.ServerSettingsService["Service"],
+  payload: typeof WsSubscribeServerConfigRpc.payloadSchema.Type = {},
 ) {
   const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
   const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
@@ -359,13 +362,21 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (
     _tag: "Request",
     id: requestId,
     tag: WS_METHODS.subscribeServerConfig,
-    payload: {},
+    payload,
     headers: Headers.empty,
   });
+  const acknowledge = server.write(0, { _tag: "Ack", requestId });
   return {
     responses,
     exits,
-    acknowledge: server.write(0, { _tag: "Ack", requestId }),
+    acknowledge,
+    nextSettingsUpdate: Effect.gen(function* () {
+      while (true) {
+        const event = yield* Queue.take(responses);
+        yield* acknowledge;
+        if (event.type === "settingsUpdated" || event.type === "settingsPatched") return event;
+      }
+    }),
     interrupt: server.write(0, { _tag: "Interrupt", requestId, interruptors: [] }),
   };
 });
@@ -6367,6 +6378,157 @@ it.effect("sends a settings update with the issues it was published with", () =>
     assert.deepEqual(repaired?.type === "settingsUpdated" && repaired.payload.settingsIssues, []);
     yield* rpc.interrupt;
   }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+);
+
+it.effect.each([false, true])(
+  "publishes and clears a pull request watch issue (sparse settings: %s)",
+  (sparseSettings) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const issue = {
+        kind: "pull-request-watch.unavailable",
+        message: "The pull request watcher could not recover after repeated restarts.",
+      } as const;
+      const rpc = yield* makeConfigDiscoveryRpc(immediateDiscoveries, settings, {
+        sparseSettings,
+        settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+      });
+      const snapshot = yield* Queue.take(rpc.responses);
+      assert.strictEqual(snapshot.type, sparseSettings ? "compactSnapshot" : "snapshot");
+      yield* rpc.acknowledge;
+
+      yield* settings.setPullRequestWatchIssue!(issue);
+      yield* settings.setPullRequestWatchIssue!({ ...issue });
+      const reconnect = yield* makeConfigDiscoveryRpc(immediateDiscoveries, settings);
+      const reconnectSnapshot = yield* Queue.take(reconnect.responses);
+      assert.deepEqual(reconnectSnapshot.type === "snapshot" && reconnectSnapshot.config.issues, [
+        issue,
+      ]);
+      yield* reconnect.interrupt;
+      yield* settings.setPullRequestWatchIssue!(null);
+
+      const nextIssues = Effect.gen(function* () {
+        while (true) {
+          const event = yield* Queue.take(rpc.responses);
+          yield* rpc.acknowledge;
+          if (event.type === "settingsUpdated" || event.type === "settingsPatched") {
+            assert.strictEqual(event.type, sparseSettings ? "settingsPatched" : "settingsUpdated");
+            if (event.payload.settingsIssues !== undefined) return event.payload.settingsIssues;
+          }
+        }
+      });
+      assert.deepEqual(yield* nextIssues, [issue]);
+      assert.deepEqual(yield* nextIssues, []);
+      yield* rpc.interrupt;
+    }).pipe(Effect.provide(layerFileSettingsConfigTest), Effect.scoped),
+);
+
+it.effect.each([false, true])(
+  "keeps the file reload fallback when pull request watch issues change (sparse settings: %s)",
+  (sparseSettings) =>
+    withControlledSettings(({ config, fs, service, settingsChanged }) =>
+      Effect.gen(function* () {
+        yield* fs.writeFileString(config.settingsPath, JSON.stringify({ defaultAutoPull: false }));
+        yield* service.start;
+        const rpc = yield* makeConfigDiscoveryRpc(immediateDiscoveries, service, {
+          sparseSettings,
+          settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+        });
+        const snapshot = yield* Queue.take(rpc.responses);
+        const initial =
+          snapshot.type === "snapshot"
+            ? snapshot.config
+            : snapshot.type === "compactSnapshot"
+              ? expandCompactServerConfig(snapshot.config)
+              : yield* Effect.die("Missing settings snapshot");
+        assert.isFalse(initial.settings.defaultAutoPull);
+        yield* rpc.acknowledge;
+
+        // Only revision B references this stored secret. A directory makes the read fail.
+        yield* fs.makeDirectory(`${config.secretsDir}/voice-cloud-openai.bin`);
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            defaultAutoPull: true,
+            cloudSpeechCredentials: { openai: SECRET_REDACTED },
+          }),
+        );
+        yield* settingsChanged;
+        const readError = yield* Effect.flip(service.getSettings);
+        assert.strictEqual(readError.operation, "read-secret");
+        const fallback = yield* rpc.nextSettingsUpdate;
+        const expectedType = sparseSettings ? "settingsPatched" : "settingsUpdated";
+        assert.strictEqual(fallback.type, expectedType);
+        const reloaded =
+          fallback.type === "settingsPatched"
+            ? applyServerSettingsWirePatch(initial.settings, fallback.payload)
+            : fallback.payload.settings;
+        assert.isTrue(reloaded.defaultAutoPull);
+
+        const issue = {
+          kind: "pull-request-watch.unavailable",
+          message: "The pull request watcher could not recover after repeated restarts.",
+        } as const;
+        for (const next of [issue, null]) {
+          yield* service.setPullRequestWatchIssue!(next);
+          const event = yield* rpc.nextSettingsUpdate;
+          assert.strictEqual(event.type, expectedType);
+          assert.deepEqual(event.payload.settingsIssues, next === null ? [] : [next]);
+          const current =
+            event.type === "settingsPatched"
+              ? applyServerSettingsWirePatch(reloaded, event.payload)
+              : event.payload.settings;
+          assert.deepEqual(current, reloaded);
+        }
+        yield* rpc.interrupt;
+      }),
+    ).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+);
+
+it.effect("resumes config only when the known digest includes the current watch issue", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const cold = yield* makeConfigDiscoveryRpc(immediateDiscoveries, settings);
+    const initial = yield* Queue.take(cold.responses);
+    if (initial.type !== "snapshot") return yield* Effect.die("Missing settings snapshot");
+    yield* cold.interrupt;
+
+    const issue = {
+      kind: "pull-request-watch.unavailable",
+      message: "The pull request watcher could not recover after repeated restarts.",
+    } as const;
+    yield* settings.setPullRequestWatchIssue!(issue);
+    const reconnect = (knownConfigDigest: string) =>
+      makeConfigDiscoveryRpc(immediateDiscoveries, settings, {
+        sparseSettings: true,
+        settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+        knownConfigDigest,
+      });
+    const changed = yield* reconnect(serverConfigSnapshotDigest(initial.config));
+    const snapshot = yield* Queue.take(changed.responses);
+    if (snapshot.type !== "compactSnapshot") return yield* Effect.die("Missing changed snapshot");
+    const held = expandCompactServerConfig(snapshot.config);
+    assert.deepEqual(held.issues, [issue]);
+    assert.deepEqual(held.settings, initial.config.settings);
+    yield* changed.interrupt;
+
+    const digest = serverConfigSnapshotDigest(held);
+    const matching = yield* reconnect(digest);
+    assert.strictEqual((yield* Queue.take(matching.responses)).type, "snapshotUnchanged");
+    yield* matching.acknowledge;
+    yield* settings.setPullRequestWatchIssue!(null);
+    const cleared = yield* matching.nextSettingsUpdate;
+    if (cleared.type !== "settingsPatched") return yield* Effect.die("Missing settings patch");
+    assert.deepEqual(cleared.payload.settingsIssues, []);
+    assert.deepEqual(applyServerSettingsWirePatch(held.settings, cleared.payload), held.settings);
+    yield* matching.interrupt;
+
+    const repaired = yield* reconnect(digest);
+    const refreshed = yield* Queue.take(repaired.responses);
+    if (refreshed.type !== "compactSnapshot") return yield* Effect.die("Missing repaired snapshot");
+    assert.deepEqual(refreshed.config.issues, []);
+    yield* repaired.interrupt;
+  }).pipe(Effect.provide(layerFileSettingsConfigTest), Effect.scoped),
 );
 
 it.effect(

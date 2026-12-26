@@ -361,8 +361,11 @@ async function retainHandoff(baseDir: string, receipt: LauncherHandoffReceipt): 
   const name = receipt.requestId + "." + receipt.status + ".json";
   const file = NodePath.join(directory, name);
   const contents = JSON.stringify(receipt) + "\n";
+  // Linked only once complete: later starts refuse a receipt that was cut off, for good.
+  const staged = NodePath.join(directory, ".receipt-" + NodeCrypto.randomUUID());
   try {
-    await createFile(file, contents, 0o600);
+    await createFile(staged, contents, 0o600);
+    await NodeFSP.link(staged, file);
   } catch (cause) {
     if ((cause as NodeJS.ErrnoException).code !== "EEXIST") throw cause;
     if ((await readPrivate(file, NodeOS.userInfo().uid, 0o600, 2048)) !== contents)
@@ -376,6 +379,8 @@ async function retainHandoff(baseDir: string, receipt: LauncherHandoffReceipt): 
     } finally {
       await descriptor.close();
     }
+  } finally {
+    await NodeFSP.rm(staged, { force: true });
   }
   await syncDirectory(directory);
   const temporary = NodePath.join(directory, ".latest-" + NodeCrypto.randomUUID());

@@ -371,7 +371,8 @@ interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
   readonly includeOpeningSession?: boolean;
 }
 
-function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
+/** Maps each attempt before session switching and recovery, so a consumer can invalidate stale data. */
+export function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
   tag: TTag,
   makeInput: (
     session: RpcSession,

@@ -275,6 +275,8 @@ interface PreferencesFallback {
   readonly payload: string;
   readonly updatedAt: number;
   readonly preferences: StoredPreferences;
+  /** Holds only the settings changed while the SQLite row could not be read. */
+  readonly partial: boolean;
 }
 
 export class MobilePreferencesStore extends Context.Service<
@@ -685,6 +687,9 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
   // no legacy key, with no fallback) or a SQLite write on top of one. Only this store writes
   // these keys.
   let clean: Preferences | null = null;
+  // Changes saved while the SQLite row could not be read. They wait in the fallback, marked
+  // partial, and merge into that row later: they must never replace settings nobody has seen.
+  let unreadRowChanges: StoredPreferences | null = null;
 
   const parsePayload = (raw: string | null): StoredPreferences | null => {
     if (raw === null || !raw.trim()) return null;
@@ -728,7 +733,12 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     const preferences = parsePayload(parsed.payload);
     return preferences === null
       ? null
-      : { payload: parsed.payload, updatedAt: parsed.updatedAt, preferences };
+      : {
+          payload: parsed.payload,
+          updatedAt: parsed.updatedAt,
+          preferences,
+          partial: "partial" in parsed && parsed.partial === true,
+        };
   };
 
   const encode = Effect.fn("MobilePreferencesStore.encode")(function* (
@@ -745,6 +755,15 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     return [next, next] as const;
   });
 
+  const saveFallback = Effect.fn("MobilePreferencesStore.saveFallback")(function* (
+    fallback: Pick<PreferencesFallback, "payload" | "updatedAt"> & { readonly partial?: true },
+  ) {
+    yield* secureStorage.setItem(
+      PREFERENCES_FALLBACK_KEY,
+      yield* encode(PREFERENCES_FALLBACK_KEY, fallback),
+    );
+  });
+
   const saveJson = Effect.fn("MobilePreferencesStore.saveJson")(function* (
     payload: string,
     updatedAt?: number,
@@ -757,8 +776,7 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       yield* Effect.logWarning("Database unavailable; saving preferences to secure storage.").pipe(
         Effect.annotateLogs({ cause: databaseResult.failure }),
       );
-      const fallback = yield* encode(PREFERENCES_FALLBACK_KEY, { payload, updatedAt: timestamp });
-      yield* secureStorage.setItem(PREFERENCES_FALLBACK_KEY, fallback);
+      yield* saveFallback({ payload, updatedAt: timestamp });
       return false;
     }
     if (fallbackAbsent) return true;
@@ -798,7 +816,9 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       );
     }
 
-    const fallback = parseFallback(fallbackJson);
+    const savedFallback = parseFallback(fallbackJson);
+    const fallback = savedFallback?.partial ? null : savedFallback;
+    let changes = savedFallback?.partial ? savedFallback : null;
     const storedPreferences = Option.isSome(storedJson)
       ? parsePayload(storedJson.value.payload)
       : null;
@@ -815,7 +835,8 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
     } else if (storedPreferences !== null && Option.isSome(storedJson)) {
       parsed = storedPreferences;
       yield* Ref.update(lastUpdatedAt, (last) => Math.max(last, storedJson.value.updatedAt));
-      if (fallbackJson !== null) {
+      if (changes !== null && changes.updatedAt <= storedJson.value.updatedAt) changes = null;
+      if (fallbackJson !== null && changes === null) {
         yield* secureStorage
           .removeItem(PREFERENCES_FALLBACK_KEY)
           .pipe(
@@ -848,8 +869,20 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
       }
     }
 
+    unreadRowChanges = databaseAvailable || fallback !== null ? null : (changes?.preferences ?? {});
+    if (changes !== null) {
+      parsed = { ...parsed, ...changes.preferences };
+      if (databaseAvailable) {
+        yield* saveJson(yield* encode(PREFERENCES_KEY, parsed), changes.updatedAt);
+      }
+    }
+
     const preferences = parsed === null ? {} : sanitizePreferences(parsed);
-    if (Array.isArray(parsed?.failoverEnvironmentIds) && preferences.dispatcherFailoverOrder) {
+    if (
+      unreadRowChanges === null &&
+      Array.isArray(parsed?.failoverEnvironmentIds) &&
+      preferences.dispatcherFailoverOrder
+    ) {
       const { failoverEnvironmentIds: _legacy, ...stored } = parsed;
       const payload = yield* encode(PREFERENCES_KEY, {
         ...stored,
@@ -891,6 +924,18 @@ const make = Effect.fn("MobilePreferencesStore.make")(function* () {
               catch: (cause) => new MobilePreferencesSaveError({ cause }),
             });
             const next: Preferences = { ...current, ...patch };
+            if (unreadRowChanges !== null) {
+              // JSON drops undefined, so a cleared setting waits as null to clear the row's value.
+              const changes = Object.entries({ ...unreadRowChanges, ...patch }).map(
+                ([key, value]) => [key, value ?? null],
+              );
+              yield* saveFallback({
+                payload: yield* encode(PREFERENCES_KEY, Object.fromEntries(changes)),
+                updatedAt: yield* nextUpdatedAt,
+                partial: true,
+              });
+              return next;
+            }
             const payload = yield* encode(PREFERENCES_KEY, next);
             clean = null;
             const savedToDatabase = yield* saveJson(payload, undefined, wasClean);

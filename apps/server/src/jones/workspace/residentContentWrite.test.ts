@@ -146,3 +146,67 @@ it.effect(
       }),
     ).pipe(Effect.provide(layer)),
 );
+
+it.effect.each([
+  { operation: "search", reason: "unavailable", retry: true },
+  { operation: "list", reason: "queue-timeout", retry: true },
+  { operation: "contents", reason: "worker-exit", retry: true },
+  { operation: "search", reason: "finder-create", retry: false },
+  { operation: "search", reason: "retirement-unknown", retry: false },
+] as const)(
+  "can reopen $operation after an open failure ($reason)",
+  ({ operation, reason, retry }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const emptyEntries = { entries: [], truncated: false };
+        const emptyContents = { matches: [], truncated: false };
+        const lookup = vi.fn(
+          (
+            _key: string,
+          ): Layer.Layer<
+            Index.WorkspaceSearchIndex,
+            Index.WorkspaceSearchIndexCreateFailed | Index.WorkspaceSearchIndexScanTimedOut
+          > => {
+            if (lookup.mock.calls.length === 1)
+              return Layer.effect(
+                Index.WorkspaceSearchIndex,
+                Effect.fail(
+                  new Index.WorkspaceSearchIndexCreateFailed({ cwd: "/canonical", reason }),
+                ),
+              );
+            return Layer.succeed(
+              Index.WorkspaceSearchIndex,
+              Index.WorkspaceSearchIndex.of({
+                list: () => Effect.succeed(emptyEntries),
+                search: () => Effect.succeed(emptyEntries),
+                searchContents: () => Effect.succeed(emptyContents),
+                refresh: () => Effect.void,
+                refreshContent: () => Effect.void,
+              }),
+            );
+          },
+        );
+        const indexes = yield* LayerMap.make(lookup, { idleTimeToLive: "15 minutes" });
+        const entries = yield* Entries.make.pipe(
+          Effect.provideService(Index.WorkspaceSearchIndexMap, indexes),
+        );
+        const cwd = "/canonical";
+        const request: Effect.Effect<unknown, Entries.WorkspaceEntriesError> =
+          operation === "list"
+            ? entries.list({ cwd })
+            : operation === "contents"
+              ? entries.searchContents({
+                  cwd,
+                  query: "one",
+                  limit: 5,
+                  caseSensitive: false,
+                  wholeWord: false,
+                  useRegex: false,
+                })
+              : entries.search({ cwd, query: "one", limit: 5, kind: "directory" });
+        expect(Result.isFailure(yield* request.pipe(Effect.result))).toBe(true);
+        expect(Result.isSuccess(yield* request.pipe(Effect.result))).toBe(retry);
+        expect(lookup).toHaveBeenCalledTimes(retry ? 2 : 1);
+      }),
+    ).pipe(Effect.provide(layer)),
+);

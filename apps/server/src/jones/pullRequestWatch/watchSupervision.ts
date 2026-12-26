@@ -1,4 +1,5 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestWatchUnavailableIssue } from "@t3tools/contracts/jones/pullRequestCheckObservation";
 import type { OrchestrationV2Notification } from "@t3tools/contracts/orchestrationV2";
 import type {
   ThreadPullRequestSnapshot,
@@ -54,6 +55,12 @@ const SWEEP_LOOP = ReactorRegistry.ReactorId.make("pull-request-watch.sweep");
 const CHECK_LOOP = ReactorRegistry.ReactorId.make("pull-request-watch.check");
 const CLOCK_LOOP = ReactorRegistry.ReactorId.make("pull-request-watch.clock");
 
+const sweepUnavailableIssue: PullRequestWatchUnavailableIssue = {
+  kind: "pull-request-watch.unavailable",
+  message:
+    "The pull request watcher could not recover after repeated restarts. Check and merge notifications may be delayed.",
+};
+
 /** A watch whose thread waits to hear about checks. */
 export interface AwaitedWatch {
   /** The watch, distinct from an earlier or later one on the same thread and pull request. */
@@ -90,6 +97,8 @@ export interface WatchLoops<E> {
   ) => Effect.Effect<ReadonlyMap<string, FreshRead>>;
   /** Whether the last read of the watch's pull request succeeded. */
   readonly wasRead: (watch: AwaitedWatch) => boolean;
+  /** Sets or clears the environment's sweep issue. The publisher coalesces equal reports. */
+  readonly setSweepIssue: (issue: PullRequestWatchUnavailableIssue | null) => Effect.Effect<void>;
   /** Ends the watches with one wake for each thread, and returns the threads woken. */
   readonly giveUp: (
     watches: ReadonlyMap<string, WatchFailure>,
@@ -171,6 +180,7 @@ export const superviseWatches = Effect.fn("PullRequestWatch.supervise")(function
       yield* registry.beat(SWEEP_LOOP);
       sleptSinceBeat = 0;
       restarts = 0;
+      yield* loops.setSweepIssue(null);
     }
     yield* loops.follow;
   });
@@ -184,19 +194,23 @@ export const superviseWatches = Effect.fn("PullRequestWatch.supervise")(function
   });
 
   const missed = new Map<string, Missed>();
-  /** Threads told the watch failed them, until a read of theirs works again. */
-  const told = new Set<ThreadId>();
+  /**
+   * The pull requests each thread was told the watch failed, until a read of one works again. By
+   * pull request, since a notice names only its own and the thread still waits on the others.
+   */
+  const told = new Set<string>();
+  const toldKey = ({ threadId, pullRequest }: AwaitedWatch) => `${threadId} ${pullRequest}`;
 
   const giveUp = Effect.fnUntraced(function* (
     watches: ReadonlyArray<AwaitedWatch>,
     failureOf: (watch: AwaitedWatch) => WatchFailure,
   ) {
-    const untold = watches.filter(({ threadId }) => !told.has(threadId));
+    const untold = watches.filter((watch) => !told.has(toldKey(watch)));
     if (untold.length === 0) return;
     const woken = yield* loops.giveUp(
       new Map(untold.map((watch) => [watch.key, failureOf(watch)])),
     );
-    for (const threadId of woken) told.add(threadId);
+    for (const watch of untold) if (woken.has(watch.threadId)) told.add(toldKey(watch));
     yield* Effect.logError("pull request watch could not be repaired", {
       threads: [...woken],
       notReached: [...new Set(untold.map(({ threadId }) => threadId))].filter(
@@ -222,6 +236,7 @@ export const superviseWatches = Effect.fn("PullRequestWatch.supervise")(function
     if (justSlept) return false;
     const minutes = toMinutes(now - slept - lastSweepAwake);
     if (restarts >= REPAIR_TRIES) {
+      yield* loops.setSweepIssue(sweepUnavailableIssue);
       yield* giveUp(awaited, () => ({ minutes, finished: null }));
     }
     restarts += 1;
@@ -315,7 +330,7 @@ export const superviseWatches = Effect.fn("PullRequestWatch.supervise")(function
     const awaited = yield* loops.awaited;
     const healthy = yield* checkLoop(now, justSlept, awaited);
     if (healthy) {
-      for (const watch of awaited) if (loops.wasRead(watch)) told.delete(watch.threadId);
+      for (const watch of awaited) if (loops.wasRead(watch)) told.delete(toldKey(watch));
     }
     yield* checkMissed(now, awaited);
   }).pipe(Effect.withSpan("PullRequestWatch.check"));

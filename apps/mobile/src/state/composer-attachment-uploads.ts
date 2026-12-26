@@ -24,6 +24,7 @@ import {
   canUploadComposerAttachment,
   type ComposerAttachmentUploadState,
 } from "../lib/composerAttachmentUploadQueue";
+import { draftThreadTakesFiles } from "../jones/savedDrafts/deletedThreadDrafts";
 import { appAtomRegistry } from "./atom-registry";
 import { assetEnvironment } from "./assets";
 import { environmentServerConfigsAtom } from "./server";
@@ -91,6 +92,8 @@ export function composerAttachmentUploadRequests(input: {
   /** Their running uploads go on. */
   readonly disconnectedEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly operableEnvironmentIds: ReadonlySet<EnvironmentId>;
+  /** Asked about connected environments' drafts with files; false for a deleted thread's. */
+  readonly draftThreadTakesFiles?: (draftKey: string, environmentId: EnvironmentId) => boolean;
   readonly serverConfigs: ReadonlyMap<
     EnvironmentId,
     Parameters<typeof canUploadComposerAttachment>[1]
@@ -113,12 +116,20 @@ export function composerAttachmentUploadRequests(input: {
           )
           .map((attachment) => ({ environmentId, attachment }));
   return [
-    ...Object.entries(input.drafts).flatMap(([key, draft]) =>
-      uploadable(
-        composerDraftEnvironmentId(key, input.knownEnvironmentIds, queued, draft),
-        draft.attachments,
-      ),
-    ),
+    ...Object.entries(input.drafts).flatMap(([key, draft]) => {
+      if (draft.attachments.length === 0) return [];
+      const environmentId = composerDraftEnvironmentId(
+        key,
+        input.knownEnvironmentIds,
+        queued,
+        draft,
+      );
+      return environmentId !== null &&
+        input.connectedEnvironmentIds.has(environmentId) &&
+        input.draftThreadTakesFiles?.(key, environmentId) === false
+        ? []
+        : uploadable(environmentId, draft.attachments);
+    }),
     // Sending mid-upload hands the attachment to the outbox; requesting it here keeps that
     // upload running instead of aborting it for the outbox to start over.
     ...queued.flatMap((message) =>
@@ -211,6 +222,8 @@ const composerAttachmentUploadRequestsAtom = Atom.make((get) => {
     connectedEnvironmentIds: new Set(connected.map((environment) => environment.environmentId)),
     disconnectedEnvironmentIds: disconnected,
     operableEnvironmentIds,
+    draftThreadTakesFiles: (draftKey, environmentId) =>
+      draftThreadTakesFiles(get, draftKey, environmentId),
     serverConfigs: get(environmentServerConfigsAtom),
   });
   return { requests, disconnected };

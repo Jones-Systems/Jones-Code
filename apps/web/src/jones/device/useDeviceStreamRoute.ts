@@ -5,10 +5,32 @@ import {
   type DeviceMediaRoute,
 } from "@t3tools/client-runtime/device/hub-access";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
-import { useDeviceHubAccess, refreshDeviceHubAccess } from "../../state/device";
-import type { DeviceStreamLifecycle } from "../../components/device/deviceStreamSession";
+import type * as Atom from "effect/reactivity/Atom";
+import {
+  mintDeviceHubAccess,
+  refreshDeviceHubAccess,
+  useDeviceHubAccess,
+} from "../../state/device";
+import type {
+  DeviceStreamLifecycle,
+  DeviceStreamSession,
+} from "../../components/device/deviceStreamSession";
 
-import { useStableCallback } from "../../hooks/useStableCallback";
+interface RouteStream {
+  readonly atom: Atom.Atom<DeviceStreamSession>;
+  readonly mount: () => () => void;
+}
+
+interface StreamBinding {
+  readonly access: DeviceHubAccess;
+  readonly lifecycle: DeviceStreamLifecycle;
+  readonly stream?: RouteStream;
+  retire?: () => void;
+  reveal?: () => void;
+  release?: () => void;
+  selected: boolean;
+  closed: boolean;
+}
 
 export function useDeviceStreamRoute(input: {
   readonly environmentId: EnvironmentId;
@@ -16,6 +38,12 @@ export function useDeviceStreamRoute(input: {
   readonly deviceId: string;
   readonly platform: string;
   readonly visible: boolean;
+  readonly viewId?: string;
+  readonly serveSimOnly?: boolean;
+  readonly createSession?: (
+    access: DeviceHubAccess,
+    lifecycle: DeviceStreamLifecycle,
+  ) => RouteStream;
   readonly retire: () => void;
 }) {
   const proxy = useDeviceHubAccess(input.environmentId, input.hostId);
@@ -25,6 +53,8 @@ export function useDeviceStreamRoute(input: {
     input.deviceId,
     input.platform,
     input.visible,
+    input.viewId,
+    input.serveSimOnly,
   ]);
   // Returning to an earlier configuration must not revive its stopped route.
   const [owner, setOwner] = useState(() => ({ configuration: { identity }, proxy }));
@@ -38,25 +68,16 @@ export function useDeviceStreamRoute(input: {
   const [selection, setSelection] = useState<{
     owner: typeof owner;
     route: DeviceMediaRoute;
-    lifecycle: DeviceStreamLifecycle | undefined;
+    binding: StreamBinding | undefined;
   } | null>(null);
   const route = selection?.owner === owner ? selection.route : null;
   const manager = useRef<ReturnType<typeof createDeviceMediaRouteManager> | null>(null);
   const refreshes = useRef<{ configuration: typeof configuration; count: number } | null>(null);
-  const streamRetirement = useRef<(() => void) | null>(null);
-  const bindStream = useStableCallback((stop: () => void) => {
-    streamRetirement.current?.();
-    streamRetirement.current = stop;
-    return () => {
-      if (streamRetirement.current === stop) streamRetirement.current = null;
-    };
-  });
-  const retire = useEffectEvent(() => {
-    const stop = streamRetirement.current;
-    streamRetirement.current = null;
-    stop?.();
-    input.retire();
-  });
+  const retire = useEffectEvent(input.retire);
+  const createSession = useEffectEvent(
+    (access: DeviceHubAccess, lifecycle: DeviceStreamLifecycle) =>
+      input.createSession?.(access, lifecycle),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the visible device media route and retire its stream, tunnel and callbacks when its configuration changes.
   useEffect(() => {
     if (refreshes.current?.configuration !== configuration) {
@@ -65,8 +86,53 @@ export function useDeviceStreamRoute(input: {
     const budget = refreshes.current;
     if (!proxy || !input.visible) return;
     let alive = true;
-    let lifecycleAccess: DeviceHubAccess | null = null;
-    let lifecycle: DeviceStreamLifecycle | undefined;
+    let selected: StreamBinding | undefined;
+    let warming: StreamBinding | undefined;
+    const bind = (access: DeviceHubAccess, isSelected: boolean) => {
+      const lifecycle: DeviceStreamLifecycle = {
+        bind: (stop, reveal) => {
+          if (binding.closed) {
+            stop();
+            return () => {};
+          }
+          binding.retire?.();
+          binding.retire = stop;
+          binding.reveal = reveal;
+          return () => {
+            if (binding.retire === stop) {
+              delete binding.retire;
+              delete binding.reveal;
+            }
+          };
+        },
+        isSelected: () => binding.selected,
+        report: (channel, connected, detail, isReady) =>
+          current.report(access, channel, connected, detail, isReady),
+        videoRecovering: () => current.videoRecovering(access),
+        unauthorized: () => current.unauthorized(access),
+      };
+      const stream = createSession(access, lifecycle);
+      const binding: StreamBinding = {
+        access,
+        lifecycle,
+        ...(stream ? { stream } : {}),
+        selected: isSelected,
+        closed: false,
+      };
+      return binding;
+    };
+    const mount = (binding: StreamBinding) => {
+      const release = binding.stream?.mount();
+      if (!release) return;
+      if (binding.closed) release();
+      else binding.release = release;
+    };
+    const close = (binding: StreamBinding | undefined) => {
+      if (!binding || binding.closed) return;
+      binding.closed = true;
+      binding.retire?.();
+      binding.release?.();
+    };
     const bridge = window.desktopBridge;
     const supported = bridge?.openDeviceMediaTunnel && bridge.closeDeviceMediaTunnel;
     const current = createDeviceMediaRouteManager({
@@ -84,24 +150,42 @@ export function useDeviceStreamRoute(input: {
           }
         : {}),
       fetch: globalThis.fetch.bind(globalThis),
-      retire: () => retire(),
+      retire: () => {
+        close(selected);
+        selected = undefined;
+        retire();
+      },
+      onWarmRoute: (access) => {
+        close(warming);
+        warming = undefined;
+        if (!alive || !access) return;
+        warming = bind(access, false);
+        mount(warming);
+      },
       onRoute: (next) => {
         if (!alive) return;
         if (next.phase === "connected") budget.count = 0;
-        if (next.access !== lifecycleAccess) {
-          lifecycleAccess = next.access;
-          const access = next.access;
-          lifecycle = access
-            ? {
-                bind: bindStream,
-                report: (channel, connected, detail) =>
-                  current.report(access, channel, connected, detail),
-                unauthorized: () => current.unauthorized(access),
-              }
-            : undefined;
+        let fresh: StreamBinding | undefined;
+        if (next.access && selected?.access !== next.access) {
+          if (warming?.access === next.access) {
+            selected = warming;
+            warming = undefined;
+            selected.selected = true;
+            selected.reveal?.();
+          } else {
+            fresh = bind(next.access, true);
+            selected = fresh;
+          }
         }
-        setSelection({ owner, route: next, lifecycle });
+        setSelection({ owner, route: next, binding: selected });
+        if (fresh) mount(fresh);
       },
+      ...(proxy.credentials
+        ? {}
+        : {
+            renewProxyAccess: (signal) =>
+              mintDeviceHubAccess(input.environmentId, input.hostId, signal),
+          }),
       refreshAccess: () => {
         if (alive && budget.count++ === 0) refreshDeviceHubAccess(input.environmentId);
       },
@@ -111,6 +195,7 @@ export function useDeviceStreamRoute(input: {
     return () => {
       alive = false;
       current.stop();
+      close(warming);
       if (manager.current === current) manager.current = null;
     };
   }, [
@@ -122,7 +207,6 @@ export function useDeviceStreamRoute(input: {
     input.deviceId,
     input.platform,
     input.visible,
-    bindStream,
   ]);
   const report = (
     access: DeviceHubAccess,
@@ -135,6 +219,14 @@ export function useDeviceStreamRoute(input: {
     if (refreshes.current?.configuration === configuration) refreshes.current.count = 0;
     refreshDeviceHubAccess(input.environmentId);
   };
-  const lifecycle = selection?.owner === owner ? selection.lifecycle : undefined;
-  return { route, proxy, report, unauthorized, retryAccess, lifecycle };
+  const binding = selection?.owner === owner ? selection.binding : undefined;
+  return {
+    route,
+    proxy,
+    report,
+    unauthorized,
+    retryAccess,
+    lifecycle: binding?.lifecycle,
+    sessionAtom: binding?.stream?.atom,
+  };
 }

@@ -181,6 +181,7 @@ import {
   ComboboxList,
   ComboboxPopup,
   ComboboxSearchInput,
+  ComboboxStatus,
   ComboboxTrigger,
 } from "../ui/combobox";
 import {
@@ -1583,7 +1584,7 @@ function ScheduledTaskDestination({
         : gt`Started by the first run`;
   const shells = useDestinationThreadShells(open);
   // Mounts older settled threads matching the query, which shells may leave out.
-  useThreadSearch(open && projectId ? [environmentId] : [], query, {
+  const search = useThreadSearch(open && projectId ? [environmentId] : [], query, {
     titlesOnly: true,
     ...(projectId
       ? { projectIdsByEnvironment: { [environmentId]: [projectId as ProjectId] } }
@@ -1669,7 +1670,13 @@ function ScheduledTaskDestination({
               onChange={(event) => setQuery(event.target.value)}
             />
             <ComboboxEmpty>
-              <T>No threads found.</T>
+              {search.isPending ? (
+                gt`Searching…`
+              ) : search.failed ? (
+                gt`Search failed`
+              ) : (
+                <T>No threads found.</T>
+              )}
             </ComboboxEmpty>
             <ComboboxList scrollAreaClassName="max-h-72">
               {rows.map((row, index) => (
@@ -1680,6 +1687,9 @@ function ScheduledTaskDestination({
                 </ComboboxItem>
               ))}
             </ComboboxList>
+            {rows.length > 0 && search.failed ? (
+              <ComboboxStatus>{gt`Search failed`}</ComboboxStatus>
+            ) : null}
           </ComboboxPopup>
         </Combobox>
       ) : null}

@@ -321,6 +321,8 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
   let activated = false;
   let wantsAgent = false;
   let ready: SshDeviceHostReady | null = null;
+  // The inventory can change independently of the --platform flag the hub started with.
+  let iosOnly = false;
   let connectionScope: Scope.Closeable | null = null;
   let reconnectScope: Scope.Closeable | null = null;
   const directRetirement = makeDirectRetirement(config.id);
@@ -644,6 +646,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
           cause: new Error("Gateway owner or generation mismatch."),
         });
       if (next.agentDevice) yield* onReady({ ...next, agentDevice: next.agentDevice });
+      iosOnly = remote.platforms.some((p) => p.platform === "android" && !p.available);
       ready = next.agentDevice
         ? { ...next, releaseAgentSession: releaseAgentDeviceSession(http, next.agentDevice) }
         : next;
@@ -752,8 +755,19 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
     lock.withPermit(
       Effect.gen(function* () {
         stopped = false;
-        if (ready) return ready;
-        summary = yield* provide(probe(config, owner));
+        if (ready) {
+          if (!iosOnly) return ready;
+          const androidReady =
+            summary.platforms.some((p) => p.platform === "android" && p.available) ||
+            (yield* platformAvailability("android")).available;
+          if (!androidReady) return ready;
+          // Bootstrap replaces the restricted hub and rotates the forward and direct
+          // gateway together. A failed probe must leave a working iOS stream alone.
+          reconnectScope = null;
+          yield* closeConnection;
+        } else {
+          summary = yield* provide(probe(config, owner));
+        }
         yield* onPhase(
           summary.hubInstalled ? "starting" : "installing",
           summary.hubInstalled
@@ -789,16 +803,24 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         connectionScope = null;
         if (previousScope) yield* retire(previousScope);
         if (!enabled) yield* provide(bootstrap(config, owner, "stop-agent"));
+        let canRestoreViewer = false;
         return yield* connect().pipe(
           Effect.onError(() =>
             Effect.gen(function* () {
               const failedScope = connectionScope;
               connectionScope = null;
               if (failedScope) yield* retire(failedScope);
-              if (enabled)
-                yield* provide(bootstrap(config, owner, "stop-agent")).pipe(Effect.ignore);
+              if (enabled) {
+                wantsAgent = false;
+                const stoppedAgent = yield* provide(bootstrap(config, owner, "stop-agent")).pipe(
+                  Effect.result,
+                );
+                canRestoreViewer = previousScope !== null && stoppedAgent._tag === "Success";
+              }
             }),
           ),
+          // Restore manual control after a failed promotion. The agent still receives its error.
+          Effect.tapError(() => (canRestoreViewer ? connect().pipe(Effect.ignore) : Effect.void)),
         );
       }),
     );

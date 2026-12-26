@@ -1969,6 +1969,33 @@ describe("locating a device id across hosts", () => {
     },
   );
 
+  it.effect("retains a restored SSH viewer and the agent error across retries", () =>
+    withHosts(
+      [
+        listingHost(macMini, ["MAC-UDID"], {
+          ensureAgentReady: () =>
+            Effect.fail(
+              new DeviceHost.DeviceHostError({
+                hostId: macMini.id,
+                step: "agent",
+                cause: new Error("agent daemon down"),
+              }),
+            ),
+        }),
+      ],
+      (service) =>
+        Effect.gen(function* () {
+          yield* service.list;
+          const result = yield* service.agentReadinessIfSupported(macMini.id).pipe(Effect.result);
+          expect(result._tag).toBe("Failure");
+          const status = (yield* service.state).hostStatuses[macMini.id];
+          expect(status).toMatchObject({ status: "ready", detail: expect.any(String) });
+          expect((yield* service.retryHost(macMini.id)).hostStatuses[macMini.id]).toEqual(status);
+        }),
+      { enableDeviceSupport: true, enableAgentDeviceAccess: true },
+    ),
+  );
+
   it.effect("does not treat an agent-readiness failure as a failed device listing", () =>
     withHosts(
       [

@@ -1,0 +1,32 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "simulator-apps",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/device/installedSimulatorApps.ts",
+    "apps/server/src/jones/device/installedSimulatorApps.test.ts",
+    "apps/web/src/jones/device/SimulatorAppPicker.tsx",
+    "apps/web/src/jones/device/SimulatorAppPicker.browser.test.tsx",
+    "packages/client-runtime/src/jones/device/installedApps.ts",
+    "packages/client-runtime/src/jones/device/installedApps.test.ts"
+  ],
+  "hookPaths": ["apps/mobile-nitro/src/features/devices/DevicePreviewScreen.tsx"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/device/DeviceService.ts",
+      "to": "apps/server/src/jones/device/installedSimulatorApps.ts"
+    },
+    {
+      "from": "apps/web/src/components/device/DeviceWorkspace.tsx",
+      "to": "apps/web/src/jones/device/SimulatorAppPicker.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/devices/DevicePreviewRouteScreen.tsx",
+      "to": "packages/client-runtime/src/jones/device/installedApps.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/devices/DevicePreviewScreen.tsx",
+      "to": "packages/client-runtime/src/jones/device/installedApps.ts"
+    }
+  ]
+}

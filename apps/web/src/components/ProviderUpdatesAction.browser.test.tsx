@@ -34,6 +34,7 @@ vi.mock(import("~/state/environments"), async () => {
     useEnvironments: (() => ({ environments: state.environments })) as never,
     // Jones provider updates read every provider to propagate fleet versions.
     useEnvironmentProviders: () => state.providers,
+    useEnvironmentProvidersIgnoringCheckedAt: () => state.providers,
     useProviderUpdateCandidates: () =>
       new Map(
         [...state.providers].map(([environmentId, providers]) => [

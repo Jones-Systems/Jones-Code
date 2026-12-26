@@ -14,17 +14,61 @@ vi.mock(import("~/state/device"), async (original) => ({
 vi.mock(import("./DevicePhoneViewport"), () => ({
   DevicePhoneViewport: () => <></>,
 }));
+vi.mock(import("./DeviceDuoViewport"), () => ({
+  DeviceDuoViewport: () => <></>,
+}));
 import { DeviceStreamView } from "./DeviceStreamView";
 
 const access = { httpBase: "http://test", wsBase: "ws://test", query: {}, credentials: true };
-function setup() {
+function setup(duo = false) {
   const registry = AtomRegistry.make();
   const touches: unknown[] = [];
   const image = vi.spyOn(HTMLImageElement.prototype, "src", "set").mockImplementation(() => {});
-  // Select MJPEG without starting a WebCodecs decoder. Input uses the real stream client.
-  const decoder = stubGlobal("VideoDecoder", undefined);
-  Reflect.deleteProperty(globalThis, "VideoDecoder");
-  const fetch = stubGlobal("fetch", () => Promise.resolve(new Response("prime")));
+  // Flat views use MJPEG. The Duo renders the AVCC feed and uses a real input client.
+  const decoder = stubGlobal(
+    "VideoDecoder",
+    duo
+      ? class {
+          static async isConfigSupported() {
+            return { supported: true };
+          }
+          state = "unconfigured";
+          decodeQueueSize = 0;
+          readonly callbacks: VideoDecoderInit;
+          constructor(callbacks: VideoDecoderInit) {
+            this.callbacks = callbacks;
+          }
+          configure() {
+            this.state = "configured";
+          }
+          decode() {
+            const source = document.createElement("canvas");
+            const frame = Object.assign(source, {
+              displayWidth: 400,
+              displayHeight: 800,
+              close() {},
+            });
+            this.callbacks.output(frame as unknown as VideoFrame);
+          }
+          close() {
+            this.state = "closed";
+          }
+        }
+      : undefined,
+  );
+  if (!duo) Reflect.deleteProperty(globalThis, "VideoDecoder");
+  const fetch = stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (!url.endsWith("/stream.avcc")) return new Response("prime");
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          // One codec description and one keyframe, with the connection held open.
+          controller.enqueue(Uint8Array.of(0, 0, 0, 5, 1, 1, 0x64, 0, 0x1f, 0, 0, 0, 2, 2, 2));
+          init.signal?.addEventListener("abort", () => controller.close(), { once: true });
+        },
+      }),
+    );
+  });
   // The client opens its input socket only after the MJPEG prime resolves.
   type InputSocket = {
     onmessage?: (event: { data: ArrayBuffer }) => void;
@@ -53,7 +97,7 @@ function setup() {
   return {
     view: () => (
       <RegistryContext.Provider value={registry}>
-        <div style={{ width: 400, height: 800 }}>{view()}</div>
+        <div style={{ width: 400, height: 800 }}>{view(duo)}</div>
       </RegistryContext.Provider>
     ),
     [Symbol.dispose]() {
@@ -64,9 +108,15 @@ function setup() {
       decoder[Symbol.dispose]();
     },
     touches,
-    async configure(inputUnavailable = false) {
+    async configure(inputUnavailable = false, config = {}) {
       const json = new TextEncoder().encode(
-        JSON.stringify({ width: 400, height: 800, orientation: "portrait", inputUnavailable }),
+        JSON.stringify({
+          width: 400,
+          height: 800,
+          orientation: "portrait",
+          inputUnavailable,
+          ...config,
+        }),
       );
       const packet = new Uint8Array(1 + json.length);
       packet[0] = 0x82;
@@ -78,7 +128,7 @@ function setup() {
   };
 }
 
-function view() {
+function view(duo: boolean) {
   return (
     <DeviceStreamView
       hostId="local"
@@ -86,11 +136,15 @@ function view() {
       deviceId="test"
       platform="ios"
       visible
-      allowPhoneView={false}
+      allowPhoneView={duo}
+      deviceName={duo ? "iPhone Duo" : "iPhone"}
       renderControls={(controls) => (
-        <output>
-          {controls.handle?.inputConnected ? "Input connected" : "Input disconnected"}
-        </output>
+        <>
+          <output>
+            {controls.handle?.inputConnected ? "Input connected" : "Input disconnected"}
+          </output>
+          {controls.foldingControls}
+        </>
       )}
     />
   );
@@ -169,4 +223,57 @@ it("lets Tab and Shift+Tab leave the screen while input is unavailable", async (
   deviceScreen.element().focus();
   await userEvent.tab({ shift: true });
   await expect.element(screen.getByRole("button", { name: "Before" })).toHaveFocus();
+});
+
+it("updates a Duo viewer from native angle and orientation when command fields are stale", async () => {
+  using input = setup(true);
+  await using screen = await render(input.view(), options);
+  const legacy = {
+    supportsHingeAngle: true,
+    supportsPhysicalOrientation: true,
+    hingeAngle: 180,
+    hingePose: "open",
+    tableMode: false,
+  };
+  await act(() =>
+    input.configure(false, {
+      ...legacy,
+      screenId: 1,
+      observedDeviceState: { hingeAngle: 80, physicalOrientation: "facedown", tableMode: true },
+    }),
+  );
+  const tent = screen.getByRole("button", { name: "Tent stand" });
+  await expect.element(tent).toHaveAttribute("aria-pressed", "true");
+  await expect
+    .element(screen.getByRole("button", { name: "Open", exact: true }))
+    .toHaveAttribute("aria-pressed", "false");
+
+  await act(() =>
+    input.configure(false, {
+      ...legacy,
+      screenId: 3,
+      screenOrientation: "portrait",
+      observedDeviceState: { hingeAngle: 90, physicalOrientation: "portrait", tableMode: false },
+    }),
+  );
+  await expect.element(tent).toHaveAttribute("aria-pressed", "false");
+  await expect
+    .element(screen.getByRole("button", { name: "Book", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
+
+  await act(() =>
+    input.configure(false, {
+      ...legacy,
+      screenId: 3,
+      screenOrientation: "portrait",
+      observedDeviceState: {
+        hingeAngle: 90,
+        physicalOrientation: "landscape-left",
+        tableMode: false,
+      },
+    }),
+  );
+  await expect
+    .element(screen.getByRole("button", { name: "Laptop stand", exact: true }))
+    .toHaveAttribute("aria-pressed", "true");
 });

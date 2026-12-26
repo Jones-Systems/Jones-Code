@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/jones/queue";
 import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { T } from "gt-react-native";
 import { uuidv4 } from "../../lib/uuid";
 import { useState } from "react";
 import { View } from "react-native";
@@ -68,15 +69,14 @@ export function useMobileQueuedSteerBatch(input: {
     : awaitingProjection
       ? "Waiting for the queue to update."
       : (view?.reason ?? null);
+  const retrying = status.controller === controller && status.retryCount !== null;
   return {
     view,
     pending,
     failed,
+    retrying,
     reason,
-    label:
-      status.controller === controller && status.retryCount !== null
-        ? `Retry steer (${status.retryCount})`
-        : (view?.label ?? ""),
+    label: retrying ? `Retry steer (${status.retryCount})` : (view?.label ?? ""),
     async send() {
       if (!view || reason || !view.targetRunId || !input.mutationLock.acquire()) return;
       const submittedItems = controller.retry?.items ?? view.items;
@@ -103,7 +103,7 @@ export function useMobileQueuedSteerBatch(input: {
               ? {
                   controller,
                   pending: false,
-                  failed: result === "failure",
+                  failed: result === "failure" || result === "rejected",
                   retryCount,
                   acceptedMessageIds:
                     result === "success"
@@ -142,9 +142,14 @@ export function MobileQueuedSteerBatchAction({
           {batch.reason ?? batch.view.detail}
         </AppText>
       ) : null}
-      {batch.failed ? (
+      {batch.failed && batch.retrying ? (
         <AppText accessibilityRole="alert" className="text-sm text-danger">
           Batch steering was not confirmed. Retry the same batch.
+        </AppText>
+      ) : null}
+      {batch.failed && !batch.retrying ? (
+        <AppText accessibilityRole="alert" className="text-sm text-danger">
+          <T>The queued messages were not steered. Try again.</T>
         </AppText>
       ) : null}
     </View>

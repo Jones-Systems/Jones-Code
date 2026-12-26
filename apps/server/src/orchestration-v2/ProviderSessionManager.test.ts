@@ -17609,3 +17609,82 @@ it.effect("ProviderSessionManagerV2 sends the feedback mode with every turn it s
     );
   }),
 );
+
+it.effect(
+  "observeThreadActivity preserves native_binding_unavailable vs runtime_not_resident with narrowed reads",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-observe-activity-narrow");
+
+        // Missing thread stays native_activity_unavailable.
+        assert.deepEqual(yield* manager.observeThreadActivity!(threadId), {
+          status: "unknown",
+          reason: "native_activity_unavailable",
+        });
+
+        // Thread without activeProviderThreadId returns native_binding_unavailable.
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        assert.deepEqual(yield* manager.observeThreadActivity!(threadId), {
+          status: "unknown",
+          reason: "native_binding_unavailable",
+        });
+
+        // Historical + active provider thread with a non-resident session returns runtime_not_resident.
+        const historicalProviderThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId: ProviderSessionId.make("session-historical"),
+          now,
+        });
+        const activeSessionId = ProviderSessionId.make("session-non-resident");
+        const activeProviderThread = {
+          ...makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId: activeSessionId,
+            now,
+          }),
+          id: ProviderThreadId.make("pt-active-non-resident"),
+        };
+        const thread = yield* projections.getThread(threadId);
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("ev:obs-historical-pt"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: historicalProviderThread,
+            },
+            {
+              id: EventId.make("ev:obs-active-pt"),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: activeProviderThread,
+            },
+            {
+              id: EventId.make("ev:obs-active-bind"),
+              type: "thread.metadata-updated",
+              threadId,
+              occurredAt: now,
+              payload: { ...thread, activeProviderThreadId: activeProviderThread.id },
+            },
+          ],
+        });
+        assert.deepEqual(yield* manager.observeThreadActivity!(threadId), {
+          status: "unknown",
+          reason: "runtime_not_resident",
+        });
+      }).pipe(Effect.provide(layerTest({ state })), Effect.scoped);
+    }),
+);

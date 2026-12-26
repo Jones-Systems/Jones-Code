@@ -1,9 +1,14 @@
 import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 
 import type { EnvironmentShellState } from "../../state/shell.ts";
+import { getShellArrayReplacementIndex } from "../../state/shellReducer.ts";
 import { isSettlementChild, observeEnvironment } from "./detect.ts";
 import { settlementThreadEvidence, type SettlementThreadFamilyEvidence } from "./threadEvidence.ts";
 import { addArrivals, dismiss, mergeInbox, refreshThreads, visibleEntries } from "./inbox.ts";
@@ -38,6 +43,35 @@ export interface SettlementNotificationSnapshot {
 }
 
 const isOriginDetails = Schema.is(SettlementOriginDetails);
+const EMPTY_FAMILIES: ReadonlyArray<SettlementThreadFamilyEvidence> = Object.freeze([]);
+
+function sameOptionalDateTime(left: DateTime.Utc | null, right: DateTime.Utc | null): boolean {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  return DateTime.toEpochMillis(left) === DateTime.toEpochMillis(right);
+}
+
+function settledAtMsOf(thread: OrchestrationV2ThreadShell): number | null {
+  return thread.settledOverride === "settled" && thread.settledAt !== null
+    ? DateTime.toEpochMillis(thread.settledAt)
+    : null;
+}
+
+function sameFamilyEvidence(
+  left: ReadonlyArray<SettlementThreadFamilyEvidence>,
+  right: ReadonlyArray<SettlementThreadFamilyEvidence>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.threadId !== b.threadId || a.generation !== b.generation || a.family !== b.family) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export function createSettlementNotificationController(deps: {
   store: SettlementNotificationStore;
@@ -197,17 +231,19 @@ export function createSettlementNotificationController(deps: {
       ([environmentId]) => !pendingClassifications.has(environmentId),
     );
     if (inboxRevision === persistedInboxRevision && pendingBaselines.length === 0) return;
-    // Capture one coherent pair before saving. A later observation may
-    // change memory while the adapter is saving this inbox.
-    const revision = inboxRevision;
-    const inboxJson = encodeSettlementInbox(inbox);
-    try {
-      await store.saveInbox(inboxJson);
-      persistedInboxRevision = revision;
-      errors.delete("inbox");
-    } catch {
-      fail("inbox", "settlement-notifications.inbox-save-failed");
-      return; // Never advance a baseline beyond an unsaved pending event.
+    if (inboxRevision !== persistedInboxRevision) {
+      // Capture one coherent pair before saving. A later observation may
+      // change memory while the adapter is saving this inbox.
+      const revision = inboxRevision;
+      const inboxJson = encodeSettlementInbox(inbox);
+      try {
+        await store.saveInbox(inboxJson);
+        persistedInboxRevision = revision;
+        errors.delete("inbox");
+      } catch {
+        fail("inbox", "settlement-notifications.inbox-save-failed");
+        return; // Never advance a baseline beyond an unsaved pending event.
+      }
     }
     for (const [environmentId, baseline] of pendingBaselines) {
       try {
@@ -439,6 +475,87 @@ export function createSettlementNotificationController(deps: {
     return hydration;
   }
 
+  function tryObserveStreamingOnly(
+    environmentId: EnvironmentId,
+    state: EnvironmentShellState,
+    nextFamilies: ReadonlyArray<SettlementThreadFamilyEvidence>,
+  ): boolean {
+    const previousBaseline = baselines.get(environmentId);
+    if (previousBaseline == null) return false;
+    const previousState = confirmed.get(environmentId);
+    if (
+      previousState === undefined ||
+      previousState.status !== "live" ||
+      Option.isNone(previousState.snapshot) ||
+      state.status !== "live" ||
+      Option.isNone(state.snapshot) ||
+      state.generation !== previousState.generation
+    ) {
+      return false;
+    }
+    if (state.removedAt.size > 0 || previousState.removedAt.size > 0) {
+      return false;
+    }
+    const previousFamilies = families.get(environmentId) ?? EMPTY_FAMILIES;
+    if (!sameFamilyEvidence(previousFamilies, nextFamilies)) return false;
+    const previousSnapshot = previousState.snapshot.value;
+    const nextSnapshot = state.snapshot.value;
+    const previousChildren = children.get(environmentId);
+    if (
+      previousChildren?.snapshot !== previousSnapshot ||
+      nextSnapshot.snapshotSequence < previousBaseline.snapshotSequence ||
+      nextSnapshot.archivedThreads !== previousSnapshot.archivedThreads
+    ) {
+      return false;
+    }
+
+    let watermarkMs = previousBaseline.watermarkMs;
+    if (nextSnapshot.threads !== previousSnapshot.threads) {
+      const replacedIndex = getShellArrayReplacementIndex(
+        previousSnapshot.threads,
+        nextSnapshot.threads,
+      );
+      if (replacedIndex === undefined) return false;
+      const before = previousSnapshot.threads[replacedIndex];
+      const after = nextSnapshot.threads[replacedIndex];
+      if (
+        before === undefined ||
+        after === undefined ||
+        before.id !== after.id ||
+        before.settledOverride !== after.settledOverride ||
+        !sameOptionalDateTime(before.settledAt, after.settledAt) ||
+        !sameOptionalDateTime(before.deletedAt, after.deletedAt) ||
+        before.title !== after.title ||
+        isSettlementChild(before) !== isSettlementChild(after) ||
+        !Object.hasOwn(previousBaseline.threads, after.id) ||
+        previousBaseline.threads[after.id] !== settledAtMsOf(after)
+      ) {
+        return false;
+      }
+      const updatedAtMs = DateTime.toEpochMillis(after.updatedAt);
+      watermarkMs = watermarkMs === null ? updatedAtMs : Math.max(watermarkMs, updatedAtMs);
+    }
+
+    families.set(environmentId, nextFamilies);
+    observations.delete(environmentId);
+    staleSince.delete(environmentId);
+    confirmed.set(environmentId, state);
+    children.set(environmentId, { snapshot: nextSnapshot, ids: previousChildren.ids });
+    const nextBaseline: EnvironmentSettlementBaseline = {
+      version: 1,
+      environmentId,
+      snapshotSequence: nextSnapshot.snapshotSequence,
+      watermarkMs,
+      threads: previousBaseline.threads,
+      confirmedAtMs: now(),
+    };
+    baselines.set(environmentId, nextBaseline);
+    dirtyBaselines.set(environmentId, nextBaseline);
+    changeRevision++;
+    scheduleWrite(false);
+    return true;
+  }
+
   return {
     hydrate,
     observe(
@@ -449,7 +566,15 @@ export function createSettlementNotificationController(deps: {
         families?: ReadonlyArray<SettlementThreadFamilyEvidence>;
       },
     ): void {
-      families.set(environmentId, options?.families ?? []);
+      const nextFamilies = options?.families ?? EMPTY_FAMILIES;
+      if (
+        hydrated &&
+        baselines.has(environmentId) &&
+        tryObserveStreamingOnly(environmentId, state, nextFamilies)
+      ) {
+        return;
+      }
+      families.set(environmentId, nextFamilies);
       observations.set(environmentId, { state, ...options });
       // Lineage and delegation are fixed at creation, so cached metadata may hide a child.
       // Only confirmed live state may acknowledge its notice.
@@ -477,6 +602,12 @@ export function createSettlementNotificationController(deps: {
     },
     getSnapshot(): SettlementNotificationSnapshot {
       return snapshot;
+    },
+    getTrackedThreadIds(environmentId: EnvironmentId): readonly ThreadId[] {
+      return visibleEntries(inbox)
+        .filter((entry) => entry.environmentId === environmentId)
+        .map((entry) => entry.threadId)
+        .sort();
     },
     async flush(): Promise<void> {
       await hydrate();

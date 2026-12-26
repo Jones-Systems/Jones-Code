@@ -1,6 +1,9 @@
 // oxlint-disable effecttsgo/global-timers -- Review controller backoff runs in the client, outside an Effect runtime.
 import { mSource, msg } from "gt-i18n";
-import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import type {
+  RemoteAdmissionEvaluation,
+  RemoteAdmissionRecord,
+} from "@t3tools/contracts/jones/remoteAdmission";
 import type { RemoteAdmissionDecision } from "@t3tools/contracts/jones/remoteAdmissionHttp";
 import type {
   RemoteAdmissionDispatchResult,
@@ -62,6 +65,8 @@ export interface Item {
   dispatchResult?: RemoteAdmissionDispatchResult | null;
   /** Why current evidence still cannot classify a dispatched launch; absent when none applies. */
   launchDiagnosis?: RemoteAdmissionLaunchDiagnosis | null;
+  /** The receiver's stored screening verdict; absent when screening gave none. */
+  evaluator?: RemoteAdmissionEvaluation | null;
 }
 /** A launch's own creation evidence, as opposed to another operation's dispatch result. */
 export const isLaunchResultItem = (item: Item) =>
@@ -227,6 +232,8 @@ export interface BulkDecisionResult {
 }
 export interface ClearOlderResult extends BulkDecisionResult {
   readonly matched: number;
+  /** Not every held request could be read, so older ones may remain. */
+  readonly incomplete: boolean;
 }
 const MAX_RESOLVED_ITEMS = 64;
 
@@ -487,6 +494,25 @@ export function createReviewController(
       persistAttention();
     }
   };
+  /**
+   * Reads the older pages that were open again, so a refresh neither drops them nor leaves them
+   * outdated. A page that fails or belongs to a newer history keeps only the first page.
+   */
+  const rereadOlder = async (view: View, first: Page, opened: Page): Promise<Page> => {
+    const size = (page: Page) => page.records.length + page.access.length;
+    const ordinal = readOrdinal;
+    let page = first;
+    while (page.nextCursor && size(page) < size(opened) && ordinal === readOrdinal) {
+      const next = await client.page(view, page.nextCursor).catch(() => null);
+      if (next?.revision !== first.revision || next.nextCursor === page.nextCursor) return first;
+      page = {
+        ...next,
+        records: [...page.records, ...next.records],
+        access: [...page.access, ...next.access],
+      };
+    }
+    return page;
+  };
   const load = async (view = state.view, older = false) => {
     if (state.pending.size > 0 || policyWriting) return;
     const previous = state.view === view ? state.page : null;
@@ -499,10 +525,11 @@ export function createReviewController(
       if (ordinal !== readOrdinal || epoch !== mutationEpoch) return;
       observeCapabilities(capabilities);
       if (!capabilities.canDecide) return;
-      const page = await client.page(
+      const first = await client.page(
         view,
         older && previous?.nextCursor ? previous.nextCursor : undefined,
       );
+      const page = older || !previous ? first : await rereadOlder(view, first, previous);
       if (ordinal !== readOrdinal || epoch !== mutationEpoch) return;
       if (older && previous && previous.revision !== page.revision) {
         publish({ error: "Request history changed. Refresh to load a consistent page." });
@@ -557,7 +584,9 @@ export function createReviewController(
         currentHeldCount: page.counts.currentHeldAdmissions,
         ...(view === "current" && !older
           ? {
-              incoming: observed.filter((item) => !item.blocked && item.record.status === "held"),
+              incoming: observed
+                .slice(0, first.records.length)
+                .filter((item) => !item.blocked && item.record.status === "held"),
             }
           : {}),
       });
@@ -597,7 +626,22 @@ export function createReviewController(
       currentHeldCount: attention.counts.currentHeldAdmissions,
     });
   };
+  /**
+   * The receiver refused this decision, so nothing is in doubt. Read back what changed; while the
+   * request still waits, it stays open to another answer.
+   */
+  const readRefusedDecision = async (id: string, bindingDigest: string) => {
+    const current = await client.lookup(id, bindingDigest).catch(() => null);
+    if (!current || bindingKey(current.record) !== bindingKey({ id, bindingDigest })) return true;
+    acceptItem(current);
+    return current.record.status === "held";
+  };
+  // A successful load clears the error, which would leave the refused press unexplained.
+  const explainRefusal = () => {
+    if (state.error === null) publish({ error: CONFLICT_ERROR });
+  };
   const mutate = async (input: Mutation) => {
+    let refused = false;
     const key =
       input.action === "decide"
         ? bindingKey(input.input)
@@ -690,8 +734,8 @@ export function createReviewController(
         error.code === "conflict"
       ) {
         publish({
-          uncertain: new Set([...state.uncertain, key]),
-          error: "State changed elsewhere. Review the exact current binding before deciding.",
+          ...(input.action === "decide" ? {} : { uncertain: new Set([...state.uncertain, key]) }),
+          error: CONFLICT_ERROR,
         });
         if (input.action === "update" || input.action === "revoke" || input.action === "restore") {
           unknownAccess.delete(input.id);
@@ -712,12 +756,8 @@ export function createReviewController(
             await lookupAccess(input.id).catch(() => undefined);
           }
         }
-        if (input.action === "decide") {
-          const current = await client
-            .lookup(input.input.id, input.input.bindingDigest)
-            .catch(() => null);
-          if (current && bindingKey(current.record) === key) acceptItem(current);
-        }
+        if (input.action === "decide")
+          refused = await readRefusedDecision(input.input.id, input.input.bindingDigest);
       } else {
         if (input.action === "update" || input.action === "revoke" || input.action === "restore")
           unknownAccess.set(input.id, {
@@ -738,6 +778,7 @@ export function createReviewController(
       publish({ pending });
     }
     await load();
+    if (refused) explainRefusal();
   };
   const decideMany = async (
     items: readonly Item[],
@@ -781,6 +822,7 @@ export function createReviewController(
     publish({ pending: new Set([...state.pending, ...keys]), error: null });
     let succeeded = 0;
     let failed = 0;
+    let refused = false;
     let nextIndex = 0;
     const concurrency = Math.min(4, eligible.length);
     const worker = async () => {
@@ -823,14 +865,9 @@ export function createReviewController(
             "code" in error &&
             error.code === "conflict"
           ) {
-            publish({
-              uncertain: new Set([...state.uncertain, key]),
-              error: CONFLICT_ERROR,
-            });
-            const current = await client
-              .lookup(item.record.id, item.record.bindingDigest)
-              .catch(() => null);
-            if (current && bindingKey(current.record) === key) acceptItem(current);
+            publish({ error: CONFLICT_ERROR });
+            if (await readRefusedDecision(item.record.id, item.record.bindingDigest))
+              refused = true;
           } else {
             publish({
               uncertain: new Set([...state.uncertain, key]),
@@ -846,6 +883,7 @@ export function createReviewController(
     };
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
     await load();
+    if (refused) explainRefusal();
     return { succeeded, skipped, failed };
   };
   const denyOlderThan = async (
@@ -859,9 +897,10 @@ export function createReviewController(
       state.loadFailed ||
       state.policyBarrier
     ) {
-      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0, incomplete: true };
     }
     const collected = new Map<string, Item>();
+    let incomplete = true;
     let pageCursor: string | undefined;
     const maxPages = 25;
     for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
@@ -878,15 +917,19 @@ export function createReviewController(
           collected.set(bindingKey(item.record), item);
         }
       }
-      if (!currentPage.nextCursor || currentPage.nextCursor === pageCursor) break;
+      if (!currentPage.nextCursor) {
+        incomplete = false;
+        break;
+      }
+      if (currentPage.nextCursor === pageCursor) break;
       pageCursor = currentPage.nextCursor;
     }
     const targets = [...collected.values()];
     if (targets.length === 0) {
-      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0, incomplete };
     }
     const result = await decideMany(targets, "deny");
-    return { matched: targets.length, ...result };
+    return { matched: targets.length, ...result, incomplete };
   };
   return {
     getSnapshot: () => state,
@@ -988,23 +1031,42 @@ export function createReviewController(
       if (feed) return;
       const owner = new AbortController();
       feed = owner;
+      let retryDelayMs = feedRetryBaseMs;
+      /** Says that updates are unavailable and waits longer each time; false once stopped. */
+      const waitForRetry = async () => {
+        publish({ error: FEED_UNAVAILABLE_ERROR });
+        const waited = await waitForAbortOrDelay(retryDelayMs, owner.signal);
+        retryDelayMs = Math.min(feedRetryMaxMs, retryDelayMs * 2);
+        return waited && !owner.signal.aborted;
+      };
+      /** Repeats a failed read, so one failure neither ends the feed nor hides an old list. */
+      const untilRead = async <T>(read: () => Promise<T>): Promise<T | null> => {
+        while (!owner.signal.aborted) {
+          try {
+            return await read();
+          } catch {
+            if (owner.signal.aborted || !(await waitForRetry())) break;
+          }
+        }
+        return null;
+      };
+      const reconcile = () => untilRead(() => reconcileFeed(owner.signal));
       try {
-        const capabilities = await client.capabilities();
-        if (owner.signal.aborted) return;
+        const capabilities = await untilRead(() => client.capabilities());
+        if (capabilities === null || owner.signal.aborted) return;
         observeCapabilities(capabilities);
         if (!capabilities.canDecide || !capabilities.features.has("changeFeed")) return;
         // First admission starts at head. Retained history never creates a toast.
         if (cursor === null) {
-          const head = await client.head();
-          if (owner.signal.aborted) return;
+          const head = await untilRead(() => client.head());
+          if (head === null || owner.signal.aborted) return;
           cursor = head;
         }
         persistAttention();
         // Current holds are actionable on reconnect even when no later change arrives.
         // The head cursor still prevents first-load replay of old creation results.
-        await reconcileFeed(owner.signal);
+        await reconcile();
         let historyReset = false;
-        let retryDelayMs = feedRetryBaseMs;
         while (!owner.signal.aborted) {
           let batch: ChangeBatch;
           try {
@@ -1026,18 +1088,15 @@ export function createReviewController(
               // that a decision or launch had no effect. Preserve attention and
               // uncertainty, restart once at head, and reconcile the current pages.
               historyReset = true;
-              const head = await client.head();
-              if (owner.signal.aborted) break;
+              const head = await untilRead(() => client.head());
+              if (head === null || owner.signal.aborted) break;
               cursor = head;
               persistAttention();
-              await reconcileFeed(owner.signal);
+              await reconcile();
               continue;
             }
-            publish({ error: FEED_UNAVAILABLE_ERROR });
-            const shouldRetry = await waitForAbortOrDelay(retryDelayMs, owner.signal);
-            if (!shouldRetry || owner.signal.aborted) break;
-            retryDelayMs = Math.min(feedRetryMaxMs, retryDelayMs * 2);
-            await reconcileFeed(owner.signal).catch(() => undefined);
+            if (!(await waitForRetry())) break;
+            await reconcile();
             continue;
           }
           if (owner.signal.aborted) break;
@@ -1079,7 +1138,7 @@ export function createReviewController(
             ...(recheckNotices !== state.recheckNotices ? { recheckNotices } : {}),
           });
           persistAttention();
-          await reconcileFeed(owner.signal);
+          await reconcile();
         }
       } catch {
         if (!owner.signal.aborted)

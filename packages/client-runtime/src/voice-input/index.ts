@@ -23,7 +23,7 @@ export {
   setCloudSpeechKey,
   startOpenRouterSignIn,
   finishOpenRouterSignIn,
-  getOpenRouterSignInStatus,
+  awaitOpenRouterSignIn,
   transcribeCloudPcm,
   getEnvironmentSpeechStatus,
   getEnvironmentSpeechStreamUrl,

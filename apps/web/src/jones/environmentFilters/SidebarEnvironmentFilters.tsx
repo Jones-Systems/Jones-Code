@@ -20,8 +20,7 @@ const BUILD_DETAIL = `${BUILD_LABEL.detail} · ${isElectron ? "Desktop app" : "W
   APP_SOURCE_SHA === undefined ? "" : ` · source ${APP_SOURCE_SHA}`
 }`;
 
-export function SidebarEnvironmentFilters() {
-  const [filters, setFilters] = useAtom(sidebarEnvironmentFiltersAtom);
+export function SidebarBuildLabel() {
   const slotRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLSpanElement>(null);
   const compactMeasureRef = useRef<HTMLSpanElement>(null);
@@ -60,6 +59,45 @@ export function SidebarEnvironmentFilters() {
   }, [compactLabel]);
 
   return (
+    <div ref={slotRef} className="relative min-w-0 flex-1 overflow-hidden">
+      <span
+        ref={measureRef}
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute whitespace-nowrap text-2xs tabular-nums"
+      >
+        {BUILD_LABEL.text}
+      </span>
+      <span
+        ref={compactMeasureRef}
+        aria-hidden="true"
+        className="pointer-events-none invisible absolute whitespace-nowrap text-2xs tabular-nums"
+      >
+        {compactLabel}
+      </span>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <span
+              role="note"
+              tabIndex={0}
+              aria-label={BUILD_DETAIL}
+              className="ms-auto block w-fit max-w-full select-none whitespace-nowrap rounded-sm text-2xs tabular-nums text-muted-foreground/60 outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset [-webkit-app-region:no-drag]"
+              style={{ fontSize: label.fontSize }}
+            >
+              {label.text}
+            </span>
+          }
+        />
+        <TooltipPopup side="bottom">{BUILD_DETAIL}</TooltipPopup>
+      </Tooltip>
+    </div>
+  );
+}
+
+export function SidebarEnvironmentFilters() {
+  const [filters, setFilters] = useAtom(sidebarEnvironmentFiltersAtom);
+  const active = SIDEBAR_ENVIRONMENT_FILTERS.some((label) => !filters[label]);
+  return (
     <div className="flex items-center gap-0.5 px-2 py-1">
       <div
         role="group"
@@ -75,7 +113,7 @@ export function SidebarEnvironmentFilters() {
             onClick={() => setFilters((current) => toggleSidebarEnvironmentFilter(current, label))}
             className={cn(
               "relative z-10 inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-medium outline-hidden ring-ring transition-colors focus-visible:ring-2 focus-visible:ring-inset [-webkit-app-region:no-drag]",
-              filters[label]
+              active && filters[label]
                 ? "bg-success/20 text-success-foreground ring-1 ring-success/30"
                 : "bg-muted/30 text-muted-foreground hover:bg-muted/60",
             )}
@@ -84,38 +122,7 @@ export function SidebarEnvironmentFilters() {
           </button>
         ))}
       </div>
-      <div ref={slotRef} className="relative min-w-0 flex-1 overflow-hidden">
-        <span
-          ref={measureRef}
-          aria-hidden="true"
-          className="pointer-events-none invisible absolute whitespace-nowrap text-2xs tabular-nums"
-        >
-          {BUILD_LABEL.text}
-        </span>
-        <span
-          ref={compactMeasureRef}
-          aria-hidden="true"
-          className="pointer-events-none invisible absolute whitespace-nowrap text-2xs tabular-nums"
-        >
-          {compactLabel}
-        </span>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span
-                role="note"
-                tabIndex={0}
-                aria-label={BUILD_DETAIL}
-                className="ms-auto block w-fit max-w-full select-none whitespace-nowrap rounded-sm text-2xs tabular-nums text-muted-foreground/60 outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset [-webkit-app-region:no-drag]"
-                style={{ fontSize: label.fontSize }}
-              >
-                {label.text}
-              </span>
-            }
-          />
-          <TooltipPopup side="bottom">{BUILD_DETAIL}</TooltipPopup>
-        </Tooltip>
-      </div>
+      <SidebarBuildLabel />
     </div>
   );
 }

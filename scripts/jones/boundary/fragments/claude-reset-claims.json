@@ -1,0 +1,72 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "claude-reset-claims",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/claudeResetAccount.ts",
+    "apps/server/src/jones/provider/resetClaims.ts",
+    "apps/server/src/jones/provider/unconfirmedResets.ts",
+    "packages/shared/src/jones/heldResets.ts",
+    "apps/server/src/jones/provider/codex/codexResetAccount.ts",
+    "apps/server/src/jones/provider/codex/codexResets.testkit.ts",
+    "apps/server/src/jones/provider/codex/hubResets.ts"
+  ],
+  "hookPaths": [
+    "packages/contracts/src/providerUsageLimits.ts",
+    "apps/server/src/provider/claudeResetCredits.ts",
+    "apps/server/src/provider/claudeResetCredits.test.ts",
+    "apps/server/src/provider/resetCreditCoordinator.ts",
+    "apps/web/src/components/chat/ComposerUsageLimits.tsx",
+    "apps/web/src/components/chat/useUsageLimitsPanel.ts",
+    "apps/web/src/components/usage/UsageLimits.tsx",
+    "apps/web/src/components/usage/UsageLimitsPooled.tsx",
+    "apps/mobile/src/features/threads/ComposerUsageLimits.tsx",
+    "apps/mobile/src/features/usage/UsageLimitsPooled.tsx",
+    "apps/mobile/src/features/usage/UsageLimitsSection.tsx",
+    "apps/mobile-nitro/src/features/thread/ComposerUsageLimits.tsx",
+    "apps/mobile-nitro/src/features/usage/UsageAccountScreen.tsx",
+    "apps/mobile-nitro/src/features/usage/UsageLimits.tsx",
+    "apps/server/src/usage/cliproxyApi.ts",
+    "apps/server/src/usage/UsageLimitSources.ts",
+    "apps/server/src/usage/UsageLimitSources.test.ts",
+    "packages/shared/src/usageLimitsCopy.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/provider/resetCreditCoordinator.ts",
+      "to": "apps/server/src/jones/provider/resetClaims.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+      "to": "apps/server/src/jones/provider/claudeResetAccount.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+      "to": "apps/server/src/jones/provider/unconfirmedResets.ts"
+    },
+    {
+      "from": "packages/shared/src/usageLimits.ts",
+      "to": "packages/shared/src/jones/heldResets.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/CodexDriver.ts",
+      "to": "apps/server/src/jones/provider/codex/codexResetAccount.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/CodexDriver.test.ts",
+      "to": "apps/server/src/jones/provider/codex/codexResets.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/CodexDriver.ts",
+      "to": "apps/server/src/jones/provider/unconfirmedResets.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/provider/codex/hubResets.ts"
+    },
+    {
+      "from": "apps/server/src/usage/UsageLimitSources.test.ts",
+      "to": "apps/server/src/jones/provider/codex/hubResets.ts"
+    }
+  ]
+}

@@ -17,6 +17,20 @@ export const HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC = 10;
 export const HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC = 10_000;
 export const HOST_ADMISSION_MIN_SWAP_RECHECK_MS = 1_000;
 export const HOST_ADMISSION_MAX_SWAP_RECHECK_MS = 300_000;
+export const HOST_ADMISSION_MIN_LOAD_PERCENT = 50;
+export const HOST_ADMISSION_MAX_LOAD_PERCENT = 1_000;
+
+/** What high host load does: hold new agents, only log what it would have held, or nothing. */
+export const HostStartLoadHoldMode = Schema.Literals(["enforce", "record", "off"]);
+export type HostStartLoadHoldMode = typeof HostStartLoadHoldMode.Type;
+
+/** 100 x 1-minute load / logical CPUs, the same number as the app's load badge. */
+const LoadPercent = Schema.Int.check(
+  Schema.isBetween({
+    minimum: HOST_ADMISSION_MIN_LOAD_PERCENT,
+    maximum: HOST_ADMISSION_MAX_LOAD_PERCENT,
+  }),
+);
 
 export const HostStartAdmissionCustomConfig = Schema.Struct({
   batchCap: Schema.optional(
@@ -60,6 +74,11 @@ export const HostStartAdmissionCustomConfig = Schema.Struct({
       }),
     ),
   ),
+  /** Servers that predate the load hold ignore the three load fields. */
+  loadHoldMode: Schema.optional(HostStartLoadHoldMode),
+  /** New agents slow down from this load, and a hold ends at it. */
+  loadSlowPercent: Schema.optional(LoadPercent),
+  loadHoldPercent: Schema.optional(LoadPercent),
 });
 export type HostStartAdmissionCustomConfig = typeof HostStartAdmissionCustomConfig.Type;
 
@@ -80,12 +99,42 @@ export class HostStartAdmissionConfigError extends Schema.TaggedError<HostStartA
   }
 }
 
+/**
+ * Closed on the wire: a released client rejects the whole snapshot, `delegate_task` result or
+ * capabilities reply on a literal it does not know. Do not add one. Send the nearest known reason
+ * and describe the new hold in an optional field, as `hostLoad` does for the load hold.
+ */
 export const HostStartAdmissionHoldReason = Schema.Literals([
   "batch_cooldown",
   "macos_swap_hold",
   "reserved_capacity",
 ]);
 export type HostStartAdmissionHoldReason = typeof HostStartAdmissionHoldReason.Type;
+
+/**
+ * Load hold state. While `held` is true the hold comes from host load or memory, and the accompanying
+ * `batch_cooldown` reason is only there for clients that predate this field.
+ */
+export const HostStartLoad = Schema.Struct({
+  mode: HostStartLoadHoldMode,
+  held: Schema.Boolean,
+  slowPercent: Schema.Number,
+  holdPercent: Schema.Number,
+  /** 100 x 1-minute load / logical CPUs. Null when it was not read. */
+  loadPercent: Schema.NullOr(Schema.Number),
+  logicalCpus: Schema.NullOr(PositiveInt),
+  /** macOS memory pressure holds new agents, whatever the load is. */
+  memoryHeld: Schema.optional(Schema.Boolean),
+  /** macOS `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical. */
+  memoryPressureLevel: Schema.optional(Schema.NullOr(Schema.Number)),
+  /** CPU pressure of the agents' own cgroup, on a machine they share with CI. */
+  agentsCpuPressurePercent: Schema.optional(Schema.NullOr(Schema.Number)),
+  /** Congestion evidence, null when missing: Linux pressure averages, or CPU use on a Mac. */
+  cpuPressurePercent: Schema.optional(Schema.NullOr(Schema.Number)),
+  ioPressurePercent: Schema.optional(Schema.NullOr(Schema.Number)),
+  cpuBusyPercent: Schema.optional(Schema.NullOr(Schema.Number)),
+});
+export type HostStartLoad = typeof HostStartLoad.Type;
 
 /**
  * Per-task / per-thread hold status surfaced when a host-level start admission
@@ -103,6 +152,7 @@ export const HostStartAdmissionStatus = Schema.Struct({
   cooldownMs: NonNegativeInt,
   swapAverageMiBPerSec: Schema.optional(Schema.NullOr(Schema.Number)),
   swapThresholdMiBPerSec: Schema.optional(Schema.Number),
+  hostLoad: Schema.optional(HostStartLoad),
 });
 export type HostStartAdmissionStatus = typeof HostStartAdmissionStatus.Type;
 
@@ -133,5 +183,7 @@ export const HostStartAdmissionSnapshot = Schema.Struct({
   swapThresholdMiBPerSec: Schema.optional(Schema.Number),
   swapRecheckMs: Schema.optional(PositiveInt),
   swapAverageMiBPerSec: Schema.optional(Schema.NullOr(Schema.Number)),
+  /** Present when this server can measure host load, whatever the hold mode is. */
+  hostLoad: Schema.optional(HostStartLoad),
 });
 export type HostStartAdmissionSnapshot = typeof HostStartAdmissionSnapshot.Type;

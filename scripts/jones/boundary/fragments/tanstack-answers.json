@@ -1,0 +1,11 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "tanstack-answers",
+  "jonesOwnedPaths": [],
+  "hookPaths": [
+    "packages/source-control-tanstack-source/src/server/tanStackSourceJson.test.ts",
+    "packages/source-control-tanstack-source/src/server/tanStackSourceJson.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": []
+}

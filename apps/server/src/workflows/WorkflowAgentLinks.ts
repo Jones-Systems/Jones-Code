@@ -25,7 +25,11 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { LinkedMessageOrigin } from "../jones/peerTransport/LinkedMessageOrigin.ts";
-import { canonicalJson } from "../jones/remoteDelegation/shared.ts";
+import {
+  canonicalJson,
+  incompleteLinkedProjects,
+  scanLinkedProjects,
+} from "../jones/remoteDelegation/shared.ts";
 import * as WorkflowAgentJournal from "../jones/workflowAgents/Journal.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -244,21 +248,21 @@ export const make = Effect.gen(function* () {
 
   const listed = Effect.fn("WorkflowAgentLinks.listed")(function* (route: Route, path: string) {
     const target = normalizeProjectPathForComparison(path);
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const page: typeof ProjectToolkit.tools.t3_project_list.successSchema.Type = yield* read(
-        route,
-        "t3_project_list",
-        ProjectToolkit.tools.t3_project_list.successSchema,
-        { cursor, limit: 100 },
-      );
-      const found = page.projects.find(
-        (project) => normalizeProjectPathForComparison(project.workspaceRoot) === target,
-      );
-      if (found !== undefined) return found.id;
-      cursor = page.nextCursor;
-    }
-    return undefined;
+    const matches = yield* scanLinkedProjects(
+      (cursor) =>
+        read(route, "t3_project_list", ProjectToolkit.tools.t3_project_list.successSchema, {
+          cursor,
+          limit: 100,
+        }),
+      (project) =>
+        normalizeProjectPathForComparison(project.workspaceRoot) === target
+          ? project.id
+          : undefined,
+      true,
+    );
+    if (matches === undefined)
+      return yield* new WorkflowAgentError({ reason: incompleteLinkedProjects });
+    return matches[0];
   });
 
   const registerProject = Effect.fn("WorkflowAgentLinks.registerProject")(function* (

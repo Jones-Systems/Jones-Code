@@ -1,4 +1,5 @@
 import { pinOrderKeyBetween } from "@t3tools/shared/jones/pinOrder";
+import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
@@ -35,6 +36,11 @@ import {
 
 type WorkstreamEffect<A> = Effect.Effect<A, P.WorkstreamsPersonalError>;
 type FleetPeer = { readonly sessionId: string; readonly label: string };
+export interface PersonalWorkstreamThreadMembership {
+  readonly workstreamId: string;
+  readonly name: string;
+  readonly revision: number;
+}
 
 export class PersonalWorkstreams extends Context.Service<
   PersonalWorkstreams,
@@ -151,6 +157,12 @@ export class PersonalWorkstreams extends Context.Service<
       },
       P.WorkstreamsPersonalError
     >;
+    readonly readThreadMemberships: (
+      threadIds: readonly ThreadId[],
+    ) => Effect.Effect<
+      ReadonlyMap<ThreadId, PersonalWorkstreamThreadMembership | null>,
+      P.WorkstreamsPersonalError
+    >;
     readonly readDefinitions: (
       ids?: readonly string[],
     ) => Effect.Effect<readonly P.PersonalWorkstream[], P.WorkstreamsPersonalError>;
@@ -219,6 +231,7 @@ const decodeOperationRequest = Schema.decodeEffect(P.RequestPersonalWorkstreamOp
 const decodeFleetDefinition = Schema.decodeEffect(Schema.fromJsonString(P.PersonalWorkstream));
 const decodeScopes = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeImport = Schema.decodeEffect(Schema.fromJsonString(ImportFile));
+const encodeThreadIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const storage = (error: unknown) =>
   isPersonalError(error) ? error : new P.WorkstreamsPersonalError({ code: "storage_unavailable" });
 
@@ -1359,6 +1372,60 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(storage)),
   );
+  const readThreadMemberships = Effect.fn("PersonalWorkstreams.readThreadMemberships")((
+    threadIds: readonly ThreadId[],
+  ) => {
+    const uniqueIds = Array.from(new Set(threadIds));
+    if (uniqueIds.length === 0)
+      return Effect.succeed(
+        new Map<ThreadId, PersonalWorkstreamThreadMembership | null>() as ReadonlyMap<
+          ThreadId,
+          PersonalWorkstreamThreadMembership | null
+        >,
+      );
+    return readOnly(
+      sql.withTransaction(
+        sql<{
+          readonly threadId: ThreadId;
+          readonly workstreamId: string | null;
+          readonly workstreamName: string | null;
+          readonly revision: number | null;
+        }>`
+            SELECT
+              t.thread_id AS threadId,
+              w.id AS workstreamId,
+              w.name AS workstreamName,
+              a.revision AS revision
+            FROM json_each(${encodeThreadIdList(uniqueIds)}) AS requested
+            CROSS JOIN orchestration_v2_projection_threads t
+              ON t.thread_id = requested.value
+            LEFT JOIN jones_personal_workstream_assignments a
+              ON a.thread_id = t.thread_id
+            LEFT JOIN jones_personal_workstreams w
+              ON w.id = a.workstream_id
+            WHERE t.deleted_at IS NULL
+          `,
+      ),
+    ).pipe(
+      Effect.map((rows): ReadonlyMap<ThreadId, PersonalWorkstreamThreadMembership | null> => {
+        const result = new Map<ThreadId, PersonalWorkstreamThreadMembership | null>();
+        for (const row of rows) {
+          result.set(
+            row.threadId,
+            row.workstreamId !== null && row.workstreamName !== null && row.revision !== null
+              ? {
+                  workstreamId: row.workstreamId,
+                  name: row.workstreamName,
+                  revision: row.revision,
+                }
+              : null,
+          );
+        }
+        return result;
+      }),
+      Effect.mapError(storage),
+    );
+  });
 
   const importStaged = Effect.gen(function* () {
     const path = `${config.baseDir}/workstreams/personal-import.v1.json`;
@@ -1486,6 +1553,7 @@ const make = Effect.gen(function* () {
     setAlwaysShow,
     notifyChanged,
     readThread,
+    readThreadMemberships,
     // Subscription acquisition precedes even the first consistent snapshot read.
     changes: Stream.unwrap(
       Effect.gen(function* () {

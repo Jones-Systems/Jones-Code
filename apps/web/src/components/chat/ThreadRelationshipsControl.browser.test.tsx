@@ -5,11 +5,15 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { Profiler } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   projection: null as unknown,
+  // Streamed text reaches only the live projection.
+  streamedText: "",
+  streamListeners: new Set<() => void>(),
   commandSucceeds: false,
   relatedShells: [] as unknown[],
   hiddenThreadKeys: new Set<string>(),
@@ -71,8 +75,16 @@ vi.mock(import("../../state/entities"), async (original) => {
   const { useSyncExternalStore } = await import("react");
   return {
     ...(await original()),
-    useThreadProjection: ((ref: unknown) =>
-      ref === null ? null : { projection: state.projection }) as never,
+    useThreadProjection: ((ref: unknown) => {
+      useSyncExternalStore(
+        (listener) => {
+          state.streamListeners.add(listener);
+          return () => state.streamListeners.delete(listener);
+        },
+        () => state.streamedText,
+      );
+      return ref === null ? null : { projection: state.projection };
+    }) as never,
     useQuietThreadShell: (ref) =>
       useSyncExternalStore(subscribeRemote, () =>
         ref === null
@@ -929,4 +941,33 @@ it("formats subagent tooltip previews as plain text and hides completion placeho
   await screen.getByRole("button", { name: /Placeholder child/ }).hover();
   const placeholderTooltip = await waitForTooltip("Placeholder child");
   expect(placeholderTooltip).not.toContain("Child task ended with status completed");
+});
+
+it("does not draw the panel again for streamed reply text", async () => {
+  setup();
+  const draws = vi.fn();
+  await using screen = await render(
+    <Profiler id="relationships" onRender={draws}>
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage
+        showSideChats
+      />
+    </Profiler>,
+    { router: "/environment/fork" },
+  );
+  await expect
+    .element(screen.getByRole("button", { name: "Merge back to source conversation" }))
+    .toBeVisible();
+  draws.mockClear();
+
+  for (const text of ["One", "One more", "One more word"]) {
+    await act(() => {
+      state.streamedText = text;
+      for (const listener of state.streamListeners) listener();
+    });
+  }
+
+  expect(draws).not.toHaveBeenCalled();
 });

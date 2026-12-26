@@ -273,10 +273,19 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         }
         // Ownership serializes actions in the service. Keep reading so dialog
         // replies and takeover can unblock an action already waiting on the page.
-        if (!isAck(message))
-          return yield* canOperate
-            ? viewer.input(message).pipe(Effect.forkScoped, Effect.asVoid)
-            : Effect.void;
+        if (!isAck(message)) {
+          if (!canOperate) return;
+          // Admit the frame before yielding. Only the wait for completion may
+          // race the next frame, including a Release or Keep control request.
+          const pendingInput = viewer.enqueueInput?.(message);
+          const completion = pendingInput
+            ? Effect.promise(() => pendingInput)
+            : viewer.input(message);
+          return yield* completion.pipe(
+            Effect.forkScoped({ startImmediately: true }),
+            Effect.asVoid,
+          );
+        }
         const now = yield* Clock.currentTimeMillis;
         const ack = window.acked(now) === "frame" ? held.shift() : null;
         const next = !streamPaused && window.canSend(now) ? pending : null;

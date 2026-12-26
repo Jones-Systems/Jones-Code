@@ -2,6 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
 
+import { replaceShellArrayAt } from "../../state/shellReducer.ts";
 import {
   createSettlementNotificationController,
   type SettlementNotificationStore,
@@ -928,5 +929,100 @@ describe("settlement notification controller", () => {
       entry().id,
     ]);
     expect(decodeSettlementBaseline(h.data.baselines.get(env)!).snapshotSequence).toBe(3);
+  });
+
+  it("skips saveInbox on baseline-only flushes and fast-paths streaming-only single-thread updates without missing real transitions", async () => {
+    const h = harness();
+    const controller = createSettlementNotificationController({ store: h.store });
+    await controller.hydrate();
+    const baseA = thread("thread-a");
+    const baseB = thread("thread-b");
+    const initialThreads = [baseA, baseB];
+    controller.observe(env, shell(2, initialThreads));
+    await controller.flush();
+    expect(h.store.saveInbox).not.toHaveBeenCalled();
+    expect(h.store.saveBaseline).toHaveBeenCalledTimes(1);
+
+    // Streaming-only updates via replaceShellArrayAt advance baseline without touching inbox.
+    const streamed1 = replaceShellArrayAt(initialThreads, 0, {
+      ...baseA,
+      updatedAt: DateTime.makeUnsafe(250),
+      itemCount: 5,
+      visibleItemCount: 5,
+    });
+    const streamed2 = replaceShellArrayAt(streamed1, 0, {
+      ...streamed1[0]!,
+      updatedAt: DateTime.makeUnsafe(260),
+      itemCount: 6,
+      visibleItemCount: 6,
+    });
+    controller.observe(env, shell(3, streamed1));
+    controller.observe(env, shell(4, streamed2));
+    await controller.flush();
+    expect(h.store.saveInbox).not.toHaveBeenCalled();
+    expect(h.store.saveBaseline).toHaveBeenCalledTimes(2);
+    expect(decodeSettlementBaseline(h.data.baselines.get(env)!).snapshotSequence).toBe(4);
+
+    // A real settlement transition on the same single-thread replacement path must still notify
+    // and write inbox before baseline.
+    h.data.writes.length = 0;
+    const settled = replaceShellArrayAt(streamed2, 0, {
+      ...streamed2[0]!,
+      settledOverride: "settled",
+      settledAt: DateTime.makeUnsafe(300),
+    });
+    controller.observe(env, shell(5, settled));
+    await controller.flush();
+    expect(controller.getSnapshot().visible.map((value) => value.id)).toEqual([
+      entry("thread-a", 300).id,
+    ]);
+    expect(h.data.writes.map((write) => write.kind)).toEqual(["inbox", "baseline"]);
+
+    // Subsequent baseline-only streaming tick does not rewrite inbox again.
+    const streamedAfter = replaceShellArrayAt(settled, 1, {
+      ...baseB,
+      updatedAt: DateTime.makeUnsafe(350),
+      itemCount: 9,
+    });
+    const inboxCallsBefore = h.store.saveInbox.mock.calls.length;
+    controller.observe(env, shell(6, streamedAfter));
+    await controller.flush();
+    expect(h.store.saveInbox).toHaveBeenCalledTimes(inboxCallsBefore);
+
+    // Renaming a notified thread still updates its visible title.
+    const renamed = replaceShellArrayAt(streamedAfter, 0, {
+      ...settled[0]!,
+      title: "Updated title after streaming",
+    });
+    controller.observe(env, shell(7, renamed));
+    await controller.flush();
+    expect(controller.getSnapshot().visible[0]?.title).toBe("Updated title after streaming");
+  });
+
+  it("bails out of the streaming fast path when removedAt is non-empty so sequence crossings clear threadGone", async () => {
+    const h = harness();
+    h.data.inbox = encodeSettlementInbox({ ...emptyInbox(), entries: [entry("thread-a", 300)] });
+    const controller = createSettlementNotificationController({ store: h.store });
+    await controller.hydrate();
+
+    const baseA = thread("thread-a", 300);
+    const baseB = thread("thread-b");
+    const removedAt = new Map([[baseA.id, 10]]);
+    const threadsAt9 = [baseA, baseB];
+    controller.observe(env, { ...shell(9, threadsAt9), generation: 1, removedAt });
+    await controller.flush();
+    expect(controller.getSnapshot().visible[0]?.threadGone).toBe(true);
+
+    // Same removedAt Map reference and single-thread streaming replacement crossing sequence 10
+    // must bail out of tryObserveStreamingOnly so threadA clears threadGone.
+    const threadsAt10 = replaceShellArrayAt(threadsAt9, 1, {
+      ...baseB,
+      updatedAt: DateTime.makeUnsafe(400),
+      itemCount: 3,
+      visibleItemCount: 3,
+    });
+    controller.observe(env, { ...shell(10, threadsAt10), generation: 1, removedAt });
+    await controller.flush();
+    expect(controller.getSnapshot().visible[0]?.threadGone).toBe(false);
   });
 });

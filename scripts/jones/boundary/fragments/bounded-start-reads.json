@@ -1,0 +1,8 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "bounded-start-reads",
+  "jonesOwnedPaths": ["apps/server/src/jones/testing/SqlReads.testkit.ts"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

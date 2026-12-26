@@ -1,5 +1,13 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { rawAsset } from "../../rawAsset.ts";
+
+// Node 22.12 still gates node:sqlite behind a flag. The preload is scoped to the Mac hub child.
+export const simulatorSessionArgs = [
+  "--experimental-sqlite",
+  "--import",
+  `data:text/javascript,${encodeURIComponent(rawAsset("jones/device/simulatorSession.raw.mjs"))}`,
+];
 
 const decodeOptions = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
@@ -22,6 +30,7 @@ export const serveSimIsolation = (existingOptions: string | undefined, stateDir:
 
 /** The same function for the script that runs on an SSH host. */
 export const remoteServeSimIsolationSource = String.raw`
+const simulatorSessionArgs = ${JSON.stringify(simulatorSessionArgs)};
 const serveSimIsolation = (existingOptions, stateDir) => {
   let options = null;
   try { options = JSON.parse(existingOptions); } catch {}

@@ -46,6 +46,7 @@ it.effect(
                     title: "historical",
                     projectId: ProjectId.make("project"),
                   } as never),
+                getThreadShell: () => Effect.succeed(null),
               }),
             ),
           ),
