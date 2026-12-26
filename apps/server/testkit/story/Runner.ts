@@ -60,7 +60,7 @@ export interface StoryOptions extends Pick<
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
-  /** Exact failed outbox effect types expected at story end (default: none). */
+  /** Outbox effect types expected to fail for good on their only attempt (default: none). */
   readonly expectedFailedEffects?: ReadonlyArray<string>;
 }
 
@@ -525,7 +525,11 @@ const run = Effect.fn("Story.run")(function* (
         );
       }
     } else {
-      const actualFailed = failed.map((row) => row.effect_type);
+      const actualFailed = failed.map((row) =>
+        row.status === "failed" && row.attempt_count === 1
+          ? row.effect_type
+          : `${row.effect_type} (${row.status}, attempts=${row.attempt_count})`,
+      );
       if (
         actualFailed.length !== expectedFailedEffects.length ||
         actualFailed.some((type, index) => type !== expectedFailedEffects[index])
