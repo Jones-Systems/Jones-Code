@@ -14404,5 +14404,12 @@
   "afc61de5b5c8e66b": "Finalizar el inicio de sesión privado",
   "ed86925f236035c3": "Iniciar sesión en privado",
   "f9a073ee61b1afc0": "Jones Code no puede instalarlo aquí. Instálalo tú o define su comando abajo.",
-  "830429ba1e83cf65": "Tu año en Jones Code."
+  "830429ba1e83cf65": "Tu año en Jones Code.",
+  "2c1960b3212935d0": [["received"], " recibidos"],
+  "ff3cbc9cc4c77f3a": [["received"], " de ", ["total"]],
+  "3ddea9aed68bdefb": [["amount"], " · Al menos 30 segundos sin recibir datos"],
+  "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
+  "4938373e171f4874": ["Descargando · ", ["transfer"]],
+  "e87792b9a2a066be": "Verificando y preparando la descarga",
+  "c2c5ed314378949e": ["Descargando la actualización · ", ["progress"]]
 }

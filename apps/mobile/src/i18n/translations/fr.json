@@ -8917,5 +8917,10 @@
   "fff08167428f5fd4": ["Expliquer cette ", ["term", "select", { "cr": "demande de modification", "mr": "MR", "other": "PR" }]],
   "fff1c3d17603f394": "Ce fournisseur accepte un ID de relecteur mais ne peut pas lister les candidats.",
   "fffe0c4762768026": "Tout réinitialiser",
-  "fffee9da1a1944db": "La préférence de l’appareil a été enregistrée. Mettez à jour les anciens serveurs d’environnement pour l’y appliquer."
+  "fffee9da1a1944db": "La préférence de l’appareil a été enregistrée. Mettez à jour les anciens serveurs d’environnement pour l’y appliquer.",
+  "2c1960b3212935d0": [["received"], " reçus"],
+  "ff3cbc9cc4c77f3a": [["received"], " sur ", ["total"]],
+  "3ddea9aed68bdefb": [["amount"], " · Aucune donnée reçue depuis au moins 30 secondes"],
+  "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
+  "4938373e171f4874": ["Téléchargement · ", ["transfer"]]
 }

@@ -7,7 +7,11 @@ import {
   JonesRecoveryPolicy,
   JonesSourceSha,
 } from "./jonesOperations.ts";
-import { JonesUpdateLastCheck, JonesUpdateProgress } from "./jonesUpdateProgress.ts";
+import {
+  JonesUpdateDownloadProgress,
+  JonesUpdateLastCheck,
+  JonesUpdateProgress,
+} from "./jonesUpdateProgress.ts";
 
 export * from "./jonesUpdateProgress.ts";
 
@@ -97,6 +101,8 @@ export const JonesUpdateCapability = Schema.Struct({
    * `progressHistory`. Absent means an older host, which records only the latest operation.
    */
   progressHistory: Schema.optionalKey(Schema.Literal(1)),
+  /** This updater can report byte counts and inactivity during a transfer. */
+  downloadProgress: Schema.optionalKey(Schema.Literal(1)),
   reason: Schema.optionalKey(
     Schema.Literals([
       "bootstrap-required",
@@ -240,6 +246,10 @@ export const JonesUpdateState = Schema.Struct({
   policy: Schema.optionalKey(JonesUpdatePolicy),
   /** Structured download or install steps. Older hosts omit it; older clients ignore it. */
   progress: Schema.optionalKey(JonesUpdateProgress),
+  /** Present only while the current download is transferring an archive. */
+  downloadProgress: Schema.optionalKey(JonesUpdateDownloadProgress),
+  /** Changes with update status transitions and stays stable across download samples. */
+  statusRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   /**
    * Earlier finished records, newest first, for operations other than `progress`. Older hosts
    * omit it; older clients ignore it. Each entry keeps the strict `schema: 1` shape.

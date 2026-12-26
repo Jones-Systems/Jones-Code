@@ -16,7 +16,11 @@ import type {
   JonesOperationReceipt,
   JonesOperationStartInput,
 } from "@t3tools/contracts/jones/jonesOperations";
-import type { JonesUpdateProgress, JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import type {
+  JonesUpdateDownloadProgress,
+  JonesUpdateProgress,
+  JonesUpdateState,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import {
   applyEdit,
   deviceHasPriorInstallForLatestDownload,
@@ -1554,6 +1558,19 @@ export function createScriptedInstallPlan(input: {
     revise({ ...base, laptop: { ...base.laptop, operations: [laptop] }, devices: seeded });
     return native.current!;
   };
+  const sampleShowcaseDownload = (downloadProgress: JonesUpdateDownloadProgress) => {
+    const id = FIXTURE_HOSTS.find((host) => host.label === "Test")!.environmentId;
+    const state = hosts.get(id);
+    if (state?.phase !== "downloading") throw new Error("Start the showcase download first.");
+    hosts.set(id, {
+      ...state,
+      capability: { ...state.capability, downloadProgress: 1 },
+      downloadProgress,
+    });
+    reachability.set(id, { heardAt: now(), freshness: "fresh" });
+    notify();
+  };
+
   const setHostReachability = (label: string, fresh: boolean) => {
     const id = FIXTURE_HOSTS.find((host) => host.label === label)!.environmentId;
     reachability.set(id, {
@@ -1566,6 +1583,7 @@ export function createScriptedInstallPlan(input: {
   return {
     request,
     showcaseStepProgress,
+    sampleShowcaseDownload,
     showcaseSourceProof,
     showcaseManualInstall,
     showcaseRecoveryHistory,

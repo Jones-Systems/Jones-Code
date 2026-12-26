@@ -116,6 +116,7 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
     platform: "darwin",
     initialState: yield* Ref.get(updateStateRef),
     disabledByEnv: input.disabledByEnv,
+    onDownloadProgressState: (state) => Effect.runPromiseWith(context)(setState(state)),
     onState: async (state) => {
       await Effect.runPromiseWith(context)(setState(state));
       // Native state changes wake all windows; no renderer observation is accepted as Laptop proof.

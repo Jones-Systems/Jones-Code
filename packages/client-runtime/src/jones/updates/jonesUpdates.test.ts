@@ -68,6 +68,34 @@ const staged: JonesUpdateState = {
   stagedHandle: "fixed-stage",
 };
 
+it("uses live byte samples only while the updater advertises them for a download", () => {
+  const state: JonesUpdateState = {
+    ...staged,
+    phase: "downloading",
+    message: "Downloading the selected main build…",
+    capability: { ...staged.capability, downloadProgress: 1 },
+    downloadProgress: {
+      receivedBytes: 142 * 1024 ** 2,
+      bytesPerSecond: 768 * 1024,
+      stalled: false,
+    },
+  };
+  expect(jonesUpdatePresentation(state).message).toBe("Downloading · 142 MB received, 768 KB/s");
+  expect(jonesUpdatePresentation({ ...state, capability: staged.capability }).message).toBe(
+    state.message,
+  );
+  const stalled = {
+    ...state,
+    downloadProgress: { ...state.downloadProgress!, totalBytes: 269 * 1024 ** 2, stalled: true },
+  };
+  expect(jonesUpdatePresentation(stalled).message).toBe(
+    "Downloading · 142 MB of 269 MB · No data for 30+ seconds",
+  );
+  expect(
+    jonesUpdatePresentation({ ...stalled, phase: "verifying", message: "Verifying" }).message,
+  ).toBe("Verifying");
+});
+
 it("refuses already-running downloads from host proof or conservative full commits, never trees", () => {
   const env = EnvironmentId.make("already-running-host");
   const installed = {

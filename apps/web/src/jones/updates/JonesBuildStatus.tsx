@@ -17,7 +17,7 @@ import type {
   JonesUpdateState,
 } from "@t3tools/contracts/jones/jonesUpdates";
 import { ArrowRightIcon } from "lucide-react";
-import { useGT } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { useId, useState, type ReactNode } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -191,6 +191,7 @@ export function JonesBuildStatus({
   readonly onRequest: (request: JonesBuildRequest) => void;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = useId();
   const styles = LAYOUTS[layout];
@@ -240,7 +241,7 @@ export function JonesBuildStatus({
   }
 
   const alreadyRunning = jonesStagedAlreadyRunning(state);
-  const presentation = jonesUpdatePresentation(state);
+  const presentation = jonesUpdatePresentation(state, resolve);
   const candidate = jonesCandidatePresentation(state);
   const alternative = jonesAlternativePresentation(state);
   const busy = pending || presentation.busy || freshness !== "fresh";

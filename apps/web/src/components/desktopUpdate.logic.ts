@@ -13,6 +13,7 @@ import { channelSwitchLabel } from "./sidebar/updateEverything.logic";
 import {
   desktopUpdateVersionLabel,
   getJonesDesktopUpdateBlockedMessage,
+  getJonesDesktopDownloadMessage,
   getJonesDesktopUpdateOutcomeMessage,
   getJonesDesktopUpdateRefusal,
   isJonesDesktopUpdatePending,
@@ -154,6 +155,8 @@ export function getDesktopUpdateButtonTooltip(
     return `Update ${state.availableVersion ? desktopUpdateVersionLabel(state, state.availableVersion) : "available"} ready to download`;
   }
   if (state.status === "downloading") {
+    const jones = getJonesDesktopDownloadMessage(state, resolve);
+    if (jones !== undefined) return jones;
     return typeof state.downloadPercent === "number"
       ? resolve(msg`Downloading update (${{ percent: Math.floor(state.downloadPercent) }}%)`)
       : resolve(msg("Downloading update"));

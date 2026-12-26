@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesRecoveryPreflightInput } from "@t3tools/contracts/jones/jonesOperations";
 import type {
+  JonesUpdateDownloadProgress,
   JonesUpdateProvenance,
   JonesUpdateState,
 } from "@t3tools/contracts/jones/jonesUpdates";
@@ -336,6 +337,7 @@ function downloadFailureCategory(cause: unknown): string {
     "authentication-required": "GitHub sign-in required",
     "rate-limited": "GitHub rate limit reached",
     unavailable: "GitHub unavailable",
+    "download-stalled": "no data for 2 minutes",
     unqualified: "build no longer qualified",
     integrity: "artifact integrity check failed",
     "occupied-cache": "download cache needs recovery",
@@ -539,6 +541,7 @@ export interface JonesDesktopUpdateOptions {
     | { readonly pid: number; readonly processGroup: number }
     | undefined;
   readonly onState: (state: DesktopUpdateState) => Promise<void>;
+  readonly onDownloadProgressState?: (state: DesktopUpdateState) => Promise<void>;
   /** Resolves with the backend's state; its message explains a missing preparation receipt. */
   readonly prepareNative?: (
     stagedHandle: string,
@@ -567,6 +570,7 @@ export interface JonesDesktopUpdateOptions {
     onVerifying: () => Promise<void>,
     options: {
       readonly token: string;
+      readonly onDownloadProgress: (progress: JonesUpdateDownloadProgress | undefined) => void;
       readonly onStarted?: (worker: {
         readonly pid: number;
         readonly processGroup: number;
@@ -1721,6 +1725,7 @@ export class JonesDesktopUpdateController {
         check: this.#source !== undefined && !this.#options.disabledByEnv,
         download: this.#source !== undefined && !this.#options.disabledByEnv,
         install: reason === undefined && phase !== "installing",
+        downloadProgress: 1,
         ...(reason === undefined ? {} : { reason }),
       },
       ...(this.#candidate === undefined
@@ -1736,6 +1741,7 @@ export class JonesDesktopUpdateController {
               ? {}
               : { currentBuildStartedAt: this.#currentBuildStartedAt }),
           }),
+      statusRevision: (this.#state.jones?.statusRevision ?? 0) + 1,
       ...(message === undefined ? {} : { message }),
       ...(checkedAt === null ? {} : { checkedAt }),
     };
@@ -2614,6 +2620,26 @@ export class JonesDesktopUpdateController {
       };
       const work = this.#download!;
       if (work.stopRequested) throw new JonesStagingStopped();
+      const onDownloadProgress = (progress: JonesUpdateDownloadProgress | undefined) => {
+        if (
+          this.#download !== work ||
+          work.stopRequested ||
+          this.#state.jones?.phase !== "downloading"
+        )
+          return;
+        const { downloadProgress: previous, ...jones } = this.#state.jones;
+        if (progress === undefined && previous === undefined) return;
+        this.#state = {
+          ...this.#state,
+          jones: { ...jones, ...(progress === undefined ? {} : { downloadProgress: progress }) },
+          downloadPercent:
+            progress?.totalBytes === undefined
+              ? null
+              : Math.min(100, (progress.receivedBytes / progress.totalBytes) * 100),
+        };
+        const publish = this.#options.onDownloadProgressState ?? this.#options.onState;
+        void publish(this.#state).catch(() => undefined);
+      };
       const onVerifying = async () => {
         work.admitted = true;
         await this.#serializeDownloadBinding(work, async () => {
@@ -2634,9 +2660,11 @@ export class JonesDesktopUpdateController {
               work.admitted = true;
             },
             onVerifying,
+            onDownloadProgress,
           })
         : this.#options.prepareStage(candidate, roots, onVerifying, {
             token: work.token,
+            onDownloadProgress,
             onStarted: async (worker) => {
               work.worker = worker;
               await this.#serializeDownloadBinding(work, async () => {

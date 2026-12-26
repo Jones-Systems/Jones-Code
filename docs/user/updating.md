@@ -68,6 +68,10 @@ or already holds the build, shows that stage as not needed. A finished
 Download keeps its step timings after Install begins when the machine's server
 keeps progress history; an older server shows only a summary.
 
+While a supported updater downloads a build, it shows how much has arrived and
+the current transfer speed. A pause of 30 seconds shows a warning. The download
+can resume on its own. After two minutes without data, retry the download.
+
 Use **Edit** to change your selection. You can leave Edit with **Cancel** or
 open a device to see its recovery actions. A device with work in progress or
 a staged build needs attention before you remove it. **Stop update** ends plan

@@ -1,5 +1,7 @@
 // oxlint-disable effecttsgo/global-date -- Offer expiry is a client refusal only; the server requalifies before native retirement.
 import { jonesBuildLabels } from "@t3tools/shared/jones/buildTime";
+import { formatBytes } from "@t3tools/shared/formatBytes";
+import { mSource, msg, type M } from "gt-i18n";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type JonesOperationStartInput,
@@ -496,11 +498,31 @@ const SETTLEMENT_REFUSALS = {
   "capability-unsupported": "Launcher refresh recommended",
 } satisfies Record<NonNullable<JonesUpdateState["settlementRefusal"]>, string>;
 
-export function jonesUpdatePresentation(state: JonesUpdateState) {
+export function jonesDownloadProgressText(
+  state: JonesUpdateState | null | undefined,
+  resolve: M = mSource,
+) {
+  const progress = state?.downloadProgress;
+  if (state?.phase !== "downloading" || state.capability.downloadProgress !== 1 || !progress)
+    return undefined;
+  const received = formatBytes(progress.receivedBytes);
+  const amount =
+    progress.totalBytes === undefined
+      ? resolve(msg`${{ received }} received`)
+      : resolve(msg`${{ received }} of ${{ total: formatBytes(progress.totalBytes) }}`);
+  return progress.stalled
+    ? resolve(msg`${{ amount }} · No data for 30+ seconds`)
+    : resolve(msg`${{ amount }}, ${{ rate: formatBytes(progress.bytesPerSecond) }}/s`);
+}
+
+export function jonesUpdatePresentation(state: JonesUpdateState, resolve: M = mSource) {
+  const transfer = jonesDownloadProgressText(state, resolve);
   const message =
     state.phase === "installing"
       ? "Installing. Server restarting. Waiting for the launcher outcome."
-      : (state.message ?? state.phase);
+      : transfer === undefined
+        ? (state.message ?? state.phase)
+        : resolve(msg`Downloading · ${{ transfer }}`);
   const settled =
     state.settlement === "launcher-recorded" || state.settlement === "legacy-reconciled";
   const settlementMessage =

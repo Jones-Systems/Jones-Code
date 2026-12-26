@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
+import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 import { parseJonesBuildStartedAt } from "./buildTime.ts";
 import { makePrivateDirectory } from "./privateUpdateDirectory.ts";
 import { publishPrivateFile } from "./privateJournal.ts";
@@ -27,6 +28,9 @@ const JONES_ACTIONS_REPOSITORY = "Jones-Systems/Jones-Code";
 export const JONES_ACTIONS_RECEIPT_FILE = "jones-actions-stage.json";
 export const JONES_ACTIONS_DOWNLOAD_WORKER_FILE = "download-worker.json";
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
+const DOWNLOAD_SAMPLE_MS = 2_000;
+const DOWNLOAD_STALL_WARNING_MS = 30_000;
+const DOWNLOAD_IDLE_LIMIT_MS = 120_000;
 const SHA = /^[a-f0-9]{40}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const ANCESTRY_MEMO_LIMIT = 256;
@@ -41,6 +45,7 @@ export type JonesActionsBlockedReason =
   | "authentication-required"
   | "rate-limited"
   | "unavailable"
+  | "download-stalled"
   | "unqualified"
   | "target-older-than-installed"
   | "integrity"
@@ -52,7 +57,11 @@ export type JonesActionsBlockedReason =
 export class JonesActionsError extends Error {
   readonly reason: JonesActionsBlockedReason;
   constructor(reason: JonesActionsBlockedReason) {
-    super(`Jones main update blocked: ${reason}.`);
+    super(
+      reason === "download-stalled"
+        ? "Download stopped after 2 minutes without data. Retry the download."
+        : `Jones main update blocked: ${reason}.`,
+    );
     this.name = "JonesActionsError";
     this.reason = reason;
   }
@@ -383,7 +392,18 @@ function runFrontier(run: Record<string, unknown>): RunFrontier | undefined {
 /** Adapters own authentication and redirect following; neither enters the updater model. */
 export interface JonesActionsTransport {
   api(endpoint: string, signal?: AbortSignal): Promise<unknown>;
-  download(artifactId: number, destination: string): Promise<void>;
+  download(
+    artifactId: number,
+    destination: string,
+    options?: JonesActionsDownloadOptions,
+  ): Promise<void>;
+}
+
+interface JonesActionsDownloadOptions {
+  readonly signal?: AbortSignal;
+  readonly totalBytes?: number;
+  /** Undefined clears the last sample when the transfer ends. */
+  readonly onProgress?: (progress: JonesUpdateDownloadProgress | undefined) => void;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -631,6 +651,7 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
     endpoint: string,
     destination?: string,
     signal?: AbortSignal,
+    download?: JonesActionsDownloadOptions,
   ): Promise<unknown> => {
     if (signal?.aborted) throw new JonesActionsError("unavailable");
     if (!endpoint.startsWith(`${API_ROOT}/`) || /[\r\n]/.test(endpoint))
@@ -657,18 +678,58 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
     const cancel = () => completion.reject(new JonesActionsError("unavailable"));
     signal?.addEventListener("abort", cancel, { once: true });
     child.stderr.on("error", cancel);
-    // oxlint-disable-next-line effecttsgo/global-timers -- Bound this Node transport independently of any caller's clock.
-    const deadline = setTimeout(cancel, destination ? 15 * 60 * 1000 : 30_000);
     let count = 0;
+    let lastDataAt = performance.now();
+    let sampledAt = lastDataAt;
+    let sampledBytes = 0;
+    let sampledRate: number | undefined;
+    let sampledStall = false;
+    const report = (progress: JonesUpdateDownloadProgress | undefined) => {
+      try {
+        download?.onProgress?.(progress);
+      } catch {
+        // Transfer telemetry is best effort.
+      }
+    };
+    const sampleDownload = () => {
+      const now = performance.now();
+      const idle = now - lastDataAt;
+      // Allow transient gaps after the warning. The preparation worker owns the job deadline.
+      if (idle >= DOWNLOAD_IDLE_LIMIT_MS) {
+        completion.reject(new JonesActionsError("download-stalled"));
+        return;
+      }
+      const stalled = idle >= DOWNLOAD_STALL_WARNING_MS;
+      const bytesPerSecond = Math.round(
+        ((count - sampledBytes) * 1000) / Math.max(1, now - sampledAt),
+      );
+      if (count !== sampledBytes || bytesPerSecond !== sampledRate || stalled !== sampledStall) {
+        report({
+          receivedBytes: count,
+          ...(download?.totalBytes === undefined ? {} : { totalBytes: download.totalBytes }),
+          bytesPerSecond,
+          stalled,
+        });
+      }
+      sampledAt = now;
+      sampledBytes = count;
+      sampledRate = bytesPerSecond;
+      sampledStall = stalled;
+    };
+    // oxlint-disable-next-line effecttsgo/global-timers -- Bound metadata requests independently of any caller's clock.
+    const deadline = destination === undefined ? setTimeout(cancel, 30_000) : undefined;
+    const monitor =
+      // oxlint-disable-next-line effecttsgo/global-timers -- Sample the clock of the native subprocess transport.
+      destination === undefined ? undefined : setInterval(sampleDownload, DOWNLOAD_SAMPLE_MS);
     const limit = new NodeStream.Transform({
       transform(chunk: Buffer, _encoding, callback) {
         count += chunk.length;
-        callback(
-          count > (destination ? MAX_ARCHIVE_BYTES : 8 * 1024 * 1024)
-            ? new JonesActionsError("integrity")
-            : null,
-          chunk,
-        );
+        if (count > (destination ? MAX_ARCHIVE_BYTES : 8 * 1024 * 1024)) {
+          callback(new JonesActionsError("integrity"));
+          return;
+        }
+        if (destination !== undefined && chunk.length > 0) lastDataAt = performance.now();
+        callback(null, chunk);
       },
     });
     try {
@@ -688,6 +749,7 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
       await Promise.all([NodeStreamPromises.pipeline(child.stdout, limit), completion.promise]);
       return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
     } catch (error) {
+      clearInterval(monitor);
       if (!isClosed) {
         child.stdout.destroy();
         child.stderr.destroy();
@@ -705,14 +767,21 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
       }
       throw safeTransportError(error);
     } finally {
+      clearInterval(monitor);
       clearTimeout(deadline);
       signal?.removeEventListener("abort", cancel);
+      if (download !== undefined) report(undefined);
     }
   };
   return {
     api: (endpoint, signal) => invoke(endpoint, undefined, signal),
-    download: async (artifactId, destination) => {
-      await invoke(`${API_ROOT}/actions/artifacts/${positive(artifactId)}/zip`, destination);
+    download: async (artifactId, destination, options) => {
+      await invoke(
+        `${API_ROOT}/actions/artifacts/${positive(artifactId)}/zip`,
+        destination,
+        options?.signal,
+        options,
+      );
     },
   };
 }
@@ -1126,6 +1195,7 @@ export class JonesActionsClient {
     candidate: JonesActionsCandidate,
     cacheRoot: string,
     worker?: { readonly pid: number; readonly bootSession: string },
+    download?: Omit<JonesActionsDownloadOptions, "totalBytes">,
   ): Promise<JonesStagedArtifact> {
     validateJonesActionsCandidate(candidate);
     if (Date.parse(candidate.expiresAt) <= this.now()) throw new JonesActionsError("unavailable");
@@ -1205,7 +1275,10 @@ export class JonesActionsClient {
           }) + "\n",
         );
       const archive = NodePath.join(working, "github-artifact.zip");
-      await this.transport.download(candidate.artifactId, archive);
+      await this.transport.download(candidate.artifactId, archive, {
+        ...download,
+        totalBytes: candidate.artifactBytes,
+      });
       const archiveStat = await NodeFSP.lstat(archive);
       if (
         !archiveStat.isFile() ||

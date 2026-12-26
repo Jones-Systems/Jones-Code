@@ -663,6 +663,7 @@ describe("Jones desktop updates", () => {
         recoveryPolicy: 1,
         check: true,
         download: true,
+        downloadProgress: 1,
         install: true,
       });
       expect(await NodeFSP.readFile(active.databasePath, "utf8")).toBe("live-state");
@@ -2316,6 +2317,7 @@ describe("Jones desktop updates", () => {
         recoveryPolicy: 1,
         check: true,
         download: true,
+        downloadProgress: 1,
         install: true,
       });
       await f.controller.check();
