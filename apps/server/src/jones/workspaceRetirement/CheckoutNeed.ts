@@ -3,19 +3,33 @@ import type { WorkspaceRetirementKeptFor } from "@t3tools/contracts/jones/worksp
 import * as Effect from "effect/Effect";
 import type * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import { checkoutKeepReasons } from "./CheckoutOwed.ts";
-import { dependsOnCheckout, physicalPath } from "./Filesystem.ts";
+import { checkoutDependencies, checkoutDirectoryId, inside, physicalPath } from "./Filesystem.ts";
 import { RetirementError } from "./Receipts.ts";
 
 interface Binding {
   readonly threadId: ThreadId;
   readonly worktreePath: string;
+  readonly depends: Awaited<ReturnType<typeof checkoutDependencies>> | null;
 }
 
-/** Every thread's checkout path, archived threads included. */
+/** Proposals share this listing and its walks. Each retirement revalidation reads both afresh. */
 export const readBindings = Effect.fn("WorkspaceRetirement.readBindings")(function* (
   projections: Projections.ProjectionStoreV2["Service"],
 ) {
-  return yield* projections.getThreadWorktreePaths({ includeArchived: true });
+  const rows = yield* projections.getThreadWorktreePaths({ includeArchived: true });
+  const paths = new Map<string, Binding["depends"]>();
+  const bindings: Binding[] = [];
+  for (const row of rows) {
+    let depends = paths.get(row.worktreePath);
+    if (depends === undefined) {
+      depends = yield* Effect.promise(() =>
+        checkoutDependencies(row.worktreePath).catch(() => null),
+      );
+      paths.set(row.worktreePath, depends);
+    }
+    bindings.push({ ...row, depends });
+  }
+  return bindings;
 });
 
 /**
@@ -30,22 +44,22 @@ export const threadsNeedingCheckout = Effect.fn("WorkspaceRetirement.threadsNeed
   ) {
     const unavailable = (cause: unknown) =>
       new RetirementError({ target: worktree, reason: "checkout_need_unavailable", cause });
-    const root = yield* Effect.tryPromise({
-      try: () => physicalPath(worktree),
+    const { root, id } = yield* Effect.tryPromise({
+      try: async () => {
+        const root = await physicalPath(worktree);
+        return { root, id: await checkoutDirectoryId(root) };
+      },
       catch: unavailable,
     });
-    const roots = [worktree, root];
-    const dependencies = new Map<string, boolean | null>();
     const needing: WorkspaceRetirementKeptFor[] = [];
-    for (const { threadId, worktreePath } of yield* bindings.pipe(Effect.mapError(unavailable))) {
-      let bound = dependencies.get(worktreePath);
-      if (bound === undefined) {
-        // A path can pass through the checkout and end elsewhere. Only a proven miss is safe.
-        bound = yield* Effect.promise(() =>
-          dependsOnCheckout(worktreePath, roots).catch(() => null),
-        );
-        dependencies.set(worktreePath, bound);
-      }
+    for (const { threadId, worktreePath, depends } of yield* bindings.pipe(
+      Effect.mapError(unavailable),
+    )) {
+      // A stored spelling inside the checkout is sufficient even if its suffix is unreadable.
+      const bound =
+        inside(worktreePath, worktree) ||
+        inside(worktreePath, root) ||
+        (depends && (depends(worktree, id) || depends(root, id)));
       if (bound === false) continue;
       if (bound === null) {
         needing.push({ threadId, title: null, reason: "thread's folder could not be checked" });
