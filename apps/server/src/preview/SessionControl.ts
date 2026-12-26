@@ -38,7 +38,7 @@ export class SessionControl {
     entry: { viewerId: string; key: string; input: unknown; run: (input: never) => Promise<void> };
     result: Promise<void>;
   } | null = null;
-  private pending: Promise<void> = Promise.resolve();
+  private pending: Promise<void> | null = null;
   private readonly handoff = new Set<Promise<void>>();
   private owner: string | null = null;
   private releasingViewer: string | null = null;
@@ -112,7 +112,10 @@ export class SessionControl {
 
   /** An action can respond before its navigation commits, while later actions still wait. */
   track(work: Promise<unknown>) {
-    this.pending = Promise.all([this.pending, settle(work)]).then(() => undefined);
+    const pending = Promise.all([this.pending, settle(work)]).then(() => {
+      if (this.pending === pending) this.pending = null;
+    });
+    this.pending = pending;
   }
 
   /** Viewer input stays responsive, but control handoffs still drain its navigations. */
@@ -125,6 +128,10 @@ export class SessionControl {
 
   get hasPendingViewerNavigation() {
     return this.handoff.size > 0;
+  }
+
+  get hasPendingNavigation() {
+    return this.pending !== null || this.hasPendingViewerNavigation;
   }
 
   assertOpen() {

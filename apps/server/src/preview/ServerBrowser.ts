@@ -596,7 +596,7 @@ const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new 
 const tabSettled = (tab: ServerTab) =>
   tab.control.controller === null &&
   !tab.control.held &&
-  !tab.control.hasPendingViewerNavigation &&
+  !tab.control.hasPendingNavigation &&
   !tab.loading &&
   tab.submission.pendingMutationCount === 0;
 

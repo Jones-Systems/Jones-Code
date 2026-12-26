@@ -5765,6 +5765,29 @@ it.effect("recording stop never falls back from a selected tab or crosses agent 
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect(
+  "a readiness-none navigation blocks snapshot qualification before its first request",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { tabId } = yield* ready;
+        const agent = invokeAs(scope, tabId);
+        const observer = invokeAs(asSession("agent-b"), tabId);
+        const navigation = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => navigation.resolve()));
+        initialNavigation = () => navigation.promise;
+        yield* agent("navigate", { url: "https://example.test/next", readiness: "none" });
+        expect(yield* observer("snapshot")).toMatchObject({
+          loading: false,
+          qualifiesForAction: false,
+        });
+        navigation.resolve();
+        yield* agent("waitFor", { settled: true });
+        expect(yield* observer("snapshot")).toMatchObject({ qualifiesForAction: true });
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a tracked navigation before its first request blocks settlement past release", () =>
   Effect.scoped(
     Effect.gen(function* () {
