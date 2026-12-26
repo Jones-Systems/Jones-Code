@@ -1706,14 +1706,16 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       status: SuperwhisperArmStatus;
       cancel: Deferred.Deferred<void>;
     } | null = null;
-    const clearPreparing = () => {
-      preparing = null;
-    };
 
-    // Snapshot the in-memory records without waiting for disk scans. The renderer
-    // treats an absent arm as ended, including one already announced during setup.
-    const listActiveArms = Effect.sync(() => {
+    // A scan can change several claims. Wait for it to finish, but let reads
+    // through while setup holds the permit just to inspect the recording history.
+    const readSnapshot = <A>(read: () => A) => {
+      const serialized = mutex.withPermit(Effect.sync(read));
+      return Effect.suspend(() => (preparing === null ? serialized : Effect.succeed(read())));
+    };
+    const listActiveArms = readSnapshot(() => {
       const statuses = [...activeArms.values()].map((arm) => arm.status);
+      // The renderer treats an absent arm as ended, even during setup.
       if (preparing?.status.state === "armed") statuses.push(preparing.status);
       return statuses;
     });
@@ -1913,9 +1915,12 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
                 "Superwhisper setup timed out. Check the recordings folder and try again.",
               ),
           }),
+          Effect.ensuring(
+            Effect.sync(() => {
+              preparing = null;
+            }),
+          ),
         );
-        // Hand off to activeArms or end the setup without yielding between states.
-        clearPreparing();
         if (setup.status.state === "cancelled" || typeof prepared === "string" || !prepared) {
           const ended: SuperwhisperArmStatus =
             setup.status.state === "cancelled"
@@ -1965,8 +1970,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         }
         return arm.status;
       },
-      // Interruption during setup must also clear it before the next arm takes the permit.
-      (effect) => mutex.withPermit(effect.pipe(Effect.ensuring(Effect.sync(clearPreparing)))),
+      (effect) => mutex.withPermit(effect),
     );
 
     const cancelActive = Effect.fnUntraced(
@@ -2005,7 +2009,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         return { cancelled: true, arm: setup.status };
       }),
       listActiveArms,
-      listPendingDeliveries: Effect.sync(() => [...pendingDeliveries.values()]),
+      listPendingDeliveries: readSnapshot(() => [...pendingDeliveries.values()]),
       acknowledgeDelivery: Effect.fn("desktop.superwhisper.acknowledgeDelivery")(
         function* ({ armId, deliveryId }: SuperwhisperAckDeliveryRequest) {
           const arm = activeArms.get(armId);
