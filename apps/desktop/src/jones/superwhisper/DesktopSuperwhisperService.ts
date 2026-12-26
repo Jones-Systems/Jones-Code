@@ -1699,9 +1699,6 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
     const getRoot = settings.get.pipe(
       Effect.flatMap((value) => resolveRoot(value.superwhisperRecordingsDir)),
     );
-    const listActiveArms = mutex.withPermit(
-      Effect.sync(() => [...activeArms.values()].map((arm) => arm.status)),
-    );
 
     // Only the mutex owner can prepare an arm. Cancellation must be able to
     // interrupt the read-only baseline without waiting for that same permit.
@@ -1709,6 +1706,19 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
       status: SuperwhisperArmStatus;
       cancel: Deferred.Deferred<void>;
     } | null = null;
+
+    // A scan can change several claims. Wait for it to finish, but let reads
+    // through while setup holds the permit just to inspect the recording history.
+    const readSnapshot = <A>(read: () => A) => {
+      const serialized = mutex.withPermit(Effect.sync(read));
+      return Effect.suspend(() => (preparing === null ? serialized : Effect.succeed(read())));
+    };
+    const listActiveArms = readSnapshot(() => {
+      const statuses = [...activeArms.values()].map((arm) => arm.status);
+      // The renderer treats an absent arm as ended, even during setup.
+      if (preparing?.status.state === "armed") statuses.push(preparing.status);
+      return statuses;
+    });
 
     const prepareArm = Effect.fnUntraced(function* (status: SuperwhisperArmStatus) {
       const resolution = yield* getRoot;
@@ -1999,7 +2009,7 @@ export const makeDesktopSuperwhisperService = Effect.fn("DesktopSuperwhisperServ
         return { cancelled: true, arm: setup.status };
       }),
       listActiveArms,
-      listPendingDeliveries: mutex.withPermit(Effect.sync(() => [...pendingDeliveries.values()])),
+      listPendingDeliveries: readSnapshot(() => [...pendingDeliveries.values()]),
       acknowledgeDelivery: Effect.fn("desktop.superwhisper.acknowledgeDelivery")(
         function* ({ armId, deliveryId }: SuperwhisperAckDeliveryRequest) {
           const arm = activeArms.get(armId);
