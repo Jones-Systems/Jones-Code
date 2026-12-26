@@ -1926,21 +1926,21 @@ describe("Settings Retire for a checkout a thread still needs", () => {
     }),
   );
 
-  it.effect.each(["same path", "folder inside", "link to it"] as const)(
+  it.effect.each(["same path", "folder inside", "link to it", "intermediate symlink"] as const)(
     "keeps it for another thread bound by the %s",
     (binding) =>
       Effect.gen(function* () {
         const f = yield* setup;
-        const fingerprint = yield* proposed(f);
-        const link = NodePath.join(f.base, "alias");
-        if (binding === "link to it")
+        let path = f.worktree;
+        if (binding === "intermediate symlink") path = yield* bridgePath(f);
+        else if (binding === "folder inside") path = NodePath.join(f.worktree, "nested");
+        else if (binding === "link to it") {
+          const link = NodePath.join(f.base, "alias");
           yield* Effect.promise(() => NodeFSP.symlink(f.worktree, link));
-        f.state.otherPath =
-          binding === "same path"
-            ? f.worktree
-            : binding === "link to it"
-              ? link
-              : NodePath.join(f.worktree, "nested");
+          path = link;
+        }
+        const fingerprint = yield* proposed(f);
+        f.state.otherPath = path;
         f.state.otherThread = completed({ title: "Other", pinnedAt: owedSince });
         const kept = keptEntry("thread is pinned", {
           threadId: "other",

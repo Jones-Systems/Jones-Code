@@ -3,29 +3,19 @@ import type { WorkspaceRetirementKeptFor } from "@t3tools/contracts/jones/worksp
 import * as Effect from "effect/Effect";
 import type * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import { checkoutKeepReasons } from "./CheckoutOwed.ts";
-import { inside, physicalPath } from "./Filesystem.ts";
+import { dependsOnCheckout, physicalPath } from "./Filesystem.ts";
 import { RetirementError } from "./Receipts.ts";
 
 interface Binding {
   readonly threadId: ThreadId;
   readonly worktreePath: string;
-  /** Null when the path cannot be resolved, so nothing proves it lies outside a checkout. */
-  readonly physical: string | null;
 }
 
-/** Every thread's checkout path, archived threads included, with links resolved. */
+/** Every thread's checkout path, archived threads included. */
 export const readBindings = Effect.fn("WorkspaceRetirement.readBindings")(function* (
   projections: Projections.ProjectionStoreV2["Service"],
 ) {
-  const rows = yield* projections.getThreadWorktreePaths({ includeArchived: true });
-  const resolved = new Map<string, string | null>();
-  for (const { worktreePath } of rows)
-    if (!resolved.has(worktreePath))
-      resolved.set(
-        worktreePath,
-        yield* Effect.promise(() => physicalPath(worktreePath).catch(() => null)),
-      );
-  return rows.map((row): Binding => ({ ...row, physical: resolved.get(row.worktreePath) ?? null }));
+  return yield* projections.getThreadWorktreePaths({ includeArchived: true });
 });
 
 /**
@@ -44,13 +34,20 @@ export const threadsNeedingCheckout = Effect.fn("WorkspaceRetirement.threadsNeed
       try: () => physicalPath(worktree),
       catch: unavailable,
     });
+    const roots = [worktree, root];
+    const dependencies = new Map<string, boolean | null>();
     const needing: WorkspaceRetirementKeptFor[] = [];
-    for (const { threadId, worktreePath, physical } of yield* bindings.pipe(
-      Effect.mapError(unavailable),
-    )) {
-      const bound = inside(worktreePath, worktree) || (physical !== null && inside(physical, root));
-      if (!bound && physical !== null) continue;
-      if (!bound) {
+    for (const { threadId, worktreePath } of yield* bindings.pipe(Effect.mapError(unavailable))) {
+      let bound = dependencies.get(worktreePath);
+      if (bound === undefined) {
+        // A path can pass through the checkout and end elsewhere. Only a proven miss is safe.
+        bound = yield* Effect.promise(() =>
+          dependsOnCheckout(worktreePath, roots).catch(() => null),
+        );
+        dependencies.set(worktreePath, bound);
+      }
+      if (bound === false) continue;
+      if (bound === null) {
         needing.push({ threadId, title: null, reason: "thread's folder could not be checked" });
         continue;
       }
