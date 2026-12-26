@@ -2,12 +2,13 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 import * as NodeWorkerThreads from "node:worker_threads";
-import ts from "typescript-legacy";
+import type TypeScript from "typescript-legacy";
 
 export const categories = [
   "jones-owned",
@@ -410,13 +411,13 @@ function registeredTestViolations(
     for (const test of feature.tests)
       if (!tree.has(test)) missing(test, `features.json ${feature.id} tests`);
   const directories = packageDirectories(tree);
-  const names = [...tree.keys()];
+  const names = [...tree.keys()].filter((name) => testFilePattern.test(name));
   const memberships = [
     ["features.json", new Set(registry.features.flatMap(({ tests }) => tests))],
     ["checks.json", new Set(registry.groups.flatMap(({ tests }) => tests))],
   ] as const;
   for (const name of names) {
-    if (!testFilePattern.test(name) || categoryFor(name) !== "jones-owned") continue;
+    if (categoryFor(name) !== "jones-owned") continue;
     for (const [registryName, tests] of memberships)
       if (!tests.has(name))
         violations.push({
@@ -478,10 +479,20 @@ function hasWordInRange(words: readonly number[], start: number, end: number): b
   }
   return low < words.length && words[low]! < end;
 }
+// Only the threads parsing sources need the compiler.
+const require = NodeModule.createRequire(import.meta.url);
+let compiler: typeof TypeScript | undefined;
 export function imports(name: string, text: string): ImportReference[] {
-  const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, false);
-  const diagnostics = (file as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] })
-    .parseDiagnostics;
+  const ts = (compiler ??= require("typescript-legacy") as typeof TypeScript);
+  const file = ts.createSourceFile(
+    name,
+    text,
+    { languageVersion: ts.ScriptTarget.Latest, jsDocParsingMode: ts.JSDocParsingMode.ParseNone },
+    false,
+  );
+  const diagnostics = (
+    file as TypeScript.SourceFile & { parseDiagnostics: readonly TypeScript.Diagnostic[] }
+  ).parseDiagnostics;
   if (diagnostics.length)
     throw new Error(
       `Cannot parse source ${name}: ${ts.flattenDiagnosticMessageText(diagnostics[0]!.messageText, "\n")}`,
@@ -492,14 +503,14 @@ export function imports(name: string, text: string): ImportReference[] {
     ? undefined
     : Array.from(text.matchAll(/\b(?:import|export|require)\b/g), (match) => match.index);
   const result: ImportReference[] = [];
-  function add(node: ts.Node | undefined, typeOnly = false) {
+  function add(node: TypeScript.Node | undefined, typeOnly = false) {
     result.push({
       specifier: node && ts.isStringLiteralLike(node) ? node.text : undefined,
       typeOnly,
       expression: node?.getText(file) ?? "<missing>",
     });
   }
-  function visit(node: ts.Node) {
+  function visit(node: TypeScript.Node) {
     if (ts.isImportDeclaration(node)) {
       const clause = node.importClause;
       const bindings = clause?.namedBindings;
@@ -846,77 +857,99 @@ async function sourceIdentity(root: string) {
 export function boundaryExit(strict: boolean, violations: readonly Violation[]): number {
   return strict && violations.length ? 1 : 0;
 }
-function checkedPath(root: string, name: string, directories: Set<string>) {
+export function regularPath(root: string, name: string): string {
   safePath(name);
+  // A directory checked for a previous file may have been replaced by a symlink.
   const full = NodePath.join(root, name);
-  if (!directories.has(NodePath.dirname(full))) {
-    let directory = root;
-    for (const part of name.split("/").slice(0, -1)) {
-      directory = NodePath.join(directory, part);
-      if (directories.has(directory)) continue;
-      const stat = NodeFS.lstatSync(directory);
-      if (stat.isSymbolicLink()) throw new Error(`Symlink source is unsupported: ${name}`);
-      if (!stat.isDirectory()) throw new Error(`Source ancestor must be a directory: ${name}`);
-      directories.add(directory);
-    }
+  const start = full.length - name.length;
+  for (
+    let end = full.indexOf(NodePath.sep, start);
+    end >= 0;
+    end = full.indexOf(NodePath.sep, end + 1)
+  ) {
+    const stat = NodeFS.lstatSync(full.slice(0, end));
+    if (stat.isSymbolicLink()) throw new Error(`Symlink source is unsupported: ${name}`);
+    if (!stat.isDirectory()) throw new Error(`Source ancestor must be a directory: ${name}`);
   }
   const stat = NodeFS.lstatSync(full);
   if (stat.isSymbolicLink()) throw new Error(`Symlink source is unsupported: ${name}`);
   if (!stat.isFile()) throw new Error(`Source must be a regular file: ${name}`);
-  return { full, size: stat.size };
-}
-export function regularPath(root: string, name: string): string {
-  return checkedPath(root, name, new Set()).full;
+  return full;
 }
 
-type ScanFile = { name: string; size: number; snapshot?: string };
-type ScanResult = { name: string; refs: ImportReference[] };
-function scanBatch(root: string, files: ScanFile[]): ScanResult[] {
-  const directories = new Set<string>();
-  return files.map(({ name, snapshot }) => {
-    const text = snapshot ?? NodeFS.readFileSync(checkedPath(root, name, directories).full, "utf8");
-    return { name, refs: imports(name, text) };
-  });
+type ScanFile = { name: string; snapshot?: string };
+type ScanResult = { name: string; refs: ImportReference[] } | { name: string; error: unknown };
+function scanFile(root: string, { name, snapshot }: ScanFile): ImportReference[] {
+  const text = snapshot ?? NodeFS.readFileSync(regularPath(root, name), "utf8");
+  return imports(name, text);
 }
 
-function runWorker(root: string, files: ScanFile[]): Promise<ScanResult[]> {
+function runWorker(
+  root: string,
+  nextChunk: () => ScanFile[] | null,
+  results: Map<string, ScanResult>,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const worker = new NodeWorkerThreads.Worker(new URL(import.meta.url), {
-      workerData: { boundaryScan: true, root, files },
+      workerData: { boundaryScan: true, root },
     });
-    let results: ScanResult[] | undefined;
-    worker.once("message", (batch: ScanResult[]) => {
-      results = batch;
+    let failure: unknown;
+    let finished = false;
+    function dispatch() {
+      const chunk = nextChunk();
+      finished = chunk === null;
+      worker.postMessage(chunk, []);
+    }
+    worker.on("message", (batch: ScanResult[]) => {
+      for (const result of batch) results.set(result.name, result);
+      dispatch();
     });
-    worker.once("error", reject);
-    worker.once("messageerror", reject);
+    worker.once("error", (error) => {
+      failure = error;
+    });
+    worker.once("messageerror", (error) => {
+      failure = error;
+      void worker.terminate();
+    });
     worker.once("exit", (code) => {
-      if (code !== 0 || !results)
+      if (failure !== undefined) reject(failure);
+      else if (code !== 0 || !finished)
         reject(new Error(`Boundary worker exited without results (code ${code})`));
-      else resolve(results);
+      else resolve();
     });
+    dispatch();
   });
 }
 async function scanImports(root: string, files: ScanFile[]) {
-  if (files.length < 128)
-    return new Map(scanBatch(root, files).map(({ name, refs }) => [name, refs] as const));
+  const chunkSize = 32;
+  const workerCount = Math.min(
+    8,
+    NodeOS.availableParallelism() - 1,
+    Math.ceil(files.length / chunkSize),
+  );
+  if (files.length < 128 || workerCount <= 1)
+    return new Map(files.map((file) => [file.name, scanFile(root, file)] as const));
 
-  const count = Math.min(8, Math.max(1, NodeOS.availableParallelism() - 1));
-  const batches = Array.from({ length: count }, () => ({ bytes: 0, files: [] as ScanFile[] }));
-  for (const file of files.sort((a, b) => b.size - a.size)) {
-    const batch = batches.reduce((a, b) => (a.bytes <= b.bytes ? a : b));
-    batch.files.push(file);
-    batch.bytes += file.size;
+  const results = new Map<string, ScanResult>();
+  let offset = 0;
+  function nextChunk() {
+    if (offset >= files.length) return null;
+    const chunk = files.slice(offset, offset + chunkSize);
+    offset += chunk.length;
+    return chunk;
   }
-  // Join every batch, even on failure. Report order comes from the original tree.
-  const results = await Promise.allSettled(batches.map((batch) => runWorker(root, batch.files)));
+  // Join every worker, even on failure. Replay file errors in the original tree order.
+  const workers = await Promise.allSettled(
+    Array.from({ length: workerCount }, () => runWorker(root, nextChunk, results)),
+  );
+  for (const worker of workers) if (worker.status === "rejected") throw worker.reason;
   const refs = new Map<string, ImportReference[]>();
-  for (const batch of results) {
-    if (batch.status === "rejected") throw batch.reason;
-    for (const entry of batch.value) refs.set(entry.name, entry.refs);
+  for (const { name } of files) {
+    const result = results.get(name);
+    if (!result) throw new Error(`Missing import scan result: ${name}`);
+    if ("error" in result) throw result.error;
+    refs.set(name, result.refs);
   }
-  for (const file of files)
-    if (!refs.has(file.name)) throw new Error(`Missing import scan result: ${file.name}`);
   return refs;
 }
 function writeLine(value: string): void {
@@ -943,25 +976,21 @@ export function runCli(args: string[]): number {
   if (!validateCliArgs(args)) return 0;
   const child = NodeChildProcess.spawnSync(
     process.execPath,
-    [NodeURL.fileURLToPath(import.meta.url), ...args],
+    [...process.execArgv, NodeURL.fileURLToPath(import.meta.url), ...args],
     {
-      stdio: ["ignore", "inherit", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
+      maxBuffer: 64 * 1024 * 1024,
       encoding: "utf8",
     },
   );
   if (child.error) throw child.error;
   if (child.status !== 0 && child.status !== 1)
     throw new Error(child.stderr.trim() || "Boundary check incomplete");
+  process.stdout.write(child.stdout);
   return child.status;
 }
 
-async function scanWorkingTree(root: string) {
-  const starting = await sourceIdentity(root);
-  const inventory = parseInventory(
-    JSON.parse(
-      NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/inventory.json"), "utf8"),
-    ),
-  );
+async function discoverSources(root: string, inventory: Inventory) {
   let resolutionCases: ResolutionCase[] = [];
   try {
     resolutionCases = parseResolutionCases(
@@ -998,17 +1027,17 @@ async function scanWorkingTree(root: string) {
       NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/checks.json"), "utf8"),
     ),
   );
-  const [upstream, tracked, others, diff] = await Promise.all([
+  const [upstream, tracked, others, removed] = await Promise.all([
     git(root, ["ls-tree", "-r", "--name-only", "-z", inventory.upstream.commit]),
     git(root, ["ls-files", "-z", "--cached"]),
     git(root, ["ls-files", "-z", "--others", "--exclude-standard"]),
-    git(root, ["diff", "--name-only", "-z", inventory.upstream.commit, "--"]),
+    git(root, ["ls-files", "-z", "--deleted"]),
     git(root, ["merge-base", "--is-ancestor", inventory.upstream.commit, inventory.baseline]),
     git(root, ["merge-base", "--is-ancestor", inventory.baseline, "HEAD"]),
   ]);
   const upstreamPaths = new Set(upstream.split("\0").filter(Boolean));
-  const untracked = others.split("\0").filter(Boolean);
-  const changed = new Set([...diff.split("\0").filter(Boolean), ...untracked]);
+  const untracked = new Set(others.split("\0").filter(Boolean));
+  const deleted = new Set(removed.split("\0").filter(Boolean));
   // Git lists untracked paths first. Preserve the old source-first insertion order for reports.
   const files = new Set([...untracked, ...tracked.split("\0").filter(Boolean)]);
   const { scanKind } = sourceRules(inventory, fragments, upstreamPaths);
@@ -1016,7 +1045,6 @@ async function scanWorkingTree(root: string) {
     resolutionCases.flatMap((entry) => [entry.from, ...entry.anchors.map((anchor) => anchor.path)]),
   );
   const tree = new Map<string, string>();
-  const directories = new Set<string>();
   const scanFiles: ScanFile[] = [];
   const presenceOnly: string[] = [];
   for (const name of files) {
@@ -1026,26 +1054,48 @@ async function scanWorkingTree(root: string) {
       /^apps\/mobile\/modules\/[^/]+\/package\.json$/.test(name);
     if (!isSource(name) && !snapshot) {
       safePath(name);
-      if (NodeFS.lstatSync(NodePath.join(root, name), { throwIfNoEntry: false }))
+      if (
+        untracked.has(name)
+          ? NodeFS.lstatSync(NodePath.join(root, name), { throwIfNoEntry: false })
+          : !deleted.has(name)
+      )
         presenceOnly.push(name);
       continue;
     }
     let file;
     try {
-      file = checkedPath(root, name, directories);
+      file = regularPath(root, name);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
     // Bound imports must be parsed from the same bytes used to verify their hashes.
-    const text = snapshot ? NodeFS.readFileSync(file.full, "utf8") : "";
+    const text = snapshot ? NodeFS.readFileSync(file, "utf8") : "";
     tree.set(name, text);
-    if (scanKind(name))
-      scanFiles.push({ name, size: file.size, ...(snapshot ? { snapshot: text } : {}) });
-    else if (!snapshot) NodeFS.accessSync(file.full, NodeFS.constants.R_OK);
+    if (scanKind(name)) scanFiles.push({ name, ...(snapshot ? { snapshot: text } : {}) });
+    else if (!snapshot) NodeFS.accessSync(file, NodeFS.constants.R_OK);
   }
   for (const name of presenceOnly) tree.set(name, "");
   const references = await scanImports(root, scanFiles);
+  return { fragments, tree, upstreamPaths, untracked, resolutionCases, registry, references };
+}
+
+async function scanWorkingTree(root: string) {
+  const starting = await sourceIdentity(root);
+  const inventory = parseInventory(
+    JSON.parse(
+      NodeFS.readFileSync(regularPath(root, "scripts/jones/boundary/inventory.json"), "utf8"),
+    ),
+  );
+  const [diff, sources] = await Promise.allSettled([
+    git(root, ["diff", "--name-only", "-z", inventory.upstream.commit, "--"]),
+    discoverSources(root, inventory),
+  ]);
+  if (diff.status === "rejected") throw diff.reason;
+  if (sources.status === "rejected") throw sources.reason;
+  const { fragments, tree, upstreamPaths, untracked, resolutionCases, registry, references } =
+    sources.value;
+  const changed = new Set([...diff.value.split("\0").filter(Boolean), ...untracked]);
   const result = checkBoundary(
     inventory,
     fragments,
@@ -1086,8 +1136,19 @@ export async function runCliAsync(args: string[]): Promise<number> {
   return boundaryExit(args.includes("--strict"), report.violations);
 }
 if (!NodeWorkerThreads.isMainThread && NodeWorkerThreads.workerData?.boundaryScan === true) {
-  const { root, files } = NodeWorkerThreads.workerData;
-  NodeWorkerThreads.parentPort!.postMessage(scanBatch(root, files), []);
+  const { root } = NodeWorkerThreads.workerData;
+  const port = NodeWorkerThreads.parentPort!;
+  port.on("message", (files: ScanFile[] | null) => {
+    if (!files) return port.close();
+    const batch: ScanResult[] = files.map((file) => {
+      try {
+        return { name: file.name, refs: scanFile(root, file) };
+      } catch (error) {
+        return { name: file.name, error };
+      }
+    });
+    port.postMessage(batch, []);
+  });
 } else if (
   NodeWorkerThreads.isMainThread &&
   process.argv[1] &&

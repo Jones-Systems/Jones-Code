@@ -474,7 +474,7 @@ describe("Jones boundary", () => {
       NodePath.join(root, "node_modules"),
       "dir",
     );
-    const run = (preload = "") => {
+    const run = (preload = "", entry = cli) => {
       // Keep the fixture at two workers even on large CI hosts.
       const setup = `import os from "node:os"; import { syncBuiltinESMExports } from "node:module";
           os.availableParallelism = () => 3; syncBuiltinESMExports(); ${preload}`;
@@ -483,7 +483,7 @@ describe("Jones boundary", () => {
         [
           "--import",
           `data:text/javascript,${encodeURIComponent(setup)}`,
-          cli,
+          entry,
           "--strict",
           "--json",
         ],
@@ -498,7 +498,7 @@ describe("Jones boundary", () => {
       [implementation, "retired.png"],
       cases,
     );
-    return { inv, head, expected, run, write };
+    return { inv, head, expected, run, write, git };
   }
   function scratchRepository() {
     return NodeFS.mkdtempDisposableSync(NodePath.join(NodeOS.tmpdir(), "jones-boundary-cli-"));
@@ -515,6 +515,68 @@ describe("Jones boundary", () => {
       surface: "working-tree",
       ...expected,
     });
+  });
+  it("forwards the synchronous CLI report through JavaScript stdout and inherits Node flags", () => {
+    using repo = scratchRepository();
+    const { run, write, expected } = cliFixture(repo.path);
+    write(
+      "scripts/caller.mjs",
+      `
+      import { runCli } from "./jones/check-boundary.ts";
+      const output = [];
+      process.stdout.write = (chunk) => { output.push(chunk); return true; };
+      process.exitCode = runCli(["--strict", "--json"]);
+      process.stderr.write(output.join(""));
+    `,
+    );
+    const result = run(
+      `
+      import { isMainThread } from "node:worker_threads";
+      if (isMainThread && process.argv[1].endsWith("check-boundary.ts")) {
+        process.stdout.write("preloaded\\n");
+        process.once("worker", () => { throw new Error("Unexpected worker"); });
+      }
+      os.availableParallelism = () => 2;
+      syncBuiltinESMExports();
+    `,
+      "scripts/caller.mjs",
+    );
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stdout).toBe("");
+    const [marker, ...report] = result.stderr.split("\n");
+    expect(marker).toBe("preloaded");
+    expect(JSON.parse(report.join("\n")).violations).toEqual(expected.violations);
+  });
+  it.each(["error", "messageerror"])("joins workers before reporting %s", (event) => {
+    using repo = scratchRepository();
+    const { run } = cliFixture(repo.path);
+    const result = run(`
+      process.on("worker", (worker) => {
+        worker.once("exit", () => process.stderr.write("joined\\n"));
+        worker.once("online", () => worker.emit("${event}", new Error("worker failure")));
+      });
+    `);
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toBe("joined\njoined\nBoundary check incomplete: worker failure\n");
+    expect(result.stdout).toBe("");
+  });
+  it("treats deleted tracked assets as missing and resolves surviving assets", () => {
+    using repo = scratchRepository();
+    const { run, write, git } = cliFixture(repo.path);
+    write("apps/web/src/000.ts", 'import "./kept.png"; import "./gone.png";');
+    write("apps/web/src/kept.png", "");
+    write("apps/web/src/gone.png", "");
+    git("add", "apps/web/src/kept.png", "apps/web/src/gone.png");
+    NodeFS.unlinkSync(NodePath.join(repo.path, "apps/web/src/gone.png"));
+    const result = run();
+    expect(result.status, result.stderr).toBe(1);
+    const { violations } = JSON.parse(result.stdout);
+    expect(violations).toContainEqual({
+      code: "unresolved-import",
+      path: "apps/web/src/000.ts",
+      detail: "./gone.png",
+    });
+    expect(violations).not.toContainEqual(expect.objectContaining({ detail: "./kept.png" }));
   });
   it("rejects a status change between dispatch and worker completion", () => {
     using repo = scratchRepository();
@@ -534,6 +596,37 @@ describe("Jones boundary", () => {
     expect(broken.status, broken.stderr).toBe(2);
     expect(broken.stderr).toContain("Cannot parse source apps/web/src/000.ts");
     expect(broken.stdout).toBe("");
+  });
+  it("reports the earliest invalid file in input order across chunks", () => {
+    using repo = scratchRepository();
+    const { run, write } = cliFixture(repo.path);
+    write("apps/web/src/031.ts", "const first = ;");
+    write("apps/web/src/032.ts", "const second = ;" + " ".repeat(256));
+    const result = run();
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain("Cannot parse source apps/web/src/031.ts");
+    expect(result.stdout).toBe("");
+  });
+  it("rechecks ancestors after a directory becomes a symlink between source reads", () => {
+    using repo = scratchRepository();
+    const { run } = cliFixture(repo.path);
+    const result = run(`
+      import fs from "node:fs";
+      os.availableParallelism = () => 2;
+      const read = fs.readFileSync;
+      fs.readFileSync = (file, ...args) => {
+        const text = read(file, ...args);
+        if (String(file).endsWith("000.ts")) {
+          fs.renameSync("apps/web/src", "apps/web/original");
+          fs.symlinkSync("original", "apps/web/src", "dir");
+        }
+        return text;
+      };
+      syncBuiltinESMExports();
+    `);
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain("Symlink source is unsupported: apps/web/src/");
+    expect(result.stdout).toBe("");
   });
   it("rejects symlink ancestors in the working tree before dispatch", () => {
     using repo = scratchRepository();
