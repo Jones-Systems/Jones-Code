@@ -4,6 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
+import { nativeProcessIO } from "./ConsumerProbe.ts";
 import { nativeProcesses } from "./NativeObservations.ts";
 import { policyIO } from "./LinuxInfrastructureEvidence.testkit.ts";
 import { git } from "./Filesystem.ts";
@@ -57,6 +58,21 @@ async function launchdSequence(
 }
 
 export const nativeObservationCases: Record<string, () => Promise<void>> = {
+  "native proc reads preserve UTF-8 across chunks and enforce the byte limit at EOF": async () =>
+    fixture(async ({ base }) => {
+      const path = NodePath.join(base, "cmdline");
+      const splitCharacter = "x".repeat(16 * 1024 - 1) + "🚀\0tail";
+      for (const text of ["", "tool\0--root=/fixture/é\0", splitCharacter]) {
+        await NodeFSP.writeFile(path, text);
+        const size = Buffer.byteLength(text);
+        NodeAssert.equal(await nativeProcessIO.read(path, 1024 * 1024), text);
+        NodeAssert.equal(await nativeProcessIO.read(path, size), text);
+        if (size > 0)
+          await NodeAssert.rejects(nativeProcessIO.read(path, size - 1), {
+            message: "bound_exceeded",
+          });
+      }
+    }),
   "native Linux process adapter carries the captured anchor through ordinary observations and verification":
     async () => {
       const events: string[] = [];
@@ -385,10 +401,26 @@ export const nativeObservationCases: Record<string, () => Promise<void>> = {
     async () => {
       const projection = (state: string, directory = "", id = "fixture.service") =>
         `Id=${id}\nLoadState=${state}\nWorkingDirectory=${directory}\nRootDirectory=\nExecStart=\nFragmentPath=\n`;
+      const absent = projection("not-found").replace("ExecStart=\n", "");
       for (const [listed, shown, expectedStatus, expectedPaths] of [
         ["loaded", projection("loaded", "/fixture/checkout"), "complete", ["/fixture/checkout"]],
         ["loaded", projection("loaded", "/outside"), "complete", []],
         ["not-found", projection("not-found"), "complete", []],
+        ["not-found", absent, "complete", []],
+        ["not-found", absent + "ExecStart=/tool\n", "unavailable", []],
+        ["not-found", absent.replace("RootDirectory=", "RootDirectory=/root"), "unavailable", []],
+        ["not-found", absent.replace("FragmentPath=", "FragmentPath=/unit"), "unavailable", []],
+        [
+          "not-found",
+          absent.replace("WorkingDirectory=", "WorkingDirectory=/dir"),
+          "unavailable",
+          [],
+        ],
+        ["not-found", absent.replace("RootDirectory=\n", ""), "unavailable", []],
+        ["not-found", absent + "Unexpected=\n", "unavailable", []],
+        ["not-found", absent + "ExecStart\n", "unavailable", []],
+        ["not-found", absent + "FragmentPath=\n", "unavailable", []],
+        ["loaded", projection("loaded").replace("ExecStart=\n", ""), "unavailable", []],
         ["loaded", projection("not-found"), "unavailable", []],
         ["not-found", projection("loaded"), "unavailable", []],
         ["not-found", projection("not-found", "/fixture/checkout"), "unavailable", []],
@@ -416,17 +448,34 @@ export const nativeObservationCases: Record<string, () => Promise<void>> = {
         NodeAssert.equal(result.status, expectedStatus, `${listed}: ${shown}`);
         NodeAssert.deepEqual(result.paths, expectedPaths);
       }
-      const mixed = await nativeServices("/fixture/checkout", "linux", {
+      const calls: string[][] = [];
+      const services = cachedNativeServices("linux", {
+        now: () => 1234,
         uid: () => 501,
-        command: async (_file, args) =>
-          args.includes("list-units")
-            ? "absent.service not-found inactive dead Absent\nfixture.service loaded inactive dead Fixture\n"
-            : args.includes("absent.service")
-              ? projection("not-found", "", "absent.service")
-              : projection("loaded", "/fixture/checkout"),
+        command: async (_file, args) => {
+          calls.push(args);
+          if (args.includes("list-units"))
+            return "absent.service not-found inactive dead Absent\nfixture.service loaded inactive dead Fixture\n";
+          return (
+            "WorkingDirectory=\nRootDirectory=\nId=absent.service\nLoadState=not-found\nFragmentPath=\n\n" +
+            projection("loaded", serviceTarget)
+          );
+        },
       });
+      const mixed = await services(serviceTarget);
       NodeAssert.equal(mixed.status, "complete");
-      NodeAssert.deepEqual(mixed.paths, ["/fixture/checkout"]);
+      NodeAssert.deepEqual(mixed.paths, [serviceTarget]);
+      NodeAssert.deepEqual((await services("/other")).paths, []);
+      NodeAssert.equal(calls.length, 2);
+      NodeAssert.deepEqual(calls[1], [
+        "--user",
+        "show",
+        "--no-pager",
+        "--property=Id,LoadState,WorkingDirectory,RootDirectory,ExecStart,FragmentPath",
+        "--",
+        "absent.service",
+        "fixture.service",
+      ]);
       const failed = await nativeServices("/fixture/checkout", "linux", {
         uid: () => 501,
         command: async () => {
@@ -434,6 +483,41 @@ export const nativeObservationCases: Record<string, () => Promise<void>> = {
         },
       });
       NodeAssert.equal(failed.status, "unavailable");
+    },
+  "Linux service batches cover each requested unit exactly once and reject incomplete evidence":
+    async () => {
+      const units = Array.from({ length: 51 }, (_, i) => `fixture-${i}.service`);
+      const batches: string[][] = [];
+      const loaded = (id: string) => {
+        const dir = id === units.at(-1) ? serviceTarget : "/outside";
+        return `Id=${id}\nLoadState=loaded\nWorkingDirectory=${dir}\nRootDirectory=\nExecStart=\nFragmentPath=\n`;
+      };
+      const io: ServiceIO = {
+        uid: () => 501,
+        command: async (_file, args) => {
+          if (args.includes("list-units"))
+            return units.map((id) => `${id} loaded active running Fixture\n`).join("");
+          const batch = args.slice(args.indexOf("--") + 1);
+          batches.push(batch);
+          return batch.map(loaded).join("\n");
+        },
+      };
+      const result = await nativeServices(serviceTarget, "linux", io);
+      NodeAssert.equal(result.status, "complete");
+      NodeAssert.deepEqual(result.paths, [serviceTarget]);
+      NodeAssert.deepEqual(batches, [units.slice(0, 50), units.slice(50)]);
+      const [first, second] = ["one.service", "two.service"];
+      for (const blocks of [[first], [first, first], [second, first], [first, second, first]]) {
+        const incomplete = await nativeServices(serviceTarget, "linux", {
+          uid: () => 501,
+          command: async (_file, args) =>
+            args.includes("list-units")
+              ? `${first} loaded\n${second} loaded\n`
+              : blocks.map(loaded).join("\n"),
+        });
+        NodeAssert.notEqual(incomplete.status, "complete");
+        NodeAssert.equal(incomplete.limits[0], "native_service_projection_malformed");
+      }
     },
   "service projection is captured once across targets and expires": async () => {
     let clock = 1_000_000,

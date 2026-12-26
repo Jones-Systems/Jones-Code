@@ -28,13 +28,26 @@ const digest = (value: string) => NodeCrypto.createHash("sha256").update(value).
 export function infrastructureBasis(digests: readonly string[]) {
   return digest(JSON.stringify([INFRASTRUCTURE_POLICY, [...digests].sort()]));
 }
-async function bounded(path: string, limit: number) {
+export async function readProcText(path: string, limit: number) {
   const file = await NodeFSP.open(path, "r");
   try {
-    const bytes = Buffer.alloc(limit + 1);
-    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0);
-    if (bytesRead > limit) throw Error("bound_exceeded");
-    return bytes.subarray(0, bytesRead).toString();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      // A short procfs read need not be EOF. Fill this chunk before allocating another.
+      const chunk = Buffer.allocUnsafe(Math.min(16 * 1024, limit + 1 - total));
+      let used = 0;
+      while (used < chunk.length) {
+        const { bytesRead } = await file.read(chunk, used, chunk.length - used, null);
+        if (!bytesRead) break;
+        used += bytesRead;
+      }
+      total += used;
+      if (total > limit) throw new Error("bound_exceeded");
+      if (used) chunks.push(chunk.subarray(0, used));
+      if (used < chunk.length) break;
+    }
+    return (chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, total)).toString("utf8");
   } finally {
     await file.close();
   }
@@ -44,9 +57,9 @@ export async function captureLinuxProcess(pid: string): Promise<LinuxProcessAnch
   const file = await NodeFSP.open("/proc/" + pid, "r");
   try {
     const base = "/proc/self/fd/" + file.fd;
-    const status = await bounded(base + "/status", 65536);
-    const stat = await bounded(base + "/stat", 4096);
-    const cgroup = await bounded(base + "/cgroup", 65536);
+    const status = await readProcText(base + "/status", 65536);
+    const stat = await readProcText(base + "/stat", 4096);
+    const cgroup = await readProcText(base + "/cgroup", 65536);
     const identity = await file.stat({ bigint: true });
     const field = (name: string) =>
       status

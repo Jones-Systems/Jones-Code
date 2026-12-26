@@ -93,6 +93,29 @@ function launchdPaths(text: string) {
   if (argumentsBlock) throw new Error("launchd_service_projection_incomplete");
   return selected.join("\n");
 }
+const SYSTEMD_BATCH_SIZE = 50;
+const definitionFields = ["WorkingDirectory", "RootDirectory", "ExecStart", "FragmentPath"];
+const systemdFields = ["Id", "LoadState", ...definitionFields];
+function isLoadedSystemdService(projection: string, unit: string, loadState: string | undefined) {
+  const fields = new Map<string, string>();
+  for (const line of projection.split("\n")) {
+    const separator = line.indexOf("=");
+    const key = line.slice(0, separator);
+    if (separator < 1 || !systemdFields.includes(key) || fields.has(key))
+      throw new Error("native_service_projection_malformed");
+    fields.set(key, line.slice(separator + 1));
+  }
+  if (fields.get("Id") !== unit || !fields.has("LoadState"))
+    throw new Error("native_service_projection_malformed");
+  if (fields.get("LoadState") !== loadState) throw new Error("native_service_load_state_changed");
+  // systemd omits ExecStart entirely for a missing unit with no command.
+  if (loadState === "not-found" && !fields.has("ExecStart")) fields.set("ExecStart", "");
+  if (fields.size !== systemdFields.length) throw new Error("native_service_projection_malformed");
+  if (loadState === "not-found" && definitionFields.every((key) => fields.get(key) === ""))
+    return false;
+  if (loadState !== "loaded") throw new Error("native_service_load_state_unavailable");
+  return true;
+}
 type ServiceCapture = {
   observedAt: number;
   // Bounded projections only: argv, program, working directory and unit paths, never environment.
@@ -138,39 +161,25 @@ async function captureServices(
         units.some(({ unit }) => !unit.endsWith(".service") || !/^[A-Za-z0-9_.@\\:-]+$/.test(unit))
       )
         throw new Error("native_service_unit_bound_or_identity");
-      for (const { unit, loadState } of units) {
+      for (let start = 0; start < units.length; start += SYSTEMD_BATCH_SIZE) {
+        const batch = units.slice(start, start + SYSTEMD_BATCH_SIZE);
         // No Environment or arbitrary unit content is requested.
-        const projection = await run("systemctl", [
+        const output = await run("systemctl", [
           "--user",
           "show",
-          unit,
           "--no-pager",
-          "--property=Id,LoadState,WorkingDirectory,RootDirectory,ExecStart,FragmentPath",
+          "--property=" + systemdFields.join(","),
+          "--",
+          ...batch.map(({ unit }) => unit),
         ]);
-        const fields = new Map<string, string>();
-        for (const line of projection.replace(/\n$/, "").split("\n")) {
-          const separator = line.indexOf("=");
-          const key = line.slice(0, separator);
-          if (separator < 1 || fields.has(key))
-            throw new Error("native_service_projection_malformed");
-          fields.set(key, line.slice(separator + 1));
-        }
-        const definitionFields = ["WorkingDirectory", "RootDirectory", "ExecStart", "FragmentPath"];
-        if (
-          fields.size !== definitionFields.length + 2 ||
-          fields.get("Id") !== unit ||
-          definitionFields.some((key) => !fields.has(key))
-        )
-          throw new Error("native_service_projection_malformed");
-        if (fields.get("LoadState") !== loadState)
-          throw new Error("native_service_load_state_changed");
-        if (loadState === "not-found" && definitionFields.every((key) => fields.get(key) === "")) {
+        const blocks = output.replace(/\n$/, "").split("\n\n");
+        for (const [index, { unit, loadState }] of batch.entries()) {
+          const projection = blocks[index];
+          if (projection === undefined) throw new Error("native_service_projection_malformed");
+          if (isLoadedSystemdService(projection, unit, loadState)) projections.push(projection);
           count++;
-          continue;
         }
-        if (loadState !== "loaded") throw new Error("native_service_load_state_unavailable");
-        projections.push(projection);
-        count++;
+        if (blocks.length !== batch.length) throw new Error("native_service_projection_malformed");
       }
     } else if (platform === "darwin") {
       const uid = io.uid();
