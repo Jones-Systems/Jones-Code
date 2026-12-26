@@ -300,7 +300,7 @@ function makeSubcommandEntries(
     },
     {
       name: "profile",
-      description: "Manage sidebar profiles on the running server.",
+      description: "Manage sidebar profiles on this or a linked server.",
       load: () => import("./jones/sidebarProfiles/cli.ts").then((m) => m.profileCommand),
     },
     {
