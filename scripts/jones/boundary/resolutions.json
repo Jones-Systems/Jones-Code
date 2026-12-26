@@ -50,7 +50,7 @@
         },
         {
           "path": "apps/mobile/src/features/devices/device-stream.browser.ts",
-          "sha256": "bdcbc60384970d118f9c02ebfaab53194734334cb36b4878ea973175ffe633f7"
+          "sha256": "c896d152b1dbab9c1519141936fa329c9c1091bc5e088078c6d2c7a93cd640e1"
         }
       ],
       "targets": [
@@ -224,7 +224,7 @@
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "5cb1bc5703b6f107a1a481a08b91477198489093edc04945dc6367c488bf3cc2"
+          "sha256": "888366259b106cf78ffc7f76b32ec1c6fc672df9a6a47fbac95ad22103766b68"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -283,47 +283,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "d7a90289fefacb966ed7b1883d6a8ff157f42419cdffddc21b7e87dcdcd36c13"
+          "sha256": "531c0dcd4b50f697ad60e70798d7f2cee0d74e1749916f1e3d9b7518c95dfe33"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "da7244e5c1bd2fb32c52ac6acbf83078ad6e2e7debbeb9de2d95d62158afb9a1"
+          "sha256": "c9ae57cfe7a786eaf29acd0ba863ddcb6d211102344bf2982060733d55771fb6"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "39a1df3af0d38243dc300dfc11280c32a4a731a3985613d43ca0059e5dfc17eb"
+          "sha256": "4f6e0113b909f0269c39a060d591f7492ff49525755c6bda000d3dadc8a7433d"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "912958a79d7fefe887f305bd06a9650530d428fe50fbfcb16163efa7880c18c6"
+          "sha256": "a370f956627355c89a1a649e813888404be46e476afe47a7eaa11e2ede8e044e"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "01f5de996cb089b9b7a41404e26c45085c20c2903b54ef8d9595e006c1653815"
+          "sha256": "391eed312b9cdc1c15f5bc3d43b44c58cfc2ffec629330d822e4e36928d0a41f"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "a10b42f35225f7d583167a972e7280ee1a57ab73347c95471e497e02e506f461"
+          "sha256": "db980d40ad2fd4785bc1d6c740739626b69ad1da0f98c31ab325fab9a4d01bd9"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "33f50e8a52de77fcee242ce09e5d31d368d34e58181d2eb178477c2c67897087"
+          "sha256": "e54fa90c0762ff96ab7b587f1e6f5c1b78cc57be79c8e1e870228012676ea09c"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "c75337b0cb44839cdcb6f059b0b047d6e9844bcec65e687bcc2abd029308782d"
+          "sha256": "718d33a8391ebc0de17f07d4832cc37ec88c3f95622c007e4e8a29b130abcaff"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "d0f8e8f476bb3955d501a0192efd7ac34a496672ae88e3fe837d6db5f4b99fa4"
+          "sha256": "a8d300498d6dcaed416e0451ade215976edb8560b8408ae818c39a40e9a2604a"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "3774b74b690067890529dbc7ab7808ebfa8af92868629caf153e7f6fd743d855"
+          "sha256": "e3276ace67793ab182d17955f03bc1788b8bd9a13ba878e6b2111b3810bd8d48"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "d27a5e6696f4763676956727489332ce4dd73169e82a3ac14a4a6b975ca82021"
+          "sha256": "fad1de1e3b88ac7261115a5a7cdeb9e24868daa2fe5296250fd16a02a1c75feb"
         }
       ],
       "targets": [
@@ -466,7 +466,7 @@
     },
     {
       "from": "apps/mobile-nitro/Modules/T3Platform/src/T3Platform.nitro.ts",
-      "sourceSha256": "2491886430417ed31e55a71fe38cd603994f7b7749d3aa1fcefa181817ea940a",
+      "sourceSha256": "ff41237fb4bba53953ab4be44c1b78ae619f0c7723eff4ad69fda87c39af04d9",
       "expression": "\"#nitro/T3Platform\"",
       "reason": "Nitrogen generates the bridge for this native spec under the gitignored .nitro directory during native preparation; the generated module is not tracked in source and is not read or claimed verified.",
       "anchors": [],

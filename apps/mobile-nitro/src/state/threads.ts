@@ -28,6 +28,7 @@ import {
   type EnvironmentId,
   type ProjectId,
   type ThreadId,
+  CommandId,
   MessageId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
@@ -382,8 +383,11 @@ export function sendMessage(
     readonly compactFirst?: boolean;
     /** The model the composer shows; without it, the composer's pick. */
     readonly modelSelection?: ModelSelection | null;
-    /** For a sender that keeps the text until then: the message may wait for a reconnect. */
-    readonly onSent?: () => void;
+    /**
+     * For a sender that keeps the text until the answer: the message may wait for a reconnect, and
+     * the server takes a message with the same ID once.
+     */
+    readonly sendId?: string;
   },
 ) {
   const thread = appAtomRegistry.get(environmentThreadDetails.threadAtom(input));
@@ -410,6 +414,7 @@ export function sendMessage(
     ? runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId: input.environmentId,
         input: {
+          ...(input.sendId ? { commandId: CommandId.make(`${input.sendId}:compact`) } : {}),
           threadId: input.threadId,
           message: {
             messageId: MessageId.make(randomUUID()),
@@ -422,7 +427,7 @@ export function sendMessage(
           runtimeMode,
           interactionMode,
           dispatchMode: "queue",
-          waitForSession: input.onSent !== undefined,
+          waitForSession: input.sendId !== undefined,
         },
       })
     : null;
@@ -434,7 +439,7 @@ export function sendMessage(
         creationSource: "mobile",
         ingressProvenance: MOBILE_UI_INGRESS_PROVENANCE,
         message: {
-          messageId: MessageId.make(randomUUID()),
+          messageId: MessageId.make(input.sendId ?? randomUUID()),
           role: "user",
           text: restoreAttachmentOnlyBootstrapPrompt(
             input.text,
@@ -448,7 +453,7 @@ export function sendMessage(
         interactionMode,
         dispatchMode,
         ...(input.freshContext ? { freshContext: true } : {}),
-        ...(input.onSent ? { waitForSession: true, onSent: input.onSent } : {}),
+        ...(input.sendId ? { commandId: CommandId.make(input.sendId), waitForSession: true } : {}),
       },
     });
   return (

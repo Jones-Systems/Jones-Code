@@ -5,7 +5,10 @@ import {
   type DeviceHubAccess,
   resolveDeviceHubAccess,
 } from "@t3tools/client-runtime/state/deviceHubAccess";
-import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
+import {
+  createEnvironmentRpcQueryAtomFamily,
+  provideAtomRuntime,
+} from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DeviceDetail, DeviceServiceState } from "@t3tools/contracts/device";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -73,6 +76,11 @@ const deviceHubAccessAtom = Atom.family((environmentId: EnvironmentId) =>
     .pipe(Atom.setIdleTTL(60_000), Atom.withLabel(`device-hub-access:${environmentId}`)),
 );
 
+const accessForHost = (access: DeviceHubAccess, hostId: string): DeviceHubAccess => ({
+  ...access,
+  query: { ...access.query, hostId },
+});
+
 export function useDeviceHubAccess(
   environmentId: EnvironmentId | null,
   hostId = "local",
@@ -83,9 +91,7 @@ export function useDeviceHubAccess(
   const resolve = () => ({
     result,
     hostId,
-    access: AsyncResult.isSuccess(result)
-      ? { ...result.value, query: { ...result.value.query, hostId } }
-      : null,
+    access: AsyncResult.isSuccess(result) ? accessForHost(result.value, hostId) : null,
   });
   const [selection, setSelection] = useState(resolve);
   if (selection.result !== result || selection.hostId !== hostId) {
@@ -104,6 +110,26 @@ export function refreshDeviceHubAccess(environmentId: EnvironmentId): void {
   appAtomRegistry.refresh(deviceHubAccessAtom(environmentId));
 }
 
+/** Gets a private media ticket for a standby without refreshing the shared access atom. */
+export function mintDeviceHubAccess(
+  environmentId: EnvironmentId,
+  hostId: string,
+  signal: AbortSignal,
+): Promise<DeviceHubAccess | null> {
+  const prepared = Option.getOrNull(
+    appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
+  );
+  if (prepared === null) return Promise.resolve(null);
+  return Effect.runPromise(
+    resolveDeviceHubAccess({ prepared, hubBasePath: EMPTY_DEVICE_STATE.hubBasePath }).pipe(
+      provideAtomRuntime(appAtomRegistry, connectionAtomRuntime),
+      Effect.map((access) => accessForHost(access, hostId)),
+      Effect.orElseSucceed(() => null),
+    ),
+    { signal },
+  );
+}
+
 /** Mints a fresh hub ticket for a one-off request that failed with 401. Resolves null on failure. */
 export function renewDeviceHubAccess(
   environmentId: EnvironmentId,
@@ -113,7 +139,7 @@ export function renewDeviceHubAccess(
   appAtomRegistry.refresh(atom);
   return Effect.runPromise(
     AtomRegistry.getResult(appAtomRegistry, atom, { suspendOnWaiting: true }).pipe(
-      Effect.map((access) => ({ ...access, query: { ...access.query, hostId } })),
+      Effect.map((access) => accessForHost(access, hostId)),
       Effect.timeout("10 seconds"),
       Effect.orElseSucceed(() => null),
     ),

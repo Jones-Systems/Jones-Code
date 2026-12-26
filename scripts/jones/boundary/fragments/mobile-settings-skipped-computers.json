@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "mobile-settings-skipped-computers",
+  "jonesOwnedPaths": ["apps/mobile/src/jones/settings/SkippedComputers.tsx"],
+  "hookPaths": ["apps/mobile/src/features/settings/useSettingsWriter.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/mobile/src/features/settings/SettingsServerControlsRouteScreen.tsx",
+      "to": "apps/mobile/src/jones/settings/SkippedComputers.tsx"
+    }
+  ]
+}

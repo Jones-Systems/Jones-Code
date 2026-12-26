@@ -21,6 +21,8 @@ import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
+import * as Scope from "effect/Scope";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
@@ -781,6 +783,59 @@ describe("device targeting across hosts", () => {
     },
   );
 
+  // Jones: a secretRef is a handle, not the secret, and must never reach a device or come back.
+  it.effect("refuses a secretRef anywhere in a device tool's input without repeating it", () => {
+    let launchers = 0;
+    return run(
+      [session("mac-mini", "MAC-UDID", "ios")],
+      ({ opened, closed, call }) =>
+        Effect.gen(function* () {
+          const hex = "0123456789abcdef".repeat(2);
+          const ref = `secret-ref:${hex}`;
+          for (const [name, args] of [
+            ["device_fill", { ref: "@e1", text: ref }],
+            ["device_fill", { ref: "@e1", text: `token ${ref.toUpperCase()} end` }],
+            ["device_fill", { ref: "@e1", text: encodeURIComponent(ref) }],
+            ["device_open", { deviceId: ref }],
+            ["device_list", { hostId: ref }],
+            ["device_snapshot", { deviceId: ref }],
+            ["device_screenshot", { hostId: ref }],
+            ["device_close", { deviceId: ref }],
+            // These would fail decoding, whose error can quote a value or an argument's name.
+            ["device_fill", { ref, text: "hello" }],
+            ["device_fill", { ref: "@e1", text: { value: ref } }],
+            ["device_fill", { ref: "@e1", text: "hello", [ref]: true }],
+            ["device_press", { ref }],
+            ["device_open_app", { appId: ref }],
+            ["device_scroll", { direction: ref }],
+          ] as const) {
+            const outcome = yield* call(name, args).pipe(Effect.result);
+            const shown = Result.isFailure(outcome)
+              ? `${outcome.failure.message} ${JSON.stringify(outcome.failure)}`
+              : JSON.stringify(outcome.success);
+            expect(shown, name).toContain("contains a secretRef");
+            expect(shown.toLowerCase(), name).not.toContain(hex);
+            if (Result.isSuccess(outcome)) expect(outcome.success.isError, name).toBe(true);
+          }
+          expect({ launchers, opened, closed }).toEqual({ launchers: 0, opened: [], closed: [] });
+          // Text that only mentions the prefix, or a different length of hex, is ordinary text.
+          for (const ordinary of ["Paste your secret-ref: here", `secret-ref:${hex}0`]) {
+            const typed = yield* call("device_fill", { ref: "@e1", text: ordinary });
+            expect(text(typed)).toContain("The device session closed or changed");
+          }
+          expect(launchers).toBe(2);
+        }),
+      {
+        // No launcher ends an accepted call before it could spawn agent-device.
+        agentLauncher: () =>
+          Effect.sync(() => {
+            launchers++;
+            return Option.none();
+          }),
+      },
+    );
+  });
+
   it.effect("does not boot or open a device when the agent-device client cannot be installed", () =>
     run(
       [],
@@ -819,6 +874,32 @@ describe("device targeting across hosts", () => {
       },
     ).pipe(Effect.provideService(HostProcess.Platform, "win32")),
   );
+
+  it.effect("fails the open scope before reporting a launcher setup failure", () => {
+    const exits: string[] = [];
+    return run(
+      [],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_open", { deviceId: "MAC-UDID" });
+          expect(result.isError).toBe(true);
+          expect(exits).toEqual(["Failure"]);
+        }),
+      {
+        open: (input, context) =>
+          Effect.gen(function* () {
+            if (!context?.failureScope) return yield* Effect.die("Missing device open scope");
+            yield* Scope.addFinalizerExit(context.failureScope, (exit) =>
+              Effect.sync(() => {
+                exits.push(exit._tag);
+              }),
+            );
+            return session(input.hostId ?? "local", input.deviceId, input.platform);
+          }),
+        agentLauncher: () => Effect.succeedNone,
+      },
+    );
+  });
 
   it.effect("binds the launcher to the id the device booted with", () => {
     const targets: Array<string> = [];

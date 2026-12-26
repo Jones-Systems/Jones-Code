@@ -73,7 +73,7 @@ export const makeObservedBranchRename = Effect.fn("makeObservedBranchRename")(fu
         operation: "GitVcsDriver.renameBranch.ownership",
         cwd,
         args: readArgs,
-        env: { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
+        env: { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
       });
       if (
         result.exitCode !== 0 ||

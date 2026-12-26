@@ -215,6 +215,39 @@ describe("explicit delegated task workspace", () => {
       assert.include(missing.message, "startFromOrigin:true");
     }),
   );
+
+  it.effect("says to change the branch, not the base, when the branch name is the problem", () =>
+    Effect.gen(function* () {
+      const refusals = [
+        new ThreadLaunch.ThreadLaunchBranchExistsError({
+          projectId,
+          projectTitle: "Project",
+          branch: "lane/one",
+        }),
+        new ThreadLaunch.ThreadLaunchBranchConflictError({
+          projectId,
+          projectTitle: "Project",
+          branch: "lane/one",
+          conflictingBranch: "lane",
+        }),
+      ];
+      const messages = yield* Effect.forEach(refusals, (refusal) =>
+        resolveExplicitDelegatedTaskWorkspace({
+          request: { workspaceStrategy: { type: "worktree", baseRef: "main", branch: "lane/one" } },
+          project: Effect.succeed(project),
+          git: unusedGit,
+          launches: { checkWorktreeBase: () => Effect.fail(refusal) },
+        }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        ),
+      );
+      assert.deepEqual(messages, [
+        'Branch "lane/one" already exists in project "Project". No task was created. Pass a branch name that does not exist yet, or omit branch to get a generated name.',
+        'Branch "lane/one" cannot be created in project "Project": branch "lane" exists. No task was created. Pass a branch name that does not nest under or contain "lane", or omit branch to get a generated name.',
+      ]);
+    }),
+  );
 });
 
 describe("delegated task project", () => {

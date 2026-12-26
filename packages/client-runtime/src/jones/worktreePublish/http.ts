@@ -43,6 +43,11 @@ const decodeError = Schema.decodeUnknownOption(
   }),
 );
 
+/** Reads answer from the server's own store, after `waitMs` when they wait for a change. */
+const READ_TIMEOUT_MS = 15_000;
+/** Inspecting a worktree fetches from its Git remote, which the server gives a minute per step. */
+const INSPECT_TIMEOUT_MS = 120_000;
+
 function joinBaseUrl(baseUrl: string, path: string): string {
   return baseUrl.replace(/\/+$/, "") + path;
 }
@@ -208,6 +213,24 @@ const executeOwnerJson = Effect.fn("WorktreePublishHttp.executeOwnerJson")(funct
   });
 });
 
+/**
+ * Gives a read a time limit, so a host that stops answering cannot hold up its caller for ever.
+ * Requests that change something get none: giving up closes the connection, and the server then
+ * stops following a publish it has already started.
+ */
+const withReadTimeout = (timeoutMs: number) =>
+  Effect.timeoutOrElse({
+    duration: timeoutMs,
+    orElse: () =>
+      Effect.fail(
+        new WorktreePublishHttpError({
+          status: 0,
+          code: "network_error",
+          message: "The computer did not answer in time.",
+        }),
+      ),
+  });
+
 export const listWorktreePublishRequests = (
   prepared: Pick<
     PreparedConnection,
@@ -231,7 +254,7 @@ export const listWorktreePublishRequests = (
     path: `${WORKTREE_PUBLISH_OWNER_BASE}/requests${suffix}`,
     signal: options?.signal,
     decode: decodeList,
-  });
+  }).pipe(withReadTimeout((options?.waitMs ?? 0) + READ_TIMEOUT_MS));
 };
 
 export const getWorktreePublishRequest = (
@@ -248,7 +271,7 @@ export const getWorktreePublishRequest = (
     path: `${WORKTREE_PUBLISH_OWNER_BASE}/requests/${encodeURIComponent(requestId)}${options?.refresh ? "?refresh=1" : ""}`,
     signal: options?.signal,
     decode: decodeItem,
-  });
+  }).pipe(withReadTimeout(INSPECT_TIMEOUT_MS));
 
 export const decideWorktreePublishRequest = (
   prepared: Pick<
@@ -279,7 +302,7 @@ export const getWorktreePublishPolicy = (
     path: `${WORKTREE_PUBLISH_OWNER_BASE}/policy`,
     signal: options?.signal,
     decode: decodePolicy,
-  });
+  }).pipe(withReadTimeout(READ_TIMEOUT_MS));
 
 export const updateWorktreePublishPolicy = (
   prepared: Pick<

@@ -83,6 +83,7 @@ const VITE_TASK_TEST_PACKAGES = new Set([
   "@t3tools/desktop",
   "@t3tools/evals",
   "@t3tools/mobile",
+  "@t3tools/mobile-nitro",
   "@t3tools/oxlint-plugin-t3code",
   "@t3tools/provider-core",
   "@t3tools/provider-cursor",

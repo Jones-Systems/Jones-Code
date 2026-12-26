@@ -34,7 +34,7 @@ import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import type { ComposerAttachmentInsertion } from "@t3tools/client-runtime/composer-editor/attachment-insertion";
 import { DESKTOP_PASTE_AS_TEXT_EVENT } from "../../lib/desktopPasteAsText";
-import { useOwnerWindow } from "../../lib/ownerWindow";
+import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { isPreviewFocused } from "../../lib/previewFocus";
 import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 import {
@@ -237,6 +237,14 @@ import {
   ComposerSpeechNotice,
 } from "./ComposerSpeechButton";
 import { ComposerSuperwhisperButton } from "../../jones/superwhisper/ComposerSuperwhisperButton";
+import {
+  recordComposerCursor,
+  withoutRecordingComposerCursor,
+} from "../../jones/superwhisper/composerCursor";
+import {
+  SuperwhisperEnterShortcut,
+  type ComposerEnterState,
+} from "../../jones/superwhisper/SuperwhisperEnterShortcut";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
 import {
@@ -313,6 +321,7 @@ import {
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
 import { FileLinkOpenerContext } from "../files/fileLinkOpener";
 import { openFileLinkFromChat } from "../files/FilePreviewDialog";
+import { InlineDestructiveGuardHoldPanel } from "../../jones/attentionNotifications/InlineDestructiveGuardHoldPanel";
 import { InlinePendingUserInputPanel } from "../../jones/attentionNotifications/InlinePendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
@@ -2216,6 +2225,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       promptCursorClamper.markEditorCursor(nextPrompt, nextCursor);
     }
     setComposerCursor(nextCursor);
+    if (!isEditingQueuedMessage) {
+      const editorSelection = composerEditorRef.current?.readSelectionRange();
+      recordComposerCursor(
+        composerDraftTarget,
+        nextPrompt,
+        editorSelection ?? { start: expandedCursor, end: expandedCursor },
+      );
+    }
     updateTrigger(trigger);
     if (contextIds.length === 0 && composerContextRecords.size === 0) return;
     const referenced = new Set(contextIds);
@@ -2436,6 +2453,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     } else {
       setPrompt(next.text);
       onTypingGuardDraftChange();
+      if (!isEditingQueuedMessage) {
+        recordComposerCursor(
+          composerDraftTarget,
+          next.text,
+          selection ?? { start: nextExpandedCursor, end: nextExpandedCursor },
+        );
+      }
     }
     setComposerCursor(nextCursor);
     setComposerTrigger(
@@ -3403,7 +3427,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setIsComposerFocused(true);
     mobileComposerExpandFrameRef.current = window.requestAnimationFrame(() => {
       mobileComposerExpandFrameRef.current = null;
-      composerEditorRef.current?.focusAtEnd();
+      withoutRecordingComposerCursor(() => {
+        composerEditorRef.current?.focusAtEnd();
+      });
       mobileComposerExpandReleaseFrameRef.current = window.requestAnimationFrame(() => {
         mobileComposerExpandReleaseFrameRef.current = null;
         mobileComposerExpandInFlightRef.current = false;
@@ -4092,23 +4118,41 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
   };
 
+  const recordLiveEditorSelection = () => {
+    if (activePendingProgress !== null || isLiteralPendingAnswer || isEditingQueuedMessage) {
+      return;
+    }
+    const snapshot = readComposerSnapshot();
+    if (snapshot.value !== promptRef.current) return;
+    const editorSelection = composerEditorRef.current?.readSelectionRange();
+    recordComposerCursor(
+      composerDraftTarget,
+      snapshot.value,
+      editorSelection ?? {
+        start: snapshot.expandedCursor,
+        end: snapshot.expandedCursor,
+      },
+    );
+  };
+  const recordLiveEditorSelectionStable = useStableCallback(recordLiveEditorSelection);
+
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
-  // Jones: whether plain Enter may capture a running Superwhisper recording for this thread, or
-  // for the question card above its composer, which leaves the composer's own draft alone.
-  const canCaptureSuperwhisperOnEnter = useStableCallback(
-    (target: "thread" | "question") =>
-      !voiceInputActive &&
-      !composerMenuOpen &&
-      !isStashMenuOpen &&
-      incomingPendingApproval === null &&
-      (target === "question" ||
-        (!composerSendHeld &&
-          incomingPendingUserInputs.length === 0 &&
-          promptRef.current.trim().length === 0 &&
-          !composerDraftHasUserContent(getComposerDraft(composerDraftTarget)) &&
-          countPreparingComposerImages(attachmentTargetKey) === 0 &&
-          !pendingDraftWork.has(attachmentTargetKey))),
-  );
+  // Jones: what plain Enter needs to know before it attaches a running Superwhisper recording.
+  const readComposerEnterState = useStableCallback((): ComposerEnterState => ({
+    ownsEnter: voiceInputActive || composerMenuOpen || isStashMenuOpen,
+    awaitsApproval: incomingPendingApproval !== null,
+    hasDraft:
+      composerSendHeld ||
+      promptRef.current.trim().length > 0 ||
+      composerDraftHasUserContent(getComposerDraft(composerDraftTarget)) ||
+      countPreparingComposerImages(attachmentTargetKey) > 0 ||
+      pendingDraftWork.has(attachmentTargetKey),
+  }));
+  const superwhisperTarget =
+    typeof composerDraftTarget === "string"
+      ? ({ kind: "draft", draftId: composerDraftTarget, environmentId } as const)
+      : ({ kind: "thread", ...composerDraftTarget } as const);
+  const superwhisperDisabled = !canOperateThread || isEditingQueuedMessage;
   const isPathQueryActiveStable = useStableCallback(
     () => resolveActiveComposerTrigger().trigger?.kind === "path",
   );
@@ -4712,7 +4756,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerRef,
     () => ({
       focusAtEnd: () => {
-        composerEditorRef.current?.focusAtEnd();
+        withoutRecordingComposerCursor(() => {
+          composerEditorRef.current?.focusAtEnd();
+        });
       },
       focusAt: (cursor: number) => {
         composerEditorRef.current?.focusAt(cursor);
@@ -4941,6 +4987,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (!inserted) return;
         promptRef.current = insertion.prompt;
         setComposerCursor(nextCollapsedCursor);
+        if (!isEditingQueuedMessage) {
+          recordComposerCursor(composerDraftTarget, insertion.prompt, {
+            start: insertion.cursor,
+            end: insertion.cursor,
+          });
+        }
         setComposerTrigger(detectComposerTrigger(insertion.prompt, insertion.cursor));
         window.requestAnimationFrame(() => {
           composerEditorRef.current?.focusAt(nextCollapsedCursor);
@@ -5335,6 +5387,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           {props.independentNotices}
           <ComposerBannerStack items={shelfItems} />
           <ReadAloudBar />
+          {routeKind === "server" ? (
+            <InlineDestructiveGuardHoldPanel
+              threadRef={routeThreadRef}
+              canOperateThread={canOperateThread}
+            />
+          ) : null}
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
               <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info">
@@ -5460,6 +5518,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   )}
                 </button>
                 {collapsedComposerImagePreviews}
+                <ComposerSuperwhisperButton
+                  target={superwhisperTarget}
+                  compact
+                  disabled={superwhisperDisabled}
+                  onlyDuringCapture
+                />
                 <CollapsedComposerStopAction
                   key={`${environmentId}:${activeThreadId ?? "new"}`}
                   canOperateThread={canOperateThread}
@@ -5593,6 +5657,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   "relative transition-opacity duration-150",
                   composerSendHeld && "opacity-65",
                 )}
+                onPointerUp={(event) => {
+                  if (event.button !== 0 || !isElementOfAnyWindow(event.target)) return;
+                  if (
+                    !event.target.closest('[data-testid="composer-editor"]') ||
+                    event.target.closest('button, [role="button"], [role="dialog"]')
+                  ) {
+                    return;
+                  }
+                  recordLiveEditorSelectionStable();
+                }}
               >
                 {previewFile && !speechInput.freezesEditor ? (
                   <ComposerFilePreviewDialog
@@ -5636,6 +5710,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     )}
                     placeholderClassName={composerLayoutPlaceholderClassName}
                     onChange={onPromptChangeStable}
+                    onVisibleSelectionChange={recordLiveEditorSelectionStable}
                     onCommandKeyDown={onComposerCommandKeyStable}
                     onPageScrollKeyDown={onPageScrollKeyDown}
                     onPageScrollKeyUp={onPageScrollKeyUp}
@@ -5824,14 +5899,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     {speechControls}
                     <ComposerSuperwhisperButton
-                      target={
-                        typeof composerDraftTarget === "string"
-                          ? { kind: "draft", draftId: composerDraftTarget, environmentId }
-                          : { kind: "thread", ...composerDraftTarget }
-                      }
+                      target={superwhisperTarget}
                       compact={isComposerPrimaryActionsCompact}
-                      disabled={!canOperateThread || isEditingQueuedMessage}
-                      canCaptureOnEnter={canCaptureSuperwhisperOnEnter}
+                      disabled={superwhisperDisabled}
                     />
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
@@ -5876,6 +5946,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           </div>
         </div>
       </div>
+      <SuperwhisperEnterShortcut
+        target={superwhisperTarget}
+        formRef={composerFormRef}
+        disabled={superwhisperDisabled}
+        readComposer={readComposerEnterState}
+      />
     </form>
   );
   return (

@@ -170,6 +170,49 @@ describe("video decoder overload", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("recovers Android video on the input socket without reporting a disconnect", async () => {
+    const run = setup("android");
+    run.client.start();
+    await run.settle();
+    const socket = run.sockets[0]!;
+    socket.onopen!();
+    const key = () =>
+      socket.onmessage!({
+        data: Uint8Array.of(0, 0, 1, 0x67, 0x42, 0, 0x1e, 0, 0, 1, 0x65, 1).buffer,
+      });
+    const delta = () => socket.onmessage!({ data: Uint8Array.of(0, 0, 1, 0x41, 1).buffer });
+    key();
+    await run.settle();
+    key();
+    run.paint();
+    run.onStatus.mockClear();
+    socket.send.mockClear();
+    run.decoders[0]!.decodeQueueSize = 9;
+    delta();
+    await run.settle();
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "reset-video", ack: false }));
+    key();
+    await run.settle();
+    key();
+    expect(run.decoders[1]!.decode).toHaveBeenCalled();
+    run.paint();
+    expect(run.present).toHaveBeenCalledTimes(2);
+    expect(run.onStatus.mock.calls.filter(([status]) => status !== "streaming")).toEqual([]);
+    expect(run.sockets).toHaveLength(1);
+    socket.send.mockClear();
+    run.decoders[1]!.decodeQueueSize = 9;
+    delta();
+    delta();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(socket.send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.send).toHaveBeenCalledOnce();
+    socket.onclose!({ code: 1006, reason: "offline" });
+    expect(run.onStatus).toHaveBeenLastCalledWith("connecting", "offline");
+    run.client.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("keeps the last frame instead of painting an older seed image over it", async () => {
     const run = await streaming();
     await run.overload();

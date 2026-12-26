@@ -25,8 +25,8 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { readEnvironment } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { DestructiveHandlers } from "./AttentionNotificationDock";
-import type { AttentionEntry } from "./attentionStack";
-import { markAnsweredLocally } from "./attentionStores";
+import { guardDraftKey, type AttentionEntry } from "./attentionStack";
+import { getAnswerDraftStore, markAnsweredLocally } from "./attentionStores";
 
 const resolveHold = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "web:guard-hold-resolve",
@@ -85,6 +85,8 @@ async function reloadGuardHold(
   });
   if (result._tag !== "Success") return;
   const current = result.value.holds.find((candidate) => candidate.holdId === hold.holdId);
+  if (current === undefined || current.revision !== hold.revision || current.status !== "pending")
+    getAnswerDraftStore().remove(guardDraftKey(hold));
   if (current === undefined || current.status !== "pending") store.settle(entry.key);
   else store.replace(entry.key, current);
 }
@@ -114,6 +116,7 @@ async function answerGuardHold(
     const result = await deps.resolve({ environmentId: entry.environmentId, input: payload });
     if (result._tag === "Success") {
       markAnsweredLocally(entry.key);
+      getAnswerDraftStore().remove(guardDraftKey(hold));
       store.settle(entry.key);
       return;
     }
@@ -127,6 +130,7 @@ async function answerGuardHold(
     const message = error instanceof Error ? error.message : undefined;
     switch (classifyGuardHoldFailure(error)) {
       case "ended":
+        getAnswerDraftStore().remove(guardDraftKey(hold));
         store.settle(entry.key);
         toastManager.add({
           type: "info",

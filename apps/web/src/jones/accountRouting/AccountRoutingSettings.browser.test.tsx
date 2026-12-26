@@ -525,6 +525,57 @@ it("attests with the displayed context and revokes even after the account leaves
   await expect.element(card.getByText(/Claude Extra · Unverified/)).toBeVisible();
 });
 
+it("shows what Claude reported without asking for an attestation", async () => {
+  await setup();
+  api.get.mockImplementation(async (_id, family) =>
+    family === "claudeAgent" ? attested("2099-01-01T00:00:00Z") : balanced(family, 3),
+  );
+  const row = (
+    instanceId: string,
+    decision: NonNullable<NonNullable<RoutingPreview["billingSafety"]>[number]["decision"]>,
+  ) => ({
+    instanceId: ProviderInstanceId.make(instanceId),
+    accountKey: decision === "reported_off" ? "digest" : decision,
+    status:
+      decision === "on"
+        ? ("on" as const)
+        : decision === "reported_off" || decision === "verified_off"
+          ? ("verified_off" as const)
+          : ("unknown" as const),
+    attestationAllowed: false,
+    paidOnVeto: decision === "on",
+    decision,
+  });
+  api.preview.mockResolvedValue({
+    ...billingPreview(4),
+    billingSafety: [
+      row("native", "verified_off"),
+      row("learned", "reported_off"),
+      row("fresh", "unreported"),
+      row("capped", "reported_limited"),
+      row("failed", "unknown"),
+      row("paid", "on"),
+    ],
+  });
+  await using _screen = await openSettings(allProviders);
+  const card = claudeCard();
+  await userEvent.click(card.getByRole("button", { name: "Run preview" }));
+  await expect.element(card.getByText("learned · Off, reported by Claude")).toBeVisible();
+  await expect.element(card.getByText("native · Verified off")).toBeVisible();
+  await expect
+    .element(card.getByText("fresh · Not reported yet · Claude Auto can use it"))
+    .toBeVisible();
+  await expect
+    .element(card.getByText("capped · On, but out of credits or at its limit, reported by Claude"))
+    .toBeVisible();
+  await expect.element(card.getByText("failed · Could not check")).toBeVisible();
+  await expect.element(card.getByText("paid · Paid extra usage on")).toBeVisible();
+  await expect.element(card.getByText("Saved attestation is no longer used")).toBeVisible();
+  await expect.element(card.getByRole("button", { name: "Revoke attestation" })).toBeVisible();
+  expect(card.getByRole("button", { name: "Attest extra usage off" }).elements()).toHaveLength(0);
+  expect(card.getByLabelText("Attestation duration").elements()).toHaveLength(0);
+});
+
 it.each([AuthSettingsWriteScope, AuthProvidersManageScope])(
   "keeps billing actions read-only without %s",
   async (missing) => {

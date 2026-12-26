@@ -633,7 +633,16 @@ export async function extractQualifiedDarwinRuntime(input: {
   }
   try {
     await NodeFSP.rm(mountOwner, { recursive: true, force: true });
-    if (mountingAttempted) await input.onCleanupProved?.();
+    if (mountingAttempted) {
+      // A failed copy can be what filled the disk. Free it first, or the proof cannot be saved and
+      // every later update stays held.
+      if (stagingFailed)
+        await NodeFSP.rm(NodePath.join(input.destination, "Jones Code.app"), {
+          recursive: true,
+          force: true,
+        });
+      await input.onCleanupProved?.();
+    }
   } catch (cause) {
     if (stagingFailed)
       throw new AggregateError([stagingFailure, cause], "DMG staging and cleanup proof failed.", {

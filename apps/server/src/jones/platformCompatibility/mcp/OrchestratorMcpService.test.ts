@@ -16,6 +16,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { GuardHoldService } from "../../destructiveGuardHold/GuardHoldService.ts";
+import { DestructiveGuardHoldId } from "@t3tools/contracts/jones/destructiveGuardHold";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type {
@@ -34,14 +36,18 @@ import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
+import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { v2PullRequestThread } from "../../../../testkit/PullRequestFixtures.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -960,9 +966,15 @@ it.effect(
             ...(run.ordinal === 1 ? { model: "native-model" } : {}),
           })),
         };
+        const pending = ["one", "two", "three", "four"].map((id) =>
+          DestructiveGuardHoldId.make(id),
+        );
         const dependencies = Layer.mergeAll(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           ServerSettings.layerTest(),
+          Layer.mock(GuardHoldService)({
+            pendingIds: (id) => Effect.succeed(id === threadId ? pending : []),
+          }),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             recoveredQuestionPending: () => Effect.succeed(false),
             getThreadRecords: (source, _fields, filter) =>
@@ -1032,6 +1044,9 @@ it.effect(
           assert.equal(detail.thread.threadId, threadId);
           assert.equal(listed.threads[0]?.title, "Serializer fixture");
           assert.equal(detail.thread.title, "Serializer fixture");
+          assert.equal(detail.thread.pendingRequestCount, 0);
+          assert.equal(detail.thread.pendingGuardHoldCount, 4);
+          assert.deepStrictEqual(detail.thread.pendingGuardHoldIds, pending);
           assert.deepEqual(
             detail.recentRuns.map(({ model, executedModel }) => [model, executedModel]),
             [
@@ -1216,3 +1231,192 @@ describe("Jones boolean model option values", () => {
     );
   });
 });
+
+it.effect(
+  "listThreads batches waitingOn once, passes preloadedShell, and preserves exact ordering with concurrent activity hydration",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project-list-batch");
+      const instanceId = ProviderInstanceId.make("codex");
+      const now = DateTime.makeUnsafe("2026-10-18T00:00:00.000Z");
+      const threadIds = Array.from({ length: 6 }, (_, i) => ThreadId.make(`thread-list-${i}`));
+      const shells = threadIds.map((id, index): OrchestrationV2ThreadShell => ({
+        id,
+        projectId,
+        title: `Thread ${index}`,
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "gpt-5.4" },
+        createdBy: "user",
+        creationSource: "web",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+        forkedFrom: null,
+        status: "completed",
+        activeRunId: null,
+        activityRunStatus: null,
+        latestRunId: null,
+        latestRunRequestedAt: null,
+        latestRunStartedAt: null,
+        latestRunCompletedAt: now,
+        latestRunQuiet: false,
+        latestUserMessageAt: null,
+        latestVisibleMessage: null,
+        pendingRuntimeRequest: null,
+        hasActionableProposedPlan: false,
+        itemCount: 0,
+        visibleItemCount: 0,
+        pendingBackgroundTasks: [],
+        runningSubagentCount: 0,
+        blockedOnThreadWait: false,
+        lastErrorClass: null,
+        usageLimitResetAt: null,
+        pinnedAt: null,
+        autoSettleDisabledAt: null,
+        snoozedUntil: null,
+        snoozedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        deletedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+      }));
+      const stamp = DateTime.formatIso(now);
+      for (const shell of shells) {
+        yield* sql`INSERT INTO orchestration_v2_projection_threads
+          (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+          VALUES (${shell.id}, ${projectId}, ${shell.title}, ${instanceId}, ${shell.runtimeMode}, ${shell.interactionMode}, ${stamp}, ${stamp}, ${JSON.stringify({ id: shell.id })})`;
+      }
+      // Seed 22 active dependencies on thread 0 (exceeding THREAD_LIST_ROSTER_LIMIT=20),
+      // 1 active + 1 released on thread 2, and 0 on the rest.
+      for (let i = 0; i < 22; i++) {
+        yield* sql`INSERT INTO jones_thread_result_dependencies
+          (dependency_id, waiter_thread_id, target_thread_id, target_label, operation_id, state, observation_json, changed_sequence, created_at, updated_at)
+          VALUES (${`dep:0:${i}`}, ${threadIds[0]!}, ${threadIds[1]!}, 'Target', ${`op:0:${i}`}, 'awaiting', '"receiver_working"', 1, ${stamp}, ${stamp})`;
+      }
+      yield* sql`INSERT INTO jones_thread_result_dependencies
+        (dependency_id, waiter_thread_id, target_thread_id, target_label, operation_id, state, observation_json, changed_sequence, created_at, updated_at)
+        VALUES ('dep:2:active', ${threadIds[2]!}, ${threadIds[1]!}, 'Target', 'op:2:active', 'awaiting', '"receiver_working"', 1, ${stamp}, ${stamp}),
+               ('dep:2:released', ${threadIds[2]!}, ${threadIds[1]!}, 'Target', 'op:2:released', 'released', '"receiver_working"', 1, ${stamp}, ${stamp})`;
+
+      const preloadedIds: Array<ThreadId | undefined> = [];
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const reachedFour = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const parentShell = shells[0]!;
+      const scope: McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-list-batch"),
+        requestNamespace: "session-list-batch",
+        thread: {
+          threadId: parentShell.id,
+          providerSessionId: "session-list-batch",
+          providerInstanceId: instanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1,
+      };
+      const layer = OrchestratorMcpService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-list-batch-" }).pipe(
+              Layer.provide(NodeServices.layer),
+            ),
+            NodeServices.layer,
+            NodeCrypto.layer,
+            ServerSettings.layerTest(),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(ProjectService.ProjectService)({}),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+            Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
+            Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: (id) =>
+                Effect.succeed(shells.find((candidate) => candidate.id === id) ?? null),
+              getThreadRecords: () =>
+                Effect.succeed(
+                  emptyProjection({
+                    type: "thread.created",
+                    id: EventId.make("fixture:list-batch"),
+                    threadId: parentShell.id,
+                    occurredAt: now,
+                    payload: { ...parentShell, forkedFrom: null, lastVisitedAt: null },
+                  }),
+                ),
+              listActiveThreadPage: () =>
+                Effect.succeed({
+                  threads: shells.map((shell) => ({ id: shell.id })),
+                  total: shells.length,
+                } as never),
+              getShellSnapshot: () =>
+                Effect.succeed({
+                  schemaVersion: 1,
+                  snapshotSequence: 1,
+                  threads: shells,
+                  archivedThreads: [],
+                }),
+              observeThreadActivity: (threadId, options) =>
+                Effect.gen(function* () {
+                  preloadedIds.push(options?.preloadedShell?.id);
+                  assert.strictEqual(options?.preloadedShell?.id, threadId);
+                  inFlight++;
+                  peakInFlight = Math.max(peakInFlight, inFlight);
+                  if (inFlight === 4) {
+                    yield* Deferred.succeed(reachedFour, undefined);
+                    yield* Deferred.succeed(gate, undefined);
+                  } else if (peakInFlight < 4) {
+                    yield* Deferred.await(gate);
+                  }
+                  inFlight--;
+                  return {
+                    foreground: null,
+                    background: null,
+                    backgroundStatus: "known" as const,
+                    reason: `observed:${threadId}`,
+                  };
+                }),
+            }),
+          ),
+        ),
+      );
+      const depQueries: Array<string> = [];
+      const capture: Statement.Transformer = (statement) => {
+        const [query] = statement.compile();
+        if (query.includes("FROM jones_thread_result_dependencies")) depQueries.push(query);
+        return Effect.succeed(statement);
+      };
+      const listed = yield* Effect.gen(function* () {
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.listThreads(scope, {});
+      }).pipe(Effect.provide(layer), Effect.provideService(Statement.CurrentTransformer, capture));
+      assert.equal(depQueries.length, 1, "listThreads must batch waitingOn in a single SQL query");
+      assert.include(depQueries[0]!, "json_each");
+      assert.equal(peakInFlight, 4, "observeThreadActivity should run with concurrency 4");
+      assert.deepEqual(
+        listed.threads.map((item) => item.threadId),
+        threadIds,
+        "concurrent hydration must preserve exact page order",
+      );
+      assert.deepEqual(
+        listed.threads.map((item) => item.activityObservation?.reason),
+        threadIds.map((id) => `observed:${id}`),
+      );
+      assert.lengthOf(listed.threads[0]?.waitingOn ?? [], 20);
+      assert.deepEqual(
+        (listed.threads[2]?.waitingOn ?? []).map((dep) => dep.dependencyId),
+        ["dep:2:active"],
+      );
+      assert.deepEqual(listed.threads[1]?.waitingOn, []);
+      assert.lengthOf(preloadedIds, 6);
+    }).pipe(Effect.provide(Sqlite.layerMemory)),
+);

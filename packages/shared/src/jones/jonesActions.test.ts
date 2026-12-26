@@ -2305,6 +2305,46 @@ describe("Jones Actions ancestry memo", () => {
     expect(compareOf(unparsable.calls)).toHaveLength(2);
   });
 
+  it("reads no run whose source the installed build already contains", async () => {
+    const older = ["1", "2", "3"].map((digit) => digit.repeat(40));
+    const f = fixture({ run: { status: "in_progress", conclusion: null } });
+    const built = [OLD, ...older].map((head_sha, index) => ({
+      ...f.run,
+      id: 100 - index,
+      head_sha,
+      status: "completed",
+      conclusion: "success",
+    }));
+    const calls: string[] = [];
+    const client = new JonesActionsClient({
+      now: () => NOW,
+      transport: {
+        ...f.transport,
+        async api(endpoint) {
+          calls.push(endpoint);
+          if (endpoint.includes("/actions/workflows/artifact-cli-linux.yml/runs?"))
+            return { workflow_runs: [f.run, ...built] };
+          const listed = built.find((run) => endpoint === `${ROOT}/actions/runs/${run.id}`);
+          if (listed !== undefined) return listed;
+          const sha = older.find((head) => endpoint.includes(`/compare/${OLD}...${head}?`));
+          if (sha === undefined) return f.transport.api(endpoint);
+          return {
+            status: "behind",
+            base_commit: { sha: OLD },
+            merge_base_commit: { sha },
+            ahead_by: 0,
+            behind_by: 1,
+          };
+        },
+      },
+    });
+    // Main is ahead and its build is unfinished, so every scheduled check walks the older builds.
+    for (let round = 0; round < 2; round++)
+      expect(await check(client)).toMatchObject({ state: "building" });
+    expect(compareOf(calls)).toHaveLength(1 + older.length);
+    expect(calls.filter((call) => call.startsWith(`${ROOT}/actions/runs/`))).toEqual([]);
+  });
+
   it("bounds the memo and evicts the oldest exact pair first", async () => {
     const sha = (index: number) => index.toString(16).padStart(40, "0");
     let main = sha(1);

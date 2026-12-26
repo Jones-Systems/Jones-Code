@@ -879,6 +879,26 @@ function enqueueProcessEvent(
   return true;
 }
 
+/** Jones: moves output the event drain has not reached into the history. Returns whether any was. */
+function appendQueuedOutput(session: TerminalSessionState): boolean {
+  const queued = session.pendingProcessEvents.slice(session.pendingProcessEventIndex);
+  session.pendingProcessEvents = [];
+  session.pendingProcessEventIndex = 0;
+  let appended = false;
+  for (const event of queued) {
+    if (event?.type !== "output") break;
+    const sanitized = sanitizeTerminalHistoryChunk(
+      session.pendingHistoryControlSequence,
+      event.data,
+    );
+    session.pendingHistoryControlSequence = sanitized.pendingControlSequence;
+    if (sanitized.visibleText.length === 0) continue;
+    session.history.append(sanitized.visibleText);
+    appended = true;
+  }
+  return appended;
+}
+
 function defaultShellResolver(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
   if (platform === "win32") {
     return "pwsh.exe";
@@ -3279,6 +3299,18 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     liveHistories.delete(history);
     Deferred.doneUnsafe(stopped, Effect.void);
   };
+  // Jones: a write that is cut short or fails leaves the old file whole.
+  const replaceHistoryFile = Effect.fn("terminal.replaceHistoryFile")(function* (
+    filePath: string,
+    content: string,
+  ) {
+    const temporaryPath = yield* fileSystem.makeTempFileScoped({
+      directory: logsDir,
+      prefix: ".history-",
+    });
+    yield* fileSystem.writeFileString(temporaryPath, content);
+    yield* fileSystem.rename(temporaryPath, filePath);
+  }, Effect.scoped);
   // Writes stay one at a time, as when the worker ran them all. Distinct terminal ids can also
   // share a file on case-insensitive filesystems.
   const historyWrites = yield* Semaphore.make(1);
@@ -3308,21 +3340,22 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       // An append may partially succeed before failing. Retry from a full snapshot,
       // never from an uncertain file offset.
       persistedHistory.delete(request.history);
-      yield* fileSystem
-        .writeFileString(historyPath(threadId, terminalId), update.data, {
-          flag: update.append ? "a" : "w",
-        })
-        .pipe(
-          historyWrites.withPermits(1),
-          Effect.tap(() => Effect.sync(() => persistedHistory.set(request.history, update.cursor))),
-          Effect.catch((error) =>
-            Effect.logWarning("failed to persist terminal history", {
-              threadId,
-              terminalId,
-              error,
-            }),
-          ),
-        );
+      const filePath = historyPath(threadId, terminalId);
+      yield* (
+        update.append
+          ? fileSystem.writeFileString(filePath, update.data, { flag: "a" })
+          : replaceHistoryFile(filePath, update.data)
+      ).pipe(
+        historyWrites.withPermits(1),
+        Effect.tap(() => Effect.sync(() => persistedHistory.set(request.history, update.cursor))),
+        Effect.catch((error) =>
+          Effect.logWarning("failed to persist terminal history", {
+            threadId,
+            terminalId,
+            error,
+          }),
+        ),
+      );
     }),
   });
 
@@ -3429,15 +3462,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const history = new BoundedTerminalHistory(historyLineLimit, raw, historyByteLimit);
       const capped = history.value();
       if (migrating || truncated || capped !== raw) {
-        const write = Effect.gen(function* () {
-          const temporaryPath = yield* fileSystem.makeTempFileScoped({
-            directory: logsDir,
-            prefix: ".history-",
-          });
-          yield* fileSystem.writeFileString(temporaryPath, capped);
-          yield* fileSystem.rename(temporaryPath, nextPath);
-        }).pipe(
-          Effect.scoped,
+        const write = replaceHistoryFile(nextPath, capped).pipe(
           Effect.mapError(
             (cause) =>
               new TerminalHistoryError({
@@ -4758,15 +4783,28 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const cleanupSession = Effect.fn("terminal.cleanupSession")(function* (
         session: TerminalSessionState,
       ) {
-        cleanupProcessHandles(session);
         if (!session.process) return;
         yield* clearKillFiber(session.process);
         yield* runKillEscalation(session.process, session.threadId, session.terminalId);
       });
 
+      // Jones: a reopened terminal shows its saved history, so output that is still queued, or
+      // waiting for the save's debounce, is saved before the worker stops.
+      const grown = sessions.filter((session) => {
+        cleanupProcessHandles(session);
+        finishOutput(session.history);
+        return appendQueuedOutput(session);
+      });
+      const saveHistories = Effect.forEach(
+        grown,
+        (session) => queuePersist(session.threadId, session.terminalId, session.history),
+        { discard: true },
+      ).pipe(Effect.andThen(persistWorker.drain), Effect.timeoutOption(processKillGraceMs));
+
       // Closing workerScope next would interrupt escalations of already stopped terminals.
       yield* Effect.all(
         [
+          saveHistories,
           Effect.forEach(sessions, cleanupSession, { concurrency: "unbounded", discard: true }),
           Fiber.awaitAll(pendingKills),
         ],

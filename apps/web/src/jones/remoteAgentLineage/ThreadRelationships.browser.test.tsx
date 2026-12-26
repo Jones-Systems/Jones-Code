@@ -85,7 +85,7 @@ vi.mock(import("../../state/entities"), async (original) => {
   });
   return {
     ...(await original()),
-    useThreadProjection: (() => {
+    useQuietThreadProjection: (() => {
       useSyncExternalStore(
         (listener) => {
           state.listeners.add(listener);
@@ -121,6 +121,10 @@ vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: string) => state.environments.get(id) ?? null) as never,
   useEnvironmentProviders: (() =>
+    new Map(
+      [...state.configs].map(([id, config]) => [id, (config as { providers: unknown }).providers]),
+    )) as never,
+  useEnvironmentProvidersIgnoringCheckedAt: (() =>
     new Map(
       [...state.configs].map(([id, config]) => [id, (config as { providers: unknown }).providers]),
     )) as never,

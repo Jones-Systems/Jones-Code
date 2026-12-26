@@ -369,6 +369,7 @@ const fixtureDispatcher = (host: string) => {
       const requests = new Map<string, DispatcherSlotState>();
       return DispatcherSlotService.of({
         get: Ref.get(current),
+        readRuns: () => Effect.succeed([]),
         observeDegradation: () => Effect.void,
         observeRuns: Effect.void,
         autoRotateIfDue: Effect.void,
@@ -656,6 +657,11 @@ it.effect("reads and rotates Dispatcher locally and on a versioned linked host",
       expect(replay.structuredContent).toEqual(peer.structuredContent);
       const read = yield* a.callAsClient("t3_dispatcher_get", { environmentId: box.environmentId });
       expect(read.structuredContent).toEqual(peer.structuredContent);
+      const withRuns = yield* a.callAsClient("t3_dispatcher_get", {
+        environmentId: box.environmentId,
+        runs: 5,
+      });
+      expect(withRuns.structuredContent).toMatchObject({ revision: 1, runs: [] });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -713,10 +719,12 @@ it.effect("authenticates the origin of a forwarded wait for an accepted SEND", (
           runId: boxRun,
           childProgressForRunId: boxRun,
           untilDelegatedWorkSettled: true,
+          untilOutput: true,
           remoteTaskSend,
         });
       const waited = yield* wait(proof);
       expect(waited.isError, JSON.stringify(waited.content)).toBe(false);
+      expect((yield* Ref.get(seen)).waits.at(-1)?.untilOutput).toBe(true);
       expect((yield* Ref.get(seen)).waits.at(-1)?.delegatedResultForSend).toEqual({
         messageId: (sent.structuredContent as { messageId: string }).messageId,
         origin: { sessionId, environmentId: laptop.environmentId, threadId: caller },
@@ -1211,6 +1219,18 @@ it.effect("keeps an older peer's linked task wait independent of unrelated work"
       expectedGeneration: "peer-generation",
       arguments: { runId: boxRun, untilDelegatedWorkSettled: true, remoteTaskSend },
     });
+
+    const beforeOutputWait = requests.length;
+    const outputWait = yield* forwarding.waitForThread(scope, box.environmentId, {
+      threadId: boxThread,
+      timeoutMs: PeerForwarding.FORWARDED_WAIT_CHUNK_MS + 1000,
+      untilOutput: true,
+    });
+    expect(outputWait).toMatchObject({ runId: continuation, status: "completed", timedOut: false });
+    expect(requests.slice(beforeOutputWait).map(({ arguments: args }) => args)).toEqual([
+      { threadId: boxThread, timeoutMs: PeerForwarding.FORWARDED_WAIT_CHUNK_MS, untilOutput: true },
+      { threadId: boxThread, runId: continuation, timeoutMs: 1000, untilOutput: true },
+    ]);
   }).pipe(
     Effect.provide(
       PeerForwarding.layer.pipe(
@@ -1247,7 +1267,8 @@ it.effect("keeps an older peer's linked task wait independent of unrelated work"
                   status: "completed",
                   // The legacy receiver waits for a newer run that is still blocked on approval.
                   timedOut:
-                    advertised !== version && input.arguments.untilDelegatedWorkSettled === true,
+                    input.arguments.runId === undefined ||
+                    (advertised !== version && input.arguments.untilDelegatedWorkSettled === true),
                 } as never;
               }),
           }),

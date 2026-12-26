@@ -8,7 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { it } from "vite-plus/test";
+import { expect, it } from "@effect/vitest";
 import * as Config from "../../config.ts";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
@@ -19,6 +19,7 @@ import {
   preserveRuntimeCases,
   type PreserveEvaluation,
 } from "./PreserveBranch.testkit.ts";
+import { preserveBranchName, pushPreserveBranch, type NativeGitDriver } from "./PreserveBranch.ts";
 import { evaluate } from "./Runtime.ts";
 
 it.each(Object.entries(preserveCases))("%s", (_name, run) => run());
@@ -77,3 +78,13 @@ const evaluation: PreserveEvaluation = (sql, { registry: _registry, admit, ...re
     );
   }).pipe(Effect.provide(gitLayer));
 it.each(Object.entries(preserveRuntimeCases(evaluation)))("%s", (_name, run) => run());
+
+it.effect("refuses option-like branch names before invoking Git", () =>
+  Effect.gen(function* () {
+    const driver: NativeGitDriver = { execute: () => Effect.die("unexpected Git call") };
+    const input = { cwd: "/repo", remote: "origin", branch: "-draft", sha: "a".repeat(40) };
+    const denied = yield* Effect.flip(preserveBranchName(driver, { ...input, base: input.branch }));
+    expect(denied.reason).toBe("preserve_branch_unavailable");
+    expect(yield* pushPreserveBranch(driver, input)).toBe(false);
+  }),
+);

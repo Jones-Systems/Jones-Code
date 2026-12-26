@@ -1,3 +1,4 @@
+import { PreviewTabEngineInfo, PreviewTabStoreClass } from "./jones/browserHandoff.ts";
 import * as Schema from "effect/Schema";
 import { NonNegativeInt, PositiveInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { BROWSER_PROFILE_MAX_COUNT, BrowserProfile, BrowserProfileId } from "./browserProfile.ts";
@@ -189,6 +190,9 @@ export const PreviewSessionSnapshot = Schema.Struct({
   headless: Schema.optional(Schema.Boolean),
   /** Names the browser the server draws this tab with, for people. Older servers leave it out. */
   engineLabel: Schema.optional(Schema.String),
+  engine: Schema.optional(PreviewTabEngineInfo),
+  storeClass: Schema.optional(PreviewTabStoreClass),
+  profileName: Schema.optional(Schema.String),
   automationOwner: Schema.optional(Schema.String),
   reveal: Schema.optional(Schema.Boolean),
   revealRequest: Schema.optional(Schema.Struct({ id: Schema.String, force: Schema.Boolean })),
@@ -230,12 +234,13 @@ export const PreviewResizeInput = Schema.Struct({
 });
 export type PreviewResizeInput = typeof PreviewResizeInput.Type;
 
-/** Requires no tab control, unlike page input. */
+/** A normal reload is refused while a viewer controls the page. */
 export const PreviewAdjustInput = Schema.Struct({
   threadId: ThreadId,
   tabId: PreviewTabId,
   colorScheme: Schema.optional(PreviewAppearancePreference),
   zoomFactor: Schema.optional(PreviewZoomFactor),
+  reload: Schema.optional(Schema.Boolean),
   hardReload: Schema.optional(Schema.Boolean),
   clear: Schema.optional(Schema.Literals(["cookies", "cache"])),
 });

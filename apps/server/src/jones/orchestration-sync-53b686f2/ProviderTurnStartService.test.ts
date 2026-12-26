@@ -2026,8 +2026,15 @@ function makeLocalCommandHarness(
   const createWorktree = vi.fn<GitWorkflow.GitWorkflowService["Service"]["createWorktree"]>(() =>
     Effect.succeed({} as never),
   );
-  const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>((id) =>
-    Effect.succeed(id === parentThreadId ? parentRecords : projection),
+  const getThreadRecords = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getThreadRecords"]>(
+    (id, fields) =>
+      id === parentThreadId
+        ? Effect.succeed(parentRecords)
+        : input.turnStartRead !== undefined &&
+            fields.some((field) => field === "runs") &&
+            fields.some((field) => field === "providerThreads")
+          ? input.turnStartRead().pipe(Effect.map(() => projection))
+          : Effect.succeed(projection),
   );
   const prepareProviderHandoff = vi.fn<
     ContextHandoffService.ContextHandoffServiceV2["Service"]["prepareProviderHandoff"]

@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./jones/reviewReplay": "./src/jones/reviewReplay.ts",
     "./shared/definition": "./src/shared/definition.ts",
     "./shared/threadPullRequests": "./src/shared/threadPullRequests.ts",
     "./server/diffFileRevisions": "./src/server/diffFileRevisions.ts",

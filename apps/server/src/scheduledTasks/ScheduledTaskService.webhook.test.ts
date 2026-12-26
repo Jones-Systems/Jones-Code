@@ -680,6 +680,46 @@ it.effect("a signature can take the user's secret by ref, which works only once"
   ),
 );
 
+it.effect.each([false, true])(
+  "rejects unresolved or empty configured replay keys (coalescing %s)",
+  (coalescing) =>
+    withService(
+      ({ service, launches, sql }) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(
+            yield* webhookTaskInput({
+              schedule: {
+                type: "webhook",
+                dedupe: {
+                  replayKey: "{{headers.delivery-id}}",
+                  ...(coalescing
+                    ? { coalesceKey: "{{headers.group}}", coalesceWindowSeconds: 10 }
+                    : {}),
+                },
+              },
+            }),
+          );
+          for (const value of [undefined, "", "  "]) {
+            const result = yield* service.triggerWebhook(
+              requestFor(task, {
+                headers: { group: "one", ...(value === undefined ? {} : { "delivery-id": value }) },
+              }),
+            );
+            assert.deepStrictEqual(result, { _tag: "invalid_replay_key" });
+          }
+          assert.equal(yield* Queue.size(launches), 0);
+          assert.lengthOf(yield* sql`SELECT 1 FROM scheduled_task_webhook_pending`, 0);
+          assert.lengthOf(yield* sql`SELECT 1 FROM scheduled_task_webhook_replay_keys`, 0);
+          const valid = requestFor(task, { headers: { group: "one", "delivery-id": "valid" } });
+          const first = yield* service.triggerWebhook(valid);
+          assert.equal(first._tag === "accepted" && first.outcome, "accepted");
+          const replay = yield* service.triggerWebhook(valid);
+          assert.equal(replay._tag === "accepted" && replay.outcome, "duplicate");
+        }),
+      { workers: new Map() },
+    ),
+);
+
 it.effect("dedupes replay keys per task, persists them, and expires them after seven days", () =>
   withService(
     ({ service, launches, sql }) =>
@@ -717,6 +757,31 @@ it.effect("dedupes replay keys per task, persists them, and expires them after s
           })).deliveries.map((d) => d.outcome),
           "duplicate",
         );
+      }),
+    { workers: new Map() },
+  ),
+);
+
+it.effect("a coalescing-only schedule keeps its original grouping without a replay key", () =>
+  withService(
+    ({ service, launches, sql }) =>
+      Effect.gen(function* () {
+        const { task } = yield* service.upsert(
+          yield* webhookTaskInput({
+            schedule: {
+              type: "webhook",
+              dedupe: { coalesceKey: "{{body.group}}", coalesceWindowSeconds: 10 },
+            },
+          }),
+        );
+        const bodyText = JSON.stringify({ group: " " });
+        const request = requestFor(task, { bodyText, body: new TextEncoder().encode(bodyText) });
+        for (const expected of ["accepted", "coalesced"] as const) {
+          const result = yield* service.triggerWebhook(request);
+          assert.equal(result._tag === "accepted" && result.outcome, expected);
+        }
+        assert.equal(yield* Queue.size(launches), 0);
+        assert.lengthOf(yield* sql`SELECT 1 FROM scheduled_task_webhook_replay_keys`, 0);
       }),
     { workers: new Map() },
   ),

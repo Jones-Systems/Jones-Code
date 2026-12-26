@@ -22,7 +22,14 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { LINK_EXPIRES_AT_HEADER, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import { assertNotLinked } from "../../mcp/linkOrigin.ts";
+import { assertLiveCaller, readCaller } from "../../mcp/threadAccess.ts";
+import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
+import {
+  LINK_EXPIRES_AT_HEADER,
+  McpInvocationContext,
+  type McpInvocationScope,
+} from "../../mcp/McpInvocationContext.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 
 const invalid = (message: string) =>
@@ -69,13 +76,24 @@ export class WorktreePublishClient extends Context.Service<
 >()("t3/jones/worktreePublish/WorktreePublishClient") {}
 
 const make = Effect.gen(function* () {
+  const threads = yield* Threads.ThreadManagementService;
   const links = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const http = yield* Effect.serviceOption(HttpClient.HttpClient);
 
   const resolvePeer = Effect.fn("WorktreePublishClient.resolvePeer")(function* (
     scope: McpInvocationScope,
     sourceEnvironmentId: EnvironmentId,
+    method: "GET" | "POST",
   ) {
+    if (method === "POST" && scope.client?.access === "read-only") {
+      return yield* denied("This MCP client has read-only access.");
+    }
+    const caller = yield* readCaller().pipe(
+      Effect.provideService(McpInvocationContext, scope),
+      Effect.provideService(Threads.ThreadManagementService, threads),
+    );
+    yield* assertNotLinked(caller, "use this environment's links");
+    yield* assertLiveCaller(caller);
     if (links._tag === "None" || http._tag === "None") {
       return yield* unavailable("Linked environment transport is unavailable.");
     }
@@ -95,6 +113,9 @@ const make = Effect.gen(function* () {
     const link = yield* links.value
       .resolve(sourceEnvironmentId, { recordLinkMetadata: false })
       .pipe(Effect.mapError(() => invalid("The linked source environment could not be verified.")));
+    if (method === "POST" && link.link.access === "read-only") {
+      return yield* denied("The linked environment grants read-only access.");
+    }
     if (link.capabilities.worktreePublishVersion !== WORKTREE_PUBLISH_VERSION) {
       return yield* invalid(
         "The linked source environment does not advertise cross-environment worktree publish support.",
@@ -115,6 +136,7 @@ const make = Effect.gen(function* () {
     const { link, peerLinks, httpClient } = yield* resolvePeer(
       input.scope,
       input.sourceEnvironmentId,
+      input.method,
     );
     const url = link.url + input.path;
     const baseReq = (

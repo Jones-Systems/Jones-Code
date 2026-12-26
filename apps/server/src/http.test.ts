@@ -627,15 +627,72 @@ it.layer(
     }),
   );
 
+  it.effect(
+    "confines assets and SPA fallback to the canonical root, including an aliased root",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const base = yield* fs.makeTempDirectoryScoped();
+        const root = path.join(base, "static");
+        const alias = path.join(base, "alias");
+        const sibling = path.join(base, "static-other");
+        yield* fs.makeDirectory(root);
+        yield* fs.makeDirectory(sibling);
+        yield* fs.symlink(root, alias);
+        yield* fs.writeFileString(path.join(root, "app.js"), "app");
+        yield* fs.writeFileString(path.join(sibling, "other.js"), "other");
+        yield* fs.symlink(path.join(root, "app.js"), path.join(root, "linked.js"));
+        yield* fs.symlink(sibling, path.join(root, "assets"));
+        const index = path.join(root, "index.html");
+        yield* fs.writeFileString(index, "index");
+        const request = yield* makeStaticRequest(alias);
+        expect(yield* (yield* request("/linked.js")).text).toBe("app");
+        expect((yield* request("/assets/other.js")).status).toBe(404);
+        expect(yield* (yield* request("/missing")).text).toBe("index");
+        yield* fs.remove(index);
+        yield* fs.symlink(path.join(sibling, "other.js"), index);
+        expect((yield* request("/missing")).status).toBe(404);
+        expect((yield* request("/", { method: "HEAD" })).status).toBe(404);
+      }),
+  );
+
+  it.effect("rejects an opened static descriptor that differs from the checked file", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const asset = path.join(root, "app.js");
+      const other = path.join(root, "other.js");
+      yield* fs.writeFileString(asset, "app");
+      yield* fs.writeFileString(other, "other");
+      const request = yield* makeStaticRequest(root).pipe(
+        Effect.provideService(
+          FileSystem.FileSystem,
+          FileSystem.FileSystem.of({
+            ...fs,
+            open: (candidate, options) => fs.open(candidate === asset ? other : candidate, options),
+          }),
+        ),
+      );
+      expect((yield* request("/app.js")).status).toBe(404);
+    }),
+  );
+
   it.effect("serves static files without handles and skips fallback reads for HEAD and 304", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-no-open-" });
+      const staticDir = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-no-open-" }),
+      );
       const filePath = path.join(staticDir, "app.txt");
       const body = "packaged asset";
       yield* fs.writeFileString(filePath, body);
       let reads = 0;
+      let redirectRead = false;
+      const outside = path.join(yield* fs.makeTempDirectoryScoped(), "other.txt");
+      yield* fs.writeFileString(outside, "other");
       // Electron asar files can be statted and read even when opening a handle fails.
       const fileSystem = FileSystem.FileSystem.of({
         ...fs,
@@ -652,7 +709,13 @@ it.layer(
             : fs.open(candidate, options),
         readFile: (candidate) =>
           Effect.gen(function* () {
-            if (candidate === filePath) reads += 1;
+            if (candidate === filePath) {
+              reads += 1;
+              if (redirectRead) {
+                yield* fs.remove(candidate);
+                yield* fs.symlink(outside, candidate);
+              }
+            }
             return yield* fs.readFile(candidate);
           }),
       });
@@ -675,6 +738,8 @@ it.layer(
       expect(unchanged.status).toBe(304);
       expect(yield* unchanged.text).toBe("");
       expect(reads).toBe(readsAfterGet);
+      redirectRead = true;
+      expect((yield* request("/app.txt")).status).toBe(404);
     }),
   );
 
@@ -706,7 +771,9 @@ it.layer(
       const firstBuild = "export const value = 1;\n".repeat(3000);
       const nextBuild = "export const value = 2;\n".repeat(3000);
       for (const withHandle of [true, false]) {
-        const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-immutable-" });
+        const staticDir = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-immutable-" }),
+        );
         const assetPath = path.join(staticDir, "assets", "app-12345678.js");
         yield* fs.makeDirectory(path.join(staticDir, ".vite"));
         yield* fs.makeDirectory(path.join(staticDir, "assets"));
@@ -806,7 +873,9 @@ it.layer(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-close-" });
+      const staticDir = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-close-" }),
+      );
       const filePath = path.join(staticDir, "app.txt");
       const body = "file content\n".repeat(1024);
       yield* fs.writeFileString(filePath, body);

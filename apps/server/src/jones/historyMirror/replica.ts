@@ -213,8 +213,9 @@ export interface ItemRow {
 
 export interface EvictionResult {
   readonly bodiesEvicted: number;
-  readonly threadsEvicted: number;
   readonly withinBudget: boolean;
+  /** Threads the source has that are missing here; absent until an inventory makes it known. */
+  readonly evictedThreadCount?: number | undefined;
 }
 
 /** Excluded projects as a SQL-safe JSON array; `*` excludes everything. */
@@ -574,15 +575,35 @@ export class Replica {
   /**
    * Two-tier eviction once the replica passes 90% of `maxBytes`, down to 80%: first message
    * bodies of the oldest archived, then settled, threads (metadata stays searchable by title);
-   * then, only if still over, whole archived threads, oldest first.
+   * then, only if still over, whole archived threads, oldest first. `inventoried` says an
+   * inventory just brought back every missing thread, so only this call's evictions are missing.
    */
-  evict(maxBytes: number): EvictionResult {
+  evict(maxBytes: number, inventoried = false): EvictionResult {
+    const { evicted, ...result } = this.#evict(maxBytes);
+    const before = inventoried ? [] : this.#evictedThreadIds();
+    if (before === null) return result;
+    const known = new Set([...before, ...evicted]);
+    if (known.size > 0) for (const threadId of this.inventory().keys()) known.delete(threadId);
+    this.#run(() => this.#setMeta({ evicted_thread_ids: JSON.stringify([...known]) }));
+    return { ...result, evictedThreadCount: known.size };
+  }
+
+  /** Null in a replica whose evictions were never recorded. */
+  #evictedThreadIds() {
+    return this.#run(() => {
+      const row = this.#db
+        .prepare("SELECT value FROM mirror_meta WHERE key = 'evicted_thread_ids'")
+        .get() as { value: string } | undefined;
+      return row === undefined ? null : (JSON.parse(row.value) as string[]);
+    });
+  }
+
+  #evict(maxBytes: number) {
     const high = maxBytes * 0.9;
     const low = maxBytes * 0.8;
-    if (this.liveBytes() <= high)
-      return { bodiesEvicted: 0, threadsEvicted: 0, withinBudget: true };
+    const evicted: string[] = [];
+    if (this.liveBytes() <= high) return { bodiesEvicted: 0, evicted, withinBudget: true };
     let bodiesEvicted = 0;
-    let threadsEvicted = 0;
     const candidates = this.#run(
       () =>
         this.#db
@@ -629,14 +650,14 @@ export class Replica {
       for (const { thread_id: threadId } of archived) {
         if (this.liveBytes() <= low) break;
         this.#transaction(() => this.#deleteThread(threadId));
-        threadsEvicted++;
+        evicted.push(threadId);
       }
     }
     this.#run(() => {
       this.#db.exec("PRAGMA incremental_vacuum");
       this.#db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     });
-    return { bodiesEvicted, threadsEvicted, withinBudget: this.liveBytes() <= high };
+    return { bodiesEvicted, evicted, withinBudget: this.liveBytes() <= high };
   }
 
   listThreads(input: {
@@ -735,6 +756,7 @@ export class Replica {
     });
   }
 
+  /** Each matching thread's best hit, best first: title matches, then message matches. */
   search(input: {
     readonly query: string;
     readonly excluded: ReadonlyArray<string>;
@@ -747,37 +769,42 @@ export class Replica {
       .filter((term) => term.length > 0)
       .map((term) => `"${term.replaceAll('"', '""')}"*`);
     if (terms.length === 0) return [];
-    return this.#run(
-      () =>
-        this.#db
-          .prepare(
-            `SELECT f.thread_id, f.kind, f.position, t.project_id, t.title,
-              snippet(mirror_messages_fts, 3, '', '', '…', 24) AS snippet,
-              i.created_at AS message_created_at
-            FROM mirror_messages_fts f
-            JOIN mirror_threads t ON t.thread_id = f.thread_id
-            LEFT JOIN mirror_timeline_items i ON i.thread_id = f.thread_id AND i.position = f.position
-            WHERE mirror_messages_fts MATCH :match AND ${NOT_EXCLUDED}
-              AND (:project IS NULL OR t.project_id = :project)
-              AND t.relationship_to_parent IS NOT 'subagent'
-            ORDER BY CASE f.kind WHEN 'title' THEN 0 ELSE 1 END, bm25(mirror_messages_fts),
-              t.updated_at DESC
-            LIMIT :limit`,
-          )
-          .all({
-            match: terms.join(" "),
-            excluded: exclusionJson(input.excluded),
-            project: input.projectId ?? null,
-            limit: input.limit * 4,
-          }) as Array<{
-          thread_id: string;
-          kind: string;
-          position: number;
-          project_id: string;
-          title: string;
-          snippet: string;
-          message_created_at: string | null;
-        }>,
-    );
+    return this.#run(() => {
+      // Read hits until enough threads are found: a limit on hits would let one thread that
+      // matches many times hide every other.
+      const hits = this.#db
+        .prepare(
+          `SELECT f.thread_id, f.kind, f.position, t.project_id, t.title,
+            snippet(mirror_messages_fts, 3, '', '', '…', 24) AS snippet,
+            i.created_at AS message_created_at
+          FROM mirror_messages_fts f
+          JOIN mirror_threads t ON t.thread_id = f.thread_id
+          LEFT JOIN mirror_timeline_items i ON i.thread_id = f.thread_id AND i.position = f.position
+          WHERE mirror_messages_fts MATCH :match AND ${NOT_EXCLUDED}
+            AND (:project IS NULL OR t.project_id = :project)
+            AND t.relationship_to_parent IS NOT 'subagent'
+          ORDER BY CASE f.kind WHEN 'title' THEN 0 ELSE 1 END, bm25(mirror_messages_fts),
+            t.updated_at DESC`,
+        )
+        .iterate({
+          match: terms.join(" "),
+          excluded: exclusionJson(input.excluded),
+          project: input.projectId ?? null,
+        }) as Iterable<{
+        thread_id: string;
+        kind: string;
+        position: number;
+        project_id: string;
+        title: string;
+        snippet: string;
+        message_created_at: string | null;
+      }>;
+      const best = new Map<string, typeof hits extends Iterable<infer Hit> ? Hit : never>();
+      for (const hit of hits) {
+        if (!best.has(hit.thread_id)) best.set(hit.thread_id, hit);
+        if (best.size >= input.limit) break;
+      }
+      return [...best.values()];
+    });
   }
 }

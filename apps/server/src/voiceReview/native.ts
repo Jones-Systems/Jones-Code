@@ -1,13 +1,16 @@
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
 import { VoiceReviewUnavailableError } from "@t3tools/contracts/voiceReview";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { requireEnvironmentScope } from "../auth/http.ts";
 import type {
   VoiceReviewNativeReadPort,
   VoiceReviewPersonalMembership,
   VoiceReviewThreadIdentity,
 } from "./bridge.ts";
+import type { VoiceReviewNativeBinding } from "./config.ts";
 
 export interface VoiceReviewNativeIdentity {
   readonly thread_key: string;
@@ -21,8 +24,51 @@ export interface VoiceReviewNativeComposition {
   readonly readIdentities: () => readonly VoiceReviewNativeIdentity[];
 }
 
+export interface VoiceReviewScopedNativeComposition {
+  readonly binding: Pick<VoiceReviewNativeBinding, "registry_host" | "registry_environment">;
+  readonly environmentId: string;
+  readonly readThreads: (
+    threadIds: readonly ThreadId[],
+  ) => Effect.Effect<
+    ReadonlyMap<ThreadId, VoiceReviewPersonalMembership | null>,
+    VoiceReviewUnavailableError
+  >;
+}
+
+const encodeThreadKey = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String, Schema.String])),
+);
+
 const identityKey = (identity: VoiceReviewThreadIdentity) =>
   JSON.stringify([identity.source_instance_id, identity.native_thread_id]);
+
+const extractCanonicalLocalThreadId = (
+  binding: Pick<VoiceReviewNativeBinding, "registry_host" | "registry_environment">,
+  threadKey: string,
+): ThreadId | null => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(threadKey);
+  } catch {
+    return null;
+  }
+  if (
+    !Array.isArray(parsed) ||
+    parsed.length !== 3 ||
+    parsed[0] !== binding.registry_host ||
+    parsed[1] !== binding.registry_environment ||
+    typeof parsed[2] !== "string" ||
+    parsed[2].length === 0
+  ) {
+    return null;
+  }
+  const id = parsed[2];
+  if (JSON.stringify([binding.registry_host, binding.registry_environment, id]) !== threadKey) {
+    return null;
+  }
+  return ThreadId.make(id);
+};
+
 const readProjection = (read: VoiceReviewNativeComposition["readIdentities"]) => {
   const result = new Map<string, VoiceReviewThreadIdentity>();
   const reverse = new Set<string>();
@@ -49,7 +95,7 @@ const readProjection = (read: VoiceReviewNativeComposition["readIdentities"]) =>
 
 export const makeVoiceReviewNativeReadPort = (
   composition: VoiceReviewNativeComposition,
-): VoiceReviewNativeReadPort => ({
+): Extract<VoiceReviewNativeReadPort, { readonly identities: unknown }> => ({
   identities: (threads) => {
     const projection = readProjection(composition.readIdentities);
     return new Map(
@@ -75,6 +121,84 @@ export const makeVoiceReviewNativeReadPort = (
           composition.readThread(identity),
         );
         return memberships.filter((item) => item !== null);
+      }).pipe(Effect.provideService(EnvironmentAuthenticatedPrincipal, principal)),
+    ),
+});
+
+export const makeVoiceReviewScopedNativeReadPort = (
+  composition: VoiceReviewScopedNativeComposition,
+): Extract<VoiceReviewNativeReadPort, { readonly resolvePage: unknown }> => ({
+  resolvePage: (principal, threads, limit) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+        if (
+          !Number.isSafeInteger(limit) ||
+          limit < 1 ||
+          limit > 200 ||
+          !composition.binding.registry_host ||
+          !composition.binding.registry_environment ||
+          !composition.environmentId
+        ) {
+          return yield* new VoiceReviewUnavailableError({});
+        }
+        if (threads.length === 0) {
+          return {
+            identities: new Map<string, VoiceReviewThreadIdentity>(),
+            memberships: [] as readonly VoiceReviewPersonalMembership[],
+          };
+        }
+        const candidateSet = new Set<ThreadId>();
+        const candidateIds: ThreadId[] = [];
+        for (const thread of threads) {
+          const id = extractCanonicalLocalThreadId(composition.binding, thread.thread_key);
+          if (id === null || candidateSet.has(id)) continue;
+          candidateSet.add(id);
+          candidateIds.push(id);
+        }
+        if (candidateIds.length > limit) {
+          return yield* new VoiceReviewUnavailableError({});
+        }
+        if (candidateIds.length === 0) {
+          return {
+            identities: new Map<string, VoiceReviewThreadIdentity>(),
+            memberships: [] as readonly VoiceReviewPersonalMembership[],
+          };
+        }
+        const confirmed = yield* composition.readThreads(candidateIds);
+        const identities = new Map<string, VoiceReviewThreadIdentity>();
+        const reverse = new Set<string>();
+        const memberships: VoiceReviewPersonalMembership[] = [];
+        // Derive trusted keys strictly from deployment binding + confirmed local DB rows.
+        for (const [threadId, membership] of confirmed) {
+          if (!threadId || !candidateSet.has(threadId)) {
+            return yield* new VoiceReviewUnavailableError({});
+          }
+          const threadKey = encodeThreadKey([
+            composition.binding.registry_host,
+            composition.binding.registry_environment,
+            threadId,
+          ]);
+          const identity: VoiceReviewThreadIdentity = {
+            source_instance_id: composition.environmentId,
+            native_thread_id: threadId,
+          };
+          const nativeKey = identityKey(identity);
+          if (identities.has(threadKey) || reverse.has(nativeKey)) {
+            return yield* new VoiceReviewUnavailableError({});
+          }
+          if (
+            membership !== null &&
+            (membership.environment_id !== identity.source_instance_id ||
+              membership.thread_id !== identity.native_thread_id)
+          ) {
+            return yield* new VoiceReviewUnavailableError({});
+          }
+          identities.set(threadKey, identity);
+          reverse.add(nativeKey);
+          if (membership !== null) memberships.push(membership);
+        }
+        return { identities, memberships };
       }).pipe(Effect.provideService(EnvironmentAuthenticatedPrincipal, principal)),
     ),
 });

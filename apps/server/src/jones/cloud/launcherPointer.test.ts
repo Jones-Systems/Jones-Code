@@ -175,6 +175,43 @@ describe.skipIf(!NodeFS.existsSync("/bin/sh") || NodeOS.userInfo().uid < 0)(
       expect(JSON.parse(await NodeFSP.readFile(requestedFile, "utf8"))).toEqual(requested);
     });
 
+    it("settles a started handoff after a full disk cut its receipt off", async () => {
+      const f = await fixture();
+      const pointer = await bootstrapLauncherPointer(f.base, current, f.previous);
+      const requestId = "77777777-7777-4777-8777-777777777777";
+      await requestLauncherHandoff(f.base, {
+        requestId,
+        fromVersion: current,
+        targetVersion: pending,
+      });
+      await expect(execFile("/bin/sh", [pointer.program])).rejects.toMatchObject({ code: 17 });
+      const file = await NodeFSP.open(pointer.program);
+      const handle: NodeFSP.FileHandle = Object.getPrototypeOf(file);
+      await file.close();
+      const { writeFile } = handle;
+      const full = vi.spyOn(handle, "writeFile").mockImplementation(async function (
+        this: NodeFSP.FileHandle,
+        data,
+      ) {
+        if (!String(data).includes("committed")) return writeFile.call(this, data);
+        await writeFile.call(this, String(data).slice(0, 200));
+        throw new Error("ENOSPC");
+      });
+      try {
+        await expect(settleLauncherHandoff(f.base, pending, pending)).rejects.toThrow("ENOSPC");
+      } finally {
+        full.mockRestore();
+      }
+      const committed = await settleLauncherHandoff(f.base, pending, pending);
+      expect(committed?.status).toBe("committed");
+      expect(await readLauncherHandoff(f.base)).toEqual(committed);
+      expect((await NodeFSP.readdir(NodePath.join(f.directory, "handoff"))).sort()).toEqual([
+        `${requestId}.committed.json`,
+        `${requestId}.requested.json`,
+        "latest",
+      ]);
+    });
+
     it("records exhausted fallback without retrying the rejected target or changing retained current", async () => {
       const f = await fixture();
       const pointer = await bootstrapLauncherPointer(f.base, current, f.previous);
