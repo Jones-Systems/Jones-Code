@@ -2643,7 +2643,8 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           });
           expect(yield* fs.exists(`${peerAttachmentsDir}/pull-request-diffs`)).toBe(false);
 
-          // Calling server saved the large diff on the agent's own machine and filtered open checks.
+          // Calling server saved the large diff on the agent's own machine and passed peer checks
+          // through unchanged so older linked peers are never given an unsupported checks cursor.
           expect(first.diff?.patch).toBeUndefined();
           expect(
             first.diff?.patchFile?.startsWith(`${callerAttachmentsDir}/pull-request-diffs/`),
@@ -2651,23 +2652,8 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           expect(first.diff?.patchFile).toMatch(/t3tools-t3code-42-abc123\.patch$/);
           expect(yield* fs.readFileString(first.diff!.patchFile!)).toBe(large);
           expect(first.diff?.files).toBe("1\t1\tsmall.ts\n900\t0\tgen.ts");
-          expect(first.checkRuns?.map((check) => check.name)).toEqual([
-            "Lint",
-            "E2E",
-            "Deploy",
-            "Approval",
-          ]);
-          expect(first.passedAndSkippedRunsCursor).toEqual(expect.any(String));
-
-          const allChecks = yield* callerAgent.call("pull_request_read", {
-            environmentId: peerEnvId,
-            repository: "t3tools/t3code",
-            number: 42,
-            cursor: first.passedAndSkippedRunsCursor!,
-          });
-          expect(allChecks.checkRuns).toHaveLength(detail.checks.length);
-          expect(allChecks.checkRuns?.[0]).toEqual({ name: "CI", status: "success", url: null });
-          expect(allChecks.passedAndSkippedRunsCursor).toBeUndefined();
+          expect(first.checkRuns).toEqual(detail.checks);
+          expect(first.passedAndSkippedRunsCursor).toBeUndefined();
 
           const second = yield* callerAgent.call("pull_request_read", {
             environmentId: peerEnvId,

@@ -1536,48 +1536,30 @@ const make = Effect.gen(function* () {
       (input, _environmentId, read) =>
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
-          if (scope.thread === undefined) return read;
+          if (
+            scope.thread === undefined ||
+            read.diff?.patch === undefined ||
+            read.diff.patch.length <= INLINE_PATCH_MAX_CHARS
+          ) {
+            return read;
+          }
           const cursor =
             input.cursor === undefined
               ? undefined
               : yield* readCursors.decode(input.cursor).pipe(Effect.orElseSucceed(() => undefined));
-          let next = read;
-          if (next.checkRuns !== undefined) {
-            const allChecks =
-              next.passedAndSkippedRunsCursor !== undefined ||
-              (cursor !== undefined && "checks" in cursor);
-            const filtered = allChecks
-              ? next.checkRuns
-              : next.checkRuns.filter((check) =>
-                  isOpenCheck({ ...check, description: check.description ?? null }),
-                );
-            const compactChecks = filtered.map(({ description, ...check }) =>
-              description === null || description === undefined ? check : { ...check, description },
-            );
-            next = {
-              ...next,
-              checkRuns: compactChecks,
-              ...(allChecks || filtered.length === next.checkRuns.length
-                ? {}
-                : { passedAndSkippedRunsCursor: readCursors.encode({ checks: "all" }) }),
-            };
-          }
-          if (next.diff?.patch !== undefined && next.diff.patch.length > INLINE_PATCH_MAX_CHARS) {
-            const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
-            next = {
-              ...next,
-              diff: yield* saveLargeDiff({
-                repository: next.repository,
-                number: next.number,
-                headSha: next.headSha,
-                cursor: diffCursor,
-                patch: next.diff.patch,
-                truncated: next.diff.truncated,
-                nextCursor: next.diff.nextCursor,
-              }),
-            };
-          }
-          return next;
+          const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
+          return {
+            ...read,
+            diff: yield* saveLargeDiff({
+              repository: read.repository,
+              number: read.number,
+              headSha: read.headSha,
+              cursor: diffCursor,
+              patch: read.diff.patch,
+              truncated: read.diff.truncated,
+              nextCursor: read.diff.nextCursor,
+            }),
+          };
         }),
     ),
     pull_request_list: McpToolAccess.reads((input) =>

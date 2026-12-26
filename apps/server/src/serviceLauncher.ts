@@ -1328,7 +1328,11 @@ async function backupPairedSettings(
   return { copyMs, syncMs, bytes, method };
 }
 
-async function restorePairedSettings(baseDir: string, backupDir: string): Promise<void> {
+async function restorePairedSettings(
+  baseDir: string,
+  backupDir: string,
+  adapter?: QualifiedBackupAdapter,
+): Promise<void> {
   const manifest: unknown = JSON.parse(
     await NodeFSP.readFile(NodePath.join(backupDir, "paired-settings.json"), "utf8"),
   );
@@ -1342,7 +1346,7 @@ async function restorePairedSettings(baseDir: string, backupDir: string): Promis
   for (const name of PAIRED_SETTINGS) {
     const target = NodePath.join(baseDir, "userdata", name);
     if (manifest.includes(name)) {
-      await restoreQualifiedBackupFile(NodePath.join(backupDir, name), target);
+      await restoreQualifiedBackupFile(NodePath.join(backupDir, name), target, adapter);
     } else await NodeFSP.rm(target, { force: true });
   }
   await syncDirectory(NodePath.join(baseDir, "userdata"));
@@ -1531,6 +1535,7 @@ async function restoreDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
   probe: Partial<BackupSpaceProbe> = {},
+  adapter?: QualifiedBackupAdapter,
 ): Promise<void> {
   validateDatabasePathForBaseDir(baseDir, pending.dbPath);
   const backupDir = databaseBackupDir(baseDir, pending.id);
@@ -1543,18 +1548,13 @@ async function restoreDatabaseBackup(
   if (pending.qualified !== undefined) {
     await validatePairedBackup(baseDir, pending, backupDir);
   }
-  // SQLite keeps -wal and -shm beside the resolved database file, not beside a symlink to it.
-  const mainTarget = await restoreTarget(pending.dbPath);
-  const mainBackup = databaseBackupFile(backupDir, "");
-  if (pending.qualified !== undefined) {
-    // Check room before marking restore pending, fencing authority, moving live files, or copying,
-    // so a full disk leaves both the backup and the live database untouched while retrying.
-    await assertRoomToRestore(mainBackup, mainTarget, 0, probe);
-  }
   await markDatabaseRestorePending(backupDir);
   fenceNativeStoreAuthorityForBaseDir(baseDir);
   if (pending.qualified !== undefined)
     await retainQualifiedAdvancedState(baseDir, pending.dbPath, backupDir);
+  // SQLite keeps -wal and -shm beside the resolved database file, not beside a symlink to it.
+  const mainTarget = await restoreTarget(pending.dbPath);
+  const mainBackup = databaseBackupFile(backupDir, "");
   if (!(await pathExists(mainBackup))) {
     throw new Error(
       `Cannot restore ${mainTarget}. The main database is missing from ${backupDir}. Stop the service and preserve that folder, ${mainTarget}, and its -wal and -shm files. Recover the matching backup before restarting.`,
@@ -1578,14 +1578,14 @@ async function restoreDatabaseBackup(
       if (await pathExists(source)) {
         // Restore through the symlink target so replacing a clone preserves the link itself.
         const target = await restoreTarget(livePath);
-        await restoreQualifiedBackupFile(source, target);
+        await restoreQualifiedBackupFile(source, target, adapter);
         directories.add(NodePath.dirname(target));
       } else {
         await NodeFSP.rm(livePath, { force: true });
       }
     }
     for (const directory of directories) await syncDirectory(directory);
-    await restorePairedSettings(baseDir, backupDir);
+    await restorePairedSettings(baseDir, backupDir, adapter);
     advanceNativeStoreAuthorityForBaseDir(baseDir, pending.dbPath);
     return;
   }
@@ -4360,7 +4360,12 @@ export class Launcher {
           if (guarded.changed !== undefined) return;
         }
         try {
-          await restoreDatabaseBackup(this.#baseDir, pending, this.#backupSpaceProbe);
+          await restoreDatabaseBackup(
+            this.#baseDir,
+            pending,
+            this.#backupSpaceProbe,
+            this.#backupAdapter,
+          );
         } catch (error) {
           if (!isOutOfSpace(error)) throw error;
           guarded.outOfSpace = error;

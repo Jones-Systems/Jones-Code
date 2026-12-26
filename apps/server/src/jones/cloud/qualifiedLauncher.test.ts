@@ -3948,7 +3948,7 @@ it("promotes a captured healthy pending launcher and bounds a child that never a
 });
 
 serialIt(
-  "checks room before a qualified rollback copies (even when blocks is 0) and leaves backup and live database untouched until space returns",
+  "defers qualified rollback on requireCapacity ENOSPC without refilling disk, resumes remaining files via completion receipts, and preserves backup and moved-aside live state",
   async () => {
     const rawRoot = await NodeFSP.mkdtemp(
       NodePath.join(NodeOS.tmpdir(), "t3-qualified-restore-full-"),
@@ -3960,23 +3960,36 @@ serialIt(
     const backupDir = NodePath.join(root, "runtime", "db-backup", updateId);
     let launcher: Launcher | undefined;
     let ended: Promise<string> | undefined;
-    let statSpy: ReturnType<typeof vi.spyOn> | undefined;
     try {
       await NodeFSP.mkdir(NodePath.dirname(dbPath), { recursive: true, mode: 0o700 });
       await NodeFSP.mkdir(backupDir, { recursive: true, mode: 0o700 });
 
-      const initDb = (file: string, value: string) => {
-        const db = new NodeSqlite.DatabaseSync(file);
-        try {
-          db.exec("CREATE TABLE marker (value TEXT)");
-          db.exec(`INSERT INTO marker VALUES ('${value}')`);
-        } finally {
-          db.close();
-        }
-      };
-      const backupDb = NodePath.join(backupDir, "database");
-      initDb(backupDb, "before trial");
-      initDb(dbPath, "trial write");
+      // Build a ~2 MiB backup database plus a small WAL file so the second file needs much less
+      // room than the first; on resume after `database` completes, only the WAL's room is needed.
+      const seed = NodePath.join(root, "seed.sqlite");
+      const seedDb = new NodeSqlite.DatabaseSync(seed);
+      try {
+        seedDb.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+        seedDb.exec("CREATE TABLE pad (blob BLOB); CREATE TABLE marker (value TEXT);");
+        seedDb.prepare("INSERT INTO pad VALUES (?)").run(Buffer.alloc(2 * 1024 * 1024, 0x41));
+        seedDb.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+        seedDb.exec("INSERT INTO marker VALUES ('before trial');");
+        await NodeFSP.copyFile(seed, NodePath.join(backupDir, "database"));
+        await NodeFSP.copyFile(`${seed}-wal`, NodePath.join(backupDir, "database-wal"));
+      } finally {
+        seedDb.close();
+      }
+      const backupDbSize = (await NodeFSP.stat(NodePath.join(backupDir, "database"))).size;
+      const backupWalSize = (await NodeFSP.stat(NodePath.join(backupDir, "database-wal"))).size;
+      assert.isTrue(backupDbSize >= 2 * 1024 * 1024);
+      assert.isTrue(backupWalSize > 0 && backupWalSize < 512 * 1024);
+
+      const liveDb = new NodeSqlite.DatabaseSync(dbPath);
+      try {
+        liveDb.exec("CREATE TABLE marker (value TEXT); INSERT INTO marker VALUES ('trial write');");
+      } finally {
+        liveDb.close();
+      }
 
       // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher fixture matches the host architecture.
       const arch = NodeOS.arch() === "arm64" ? "arm64" : "x64";
@@ -4057,36 +4070,41 @@ process.send("ready");
       };
       await writeServiceState(statePath, pending);
 
-      // Report blocks: 0 on the backup database so allocatedBytes must fall back to size.
-      const realStat = NodeFSP.stat;
-      statSpy = vi.spyOn(NodeFS.promises, "stat").mockImplementation(async (...args) => {
-        const stats = await realStat(...args);
-        if (String(args[0]) === backupDb) {
-          return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, {
-            blocks: 0,
-          }) as typeof stats;
-        }
-        return stats;
-      });
-      NodeModule.syncBuiltinESMExports();
+      const copyAttempts: string[] = [];
+      let availableBytes = 100;
+      const METADATA_RESERVE_BYTES = 1024 * 1024;
+      let shrinkAfterDatabaseCopy = false;
+      const backupAdapter: QualifiedBackupAdapter = {
+        availableBytes: async () => availableBytes,
+        copyFile: async (source, destination, flags) => {
+          if (flags & NodeFS.constants.COPYFILE_FICLONE_FORCE) {
+            throw Object.assign(new Error("clone unsupported"), { code: "ENOTSUP" });
+          }
+          const name = NodePath.basename(source);
+          copyAttempts.push(name);
+          await NodeFSP.copyFile(source, destination, flags);
+          if (shrinkAfterDatabaseCopy && name === "database") {
+            shrinkAfterDatabaseCopy = false;
+            availableBytes = 100;
+          }
+        },
+      };
 
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-      let freeBytes = 1;
       let waitLogs = 0;
-      const firstWait = Promise.withResolvers<void>();
-      const secondWait = Promise.withResolvers<void>();
+      const waits = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+      ];
       const ready = Promise.withResolvers<"ready">();
       launcher = new Launcher(root, pending, {
         readStartFreeBytes: async () => 1024 ** 4,
-        backupSpaceProbe: {
-          canClone: async () => false,
-          readFreeBytes: async () => freeBytes,
-        },
+        backupAdapter,
         writeLog: (line) => {
           if (line.includes("No room to restore the database")) {
+            waits[waitLogs]?.resolve();
             waitLogs += 1;
-            if (waitLogs === 1) firstWait.resolve();
-            if (waitLogs === 2) secondWait.resolve();
           }
         },
         onChildSpawn: (child) => {
@@ -4100,22 +4118,26 @@ process.send("ready");
         (error: unknown) => `launcher ended: ${String(error)}`,
       );
 
-      await Promise.race([firstWait.promise, ended]);
-      // Neither backup nor live database was touched, and no .restore-* file was created.
-      assert.isFalse(NodeFS.existsSync(NodePath.join(backupDir, ".restore-pending")));
-      assert.isFalse(NodeFS.existsSync(NodePath.join(backupDir, "advanced-state")));
+      // 1. Initial attempt: requireCapacity refuses before copying `database`.
+      await Promise.race([waits[0]!.promise, ended]);
+      assert.deepEqual(copyAttempts, []);
       assert.deepEqual(
         (await NodeFSP.readdir(NodePath.dirname(dbPath))).filter((name) =>
           name.includes(".restore-"),
         ),
         [],
       );
-      assert.equal(readMarker(dbPath), "trial write");
+      assert.isTrue(NodeFS.existsSync(NodePath.join(backupDir, "database")));
+      assert.isTrue(NodeFS.existsSync(NodePath.join(backupDir, "database-wal")));
+      assert.equal(
+        readMarker(NodePath.join(backupDir, "advanced-state", "database")),
+        "trial write",
+      );
 
-      // Retrying while still full fails the space check without copying or leaving partial files.
+      // 2. 30-second retry while still full refuses before writing — never refills the disk.
       await vi.advanceTimersByTimeAsync(30_000);
-      await Promise.race([secondWait.promise, ended]);
-      assert.isFalse(NodeFS.existsSync(NodePath.join(backupDir, "advanced-state")));
+      await Promise.race([waits[1]!.promise, ended]);
+      assert.deepEqual(copyAttempts, []);
       assert.deepEqual(
         (await NodeFSP.readdir(NodePath.dirname(dbPath))).filter((name) =>
           name.includes(".restore-"),
@@ -4123,18 +4145,39 @@ process.send("ready");
         [],
       );
 
-      // Once disk space returns, the next retry completes the qualified rollback cleanly.
-      freeBytes = 1024 ** 4;
+      // 3. Space allows `database` to complete, then runs out before `database-wal`.
+      availableBytes = backupDbSize + METADATA_RESERVE_BYTES;
+      shrinkAfterDatabaseCopy = true;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.race([waits[2]!.promise, ended]);
+      assert.deepEqual(copyAttempts, ["database"]);
+      assert.isTrue(NodeFS.existsSync(NodePath.join(backupDir, ".database-restore.json.complete")));
+      assert.isTrue(NodeFS.existsSync(NodePath.join(backupDir, "database")));
+      assert.isTrue(NodeFS.existsSync(NodePath.join(backupDir, "database-wal")));
+      assert.equal(
+        readMarker(NodePath.join(backupDir, "advanced-state", "database")),
+        "trial write",
+      );
+      assert.deepEqual(
+        (await NodeFSP.readdir(NodePath.dirname(dbPath))).filter((name) =>
+          name.includes(".restore-"),
+        ),
+        [],
+      );
+
+      // 4. Retry after `database` completed needs room ONLY for `database-wal` (< backupDbSize),
+      //    resuming `database` via its completion receipt without recopying it.
+      availableBytes = backupWalSize + METADATA_RESERVE_BYTES;
+      assert.isTrue(availableBytes < backupDbSize);
       await vi.advanceTimersByTimeAsync(30_000);
       assert.equal(await Promise.race([ready.promise, ended]), "ready");
+      assert.deepEqual(copyAttempts, ["database", "database-wal"]);
       const state = await readServiceState(statePath);
       assert.equal(state.activeVersion, baseline);
       assert.equal(state.update?.status, "rolled-back");
       assert.equal(readMarker(dbPath), "before trial");
     } finally {
       vi.useRealTimers();
-      statSpy?.mockRestore();
-      NodeModule.syncBuiltinESMExports();
       if (launcher !== undefined) await launcher.stop("SIGTERM");
       if (ended !== undefined) await ended;
       await NodeFSP.rm(rawRoot, { recursive: true, force: true });
