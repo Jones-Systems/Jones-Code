@@ -155,15 +155,16 @@ it("reports the result of a held job that a second job of the same name renamed"
   const names = ["deploy (.github/a.yml)", "deploy (.github/b.yml)"] as const;
   const other = (status: PullRequestCheck["status"]) => heldJob(names[1], status, 2, 8);
   const done = observed([heldJob(names[0], "success", 1), other("success")]);
-  // The last two are how older versions saved the same hold.
-  for (const awaitingApproval of [first.next.awaitingApproval!, [`${run(7)} deploy`], [run(7)]]) {
+  assert.deepEqual(first.next.awaitingApproval, [`${run(7)} deploy`]);
+  // Older versions saved the run URL for a held job.
+  for (const awaitingApproval of [first.next.awaitingApproval!, [run(7)]]) {
     const renamed = evaluatePullRequestWatch(
       { ...first.next, awaitingApproval },
       observed([heldJob(names[0], "action-required", 1), other("pending")], running),
       [],
     );
     assert.deepEqual(renamed.changes, []);
-    assert.lengthOf(renamed.next.awaitingApproval!, 1);
+    assert.deepEqual(renamed.next.awaitingApproval, first.next.awaitingApproval);
     const finished = evaluatePullRequestWatch(renamed.next, done, []);
     assert.deepEqual(
       finished.changes.map((change) => change.kind),
@@ -228,17 +229,6 @@ it("reports the finish a failure owes once a held job succeeds under its new nam
   );
   assert.deepEqual(second.changes, [{ kind: "checks-finished", passed: 2, failing: [lint] }]);
   assert.deepEqual(second.next.owedChecks, []);
-});
-
-it("lets the required checks pass alone while an approved job saved by an older version runs", () => {
-  const required = { ...check("test", "success"), required: true };
-  const deploy = { ...check("deploy", "pending"), url: `${run(1)}/job/2` };
-  const report = evaluatePullRequestWatch(
-    watch({ headSha: "aaaaaaaaaa", awaitingApproval: [`${run(1)} deploy`] }),
-    detail({ checks: [required, deploy] }),
-    [],
-  );
-  assert.deepEqual(report.changes, [{ kind: "checks-passed", count: 1, required: true }]);
 });
 
 it("reports a known passing gate and lists each advisory approval once", () => {

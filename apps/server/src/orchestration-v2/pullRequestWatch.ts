@@ -62,26 +62,13 @@ const isFailedCheck = (check: PullRequestCheck) =>
 // A GitHub Actions job's URL extends its workflow run's URL; their names need not match.
 const workflowRunOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+/)?.[0] ?? null;
 const isRunJob = (check: PullRequestCheck) => /\/actions\/runs\/\d+\/job/.test(check.url ?? "");
-const jobOf = (url: string | null) => url?.match(/^.*\/actions\/runs\/\d+\/job\/\d+/)?.[0] ?? null;
 // A fork approval holds a whole run. An environment holds one job, and a run can have several.
 // Older versions saved the bare run URL for both.
 const approvalKey = (check: PullRequestCheck) => {
   const run = workflowRunOf(check.url);
   if (run === null) return check.name;
-  // Jones: a job's name can gain a suffix once another job shares it, but its URL stays.
-  return isRunJob(check) ? `${jobOf(check.url) ?? run} ${check.name}` : `${run}/`;
-};
-// Jones: finds the stored hold of a job that was renamed, or saved by an older version, which kept
-// the run URL and name.
-const isHoldOf = (stored: string, check: PullRequestCheck) => {
-  const job = jobOf(check.url);
-  if (job === null) return false;
-  const run = workflowRunOf(job);
-  return (
-    stored.startsWith(`${job} `) ||
-    stored === `${run} ${check.name}` ||
-    stored === `${run} ${reportedName(check)}`
-  );
+  // Jones: the reader adds a workflow to a name that two jobs share, so key by the host's name.
+  return isRunJob(check) ? `${run} ${reportedName(check)}` : `${run}/`;
 };
 
 const runningReview = Schema.Struct({
@@ -218,10 +205,6 @@ export function evaluatePullRequestWatch(
   }
   // Jones: holds are tracked the same way for a bound observation, unless it read another head.
   if (checks.length > 0 && (observation === undefined || observation.headSha === headSha)) {
-    awaitingApproval = awaitingApproval.map((stored) => {
-      const job = checks.find((check) => isHoldOf(stored, check));
-      return job === undefined ? stored : approvalKey(job);
-    });
     // Even the first read can find blocked CI. Runs on one head can appear in separate reads.
     const awaitingNow = new Set<string>();
     for (const check of held) {
@@ -235,7 +218,9 @@ export function evaluatePullRequestWatch(
     // Reads can omit a hold. Keep a run's until its jobs show up, and a check's until it has a
     // result. GitHub shows one of several same-named checks, so any result under the name counts.
     const nameUnfinished = (name: string) => {
-      const matching = checks.filter((check) => check.name === name);
+      const matching = checks.filter(
+        (check) => check.name === name || reportedName(check) === name,
+      );
       return (
         matching.length === 0 ||
         matching.some((check) => check.status === "pending" || check.status === "action-required")
@@ -266,8 +251,6 @@ export function evaluatePullRequestWatch(
         const run = workflowRunOf(key);
         if (settledRead || awaitingNow.has(key)) return false;
         if (run === null) return nameUnfinished(key);
-        const job = jobOf(key);
-        if (job !== null) return nameUnfinished(key.slice(job.length + 1));
         if (key.startsWith(`${run} `)) return nameUnfinished(key.slice(run.length + 1));
         return !finished.has(run) && !held.some((check) => workflowRunOf(check.url) === run);
       }),

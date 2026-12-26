@@ -238,6 +238,7 @@ it("stops polling when the renewal itself is denied", async () => {
   });
   expect(renew).toHaveBeenCalledTimes(1);
   expect(fake.urls).toHaveLength(2);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 const answer =
