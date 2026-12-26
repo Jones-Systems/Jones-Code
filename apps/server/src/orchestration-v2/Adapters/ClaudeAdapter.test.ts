@@ -6719,6 +6719,33 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  // Jones: only this evidence lets a lost connection continue by itself.
+  it.effect.each([
+    { name: "a lost connection", errorStatus: null, code: "api_connection_lost" },
+    { name: "a retried HTTP error", errorStatus: 500, code: "api_error" },
+    { name: "a recovered connection", errorStatus: null, recovers: true, code: "api_error" },
+    { name: "an expired login", errorStatus: null, signedOut: true, code: "api_error" },
+  ])("reports $name as $code", (row) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Continue.");
+      yield* h.claude.emit(
+        F.apiRetry({ attempt: 10, errorStatus: row.errorStatus, error: "unknown" }),
+      );
+      if (row.recovers) yield* h.claude.emit(F.assistantText("Back online."));
+      if (row.signedOut) yield* h.claude.emit(F.assistantError("authentication_failed"));
+      yield* h.claude.emit(
+        F.result({ result: "API Error", isError: true, terminalReason: "api_error" }),
+      );
+      const terminal = yield* h.awaitTerminal(1);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.equal(terminal.failure.code, row.code);
+      assert.equal(terminal.failure.class, "provider_error");
+      assert.equal(terminal.evidenceKind, "provider_result");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("names an expired Claude login instead of the terminal API error", () =>
     Effect.gen(function* () {
       const configDir = "/synthetic/Claude config";

@@ -45,6 +45,7 @@
     "./jones/activeThreadExpectedPosition": "./src/jones/activeThreadExpectedPosition.ts",
     "./jones/attentionInbox": "./src/jones/attentionInbox.ts",
     "./jones/authClientPresentation": "./src/jones/authClientPresentation.ts",
+    "./jones/browserHandoff": "./src/jones/browserHandoff.ts",
     "./jones/checkoutOwed": "./src/jones/checkoutOwed.ts",
     "./jones/clientLaunch": "./src/jones/clientLaunch.ts",
     "./jones/delegatedTaskLiveness": "./src/jones/delegatedTaskLiveness.ts",

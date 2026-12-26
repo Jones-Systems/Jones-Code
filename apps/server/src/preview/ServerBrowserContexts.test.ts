@@ -377,6 +377,7 @@ describe("EngineContexts", () => {
     expect(back).toBe(before);
     expect(engines.engineLabel(before)).toBe("Built-in browser 159");
     expect(engines.engineLabel(after)).toBe("Google Chrome 160");
+    expect(engines.engineInfo(after)?.kind).toBe("isolated-chrome");
 
     await engines.clearProfile("work");
     expect(cleared).toEqual(opened);

@@ -80,6 +80,10 @@ On 2026-12-25 EST, write mode on `work/slot-pool-safety`, after it merged
 together name the one leaf that `releaseQuarantined` frees, and the descriptions
 of `targetN` and `ceilingC` say exactly what they limit. No other tool changed.
 
+On 2026-12-25 EST, write mode on `work/browser-handoff-broker-cli` based on
+`main` at `42c5cfee38` added `preview_select_tab` and extended the inputs of
+`preview_snapshot` and `preview_wait_for` for diagnostics and handoff checks.
+
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
 cancellation, delegated task stop and `layerToolSearch`. A test fails when that
@@ -91,9 +95,10 @@ offer. Registration only stores tool definitions; no tool handler runs.
 The manifest holds tool names, digests and predicate names only. It holds no
 credential, private data or user state.
 
-Regenerated on 2026-12-25 EST from `3ef846db77` with the guard visibility
-changes. The two new thread-only tools list destructive batch approvals and
-cancel pending requests. Existing entries are unchanged, for 196 tools total.
+Regenerated on 2026-12-26 EST in write mode while merging `main` at
+`6eb91bb752` into `64baee449a`. All 195 entries from `main` are unchanged.
+The two thread-only tools `t3_list_destructive_batch_approvals` and
+`t3_cancel_destructive_batch_approval` bring the total to 197.
 
 ## Verification
 

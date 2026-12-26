@@ -103,6 +103,8 @@ interface HostAssignment {
   readonly connectionId: ClientConnection["connectionId"];
   readonly queue: ClientConnection["queue"];
   readonly tabId?: PreviewTabId | undefined;
+  readonly selected?: boolean;
+  readonly threadId: string;
   /** An answer that only reports a tab is outdated when its request is older than this. */
   readonly tabSequence?: number;
   /** Newest request where the agent opened or named the tab itself. */
@@ -499,7 +501,21 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         liveTabs: host.liveTabs ?? currentHost.liveTabs,
         focusOrder: host.focused ? focusSequence : currentHost.focusOrder,
       });
-      return { ...current, clients, focusSequence };
+      if (host.liveTabs === undefined) return { ...current, clients, focusSequence };
+      const assignments = new Map(current.assignments);
+      for (const [key, assignment] of assignments) {
+        const { tabId, threadId } = assignment;
+        if (assignment.queue !== currentHost.queue || tabId === undefined) continue;
+        if (host.liveTabs.some((tab) => tab.tabId === tabId && tab.threadId === threadId)) continue;
+        // An older in-flight reply cannot resurrect the assignment after a close.
+        assignments.set(key, {
+          ...assignment,
+          tabId: undefined,
+          selected: false,
+          goneTabs: new Map(assignment.goneTabs).set(tabId, current.requestSequence),
+        });
+      }
+      return { ...current, clients, focusSequence, assignments };
     });
   });
 
@@ -592,6 +608,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         assigned.queue === connection.queue;
       if (!canReuseAssignedTab) {
         assignments.set(assignmentKey, {
+          threadId: input.scope.thread.threadId,
           clientId: connection.clientId,
           connectionId: connection.connectionId,
           queue: connection.queue,
@@ -618,7 +635,13 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       const pending = new Map(current.pending);
       pending.set(requestId, { queue: connection.queue, deferred, context });
       return [
-        { connection, requestId, requestContext: context, requestSequence },
+        {
+          connection,
+          requestId,
+          requestContext: context,
+          requestSequence,
+          selected: canReuseAssignedTab && assigned.selected && input.tabId === undefined,
+        },
         { ...current, assignments, pending, requestSequence: current.requestSequence + 1 },
       ] as const;
     });
@@ -657,6 +680,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
             threadId: input.scope.thread.threadId,
             tabId: requestContext.tabId,
             tabIdExplicit: input.tabId !== undefined,
+            ...(route.selected ? { tabIdSelected: true } : {}),
             agentSessionId: hostAssignmentKey(input.scope),
             operation: input.operation,
             input: input.input,
@@ -718,6 +742,9 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         return {
           ...assignment,
           tabId: tabId ?? undefined,
+          selected:
+            input.operation === "selectTab" ||
+            (assignment.selected === true && assignment.tabId === tabId),
           ...(isPick
             ? { tabSequence: nextSequence, pickSequence: requestSequence }
             : { tabSequence: requestSequence }),
@@ -727,7 +754,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       updateAssignment((assignment, nextSequence) => ({
         ...assignment,
         goneTabs: new Map(assignment.goneTabs).set(tabId, nextSequence),
-        ...(assignment.tabId === tabId ? { tabId: undefined } : {}),
+        ...(assignment.tabId === tabId ? { tabId: undefined, selected: false } : {}),
       }));
     const result = yield* awaitResponse().pipe(
       Effect.ensuring(removePending),
@@ -743,7 +770,23 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       }),
     );
     if (input.updateCurrentTab === false) return result;
-    const responseTabId = readResultTabId(result);
+    // Only a host-authored tab receipt can select or retire a tab. A page can
+    // return arbitrary JSON (including { tabId: null }) through evaluate.
+    const responseTabId = [
+      "open",
+      "navigate",
+      "selectTab",
+      "status",
+      "snapshot",
+      "dialog",
+      "resize",
+      "setColorScheme",
+      "recordingStart",
+      "recordingStop",
+      "privateSignIn",
+    ].includes(input.operation)
+      ? readResultTabId(result)
+      : undefined;
     const resultTabId = responseTabId === undefined ? input.tabId : responseTabId;
     if (
       requestContext.tabId !== undefined &&

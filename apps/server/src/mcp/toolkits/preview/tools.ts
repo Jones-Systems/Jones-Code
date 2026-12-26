@@ -20,6 +20,7 @@ import {
   PreviewAutomationTabTargetInput,
   PreviewAutomationWaitForInput,
 } from "@t3tools/contracts/previewAutomation";
+import { PreviewTabId } from "@t3tools/contracts/preview";
 import { ToolActivityIcon } from "@t3tools/contracts/providerRuntime";
 import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
@@ -93,6 +94,19 @@ const PreviewOpenTool = browserTool(
     .annotate(Tool.Destructive, false),
 );
 
+const PreviewSelectTabTool = safeBrowserTool(
+  Tool.make("preview_select_tab", {
+    description:
+      "Select a thread tab from preview_status as the default for subsequent calls. Does not take control. Snapshot the tab before acting after a handoff.",
+    parameters: Schema.Struct({ tabId: PreviewTabId }),
+    success: PreviewAutomationStatus,
+    failure: PreviewToolFailure,
+    dependencies,
+  })
+    .annotate(Tool.Title, "Select browser tab")
+    .annotate(Tool.Idempotent, true),
+);
+
 const PreviewDialogTool = browserTool(
   Tool.make("preview_dialog", {
     description:
@@ -162,6 +176,12 @@ export const PreviewSnapshotTool = safeBrowserTool(
       "Use it only when the current request asks for browser work, including checking an edit in the browser. Never use it unasked to verify your own edit, or to repeat a snapshot from an earlier turn. Works on a tab the user is driving. Returns page state, elements, diagnostics, and screenshot size. Target one element with `locator='aria-ref=<ref>'` from `accessibilityTree`, even in frames. Refs die on navigation, a new snapshot, or handoff. Text caps near 20 KB; on your own or an unclaimed tab, `preview_evaluate` reads more. To show a screenshot when asked: `save=true`, then embed ![alt](screenshotPath).",
     parameters: Schema.Struct({
       ...PreviewAutomationTabTargetInput.fields,
+      diagnosticsOnly: Schema.optional(Schema.Boolean).annotate({
+        description: "Skip page text, refs and pixels. Does not qualify for action.",
+      }),
+      failedNetworkOnly: Schema.optional(Schema.Boolean).annotate({
+        description: "Keep only failed requests and HTTP errors in network entries.",
+      }),
       includeImage: Schema.optional(
         Schema.Boolean.annotate({
           description: "Default false. True only to see the page.",
@@ -215,7 +235,7 @@ const PreviewEvaluateTool = browserTool(
 const PreviewWaitForTool = readonlyBrowserTool(
   Tool.make("preview_wait_for", {
     description:
-      "Wait until all given locator, selector, text, and URL conditions match in the chosen tab.",
+      "Wait for all supplied conditions. Locator state defaults to attached. settled waits for loading and mutations to finish. popup and download check this tab’s surviving popups and available downloads.",
     parameters: PreviewAutomationWaitForInput,
     success: PreviewActionResult,
     failure: PreviewToolFailure,
@@ -252,6 +272,7 @@ export const PreviewToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewPrivateSignInTool,
   PreviewStatusTool,
+  PreviewSelectTabTool,
   PreviewOpenTool,
   PreviewNavigateTool,
   PreviewResizeTool,
@@ -269,6 +290,7 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewPrivateSignInTool,
   PreviewStatusTool,
+  PreviewSelectTabTool,
   PreviewOpenTool,
   PreviewNavigateTool,
   PreviewResizeTool,

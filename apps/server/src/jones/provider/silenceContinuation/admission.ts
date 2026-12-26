@@ -17,7 +17,7 @@ import {
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as StartRefusalProbe from "../../startRefusal/Probe.ts";
 import { isWorkModeKeepWarm } from "../workModePrompt.ts";
-import { silenceBudgetAvailable } from "./policy.ts";
+import { failedTurnContinuationDelayMs, isOutageFailure } from "./policy.ts";
 
 // Capture the same GoalContinuity/control probe as native start. Reduced runtimes
 // without the probe can settle a turn but must never start one automatically.
@@ -27,7 +27,7 @@ export const makeSilenceAdmission = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   return Effect.fn("SilenceContinuation.admit")(
     function* (source: OrchestrationV2Run, stage: "enqueue" | "dispatch") {
-      if (Option.isNone(store) || Option.isNone(probe)) return false;
+      if (Option.isNone(store) || Option.isNone(probe)) return undefined;
       const { getThreadRecords } = store.value;
       const projection = yield* getThreadRecords(
         source.threadId,
@@ -38,6 +38,7 @@ export const makeSilenceAdmission = Effect.gen(function* () {
         },
       );
       const { thread, runs, providerThreads, providerTurns, turnItems } = projection;
+      const delayMs = failedTurnContinuationDelayMs(source, runs, turnItems);
       const current = runs.find((run) => run.id === source.id);
       if (
         !current ||
@@ -48,9 +49,9 @@ export const makeSilenceAdmission = Effect.gen(function* () {
         thread.providerInstanceId !== source.providerInstanceId ||
         thread.settledAt != null ||
         restartContinuationBlocked(projection, source, yield* DateTime.now, true) ||
-        !silenceBudgetAvailable(source, runs, turnItems)
+        delayMs === undefined
       )
-        return false;
+        return undefined;
       const turn = latestProviderTurnForAttempt(providerTurns, source.activeAttemptId);
       const failure = latestRootProviderFailureItem(source, turnItems);
       if (
@@ -59,7 +60,7 @@ export const makeSilenceAdmission = Effect.gen(function* () {
         failure?.providerTurnId !== turn.id ||
         turn.providerThreadId !== source.providerThreadId
       )
-        return false;
+        return undefined;
       // Ingestion cancels a live question before run settlement. Cancellation
       // is not an answer, even when its old capability still says "live".
       if (
@@ -71,7 +72,7 @@ export const makeSilenceAdmission = Effect.gen(function* () {
               (request.providerTurnId === turn.id && request.status !== "resolved")),
         )
       )
-        return false;
+        return undefined;
       if (
         turnItems.some(
           (item) =>
@@ -80,7 +81,7 @@ export const makeSilenceAdmission = Effect.gen(function* () {
             (item.secretStatus === "pending" || item.secretStatus === "cancelled"),
         )
       )
-        return false;
+        return undefined;
       const provider = providerThreads.find((row) => row.id === source.providerThreadId);
       if (
         !provider ||
@@ -92,9 +93,11 @@ export const makeSilenceAdmission = Effect.gen(function* () {
         provider.status === "error" ||
         provider.nativeThreadRef?.nativeId == null ||
         provider.nativeThreadRef.strength !== "strong" ||
-        provider.nativeThreadRef.driver !== provider.driver
+        provider.nativeThreadRef.driver !== provider.driver ||
+        // Codex outages belong to account failover; other providers report none of these codes.
+        (isOutageFailure(source, turnItems) && provider.driver !== "claudeAgent")
       )
-        return false;
+        return undefined;
       const message = projection.messages.find((row) => row.id === source.userMessageId);
       if (
         !message ||
@@ -102,8 +105,8 @@ export const makeSilenceAdmission = Effect.gen(function* () {
         parseGoalCommand(message) !== null ||
         isWorkModeKeepWarm(message)
       )
-        return false;
-      if (yield* restartStopRequested(getThreadRecords, thread, source)) return false;
+        return undefined;
+      if (yield* restartStopRequested(getThreadRecords, thread, source)) return undefined;
       if (
         !resolveProjectProviderInstanceEnabled(
           yield* settings.getSettings,
@@ -111,10 +114,10 @@ export const makeSilenceAdmission = Effect.gen(function* () {
           source.providerInstanceId,
         )
       )
-        return false;
+        return undefined;
       // A transient refusal cannot erase durable intent. Recheck at dispatch.
-      return stage === "enqueue" || (yield* probe.value.open(thread.id));
+      return stage === "enqueue" || (yield* probe.value.open(thread.id)) ? { delayMs } : undefined;
     },
-    Effect.orElseSucceed(() => false),
+    Effect.orElseSucceed(() => undefined),
   );
 });

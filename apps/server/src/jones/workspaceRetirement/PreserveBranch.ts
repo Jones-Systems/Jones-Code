@@ -105,7 +105,7 @@ const shellWord = (word: string) =>
   /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`;
 /** Recreates the checkout at its old path from the preserve branch. */
 export const restoreCommand = (projectRoot: string, worktree: string, branch: string) =>
-  `git -C ${shellWord(projectRoot)} worktree add ${shellWord(worktree)} ${shellWord(branch)}`;
+  `git -C ${shellWord(projectRoot)} worktree add -- ${shellWord(worktree)} ${shellWord(branch)}`;
 
 /**
  * The tree a preserve commit carries: HEAD with the selected paths added and the deletions removed,
@@ -135,7 +135,7 @@ export const preserveTree = Effect.fn("WorkspaceRetirement.preserve.tree")(funct
       return yield* new RetirementError({ target, reason: "preserve_index_isolation_unverified" });
     yield* run(driver, "preserve_commit_failed", {
       cwd: target,
-      args: ["read-tree", input.head],
+      args: ["read-tree", "--", input.head],
       env,
     });
     // An empty pathspec list means the whole tree to `git add -A`, so it runs only with a selection.
@@ -181,7 +181,7 @@ export const preserveCommit = Effect.fn("WorkspaceRetirement.preserve.commit")(f
   // A signing prompt would hang a server-side snapshot; the user's signing setting is not applied here.
   const sha = (yield* run(driver, "preserve_commit_failed", {
     cwd: input.worktree,
-    args: ["commit-tree", "--no-gpg-sign", "-p", input.head, "-m", input.message, tree],
+    args: ["commit-tree", "--no-gpg-sign", "-p", input.head, "-m", input.message, "--", tree],
   })).stdout.trim();
   return { sha, tree };
 });
@@ -194,7 +194,12 @@ export const preserveRemote = Effect.fn("WorkspaceRetirement.preserve.remote")(f
   const upstream = input.branch?.startsWith("refs/heads/")
     ? (yield* run(driver, "preserve_remote_unavailable", {
         cwd: input.cwd,
-        args: ["config", "--get", `branch.${input.branch.slice("refs/heads/".length)}.remote`],
+        args: [
+          "config",
+          "--get",
+          "--",
+          `branch.${input.branch.slice("refs/heads/".length)}.remote`,
+        ],
         allowNonZeroExit: true,
       })).stdout.trim()
     : "";
@@ -227,7 +232,7 @@ const pushAddresses = Effect.fn("WorkspaceRetirement.preserve.pushAddresses")(fu
   const addresses = Effect.fnUntraced(function* (...options: readonly string[]) {
     const listed = yield* run(driver, "preserve_remote_unavailable", {
       cwd: input.cwd,
-      args: ["remote", "get-url", ...options, input.remote],
+      args: ["remote", "get-url", ...options, "--", input.remote],
       allowNonZeroExit: true,
     });
     return listed.exitCode === 0 ? listed.stdout.split(/\r?\n/).filter(Boolean) : [];
@@ -250,7 +255,7 @@ const listPushed = Effect.fn("WorkspaceRetirement.preserve.listPushed")(function
   for (const address of yield* pushAddresses(driver, input)) {
     const listed = yield* run(driver, "preserve_remote_unavailable", {
       cwd: input.cwd,
-      args: ["ls-remote", "--refs", address, ...refs],
+      args: ["ls-remote", "--refs", "--", address, ...refs],
       timeoutMs: SHORT_MS,
     });
     listings.push(listed.stdout);
@@ -263,6 +268,7 @@ export const remoteBranch = Effect.fn("WorkspaceRetirement.preserve.remoteBranch
   driver: NativeGitDriver,
   input: { readonly cwd: string; readonly remote: string; readonly branch: string },
 ) {
+  if (input.branch.startsWith("-")) return null;
   const ref = `refs/heads/${input.branch}`;
   const found = new Set<string | null>();
   for (const listing of yield* listPushed(driver, input, [ref])) {
@@ -282,11 +288,13 @@ export const preserveBranchName = Effect.fn("WorkspaceRetirement.preserve.branch
   driver: NativeGitDriver,
   input: { readonly cwd: string; readonly remote: string | null; readonly base: string },
 ) {
+  if (input.base.startsWith("-"))
+    return yield* new RetirementError({ target: input.cwd, reason: "preserve_branch_unavailable" });
   const patterns = [`refs/heads/${input.base}`, `refs/heads/${input.base}-*`];
   const taken = refNames(
     (yield* run(driver, "preserve_branch_unavailable", {
       cwd: input.cwd,
-      args: ["for-each-ref", "--format=%(refname)", ...patterns],
+      args: ["for-each-ref", "--format=%(refname)", "--", ...patterns],
     })).stdout,
     0,
   );
@@ -313,9 +321,20 @@ export const createLocalBranch = Effect.fn("WorkspaceRetirement.preserve.createL
     driver: NativeGitDriver,
     input: { readonly cwd: string; readonly branch: string; readonly sha: string },
   ) {
+    if (input.branch.startsWith("-"))
+      return yield* new RetirementError({
+        target: input.cwd,
+        reason: "preserve_branch_unavailable",
+      });
     yield* run(driver, "preserve_branch_unavailable", {
       cwd: input.cwd,
-      args: ["update-ref", `refs/heads/${input.branch}`, input.sha, "0".repeat(input.sha.length)],
+      args: [
+        "update-ref",
+        "--",
+        `refs/heads/${input.branch}`,
+        input.sha,
+        "0".repeat(input.sha.length),
+      ],
     });
   },
 );
@@ -330,9 +349,10 @@ export const pushPreserveBranch = Effect.fn("WorkspaceRetirement.preserve.push")
     readonly sha: string;
   },
 ) {
+  if (input.branch.startsWith("-")) return false;
   const pushed = yield* run(driver, "preserve_push_refused", {
     cwd: input.cwd,
-    args: ["push", "--porcelain", input.remote, `${input.sha}:refs/heads/${input.branch}`],
+    args: ["push", "--porcelain", "--", input.remote, `${input.sha}:refs/heads/${input.branch}`],
     // A credential prompt cannot be answered from the server.
     env: { GIT_TERMINAL_PROMPT: "0" },
     timeoutMs: LONG_MS,
@@ -345,9 +365,16 @@ export const localBranchAt = Effect.fn("WorkspaceRetirement.preserve.localBranch
   driver: NativeGitDriver,
   input: { readonly cwd: string; readonly branch: string; readonly sha: string },
 ) {
+  if (input.branch.startsWith("-")) return false;
   const found = yield* run(driver, "preserve_readback_failed", {
     cwd: input.cwd,
-    args: ["rev-parse", "--verify", "--quiet", `refs/heads/${input.branch}^{commit}`],
+    args: [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "--end-of-options",
+      `refs/heads/${input.branch}^{commit}`,
+    ],
     allowNonZeroExit: true,
   });
   return found.exitCode === 0 && found.stdout.trim() === input.sha;
@@ -360,6 +387,6 @@ export const commitTree = Effect.fn("WorkspaceRetirement.preserve.commitTree")(f
 ) {
   return (yield* run(driver, "preserve_tree_mismatch", {
     cwd: input.cwd,
-    args: ["rev-parse", "--verify", `${input.sha}^{tree}`],
+    args: ["rev-parse", "--verify", "--end-of-options", `${input.sha}^{tree}`],
   })).stdout.trim();
 });

@@ -1247,6 +1247,11 @@
       "scope": "Retained integration, history, authentication or updater coverage after retirement of the Workstreams registry runtime. The listed tests retain their non-retired assertions."
     },
     {
+      "id": "static-file-containment",
+      "tests": ["apps/server/src/http.test.ts"],
+      "scope": "Static assets and SPA fallback stay under the canonical frontend root. The HTTP harness exercises descriptor identity, aliased roots and handle-free packaged assets."
+    },
+    {
       "id": "browser-api-cors-write-methods",
       "tests": ["apps/server/src/jones/httpCors.test.ts", "apps/server/src/http.test.ts"],
       "scope": "The shared browser CORS middleware uses Jones route classification to allow PUT for remote admission, fleet updates, and voice review settings, plus PUT and PATCH for tokenized webhooks. Integration tests cover wildcard and credentialed dev CORS and keep the default method list for unrelated paths."
@@ -5569,6 +5574,19 @@
       "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel and refreshes the current choice while open. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
     },
     {
+      "id": "browser-session-ui",
+      "tests": [
+        "apps/web/src/browser/ElectronBrowserHost.browser.test.tsx",
+        "apps/web/src/browser/ServerBrowserSurface.browser.test.tsx",
+        "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+        "apps/web/src/components/preview/agentOpenedPreviews.test.ts",
+        "apps/web/src/components/preview/openPreviewSession.test.ts",
+        "apps/web/src/reopenClosedView.test.ts",
+        "packages/client-runtime/src/preview/serverBrowserStream.test.ts"
+      ],
+      "scope": "Remote tabs open on their owning host. Desktop loopback tunnels identify the local browser and offer a copy on the server. The session bar combines host, profile, privacy and control. The stream surface gates input on a fresh frame and waits for control before navigation. Mobile menus receive ownership before paint. Additive stream fields keep older servers usable. Link, popup and reopen tests exercise desktop routing. Session and stream tests share the existing preview, renderer and socket fixtures to stay within the test file budget."
+    },
+    {
       "id": "preview-private-sign-in",
       "tests": [
         "apps/server/src/preview/ServerBrowser.test.ts",
@@ -5577,6 +5595,14 @@
         "apps/web/src/jones/remoteAgentLineage/ThreadRelationships.browser.test.tsx"
       ],
       "scope": "A person, or an agent that asks them, makes a server browser tab private for a sign-in. PrivateSignIn owns the rules; ServerBrowser carries the hooks because every read of a page passes through it. While private, every agent operation in every thread is refused before any page work, a status or tab list says only that the tab is private, console, network and download details are not kept for agents, a running recording is discarded, and pop-ups and links opened from the tab are private too. Only a person's release or closing the tab ends it; a lost viewer or crashed page leaves it private, and a server restart closes the tab. After release the agent needs a fresh snapshot. The preview.setPrivateSignIn RPC, the previewPrivateSignIn capability and the optional privateSignIn and openerTabId fields are additive, so older clients keep working and end privacy with Release control. Nothing is stored. The ServerBrowser cases stay in the upstream test because its fake browser is not exported. It covers T3 browser tools, not shell access on the same computer."
+    },
+    {
+      "id": "browser-handoff-resilience",
+      "tests": [
+        "apps/server/src/cli/browser.test.ts",
+        "apps/server/src/preview/ServerBrowser.test.ts"
+      ],
+      "scope": "Server browser control drains interactive input and reports uncertain submissions. A disconnect hold protects active viewers. Thread and profile selection, diagnostic snapshots and strict browser CLI receipts keep actions on the intended tab. The shared browser CLI and ServerBrowser suites cover the command, HTTP, broker and viewer handoff paths."
     },
     {
       "id": "preview-tab-handoff",
