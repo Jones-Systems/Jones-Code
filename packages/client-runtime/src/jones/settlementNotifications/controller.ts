@@ -135,6 +135,7 @@ export function createSettlementNotificationController(deps: {
           entry.title === previous.title &&
           entry.threadGone === previous.threadGone &&
           entry.detectedAtMs === previous.detectedAtMs &&
+          entry.answer === previous.answer &&
           JSON.stringify(entry.projectRemaining) === JSON.stringify(previous.projectRemaining)
         );
       });
@@ -317,6 +318,7 @@ export function createSettlementNotificationController(deps: {
                     ...(details.projectRemaining === undefined
                       ? {}
                       : { projectRemaining: details.projectRemaining }),
+                    ...(details.answer === undefined ? {} : { answer: details.answer }),
                   },
                 ];
           })

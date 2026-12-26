@@ -1751,6 +1751,7 @@ describe("following host", () => {
       expect((yield* f.service.status()).follower).toMatchObject({
         state: "waiting-for-leader",
         reason: expect.stringContaining("newer build than the last one the laptop reported"),
+        newerThanSource: input.targetSource,
       });
       expect(stageExact).not.toHaveBeenCalled();
       expect(f.install).not.toHaveBeenCalled();
@@ -2425,6 +2426,7 @@ describe("plan-managed follower targets", () => {
         expect((yield* f.service.status()).follower).toMatchObject({
           state: "waiting-for-leader",
           reason: expect.stringContaining("hold expired"),
+          newerThanSource: directive.targetSource,
         });
         expect((yield* f.service.planDirective(directive).pipe(Effect.flip)).reason).toBe(
           "conflict",

@@ -68,6 +68,8 @@ export interface DeviceStatusInput {
   readonly operationCount?: number;
   /** Fresh status shows the device running this plan's exact target source. */
   readonly runningTarget?: boolean;
+  /** The host refused the plan's older build because it already runs a newer one. */
+  readonly runsNewerBuild?: boolean;
   readonly launcherOutcomeUnconfirmed?: boolean;
   readonly setupUnconfirmed?: boolean;
   /** A closed plan still has outstanding recovery work on this device. */
@@ -228,6 +230,12 @@ function deviceSummary(input: DeviceStatusInput, resolve: MessageResolver): Stat
       tone: "success",
       headline: resolve(msg("Up to date")),
       detail: resolve(msg("Already on this build")),
+    };
+  if (input.runsNewerBuild)
+    return {
+      tone: "neutral",
+      headline: resolve(msg("Waiting")),
+      detail: resolve(msg("Already on a newer build than this plan")),
     };
   if (input.progress?.phase === "failed")
     return {

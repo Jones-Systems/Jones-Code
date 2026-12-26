@@ -307,8 +307,9 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 208, name: "ScheduledTaskMainStatus" },
           { id: 212, name: "ClaudeBillingReadings" },
           { id: 213, name: "ClaudeAccountLinks" },
-          { id: 214, name: "CodexGoalRestarts" },
-          { id: 215, name: "MessageAccountChoices" },
+          { id: 216, name: "SelfSettlementAnswers" },
+          { id: 217, name: "CodexGoalRestarts" },
+          { id: 218, name: "MessageAccountChoices" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

@@ -199,6 +199,21 @@ describe("136 workspace provenance", () => {
   );
 });
 
+describe("216 self settlement answers", () => {
+  it.effect("the age sweep over answers uses its index", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const plan = yield* sql.unsafe<{ readonly detail: string }>(
+        "EXPLAIN QUERY PLAN SELECT command_id FROM jones_self_settlement_answers WHERE recorded_at < ? ORDER BY recorded_at LIMIT 200",
+        ["2026-01-01T00:00:00.000Z"],
+      );
+      assert.isTrue(
+        plan.some((row) => row.detail.includes("jones_self_settlement_answers_by_recorded_at")),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+});
+
 describe("146 settlement origin retention", () => {
   const indexes = [
     ["jones_client_settlement_commands", "jones_client_settlement_commands_by_recorded_at"],

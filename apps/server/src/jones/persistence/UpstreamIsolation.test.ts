@@ -500,8 +500,9 @@ it.effect(
         [208, "ScheduledTaskMainStatus"],
         [212, "ClaudeBillingReadings"],
         [213, "ClaudeAccountLinks"],
-        [214, "CodexGoalRestarts"],
-        [215, "MessageAccountChoices"],
+        [216, "SelfSettlementAnswers"],
+        [217, "CodexGoalRestarts"],
+        [218, "MessageAccountChoices"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

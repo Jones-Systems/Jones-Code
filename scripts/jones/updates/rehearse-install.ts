@@ -89,8 +89,6 @@ export const UI_JOURNEYS: ReadonlyArray<{
     id: "ui-ahead-follower-in-plan",
     issue: "#1383",
     title: "renders an ahead follower in a plan as waiting",
-    knownGap:
-      'An ahead follower in an open plan reads "Didn\'t update · Download request did not start" with Retry download.',
   },
 ];
 
