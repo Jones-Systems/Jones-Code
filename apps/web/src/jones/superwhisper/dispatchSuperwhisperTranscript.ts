@@ -40,7 +40,18 @@ import type { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { acknowledgeAccountRouting } from "../accountRouting/composerAccountRouting";
 import { acknowledgeComposerSelection } from "../threadConfiguration/composerSelection";
 import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
-import { readDeliveryStep, recordDeliveryStep } from "./captureRecords";
+import {
+  readDeliveryRecord,
+  recordDeliveryStep,
+  type CaptureInsertedRange,
+} from "./captureRecords";
+import {
+  clearComposerCursor,
+  insertSuperwhisperTranscript,
+  readComposerCursor,
+  recordComposerCursor,
+  superwhisperCursorKeyForComposerTarget,
+} from "./composerCursor";
 import { deliverQuestionTranscript, isQuestionDelivery } from "./deliverQuestionTranscript";
 import { readRemovedThread } from "./finishQuestionFill";
 import { persistSuperwhisperThreadModes, prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
@@ -176,11 +187,26 @@ const appendTranscript = (draft: string, text: string) =>
  * Where a delivery's text is. After a reload the desktop repeats a delivery whose text may be in the
  * draft already, may have been sent, edited or deleted there by its owner, or may be on its way.
  */
-function locateTranscript(draft: string, delivery: SuperwhisperDeliveryPayload) {
-  const step = readDeliveryStep(delivery);
-  if (step === "waiting") return "new";
-  if (draft.trimEnd().endsWith(delivery.text.trimEnd())) return "draft";
-  return step === "drafted" ? "taken" : "sending";
+function locateTranscript(
+  draft: string,
+  delivery: SuperwhisperDeliveryPayload,
+): {
+  readonly kind: "new" | "draft" | "taken" | "sending";
+  readonly insertedRange?: CaptureInsertedRange;
+} {
+  const { step, insertedRange } = readDeliveryRecord(delivery);
+  if (step === "waiting") return { kind: "new" };
+  const expected = delivery.text.trim();
+  if (
+    insertedRange &&
+    insertedRange.start >= 0 &&
+    insertedRange.end <= draft.length &&
+    draft.slice(insertedRange.start, insertedRange.end).trim() === expected
+  ) {
+    return { kind: "draft", insertedRange };
+  }
+  if (draft.trimEnd().endsWith(delivery.text.trimEnd())) return { kind: "draft" };
+  return { kind: step === "drafted" ? "taken" : "sending" };
 }
 
 /** A message with only the transcript, sent with the settings of a draft that keeps its own text. */
@@ -285,7 +311,7 @@ async function sendTranscript(
   const stored = store.getComposerDraft(target);
   const written = stored?.prompt ?? "";
   const located = locateTranscript(written, delivery);
-  if (located === "taken") {
+  if (located.kind === "taken") {
     const [title, description] = interruptedSendText();
     toastManager.add(
       superwhisperTargetToast({
@@ -301,16 +327,30 @@ async function sendTranscript(
   }
   if (typeof target === "string") store.retainDraftThread(target);
   // What the draft holds now is the next message, so the repeated send leaves it alone.
-  const alone = located === "sending" && removed !== "archived";
-  const inDraft = located === "draft";
-  const prompt = alone || inDraft ? written : appendTranscript(written, delivery.text);
+  const alone = located.kind === "sending" && removed !== "archived";
+  const inDraft = located.kind === "draft";
+  const liveCursorKey = superwhisperCursorKeyForComposerTarget(target);
+  const originalCursorKey = superwhisperCursorKeyForComposerTarget(originalTarget);
+  const recordedCursor = alone || inDraft ? null : readComposerCursor(liveCursorKey, originalCursorKey);
+  const insertion =
+    alone || inDraft ? null : insertSuperwhisperTranscript(written, delivery.text, recordedCursor);
+  const prompt = alone || inDraft ? written : insertion!.prompt;
+  const insertedRange = inDraft ? located.insertedRange : insertion?.insertedRange;
   const existing = inDraft
-    ? written.trimEnd().slice(0, -delivery.text.trimEnd().length).trimEnd()
+    ? located.insertedRange
+      ? `${written.slice(0, located.insertedRange.start)}${written.slice(located.insertedRange.end)}`
+      : written.trimEnd().slice(0, -delivery.text.trimEnd().length).trimEnd()
     : written;
   if (!alone) {
     store.setPrompt(target, prompt);
     flushComposerDraftStorage();
-    recordDeliveryStep(delivery, "drafted");
+    recordDeliveryStep(delivery, "drafted", insertedRange ? { insertedRange } : undefined);
+    if (insertedRange) {
+      recordComposerCursor(target, prompt, {
+        start: insertedRange.end,
+        end: insertedRange.end,
+      });
+    }
   }
   const draft = alone ? transcriptAlone(stored, delivery.text) : store.getComposerDraft(target);
   if (!draft) return;
@@ -388,6 +428,8 @@ async function sendTranscript(
         removeKept?.();
         if (restored && !composerDraftContentChanged(restored, store.getComposerDraft(live))) {
           store.clearComposerContent(live);
+          clearComposerCursor(live);
+          clearComposerCursor(originalTarget);
         }
         const selectionTarget = draftId && store.getDraftSession(draftId) ? draftId : ref;
         if (submitted?.accountRouting) acknowledgeAccountRouting(selectionTarget, submitted);
@@ -444,7 +486,13 @@ async function sendTranscript(
         }
         if (alone || resolveLiveComposerDraftTarget(recoveryTarget) === null) return;
         restoreClearedComposer(recoveryTarget, submitted, snapshot);
-        recordDeliveryStep(delivery, "drafted");
+        recordDeliveryStep(delivery, "drafted", insertedRange ? { insertedRange } : undefined);
+        if (insertedRange) {
+          recordComposerCursor(recoveryTarget, submitted.prompt, {
+            start: insertedRange.end,
+            end: insertedRange.end,
+          });
+        }
         restored = store.getComposerDraft(recoveryTarget);
       };
       if (blocked()) return;
@@ -464,7 +512,11 @@ async function sendTranscript(
           useSuperwhisperStore
             .getState()
             .recordAutoSentFolder(delivery.folderId, delivery.deliveryId, createdAt);
-          if (!alone) store.clearComposerContent(target);
+          if (!alone) {
+            store.clearComposerContent(target);
+            clearComposerCursor(target);
+            clearComposerCursor(originalTarget);
+          }
           recordDeliveryStep(delivery, "sending");
           pendingSends.whenAccepted(ref.environmentId, ref.threadId, messageId, accept);
         },
@@ -508,6 +560,11 @@ async function sendTranscript(
       if (live !== null && store.getComposerDraft(live)?.prompt === prompt) {
         store.setPrompt(live, existing);
         flushComposerDraftStorage();
+        if (recordedCursor && existing.length > 0) {
+          recordComposerCursor(live, existing, recordedCursor.selection);
+        } else if (existing.length === 0) {
+          clearComposerCursor(live);
+        }
       }
     }
   }
@@ -523,7 +580,7 @@ export async function dispatchSuperwhisperTranscript(
   if (store.isDeliveryBlocked(delivery)) return;
   inFlightDeliveries.add(deliveryId);
   try {
-    if (!handledDeliveries.has(deliveryId) && readDeliveryStep(delivery) !== "handled") {
+    if (!handledDeliveries.has(deliveryId) && readDeliveryRecord(delivery).step !== "handled") {
       if (isQuestionDelivery(delivery)) await deliverQuestionTranscript(delivery, options);
       else await sendTranscript(delivery, options);
       if (store.isDeliveryBlocked(delivery)) return;

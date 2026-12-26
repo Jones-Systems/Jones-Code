@@ -12,10 +12,16 @@ import * as Schema from "effect/Schema";
  */
 export type CaptureStep = "waiting" | "drafted" | "sending" | "handled";
 
+export interface CaptureInsertedRange {
+  readonly start: number;
+  readonly end: number;
+}
+
 export interface CaptureRecord {
   readonly target: SuperwhisperTarget;
   readonly deliveryId: string | null;
   readonly step: CaptureStep;
+  readonly insertedRange?: CaptureInsertedRange;
 }
 
 type CaptureRecords = Readonly<Record<string, CaptureRecord>>;
@@ -31,11 +37,27 @@ const steps: ReadonlySet<unknown> = new Set<CaptureStep>([
   "handled",
 ]);
 
+function isInsertedRange(value: unknown): value is CaptureInsertedRange {
+  if (typeof value !== "object" || value === null) return false;
+  const { start, end } = value as Record<string, unknown>;
+  return (
+    typeof start === "number" &&
+    Number.isInteger(start) &&
+    start >= 0 &&
+    typeof end === "number" &&
+    Number.isInteger(end) &&
+    end >= start
+  );
+}
+
 function isRecord(value: unknown): value is CaptureRecord {
   if (typeof value !== "object" || value === null) return false;
-  const { target, deliveryId, step } = value as Record<string, unknown>;
+  const { target, deliveryId, step, insertedRange } = value as Record<string, unknown>;
   return (
-    isTarget(target) && (deliveryId === null || typeof deliveryId === "string") && steps.has(step)
+    isTarget(target) &&
+    (deliveryId === null || typeof deliveryId === "string") &&
+    steps.has(step) &&
+    (insertedRange === undefined || isInsertedRange(insertedRange))
   );
 }
 
@@ -63,10 +85,13 @@ function write(records: CaptureRecords) {
   }
 }
 
-function put(armId: string, { target, deliveryId, step }: CaptureRecord) {
+function put(armId: string, { target, deliveryId, step, insertedRange }: CaptureRecord) {
   // A thread's title can quote what was said in it, so no label is stored.
   const { label: _label, ...unlabelled } = target;
-  write({ ...readCaptureRecords(), [armId]: { target: unlabelled, deliveryId, step } });
+  const record: CaptureRecord = insertedRange
+    ? { target: unlabelled, deliveryId, step, insertedRange }
+    : { target: unlabelled, deliveryId, step };
+  write({ ...readCaptureRecords(), [armId]: record });
 }
 
 export function startCaptureRecord({
@@ -76,14 +101,33 @@ export function startCaptureRecord({
   if (!(armId in readCaptureRecords())) put(armId, { target, deliveryId: null, step: "waiting" });
 }
 
-export function recordDeliveryStep({ armId, deliveryId, target }: DeliveryRef, step: CaptureStep) {
-  put(armId, { target, deliveryId, step });
+export function recordDeliveryStep(
+  { armId, deliveryId, target }: DeliveryRef,
+  step: CaptureStep,
+  options?: { readonly insertedRange?: CaptureInsertedRange },
+) {
+  const existing = readCaptureRecords()[armId];
+  const insertedRange =
+    options?.insertedRange ??
+    (existing?.deliveryId === deliveryId ? existing.insertedRange : undefined);
+  put(armId, { target, deliveryId, step, ...(insertedRange ? { insertedRange } : {}) });
+}
+
+/** How far this same delivery got before, including where its text was placed in the draft. */
+export function readDeliveryRecord({ armId, deliveryId }: DeliveryRef): {
+  readonly step: CaptureStep;
+  readonly insertedRange?: CaptureInsertedRange;
+} {
+  const record = readCaptureRecords()[armId];
+  if (record?.deliveryId !== deliveryId) return { step: "waiting" };
+  return record.insertedRange
+    ? { step: record.step, insertedRange: record.insertedRange }
+    : { step: record.step };
 }
 
 /** How far this same delivery got before, also before a reload. */
-export function readDeliveryStep({ armId, deliveryId }: DeliveryRef): CaptureStep {
-  const record = readCaptureRecords()[armId];
-  return record?.deliveryId === deliveryId ? record.step : "waiting";
+export function readDeliveryStep(ref: DeliveryRef): CaptureStep {
+  return readDeliveryRecord(ref).step;
 }
 
 export function removeCaptureRecord(armId: string) {

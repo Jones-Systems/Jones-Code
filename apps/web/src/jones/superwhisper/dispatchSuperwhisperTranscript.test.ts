@@ -36,6 +36,7 @@ import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
 import { pendingSends } from "../pendingSends/store";
 import { armSuperwhisperTarget, cancelSuperwhisperArm } from "./armSuperwhisperTarget";
 import { recordDeliveryStep } from "./captureRecords";
+import { readComposerCursor, recordComposerCursor } from "./composerCursor";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
 import { chooseCuts, splitTranscript, type QuestionMark } from "./splitTranscript";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
@@ -1117,5 +1118,143 @@ describe("splitTranscript", () => {
         }
       }
     }
+  });
+});
+
+describe("remembered chat cursor delivery", () => {
+  it("inserts at the remembered cursor position, sends the full message, and clears the cursor", async () => {
+    const { store, draftId, target, threadId } = newDraft(localId);
+    const options = createOptions();
+    const initialDraft = "First paragraph.\n\nSecond paragraph.";
+    store.setPrompt(draftId, initialDraft);
+    recordComposerCursor(target, initialDraft, { start: 17, end: 17 });
+
+    const delivery = deliveryFixture(target, "cursor-middle");
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: localId,
+        input: expect.objectContaining({
+          threadId,
+          message: expect.objectContaining({
+            text: "First paragraph.\nA formatted recording.\nSecond paragraph.",
+          }),
+        }),
+      }),
+    );
+    expect(readComposerCursor(target)).toBeNull();
+  });
+
+  it("recognizes a mid-draft transcript after reload without duplicating it", async () => {
+    const { store, draftId, target } = newDraft(localId);
+    const options = createOptions();
+    const delivery = deliveryFixture(target, "cursor-reload-middle");
+    const drafted = `Before.\n${delivery.text}\nAfter.`;
+    store.setPrompt(draftId, drafted);
+    recordDeliveryStep(delivery, "drafted", {
+      insertedRange: { start: 8, end: 8 + delivery.text.length },
+    });
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          message: expect.objectContaining({ text: drafted }),
+        }),
+      }),
+    );
+    expect(localStorage.getItem("jones.superwhisper.captures.v1")).not.toContain(delivery.text);
+  });
+
+  it("treats a mid-draft transcript edited before reload as already taken", async () => {
+    const { store, draftId, target } = newDraft(localId);
+    const options = createOptions();
+    const delivery = deliveryFixture(target, "cursor-reload-edited");
+    const edited = "Before.\nOwner edited text.\nAfter.";
+    store.setPrompt(draftId, edited);
+    recordDeliveryStep(delivery, "drafted", {
+      insertedRange: { start: 8, end: 8 + delivery.text.length },
+    });
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).not.toHaveBeenCalled();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe(edited);
+    expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+  });
+
+  it("restores both the pre-insertion draft and remembered cursor if cancelled during preparation", async () => {
+    const { store, draftId, target } = newDraft(localId);
+    const options = createOptions();
+    vi.mocked(getDesktopSuperwhisperBridge).mockReturnValue(options.bridge);
+    const initialDraft = "Top line.\n\nBottom line.";
+    store.setPrompt(draftId, initialDraft);
+    recordComposerCursor(target, initialDraft, { start: 10, end: 10 });
+
+    const delivery = deliveryFixture(target, "cursor-cancel-prep");
+    const arm = { ...armFixture(target, delivery.armId), state: "delivering" } as const;
+    useSuperwhisperStore.getState().upsertArm(arm, true);
+
+    const prepGate = Promise.withResolvers<[]>();
+    vi.mocked(prepareTurnAttachments).mockReturnValueOnce(prepGate.promise);
+    const dispatching = dispatchSuperwhisperTranscript(delivery, options);
+    await vi.waitFor(() =>
+      expect(store.getComposerDraft(draftId)?.prompt).toBe(
+        `Top line.\n${delivery.text}\nBottom line.`,
+      ),
+    );
+    await cancelSuperwhisperArm(delivery.armId);
+    prepGate.resolve([]);
+    await dispatching;
+
+    expect(options.sendTurn).not.toHaveBeenCalled();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe(initialDraft);
+    expect(readComposerCursor(target)?.selection).toEqual({ start: 10, end: 10 });
+  });
+
+  it("uses the pre-promotion draft cursor when delivering to a promoted thread", async () => {
+    const { store, draftId, target, threadId } = newDraft(localId);
+    const ref = scopeThreadRef(localId, threadId);
+    const initialDraft = "Header.\n\nFooter.";
+    store.retainDraftThread(draftId);
+    recordComposerCursor(target, initialDraft, { start: 8, end: 8 });
+    store.markDraftThreadPromoting(draftId, ref);
+    store.finalizePromotedDraftThread(draftId);
+    store.setPrompt(ref, initialDraft);
+    vi.mocked(readThreadShell).mockReturnValue(
+      presentThreadShell(localId, {
+        ...makeThreadProjectionFixture().thread,
+        id: threadId,
+        projectId: projectFixture(localId).id,
+        lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+        latestRunId: null,
+        activeRunId: null,
+        itemCount: 1,
+        visibleItemCount: 1,
+        modelSelection: { instanceId: providerId, model: "gpt-5.5" },
+        status: "ready",
+        providerInstanceId: providerId,
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: null,
+        latestUserMessageAt: null,
+        hasActionableProposedPlan: false,
+      }),
+    );
+
+    const options = createOptions(ref);
+    await dispatchSuperwhisperTranscript(deliveryFixture(target, "cursor-promoted"), options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          threadId,
+          message: expect.objectContaining({
+            text: "Header.\nA formatted recording.\nFooter.",
+          }),
+        }),
+      }),
+    );
   });
 });
