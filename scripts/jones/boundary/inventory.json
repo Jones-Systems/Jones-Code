@@ -1833,6 +1833,7 @@
     "apps/web/src/bootstrap.workQueue.test.ts": "jones-owned",
     "apps/web/src/branding.ts": "accepted-shared",
     "apps/web/src/browser/HostedBrowserWebview.browser.test.tsx": "upstream-deleted",
+    "apps/web/src/bundledDev.test.ts": "accepted-shared",
     "apps/web/src/components/BranchToolbar.logic.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/BranchToolbar.logic.ts": "accepted-shared",
     "apps/web/src/components/BranchToolbar.panel.browser.test.tsx": "upstream-deleted",
