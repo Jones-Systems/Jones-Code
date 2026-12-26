@@ -5734,6 +5734,82 @@ it.effect("an unclaimed private handoff cannot be ended by an operator", () =>
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a late claimant can map the first click without resizing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      yield* invokeAs(scope, tabId)("privateSignIn");
+      const viewer = yield* browser.attachViewer({
+        ...viewerInput(tabId, true),
+        viewerSessionId: "late",
+      });
+      yield* viewer.input({ type: "takeControl" });
+      let viewport: { width: number; height: number } | undefined;
+      for (;;) {
+        const output = yield* Queue.take(viewer.output);
+        if (output._tag === "viewport") viewport = output;
+        if (output._tag !== "frame") continue;
+        output.onReceived?.();
+        yield* output.ack;
+        break;
+      }
+      expect(viewport).toMatchObject(contexts[0]!.page.viewportSize()!);
+      const x = viewport!.width / 2,
+        y = viewport!.height / 2;
+      yield* viewer.input({ type: "mouse", action: "down", button: "left", buttons: 1, x, y });
+      expect(contexts[0]!.sessions.at(-1)!.send).toHaveBeenCalledWith(
+        "Input.dispatchMouseEvent",
+        expect.objectContaining({ type: "mousePressed", x, y }),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "release restores the public title and history without requiring another navigation",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const url = "http://localhost:5173/done";
+        const { browser, tabId } = yield* openAt(url);
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
+        const { page, sessions } = contexts[0]!;
+        page.title.mockResolvedValue("Signed in");
+        for (const session of sessions) {
+          const send = session.send.getMockImplementation()!;
+          session.send.mockImplementation(async (method, input) =>
+            method === "Page.getNavigationHistory"
+              ? {
+                  currentIndex: 1,
+                  entries: [{ url: "http://localhost:5173/start" }, { url }, { url }],
+                }
+              : send(method, input),
+          );
+        }
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
+        expect(yield* sessionOf(tabId)).toMatchObject({
+          navStatus: { _tag: "Success", url, title: "Signed in" },
+          canGoBack: true,
+          canGoForward: true,
+        });
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("release keeps a private crash retryable without publishing its URL", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* openAt("http://localhost:5173/private-crash");
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
+      yield* Effect.promise(() => contexts[0]!.page.emitAsync("crash"));
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
+      const session = yield* sessionOf(tabId);
+      expect(session?.navStatus).toMatchObject({ _tag: "LoadFailed", description: "Page crashed" });
+      expect(JSON.stringify(session)).not.toContain("private-crash");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("leaves agent-requested sign-in unclaimed across passive viewer attachments", () =>
   Effect.scoped(
     Effect.gen(function* () {

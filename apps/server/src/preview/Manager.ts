@@ -90,6 +90,9 @@ export class PreviewManager extends Context.Service<
         readonly tabId: string;
         readonly privateSignIn: boolean;
         readonly navStatus?: PreviewNavStatus | undefined;
+        readonly canGoBack?: boolean;
+        readonly canGoForward?: boolean;
+        readonly isCurrent?: () => boolean;
       },
     ) => Effect.Effect<void, PreviewError>;
     readonly requestReveal: (
@@ -436,7 +439,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       input.threadId,
       input.tabId,
       Effect.fn("PreviewManager.markSessionPrivate")(function* (session) {
-        if (!session.privateSignIn && !input.privateSignIn)
+        if (input.isCurrent?.() === false || (!session.privateSignIn && !input.privateSignIn))
           return { next: session, emit: null, result: undefined };
         const { privateSignIn: _, ...rest } = session;
         const snapshot: PreviewSessionSnapshot = {
@@ -446,8 +449,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
             ? {}
             : {
                 navStatus: input.navStatus ?? { _tag: "Idle" },
-                canGoBack: false,
-                canGoForward: false,
+                canGoBack: input.canGoBack ?? false,
+                canGoForward: input.canGoForward ?? false,
               }),
           updatedAt: yield* currentIsoTimestamp,
         };

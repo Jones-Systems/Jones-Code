@@ -733,16 +733,47 @@ const make = Effect.gen(function* () {
 
   const tabs = new Map<string, ServerTab>();
   const handoff = makeTabHandoff();
-  /** Where a tab is, when its status still names a page or file that it was only heading for. */
-  const publicNavStatus = (tab: ServerTab | undefined): PreviewNavStatus | undefined => {
-    if (!tab || tab.crash) return undefined;
-    const url = tab.page.url();
-    if (url === "about:blank") return { _tag: "Idle" };
-    if (url.startsWith("chrome-error://")) return undefined;
+  // Read the page after release. A cached report can still name a private request or download.
+  const publicNavigation = async (tab: ServerTab | undefined) => {
+    const location = (): PreviewNavStatus => {
+      if (!tab) return { _tag: "Idle" };
+      const url = tab.page.url();
+      if (tab.crash || tab.loadError || url.startsWith("chrome-error://"))
+        return {
+          _tag: "LoadFailed",
+          url: "about:blank",
+          title: "",
+          code: -2,
+          description: tab.crash ? "Page crashed" : "Page failed to load",
+        };
+      if (url === "about:blank") return { _tag: "Idle" };
+      return {
+        _tag: "Success",
+        url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
+        title: "",
+      };
+    };
+    const navStatus = location();
+    if (!tab || navStatus._tag !== "Success") return { navStatus };
+    const generation = tab.navigationGeneration;
+    const [title, history] = await withinStatusDeadline(
+      Promise.all([
+        tab.page.title().catch(() => ""),
+        tab.cdp.send("Page.getNavigationHistory").catch(() => null),
+      ]),
+      () => ["", null],
+    );
+    const latest = location();
+    if (
+      generation !== tab.navigationGeneration ||
+      latest._tag !== "Success" ||
+      latest.url !== navStatus.url
+    )
+      return { navStatus: latest };
     return {
-      _tag: "Success",
-      url: ServerBrowserPage.withoutDataPayload(url).slice(0, 2048),
-      title: "",
+      navStatus: { ...navStatus, title: truncatePreviewTitle(title) },
+      canGoBack: canGoBack(history),
+      canGoForward: !!history && history.currentIndex + 1 < history.entries.length,
     };
   };
   const privacy = makePrivateSignIn<ServerTab>({
@@ -750,7 +781,9 @@ const make = Effect.gen(function* () {
     isStreamed: (tab) => tab.desktop === null,
     controllerSession: (tab) =>
       [...tab.viewers].find((viewer) => viewer.id === tab.control.controller)?.sessionId,
-    publish: (key, privateSignIn) => {
+    publish: async (key, privateSignIn): Promise<void> => {
+      const becamePrivate = privateSignIn ? undefined : privacy.watch(key);
+      const navigation = privateSignIn ? {} : await publicNavigation(tabs.get(key));
       const [threadId, tabId] = key.split("\u0000") as [string, string];
       return runPromise(
         manager
@@ -758,7 +791,8 @@ const make = Effect.gen(function* () {
             threadId: ThreadId.make(threadId),
             tabId,
             privateSignIn,
-            navStatus: privateSignIn ? undefined : publicNavStatus(tabs.get(key)),
+            ...navigation,
+            isCurrent: () => !becamePrivate?.(),
           })
           .pipe(Effect.ignore),
       );
@@ -4620,7 +4654,12 @@ const make = Effect.gen(function* () {
           if (dropped._tag === "Success")
             for (const item of dropped.value) if (item._tag === "frame") runFork(item.ack);
           void viewer.pause();
-        } else if (!streamPaused) void viewer.resume().then(() => pushStill(false));
+        } else {
+          // The initial viewport was withheld while hidden. Queue it before resuming frames.
+          const size = currentPageSize(tab) ?? tab.announcedSize;
+          if (size) viewer.push({ _tag: "viewport", ...size });
+          if (!streamPaused) void viewer.resume().then(() => pushStill(false));
+        }
       },
       sequence: new ViewerInputSequence(),
       id: NodeCrypto.randomUUID(),
