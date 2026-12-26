@@ -452,6 +452,8 @@ it.effect("lists Android devices without probing the host again once it reports 
 
     modes.splice(0);
 
+    expect((yield* host.ensureReady(() => Effect.void)).hub).toBe(ready.hub);
+    expect(modes.splice(0)).toEqual(["probe"]);
     expect(yield* androidNames).toEqual([]);
     expect(modes.splice(0)).toEqual(["probe"]);
     expect(yield* androidNames).toEqual([]);
@@ -478,6 +480,21 @@ it.effect("lists Android devices without probing the host again once it reports 
     expect(modes.splice(0)).toEqual(["probe"]);
     expect(yield* androidNames).toEqual(["Pixel_8"]);
     expect(modes.splice(0)).toEqual([""]);
+
+    // The probes changed the inventory, but the running hub is still restricted to iOS.
+    const dual = yield* host.ensureReady(() => Effect.void);
+    expect(dual.hub).not.toBe(ready.hub);
+    expect(modes.splice(0)).toEqual(["start"]);
+    expect((yield* host.ensureReady(() => Effect.void)).hub).toBe(dual.hub);
+    expect(modes).toEqual([]);
+    // The panel also refreshes correctly without a preceding tool inspection.
+    yield* host.stop;
+    androidInstalled = false;
+    const restricted = yield* host.ensureReady(() => Effect.void);
+    modes.splice(0);
+    androidInstalled = true;
+    expect((yield* host.ensureReady(() => Effect.void)).hub).not.toBe(restricted.hub);
+    expect(modes).toEqual(["probe", "start"]);
     yield* host.stop;
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
