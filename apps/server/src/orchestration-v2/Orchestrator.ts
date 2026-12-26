@@ -287,6 +287,8 @@ import {
   retiredSteer,
   restoreSteerBatchAfterProcessLoss,
   steerBatchOutcomeOpen,
+  endedTurnCancellation,
+  neverOfferedSteer,
   SteerBatchFollowUps,
   SteerBatchQueuePredecessors,
   SteerFollowUpQueuePlacement,
@@ -5480,7 +5482,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       openSteerBatches.add(effectId);
       return effectOutbox.awaitSettled(effectId).pipe(
         Effect.ensuring(Effect.sync(() => openSteerBatches.delete(effectId))),
-        Effect.andThen(threadDispatch.withLock(threadId, requeueUnreadSteers(threadId, [runId]))),
+        Effect.andThen(
+          threadDispatch
+            .withLock(threadId, requeueUnreadSteers(threadId, [runId]))
+            .pipe(Effect.retry({ times: 2 })),
+        ),
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not reconcile a settled steer batch", {
             threadId,
@@ -5601,6 +5607,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       steerReceipts.set(commandId, recorded);
       return recorded;
     });
+    const neverOffered = new Set<string>();
     const placed: SteerRecoveryCandidate[] = [];
     // Written together: a batch is known to be unread only while its first message is pending.
     const unconfirmed: Array<Parameters<typeof writeSystemEvents>[0][number]> = [];
@@ -5619,13 +5626,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         continue;
       }
       const attempts = steersByMessage.get(message.id) ?? [];
-      const latest = attempts.at(-1);
+      const promoted = attempts.at(-1);
       if (message.delegatedCompletion !== undefined) continue;
-      // Jones: the worker restores this batch, or it is looked at again once its effect settles.
-      if (steerBatchOutcomeOpen(latest, discarded) && !(yield* hasRunStop(threadId, run.id))) {
-        if (!orderedOnly) yield* requeueAfterSteerBatch(threadId, run.id, latest.id);
-        continue;
+      // Jones: an unclaimed batch returns to the queue now. Its worker may never get to it, because
+      // a failed steer blocks the later ones of its turn. A claimed one is looked at again once its
+      // effect settles, unless the worker restores it first.
+      const open =
+        steerBatchOutcomeOpen(promoted, discarded) && !(yield* hasRunStop(threadId, run.id))
+          ? promoted
+          : undefined;
+      if (open !== undefined && !neverOffered.has(open.id)) {
+        if (mode === "validate" || !(yield* effectOutbox.retireUnclaimedSteerBatch(open.id))) {
+          if (!orderedOnly) yield* requeueAfterSteerBatch(threadId, run.id, open.id);
+          continue;
+        }
+        neverOffered.add(open.id);
       }
+      const latest =
+        promoted === undefined || open === undefined
+          ? promoted
+          : {
+              ...promoted,
+              status: "cancelled" as const,
+              lastError: endedTurnCancellation,
+              completedAt: DateTime.formatIso(yield* DateTime.now),
+            };
       const systemDelivery = message.notification !== undefined;
       const lostProcess =
         recovering ||
@@ -5661,7 +5686,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         !systemDelivery &&
         item.type === "user_message" &&
         latest !== undefined &&
-        ((lostProcess && unclaimedRetiredSteer(latest)) || refused)
+        (((lostProcess || neverOfferedSteer(latest)) && unclaimedRetiredSteer(latest)) || refused)
       ) {
         const { receipt, events } = yield* readSteerReceipt(latest.commandId);
         if (

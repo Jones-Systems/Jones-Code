@@ -14,6 +14,7 @@ import {
   makeDiscardedSteerBatchStore,
   processLossCancellation,
   recordedSteerBatchRestoration,
+  endedTurnCancellation,
   restoreSteerBatchAfterProcessLoss,
   restoreSteerBatchRetry,
 } from "../jones/orchestration/SteerRecovery.ts";
@@ -299,6 +300,10 @@ export interface EffectOutboxV2Shape {
     readonly hasWitness: (claim: OrchestrationEffectV2) => boolean;
     readonly begin: (claim: OrchestrationEffectV2) => Effect.Effect<boolean, EffectOutboxError>;
   };
+  /** Jones: cancels a batch no worker has claimed. False when one has, or it already settled. */
+  readonly retireUnclaimedSteerBatch: (
+    effectId: string,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
   readonly markSteerBatchRestoration: (
     claim: OrchestrationEffectV2,
   ) => Effect.Effect<boolean, EffectOutboxError>;
@@ -1513,6 +1518,34 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effect.pipe(
             Effect.mapError(
               (cause) => new EffectOutboxError({ operation: "succeed", effectId, cause }),
+            ),
+          ),
+      ),
+      retireUnclaimedSteerBatch: Effect.fn("EffectOutbox.retireUnclaimedSteerBatch")(
+        function* (effectId) {
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const rows = yield* guardedRows(
+            sql`orchestration_v2_effect_outbox.thread_id`,
+            (allowed) => sql<{ readonly effect_id: string }>`
+              UPDATE orchestration_v2_effect_outbox
+              SET status = 'cancelled', completed_at = ${now}, updated_at = ${now},
+                last_error = ${endedTurnCancellation}
+              WHERE effect_id = ${effectId} AND effect_type = 'provider-turn.steer-batch'
+                AND status = 'pending' AND attempt_count = 0 AND lease_owner IS NULL
+                AND ${allowed}
+              RETURNING effect_id
+            `,
+          );
+          if (rows.length === 0) return false;
+          yield* PubSub.publish(completionChanges, undefined);
+          yield* service.signalCancellations([effectId]);
+          return true;
+        },
+        (effect, effectId) =>
+          effect.pipe(
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "retire-steer-batch", effectId, cause }),
             ),
           ),
       ),

@@ -2389,6 +2389,11 @@ it.effect.each(failedOffers)(
             yield* orchestrator.reconcileUnconfirmedSteer(threadId, members[0]!);
             const ended = yield* orchestrator.getThreadProjection(threadId);
             assert.isEmpty(ended.turnItems.filter(isNotice));
+            // An unclaimed batch must not depend on the worker: a failed steer can block it for good.
+            assert.deepEqual(
+              queuedRunsInDeliveryOrder(ended).map((run) => run.userMessageId),
+              unclaimed ? members : [],
+            );
           }
           const noticed = yield* until(
             (event) => event.type === "turn-item.updated" && isNotice(event.payload),

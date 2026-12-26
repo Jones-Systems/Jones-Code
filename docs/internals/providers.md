@@ -270,8 +270,9 @@ An offer that may have been taken is saved as unconfirmed and gets the same noti
 answered with an error that does not reject it, never answered, or its turn failed or was stopped
 before Claude read it. A later read or refusal still wins until the run ends. **Steer all** follows
 its first message, so a same-account restart that carries it must include every message and
-attachment. While its effect is unsettled, the end of the run leaves the batch alone: the worker
-restores it, or it is reconciled once the effect settles. Stop can interrupt the turn while the
+attachment. A batch no worker has claimed when the run ends was never offered, so it is cancelled
+and returns to the queue. A claimed one is left alone: the worker restores it, or it is reconciled
+once its effect settles. Stop can interrupt the turn while the
 worker retries saving the outcome, and Claude waits at most two seconds for that save when a turn
 ends before it reports the steers itself. For providers
 without read receipts the message already looks complete, so the outbox records this distinction

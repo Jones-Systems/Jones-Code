@@ -21,6 +21,9 @@ import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 export const processLossCancellation =
   "Cancelled because the server process ended before the effect completed.";
 
+/** No worker had claimed the steer when its turn ended, so it was never offered. */
+export const endedTurnCancellation = "Cancelled unclaimed because its turn ended.";
+
 export const restoreSteerBatchRetry = "Restore accepted steer batch: ";
 export const restoreSteerBatchAfterProcessLoss =
   restoreSteerBatchRetry + "Recovered after process loss: ";
@@ -379,9 +382,13 @@ export function retiredSteer(effect: OrchestrationEffectV2) {
   return effect.status === "cancelled" && effect.lastError === processLossCancellation;
 }
 
+export function neverOfferedSteer(effect: OrchestrationEffectV2) {
+  return effect.status === "cancelled" && effect.lastError === endedTurnCancellation;
+}
+
 export function unclaimedRetiredSteer(effect: OrchestrationEffectV2) {
   return (
-    retiredSteer(effect) &&
+    (retiredSteer(effect) || neverOfferedSteer(effect)) &&
     effect.attemptCount === 0 &&
     effect.leaseOwner === null &&
     effect.completedAt !== null &&

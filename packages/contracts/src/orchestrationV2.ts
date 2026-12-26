@@ -4309,7 +4309,7 @@ export const OrchestrationV2Command = Schema.Union([
     modelSelectionExplicit: Schema.optional(Schema.Boolean),
     /**
      * The message's `updatedAt` the edit is based on. A newer message refuses the save. Without it,
-     * the save is refused once an earlier edit changed the message's text or files.
+     * the save is refused once an edit that named its version changed the text, context or files.
      */
     basedOnUpdatedAt: Schema.optional(Schema.DateTimeUtc),
     context: Schema.optional(OrchestrationMessageContext),
