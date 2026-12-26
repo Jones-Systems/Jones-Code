@@ -1,3 +1,4 @@
+import { refusesBeforePosition } from "../../peer/PeerForwarding.ts";
 import type { LinkedDelegatedSendResult } from "./SendProof.ts";
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -26,20 +27,19 @@ export const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
   probeSuccess = false,
   acceptedSend?: LinkedDelegatedSendResult,
 ) {
-  const incomplete = new OrchestratorMcpFailure({
-    code: "orchestration_error",
-    message:
-      "The linked environment returned incomplete task text; reconciliation remains pending.",
-  });
   if (acceptedSend?.replyItemId === null) return undefined;
-  let reply: OrchestratorMcpThreadTimelineItem | undefined;
+  const newest =
+    acceptedSend === undefined
+      ? yield* readNewestFirst(readThread, threadId, runId, failed)
+      : undefined;
+  let reply = newest?.reply;
   let error: OrchestratorMcpThreadTimelineItem | undefined;
   // Position 0 contains the launch prompt; a cursorless linked read starts at the newest page.
   let afterPosition = 0;
-  let run: OrchestratorMcpThreadRun | undefined;
+  let run = newest?.run;
   let remainingItems = 0;
   let tailProbed = false;
-  while (true) {
+  while (newest?.complete !== true) {
     const read = yield* readThread(
       acceptedSend === undefined
         ? {
@@ -148,4 +148,70 @@ export const lastReply = Effect.fn("RemoteDelegation.lastReply")(function* (
   if (acceptedSend !== undefined)
     return withExecutedModelNote(text, acceptedSend.model, acceptedSend.executedModel);
   return run === undefined ? text : withExecutedModelNote(text, run.model, run.executedModel);
+});
+
+const incomplete = new OrchestratorMcpFailure({
+  code: "orchestration_error",
+  message: "The linked environment returned incomplete task text; reconciliation remains pending.",
+});
+
+/**
+ * Pages back until `runId`'s final item is certain. A failed run's error outranks a reply wherever
+ * it sits, so without one the whole thread is read. Pages share one item to prove nothing moved
+ * between them; otherwise, or from a peer that only reads forward, the result is not `complete`.
+ */
+const readNewestFirst = Effect.fnUntraced(function* (
+  readThread: (
+    input: Omit<OrchestratorMcpThreadReadInput, "environmentId">,
+  ) => Effect.Effect<OrchestratorMcpThreadReadResult, OrchestratorMcpFailure>,
+  threadId: ThreadId,
+  runId: RunId,
+  failed: boolean,
+) {
+  let run: OrchestratorMcpThreadRun | undefined;
+  let reply: OrchestratorMcpThreadTimelineItem | undefined;
+  let oldest: OrchestratorMcpThreadTimelineItem | undefined;
+  const forward = () => ({ complete: false, run, reply: undefined });
+  while (true) {
+    const read: OrchestratorMcpThreadReadResult | undefined = yield* readThread({
+      threadId,
+      view: failed ? "activity" : "messages",
+      limit: 100,
+      runLimit: run === undefined ? 50 : 1,
+      // Older pages only locate the item; its text is then read on its own.
+      maxCharsPerItem: oldest === undefined ? 20_000 : 1,
+      beforePosition: oldest === undefined ? Number.MAX_SAFE_INTEGER : oldest.position + 1,
+    }).pipe(Effect.catchIf(refusesBeforePosition, () => Effect.undefined));
+    if (read === undefined) return forward();
+    if (read.thread.threadId !== threadId) return yield* incomplete;
+    run ??= read.recentRuns.find((candidate) => candidate.runId === runId);
+    if (oldest === undefined) {
+      // Nothing is newer than the newest page, so this peer ignored the cursor.
+      if (read.hasMore) return forward();
+    } else {
+      const meeting = read.items.at(-1);
+      if (
+        meeting?.itemId !== oldest.itemId ||
+        meeting.sourceThreadId !== oldest.sourceThreadId ||
+        meeting.position !== oldest.position
+      )
+        return forward();
+    }
+    const last = (type: OrchestratorMcpThreadTimelineItem["type"]) =>
+      read.items.findLast((item) => item.type === type && item.runId === runId);
+    const error = failed ? last("error") : undefined;
+    reply ??= last("assistant_message");
+    if (error !== undefined || (!failed && reply !== undefined))
+      return { complete: true, run, reply: error ?? reply };
+    if (read.earlierPosition === undefined || read.earlierPosition === null)
+      return { complete: true, run, reply };
+    const first: OrchestratorMcpThreadTimelineItem | undefined = read.items[0];
+    if (
+      first === undefined ||
+      first.position !== read.earlierPosition ||
+      (oldest !== undefined && first.position >= oldest.position)
+    )
+      return forward();
+    oldest = first;
+  }
 });

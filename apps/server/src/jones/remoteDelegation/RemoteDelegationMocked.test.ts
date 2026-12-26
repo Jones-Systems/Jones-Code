@@ -89,7 +89,7 @@ import {
   seedParent,
   delegateToBox,
   taskResult,
-  captureThreadReads,
+  captureOlderBoxReads,
 } from "./RemoteDelegationHarness.testkit.ts";
 
 it.effect("a task delegated to the box wakes the laptop's parent when it ends there", () =>
@@ -1332,7 +1332,7 @@ it.effect.each([
   "interrupted",
 ] as const)("reads a successful task with an aligned tail probe (%s)", (scenario) =>
   Effect.gen(function* () {
-    const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
+    const { reads, fetch } = captureOlderBoxReads(yield* FetchHttpClient.Fetch);
     return yield* Effect.scoped(
       Effect.gen(function* () {
         const thread = yield* makeBoxThread;

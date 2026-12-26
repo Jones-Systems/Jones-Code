@@ -1,11 +1,13 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "~/index.css";
 
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Profiler, useSyncExternalStore } from "react";
+import * as Effect from "effect/Effect";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
@@ -14,9 +16,14 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppSidebarLayout } from "../../components/AppSidebarLayout";
 import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
 import { useComposerDraftStore } from "../../composerDraftStore";
-import { ThreadUpdatesHeldContext, useHoldableAtomValue } from "../../state/threadUpdateHold";
+import {
+  pausableAtom,
+  ThreadUpdatesHeldContext,
+  useHoldableAtomValue,
+  usePausedWhileHeld,
+} from "../../state/threadUpdateHold";
 import { useThreadPopoutStore, type ThreadPopout } from "../../threadPopoutStore";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { useReportFocusRightPanel } from "../focusMode/FocusModeLayoutContext";
 import { FocusShell } from "../focusMode/FocusShell";
 import {
@@ -27,6 +34,12 @@ import { setActiveFocusArrangement, useFocusModeSessionStore } from "../focusMod
 import type { FocusModeLayoutPreference } from "../focusMode/resolveFocusLayout";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
 import { MAIN_RIGHT_INSET_PROPERTY } from "../focusMode/mainWorkspaceInsets";
+import {
+  CATCH_UP_AFTER_MS,
+  HELD_CHECKS_PAUSE_DELAY_MS,
+  useCheckoutCatchUp,
+} from "./heldPaneChecks";
+import { PopoutThreadBody, type usePopoutThreadController } from "./PopoutThreadPane";
 import { POPOUT_SLOTS_STORAGE_KEY, usePopoutSlotStore } from "./popoutSlotStore";
 import { threadSlot } from "./popoutSlots";
 import { usePopoutThreadDetailsStore } from "./popoutThreadDetails";
@@ -51,6 +64,15 @@ const harness = vi.hoisted(() => {
   };
 });
 
+// The held-pane suite's own chat, shown only for its environment.
+const held = vi.hoisted(() => ({
+  environmentId: "held-env",
+  polls: 0,
+  open: 0,
+  refreshes: [] as unknown[],
+  Chat: (() => null) as () => React.ReactNode,
+}));
+
 // The thread list is its own feature; the sidebar chrome around it is real.
 vi.mock("../../components/Sidebar", () => ({
   default: () => <div data-testid="thread-list" />,
@@ -71,27 +93,48 @@ vi.mock("../../hooks/useShownThreadRouteTarget", async () => {
 
 // Every thread but `ghost` has a shell; `ghost` is known to the server as deleted. Only
 // `thread-a` belongs to a loaded project.
-vi.mock("../../state/entities", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  useQuietThreadShell: (ref: { threadId: string } | null) =>
-    ref === null || ref.threadId === "ghost"
-      ? null
-      : {
-          title: `Title ${ref.threadId}`,
-          deletedAt: null,
-          projectId: ref.threadId === "thread-a" ? "project-a" : null,
-        },
-  useProject: (ref: { environmentId: string; projectId: string } | null) =>
-    ref?.projectId === "project-a"
-      ? {
-          environmentId: ref.environmentId,
-          workspaceRoot: "/repo/project-a",
-          title: "Project Alpha",
-          faviconPath: null,
-          projectIcon: { kind: "emoji", emoji: "A" },
-        }
-      : null,
-}));
+vi.mock("../../state/entities", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../state/entities")>();
+  return {
+    ...original,
+    useThreadStatus: (...args: Parameters<typeof original.useThreadStatus>) => {
+      const status = original.useThreadStatus(...args);
+      return args[0]?.environmentId === held.environmentId ? "live" : status;
+    },
+    useQuietThreadShell: (ref: { threadId: string } | null) =>
+      ref === null || ref.threadId === "ghost"
+        ? null
+        : {
+            title: `Title ${ref.threadId}`,
+            deletedAt: null,
+            projectId: ref.threadId === "thread-a" ? "project-a" : null,
+          },
+    useProject: (ref: { environmentId: string; projectId: string } | null) =>
+      ref?.projectId === "project-a"
+        ? {
+            environmentId: ref.environmentId,
+            workspaceRoot: "/repo/project-a",
+            title: "Project Alpha",
+            faviconPath: null,
+            projectIcon: { kind: "emoji", emoji: "A" },
+          }
+        : null,
+  };
+});
+vi.mock("../../state/vcs", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../state/vcs")>();
+  return {
+    ...original,
+    vcsEnvironment: {
+      ...original.vcsEnvironment,
+      refreshStatus: {
+        label: "test:refresh-status",
+        run: (_registry: unknown, input: unknown) =>
+          Effect.sync(() => void held.refreshes.push(input)),
+      },
+    },
+  };
+});
 vi.mock("../../state/shell", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useEnvironmentShellStatus: () => "live",
@@ -201,7 +244,10 @@ vi.mock("../../components/ChatView", async () => {
       </section>
     );
   }
-  return { default: ChatViewStub };
+  return {
+    default: (props: Parameters<typeof ChatViewStub>[0]) =>
+      props.environmentId === held.environmentId ? <held.Chat /> : <ChatViewStub {...props} />,
+  };
 });
 
 import ChatView from "../../components/ChatView";
@@ -930,5 +976,259 @@ describe("transcript update hold", () => {
 
     await act(() => registry.set(text, "side thread update"));
     await expect.element(value).toHaveTextContent("side thread update");
+  });
+});
+
+const POLL_MS = 1_000;
+
+const threadRef = scopeThreadRef(
+  EnvironmentId.make(held.environmentId),
+  ThreadId.make("pane-thread"),
+);
+
+// Stands in for the Git status, repository and local server subscriptions of the real chat.
+const checkAtom = Atom.make((get) => {
+  held.open += 1;
+  const timer = setInterval(() => get.setSelf(++held.polls), POLL_MS);
+  get.addFinalizer(() => {
+    held.open -= 1;
+    clearInterval(timer);
+  });
+  return ++held.polls;
+});
+
+held.Chat = function Chat() {
+  const value = useAtomValue(usePausedWhileHeld(checkAtom, threadRef));
+  // Two readers of one checkout share its catch-up.
+  useCheckoutCatchUp(threadRef.environmentId, "/repo", threadRef);
+  useCheckoutCatchUp(threadRef.environmentId, "/repo", threadRef);
+  return (
+    <>
+      <p data-testid="check">{value}</p>
+      <textarea aria-label="Draft" />
+    </>
+  );
+};
+
+type Shell = Partial<NonNullable<ReturnType<typeof usePopoutThreadController>["shell"]>>;
+const running = { runtime: { status: "running" }, hasPendingApprovals: false } as unknown as Shell;
+
+function Pane(props: { readonly shell: Shell }) {
+  const controller = {
+    shell: props.shell,
+    live: true,
+    renderState: "ready",
+    panel: {},
+    mountDetails: () => undefined,
+  } as unknown as ReturnType<typeof usePopoutThreadController>;
+  return (
+    <PopoutThreadBody
+      slot="left"
+      threadRef={threadRef}
+      controller={controller}
+      drop={{ dropThread: () => undefined, dropWorkstream: () => undefined } as never}
+    />
+  );
+}
+
+async function openPane(shell: Shell) {
+  Object.assign(held, { polls: 0, open: 0, refreshes: [] });
+  const registry = AtomRegistry.make();
+  onTestFinished(() => registry.dispose());
+  const ui = (next: Shell) => (
+    <RegistryContext.Provider value={registry}>
+      <button type="button">Elsewhere</button>
+      <Pane shell={next} />
+    </RegistryContext.Provider>
+  );
+  const screen = await render(ui(shell), { router: "/" });
+  return Object.assign(screen, { update: (next: Shell) => screen.rerender(ui(next)) });
+}
+
+const pollsOver = async (ms: number) => {
+  const before = held.polls;
+  await act(() => vi.advanceTimersByTimeAsync(ms));
+  return held.polls - before;
+};
+
+async function waitUntilPaused() {
+  expect(await pollsOver(HELD_CHECKS_PAUSE_DELAY_MS - 1)).toBeGreaterThan(0);
+  expect(held.open).toBe(1);
+  await pollsOver(1);
+  expect(held.open).toBe(0);
+}
+
+/** Browser actions advance the fake clock while they settle, so the hold may already have begun. */
+async function waitUntilPausedAfterAction() {
+  expect(held.open).toBe(1);
+  await pollsOver(HELD_CHECKS_PAUSE_DELAY_MS);
+  expect(held.open).toBe(0);
+}
+
+describe("a held pane's background checks", () => {
+  it("stop while nobody attends to it, and resume with one refresh on hover", async () => {
+    using _timers = fakeTimers();
+    await using screen = await openPane(running);
+    expect(held.open).toBe(1);
+    await waitUntilPaused();
+    expect(await pollsOver(CATCH_UP_AFTER_MS)).toBe(0);
+    expect(held.refreshes).toEqual([]);
+
+    const before = held.polls;
+    await userEvent.hover(screen.getByTestId("check"));
+    await expect.poll(() => held.open).toBe(1);
+    // It read at once, before any poll interval passed.
+    expect(held.polls).toBe(before + 1);
+    await expect.element(screen.getByTestId("check")).toHaveTextContent(String(before + 1));
+    expect(held.refreshes).toEqual([
+      { environmentId: held.environmentId, input: { cwd: "/repo", omitResult: true } },
+    ]);
+    expect(await pollsOver(HELD_CHECKS_PAUSE_DELAY_MS * 2)).toBe(20);
+
+    // A short pause resubscribes without another refresh.
+    await userEvent.hover(screen.getByRole("button", { name: "Elsewhere" }));
+    await waitUntilPausedAfterAction();
+    await userEvent.hover(screen.getByTestId("check"));
+    await expect.poll(() => held.open).toBe(1);
+    expect(held.refreshes).toHaveLength(1);
+  });
+
+  it("resume on focus and keep the unsent draft", async () => {
+    using _timers = fakeTimers();
+    await using screen = await openPane(running);
+    const draft = screen.getByRole("textbox", { name: "Draft" });
+    await userEvent.fill(draft, "not sent yet");
+    await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+    await waitUntilPausedAfterAction();
+    await expect.element(draft).toHaveValue("not sent yet");
+
+    await act(() => (draft.element() as HTMLTextAreaElement).focus());
+    await expect.poll(() => held.open).toBe(1);
+    await expect.element(draft).toHaveValue("not sent yet");
+  });
+
+  it.each([
+    ["an approval", { ...running, hasPendingApprovals: true }],
+    ["a question", { ...running, hasPendingUserInput: true }],
+    ["a finished turn", { ...running, runtime: { status: "idle" } } as unknown as Shell],
+  ])("resume for %s without a hover", async (_name, next) => {
+    using _timers = fakeTimers();
+    await using screen = await openPane(running);
+    await waitUntilPaused();
+    await screen.update(next);
+    expect(held.open).toBe(1);
+    expect(await pollsOver(HELD_CHECKS_PAUSE_DELAY_MS * 2)).toBe(20);
+  });
+});
+
+const INTERVAL_MS = 30_000;
+
+/** A check that counts its polls, and polls only while something reads it. */
+function polledCheck(options: { readonly loadsAfterMs?: number } = {}) {
+  const counts = { polls: 0, subscriptions: 0, open: 0 };
+  const source = Atom.make<AsyncResult.AsyncResult<number>>((get) => {
+    counts.subscriptions += 1;
+    counts.open += 1;
+    const poll = () => {
+      counts.polls += 1;
+      get.setSelf(AsyncResult.success(counts.polls, { waiting: true }));
+    };
+    const first = setTimeout(poll, options.loadsAfterMs ?? 0);
+    const interval = setInterval(poll, INTERVAL_MS);
+    get.addFinalizer(() => {
+      counts.open -= 1;
+      clearTimeout(first);
+      clearInterval(interval);
+    });
+    return AsyncResult.initial(true);
+  });
+  return { counts, source };
+}
+
+function checkReader(source: Atom.Atom<AsyncResult.AsyncResult<number>>) {
+  const registry = AtomRegistry.make();
+  onTestFinished(() => registry.dispose());
+  const paused = Atom.make<string | null>(null);
+  registry.mount(paused);
+  const atom = pausableAtom(paused, "thread", source);
+  const shown: Array<number | null> = [];
+  registry.subscribe(atom, (result) => shown.push(AsyncResult.getOrElse(result, () => null)), {
+    immediate: true,
+  });
+  return {
+    registry,
+    shown,
+    value: () => AsyncResult.getOrElse(registry.get(atom), () => null),
+    pause: (threadKey: string | null) => registry.set(paused, threadKey),
+  };
+}
+
+describe("a pausable check", () => {
+  it("stops polling while paused and reads again at once after", async () => {
+    using _timers = fakeTimers();
+    const { counts, source } = polledCheck();
+    const { pause, value, shown } = checkReader(source);
+    vi.advanceTimersByTime(INTERVAL_MS * 20);
+    expect(counts).toEqual({ polls: 21, subscriptions: 1, open: 1 });
+
+    pause("thread");
+    // The registry drops an unread check in its own task.
+    await expect.poll(() => counts.open).toBe(0);
+    vi.advanceTimersByTime(INTERVAL_MS * 20);
+    expect(counts).toEqual({ polls: 21, subscriptions: 1, open: 0 });
+    expect(value()).toBe(21);
+
+    pause(null);
+    vi.advanceTimersByTime(0);
+    expect(counts).toEqual({ polls: 22, subscriptions: 2, open: 1 });
+    expect(value()).toBe(22);
+    // Never blank in between.
+    expect(shown.slice(1)).not.toContain(null);
+
+    vi.advanceTimersByTime(INTERVAL_MS);
+    expect(value()).toBe(23);
+    pause("thread");
+    await expect.poll(() => counts.open).toBe(0);
+    vi.advanceTimersByTime(INTERVAL_MS * 5);
+    expect(counts).toEqual({ polls: 23, subscriptions: 2, open: 0 });
+  });
+
+  it("loads a check that opens paused, then pauses it", async () => {
+    using _timers = fakeTimers();
+    const { counts, source } = polledCheck({ loadsAfterMs: 500 });
+    const { pause, value } = checkReader(source);
+    pause("thread");
+    expect(value()).toBeNull();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(value()).toBe(1);
+    await expect.poll(() => counts.open).toBe(0);
+    vi.advanceTimersByTime(INTERVAL_MS * 10);
+    expect(counts).toEqual({ polls: 1, subscriptions: 1, open: 0 });
+  });
+
+  it("leaves the check running for another reader, and catches up from it", () => {
+    using _timers = fakeTimers();
+    const { counts, source } = polledCheck();
+    const { pause, registry, value } = checkReader(source);
+    vi.advanceTimersByTime(0);
+    const stopMainChat = registry.mount(source);
+    pause("thread");
+    vi.advanceTimersByTime(INTERVAL_MS * 3);
+    expect(counts).toEqual({ polls: 4, subscriptions: 1, open: 1 });
+    expect(value()).toBe(1);
+
+    pause(null);
+    expect(value()).toBe(4);
+    stopMainChat();
+    expect(counts.open).toBe(1);
+  });
+
+  it("does not pause another thread's checks", () => {
+    using _timers = fakeTimers();
+    const { counts, source } = polledCheck();
+    const { pause } = checkReader(source);
+    pause("side-chat");
+    vi.advanceTimersByTime(INTERVAL_MS * 3);
+    expect(counts).toEqual({ polls: 4, subscriptions: 1, open: 1 });
   });
 });
