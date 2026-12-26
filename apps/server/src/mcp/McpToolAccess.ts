@@ -328,13 +328,19 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
-  options?: { readonly allowUnattachedConversation?: true },
+  options?: {
+    readonly allowUnattachedConversation?: true;
+    /** A mixed batch must also respect the link fence for changes outside its threads. */
+    readonly sharedWrite?: (params: P) => string | undefined;
+  },
 ) => {
   const callerCheck = options?.allowUnattachedConversation ? writingCallerBase : writingCaller;
   return declare(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* callerCheck;
+        const sharedWrite = options?.sharedWrite?.(params);
+        if (sharedWrite !== undefined) yield* assertNotLinked(caller, sharedWrite);
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads

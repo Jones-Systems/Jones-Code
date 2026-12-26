@@ -152,10 +152,12 @@
         "packages/contracts/src/jones/uiVariations.test.ts",
         "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
         "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "apps/desktop/src/jones/uiVariations/selection.test.ts",
+        "scripts/jones/publish-ui-variation.test.ts",
         "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx"
       ],
       "commands": [
-        "vp test run packages/contracts/src/jones/uiVariations.test.ts apps/server/src/jones/uiVariations/UiVariationsService.test.ts apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "vp test run packages/contracts/src/jones/uiVariations.test.ts apps/server/src/jones/uiVariations/UiVariationsService.test.ts apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts apps/desktop/src/jones/uiVariations/selection.test.ts scripts/jones/publish-ui-variation.test.ts",
         "vp run --filter @t3tools/web test src/jones/uiVariations/UiVariations.browser.test.tsx",
         "vp run --filter @t3tools/contracts typecheck",
         "vp run --filter t3 typecheck",
@@ -1981,6 +1983,12 @@
     {
       "id": "jones-sidebar-profiles",
       "tests": [
+        "apps/server/src/cli/thread.test.ts",
+        "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
         "packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts",
         "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/workstreams/autoRoute/WorkstreamAutoRoute.test.ts",
@@ -1997,6 +2005,7 @@
       "commands": [
         "vp test run packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts apps/server/src/jones/workstreams/personal/service.test.ts apps/server/src/jones/workstreams/autoRoute/WorkstreamAutoRoute.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts",
         "vp test run --root apps/web --config vite.config.ts --project unit src/jones/environmentFilters/environmentFilters.test.ts src/hooks/useHandleNewThread.test.ts",
+        "vp test run apps/server/src/cli/thread.test.ts apps/server/src/cli/deferredImports.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts apps/server/src/provider/AgentContextBudget.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx src/jones/navigation/threadJumpPolicy.browser.test.tsx src/components/HistorySwipeNavigation.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },

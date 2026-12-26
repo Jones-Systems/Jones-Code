@@ -152,6 +152,46 @@ describe("UiVariationsSettingsSection", () => {
     expect(openFolder).toHaveBeenCalledTimes(1);
   });
 
+  it("offers the newer disk build even when Settings opens after a background publish", async () => {
+    const entry = {
+      id: "compact",
+      name: "Compact Composer",
+      description: "Tighter spacing in the composer.",
+      directory: "/example/ui-variations/compact",
+      createdAt: "2026-12-14T01:00:00.000Z",
+      updatedAt: "2026-12-14T02:00:00.000Z",
+      branch: null,
+      commit: null,
+      source: null,
+    };
+    let loaded = entry.createdAt;
+    const select = vi.fn(async () => {
+      loaded = entry.updatedAt;
+    });
+    using _bridge = installDesktopBridge({
+      uiVariations: {
+        list: async () => ({
+          variationsDir: "/example/ui-variations",
+          activeCustomFrontend: entry.directory,
+          activeVariationId: entry.id,
+          activeVariationUpdatedAt: loaded,
+          variations: [entry],
+        }),
+        select,
+        onChange: () => () => {},
+      },
+    } as unknown as DesktopBridge);
+    await using screen = await render(<UiVariationsSettingsSection />);
+    const row = screen.getByRole("button", { name: /^Compact Composer/ });
+    const dot = screen.getByRole("status", { name: "Updated since last viewed" });
+    await expect.element(dot).toBeVisible();
+    await expect.element(row).toBeEnabled();
+    await row.click();
+    expect(select).toHaveBeenCalledWith(entry.id);
+    await expect.element(dot).not.toBeInTheDocument();
+    await expect.element(row).toBeDisabled();
+  });
+
   it("shows a helpful fallback and custom frontend picker on older desktop hosts", async () => {
     const chooseCustomFrontend = vi.fn(async () => {});
     using _bridge = installDesktopBridge({
