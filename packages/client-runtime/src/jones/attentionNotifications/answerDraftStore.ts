@@ -24,6 +24,10 @@ interface DraftVersion {
   readonly writer: string;
 }
 
+// An item without members uses the null key. Keep clocks for unchecked members too,
+// since their IDs disappear from the selection when the user unticks them.
+type SelectionVersions = ReadonlyMap<string, ReadonlyMap<string | null, DraftVersion>>;
+
 export interface AnswerDraftEntry extends DraftVersion {
   /** Structured-cloned across windows alongside the editing lease. Never persisted. */
   readonly guardDraft?: GuardDraft;
@@ -32,7 +36,7 @@ export interface AnswerDraftEntry extends DraftVersion {
   /** The surface that last claimed editing. A pop-out stays until it is explicitly docked back. */
   readonly lease: AnswerSurface;
   /** The draft key includes the hold revision. Only an explicit edit advances its field's clock. */
-  readonly selectionVersion?: DraftVersion;
+  readonly selectionVersions?: SelectionVersions;
   readonly noteVersion?: DraftVersion;
   readonly leaseVersion?: DraftVersion;
 }
@@ -110,6 +114,17 @@ function isVersion(value: unknown): value is DraftVersion {
   );
 }
 
+function isSelectionVersions(value: unknown): value is SelectionVersions {
+  if (!(value instanceof Map)) return false;
+  for (const [item, versions] of value) {
+    if (typeof item !== "string" || !(versions instanceof Map)) return false;
+    for (const [member, version] of versions) {
+      if ((member !== null && typeof member !== "string") || !isVersion(version)) return false;
+    }
+  }
+  return true;
+}
+
 function isEntry(value: unknown): value is AnswerDraftEntry {
   return (
     isRecord(value) &&
@@ -119,7 +134,7 @@ function isEntry(value: unknown): value is AnswerDraftEntry {
         (value.guardDraft.selection === undefined || value.guardDraft.selection instanceof Map) &&
         (value.guardDraft.note === undefined ||
           (typeof value.guardDraft.note === "string" && value.guardDraft.note.length <= 4000)))) &&
-    (value.selectionVersion === undefined || isVersion(value.selectionVersion)) &&
+    (value.selectionVersions === undefined || isSelectionVersions(value.selectionVersions)) &&
     (value.noteVersion === undefined || isVersion(value.noteVersion)) &&
     (value.leaseVersion === undefined || isVersion(value.leaseVersion)) &&
     typeof value.questionIndex === "number" &&
@@ -156,25 +171,91 @@ function supersedes(incoming: DraftVersion, current: DraftVersion | undefined): 
   return incoming.writer > current.writer;
 }
 
+function stampSelection(
+  entry: AnswerDraftEntry,
+  initial: DestructiveSelection | undefined,
+  selection: DestructiveSelection,
+  stamp: DraftVersion,
+): SelectionVersions {
+  const previous = entry.guardDraft?.selection ?? initial;
+  const versions = new Map(entry.selectionVersions);
+  for (const [item, selected] of selection) {
+    const before = previous?.get(item);
+    if (before === selected) continue;
+    if (typeof selected === "boolean") {
+      if (selected !== (before ?? true)) versions.set(item, new Map([[null, stamp]]));
+      continue;
+    }
+    const members = new Map(versions.get(item));
+    const prior = before instanceof Set ? before : selected;
+    for (const member of new Set([...prior, ...selected])) {
+      if (prior.has(member) !== selected.has(member)) members.set(member, stamp);
+    }
+    versions.set(item, members);
+  }
+  return versions;
+}
+
+function mergeSelection(base: AnswerDraftEntry, other: AnswerDraftEntry): AnswerDraftEntry {
+  const incoming = other.guardDraft?.selection;
+  if (!incoming || !other.selectionVersions) return base;
+  const current = base.guardDraft?.selection;
+  if (!current) {
+    return {
+      ...base,
+      guardDraft: { ...base.guardDraft, selection: incoming },
+      selectionVersions: other.selectionVersions,
+    };
+  }
+  const selection = new Map(current);
+  const versions = new Map(base.selectionVersions);
+  let changed = false;
+  for (const [item, selected] of incoming) {
+    const edits = other.selectionVersions.get(item);
+    const existing = current.get(item);
+    const prior = versions.get(item);
+    if (typeof selected === "boolean") {
+      const stamp = edits?.get(null);
+      if (!stamp || !supersedes(stamp, prior?.get(null))) continue;
+      selection.set(item, selected);
+      versions.set(item, new Map([[null, stamp]]));
+      changed = true;
+      continue;
+    }
+    if (!(selected instanceof Set)) continue;
+    const members = new Set<string>(existing instanceof Set ? existing : []);
+    // Two initial snapshots supplied without hold defaults may disagree. An
+    // unchecked member stays off until a window explicitly checks it again.
+    for (const member of members) {
+      if (!prior?.has(member) && !edits?.has(member) && !selected.has(member)) {
+        members.delete(member);
+        changed = true;
+      }
+    }
+    const next = new Map(prior);
+    for (const [member, stamp] of edits ?? []) {
+      if (member === null || !supersedes(stamp, prior?.get(member))) continue;
+      if (selected.has(member)) members.add(member);
+      else members.delete(member);
+      next.set(member, stamp);
+      changed = true;
+    }
+    selection.set(item, members);
+    versions.set(item, next);
+  }
+  return changed
+    ? { ...base, guardDraft: { ...base.guardDraft, selection }, selectionVersions: versions }
+    : base;
+}
+
 // A delayed put or hello snapshot can lose the entry tie while carrying the newest
 // deselection. Keep the maximum entry clock for the next write, but merge independent edits.
 function mergeEntry(current: AnswerDraftEntry | undefined, incoming: AnswerDraftEntry) {
   if (!current) return incoming;
   const [base, other] = supersedes(incoming, current) ? [incoming, current] : [current, incoming];
-  let merged = base;
+  let merged = mergeSelection(base, other);
   if (other.leaseVersion && supersedes(other.leaseVersion, base.leaseVersion)) {
     merged = { ...merged, lease: other.lease, leaseVersion: other.leaseVersion };
-  }
-  if (
-    other.guardDraft?.selection !== undefined &&
-    other.selectionVersion &&
-    supersedes(other.selectionVersion, base.selectionVersion)
-  ) {
-    merged = {
-      ...merged,
-      guardDraft: { ...merged.guardDraft, selection: other.guardDraft.selection },
-      selectionVersion: other.selectionVersion,
-    };
   }
   if (
     other.guardDraft?.note !== undefined &&
@@ -201,7 +282,8 @@ export type LocalAnswerDraft = Pick<AnswerDraftEntry, "answers" | "questionIndex
 
 export interface AnswerDraftStore {
   get(key: string): AnswerDraftEntry | undefined;
-  setGuardDraft(key: string, draft: GuardDraft): void;
+  /** Supply the hold defaults on first edit so untouched checkboxes don't acquire a clock. */
+  setGuardDraft(key: string, draft: GuardDraft, initialSelection?: DestructiveSelection): void;
   /** Replaces one question's draft. */
   setAnswer(key: string, questionId: string, answer: AnswerDraftQuestion): void;
   /** Replaces every question's draft at once, for adopting an existing draft store's contents. */
@@ -324,11 +406,13 @@ export function createAnswerDraftStore(
 
   return {
     get: (key) => entries.get(key),
-    setGuardDraft: (key, patch) =>
+    setGuardDraft: (key, patch, initialSelection) =>
       write(key, (entry, stamp) => ({
         ...entry,
         guardDraft: { ...entry.guardDraft, ...patch },
-        ...(patch.selection === undefined ? {} : { selectionVersion: stamp }),
+        ...(patch.selection === undefined
+          ? {}
+          : { selectionVersions: stampSelection(entry, initialSelection, patch.selection, stamp) }),
         ...(patch.note === undefined ? {} : { noteVersion: stamp }),
       })),
     setAnswer: (key, questionId, answer) =>

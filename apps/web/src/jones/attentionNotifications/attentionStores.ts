@@ -40,7 +40,7 @@ export function useGuardDraft(batch: DestructiveBatchView, key: string | undefin
   );
   const update = (patch: Partial<typeof initial>) => {
     if (key === undefined) setLocal((current) => ({ ...current, ...patch }));
-    else store.setGuardDraft(key, patch);
+    else store.setGuardDraft(key, patch, initial.selection);
   };
   return {
     selection: saved?.selection ?? initial.selection,

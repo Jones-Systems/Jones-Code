@@ -145,6 +145,76 @@ describe("answer draft store", () => {
   });
 
   describe("across windows", () => {
+    it("keeps concurrent item and member deselections through delayed puts and joining snapshots", () => {
+      const bus = createBus();
+      const a = createAnswerDraftStore({ windowId: "a", createChannel: bus.create });
+      const b = createAnswerDraftStore({ windowId: "b", createChannel: bus.create });
+      const key = "env-1::guard:thread-1:hold:1";
+      const initial = new Map<string, boolean | ReadonlySet<string>>([
+        ["caches", true],
+        ["logs", true],
+        ["worktrees", new Set(["one", "two", "three"])],
+      ]);
+      // Neither window has saved a draft yet. Each first edit includes untouched defaults.
+      bus.pause();
+      a.setGuardDraft(key, { selection: new Map(initial).set("caches", false) }, initial);
+      b.setGuardDraft(key, { selection: new Map(initial).set("logs", false) }, initial);
+      bus.flush();
+      const both = new Map(initial).set("caches", false).set("logs", false);
+      for (const store of [a, b]) expect(store.get(key)?.guardDraft?.selection).toEqual(both);
+
+      bus.pause();
+      a.setGuardDraft(key, {
+        selection: new Map(both).set("worktrees", new Set(["two", "three"])),
+      });
+      b.setGuardDraft(key, {
+        selection: new Map(both).set("worktrees", new Set(["one", "three"])),
+      });
+      const joined = createAnswerDraftStore({ windowId: "c", createChannel: bus.create });
+      const merged = new Map(both).set("worktrees", new Set(["three"]));
+      expect(joined.get(key)?.guardDraft?.selection).toEqual(merged);
+      bus.flush();
+      for (const store of [a, b]) expect(store.get(key)?.guardDraft?.selection).toEqual(merged);
+
+      // A deliberate recheck wins even when another window sends a later edit to a different member.
+      bus.pause();
+      a.setGuardDraft(key, {
+        selection: new Map(merged).set("worktrees", new Set(["one", "three"])),
+      });
+      b.setGuardDraft(key, { selection: new Map(merged).set("worktrees", new Set()) });
+      b.claimLease(key, "popout");
+      bus.flush();
+      const rechecked = new Map(both).set("worktrees", new Set(["one"]));
+      for (const store of [a, b, joined]) {
+        expect(store.get(key)?.guardDraft?.selection).toEqual(rechecked);
+        expect(store.get(key)?.lease).toBe("popout");
+        store.dispose();
+      }
+    });
+
+    it("merges first member edits only within their hold revision, including an opt-in member", () => {
+      const bus = createBus();
+      const a = createAnswerDraftStore({ windowId: "a", createChannel: bus.create });
+      const b = createAnswerDraftStore({ windowId: "b", createChannel: bus.create });
+      const draft = (...members: string[]) => ({
+        selection: new Map([["group", new Set(members)]]),
+      });
+      const first = "env-1::guard:thread-1:hold:1";
+      const second = "env-1::guard:thread-1:hold:2";
+      bus.pause();
+      a.setGuardDraft(first, draft("two"));
+      b.setGuardDraft(first, draft("one"));
+      const initial = draft("one", "two").selection;
+      a.setGuardDraft(second, draft("one", "two", "opt-in"), initial);
+      b.setGuardDraft(second, draft("one"), initial);
+      bus.flush();
+      for (const store of [a, b]) {
+        expect(store.get(first)?.guardDraft).toEqual(draft());
+        expect(store.get(second)?.guardDraft).toEqual(draft("one", "opt-in"));
+        store.dispose();
+      }
+    });
+
     it("merges delayed guard edits independently of pop-out and dock leases, including snapshots", () => {
       const bus = createBus();
       const a = createAnswerDraftStore({ windowId: "a", createChannel: bus.create });
