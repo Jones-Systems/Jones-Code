@@ -43,7 +43,12 @@ a bullet note and details. Show that list in chat with `showInChat`. The
 shows the note. Use **Open in side panel** to read the details, filter, and switch
 the [panel](../../apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx)
 to **By section** and **All** for reordering. Check the item in chat and verify the
-panel and Thread Details progress agree. Delete the synthetic list when finished.
+panel and Thread Details progress agree. While editing **Details** under **By status**,
+change the item's status from another client. Save the draft and check that the
+other client's status survives. Open a second list with the same item ID from
+its chat card and verify it has its own details. If a reconnect loses support
+for **Needs you** or **Details**, check that **Add** stays disabled until support
+returns or the draft uses only supported fields. Delete the synthetic lists when finished.
 
 Known shared consumers:
 

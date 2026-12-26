@@ -17,7 +17,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
-import { ThreadChecklistService } from "./ThreadChecklistService.ts";
+import { legacyChecklistStatus, ThreadChecklistService } from "./ThreadChecklistService.ts";
 
 // Project only at the RPC boundary. Legacy clients see owner requests as unfinished work.
 const checklistForClient =
@@ -29,7 +29,7 @@ const checklistForClient =
           ...list,
           items: list.items.map(({ details: _details, ...item }) => ({
             ...item,
-            status: item.status === "needs_you" ? "open" : item.status,
+            status: legacyChecklistStatus(item.status),
           })),
         };
 
@@ -72,7 +72,9 @@ export const threadChecklistRpcHandlers = Effect.fn("threadChecklistRpcHandlers"
     [THREAD_CHECKLIST_RPC_METHODS.upsert]: (input: ThreadChecklistUpsertInput) =>
       service?.upsert(input).pipe(Effect.map(checklistForClient(input))) ?? unavailable,
     [THREAD_CHECKLIST_RPC_METHODS.addItem]: (input: ThreadChecklistAddItemInput) =>
-      service?.addItem(input).pipe(Effect.map(checklistForClient(input))) ?? unavailable,
+      service
+        ?.addItem(input, { legacyUndo: !input.acceptsEnhancedChecklist })
+        .pipe(Effect.map(checklistForClient(input))) ?? unavailable,
     [THREAD_CHECKLIST_RPC_METHODS.updateItem]: (input: ThreadChecklistUpdateItemInput) =>
       service?.updateItem(input).pipe(Effect.map(checklistForClient(input))) ?? unavailable,
     [THREAD_CHECKLIST_RPC_METHODS.removeItem]: (input: ThreadChecklistRemoveItemInput) =>

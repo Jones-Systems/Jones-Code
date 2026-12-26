@@ -149,8 +149,11 @@ export function ChecklistNotes({ text }: { readonly text: string }) {
     lines: Array<{ text: string; lineNumber: number }>;
     start: number;
   }> = [];
-  for (const [index, line] of text.split(/\r?\n/).entries()) {
-    const match = /^\s*[-*•]\s+(.+)/.exec(line);
+  for (const [index, line] of text
+    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+    .split("\n")
+    .entries()) {
+    const match = /^\s*[-*•]\s+(.+)$/.exec(line);
     const bullet = match !== null;
     const last = blocks.at(-1);
     const value = { text: match?.[1] ?? line, lineNumber: index };

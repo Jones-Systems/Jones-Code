@@ -421,6 +421,131 @@ describe("ThreadChecklist web components", () => {
     expect(screen.getByRole("button", { name: "Details", exact: true }).all()).toHaveLength(0);
   });
 
+  it("isolates edits when a chat card selects another checklist with the same item ID", async () => {
+    const onUpdateItem = vi.fn(async () => true);
+    const lists = ["First", "Second"].map((name) =>
+      makeChecklist(name, name, [
+        { ...makeItem("shared", name, "open", null, 0), details: name + " details" },
+      ]),
+    );
+    const panel = (selectedChecklistId: string) => (
+      <ThreadChecklistPanelView
+        state={viewState(lists)}
+        callbacks={noopCallbacks({ onUpdateItem })}
+        selectedChecklistId={selectedChecklistId}
+        onSelectChecklist={() => {}}
+      />
+    );
+    await using screen = await render(panel("First"));
+    const edit = screen.getByRole("button", { name: "Edit item" });
+    const details = screen.getByRole("textbox", { name: "Details" });
+    await edit.click();
+    await userEvent.fill(details, "First draft");
+    await screen.rerender(panel("Second"));
+    expect(details.all()).toHaveLength(0);
+    await edit.click();
+    await expect.element(details).toHaveValue("Second details");
+    await userEvent.fill(details, "Second draft");
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    expect(onUpdateItem).toHaveBeenCalledExactlyOnceWith({
+      checklistId: "Second",
+      itemId: "shared",
+      details: "Second draft",
+    });
+  });
+
+  it("keeps the draft and original baseline when a live update moves an edit between status groups", async () => {
+    const onUpdateItem = vi.fn(async () => true);
+    const panel = (item: ThreadChecklistItem) => (
+      <ThreadChecklistPanelView
+        state={viewState([
+          makeChecklist("qa", "QA", [item, makeItem("b", "Next", "open", null, 1)]),
+        ])}
+        callbacks={noopCallbacks({ onUpdateItem })}
+        selectedChecklistId={null}
+        onSelectChecklist={() => {}}
+      />
+    );
+    const item = { ...makeItem("a", "Review", "open", null, 0), details: "Initial" };
+    await using screen = await render(panel(item));
+    await screen.getByRole("button", { name: "To do 2" }).click();
+    await screen.getByRole("button", { name: "Edit item" }).first().click();
+    const details = screen.getByRole("textbox", { name: "Details" });
+    await userEvent.fill(details, "Local draft");
+    await screen.rerender(panel({ ...item, status: "waiting", note: "Agent update" }));
+    await expect.element(details).toHaveValue("Local draft");
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    expect(onUpdateItem).toHaveBeenCalledExactlyOnceWith({
+      checklistId: "qa",
+      itemId: "a",
+      details: "Local draft",
+    });
+  });
+
+  it("blocks a pending addition after capability loss until restored or explicitly simplified", async () => {
+    const onAddItem = vi.fn(async () => true);
+    const panel = (enhancedSupported: boolean) => (
+      <ThreadChecklistPanelView
+        state={viewState([], { enhancedSupported })}
+        callbacks={noopCallbacks({ onAddItem })}
+        selectedChecklistId={null}
+        onSelectChecklist={() => {}}
+      />
+    );
+    await using screen = await render(panel(true));
+    const text = screen.getByTestId("thread-checklist-add-input");
+    const submit = screen.getByTestId("thread-checklist-add-submit");
+    const details = screen.getByRole("textbox", { name: "Details" });
+    await userEvent.fill(text, "Decide");
+    await screen.getByRole("button", { name: "Section, status, and note options" }).click();
+    await screen.getByRole("button", { name: "Needs you", exact: true }).click();
+    await screen.rerender(panel(false));
+    await expect.element(submit).toBeDisabled();
+    submit.element().closest("form")!.requestSubmit();
+    expect(onAddItem).not.toHaveBeenCalled();
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent(
+        "This server doesn’t support Needs you. Reconnect or choose another status in item options.",
+      );
+    await screen.rerender(panel(true));
+    await expect
+      .element(screen.getByRole("button", { name: "Needs you", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await userEvent.fill(details, "Plan B");
+    await screen.rerender(panel(false));
+    await screen.getByRole("button", { name: "To do", exact: true }).click();
+    await expect.element(submit).toBeDisabled();
+    await expect.element(details).toHaveValue("Plan B");
+    await expect
+      .element(screen.getByRole("alert"))
+      .toHaveTextContent(
+        "This server doesn’t support Details. Reconnect or clear Details in item options.",
+      );
+    expect(onAddItem).not.toHaveBeenCalled();
+    await userEvent.fill(details, "");
+    await submit.click();
+    expect(onAddItem).toHaveBeenCalledExactlyOnceWith({
+      checklistId: null,
+      text: "Decide",
+      status: "open",
+    });
+  });
+
+  it("preserves every line of pasted bullets with mixed line separators", async () => {
+    const note = "- Alpha\r- Bravo\u2028* Charlie\u2029• Delta\r\nPlain\rEnd";
+    const list = makeChecklist("default", "Notes", [makeItem("a", "Read", "open", null, 0, note)]);
+    await using screen = await render(<PanelHarness initial={[list]} />);
+    const row = screen.container.querySelector("[data-checklist-item-id]")!;
+    expect(Array.from(row.querySelectorAll("ul > li"), (line) => line.textContent)).toEqual([
+      "Alpha",
+      "Bravo",
+      "Charlie",
+      "Delta",
+    ]);
+    expect(row.querySelector("p")?.textContent).toBe("Plain\nEnd");
+  });
+
   it("retains grouping, bullets and completed disclosure with older servers while hiding unsupported inputs", async () => {
     const list = makeChecklist(
       "default",

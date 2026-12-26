@@ -437,6 +437,108 @@ describe("ThreadChecklistService", () => {
       }).pipe(Effect.provide(makeSqliteHarness())),
   );
 
+  it.effect("restores owner requests and completed details on legacy Remove and Undo", () =>
+    Effect.gen(function* () {
+      const handlers = yield* threadChecklistRpcHandlers();
+      const threadId = ThreadId.make("thread-undo");
+      yield* seedThread(threadId);
+      const enhanced = { threadId, acceptsEnhancedChecklist: true };
+      const items = [
+        {
+          id: "a",
+          text: "Choose",
+          status: "needs_you",
+          section: "Plan",
+          note: "Today",
+          details: "A or B",
+        },
+        { id: "b", text: "Check", status: "done", details: "Log" },
+        { id: "c", text: "Ship", status: "done", details: "Receipt" },
+      ] as const;
+      yield* handlers[THREAD_CHECKLIST_RPC_METHODS.create]({
+        ...enhanced,
+        checklistId: "primary",
+        title: "Tasks",
+        items,
+      });
+      const legacy = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.get]({ threadId });
+      for (const item of legacy.checklist!.items) {
+        yield* handlers[THREAD_CHECKLIST_RPC_METHODS.removeItem]({ threadId, itemId: item.id });
+      }
+      for (const { id, text, status, section, note, position } of legacy.checklist!.items) {
+        const reply = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.addItem]({
+          threadId,
+          checklistId: "primary",
+          id,
+          text,
+          status,
+          section,
+          note,
+          position,
+        });
+        assert.isUndefined(reply.items.at(-1)?.details);
+        assert.strictEqual(reply.items.at(-1)?.status, status);
+      }
+      const restored = yield* handlers[THREAD_CHECKLIST_RPC_METHODS.get](enhanced);
+      assert.deepStrictEqual(
+        restored.checklist!.items.map(({ id, status, details }) => ({ id, status, details })),
+        items.map(({ id, status, details }) => ({ id, status, details })),
+      );
+    }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
+  it.effect("limits legacy recovery to a recent matching removal on the same list", () =>
+    Effect.gen(function* () {
+      const handlers = yield* threadChecklistRpcHandlers();
+      const service = yield* ThreadChecklistService.ThreadChecklistService;
+      const threadId = ThreadId.make("thread-undo-scope");
+      yield* seedThread(threadId);
+      const add = handlers[THREAD_CHECKLIST_RPC_METHODS.addItem];
+      const remove = handlers[THREAD_CHECKLIST_RPC_METHODS.removeItem];
+      const draft = {
+        threadId,
+        id: "a",
+        text: "Review",
+        status: "open",
+        note: "Today",
+        section: "QA",
+      } as const;
+      const original = {
+        ...draft,
+        status: "needs_you",
+        details: "Private",
+        acceptsEnhancedChecklist: true,
+      } as const;
+      const target = { threadId, itemId: "a" };
+      yield* add(original);
+      yield* remove(target);
+      yield* add({ ...draft, checklistId: "other" });
+      assert.isNull((yield* service.get(threadId, "other"))!.items[0]!.details);
+      yield* add(draft);
+      assert.strictEqual((yield* service.get(threadId))!.items[0]!.details, "Private");
+      yield* remove(target);
+      for (const change of [
+        { text: "Another" },
+        { note: null },
+        { section: "Other" },
+        { status: "waiting" },
+        { acceptsEnhancedChecklist: true },
+      ] as const) {
+        yield* add({ ...draft, ...change });
+        assert.isNull((yield* service.get(threadId))!.items[0]!.details);
+        yield* remove(target);
+        yield* add(draft);
+        assert.strictEqual((yield* service.get(threadId))!.items[0]!.status, "open");
+        yield* remove(target);
+        yield* add(original);
+        yield* remove(target);
+      }
+      yield* TestClock.adjust("5 minutes");
+      yield* add(draft);
+      assert.isNull((yield* service.get(threadId))!.items[0]!.details);
+    }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
   it.effect("returns storage_unavailable from RPC handlers when service is absent", () =>
     Effect.gen(function* () {
       const handlers = yield* threadChecklistRpcHandlers();

@@ -308,6 +308,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 212, name: "ClaudeBillingReadings" },
           { id: 213, name: "ClaudeAccountLinks" },
           { id: 216, name: "SelfSettlementAnswers" },
+          { id: 217, name: "ThreadChecklistDetails" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);
