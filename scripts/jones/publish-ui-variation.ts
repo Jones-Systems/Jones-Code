@@ -5,6 +5,13 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import {
+  fullCommit,
+  InvalidBundle,
+  inspectBundle,
+  readManifest,
+} from "../../apps/desktop/src/jones/uiVariations/bundle.ts";
+
 const VARIATION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 type Command =
@@ -19,11 +26,12 @@ type Command =
       readonly variationsDir?: string | undefined;
       readonly branch?: string | undefined;
       readonly commit?: string | undefined;
+      readonly anchorCommit?: string | undefined;
       readonly sourceLabel?: string | undefined;
       readonly includeMaps: boolean;
     }
   | {
-      readonly kind: "remove";
+      readonly kind: "remove" | "rollback";
       readonly id: string;
       readonly home?: string | undefined;
       readonly variationsDir?: string | undefined;
@@ -33,7 +41,8 @@ function usage(): never {
   console.error(
     [
       "Usage:",
-      "  node scripts/jones/publish-ui-variation.ts --source <distDir> --id <slug> --name <displayName> [--description <text>] [--branch <branch>] [--commit <sha>] [--source-label <label>] [--created-at <iso>] [--home <baseDir> | --variations-dir <dir>] [--include-maps]",
+      "  node scripts/jones/publish-ui-variation.ts --source <distDir> --id <slug> --name <displayName> [--description <text>] [--branch <branch>] [--commit <source-sha>] [--anchor-commit <installed-sha>] [--source-label <label>] [--created-at <iso>] [--home <baseDir> | --variations-dir <dir>] [--include-maps]",
+      "  node scripts/jones/publish-ui-variation.ts --rollback <slug> [--home <baseDir> | --variations-dir <dir>]",
       "  node scripts/jones/publish-ui-variation.ts --remove <slug> [--home <baseDir> | --variations-dir <dir>]",
     ].join("\n"),
   );
@@ -66,10 +75,13 @@ function parseArgs(argv: readonly string[]): Command {
   }
 
   const removeId = values.get("remove")?.trim();
-  if (removeId) {
+  const rollbackId = values.get("rollback")?.trim();
+  if (removeId && rollbackId) usage();
+  const existingId = removeId || rollbackId;
+  if (existingId) {
     return {
-      kind: "remove",
-      id: validateId(removeId),
+      kind: removeId ? "remove" : "rollback",
+      id: validateId(existingId),
       home: values.get("home")?.trim(),
       variationsDir: values.get("variations-dir")?.trim(),
     };
@@ -80,6 +92,13 @@ function parseArgs(argv: readonly string[]): Command {
   const name = values.get("name")?.trim();
   if (!source || !id || !name) usage();
 
+  const anchorCommit = values.get("anchor-commit")?.trim().toLowerCase();
+  const commit = values.get("commit")?.trim();
+  if (
+    anchorCommit !== undefined &&
+    (!fullCommit.test(anchorCommit) || !commit || !/^[a-f0-9]{7,40}$/i.test(commit))
+  )
+    usage();
   return {
     kind: "publish",
     source: NodePath.resolve(source),
@@ -90,7 +109,8 @@ function parseArgs(argv: readonly string[]): Command {
     home: values.get("home")?.trim(),
     variationsDir: values.get("variations-dir")?.trim(),
     branch: values.get("branch")?.trim(),
-    commit: values.get("commit")?.trim(),
+    commit,
+    anchorCommit,
     sourceLabel: values.get("source-label")?.trim(),
     includeMaps,
   };
@@ -114,133 +134,135 @@ function resolveVariationsRoot(options: {
         );
 }
 
-function isWithinRoot(root: string, candidate: string): boolean {
-  const prefix = root.endsWith(NodePath.sep) ? root : `${root}${NodePath.sep}`;
-  return candidate.startsWith(prefix);
-}
-
-function readExistingCreatedAt(targetDir: string): string | undefined {
-  const manifestPath = NodePath.join(targetDir, "variation.json");
-  if (!NodeFS.existsSync(manifestPath)) return undefined;
-  try {
-    const parsed = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8")) as {
-      createdAt?: unknown;
-    };
-    if (
-      typeof parsed.createdAt === "string" &&
-      parsed.createdAt.trim().length > 0 &&
-      Number.isFinite(Date.parse(parsed.createdAt))
-    ) {
-      return parsed.createdAt.trim();
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
-function copyTree(src: string, dest: string, includeMaps: boolean): number {
-  let fileCount = 0;
-  NodeFS.mkdirSync(dest, { recursive: true });
-  for (const entry of NodeFS.readdirSync(src, { withFileTypes: true })) {
-    if (!includeMaps && entry.isFile() && entry.name.endsWith(".map")) continue;
-    const srcPath = NodePath.join(src, entry.name);
-    const destPath = NodePath.join(dest, entry.name);
-    if (entry.isDirectory()) {
-      fileCount += copyTree(srcPath, destPath, includeMaps);
-    } else if (entry.isFile()) {
-      NodeFS.copyFileSync(srcPath, destPath);
-      fileCount += 1;
-    }
-  }
-  return fileCount;
-}
-
 const command = parseArgs(process.argv.slice(2));
 const variationsRoot = resolveVariationsRoot(command);
 
-if (command.kind === "remove") {
-  const targetDir = NodePath.join(variationsRoot, command.id);
-  if (!NodeFS.existsSync(variationsRoot) || !NodeFS.existsSync(targetDir)) {
-    console.log(JSON.stringify({ status: "not_found", id: command.id, targetDir }));
-    process.exit(0);
-  }
-  const resolvedRoot = NodeFS.realpathSync(variationsRoot);
-  const resolvedTarget = NodeFS.realpathSync(targetDir);
-  if (resolvedTarget === resolvedRoot || !isWithinRoot(resolvedRoot, resolvedTarget)) {
-    console.error(`Refusing to remove path outside ${resolvedRoot}: ${resolvedTarget}`);
-    process.exit(1);
-  }
-  NodeFS.rmSync(resolvedTarget, { recursive: true, force: true });
-  console.log(JSON.stringify({ status: "removed", id: command.id, targetDir: resolvedTarget }));
-  process.exit(0);
-}
-
-const indexPath = NodePath.join(command.source, "index.html");
-if (!NodeFS.existsSync(indexPath) || !NodeFS.statSync(indexPath).isFile()) {
-  console.error(`Source directory must contain index.html: ${command.source}`);
-  process.exit(1);
-}
-
-NodeFS.mkdirSync(variationsRoot, { recursive: true });
 const targetDir = NodePath.join(variationsRoot, command.id);
-const stagingDir = NodePath.join(
-  variationsRoot,
-  `.staging-${command.id}-${process.pid}-${Date.now()}`,
-);
-const backupDir = NodePath.join(
-  variationsRoot,
-  `.backup-${command.id}-${process.pid}-${Date.now()}`,
-);
+const previous = NodePath.join(variationsRoot, `.previous-${command.id}`);
+const lock = NodePath.join(variationsRoot, `.publishing-${command.id}`);
 
-try {
-  const fileCount = copyTree(command.source, stagingDir, command.includeMaps);
-  const nowIso = new Date().toISOString();
-  const createdAt = command.createdAt ?? readExistingCreatedAt(targetDir) ?? nowIso;
-  const metadata = {
-    name: command.name,
-    ...(command.description ? { description: command.description } : {}),
-    createdAt,
-    updatedAt: nowIso,
-    ...(command.branch ? { branch: command.branch } : {}),
-    ...(command.commit ? { commit: command.commit } : {}),
-    ...(command.sourceLabel ? { source: command.sourceLabel } : {}),
-  };
-  NodeFS.writeFileSync(
-    NodePath.join(stagingDir, "variation.json"),
-    `${JSON.stringify(metadata, null, 2)}\n`,
-    "utf8",
-  );
+function hasDirectory(directory: string): boolean {
+  const stat = NodeFS.lstatSync(directory, { throwIfNoEntry: false });
+  if (stat && !stat.isDirectory()) throw new Error(`Expected a directory at ${directory}`);
+  return !!stat;
+}
 
-  const hadExisting = NodeFS.existsSync(targetDir);
-  if (hadExisting) {
-    NodeFS.renameSync(targetDir, backupDir);
+async function verify(directory: string) {
+  const manifest = await readManifest(directory);
+  const assets = NodeFS.existsSync(NodePath.join(directory, "index.html"))
+    ? directory
+    : NodePath.join(directory, "dist");
+  await inspectBundle(assets, manifest);
+  return { manifest, assets };
+}
+
+async function run(command: Command) {
+  const exists = hasDirectory(targetDir);
+  const retained = hasDirectory(previous);
+  if (command.kind === "remove") {
+    if (exists) NodeFS.rmSync(targetDir, { recursive: true });
+    if (retained) NodeFS.rmSync(previous, { recursive: true });
+    console.log(
+      JSON.stringify({
+        status: exists || retained ? "removed" : "not_found",
+        id: command.id,
+        targetDir,
+      }),
+    );
+    return;
   }
+  const staging = NodePath.join(lock, "staging");
+  const displaced = NodePath.join(lock, "displaced");
+  const nowIso = new Date().toISOString();
+  // Filesystem errors such as a permissions failure do not establish corruption.
+  const current = exists
+    ? await verify(targetDir).catch((error: unknown) => {
+        if (
+          error instanceof InvalidBundle ||
+          error instanceof SyntaxError ||
+          (error instanceof Error && "code" in error && error.code === "ENOENT")
+        )
+          return null;
+        throw error;
+      })
+    : null;
+  const createdAt = current?.manifest.createdAt;
+  if (command.kind === "rollback" && !retained) throw new Error("No previous build");
+  const rollback = command.kind === "rollback" ? await verify(previous) : undefined;
+  const metadata =
+    command.kind === "publish"
+      ? {
+          name: command.name,
+          description: command.description || undefined,
+          createdAt:
+            command.createdAt ??
+            (typeof createdAt === "string" && Number.isFinite(Date.parse(createdAt))
+              ? createdAt
+              : nowIso),
+          updatedAt: nowIso,
+          branch: command.branch || undefined,
+          commit: command.commit || undefined,
+          sourceCommit: command.commit || undefined,
+          anchorCommit: command.anchorCommit,
+          source: command.sourceLabel || undefined,
+        }
+      : { ...rollback?.manifest, updatedAt: nowIso };
+  const source = command.kind === "publish" ? command.source : rollback?.assets;
+  if (!source) throw new Error("No previous build");
+  const relative = NodePath.relative(NodeFS.realpathSync(source), NodeFS.realpathSync(lock));
+  if (!relative || (!relative.startsWith(".." + NodePath.sep) && !NodePath.isAbsolute(relative)))
+    throw new Error("Source contains the publishing directory");
+  NodeFS.mkdirSync(staging);
+  const { bundleSha256, fileCount } = await inspectBundle(
+    source,
+    metadata,
+    staging,
+    command.kind !== "publish" || command.includeMaps,
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(staging, "variation.json"),
+    JSON.stringify({ ...metadata, bundleSha256 }, null, 2) + "\n",
+  );
+  // Never rotate a damaged current build over the last intact one. Keep the displaced
+  // directory until the new target and, when needed, the rollback slot are both in place.
+  const older = NodePath.join(lock, "older");
+  if (exists) NodeFS.renameSync(targetDir, displaced);
   try {
-    NodeFS.renameSync(stagingDir, targetDir);
-  } catch (error) {
-    if (hadExisting && NodeFS.existsSync(backupDir) && !NodeFS.existsSync(targetDir)) {
-      NodeFS.renameSync(backupDir, targetDir);
+    NodeFS.renameSync(staging, targetDir);
+    if (current) {
+      if (retained) NodeFS.renameSync(previous, older);
+      NodeFS.renameSync(displaced, previous);
     }
+  } catch (error) {
+    if (NodeFS.existsSync(older)) NodeFS.renameSync(older, previous);
+    if (!NodeFS.existsSync(staging)) NodeFS.renameSync(targetDir, staging);
+    if (exists) NodeFS.renameSync(displaced, targetDir);
     throw error;
   }
-  if (hadExisting && NodeFS.existsSync(backupDir)) {
-    NodeFS.rmSync(backupDir, { recursive: true, force: true });
-  }
-
   console.log(
     JSON.stringify({
-      status: "published",
+      ...metadata,
+      status: rollback ? "rolled_back" : "published",
       id: command.id,
-      name: command.name,
       targetDir,
-      createdAt,
-      updatedAt: nowIso,
       fileCount,
     }),
   );
+}
+
+NodeFS.mkdirSync(variationsRoot, { recursive: true });
+NodeFS.mkdirSync(lock);
+let committed = false;
+try {
+  await run(command);
+  committed = true;
 } finally {
-  if (NodeFS.existsSync(stagingDir)) {
-    NodeFS.rmSync(stagingDir, { recursive: true, force: true });
+  // A failed recovery may leave the only copy in this directory. Preserve it for inspection.
+  if (
+    committed ||
+    (!NodeFS.existsSync(NodePath.join(lock, "older")) &&
+      !NodeFS.existsSync(NodePath.join(lock, "displaced")))
+  ) {
+    NodeFS.rmSync(lock, { recursive: true });
   }
 }

@@ -13,12 +13,20 @@ import { msg } from "gt-i18n";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import { openDevFrontend, type ProxySource } from "../electron/FrontendServer.ts";
 import { m } from "../i18n/messages.ts";
+import { openVariation } from "../jones/uiVariations/selection.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
+import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 type Selection = DesktopAppSettings.CustomFrontend;
 type FrontendInput = { readonly server: string } | { readonly directory: string };
-export type CustomFrontendSource = Required<ProxySource> | { readonly assetDirectory: string };
+export type CustomFrontendSource =
+  | Required<ProxySource>
+  | {
+      readonly assetDirectory: string;
+      readonly variationDirectory?: string;
+      readonly variationUpdatedAt?: string | null;
+    };
 
 export class DesktopCustomFrontend extends Context.Service<
   DesktopCustomFrontend,
@@ -35,6 +43,7 @@ export class DesktopCustomFrontend extends Context.Service<
 >()("@t3tools/desktop/app/DesktopCustomFrontend") {}
 
 const make = Effect.gen(function* () {
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -56,9 +65,15 @@ const make = Effect.gen(function* () {
     ).pipe(Effect.asVoid);
 
   const openDirectory = Effect.fn("desktop.customFrontend.openDirectory")(
-    function* (directory: string) {
+    function* (input: Extract<Selection, { directory: string }>) {
+      const { directory } = input;
       if (!path.isAbsolute(directory)) return;
       const assetDirectory = yield* fileSystem.realPath(directory);
+      const variation = yield* openVariation(environment, fileSystem, path, {
+        ...input,
+        directory: assetDirectory,
+      });
+      if (variation !== undefined) return variation ?? undefined;
       const index = path.join(assetDirectory, "index.html");
       // Every build rewrites index.html; reads never touch it. Windows reports NTFS
       // last-access updates as changes, so other files' events alone mean nothing.
@@ -110,9 +125,7 @@ const make = Effect.gen(function* () {
   type Opened = NonNullable<Effect.Success<ReturnType<typeof open>>>;
   // Untraced: both branches are traced operations of their own.
   const open = Effect.fnUntraced(function* (input: FrontendInput | Selection) {
-    return "server" in input
-      ? yield* openDevFrontend(input)
-      : yield* openDirectory(input.directory);
+    return "server" in input ? yield* openDevFrontend(input) : yield* openDirectory(input);
   });
 
   // A restarted Vite gets a new instance id. Until the same checkout answers again,
@@ -138,6 +151,7 @@ const make = Effect.gen(function* () {
   });
 
   const activate = Effect.fn("desktop.customFrontend.activate")(function* (opened: Opened) {
+    if (current && "variationDirectory" in current) yield* FiberHandle.clear(watcher);
     current = opened.source;
     yield* FiberHandle.run(watcher, follow(opened));
   });
@@ -146,14 +160,22 @@ const make = Effect.gen(function* () {
     const saved = (yield* settings.get).customFrontend;
     if (!saved) return;
     const next = yield* open(saved);
-    if (!next) return;
-    // A saved directory must still resolve to the path approved by the user.
-    if (
-      "directory" in saved &&
-      "assetDirectory" in next.source &&
-      saved.directory !== next.source.assetDirectory
-    )
+    if (!next) {
+      if ("directory" in saved && saved.variationAppCommit)
+        yield* settings.setCustomFrontend(null).pipe(Effect.ignore);
       return;
+    }
+    // A saved directory must still resolve to the path approved by the user.
+    const selection: Selection = next.selection;
+    if ("directory" in saved && "directory" in selection) {
+      if (saved.directory !== selection.directory) {
+        yield* next.cancel;
+        return;
+      }
+      if (!saved.variationAppCommit && selection.variationAppCommit) {
+        yield* settings.setCustomFrontend(selection).pipe(Effect.ignore);
+      }
+    }
     yield* activate(next);
     // The window may already have loaded the bundle while the saved server answered.
     yield* reload;
