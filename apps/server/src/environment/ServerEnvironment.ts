@@ -268,6 +268,7 @@ export const make = Effect.gen(function* () {
       supportsAttentionInbox: true,
       supportsThreadChecklists: true,
       supportsMultipleThreadChecklists: true,
+      supportsEnhancedThreadChecklists: true,
       supportsIngressProvenance: true,
       supportsMessageIngressProvenance: true,
       workstreamsPersonal: { version: 1 },

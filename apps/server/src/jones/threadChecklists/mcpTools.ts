@@ -4,6 +4,7 @@ import {
   THREAD_CHECKLIST_MAX_CHECKLISTS,
   THREAD_CHECKLIST_MAX_ITEMS,
   type ThreadChecklist,
+  ThreadChecklistDetails,
   ThreadChecklistError,
   ThreadChecklistId,
   type ThreadChecklistItemDraft,
@@ -43,6 +44,7 @@ const ThreadChecklistMcpItemUpdate = Schema.Struct({
   checked: Schema.optionalKey(Schema.Boolean),
   section: Schema.optionalKey(Schema.NullOr(ThreadChecklistSection)),
   note: Schema.optionalKey(Schema.NullOr(ThreadChecklistNote)),
+  details: Schema.optionalKey(Schema.NullOr(ThreadChecklistDetails)),
 });
 
 const ThreadChecklistMcpUpdateInput = Schema.Struct({
@@ -81,7 +83,7 @@ const ThreadChecklistMcpUpdateInput = Schema.Struct({
 
 const readTool = Tool.make("t3_thread_checklist_read", {
   description:
-    "Read the persistent checklists attached to the current thread (or a specified local threadId; outside clients must pass threadId). A thread can hold several named checklists. Returns the checklist named by checklistId (default: the thread's primary, first checklist) with items, sections, statuses (open, done, waiting, blocked), notes, revision and progress, or null when the thread has none, plus 'checklists', an index of every checklist on the thread. showInChat: true also shows that checklist in the chat as a live, interactive card synced with the side panel.",
+    "Read a persistent checklist and the thread’s checklist index. Defaults to the current thread and primary list. Outside callers must pass local threadId. Select by checklistId. Returns items (open, needs_you, waiting, blocked, done), sections, notes, details, revision and progress, or null if absent. showInChat displays a live card.",
   parameters: ThreadChecklistMcpReadInput,
   success: ThreadChecklistToolResult,
   failure: Schema.Union([McpCapabilityUnavailableError, OrchestratorMcpFailure]),
@@ -95,7 +97,7 @@ const readTool = Tool.make("t3_thread_checklist_read", {
 
 const updateTool = Tool.make("t3_thread_checklist_update", {
   description:
-    "Create or update a persistent checklist attached to the current thread (or a specified local threadId; outside clients must pass threadId). Use this instead of throwaway HTML checklists for actionable task lists the user checks off over time. checklistId selects one of the thread's named checklists (default: the primary, first checklist; 'set', 'add_items' and 'set_title' create a missing one). Actions: 'set' creates or replaces items (preserveExistingState defaults to true; omit status/checked on 'set' items to preserve existing checkoffs and use 'update_items' to change state); 'add_items' appends items; 'update_items' patches item text/status/checked/section/note by itemId; 'remove_items' removes itemIds; 'reorder' reorders items via order or itemIds; 'set_title' renames the checklist; 'create_checklist' starts another named checklist (title required; optional checklistId and items); 'clear' deletes the selected checklist. Done items move to the bottom of their section and return to their earlier place when reopened. showInChat: true shows the resulting checklist in the chat as a live, interactive card synced with the side panel.",
+    "Manage a persistent checklist on the current or specified local thread (outside callers must pass threadId). checklistId defaults to primary. set replaces items. Keep preserveExistingState true (default) and omit status/checked to preserve checkoffs. add_items appends. set_title renames. These three create missing lists. update_items patches by itemId. Use needs_you for owner input, waiting for async work, blocked for a snag. Keep note short. details accepts 4000 characters or null to clear. Start bullets with a dash and space. remove_items takes itemIds. reorder takes order or itemIds. Done items sort last in their section. create_checklist requires title, optionally checklistId and items. clear deletes that list. showInChat displays a live card synced with the panel.",
   parameters: ThreadChecklistMcpUpdateInput,
   success: ThreadChecklistToolResult,
   failure: Schema.Union([McpCapabilityUnavailableError, OrchestratorMcpFailure]),
@@ -272,6 +274,7 @@ const normalizeDraftItems = (
       ...(resolvedStatus !== undefined ? { status: resolvedStatus } : {}),
       ...(draft.section !== undefined ? { section: draft.section } : {}),
       ...(draft.note !== undefined ? { note: draft.note } : {}),
+      ...(draft.details !== undefined ? { details: draft.details } : {}),
     })),
   );
 
@@ -366,6 +369,7 @@ export const layer = McpToolAccess.toLayer(ThreadChecklistToolkit, {
                 ...(status !== undefined ? { status } : {}),
                 ...(patch.section !== undefined ? { section: patch.section } : {}),
                 ...(patch.note !== undefined ? { note: patch.note } : {}),
+                ...(patch.details !== undefined ? { details: patch.details } : {}),
               })),
             );
             const checklist = yield* service
