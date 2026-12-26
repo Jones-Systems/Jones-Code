@@ -1,8 +1,6 @@
 import {
   humanizeUiVariationId,
   isValidUiVariationId,
-  UI_VARIATIONS_DIR_NAME,
-  UI_VARIATIONS_ENV_VAR,
   UI_VARIATIONS_MANIFEST_FILE,
   UiVariationMetadataSchema,
   type UiVariationEntry,
@@ -26,6 +24,7 @@ import * as Stream from "effect/Stream";
 import * as DesktopCustomFrontend from "../../app/DesktopCustomFrontend.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ElectronShell from "../../electron/ElectronShell.ts";
+import { resolveDesktopUiVariationsDir } from "./selection.ts";
 
 const decodeMetadataJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(UiVariationMetadataSchema),
@@ -53,18 +52,6 @@ function sortTimestamp(entry: UiVariationEntry): number {
   if (Number.isFinite(createdMs)) return createdMs;
   const updatedMs = Date.parse(entry.updatedAt);
   return Number.isFinite(updatedMs) ? updatedMs : 0;
-}
-
-function resolveDesktopUiVariationsDir(
-  baseDir: string,
-  path: Path.Path,
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): string {
-  const override = env[UI_VARIATIONS_ENV_VAR]?.trim();
-  if (override && override.length > 0) {
-    return path.resolve(override);
-  }
-  return path.join(baseDir, UI_VARIATIONS_DIR_NAME);
 }
 
 export class DesktopUiVariationSelectError extends Schema.TaggedError<DesktopUiVariationSelectError>()(
@@ -206,15 +193,18 @@ const make = Effect.gen(function* () {
         ? null
         : "targetOrigin" in current
           ? current.targetOrigin.origin
-          : current.assetDirectory;
+          : (current.variationDirectory ?? current.assetDirectory);
     const activeEntry =
       current !== undefined && "assetDirectory" in current
-        ? variations.find((entry) => entry.directory === current.assetDirectory)
+        ? variations.find((entry) => entry.directory === activeCustomFrontend)
         : undefined;
     return {
       variationsDir,
       activeVariationId: activeEntry?.id ?? null,
       activeCustomFrontend,
+      ...(current && "variationUpdatedAt" in current
+        ? { activeVariationUpdatedAt: current.variationUpdatedAt }
+        : {}),
       variations,
     };
   }).pipe(Effect.withSpan("desktop.jones.uiVariations.list"));
@@ -271,7 +261,7 @@ const make = Effect.gen(function* () {
     if (
       current !== undefined &&
       "assetDirectory" in current &&
-      isWithinRoot(entryDir, current.assetDirectory, path.sep)
+      isWithinRoot(entryDir, current.variationDirectory ?? current.assetDirectory, path.sep)
     ) {
       yield* frontend.restore;
     }
