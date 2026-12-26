@@ -1,6 +1,3 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Run the real standalone publisher against a scoped fixture.
-import * as NodeChildProcess from "node:child_process";
-import * as NodeURL from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -12,11 +9,8 @@ import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
-import { readManifest } from "./bundle.ts";
+import { inspectBundle } from "./bundle.ts";
 
-const publisher = NodeURL.fileURLToPath(
-  new URL("../../../../../scripts/jones/publish-ui-variation.ts", import.meta.url),
-);
 const anchor = "a".repeat(40);
 const other = "b".repeat(40);
 
@@ -25,40 +19,31 @@ const fixture = Effect.gen(function* () {
   const path = yield* Path.Path;
   const baseDir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
   const root = path.join(baseDir, "ui-variations");
-  const source = path.join(baseDir, "source");
   const directory = path.join(root, "demo");
-  yield* fs.makeDirectory(source);
+  yield* fs.makeDirectory(root);
   const writeApp = (sha: string) =>
     fs.writeFileString(
       path.join(baseDir, "package.json"),
       JSON.stringify({ jonesSource: { sha } }),
     );
   yield* writeApp(anchor);
-  const cli = (...args: string[]) =>
-    NodeChildProcess.execFileSync(
-      process.execPath,
-      [publisher, "--variations-dir", root, ...args],
-      {
-        stdio: "pipe",
-      },
-    );
-  const publish = (version: string) =>
+  const replaceBuild = (version: string) =>
     Effect.gen(function* () {
-      yield* fs.writeFileString(path.join(source, "index.html"), '<script src="/app.js"></script>');
-      yield* fs.writeFileString(path.join(source, "app.js"), version);
-      yield* fs.writeFileString(path.join(source, "lazy.js"), version);
-      cli(
-        "--source",
-        source,
-        "--id",
-        "demo",
-        "--name",
-        "Demo",
-        "--commit",
-        other,
-        "--anchor-commit",
-        anchor,
+      const staging = path.join(baseDir, "staging");
+      yield* fs.makeDirectory(staging);
+      yield* fs.writeFileString(
+        path.join(staging, "index.html"),
+        '<script src="/app.js"></script>',
       );
+      yield* fs.writeFileString(path.join(staging, "app.js"), version);
+      yield* fs.writeFileString(path.join(staging, "lazy.js"), version);
+      const { bundleSha256 } = yield* Effect.promise(() => inspectBundle(staging, {}));
+      yield* fs.writeFileString(
+        path.join(staging, "variation.json"),
+        JSON.stringify({ anchorCommit: anchor, sourceCommit: other, bundleSha256 }),
+      );
+      yield* fs.remove(directory, { recursive: true, force: true });
+      yield* fs.rename(staging, directory);
     });
   let reloads = 0;
   const layer = (saved: DesktopAppSettings.CustomFrontend | null = null) =>
@@ -99,10 +84,7 @@ const fixture = Effect.gen(function* () {
     fs,
     path,
     directory,
-    source,
-    root,
-    cli,
-    publish,
+    replaceBuild,
     writeApp,
     layer,
     boot,
@@ -114,11 +96,7 @@ describe("named desktop builds", () => {
   it.effect("pins lazy chunks until a click, survives loss, and forgets a stale install", () =>
     Effect.gen(function* () {
       const f = yield* fixture;
-      yield* f.publish("v1");
-      const manifest = yield* Effect.promise(() => readManifest(f.directory));
-      assert.equal(manifest.anchorCommit, anchor);
-      assert.equal(manifest.sourceCommit, other);
-      assert.equal(manifest.commit, other);
+      yield* f.replaceBuild("v1");
       const saved = yield* Effect.gen(function* () {
         const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
         const settings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -130,7 +108,7 @@ describe("named desktop builds", () => {
           return current.assetDirectory;
         };
         const first = active();
-        yield* f.publish("v2");
+        yield* f.replaceBuild("v2");
         assert.equal(f.reloads(), 1);
         assert.equal(yield* f.fs.readFileString(f.path.join(active(), "lazy.js")), "v1");
         assert.isUndefined(yield* choose);
@@ -146,7 +124,7 @@ describe("named desktop builds", () => {
       }).pipe(Effect.provide(f.layer()));
       if (!saved) throw new Error("missing selection");
       assert.deepStrictEqual(yield* f.boot(saved), { active: false, saved: null });
-      f.cli("--rollback", "demo");
+      yield* f.replaceBuild("v1");
       assert.isTrue((yield* f.boot(saved)).active);
       yield* f.writeApp(other);
       assert.deepStrictEqual(yield* f.boot(saved), { active: false, saved: null });
@@ -162,43 +140,16 @@ describe("named desktop builds", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("rejects incomplete updates and damaged bundles without sacrificing rollback", () =>
+  it.effect("falls back to bundled on a changed lazy chunk or unreadable manifest", () =>
     Effect.gen(function* () {
       const f = yield* fixture;
-      yield* f.publish("v1");
-      const first = yield* Effect.promise(() => readManifest(f.directory));
-      yield* f.publish("v2");
-      yield* f.fs.remove(f.path.join(f.source, "app.js"));
-      assert.throws(() => f.cli("--source", f.source, "--id", "demo", "--name", "Demo"));
-      const lazy = f.path.join(f.directory, "lazy.js");
-      assert.equal(yield* f.fs.readFileString(lazy), "v2");
-      yield* f.fs.writeFileString(lazy, "xx");
-      assert.deepStrictEqual(
-        yield* f.boot({ directory: f.directory, variationAppCommit: anchor }),
-        {
-          active: false,
-          saved: null,
-        },
-      );
-      yield* f.publish("v3");
-      f.cli("--rollback", "demo");
-      assert.equal(yield* f.fs.readFileString(lazy), "v1");
-      const restored = yield* Effect.promise(() => readManifest(f.directory));
-      assert.equal(restored.createdAt, first.createdAt);
-      assert.notEqual(restored.updatedAt, first.updatedAt);
-      yield* f.fs.writeFileString(f.path.join(f.root, ".previous-demo", "index.html"), "corrupt");
-      assert.throws(() => f.cli("--rollback", "demo"));
-      assert.equal(yield* f.fs.readFileString(lazy), "v1");
+      const saved = { directory: f.directory, variationAppCommit: anchor };
+      yield* f.replaceBuild("v1");
+      yield* f.fs.writeFileString(f.path.join(f.directory, "lazy.js"), "xx");
+      assert.deepStrictEqual(yield* f.boot(saved), { active: false, saved: null });
+      yield* f.replaceBuild("v2");
       yield* f.fs.writeFileString(f.path.join(f.directory, "variation.json"), "{");
-      assert.deepStrictEqual(
-        yield* f.boot({ directory: f.directory, variationAppCommit: anchor }),
-        {
-          active: false,
-          saved: null,
-        },
-      );
-      f.cli("--remove", "demo");
-      assert.deepStrictEqual(yield* f.fs.readDirectory(f.root), []);
+      assert.deepStrictEqual(yield* f.boot(saved), { active: false, saved: null });
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 

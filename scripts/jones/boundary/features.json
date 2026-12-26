@@ -140,6 +140,7 @@
         "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
         "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
         "apps/desktop/src/jones/uiVariations/selection.test.ts",
+        "scripts/jones/publish-ui-variation.test.ts",
         "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx"
       ],
       "scope": "Reads named frontend builds from <baseDir>/ui-variations (or JONES_UI_VARIATIONS_DIR) with optional variation.json metadata, serves selected variations over desktop custom-frontend switching and web HTTP cookie overrides with bundled recovery, exposes one-click switcher buttons in Settings -> Jones Code -> Appearance, a sidebar utility popover, Command Palette, and Desktop View -> UI Variations submenu, and includes scripts/jones/publish-ui-variation.ts for validated publishing and rollback. Desktop pins each named build until explicit selection and clears saved variations on app commit changes."
