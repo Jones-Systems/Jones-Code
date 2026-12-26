@@ -20,6 +20,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import { McpInvocationContext } from "../../mcp/McpInvocationContext.ts";
@@ -296,6 +297,61 @@ describe("ThreadChecklistService", () => {
       assert.isNull(events[3]!.checklist);
       assert.strictEqual(events[4]!.checklist?.revision, 1);
       assert.strictEqual(events[4]!.checklist?.items[0]!.text, "Recreated after clear");
+    }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
+  it.effect("retains a checklist update while another thread fills the notification buffer", () =>
+    Effect.gen(function* () {
+      const service = yield* ThreadChecklistService.ThreadChecklistService;
+      const threadId = ThreadId.make("thread-slow");
+      const busyThreadId = ThreadId.make("thread-busy");
+      yield* seedThread(threadId);
+      yield* seedThread(busyThreadId);
+
+      const pull = yield* Stream.toPull(service.subscribe(threadId));
+      const [initial] = yield* pull;
+      assert.isNull(initial?.checklist);
+
+      yield* service.addItem({ threadId, text: "First update" });
+      const latest = yield* service.addItem({ threadId, text: "Second update" });
+      for (let index = 0; index < 256; index++) {
+        yield* service.setTitle({ threadId: busyThreadId, title: `Update ${index}` });
+      }
+
+      const update = yield* pull.pipe(Effect.timeout("1 second"), Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      const [event] = yield* Fiber.join(update);
+      assert.deepEqual(event?.checklists, [latest]);
+    }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
+  it.effect("keeps a thread's viewers updated as others leave and return", () =>
+    Effect.gen(function* () {
+      const service = yield* ThreadChecklistService.ThreadChecklistService;
+      const threadId = ThreadId.make("thread-viewers");
+      yield* seedThread(threadId);
+      const viewer = Effect.gen(function* () {
+        const pull = yield* Stream.toPull(service.subscribe(threadId));
+        const [initial] = yield* pull;
+        return { initial, pull };
+      });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const staying = yield* viewer;
+          yield* Effect.scoped(viewer);
+          const first = yield* service.addItem({ threadId, text: "First" });
+          const [event] = yield* staying.pull;
+          assert.deepEqual(event?.checklists, [first]);
+        }),
+      );
+      // With nobody subscribed a write still commits, and the next viewer starts from it.
+      const second = yield* service.addItem({ threadId, text: "Second" });
+      const returned = yield* viewer;
+      assert.deepEqual(returned.initial?.checklists, [second]);
+      const third = yield* service.addItem({ threadId, text: "Third" });
+      const [event] = yield* returned.pull;
+      assert.deepEqual(event?.checklists, [third]);
     }).pipe(Effect.provide(makeSqliteHarness())),
   );
 

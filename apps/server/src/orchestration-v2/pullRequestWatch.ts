@@ -20,6 +20,7 @@ import {
   baselineIsNews,
   evaluateObservedChecks,
   type ObservedPass,
+  reportedName,
 } from "../jones/pullRequestWatch/checkObservation.ts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -66,7 +67,8 @@ const isRunJob = (check: PullRequestCheck) => /\/actions\/runs\/\d+\/job/.test(c
 const approvalKey = (check: PullRequestCheck) => {
   const run = workflowRunOf(check.url);
   if (run === null) return check.name;
-  return isRunJob(check) ? `${run} ${check.name}` : `${run}/`;
+  // Jones: the reader adds a workflow to a name that two jobs share, so key by the host's name.
+  return isRunJob(check) ? `${run} ${reportedName(check)}` : `${run}/`;
 };
 
 const runningReview = Schema.Struct({
@@ -186,34 +188,8 @@ export function evaluatePullRequestWatch(
   const failedBefore = failedChecks;
   const newlyFailed = failed.filter((check) => !failedBefore.includes(check.name));
   let toldFailed = false;
-  // Jones: a host that bound its observation to this head decides failures and the gate from it.
-  const observed =
-    detail.jonesCheckObservation === undefined
-      ? undefined
-      : evaluateObservedChecks({
-          headSha,
-          checks,
-          // A placeholder stands for checks the host could not list, so the read is incomplete.
-          observation: unread
-            ? { ...detail.jonesCheckObservation, enumerationComplete: false }
-            : detail.jonesCheckObservation,
-          failedChecks,
-          passed,
-          passedChecks,
-          owedChecks,
-          baseline: checksBaseline,
-          baselineIsNews: baselineIsNews(watch, now),
-        });
-  if (observed !== undefined) {
-    if (checks.length > 0) {
-      checksPending =
-        observed.running ||
-        checks.some((check) => check.status === "pending") ||
-        (checksBaseline && unread && watch.checksPending === true);
-    }
-    changes.push(...observed.changes);
-    ({ failedChecks, passed, passedChecks, owedChecks } = observed);
-  } else if (checks.length > 0) {
+  const observation = detail.jonesCheckObservation;
+  if (observation === undefined && checks.length > 0) {
     // A run awaiting approval waits on a person, like a review, so only running checks count.
     // An unfinished baseline read keeps the seed below for the next one.
     checksPending =
@@ -226,7 +202,9 @@ export function evaluatePullRequestWatch(
       changes.push({ kind: "checks-failed", failed: newlyFailed });
     }
     failedChecks = failed.map((check) => check.name);
-
+  }
+  // Jones: holds are tracked the same way for a bound observation, unless it read another head.
+  if (checks.length > 0 && (observation === undefined || observation.headSha === headSha)) {
     // Even the first read can find blocked CI. Runs on one head can appear in separate reads.
     const awaitingNow = new Set<string>();
     for (const check of held) {
@@ -240,7 +218,9 @@ export function evaluatePullRequestWatch(
     // Reads can omit a hold. Keep a run's until its jobs show up, and a check's until it has a
     // result. GitHub shows one of several same-named checks, so any result under the name counts.
     const nameUnfinished = (name: string) => {
-      const matching = checks.filter((check) => check.name === name);
+      const matching = checks.filter(
+        (check) => check.name === name || reportedName(check) === name,
+      );
       return (
         matching.length === 0 ||
         matching.some((check) => check.status === "pending" || check.status === "action-required")
@@ -259,16 +239,49 @@ export function evaluatePullRequestWatch(
             .filter((check) => check.status !== "action-required" && check.status !== "pending")
             .map((check) => workflowRunOf(check.url)),
     );
+    // Jones: a complete read of a head with nothing running shows every hold that still stands.
+    // A renamed job or a run that a newer one replaced would otherwise be awaited forever.
+    const settledRead =
+      observation?.enumerationComplete === true &&
+      observation.workflowState === "complete" &&
+      !unread;
     awaitingApproval = [
       ...awaitingNow,
       ...awaitingApproval.filter((key) => {
         const run = workflowRunOf(key);
-        if (awaitingNow.has(key)) return false;
+        if (settledRead || awaitingNow.has(key)) return false;
         if (run === null) return nameUnfinished(key);
         if (key.startsWith(`${run} `)) return nameUnfinished(key.slice(run.length + 1));
         return !finished.has(run) && !held.some((check) => workflowRunOf(check.url) === run);
       }),
     ];
+  }
+  // Jones: a host that bound its observation to this head decides failures and the gate from it.
+  const observed =
+    observation === undefined
+      ? undefined
+      : evaluateObservedChecks({
+          headSha,
+          checks,
+          // A placeholder stands for checks the host could not list, so the read is incomplete.
+          observation: unread ? { ...observation, enumerationComplete: false } : observation,
+          failedChecks,
+          passed,
+          passedChecks,
+          owedChecks,
+          awaitingApproval: awaitingApproval.length > 0,
+          baseline: checksBaseline,
+          baselineIsNews: baselineIsNews(watch, now),
+        });
+  if (observed !== undefined) {
+    if (checks.length > 0) {
+      checksPending =
+        observed.running ||
+        checks.some((check) => check.status === "pending") ||
+        (checksBaseline && unread && watch.checksPending === true);
+    }
+    changes.push(...observed.changes);
+    ({ failedChecks, passed, passedChecks, owedChecks } = observed);
   }
   const required = checks.filter((check) => check.required === true);
   // Holds this read shows leave the other checks to pass alone. Required ones wait for a held
@@ -350,7 +363,11 @@ export function evaluatePullRequestWatch(
           ? gateNames
           : [...new Set([...told, ...gateNames])];
   }
-  const awaiting = changes.some((change) => change.kind === "checks-passed") ? held : newlyAwaiting;
+  // Jones: several held rows can stand for one approval; list each once.
+  const heldKeys = held.map(approvalKey);
+  const awaiting = changes.some((change) => change.kind === "checks-passed")
+    ? held.filter((_, index) => heldKeys.indexOf(heldKeys[index]!) === index)
+    : newlyAwaiting;
   if (awaiting.length > 0) changes.push({ kind: "checks-awaiting-approval", checks: awaiting });
 
   // Only a head never read with checks waits for them; a legacy watch's clock starts at its next

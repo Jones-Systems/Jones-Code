@@ -27,7 +27,9 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -209,7 +211,11 @@ interface WriteTarget {
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
-  const events = yield* PubSub.sliding<ThreadId>(256);
+  // One slot per subscribed thread: viewers re-read the thread, so one pending notice covers every
+  // earlier one, and a busy thread cannot push out another thread's. The last viewer releases it.
+  const events = yield* RcMap.make({
+    lookup: (_: ThreadId) => Effect.acquireRelease(PubSub.sliding<ThreadId>(1), PubSub.shutdown),
+  });
 
   const generateId = Effect.fnUntraced(function* (prefix: string) {
     const id = yield* random.uuidV4();
@@ -420,7 +426,11 @@ const make = Effect.gen(function* () {
     } satisfies ThreadChecklist;
   });
 
-  const publish = (threadId: ThreadId) => PubSub.publish(events, threadId);
+  /** Only a subscribed thread has a channel; a later viewer reads the committed state first. */
+  const publish = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const channel = yield* RcMap.getOption(events, threadId);
+    if (Option.isSome(channel)) yield* PubSub.publish(channel.value, threadId);
+  }, Effect.scoped);
 
   /** Runs a write in one transaction, then notifies subscribers of the thread. */
   const runWrite = <A, E>(threadId: ThreadId, write: Effect.Effect<A, E, never>) =>
@@ -520,12 +530,11 @@ const make = Effect.gen(function* () {
     Stream.unwrap(
       Effect.gen(function* () {
         // Subscribe before reading the initial snapshot so mutations committed during startup are never dropped.
-        const subscription = yield* PubSub.subscribe(events);
+        const subscription = yield* PubSub.subscribe(yield* RcMap.get(events, threadId));
         const initial = yield* list(threadId);
         let lastSerialized = encodeChecklistsSnapshot(initial);
 
         const updates = Stream.fromSubscription(subscription).pipe(
-          Stream.filter((changedThreadId) => changedThreadId === threadId),
           // Re-read authoritative state on every notification so clear-then-recreate or sliding drops never leave viewers stale.
           Stream.mapEffect(() => list(threadId)),
           Stream.filter((next) => {

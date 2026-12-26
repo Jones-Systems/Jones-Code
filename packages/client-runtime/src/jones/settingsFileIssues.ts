@@ -15,3 +15,14 @@ export function settingsFileIssuesOf(
   const found = issues?.filter(isSettingsFileIssue);
   return found === undefined || found.length === 0 ? NO_ISSUES : found;
 }
+
+/**
+ * The issue that says the environment stopped watching pull requests, if it has one. It is not a
+ * settings-file problem, so a screen reports it separately. The next config patch that leaves it
+ * out clears it.
+ */
+export function pullRequestWatchIssueOf(
+  issues: ReadonlyArray<ServerConfigIssue> | undefined,
+): ServerConfigIssue | undefined {
+  return issues?.find((issue) => issue.kind === "pull-request-watch.unavailable");
+}
