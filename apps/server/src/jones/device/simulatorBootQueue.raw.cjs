@@ -16,6 +16,7 @@ const label = "Jones Code simulator boot " + randomUUID();
 let gate;
 let job;
 let bootSeen = false;
+let withdrawn = false;
 let cancelled = false;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -207,7 +208,7 @@ const main = async () => {
     if (cancelled) return;
     if (state === "Booting" || state === "Booted") {
       // Another caller may be starting it, and then our own place in line is no longer needed.
-      if (!bootSeen && job && code === undefined) await withdraw();
+      if (!bootSeen && job && code === undefined) withdrawn = await withdraw();
       bootSeen = true;
       if (state === "Booted") return finish({ outcome: "booted" });
     } else if (bootSeen && state === "Shutdown") {
@@ -215,7 +216,8 @@ const main = async () => {
         outcome: "failed",
         detail: "The simulator turned off while it was starting.",
       });
-    } else if (job && code !== undefined) {
+    } else if (job && code !== undefined && !(bootSeen && (withdrawn || code === 75))) {
+      // Once another caller's boot was seen, a ticket that never started says nothing about it.
       if (code === 0 && !simulators) return finish({ outcome: "booted" });
       if (code === 75) return waiting(simulators, notStarted() ?? "no room in time");
       return finish({

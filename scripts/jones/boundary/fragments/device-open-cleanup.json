@@ -1,0 +1,20 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "device-open-cleanup",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/device/devicePowerOffs.ts",
+    "apps/server/src/jones/device/provisionalOpens.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/device/DeviceService.ts",
+      "to": "apps/server/src/jones/device/devicePowerOffs.ts"
+    },
+    {
+      "from": "apps/server/src/device/DeviceService.ts",
+      "to": "apps/server/src/jones/device/provisionalOpens.ts"
+    }
+  ]
+}

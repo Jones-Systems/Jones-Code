@@ -322,6 +322,35 @@ describe("DeviceService.open failure cleanup", () => {
     }).pipe(Effect.provide(enabled)),
   );
 
+  it.effect("keeps a lease that a panel viewer still holds after both agent opens fail", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(true);
+      const first = yield* Scope.make();
+      const second = yield* Scope.make();
+      const { deviceId } = yield* f.service.open(f.input, { failureScope: first });
+      yield* f.service.open({ ...f.input, deviceId }, { failureScope: second });
+      const viewer = yield* f.service.open({
+        ...f.input,
+        deviceId,
+        threadId: ThreadId.make("viewer"),
+      });
+      yield* Scope.close(first, Exit.fail("launcher failed"));
+      yield* Scope.close(second, Exit.fail("launcher failed"));
+      expect(f.stopped).toEqual([]);
+      expect((yield* f.service.state).sessions).toEqual([viewer]);
+    }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect("does not restore a replaced session once the thread has closed the device", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.open(f.input);
+      yield* f.failSetup(f.service.close({ threadId: f.input.threadId }));
+      expect((yield* f.service.state).sessions).toEqual([]);
+      expect(f.released).toEqual(["phone"]);
+    }).pipe(Effect.provide(enabled)),
+  );
+
   it.effect.each([true, false])(
     "returns an allocated lease if setup fails (listing failure %s)",
     (listing) =>

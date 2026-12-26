@@ -1224,8 +1224,8 @@ it.effect.each([{ hubReports: "off", outcome: "succeeds" }] as const)(
 );
 
 describe("Android close with shutdown", () => {
-  const openEmulator = Effect.fn("openEmulator")(function* () {
-    const harness = yield* fixture();
+  const openEmulator = Effect.fn("openEmulator")(function* (failListAfterShutdown = false) {
+    const harness = yield* fixture(undefined, undefined, failListAfterShutdown);
     yield* harness.service.configure({ enabled: true });
     const threadId = ThreadId.make("android-close");
     const session = yield* harness.service.open({
@@ -1275,6 +1275,46 @@ describe("Android close with shutdown", () => {
       expect(reopened.deviceId).toBe("emulator-5554");
       expect((yield* service.state).sessions).toEqual([reopened]);
     }),
+  );
+
+  it.effect("rejects an open whose device list predates a finished power-off", () =>
+    Effect.gen(function* () {
+      const { service, listing } = yield* openEmulator(true);
+      const input = {
+        threadId: ThreadId.make("reopen-android"),
+        deviceId: "Pixel_API_35",
+        platform: "android" as const,
+      };
+      listing.afterNextResult = service
+        .shutdown({ deviceId: "emulator-5554", platform: "android" })
+        .pipe(Effect.orDie);
+      const opening = yield* Effect.exit(service.open(input));
+      expect(Exit.isFailure(opening)).toBe(true);
+      expect((yield* service.state).sessions).toEqual([]);
+    }),
+  );
+
+  it.effect.each(["failed", "interrupted"] as const)(
+    "opens the emulator again after a $0 power-off",
+    (outcome) =>
+      Effect.gen(function* () {
+        const { service, connection, shutdownRequested } = yield* openEmulator();
+        const input = {
+          threadId: ThreadId.make("reopen-android"),
+          deviceId: "Pixel_API_35",
+          platform: "android" as const,
+        };
+        if (outcome === "failed") connection.failShutdown = true;
+        else connection.shutdownDelay = "1 hour";
+        const poweringOff = yield* service
+          .shutdown({ ...input, deviceId: "emulator-5554" })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(shutdownRequested);
+        if (outcome === "interrupted") yield* Fiber.interrupt(poweringOff);
+        expect(Exit.isFailure(yield* Fiber.await(poweringOff))).toBe(true);
+        const reopened = yield* service.open(input);
+        expect((yield* service.state).sessions).toEqual([reopened]);
+      }),
   );
 });
 

@@ -280,7 +280,7 @@ const [, action, udid] = process.argv.slice(2);
 const set = (state) => save("simulators", load("simulators").map((entry) => entry.udid === udid ? { ...entry, state } : entry));
 if (action === "list") {
   let listed = load("simulators");
-  if (has("external-boot-listing-gap") && fs.readFileSync(at("events"), "utf8").includes("withdrawn\n")) {
+  if (has("external-boot-listing-gap") && fs.readFileSync(at("events"), "utf8").includes("withdrawn")) {
     const failed = load("failed-listings") ?? 0;
     if (failed < 2) {
       save("failed-listings", failed + 1);

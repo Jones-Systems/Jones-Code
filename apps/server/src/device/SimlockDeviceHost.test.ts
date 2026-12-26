@@ -157,6 +157,13 @@ const fakePool = (
       setStatusCode: (next: number) => {
         statusCode = next;
       },
+      /** The fake CLI reads real files, so a release can outlast the clock step that started it. */
+      untilDeletes: (count: number) =>
+        Effect.promise(() =>
+          expect
+            .poll(() => requests.filter((entry) => entry.startsWith("DELETE ")).length)
+            .toBe(count),
+        ),
       setReleaseResponses: (agentCloseFails: boolean, httpStatus: number) => {
         failClose = agentCloseFails;
         deleteStatus = httpStatus;
@@ -586,16 +593,21 @@ describe("Simlock device host", () => {
         expect(yield* Effect.flip(service.open(target))).toMatchObject({
           reason: expect.stringContaining("limited to 1 device"),
         });
-        yield* TestClock.adjust("4 minutes");
+        expect(
+          yield* Effect.flip(service.open({ ...target, deviceId: owner.deviceId })),
+        ).toMatchObject({ _tag: "DeviceOperationError", operation: "open" });
+        expect((yield* service.state).sessions).toEqual([owner, viewer]);
+        yield* TestClock.adjust("2 minutes");
+        yield* pool.untilDeletes(2);
         expect(pool.requests).not.toContain(`POST /v1/leases/${owner.deviceId}/renew`);
 
         pool.setReleaseResponses(true, retryStatus);
         yield* shutdown();
-        expect(pool.ran("close")).toHaveLength(2);
-        expect(pool.requests.filter((method) => method.startsWith("DELETE "))).toEqual([
-          `DELETE /v1/leases/${owner.deviceId}`,
-          `DELETE /v1/leases/${owner.deviceId}`,
-        ]);
+        // The first attempt, one background retry, and this one.
+        expect(pool.ran("close")).toHaveLength(3);
+        expect(pool.requests.filter((method) => method.startsWith("DELETE "))).toEqual(
+          Array.from({ length: 3 }, () => `DELETE /v1/leases/${owner.deviceId}`),
+        );
         expect((yield* service.state).sessions).toEqual([]);
         expect((yield* service.state).devices.some(({ id }) => id === owner.deviceId)).toBe(false);
         expect((yield* service.open(target)).deviceId).toBe("lease-2");
@@ -609,6 +621,51 @@ describe("Simlock device host", () => {
           ),
         ),
       ),
+  );
+
+  it.effect.each(["shutdown", "stop", "maximum age"] as const)(
+    "retries a release left unconfirmed by $0 without renewing the lease",
+    (cause) =>
+      Effect.gen(function* () {
+        const pool = yield* fakePool();
+        const ended = yield* Deferred.make<void>();
+        const scope = yield* Scope.make();
+        const host = yield* makeHost(
+          pool,
+          config({ maxLeaseMinutes: 5 }),
+          scope,
+          undefined,
+          Deferred.succeed(ended, undefined),
+        );
+        const ready = yield* host.ensureReady(() => Effect.void);
+        const [iphone] = (yield* ready.devices.list).devices;
+        const id = yield* ready.devices.boot(iphone!);
+        const held = ready.devices.list.pipe(
+          Effect.map(({ devices }) => devices.some((device) => device.id === id)),
+        );
+        pool.setReleaseResponses(true, 503);
+        if (cause === "shutdown")
+          yield* Effect.flip(ready.devices.shutdown({ id, platform: "ios" }));
+        else if (cause === "stop") yield* host.stop;
+        else yield* TestClock.adjust("5 minutes");
+        yield* pool.untilDeletes(1);
+        expect(yield* held).toBe(true);
+        const renewals = () => pool.requests.filter((entry) => entry.endsWith("/renew")).length;
+        const before = renewals();
+
+        yield* TestClock.adjust("2 minutes");
+        yield* pool.untilDeletes(2);
+        expect(yield* held).toBe(true);
+        expect(yield* Deferred.isDone(ended)).toBe(false);
+        pool.setReleaseResponses(true, 404);
+        yield* TestClock.adjust("2 minutes");
+        yield* Deferred.await(ended);
+        expect(yield* held).toBe(false);
+        expect(renewals()).toBe(before);
+        const closes = pool.ran("close").length;
+        yield* Scope.close(scope, Exit.void);
+        expect(pool.ran("close")).toHaveLength(closes);
+      }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
   it.effect("finds a lease by the pool model it was opened as, unless two leases share it", () =>

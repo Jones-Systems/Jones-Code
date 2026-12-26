@@ -19,6 +19,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -195,6 +196,12 @@ export const resolveSimlockToken = Effect.fn("SimlockDeviceHost.resolveToken")(f
     : null;
 });
 
+/** The gateway answered that it no longer has the lease, which confirms it has ended. */
+const isLeaseGone = (error: unknown) =>
+  HttpClientError.isHttpClientError(error) &&
+  error.reason._tag === "StatusCodeError" &&
+  error.reason.response.status === 404;
+
 /** What went wrong talking to a gateway, without the gateway's own text. */
 export const describeGatewayFailure = (cause: unknown, gatewayUrl: string, tokenOwner: string) => {
   if (Cause.isTimeoutError(cause)) return `Could not reach the Simlock gateway at ${gatewayUrl}.`;
@@ -263,6 +270,9 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
   const agentDeviceUrl = `${gateway}/v1/agent-device`;
   const hostDir = path.join(server.stateDir, "device", "simlock", hostId);
   const leases = new Map<string, Lease>();
+  // Leases whose end was asked for but not confirmed. They stop renewing and stay listed and
+  // counted until a retry succeeds or the gateway says they are gone.
+  const ending = new Set<string>();
   let starting = 0;
   // Bumped by every stop, so an open that finishes after one returns its lease instead of keeping it.
   let stops = 0;
@@ -298,7 +308,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
     ),
   );
 
-  const request = (
+  const send = (
     agentToken: string,
     method: "GET" | "POST" | "DELETE",
     route: string,
@@ -315,12 +325,14 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
             : HttpClientRequest.delete(`${gateway}${route}`)
         ).pipe(HttpClientRequest.bearerToken(agentToken)),
       )
-      .pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.flatMap((response) => response.json),
-        Effect.scoped,
-        Effect.timeout(REQUEST_TIMEOUT),
-      );
+      .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk), Effect.timeout(REQUEST_TIMEOUT));
+
+  const request = (...args: Parameters<typeof send>) =>
+    send(...args).pipe(
+      Effect.flatMap((response) => response.json),
+      Effect.scoped,
+      Effect.timeout(REQUEST_TIMEOUT),
+    );
 
   const agentEnvironment: NodeJS.ProcessEnv = Object.fromEntries(
     Object.entries({
@@ -485,21 +497,40 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
   const forget = (lease: Lease) =>
     Effect.suspend(() => {
       leases.delete(lease.leaseId);
+      ending.delete(lease.leaseId);
       return fs.remove(lease.dir, { recursive: true, force: true }).pipe(Effect.ignore);
     });
 
-  /** Ends the lease through its session, or over HTTP when the session is gone. */
+  const operationError = (operation: string) => (cause: unknown) =>
+    new DeviceOperationError({ operation, reason: "request_failed", cause });
+
+  /**
+   * Ends the lease through its session, or over HTTP when the session is gone. It fails, keeping
+   * the lease, when neither confirms the end.
+   */
   const release = Effect.fn("SimlockDeviceHost.release")(function* (lease: Lease) {
+    ending.add(lease.leaseId);
     yield* agentDevice(lease, ["close"]).pipe(
       Effect.catch(() =>
-        request(lease.token, "DELETE", `/v1/leases/${encodeURIComponent(lease.leaseId)}`),
+        send(lease.token, "DELETE", `/v1/leases/${encodeURIComponent(lease.leaseId)}`).pipe(
+          Effect.scoped,
+          Effect.catchIf(isLeaseGone, () => Effect.void),
+        ),
       ),
       Effect.tapError((cause) =>
         Effect.logWarning("Could not release Simlock lease", { leaseId: lease.leaseId, cause }),
       ),
-      Effect.ignore,
+      Effect.mapError(operationError("shutdown")),
     );
     yield* forget(lease);
+  });
+
+  /** Retries an unconfirmed release until it succeeds or the unrenewed lease has expired. */
+  const retryRelease = Effect.fn("SimlockDeviceHost.retryRelease")(function* (lease: Lease) {
+    do {
+      yield* Effect.sleep(RENEW_INTERVAL);
+    } while (!(yield* release(lease).pipe(Effect.isSuccess)));
+    yield* onLeaseEnded;
   });
 
   /** Renews until the lease ends on its own or reaches its maximum age, then releases it. */
@@ -519,11 +550,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
       if (renewed._tag === "Success") continue;
       const error = renewed.failure;
       // Simlock ended it (lease_lost, an agent's close, or its TTL): stop listing it.
-      if (
-        error._tag === "HttpClientError" &&
-        error.reason._tag === "StatusCodeError" &&
-        error.reason.response.status === 404
-      ) {
+      if (isLeaseGone(error)) {
         yield* forget(lease);
         return yield* onLeaseEnded;
       }
@@ -532,7 +559,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
     yield* Effect.logInfo("Releasing Simlock lease at its maximum age", {
       leaseId: lease.leaseId,
     });
-    yield* release(lease);
+    if (!(yield* release(lease).pipe(Effect.isSuccess))) return yield* retryRelease(lease);
     yield* onLeaseEnded;
   });
 
@@ -644,8 +671,6 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
   });
 
   const leaseFor = (deviceId: string) => Option.fromNullishOr(leases.get(deviceId));
-  const operationError = (operation: string) => (cause: unknown) =>
-    new DeviceOperationError({ operation, reason: "request_failed", cause });
 
   const screenshotLease = Effect.fn("SimlockDeviceHost.screenshot")(
     function* (lease: Lease) {
@@ -692,12 +717,20 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
             () => openLease(device, context),
             () => Effect.sync(() => void starting--),
           ),
-    attach: () => Effect.void,
+    attach: (device) =>
+      ending.has(device.id)
+        ? Effect.fail(operationError("open")(new Error("The Simlock lease is ending")))
+        : Effect.void,
     shutdown: (device) =>
       Option.match(leaseFor(device.id), {
         onNone: () => Effect.void,
         onSome: (lease) =>
-          FiberMap.remove(keepAlive, lease.leaseId).pipe(Effect.andThen(release(lease))),
+          FiberMap.remove(keepAlive, lease.leaseId).pipe(
+            Effect.andThen(release(lease)),
+            Effect.onExitIf(Exit.isFailure, () =>
+              FiberMap.run(keepAlive, lease.leaseId, retryRelease(lease)),
+            ),
+          ),
       }),
     screenshot: (device) =>
       Option.match(leaseFor(device.id), {
@@ -773,12 +806,19 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
     return ready;
   });
 
-  const stopAll = Effect.gen(function* () {
+  const stopAll = Effect.fn("SimlockDeviceHost.stopAll")(function* (
+    unconfirmed: (lease: Lease) => Effect.Effect<unknown>,
+  ) {
     stops++;
     yield* FiberMap.clear(keepAlive);
-    yield* Effect.forEach([...leases.values()], release, { discard: true, concurrency: 4 });
-  }).pipe(Effect.ignore);
-  yield* Effect.addFinalizer(() => stopAll);
+    yield* Effect.forEach(
+      [...leases.values()],
+      (lease) => release(lease).pipe(Effect.catch(() => unconfirmed(lease))),
+      { discard: true, concurrency: 4 },
+    );
+  });
+  // Nothing is left to retry once the host is gone; an unconfirmed lease expires on its own.
+  yield* Effect.addFinalizer(() => stopAll(forget));
 
   const platformAvailability = (platform: DevicePlatform) =>
     loadCatalog.pipe(
@@ -812,6 +852,6 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
     }),
     current: Effect.sync(() => ready),
     stopAgent: Effect.void,
-    stop: stopAll,
+    stop: stopAll((lease) => FiberMap.run(keepAlive, lease.leaseId, retryRelease(lease))),
   });
 });
