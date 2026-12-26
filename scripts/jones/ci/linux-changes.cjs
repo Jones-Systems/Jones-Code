@@ -71,6 +71,8 @@ const UNDECLARED_READS = {
 const UNDECLARED_PATH_READS = [
   // The mobile app config test checks the universal-link files web serves.
   [/^apps\/web\/public\/\.well-known\//, ["@t3tools/mobile"]],
+  // The mobile welcome identity test checks branding against web's translation config.
+  [/^apps\/web\/gt\.config\.json$/, ["@t3tools/mobile"]],
   // Nitro's Wrapped story loads the generated web bundle checked into apps/mobile.
   [
     /^apps\/mobile\/src\/features\/wrapped\/wrappedWebBundle\.generated\.json$/,
