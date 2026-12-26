@@ -1,11 +1,15 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as InProcessMcp from "../../../mcp/McpHttpServer.ts";
 import { expect, it } from "@effect/vitest";
-import * as C from "@t3tools/contracts";
+import * as BaseSchemasContract from "@t3tools/contracts/baseSchemas";
+import * as GoalContinuityContract from "@t3tools/contracts/jones/goalContinuity";
+import * as ProviderInstanceContract from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { McpSchema, McpServer, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as McpHttpServer from "../../../mcp/McpHttpServer.ts";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import * as Access from "../../../mcp/McpToolAccess.ts";
@@ -14,16 +18,16 @@ import * as Threads from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as Continuity from "./GoalContinuity.ts";
 import { GoalContinuityTool, goalContinuityHandler } from "./tool.ts";
 
-const threadId = C.ThreadId.make("synthetic-tool-thread");
-const owner: C.ContinuityOwner = {
-  environmentId: C.EnvironmentId.make("synthetic-environment"),
+const threadId = BaseSchemasContract.ThreadId.make("synthetic-tool-thread");
+const owner: GoalContinuityContract.ContinuityOwner = {
+  environmentId: BaseSchemasContract.EnvironmentId.make("synthetic-environment"),
   threadId,
-  providerInstanceId: C.ProviderInstanceId.make("codex"),
-  providerThreadId: C.ProviderThreadId.make("synthetic-provider-thread"),
-  driver: C.ProviderDriverKind.make("codex"),
+  providerInstanceId: ProviderInstanceContract.ProviderInstanceId.make("codex"),
+  providerThreadId: BaseSchemasContract.ProviderThreadId.make("synthetic-provider-thread"),
+  driver: ProviderInstanceContract.ProviderDriverKind.make("codex"),
   nativeThreadId: "synthetic-native",
 };
-const mutation: C.ContinuityRequest = {
+const mutation: GoalContinuityContract.ContinuityRequest = {
   action: "detach",
   clientRequestId: "detach-1",
   reason: "Owner inspection",
@@ -59,7 +63,10 @@ const decode = Schema.decodeUnknownEffect(
   ),
 );
 function harness(refuse = false) {
-  const seen: { target?: C.ThreadId; request?: C.ContinuityRequest }[] = [];
+  const seen: {
+    target?: BaseSchemasContract.ThreadId;
+    request?: GoalContinuityContract.ContinuityRequest;
+  }[] = [];
   const caller = {} as Continuity.ContinuityCaller;
   const domain = Layer.mock(Continuity.GoalContinuity)({
     context: () => {
@@ -76,7 +83,9 @@ function harness(refuse = false) {
       }).pipe(
         Effect.andThen(
           refuse
-            ? Effect.fail(new C.GoalContinuityError({ reason: "binding_mismatch" }))
+            ? Effect.fail(
+                new GoalContinuityContract.GoalContinuityError({ reason: "binding_mismatch" }),
+              )
             : Effect.succeed({ outcome: "absent" } as const),
         ),
       ),
@@ -93,7 +102,10 @@ function harness(refuse = false) {
       }),
     ),
   );
-  const call = (invocation: Invocation.McpInvocationScope, request: C.ContinuityRequest) =>
+  const call = (
+    invocation: Invocation.McpInvocationScope,
+    request: GoalContinuityContract.ContinuityRequest,
+  ) =>
     McpServer.McpServer.pipe(
       Effect.flatMap((server) =>
         server.callTool({ name: "t3_thread_continuity", arguments: { threadId, request } }),
@@ -127,7 +139,7 @@ it.effect.each([
       snapshotDigest: "a".repeat(64),
     },
   },
-] satisfies readonly C.ContinuityRequest[])(
+] satisfies readonly GoalContinuityContract.ContinuityRequest[])(
   "read-only owner can use the actual tool read operation %o",
   (request) =>
     Effect.gen(function* () {

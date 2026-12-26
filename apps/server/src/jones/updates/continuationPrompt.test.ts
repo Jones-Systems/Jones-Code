@@ -3,21 +3,21 @@ import {
   ContextHandoffId,
   MessageId,
   NodeId,
-  ProviderDriverKind,
   RunAttemptId,
   RunId,
-} from "@t3tools/contracts";
-import type { OrchestrationV2ContextHandoff } from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ContextHandoff } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import { deliverContextHandoffs } from "../../orchestration-v2/ContextHandoffDelivery.ts";
-import type { ProviderAdapterV2TurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
 import { workModeFixture } from "../workMode/Fixtures.testkit.ts";
 import { continuationPrompt } from "./continuationPrompt.ts";
 
 function fixture() {
   const projection = workModeFixture();
   const providerThread = projection.providerThreads[0]!;
-  const input: ProviderAdapterV2TurnInput = {
+  const input: ProviderAdapterTurnInput = {
     appThread: projection.thread,
     threadId: projection.thread.id,
     runId: RunId.make("continuation-run"),

@@ -1,11 +1,13 @@
 import { assert, it } from "@effect/vitest";
-import type { PullRequestCheck, PullRequestCheckObservation } from "@t3tools/contracts";
+import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
+import type { PullRequestCheck } from "@t3tools/contracts/pullRequest";
 import {
   baselineIsNews,
   classifyCheckObservation,
   evaluateObservedChecks,
   LATE_BASELINE_MS,
   observationInFlight,
+  startsAwaitingChecks,
 } from "./checkObservation.ts";
 
 const observation: PullRequestCheckObservation = {
@@ -305,4 +307,101 @@ it("does not repeat a failure that finished in the read that first saw it", () =
     ["checks-failed"],
   );
   assert.deepEqual(result.owedChecks, []);
+});
+
+it("treats a host with no check summary yet as awaiting checks, not as a known baseline", () => {
+  assert.isTrue(startsAwaitingChecks(null, undefined));
+  assert.isTrue(startsAwaitingChecks("pending", undefined));
+  for (const known of ["passing", "failing", undefined] as const)
+    assert.isFalse(startsAwaitingChecks(known, undefined));
+  // A watch that already read its checks knows what it told, so an empty summary adds no wait.
+  assert.isFalse(startsAwaitingChecks(null, {}));
+  assert.isTrue(startsAwaitingChecks(null, { awaitingBaseline: "checks" }));
+});
+
+it.each(["complete", "partial", "partial without the remaining failure"])(
+  "still owes one completion after a %s read shows one of two failures recovering",
+  (read) => {
+    const both = [check("lint", "failure"), check("test", "failure")];
+    const settled = [check("lint", "success"), check("test", "failure")];
+    const told = evaluateObservedChecks({ ...initial, checks: both });
+    const recovering = evaluateObservedChecks({
+      ...initial,
+      ...told,
+      observation:
+        read === "complete"
+          ? { ...observation, workflowState: "pending" }
+          : { ...observation, enumerationComplete: false },
+      checks: read === "partial without the remaining failure" ? settled.slice(0, 1) : settled,
+    });
+    assert.deepEqual(recovering.changes, []);
+    const finished = evaluateObservedChecks({ ...initial, ...recovering, checks: settled });
+    assert.deepEqual(finished.changes, [
+      { kind: "checks-finished", passed: 1, failing: [settled[1]!] },
+    ]);
+    // The debt is spent: neither another partial read nor another full one repeats it.
+    const partial = evaluateObservedChecks({
+      ...initial,
+      ...finished,
+      observation: { ...observation, enumerationComplete: false },
+      checks: settled,
+    });
+    assert.deepEqual(partial.changes, []);
+    assert.deepEqual(
+      evaluateObservedChecks({ ...initial, ...partial, checks: settled }).changes,
+      [],
+    );
+  },
+);
+
+it("names the required checks a finished report has not seen, once", () => {
+  const bound = { ...observation, requiredSetKnown: true, requiredChecks: ["Check"] };
+  const running = evaluateObservedChecks({
+    ...initial,
+    observation: { ...bound, requiredState: "missing", workflowState: "pending" },
+    checks: [check("lint", "failure"), check("test", "pending")],
+  });
+  const checks = [check("lint", "failure"), check("test", "success")];
+  for (const requiredState of ["missing", "unknown"] as const) {
+    const input = { ...initial, observation: { ...bound, requiredState }, checks };
+    const finished = evaluateObservedChecks({ ...input, ...running });
+    assert.deepEqual(finished.changes, [
+      { kind: "checks-finished", passed: 1, failing: [checks[0]!], awaiting: ["Check"] },
+    ]);
+    assert.deepEqual(evaluateObservedChecks({ ...input, ...finished }).changes, []);
+  }
+  const reported = evaluateObservedChecks({
+    ...initial,
+    ...running,
+    observation: { ...bound, requiredState: "failure" },
+    checks,
+  });
+  assert.deepEqual(reported.changes, [
+    { kind: "checks-finished", passed: 1, failing: [checks[0]!] },
+  ]);
+});
+
+it("announces a first failure once after an empty start summary, never one the start reported", () => {
+  const startedAt = "2026-12-01T00:00:00.000Z";
+  const first = (summary: "failing" | null) =>
+    evaluateObservedChecks({
+      ...initial,
+      checks: [check("test", "failure")],
+      baseline: true,
+      baselineIsNews: baselineIsNews(
+        { startedAt, checksPending: startsAwaitingChecks(summary, undefined) },
+        Date.parse(startedAt) + 1_000,
+      ),
+    });
+  const unknown = first(null);
+  assert.deepEqual(
+    unknown.changes.map(({ kind }) => kind),
+    ["checks-failed"],
+  );
+  assert.deepEqual(first("failing").changes, []);
+  for (const seen of [unknown, first("failing")])
+    assert.deepEqual(
+      evaluateObservedChecks({ ...initial, ...seen, checks: [check("test", "failure")] }).changes,
+      [],
+    );
 });

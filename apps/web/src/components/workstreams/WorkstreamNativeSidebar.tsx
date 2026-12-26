@@ -82,6 +82,7 @@ export function WorkstreamNativeSidebar({
   summaryThreads = threads,
   rosterThreads = summaryThreads,
   snoozedWorkstreams = [],
+  hiddenWorkstreamIds = [],
   renderThread,
   onOpenHistoryThread,
   externalDropRef,
@@ -95,6 +96,7 @@ export function WorkstreamNativeSidebar({
   unpinSelectionThread,
   retainedPeek,
   clearRetainedPeek,
+  onShowRecent,
 }: {
   controller: PersonalWorkstreamsController;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
@@ -105,6 +107,8 @@ export function WorkstreamNativeSidebar({
   summaryThreads?: readonly EnvironmentThreadShell[];
   rosterThreads?: readonly EnvironmentThreadShell[];
   snoozedWorkstreams?: readonly PersonalWorkstreamView[];
+  /** Workstreams outside the selected sidebar profile. */
+  hiddenWorkstreamIds?: Iterable<string>;
   onOpenHistoryThread?: (thread: PersonalThreadRef) => void;
   renderThread: (thread: EnvironmentThreadShell) => ReactNode;
   externalDropRef?: RefObject<NativeThreadExternalDrop | null>;
@@ -134,9 +138,13 @@ export function WorkstreamNativeSidebar({
   unpinSelectionThread?: (thread: EnvironmentThreadShell) => Promise<boolean>;
   retainedPeek?: RetainedPersonalThreadPeek | null;
   clearRetainedPeek?: (ids: readonly string[]) => void;
+  onShowRecent?: () => void;
 }) {
   const allWorkstreams = useAtomValue(controller.state);
-  const snoozedIds = new Set(snoozedWorkstreams.map((item) => item.id));
+  const snoozedIds = new Set([
+    ...snoozedWorkstreams.map((item) => item.id),
+    ...hiddenWorkstreamIds,
+  ]);
   const state =
     snoozedIds.size === 0
       ? allWorkstreams
@@ -188,9 +196,10 @@ export function WorkstreamNativeSidebar({
     neighbor: EnvironmentThreadShell | undefined,
     external: boolean,
   ) => {
+    // Jones: a settled thread returns to its group's default place.
+    if (thread.settledOverride === "settled") return false;
     if (neighbor?.pinnedAt != null) {
       return (
-        thread.pinnedAt != null &&
         reorderPinned !== undefined &&
         canReorderPinned?.(thread) === true &&
         canReorderPinned(neighbor)
@@ -285,19 +294,32 @@ export function WorkstreamNativeSidebar({
     const membersByKey = new Map(members.map((entry) => [personalThreadKey(entry), entry]));
     const hoveredKey = row?.dataset.personalThread;
     const hovered = hoveredKey === undefined ? undefined : membersByKey.get(hoveredKey);
-    if (hovered?.pinnedAt != null && thread.pinnedAt == null) return reject();
-    const listRect = draggedRect && sameGroup && !withinList ? list?.getBoundingClientRect() : null;
-    if (
+    const unpinned = thread.pinnedAt == null;
+    // An unpinned card can join below a Workstream's pins, where there is no card to sort beside.
+    const joinsBelowPins =
+      unpinned &&
+      !sameGroup &&
+      !!placeThread &&
+      members.every((entry) => entry.pinnedAt != null) &&
+      canPosition(thread, undefined, external);
+    const listRect = draggedRect && !withinList ? list?.getBoundingClientRect() : null;
+    // The top pinned slot meets the header, so a card mostly aimed at it can leave the pointer there.
+    const overlapsList =
       draggedRect &&
-      list &&
-      (withinList ||
-        (listRect && draggedRect.bottom > listRect.top && draggedRect.top < listRect.bottom))
-    ) {
+      listRect &&
+      (sameGroup
+        ? draggedRect.bottom > listRect.top && draggedRect.top < listRect.bottom
+        : unpinned &&
+          members[0]?.pinnedAt != null &&
+          draggedRect.top < listRect.top &&
+          draggedRect.bottom - listRect.top >= draggedRect.height / 3);
+    if (draggedRect && list && (withinList || overlapsList)) {
       const rows: {
         key: string;
         height: number;
         leadingSpace: number;
         positionable: boolean;
+        beforeOnly: boolean;
       }[] = [];
       let listContentTop = Infinity;
       let sourceIndex = -1;
@@ -330,6 +352,7 @@ export function WorkstreamNativeSidebar({
                 hovered === undefined ||
                 (hovered.pinnedAt == null) === (neighbor.pinnedAt == null)) &&
               canPosition(thread, neighbor, false),
+            beforeOnly: unpinned && neighbor?.pinnedAt != null,
           });
           leadingSpace = 0;
         }
@@ -362,7 +385,7 @@ export function WorkstreamNativeSidebar({
       setDrop(id);
       const empty = members.length === 0 && placeThread && canPosition(thread, undefined, false);
       setDropRow(
-        (slot || empty) && draggedRect.height > 0
+        (slot || empty || joinsBelowPins) && draggedRect.height > 0
           ? { id, key: target.neighborKey, after: target.after, height: draggedRect.height }
           : null,
       );
@@ -372,6 +395,11 @@ export function WorkstreamNativeSidebar({
     let after = row
       ? point.y > row.getBoundingClientRect().top + row.getBoundingClientRect().height / 2
       : false;
+    if (unpinned && hovered?.pinnedAt != null && after) {
+      // Below a pin is the slot ahead of the next card. Below the last one, the card stays unpinned.
+      neighbor = members[members.indexOf(hovered) + 1];
+      after = false;
+    }
     if (placeThread && !row && list?.contains(element ?? null)) {
       const rows = [...list.querySelectorAll<HTMLElement>("[data-personal-thread]")];
       for (const entry of rows.toReversed()) {
@@ -415,7 +443,9 @@ export function WorkstreamNativeSidebar({
     setDropRow(
       list &&
         positionable &&
-        (ordinal || (members.length === 0 && placeThread)) &&
+        (ordinal ||
+          (members.length === 0 && placeThread) ||
+          (joinsBelowPins && withinList && !neighbor)) &&
         draggedHeight.current > 0
         ? { id, key: target.neighborKey, after, height: draggedHeight.current }
         : null,
@@ -432,6 +462,7 @@ export function WorkstreamNativeSidebar({
     if (
       external &&
       placeThread &&
+      thread.settledOverride !== "settled" &&
       !summaryThreads.some((entry) => personalThreadKey(entry) === personalThreadKey(thread))
     )
       return false;
@@ -741,6 +772,7 @@ export function WorkstreamNativeSidebar({
         dropTargetId={drop}
         retainedPeek={retainedPeek}
         clearRetainedPeek={clearRetainedPeek}
+        onShowRecent={onShowRecent}
         membersByGroup={membersByGroup}
         summaries={
           new Map(

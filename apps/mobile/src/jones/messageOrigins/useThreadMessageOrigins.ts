@@ -7,14 +7,12 @@ import {
   createMessageOriginsAtoms,
   supportsMessageIngressProvenance,
 } from "@t3tools/client-runtime/jones/message-origins";
-import {
-  AuthOrchestrationReadScope,
-  type MessageId,
-  type MessageOrigin,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { MessageOrigin } from "@t3tools/contracts/jones/ingressProvenance";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { useEnvironments } from "../../state/environments";

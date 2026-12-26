@@ -10,8 +10,9 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import {
   activeThreadSortKey,
   sortActiveThreadsByOrderKey,
+  sortPinnedThreadsByOrderKey,
 } from "@t3tools/client-runtime/state/thread-sort";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PersonalWorkstreamAssignment } from "@t3tools/contracts/jones/workstreamsPersonal";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -1107,6 +1108,73 @@ describe("reorderPersonalGroupPin", () => {
       else expect(onPositionFailure).toHaveBeenCalledExactlyOnceWith(true, expect.any(Error));
     },
   );
+
+  const pinFixture = (keys: ReadonlyArray<string | null>) => {
+    const moving = fixture(["moving"]).row("moving");
+    let pins = keys.map((pinOrderKey, index) => ({
+      ...moving,
+      id: ThreadId.make(`pin-${index}`),
+      // Pins with no key list newest first, in the order given here.
+      createdAt: new Date(Date.UTC(2026, 0, 20 - index)).toISOString(),
+      pinnedAt: at as EnvironmentThreadShell["pinnedAt"],
+      pinOrderKey,
+    }));
+    const writes: string[] = [];
+    const order = () => sortPinnedThreadsByOrderKey(pins).map(({ id }) => id as string);
+    const onPositionFailure = vi.fn();
+    const input = {
+      thread: moving,
+      destinationId: "b",
+      neighbor: pins.at(-1)!,
+      after: false,
+      assign: vi.fn(async () => {
+        writes.push("assign");
+        return true;
+      }),
+      readPinnedInGroup: () => pins,
+      canReorder: () => true,
+      reorder: async (thread: EnvironmentThreadShell, orderKey: string) => {
+        writes.push(`reorder ${thread.id}`);
+        pins = pins.map((pin) => (pin.id === thread.id ? { ...pin, pinOrderKey: orderKey } : pin));
+        return true;
+      },
+      pin: vi.fn(async (thread: EnvironmentThreadShell, pinOrderKey: string) => {
+        writes.push("pin");
+        pins = [...pins, { ...pins[0]!, id: thread.id, pinOrderKey }];
+        return true;
+      }),
+      onWaiting: vi.fn(),
+      onPositionFailure,
+    };
+    return { input, order, writes, onPositionFailure };
+  };
+
+  it.each([
+    { name: "between keyed pins", keys: ["c", "m"], at: 1, siblings: 0 },
+    { name: "above the first pin", keys: ["c", "m"], at: 0, siblings: 0 },
+    { name: "between keyless pins", keys: [null, null], at: 1, siblings: 2 },
+  ])("pins an unpinned thread $name as its last write", async ({ keys, at: slot, siblings }) => {
+    const { input, order, writes, onPositionFailure } = pinFixture(keys);
+    const neighbor = input.readPinnedInGroup()[slot]!;
+    expect(await reorderPersonalGroupPin({ ...input, neighbor })).toBe(true);
+    expect(order()).toEqual(["pin-0", "pin-1"].toSpliced(slot, 0, "moving"));
+    expect(writes[0]).toBe("assign");
+    expect(writes.at(-1)).toBe("pin");
+    expect(writes).toHaveLength(siblings + 2);
+    expect(input.assign).toHaveBeenCalledExactlyOnceWith(input.thread, "b");
+    expect(onPositionFailure).not.toHaveBeenCalled();
+  });
+
+  it("reports a refused pin after the saved assignment, and never pins without a pin write", async () => {
+    const refused = pinFixture(["c", "m"]);
+    refused.input.pin.mockResolvedValue(false);
+    expect(await reorderPersonalGroupPin(refused.input)).toBe(false);
+    expect(refused.onPositionFailure).toHaveBeenCalledExactlyOnceWith(true, expect.any(Error));
+
+    const { input, writes } = pinFixture(["c", "m"]);
+    expect(await reorderPersonalGroupPin({ ...input, pin: undefined })).toBe(false);
+    expect(writes).toEqual([]);
+  });
 });
 
 describe("placement replay across every lane and write order", () => {

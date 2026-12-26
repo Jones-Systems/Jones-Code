@@ -9,12 +9,11 @@ import {
   ProjectId,
   RunId,
   ScheduledTaskId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ThreadId,
-  OrchestrationV2StoredEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -31,9 +30,9 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ImportedFixture from "../importedHistory/ImportedHistoryFixture.testkit.ts";
 import * as Conflicts from "./CheckoutConflictIntegration.ts";
 import * as NativeSqlite from "../nativeCreation/NativeCreationRepositorySqlite.ts";
@@ -62,10 +61,10 @@ const modelSelection = { instanceId, model: "synthetic" };
 const adapter = {
   instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Provider execution is excluded from accepted-intent tests"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 class ObservationState extends Context.Service<
   ObservationState,
   {

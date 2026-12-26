@@ -1,4 +1,5 @@
-import type { OrchestrationV2Run, RunId } from "@t3tools/contracts";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 /** Message IDs of server-made restart continuations (see `RestartContinuation.ts`). */
@@ -6,15 +7,17 @@ export const RESTART_CONTINUATION_MESSAGE_PREFIX = "message:restart-continuation
 
 /**
  * Why a queued run was held. `stop` and `inherited` holds wait for the user; a `restart` hold
- * ends when the restart continuation completes. Runs held before reasons were recorded have no
+ * ends when the restart continuation completes, and a `checkout` hold when the owner answers the
+ * recovery question or a later run completes. Runs held before reasons were recorded have no
  * recorded hold.
  */
-export type QueueHoldReason = "stop" | "restart" | "provider_failure" | "inherited";
+export type QueueHoldReason = "stop" | "restart" | "provider_failure" | "inherited" | "checkout";
 const QUEUE_HOLD_REASONS: ReadonlySet<string> = new Set([
   "stop",
   "restart",
   "provider_failure",
   "inherited",
+  "checkout",
 ]);
 export const isQueueHoldReason = (value: string): value is QueueHoldReason =>
   QUEUE_HOLD_REASONS.has(value);
@@ -24,6 +27,9 @@ export interface QueueHold {
   readonly reason: QueueHoldReason;
   readonly heldAt: DateTime.Utc;
 }
+
+/** Held until the thread's missing checkout is recovered. */
+export const waitsForCheckoutHold = (hold: QueueHold | undefined) => hold?.reason === "checkout";
 
 export function isCompletedRestartContinuation(run: OrchestrationV2Run): boolean {
   return (

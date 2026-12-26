@@ -53,6 +53,7 @@ export function objectGit(
           ...env,
           GIT_OPTIONAL_LOCKS: "0",
           GIT_NO_LAZY_FETCH: "1",
+          GIT_ALLOW_PROTOCOL: "",
           GIT_TERMINAL_PROMPT: "0",
           GIT_CONFIG_NOSYSTEM: "1",
           GIT_CONFIG_GLOBAL: "/dev/null",
@@ -105,6 +106,20 @@ const sourcePath = (value = "") => {
     throw new SourceReadError("invalid_request");
   return value;
 };
+// Auto-pull fast-forwards the local default branch by commit and leaves the
+// tracking ref behind, so prefer the local branch once it contains that ref.
+// A missing, behind or diverged local branch keeps the tracking ref.
+async function defaultSource(commonDirectory: string): Promise<string> {
+  const symbolicRef = async (name: string) =>
+    (await objectGit(["symbolic-ref", "--quiet", name], { commonDirectory })).trim();
+  const tracking = await symbolicRef("refs/remotes/origin/HEAD").catch(() => "");
+  if (!tracking) return symbolicRef("HEAD");
+  const local = tracking.replace(/^refs\/remotes\/origin\//, "refs/heads/");
+  return objectGit(["merge-base", "--is-ancestor", tracking, local], { commonDirectory }).then(
+    () => local,
+    () => tracking,
+  );
+}
 export async function resolveSource(
   projectRoot: string,
   baseRef?: string,
@@ -113,16 +128,7 @@ export async function resolveSource(
     projectRoot,
     (await objectGit(["rev-parse", "--git-common-dir"], { cwd: projectRoot })).trim(),
   );
-  let selected = baseRef;
-  if (selected === undefined) {
-    selected =
-      (
-        await objectGit(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], {
-          commonDirectory,
-        }).catch(() => "")
-      ).trim() ||
-      (await objectGit(["symbolic-ref", "--quiet", "HEAD"], { commonDirectory })).trim();
-  }
+  const selected = baseRef ?? (await defaultSource(commonDirectory));
   if (!selected || selected.startsWith("-") || selected.includes("\0") || selected.length > 1024)
     throw new SourceReadError("invalid_request");
   const commit = (

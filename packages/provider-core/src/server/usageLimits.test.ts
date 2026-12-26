@@ -21,6 +21,46 @@ const weekly = {
 const published = { checkedAt, windows: [session, weekly] };
 
 describe("applyUsageLimitsUpdate", () => {
+  it("keeps current streamed windows across empty unsupported probes until success or access loss", () => {
+    const unsupported = { checkedAt, windows: [], unavailable: { reason: "unsupported" as const } };
+    const stream = applyUsageLimitsUpdate({
+      previous: unsupported,
+      checkedAt,
+      update: { windows: [session, weekly] },
+    })!;
+    expect(stream).toEqual({ ...unsupported, windows: [session, weekly] });
+    const rejected = { ...session, usedPercent: 100 };
+    const updated = applyUsageLimitsUpdate({
+      previous: stream,
+      checkedAt,
+      update: { windows: [rejected] },
+    })!;
+    expect(updated.windows).toEqual([rejected, weekly]);
+    expect(resolveUsageLimitsAfterProbe({ published: updated, probed: unsupported })).toEqual(
+      updated,
+    );
+    expect(
+      resolveUsageLimitsAfterProbe({
+        published: updated,
+        probed: { ...unsupported, checkedAt: session.resetsAt },
+      })?.windows,
+    ).toEqual([weekly]);
+    expect(resolveUsageLimitsAfterProbe({ published: updated, probed: published })).toBe(published);
+    const mixed = applyUsageLimitsUpdate({
+      previous: published,
+      checkedAt,
+      update: { windows: [rejected] },
+    })!;
+    expect(resolveUsageLimitsAfterProbe({ published: mixed, probed: unsupported })).toEqual({
+      ...unsupported,
+      windows: [rejected],
+    });
+    const denied = { ...unsupported, needsUsageAccess: true as const };
+    expect(resolveUsageLimitsAfterProbe({ published: updated, probed: denied })).toBe(denied);
+    expect(
+      applyUsageLimitsUpdate({ previous: denied, checkedAt, update: { windows: [session] } }),
+    ).toBe(denied);
+  });
   it("returns the published object itself when no window moved", () => {
     const next = applyUsageLimitsUpdate({
       previous: published,
@@ -70,6 +110,24 @@ describe("applyUsageLimitsUpdate", () => {
     expect(next).toEqual({
       checkedAt: "2026-09-03T12:00:05.000Z",
       windows: [{ ...session, usedPercent: 55 }, weekly],
+    });
+  });
+
+  it("drops a reset that has already passed when an update omits it", () => {
+    const afterReset = "2026-09-03T14:05:00.000Z";
+    const next = applyUsageLimitsUpdate({
+      previous: published,
+      checkedAt: afterReset,
+      update: {
+        windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent: 100 }],
+      },
+    });
+    expect(next?.windows[0]).toEqual({
+      id: "five_hour",
+      kind: "session",
+      label: "Session",
+      usedPercent: 100,
+      windowDurationMins: 300,
     });
   });
 });

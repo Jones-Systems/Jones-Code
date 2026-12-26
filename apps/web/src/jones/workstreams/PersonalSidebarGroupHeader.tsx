@@ -1,12 +1,13 @@
 import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { BanIcon, PinIcon } from "lucide-react";
+import { useGT } from "gt-react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { observeResize } from "../../lib/observeResize";
 import { useSidebarAppearancePresentation } from "../sidebarAppearance/SidebarAppearanceContext";
 import { observePersonalStatusSpacing, PersonalStatusPill } from "./PersonalStatusPill";
 import { formatPersonalThreadCount, type PersonalThreadSummary } from "./personalPresentation";
-import type { PersonalStatusFilter } from "./personalStatusFilter";
+import type { PersonalRecentAction, PersonalStatusFilter } from "./personalStatusFilter";
 
 const nameIconClassName = "me-[0.4em] inline-block size-[1em] align-[-0.125em] [&>*]:size-full";
 const TITLE_DOUBLE_CLICK_MS = 500;
@@ -23,7 +24,7 @@ export const personalStatusFilterLabels: Record<ActivePersonalStatusFilter, stri
   pinned: "Pinned",
 };
 
-const personalStatusFilterColors: Record<ActivePersonalStatusFilter, string> = {
+export const personalStatusFilterColors: Record<ActivePersonalStatusFilter, string> = {
   working: "text-info-foreground",
   "hide-working": "text-info-foreground",
   input: "text-waiting",
@@ -45,6 +46,28 @@ export function PersonalStatusFilterIcon({ filter }: { filter: ActivePersonalSta
   );
 }
 
+export function WorkstreamRailToggle({
+  name,
+  collapsed,
+  onToggle,
+}: {
+  name: string;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const gt = useGT();
+  return (
+    <button
+      type="button"
+      data-workstream-rail-toggle
+      aria-label={gt`Toggle ${{ name }} from the color bar`}
+      aria-expanded={!collapsed}
+      onClick={onToggle}
+      className="absolute inset-y-0 -left-0.5 z-2 w-2 cursor-pointer rounded-l-lg hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+    />
+  );
+}
+
 export function PersonalSidebarGroupHeader({
   name,
   collapsed,
@@ -58,9 +81,10 @@ export function PersonalSidebarGroupHeader({
   hasContextMenu,
   statusFilter = null,
   onStatusFilterChange,
+  recent,
   snoozeControl,
   newThreadControl,
-  forceFilterButtons = false,
+  filterButtonsElsewhere = false,
 }: {
   name: string;
   collapsed: boolean;
@@ -75,13 +99,15 @@ export function PersonalSidebarGroupHeader({
   hasContextMenu?: boolean;
   statusFilter?: PersonalStatusFilter | null;
   onStatusFilterChange?: (filter: PersonalStatusFilter | null) => void;
+  recent?: PersonalRecentAction | undefined;
   snoozeControl?: ReactNode;
   newThreadControl?: ReactNode;
-  /** Shows the status pill whatever the sidebar's appearance says, for a Workstream shown outside it. */
-  forceFilterButtons?: boolean;
+  /** Keeps the one-row header whatever the appearance says, for a host that draws the status pill. */
+  filterButtonsElsewhere?: boolean;
 }) {
   const appearance = useSidebarAppearancePresentation();
-  const showFilterButtons = forceFilterButtons || appearance?.workstreamFilterButtons === "visible";
+  const showFilterButtons =
+    !filterButtonsElsewhere && appearance?.workstreamFilterButtons === "visible";
   const total = rosterTotal ?? summary.total;
   const numericCount = appearance?.countStyle === "numeric-right";
   const descriptionId = useId();
@@ -326,6 +352,7 @@ export function PersonalSidebarGroupHeader({
             summary={summary}
             statusFilter={statusFilter}
             {...(onStatusFilterChange ? { onStatusFilterChange } : {})}
+            recent={recent}
             onInteract={() => {
               cancelTitleToggle();
               undoTitleClickRef.current = null;

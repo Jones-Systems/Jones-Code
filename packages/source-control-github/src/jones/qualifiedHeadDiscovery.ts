@@ -1,5 +1,5 @@
 import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
-import { PositiveInt, TrimmedNonEmptyString } from "@t3tools/contracts";
+import { PositiveInt, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

@@ -1,6 +1,7 @@
 import { mobileDispatcherRequestPrefix } from "@t3tools/client-runtime/jones/dispatcher";
-import type { ChatAttachment, OrchestrationV2ThreadProjection } from "@t3tools/contracts";
-import { mFallback, msg, type M } from "gt-react-native";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { mSource, msg, type M } from "gt-react-native";
 
 import type { DispatcherRecovery } from "./dispatcherFailure";
 import { readOrchestratorRequest } from "./draft";
@@ -158,7 +159,7 @@ function representative(candidates: readonly RequestCandidate[]) {
 export function resolveRequestIdentity(
   scope: RequestScope & { readonly sourceMessageId?: string | undefined },
   evidence?: RequestEvidence,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): RequestIdentity {
   return requestCardIdentity(scope, resolveOriginal(scope, evidence), resolve);
 }
@@ -193,7 +194,7 @@ export function requestCardIdentity(
   };
 }
 
-export function originalRequestText(original: RequestIdentity, resolve: M = mFallback): string {
+export function originalRequestText(original: RequestIdentity, resolve: M = mSource): string {
   switch (original.availability) {
     case "resolved":
       return original.text;

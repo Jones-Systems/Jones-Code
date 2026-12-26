@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { createWorkspaceInspectionAtoms } from "@t3tools/client-runtime/jones/workspaceInspection";
 import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
-import { AuthAccessReadScope, type EnvironmentId, type ProjectId } from "@t3tools/contracts";
+import { AuthAccessReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   WORKSPACE_INSPECTION_VERSION,
   type SourceReadGrant,
@@ -9,7 +10,6 @@ import {
 import { useGT, useMessages } from "gt-react";
 import { useId, useRef, useState } from "react";
 
-import { Checkbox } from "~/components/ui/checkbox";
 import { Switch } from "~/components/ui/switch";
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
@@ -19,6 +19,7 @@ import { useEnvironment } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { ProjectExclusions, type ExclusionProject } from "./ProjectExclusions";
 
 const workspaceInspection = createWorkspaceInspectionAtoms(connectionAtomRuntime);
 
@@ -63,10 +64,10 @@ export function InboundWorkspaceInspectionSettings({
   if (!grants.data?.grants.length) return null;
 
   return (
-    <section className="space-y-3 border-t border-border px-4 py-3">
+    <section className="space-y-3 wrap-anywhere border-t border-border px-3 py-4 sm:px-4">
       <div>
         <h3 className="text-sm font-medium">{gt`Inbound worktree access`}</h3>
-        <p className="text-xs text-muted-foreground">
+        <p className="mt-1 max-w-prose text-xs leading-relaxed text-muted-foreground">
           {gt`Let agents on a paired machine inspect source files, Git changes, and untracked edits for threads on this environment.`}
         </p>
       </div>
@@ -94,7 +95,7 @@ function InboundGrantRow({
   readonly environmentId: EnvironmentId;
   readonly grant: SourceReadGrant;
   readonly canWrite: boolean;
-  readonly projects: readonly { id: ProjectId; title: string }[];
+  readonly projects: readonly ExclusionProject[];
   readonly refresh: () => void;
 }) {
   const gt = useGT();
@@ -134,14 +135,13 @@ function InboundGrantRow({
   };
   const allowLabel = gt`Allow reading thread worktrees (read-only)`;
   return (
-    <div className="space-y-2 rounded-md border border-border px-3 py-2">
+    <div className="space-y-3 rounded-lg border border-border/70 bg-background/40 p-3">
       <p id={label} className="text-sm font-medium">
         {grant.label}
       </p>
       <div className="flex items-center justify-between gap-4">
         <span className="text-sm">{allowLabel}</span>
         <Switch
-          size="sm"
           aria-label={allowLabel}
           aria-describedby={label}
           checked={grant.enabled}
@@ -149,39 +149,13 @@ function InboundGrantRow({
           onCheckedChange={(enabled) => void update(enabled, grant.excludedProjectIds)}
         />
       </div>
-      {projects.length > 0 ? (
-        <details className="text-xs">
-          <summary className="cursor-pointer text-muted-foreground">
-            {gt`Excluded projects`}
-          </summary>
-          <ul className="mt-2 space-y-2">
-            {projects.map((project) => {
-              const excluded = grant.excludedProjectIds.includes(project.id);
-              return (
-                <li key={project.id}>
-                  <label className="flex items-center gap-2">
-                    <Checkbox
-                      checked={excluded}
-                      disabled={
-                        !canWrite || busy || (!excluded && grant.excludedProjectIds.length >= 100)
-                      }
-                      onCheckedChange={(checked) =>
-                        void update(
-                          grant.enabled,
-                          checked
-                            ? [...grant.excludedProjectIds, project.id]
-                            : grant.excludedProjectIds.filter((id) => id !== project.id),
-                        )
-                      }
-                    />
-                    <span>{project.title}</span>
-                  </label>
-                </li>
-              );
-            })}
-          </ul>
-        </details>
-      ) : null}
+      <ProjectExclusions
+        projects={projects}
+        excludedProjectIds={grant.excludedProjectIds}
+        disabled={!canWrite || busy}
+        limit={100}
+        onChange={(excludedProjectIds) => void update(grant.enabled, excludedProjectIds)}
+      />
       {failed ? (
         <p role="alert" className="text-xs text-destructive">
           {gt`Could not save worktree access.`}

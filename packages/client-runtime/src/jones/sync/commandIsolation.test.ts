@@ -2,15 +2,16 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -19,15 +20,24 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { vi } from "vite-plus/test";
 
 import { BearerConnectionTarget } from "../../connection/model.ts";
 import * as EnvironmentRegistry from "../../connection/registry.ts";
 import * as EnvironmentSupervisor from "../../connection/supervisor.ts";
 import type { RpcSession } from "../../rpc/session.ts";
+import {
+  makeThreadTriageOutboxStore,
+  ThreadTriageOutboxStore,
+} from "../../platform/threadTriageOutboxStore.ts";
+import * as EnvironmentShells from "../../state/environmentShells.ts";
+import * as EnvironmentThreads from "../../state/environmentThreads.ts";
 import { createThreadEnvironmentAtoms } from "../../state/threadCommands.ts";
+import * as ThreadCommandQueue from "../../state/threadCommandQueue.ts";
 
 vi.mock("../../state/commandPermissions.ts", () => ({
   createCommandPermissions: () => ({
@@ -74,25 +84,54 @@ describe("stop observation isolation evidence", () => {
         ),
       } as EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
       const runtime = Atom.runtime(
-        Layer.mergeAll(
-          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
-            run: (_id, effect) =>
-              Effect.provideService(
-                effect,
-                EnvironmentSupervisor.EnvironmentSupervisor,
-                supervisor,
+        ThreadCommandQueue.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, {
+                run: (_id, effect) =>
+                  Effect.provideService(
+                    effect,
+                    EnvironmentSupervisor.EnvironmentSupervisor,
+                    supervisor,
+                  ),
+              } as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+              Layer.succeed(
+                SecureRandom.SecureRandom,
+                SecureRandom.make((size) => new Uint8Array(size)),
               ),
-          } as EnvironmentRegistry.EnvironmentRegistry["Service"]),
-          Layer.succeed(
-            SecureRandom.SecureRandom,
-            SecureRandom.make((size) => new Uint8Array(size)),
+              Layer.succeed(
+                ThreadTriageOutboxStore,
+                makeThreadTriageOutboxStore(() => Effect.void),
+              ),
+              Layer.succeed(
+                EnvironmentShells.EnvironmentShells,
+                EnvironmentShells.EnvironmentShells.of({
+                  changes: () =>
+                    Stream.concat(
+                      Stream.make({
+                        ...EnvironmentShells.EMPTY_SHELL_STATE,
+                        status: "live" as const,
+                      }),
+                      Stream.never,
+                    ),
+                }),
+              ),
+              Layer.succeed(
+                EnvironmentThreads.EnvironmentThreads,
+                EnvironmentThreads.EnvironmentThreads.of({
+                  changes: () => Stream.never,
+                  loadEarlier: () => Effect.die("unused"),
+                  reconcilePendingWork: () => Effect.void,
+                  saveLatestPage: () => Effect.void,
+                }),
+              ),
+            ),
           ),
         ),
       );
       const commands = createThreadEnvironmentAtoms(
         runtime,
         () => Atom.make(null),
-        () => Atom.make<"live">("live"),
         () => Atom.make(undefined),
       );
       const registry = AtomRegistry.make();

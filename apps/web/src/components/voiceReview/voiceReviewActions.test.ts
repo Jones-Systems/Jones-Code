@@ -4,7 +4,7 @@ import {
   type VoiceReviewMutationResult,
   type VoiceReviewSendOptions,
   type VoiceReviewSendReviewedResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import * as Schema from "effect/Schema";
 import {
   actionOutcome,

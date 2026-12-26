@@ -1,6 +1,6 @@
 /* oxlint-disable shadcn/no-raw-colors -- The approved route arrow specifies these exact two colors. */
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/tooltip";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useEnvironment } from "../../state/environments";
 import { useQuietThreadShell } from "../../state/entities";

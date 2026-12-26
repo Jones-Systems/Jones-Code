@@ -275,13 +275,13 @@ it.effect("preserves the result limit and first regex fallback across empty page
       expect(grep).toHaveBeenCalledTimes(4);
       expect(grep).toHaveBeenNthCalledWith(
         1,
-        "(?i)[",
+        "(?Ri)[",
         expect.objectContaining({ mode: "regex", smartCase: false, pageSize: 1 }),
       );
-      // An invalid case-insensitive regex retries the same page literally, so `(?i)` is not searched.
+      // An invalid case-insensitive regex retries the same page literally, so `(?Ri)` is not searched.
       expect(grep).toHaveBeenNthCalledWith(
         2,
-        "(?i)[",
+        "(?Ri)[",
         expect.objectContaining({ mode: "regex", smartCase: false, cursor: null }),
       );
       expect(grep).toHaveBeenNthCalledWith(

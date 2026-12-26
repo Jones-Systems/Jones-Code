@@ -10,17 +10,16 @@ import {
 import { foldPullRequestCompletionSearch } from "@t3tools/shared/pullRequestComposerTrigger";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
 import { environmentSession } from "./session";
-import { useEnvironmentPresentation } from "./presentation";
+import { useEnvironmentConnection } from "./presentation";
 import { mergeBranchRefPages, type VcsRefTarget } from "@t3tools/client-runtime/state/vcs";
-import type {
-  EnvironmentId,
-  OrchestrationV2ProjectedTurnItem,
-  ProjectId,
-  ThreadPullRequestLink,
-  VcsListRefsInput,
-  VcsListRefsResult,
-  VcsRef,
-} from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type ProjectId,
+  trimAsciiWhitespace,
+} from "@t3tools/contracts/baseSchemas";
+import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@t3tools/contracts/git";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
   createThreadSearchResultsAtomFamily,
   makeThreadSearchKey,
@@ -31,14 +30,14 @@ import {
   type ThreadSearchResultsState,
   type ThreadSearchScope,
 } from "@t3tools/client-runtime/state/thread-search";
-import { trimAsciiWhitespace } from "@t3tools/contracts";
 import { messageSearchTokens } from "@t3tools/shared/paletteSearch";
 import { normalizeThreadSearchQuery } from "@t3tools/shared/String";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect, useMemo, useState } from "react";
 
 import { appAtomRegistry } from "./atom-registry";
@@ -67,6 +66,7 @@ const EMPTY_THREAD_SEARCH_ATOM = Atom.make<ThreadSearchResultsState>({
   matches: EMPTY_THREAD_SEARCH_MATCHES,
   isLoading: false,
   failed: false,
+  incomplete: false,
   rows: [],
 }).pipe(Atom.withLabel("mobile:thread-search:empty"));
 
@@ -238,6 +238,8 @@ export function useThreadSearch(
   readonly isSettled: boolean;
   /** No environment could run the search for the current query, so an empty result is not "no matches". */
   readonly failed: boolean;
+  /** Some environments could not run the search beside others that did, so matches there are missing. */
+  readonly incomplete: boolean;
 } {
   // A pasted wall of text searches by its start rather than failing the request.
   const normalizedQuery = normalizeThreadSearchQuery(query);
@@ -268,6 +270,7 @@ export function useThreadSearch(
   );
   const isPending = canSearch && (normalizedQuery !== debouncedQuery || result.isLoading);
   const failed = settledQuery !== null && !result.isLoading && result.failed;
+  const incomplete = settledQuery !== null && !result.isLoading && result.incomplete;
   // What fast environments returned shows without waiting for a slow one;
   // callers keep shown rows in place with `nextShownOrder`.
   const ready =
@@ -329,6 +332,7 @@ export function useThreadSearch(
     isPending,
     isSettled,
     failed,
+    incomplete,
   };
 }
 
@@ -483,11 +487,11 @@ export function useComposerPathSearch(target: ComposerPathSearchTarget) {
       ? null
       : environmentSession.sessionStateAtom(debouncedTarget.environmentId),
   );
-  const fileEnvironment = useEnvironmentPresentation(debouncedTarget.environmentId);
+  const fileEnvironment = useEnvironmentConnection(debouncedTarget.environmentId);
   const fileAccess = resolveFilesystemReadAccess(
     {
       isCatalogReady: fileEnvironment.isReady,
-      connection: fileEnvironment.presentation?.connection ?? null,
+      connection: fileEnvironment.connection,
       session: fileAccessSession.data,
       sessionError: fileAccessSession.error,
     },

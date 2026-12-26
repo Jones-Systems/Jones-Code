@@ -6,13 +6,11 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  type ScopedProjectRef,
-  type T3ProjectFile,
-  type ThreadGroup,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type { T3ProjectFile } from "@t3tools/contracts/t3ProjectFile";
 import { type AnyRouter, useRouter } from "@tanstack/react-router";
 import {
   composerDraftHasUserContent,
@@ -22,6 +20,7 @@ import {
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import { hasPendingKeys } from "../components/chat/pendingKeys";
 import { newDraftId, newThreadId } from "../lib/utils";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -57,6 +56,7 @@ import * as Schema from "effect/Schema";
 import { useAtomValue } from "@effect/atom-react";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { useThreadRouteTarget } from "./useThreadRouteTarget";
+import { seedDraftProfile } from "../jones/sidebarProfiles/draftProfile";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -141,14 +141,15 @@ export function createNewThreadHandler(router: AnyRouter) {
       setNewThreadWorkstream,
       setPrompt,
     } = useComposerDraftStore.getState();
+    const hasContent = (id: DraftId) =>
+      hasPendingKeys(id) || composerDraftHasUserContent(getComposerDraft(id));
     const seedDraft = (draftId: DraftId) => {
       if (options?.workstreamId !== undefined) {
         setNewThreadWorkstream(draftId, options.workstreamId);
       }
-      if (
-        options?.prompt !== undefined &&
-        !composerDraftHasUserContent(getComposerDraft(draftId))
-      ) {
+      seedDraftProfile(draftId, options?.workstreamId);
+      // Never over text the user wrote: a draft can gain some while this awaits.
+      if (options?.prompt !== undefined && !hasContent(draftId)) {
         setPrompt(draftId, options.prompt);
       }
     };
@@ -322,7 +323,7 @@ export function createNewThreadHandler(router: AnyRouter) {
     const emptyStoredDraftThread =
       reusableStoredDraftThread &&
       reusableStoredDraftThread.retained !== true &&
-      !composerDraftHasUserContent(getComposerDraft(reusableStoredDraftThread.draftId))
+      !hasContent(reusableStoredDraftThread.draftId)
         ? reusableStoredDraftThread
         : null;
     const latestActiveDraftThread: DraftThreadState | null = currentRouteTarget
@@ -417,7 +418,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       latestActiveDraftThread.group?.id === group?.id &&
       latestActiveDraftThread.promotedTo == null &&
       latestActiveDraftThread.retained !== true &&
-      !composerDraftHasUserContent(getComposerDraft(currentRouteTarget.draftId))
+      !hasContent(currentRouteTarget.draftId)
     ) {
       if (
         hasBranchOption ||

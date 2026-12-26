@@ -6,10 +6,12 @@ import {
   MessageId,
   RunId,
   ThreadId,
-  type ImportedHistoryDelivery,
-  type ImportedHistoryOutcome,
-  type ImportedHistoryReview,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  ImportedHistoryDelivery,
+  ImportedHistoryOutcome,
+  ImportedHistoryReview,
+} from "@t3tools/contracts/jones/importedHistory";
 import {
   decodeImportedHistoryCorrelation,
   encodeImportedHistoryCorrelation,

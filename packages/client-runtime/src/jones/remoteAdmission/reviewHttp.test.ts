@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   REMOTE_ADMISSION_REVIEW_BASE,
   REMOTE_ADMISSION_REVIEW_VERSION,

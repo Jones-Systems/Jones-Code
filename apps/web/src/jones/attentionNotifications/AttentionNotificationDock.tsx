@@ -1,3 +1,4 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { DestructiveDecision } from "@t3tools/client-runtime/jones/attention-notifications";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
@@ -11,6 +12,7 @@ import {
   AttentionQueueBar,
   AttentionRequestHeader,
 } from "./AttentionCardChrome";
+import { AttentionContextToggle } from "./AttentionContextDrawer";
 import { AttentionInputBody } from "./AttentionInputBody";
 import { DestructiveGuardHoldCard } from "./DestructiveGuardHoldCard";
 import { selectAttentionEntry, type AttentionEntry } from "./attentionStack";
@@ -84,9 +86,39 @@ function Tombstone({
   );
 }
 
+/** No resend here: the user decides that in the thread, where what the agent already has is visible. */
+function StartFailureBody({
+  entry,
+  onOpenThread,
+}: {
+  entry: Extract<AttentionEntry, { kind: "start_failure" }>;
+  onOpenThread: () => void;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-2 px-3 pt-1 pb-2">
+      <p role="status" className="text-sm wrap-anywhere">
+        {entry.delivery === "not_sent" ? (
+          <T>Your answer was saved, but the agent did not start.</T>
+        ) : (
+          <T>
+            Your answer was saved, but the agent did not confirm that it started. Check the thread
+            before sending it again.
+          </T>
+        )}
+      </p>
+      {entry.reason === undefined ? null : (
+        <p className="line-clamp-4 text-xs text-muted-foreground wrap-anywhere">{entry.reason}</p>
+      )}
+      <Button type="button" size="xs" variant="secondary" onClick={onOpenThread}>
+        <T>Open thread</T>
+      </Button>
+    </div>
+  );
+}
+
 /**
- * The card for one waiting request: its identity header, then either the thread's own question
- * panel or a destructive hold. Only the card the user is working in handles the `1`–`9` shortcuts.
+ * The card for one waiting request: its identity header, then the thread's own question panel, a
+ * destructive hold, or word that a saved answer did not start the agent. Only the card the user is working in handles the `1`–`9` shortcuts.
  */
 function AttentionCard({
   entry,
@@ -106,15 +138,29 @@ function AttentionCard({
   destructive: DestructiveHandlers | undefined;
 }) {
   const { shortcutsEnabled, scopeProps } = useAttentionShortcutScope(surface);
+  // The pill sits in the header and its text in the body, so the card they share holds the state.
+  const [contextOpen, setContextOpen] = useState(false);
   const header = (
     <AttentionRequestHeader
       entry={entry}
       poppedOut={surface === "popout"}
       tone={entry.kind === "destructive" ? "destructive" : "neutral"}
-      onTogglePopout={onTogglePopout ? () => onTogglePopout(entry) : undefined}
+      onTogglePopout={
+        onTogglePopout && entry.kind !== "start_failure" ? () => onTogglePopout(entry) : undefined
+      }
       onHide={() => onHide(entry)}
       onMinimize={onMinimize}
       onOpenThread={() => onOpenThread(entry)}
+      contextToggle={
+        entry.kind === "input" ? (
+          <AttentionContextToggle
+            threadRef={scopeThreadRef(entry.environmentId, entry.threadId)}
+            requestId={entry.requestId}
+            open={contextOpen}
+            onOpenChange={setContextOpen}
+          />
+        ) : null
+      }
     />
   );
   if (entry.kind === "destructive") {
@@ -132,12 +178,27 @@ function AttentionCard({
       </div>
     );
   }
+  if (entry.kind === "start_failure") {
+    return (
+      <div data-slot="attention-card" data-kind="start_failure" {...scopeProps}>
+        <ComposerBanner.Root detached className="flex flex-col">
+          {header}
+          <StartFailureBody entry={entry} onOpenThread={() => onOpenThread(entry)} />
+        </ComposerBanner.Root>
+      </div>
+    );
+  }
   return (
     <div data-slot="attention-card" data-kind="input" {...scopeProps}>
       <ComposerBanner.Root detached className="flex flex-col">
         {header}
         <div className="max-h-[min(36rem,calc(100dvh-10rem))] overflow-y-auto overscroll-contain">
-          <AttentionInputBody key={entry.key} entry={entry} shortcutsEnabled={shortcutsEnabled} />
+          <AttentionInputBody
+            key={entry.key}
+            entry={entry}
+            contextOpen={contextOpen}
+            shortcutsEnabled={shortcutsEnabled}
+          />
         </div>
       </ComposerBanner.Root>
     </div>
@@ -159,7 +220,8 @@ function sameAttentionSelectionSnapshot(
 
 /**
  * The notification stack: one card for the request being answered, a one-row minimized form, and
- * a queue bar of pills for the rest. Hiding only removes a request from here; it stays pending.
+ * a queue bar of pills for the rest. Hiding only removes a request from here; it stays pending. A
+ * failed start waits for no answer, so hiding it dismisses it.
  */
 export function AttentionNotificationDock({
   entries,

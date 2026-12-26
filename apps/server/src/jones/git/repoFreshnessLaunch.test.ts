@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -68,6 +68,7 @@ it.effect("routes verified launch to status and only fetches on explicit request
   }).pipe(
     Effect.provideService(RepoFreshness, {
       activateWorkspace: () => Effect.void,
+      pullDueProjects: Effect.void,
       health: Stream.empty,
       checkHealth: () => Effect.die("not a notification action"),
       status: (id) =>
@@ -130,6 +131,7 @@ it.effect(
         refresh: () => Effect.die("must not update the primary checkout"),
         checkHealth: () => Effect.die("not a notification action"),
         activateWorkspace: () => Effect.void,
+        pullDueProjects: Effect.void,
         health: Stream.empty,
         checkForLaunch: () =>
           Effect.sync(() => {

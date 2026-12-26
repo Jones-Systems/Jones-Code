@@ -1,13 +1,14 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DispatcherDegradation,
+  DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
 import {
   isListedThreadLineage,
-  type EnvironmentId,
-  type DispatcherDegradation,
-  type DispatcherSlotState,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
-  type Project,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { Project } from "@t3tools/contracts/project";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -43,6 +44,43 @@ export const turnItemCanChangeUserWait = (item: { readonly type: string }) =>
   item.type === "secret_request" || item.type === "link_request" || item.type === "user_message";
 
 /**
+ * A link card still asks the user after the run that posted it ends. So does a background agent
+ * that waits for an approval.
+ */
+export function requestOutlivesRun(
+  thread: Pick<OrchestrationV2ThreadShell, "pendingRuntimeRequest" | "runningSubagentCount">,
+): boolean {
+  const request = thread.pendingRuntimeRequest;
+  if (request === null) return false;
+  return (
+    request.userOnly === true ||
+    (request.kind !== "user_input" && (thread.runningSubagentCount ?? 0) > 0)
+  );
+}
+
+/**
+ * The background task that last began waiting on the user. The newest mark wins, ties by task id,
+ * so roster order never changes the wait. The mark time is in the id so a re-mark alerts again;
+ * undated marks keep their older id.
+ */
+export function newestUserActionMark(
+  tasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"],
+): { readonly id: string; readonly at: string | null } | null {
+  let task: { readonly taskId: string; readonly at: string } | null = null;
+  for (const candidate of tasks ?? []) {
+    if (candidate.needsUserAction !== true) continue;
+    const at = candidate.needsUserActionAt ?? "";
+    if (task === null || at > task.at || (at === task.at && candidate.taskId > task.taskId)) {
+      task = { taskId: candidate.taskId, at };
+    }
+  }
+  if (task === null) return null;
+  return task.at === ""
+    ? { id: `background:${task.taskId}`, at: null }
+    : { id: `background:${task.taskId}@${task.at}`, at: task.at };
+}
+
+/**
  * What a T3 subagent or side chat waits on the user for, keyed so each wait alerts once. The
  * coordinator answers child questions, but not user-only cards. A wait only the user can end
  * has no card and outlives the run, so it skips the live-run gate; it is all a side chat sends.
@@ -55,6 +93,7 @@ export function subagentUserWait(
     | "lineage"
     | "pendingBackgroundTasks"
     | "pendingRuntimeRequest"
+    | "runningSubagentCount"
   >,
 ): { readonly id: string; readonly waitsForInput: boolean } | null {
   const subagent =
@@ -67,26 +106,12 @@ export function subagentUserWait(
     request.kind !== "auth_refresh" &&
     (request.kind !== "user_input" || request.userOnly === true) &&
     // The activity run stays set when a follow-up is queued behind a blocked run.
-    // A link card still asks the user after the run that posted it ends.
-    (thread.activityRunStatus != null || request.kind === "user_input")
+    (thread.activityRunStatus != null || requestOutlivesRun(thread))
   ) {
     return { id: request.id, waitsForInput: request.kind === "user_input" };
   }
-  // The newest mark wins, ties by task id, so roster order never changes the wait. The mark time
-  // is in the id so a re-mark alerts again; undated marks keep their older id.
-  let task: { readonly taskId: string; readonly at: string } | null = null;
-  for (const candidate of thread.pendingBackgroundTasks ?? []) {
-    if (candidate.needsUserAction !== true) continue;
-    const at = candidate.needsUserActionAt ?? "";
-    if (task === null || at > task.at || (at === task.at && candidate.taskId > task.taskId)) {
-      task = { taskId: candidate.taskId, at };
-    }
-  }
-  if (task === null) return null;
-  return {
-    id: task.at === "" ? `background:${task.taskId}` : `background:${task.taskId}@${task.at}`,
-    waitsForInput: true,
-  };
+  const mark = newestUserActionMark(thread.pendingBackgroundTasks);
+  return mark === null ? null : { id: mark.id, waitsForInput: true };
 }
 
 export interface AgentAwarenessState {
@@ -109,27 +134,45 @@ export function buildAgentAwarenessDeepLink(input: {
   return `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`;
 }
 
-export function dispatcherDegradationFromSlot(
+/**
+ * Everything about a slot that its owner should hear about. A failure whose recovery should end
+ * within moments stays quiet; a request that was not sent again never does.
+ */
+export function dispatcherDegradationsFromSlot(
   state: DispatcherSlotState,
-): Omit<DispatcherDegradation, "observedAt"> | null {
-  if (state.status !== "needs_reset" || state.binding === null) return null;
-  const base = { slot: state.slot, slotRevision: state.revision, threadId: state.binding.threadId };
-  switch (state.issueReason) {
-    case "thread_unavailable":
-      return { ...base, issue: { status: "needs_reset", reason: state.issueReason } };
-    case "checkout_unavailable":
-      return { ...base, issue: { status: "needs_checkout", reason: state.issueReason } };
-    default:
-      return null;
-  }
+): ReadonlyArray<Omit<DispatcherDegradation, "observedAt">> {
+  const { binding, heldRequests = [], issueReason, recovery } = state;
+  const slot = { slot: state.slot, slotRevision: state.revision };
+  // `issue` is closed on older relays. See `DispatcherDegradation.failedRun`.
+  const issue = { status: "needs_reset", reason: "thread_unavailable" } as const;
+  const degradations: Array<Omit<DispatcherDegradation, "observedAt">> = heldRequests.map(
+    ({ threadId, runId }) => ({ ...slot, threadId, issue, failedRun: { runId, state: "held" } }),
+  );
+  if (state.status !== "needs_reset" || binding === null) return degradations;
+  const { threadId } = binding;
+  if (issueReason === "thread_unavailable") degradations.push({ ...slot, threadId, issue });
+  else if (issueReason === "checkout_unavailable")
+    degradations.push({
+      ...slot,
+      threadId,
+      issue: { status: "needs_checkout", reason: issueReason },
+    });
+  else if (recovery && recovery.state !== "recovering")
+    degradations.push({ ...slot, threadId, issue, failedRun: recovery });
+  return degradations;
 }
 
 export function dispatcherDegradationAlertId(
   environmentId: string,
-  degradation: Pick<DispatcherDegradation, "slotRevision" | "issue">,
+  degradation: Pick<DispatcherDegradation, "slotRevision" | "issue" | "failedRun">,
 ): string {
-  const { slotRevision, issue } = degradation;
-  return JSON.stringify(["dispatcher", environmentId, slotRevision, issue.status, issue.reason]);
+  const { slotRevision, issue, failedRun } = degradation;
+  // A failed run is one alert however often the slot is replaced around it.
+  return JSON.stringify(
+    failedRun
+      ? ["dispatcher", environmentId, "run_failed", failedRun.runId, failedRun.state]
+      : ["dispatcher", environmentId, slotRevision, issue.status, issue.reason],
+  );
 }
 
 export interface ProjectThreadAwarenessV2Input {
@@ -160,12 +203,15 @@ export function projectThreadAwarenessV2(
   input: ProjectThreadAwarenessV2Input,
 ): AgentAwarenessState | null {
   const { environmentId, project, thread } = input;
-  if (!isListedThreadLineage(thread.lineage)) return null;
+  const sideChat = thread.lineage.sideChat === true;
+  if (!sideChat && !isListedThreadLineage(thread.lineage)) return null;
   const subagentRequest = input.pendingSubagentRequest ?? null;
   const phase = resolveThreadAwarenessPhaseV2(thread, subagentRequest);
   if (phase === null) {
     return null;
   }
+  // A side chat only announces its result; its waits reach the user through its parent.
+  if (sideChat && phase !== "completed" && phase !== "failed") return null;
   // A stopped run, or a scheduled check that said nothing, has no result to announce.
   if (
     phase === "completed" &&

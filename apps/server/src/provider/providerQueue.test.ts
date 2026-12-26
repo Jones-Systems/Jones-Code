@@ -3,12 +3,9 @@ import { describe, expect } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type QualifiedQuota,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { QualifiedQuota } from "@t3tools/contracts/providerQueue";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   makeProviderQueue,
   projectQueueInventory,

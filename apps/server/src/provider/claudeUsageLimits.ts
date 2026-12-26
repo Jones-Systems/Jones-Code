@@ -3,7 +3,8 @@ import type {
   ProviderUsageLimitsUpdate,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerUsageLimits";
+import { claudeScopedWindowId } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -46,29 +47,13 @@ export const makeClaudeScopedLimitNames = Ref.make<ClaudeScopedLimitNames>({
   overageIncluded: undefined,
 });
 
-const SCOPED_WINDOW_PREFIX = "seven_day_";
-const scopeToken = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
-
-function scopedWindowId(displayName: string): string {
-  return `${SCOPED_WINDOW_PREFIX}${scopeToken(displayName)}`;
-}
-
-/** A model-scoped weekly allowance blocks only its own model; an unknown model is not blocked. */
-export function windowLimitsModel(
-  window: Pick<ServerProviderUsageWindow, "id">,
-  model: string | null,
-): boolean {
-  if (!window.id.startsWith(SCOPED_WINDOW_PREFIX)) return true;
-  return model !== null && scopeToken(model).includes(window.id.slice(SCOPED_WINDOW_PREFIX.length));
-}
-
 function scopedWindow(
   displayName: string,
   usedPercent: number,
   resetsAt: string | undefined,
 ): ServerProviderUsageWindow {
   return {
-    id: scopedWindowId(displayName),
+    id: claudeScopedWindowId(displayName),
     kind: "weekly",
     label: displayName,
     windowDurationMins: WEEK_MINS,
@@ -168,13 +153,24 @@ export function claudeRateLimitEventToUpdate(
   names: ClaudeScopedLimitNames,
 ): ProviderUsageLimitsUpdate | undefined {
   const type: string | undefined = info.rateLimitType;
-  if (!type || typeof info.utilization !== "number") {
+  if (!type) return undefined;
+  const exhausted =
+    info.status === "rejected" &&
+    info.overageStatus !== "allowed" &&
+    info.overageStatus !== "allowed_warning" &&
+    !info.isUsingOverage &&
+    !info.overageInUse;
+  if (!exhausted && (typeof info.utilization !== "number" || !Number.isFinite(info.utilization)))
     return undefined;
-  }
-  const usedPercent = info.utilization * 100;
+  const usedPercent = exhausted ? 100 : info.utilization! * 100;
   const resetsAt = isoFromEpochSeconds(info.resetsAt);
-  if (type in WINDOWS) {
+  if (Object.hasOwn(WINDOWS, type)) {
     return { windows: [makeWindow(type, usedPercent, resetsAt)] };
+  }
+  if (type === "seven_day_opus" || type === "seven_day_sonnet") {
+    return {
+      windows: [scopedWindow(type === "seven_day_opus" ? "Opus" : "Sonnet", usedPercent, resetsAt)],
+    };
   }
   if (type === OVERAGE_INCLUDED_EVENT_TYPE && names.overageIncluded) {
     return { windows: [scopedWindow(names.overageIncluded, usedPercent, resetsAt)] };

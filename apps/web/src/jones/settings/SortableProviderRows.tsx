@@ -15,14 +15,15 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthProvidersManageScope,
   defaultInstanceIdForDriver,
-  type EnvironmentId,
   type ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -34,7 +35,11 @@ import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useEnvironmentScope } from "~/state/session";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { reorderProviderInstance } from "./providerOrder";
+import {
+  customInstanceOrder,
+  reorderProviderInstance,
+  wholeListForOlderServer,
+} from "./providerOrder";
 
 interface ProviderRow {
   readonly instanceId: ProviderInstanceId;
@@ -95,10 +100,11 @@ function EnvironmentProviderRows<Row extends ProviderRow>({
     setSaving(true);
     setOptimistic({ base: providerInstances, next });
     try {
-      const result = await persist({
-        environmentId,
-        input: { patch: { providerInstances: next } },
-      });
+      const order = customInstanceOrder(next, next[active.id]!.driver);
+      const send = (patch: ServerSettingsPatch) => persist({ environmentId, input: { patch } });
+      let result = await send({ setProviderInstanceOrder: order });
+      const wholeList = wholeListForOlderServer(result, order, instances);
+      if (wholeList !== null) result = await send({ providerInstances: wholeList });
       pending.current = false;
       if (mounted.current) setSaving(false);
       if (!mounted.current) return;

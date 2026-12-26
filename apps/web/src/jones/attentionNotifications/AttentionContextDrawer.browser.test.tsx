@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
@@ -21,7 +22,7 @@ vi.mock(import("../../components/ChatMarkdown"), () => ({
 }));
 
 import { render } from "../../../test/render";
-import { AttentionContextDrawer } from "./AttentionContextDrawer";
+import { AttentionContextBody, AttentionContextToggle } from "./AttentionContextDrawer";
 
 const threadRef = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
 
@@ -49,20 +50,28 @@ function seed(): Disposable {
   return emptied();
 }
 
-function drawer() {
-  return <AttentionContextDrawer threadRef={threadRef} requestId="request-1" cwd={undefined} />;
+/** The pill and its text as the card places them: apart, sharing one open state. */
+function Drawer() {
+  const [open, setOpen] = useState(false);
+  const request = { threadRef, requestId: "request-1" };
+  return (
+    <>
+      <AttentionContextToggle {...request} open={open} onOpenChange={setOpen} />
+      {open ? <AttentionContextBody {...request} cwd={undefined} /> : null}
+    </>
+  );
 }
 
 it("defers reading the preceding message until the neutral Context pill is opened, then lets it close", async () => {
   using _seeded = seed();
-  await using screen = await render(drawer());
+  await using screen = await render(<Drawer />);
   const toggle = screen.getByRole("button", { name: "Context" });
   await expect.element(toggle).toBeVisible();
   expect(toggle.element().className).toContain("bg-secondary");
   expect(toggle.element().className).not.toMatch(/destructive|error|red/);
   expect(toggle.element().getAttribute("aria-expanded")).toBe("false");
   expect(screen.container.querySelector('[data-slot="attention-context-body"]')).toBeNull();
-  expect(state.textReads.every((id) => id === undefined)).toBe(true);
+  expect(state.textReads).toEqual([]);
 
   await toggle.click();
   await expect
@@ -78,7 +87,7 @@ it("defers reading the preceding message until the neutral Context pill is opene
 it("scrolls inside a bounded drawer instead of growing the card", async () => {
   using _seeded = seed();
   state.text.set("m2", Array.from({ length: 80 }, (_, line) => `Line ${line}`).join("\n"));
-  await using screen = await render(drawer());
+  await using screen = await render(<Drawer />);
   await screen.getByRole("button", { name: "Context" }).click();
   const body = screen.container.querySelector<HTMLElement>('[data-slot="attention-context-body"]')!;
   expect(body.className).toContain("max-h-48");
@@ -88,7 +97,7 @@ it("scrolls inside a bounded drawer instead of growing the card", async () => {
 it("says so when the message text is not available", async () => {
   using _seeded = seed();
   state.text.delete("m2");
-  await using screen = await render(drawer());
+  await using screen = await render(<Drawer />);
   await screen.getByRole("button", { name: "Context" }).click();
   await expect.element(screen.getByText("The earlier message is not available.")).toBeVisible();
 });
@@ -96,6 +105,6 @@ it("says so when the message text is not available", async () => {
 it("is absent when the thread has no assistant message before the question", async () => {
   state.rows = [{ item: { id: "q1", type: "user_input_request", requestId: "request-1" } }];
   using _emptied = emptied();
-  await using screen = await render(drawer());
-  expect(screen.container.querySelector('[data-slot="attention-context"]')).toBeNull();
+  await using screen = await render(<Drawer />);
+  expect(screen.container.querySelector('[data-slot="attention-context-toggle"]')).toBeNull();
 });

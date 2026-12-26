@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -28,6 +28,9 @@ const FAKE_WORKER_SCRIPT = `
 const readline = require("node:readline");
 const rawWrite = process.stdout.write.bind(process.stdout);
 const send = (msg) => rawWrite(JSON.stringify(msg) + "\\n");
+let heldSend;
+let heldCloseId;
+let didHoldClose = false;
 const mode = process.env.FAKE_WORKER_MODE || "ok";
 const quietTool = { callId: "quiet-shell", modelCallId: "model-1", toolCall: { type: "shell", args: { command: "quiet command" } } };
 const sendRunCompletion = (sendId, result) => {
@@ -74,7 +77,7 @@ rl.on("line", (line) => {
       send({ type: "response", id: req.id, ok: true, result: { runId: "run-worker-1", agentId: "agent-worker-1" } });
       return;
     }
-    if (mode === "silent-run") {
+    if (mode.startsWith("silent-run")) {
       send({ type: "response", id: req.id, ok: true, result: { runId: "run-worker-1", agentId: "agent-worker-1" } });
       return;
     }
@@ -82,6 +85,11 @@ rl.on("line", (line) => {
       send({ type: "response", id: req.id, ok: true, result: { runId: "run-crash", agentId: "agent-worker-1" } });
       process.stderr.write("fatal worker boom\\n");
       process.exit(17);
+      return;
+    }
+    if (req.confirmPrompt) {
+      heldSend = { ...req, confirmPrompt: false };
+      send({ type: "promptReady", sendId: req.id });
       return;
     }
     // Emit an early delta before the send response to verify parent buffering/ordering.
@@ -116,6 +124,11 @@ rl.on("line", (line) => {
     }
     return;
   }
+  if (req.type === "confirmPrompt") {
+    send({ type: "response", id: req.id, ok: true, result: null });
+    rl.emit("line", JSON.stringify(heldSend));
+    return;
+  }
   if (req.type === "stopBackgroundShell") {
     send({ type: "backgroundShell", sessionId: req.sessionId, sendId: oldShellSendId, event: { type: "ended", id: req.shellId, pid: 4101, command: "sleep 60", completionUnconfirmed: true, stopped: true, exitCode: undefined, outputPath: undefined } });
     send({ type: "response", id: req.id, ok: true, result: null });
@@ -125,8 +138,12 @@ rl.on("line", (line) => {
     return;
   }
   if (req.type === "steer") {
-    if (mode === "silent-run") {
+    if (mode.startsWith("silent-run")) {
       send({ type: "delta", sendId: req.sendId, update: { type: "text-delta", text: "progress" } });
+    }
+    if (req.text === "acknowledge close" && heldCloseId !== undefined) {
+      send({ type: "response", id: heldCloseId, ok: true, result: null });
+      heldCloseId = undefined;
     }
     if (mode === "quiet-tool" && req.text === "finish tool") {
       send({ type: "delta", sendId: req.sendId, update: { type: "tool-call-completed", ...quietTool } });
@@ -211,6 +228,16 @@ rl.on("line", (line) => {
     return;
   }
   if (req.type === "closeSession") {
+    if (mode === "silent-run-close-delayed" && !didHoldClose) {
+      didHoldClose = true;
+      heldCloseId = req.id;
+      send({ type: "protocolLog", providerSessionId: "provider-session-worker-test", event: { direction: "outgoing", stage: "decoded", payload: { type: "agent.close", agentId: "fixture-close-received" } } });
+      return;
+    }
+    if (mode === "silent-run-close-refused") {
+      send({ type: "response", id: req.id, ok: false, error: { method: "agent.close", cause: { name: "Error", message: "Session did not drain" } } });
+      return;
+    }
     send({ type: "response", id: req.id, ok: true, result: null });
     return;
   }
@@ -363,6 +390,118 @@ describe("CursorAgentSdkProcessRunner", () => {
         assert.isFalse(session.isAlive?.());
         assert.isTrue(Exit.isFailure(yield* Effect.exit(run.nativeWait)));
         yield* session.close;
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["acknowledged", "delayed", "refused"] as const)(
+    "preserves a progressing peer only if the silent session closes (%s)",
+    (closeResult) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const closeReceived = yield* Deferred.make<void>();
+        const closeAcknowledged = closeResult !== "refused";
+        let launches = 0;
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.sync(() => {
+            launches += 1;
+            return {
+              command: executable,
+              args: [scriptPath],
+              env: {
+                FAKE_WORKER_MODE:
+                  closeResult === "acknowledged" ? "silent-run" : `silent-run-close-${closeResult}`,
+              },
+            };
+          }),
+          protocolLoggerFor: () => (event) =>
+            event.payload.type === "agent.close" &&
+            event.payload.agentId === "fixture-close-received"
+              ? Deferred.succeed(closeReceived, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        });
+        const silentSession = yield* runner.open(openInput);
+        const peerSession = yield* runner.open({
+          ...openInput,
+          threadId: ThreadId.make("peer"),
+          providerSessionId: ProviderSessionId.make("peer-session"),
+        });
+        const silent = yield* silentSession.send({ message: "silent" });
+        const peer = yield* peerSession.send({ message: "busy" });
+        const silentWait = yield* Effect.forkChild(silent.wait);
+        const peerWait = yield* Effect.forkChild(peer.wait);
+        yield* TestClock.adjust("9 minutes");
+        // The peer reports progress right before the silent run's deadline.
+        assert.equal(yield* peer.steer!("keep going"), "complete_delivered");
+        yield* TestClock.adjust("1 minute");
+        if (closeResult === "delayed") {
+          yield* Deferred.await(closeReceived);
+          yield* TestClock.adjust("3 seconds");
+          assert.isUndefined(silentWait.pollUnsafe());
+          assert.isTrue(peerSession.isAlive?.());
+          yield* TestClock.adjust("1 second");
+          yield* peer.steer!("acknowledge close");
+        }
+        assert.instanceOf(
+          (yield* Fiber.join(silentWait).pipe(Effect.flip)).cause,
+          CursorWorkerTimeout,
+        );
+        assert.equal(launches, 1);
+        assert.isFalse(silentSession.isAlive?.());
+        assert.strictEqual(peerSession.isAlive?.(), closeAcknowledged);
+        if (closeAcknowledged) {
+          assert.isUndefined(peerWait.pollUnsafe());
+          yield* peer.cancel;
+          assert.strictEqual((yield* Fiber.join(peerWait)).status, "cancelled");
+        } else {
+          assert.match(
+            String((yield* Fiber.join(peerWait).pipe(Effect.flip)).cause),
+            /worker exited/,
+          );
+        }
+        yield* silentSession.close;
+        yield* peerSession.close;
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["refused", "delayed"] as const)(
+    "leaves a peer running when an ordinary close is %s",
+    (closeResult) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const closeReceived = yield* Deferred.make<void>();
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: executable,
+            args: [scriptPath],
+            env: { FAKE_WORKER_MODE: `silent-run-close-${closeResult}` },
+          }),
+          protocolLoggerFor: () => (event) =>
+            event.payload.type === "agent.close" &&
+            event.payload.agentId === "fixture-close-received"
+              ? Deferred.succeed(closeReceived, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        });
+        const session = yield* runner.open(openInput);
+        const peerSession = yield* runner.open({
+          ...openInput,
+          threadId: ThreadId.make("peer"),
+          providerSessionId: ProviderSessionId.make("peer-session"),
+        });
+        const peer = yield* peerSession.send({ message: "busy" });
+        const peerWait = yield* Effect.forkChild(peer.wait);
+        const closing = yield* Effect.forkChild(session.close);
+        if (closeResult === "delayed") {
+          yield* Deferred.await(closeReceived);
+          yield* TestClock.adjust("3 seconds");
+        }
+        yield* Fiber.join(closing);
+        assert.isTrue(peerSession.isAlive?.());
+        assert.isUndefined(peerWait.pollUnsafe());
+        yield* peer.cancel;
+        assert.strictEqual((yield* Fiber.join(peerWait)).status, "cancelled");
+        yield* peerSession.close;
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -661,6 +800,7 @@ describe("CursorAgentSdkProcessRunner", () => {
           const startupPhases: Array<string> = [];
           const run = yield* session.send({
             message: "hi",
+            onPromptReady: Effect.sync(() => startupPhases.push("prompt ready")),
             onStartupPhase: (phase) => Effect.sync(() => startupPhases.push(phase)),
             onDelta: (update) =>
               Effect.gen(function* () {
@@ -672,7 +812,7 @@ describe("CursorAgentSdkProcessRunner", () => {
               }),
           });
           assert.equal(run.runId, "run-worker-1");
-          assert.deepEqual(startupPhases, ["plugins"]);
+          assert.deepEqual(startupPhases, ["prompt ready", "plugins"]);
           yield* Deferred.await(firstDeltaGate);
 
           const steerOutcome = yield* run.steer!("change course");

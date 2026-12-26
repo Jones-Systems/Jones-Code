@@ -2,7 +2,7 @@ import {
   presentThreadShell,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, RunId } from "@t3tools/contracts";
+import { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
 
 import { makeRawThreadShell } from "../../test-fixtures";
 

@@ -1,14 +1,12 @@
 import { MachineRouteBadge } from "../../jones/remoteAgentLineage/MachineIdentity";
 import { useHeaderControlsClearance } from "../../jones/hostStatus/useHeaderControlsClearance";
 import { GlobalHostStatusIndicators } from "../../jones/hostStatus/GlobalHostStatusIndicators";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { contextMenuSourceOf } from "~/contextMenuSource";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   resolveProjectDisplayTitle,
   selectProjectGroupingSettings,
@@ -18,7 +16,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratch-project-title";
 import { ChevronDownIcon } from "lucide-react";
 import {
   memo,
@@ -35,6 +34,7 @@ import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
 import { useProjects } from "../../state/entities";
+import { useProjectIconFallbacks } from "../../state/projects";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
 import { shortcutLabelForCommand } from "../../keybindings";
@@ -57,7 +57,6 @@ import { useThreadTitleDrag } from "../../jones/threadTitleDrag/threadTitleDrag"
 import { requestThreadSidebarFocus } from "../../jones/threadSidebarFocus/threadSidebarFocus";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -65,13 +64,11 @@ interface ChatHeaderProps {
   activeThreadTitle: string;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
-  parentThreadLink: {
-    threadId: ThreadId;
-    title: string;
-    open?: (() => void) | undefined;
-    unavailableReason?: string | undefined;
-  } | null;
-  onOpenThread: (threadId: ThreadId) => void;
+  /** Where the thread came from: its parent, the thread it was forked from or that launched it. */
+  originTitle: string | null;
+  /** How it came from there, for the link's tooltip and accessible name. */
+  originDescription: string | null;
+  onOpenOrigin: () => void;
   rightPanelOpen: boolean;
   showHostStatus?: boolean;
   titlebarControlsElement?: HTMLDivElement | null;
@@ -97,8 +94,9 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadTitle,
   isServerThread,
   activeProject,
-  parentThreadLink,
-  onOpenThread,
+  originTitle,
+  originDescription,
+  onOpenOrigin,
   rightPanelOpen,
   showHostStatus = true,
   titlebarControlsElement = null,
@@ -107,12 +105,13 @@ export const ChatHeader = memo(function ChatHeader({
   onFindInThread,
 }: ChatHeaderProps) {
   const gt = useGT();
+  const m = useMessages();
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const iconFallbacks = useProjectIconFallbacks(activeProject, projectGroupingSettings);
   const activeProjectName = activeProject
-    ? activeProject.isScratch
-      ? gt`No project`
-      : resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
+    ? (scratchProjectDefaultLabel(activeProject, m) ??
+      resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings))
     : undefined;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
@@ -157,7 +156,7 @@ export const ChatHeader = memo(function ChatHeader({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the breadcrumb list DOM via ResizeObserver, a frame and font loads to collapse the parent title
   useEffect(() => {
     const list = breadcrumbContainerRef.current?.querySelector("ol");
-    if (!list || !parentThreadLink) return;
+    if (!list || originTitle === null) return;
     const measure = () => {
       const gap = Number.parseFloat(getComputedStyle(list).columnGap) || 0;
       const width = Array.from(list.children).reduce(
@@ -186,7 +185,14 @@ export const ChatHeader = memo(function ChatHeader({
       document.fonts.removeEventListener("loadingdone", measure);
       stopObserving();
     };
-  }, [activeProjectName, activeThreadTitle, parentThreadLink, interfaceFont, isRenamingTitle]);
+  }, [
+    // Title, font and rename changes resize the breadcrumb text without resizing the list, so it re-measures.
+    activeProjectName,
+    activeThreadTitle,
+    originTitle,
+    interfaceFont,
+    isRenamingTitle,
+  ]);
   const renameCommittedRef = useRef(false);
   const titleButtonRef = useRef<HTMLButtonElement>(null);
   const startRename = () => {
@@ -227,7 +233,7 @@ export const ChatHeader = memo(function ChatHeader({
         toastManager.add({
           type: "error",
           title: gt`Failed to rename thread`,
-          description: error instanceof Error ? error.message : gt`An error occurred.`,
+          description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
         });
       }
     });
@@ -292,7 +298,11 @@ export const ChatHeader = memo(function ChatHeader({
   };
   const projectLabel = activeProject ? (
     <>
-      <ProjectFavicon project={activeProject} className="size-3.5" />
+      <ProjectFavicon
+        project={activeProject}
+        fallbackProjects={iconFallbacks}
+        className="size-3.5"
+      />
       <MiddleTruncate
         data-slot="workspace-breadcrumb-text"
         value={activeProjectName ?? ""}
@@ -351,42 +361,33 @@ export const ChatHeader = memo(function ChatHeader({
             </WorkspaceBreadcrumbSeparator>
           </>
         ) : null}
-        {parentThreadLink ? (
+        {originTitle !== null ? (
           <>
             <WorkspaceBreadcrumbItem>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label={`Open parent thread: ${parentThreadLink.title}`}
-                      disabled={Boolean(parentThreadLink.unavailableReason)}
-                      aria-description={parentThreadLink.unavailableReason}
-                      onClick={() =>
-                        parentThreadLink.open
-                          ? parentThreadLink.open()
-                          : onOpenThread(parentThreadLink.threadId)
-                      }
-                      className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    />
-                  }
+              <SharedTooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    aria-label={originDescription ?? originTitle}
+                    onClick={onOpenOrigin}
+                    className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  />
+                }
+                label={originDescription ?? originTitle}
+              >
+                <WorkspaceBreadcrumbText
+                  aria-hidden
+                  dir={textDirection(originTitle)}
+                  className={collapseParentTitle ? "w-0" : undefined}
                 >
-                  <WorkspaceBreadcrumbText
-                    aria-hidden
-                    className={collapseParentTitle ? "w-0" : undefined}
-                  >
-                    {parentThreadLink.title}
-                  </WorkspaceBreadcrumbText>
-                  {collapseParentTitle ? (
-                    <span aria-hidden data-parent-breadcrumb-ellipsis>
-                      ...
-                    </span>
-                  ) : null}
-                </TooltipTrigger>
-                <TooltipPopup side="top">
-                  {parentThreadLink.unavailableReason ?? parentThreadLink.title}
-                </TooltipPopup>
-              </Tooltip>
+                  {originTitle}
+                </WorkspaceBreadcrumbText>
+                {collapseParentTitle ? (
+                  <span aria-hidden data-parent-breadcrumb-ellipsis>
+                    ...
+                  </span>
+                ) : null}
+              </SharedTooltipTrigger>
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator>
               <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>

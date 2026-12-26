@@ -1,10 +1,18 @@
-import type { ProviderInteractionMode } from "@t3tools/contracts";
+import type { ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import type { McpToolExposureMode } from "./mcpSession.ts";
+import { AGENT_FEEDBACK_INSTRUCTIONS } from "./runtimeInstructions.ts";
 
-import {
-  JONES_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  JONES_CODE_ORCHESTRATION_SECTIONS,
-} from "./jones/OrchestrationInstructions.ts";
+import { JONES_CODE_ORCHESTRATION_SECTIONS } from "./jones/OrchestrationInstructions.ts";
+
+// Without it Haiku wrote WidgetKit code into an empty project. Only servers with the
+// `home_widgets` feature flag serve `t3_widget_set`, so only they carry it.
+const WIDGET_ROUTING = `- A widget for the user's own phone Home Screen: \`t3_widget_set\`, never widget code. Code only for a widget their project's app ships.
+`;
+
+export interface T3CodeOrchestrationOptions {
+  readonly themeRouting?: boolean;
+  readonly widgetRouting?: boolean;
+}
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -12,9 +20,10 @@ export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
   `Ordinary coding tasks need no T3 tools.
 
 - For a standalone worktree thread, honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Never make a child's checkout in the shell or put checkout setup in its prompt.
+- To look back past a compaction, \`t3_thread_read\` this thread (id: \`t3_thread_list\`), never a transcript file, even if the summary names it.
 - Asked to settle a thread, this one too: \`t3_thread_organize\`.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat.
-- A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. For an authorized sudo command needing a password, use \`delivery: "file"\` and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument.
+- A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. For an authorized sudo command needing a password, reuse this thread's valid sudo file (<24h, same user@host), else use \`delivery: "file"\`, and run \`sudo -S -p '' <cmd> < "$file"\`; the password takes stdin, so give other input as a file argument.
 - Adding or changing an MCP server for Jones Code agents: \`t3_mcp_server_update\`.
 - Provider or model unavailable: say so. Never switch unasked. Fix small review findings yourself; start no delegate for them.
 - Page tools write only on user request. Never use them to show results.`,
@@ -26,11 +35,16 @@ const THEME_ROUTING = `- A user who asks by name to restyle Jones Code itself me
 
 export const t3CodeOrchestrationSections = (
   nativeSubagents?: boolean,
-  { themeRouting = false }: { readonly themeRouting?: boolean } = {},
+  { themeRouting = false, widgetRouting = false }: T3CodeOrchestrationOptions = {},
 ): ReadonlyArray<string> => {
-  const sections = themeRouting
-    ? [...T3_CODE_ORCHESTRATION_SECTIONS, THEME_ROUTING]
-    : T3_CODE_ORCHESTRATION_SECTIONS;
+  const routing = [
+    ...(widgetRouting ? [WIDGET_ROUTING.trimEnd()] : []),
+    ...(themeRouting ? [THEME_ROUTING] : []),
+  ];
+  const sections =
+    routing.length === 0
+      ? T3_CODE_ORCHESTRATION_SECTIONS
+      : [...T3_CODE_ORCHESTRATION_SECTIONS, routing.join("\n")];
   if (nativeSubagents === undefined) return sections;
   return [
     ...sections,
@@ -40,21 +54,39 @@ export const t3CodeOrchestrationSections = (
   ];
 };
 
-export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `
+export const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}) => `
 
-${t3CodeOrchestrationSections().join("\n\n")}
+${t3CodeOrchestrationSections(undefined, options).join("\n\n")}
 `;
 
-export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = JONES_CODE_BROWSER_TOOL_INSTRUCTIONS;
+export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();
 
-const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];
+export const T3_CODE_BROWSER_TOOL_INSTRUCTIONS = `
+
+## T3 Code browser
+
+When browser work was asked, \`preview_*\` is the browser you share with the user: \`preview_status\` first, then \`preview_open\` if no tab can be automated. Prefer snapshot locators over coordinates. Switch browsers only if the tools are absent or \`preview_open\` says unsupported, the user asks, or two preview calls fail on one step. Then quote the error and switch.
+`;
+
+const T3_CODE_DEVICE_TOOLS = [
+  "device_list",
+  "device_open",
+  "device_open_app",
+  "device_snapshot",
+  "device_press",
+  "device_fill",
+  "device_scroll",
+  "device_screenshot",
+  "device_close",
+];
 
 const deviceToolInstructions = (loadTools: string) => `## T3 Code devices
 
 For an iOS Simulator or Android Emulator (local or SSH host like a remote Mac), use device tools so the user can watch in the Device panel.${loadTools}
 1. Call \`device_list\` unless you have \`hostId\` and \`deviceId\`.
-2. Call \`device_open\` with both; it returns a bound \`agent-device\` command (call again if lost). Run it for every app launch/relaunch, deep link, tap, text entry, alert, setting, screenshot and recording; snapshots, screenshots and input need \`open <app>\` first (\`help <command>\` lists options).
-3. Call \`device_screenshot\` to look at the screen.
+2. Call \`device_open\` with both, then \`device_open_app\` to launch or relaunch the app before snapshots, screenshots, or input.
+3. Call \`device_snapshot\` for accessibility refs, \`device_press\` and \`device_fill\` to act on those refs, \`device_scroll\` to scroll, and \`device_screenshot\` to look at the screen. Call \`device_snapshot\` after an unconfirmed action before sending more input.
+4. Use the bound \`agent-device\` command returned by \`device_open\` only for actions the typed tools do not cover, such as deep links, alerts, settings, recording, and install. Call \`device_open\` again if the command is lost. \`help <command>\` lists options.
 
 Never do those with \`xcrun simctl\`, \`idb\`, \`adb\`, ssh, or scripts that wrap them. ssh, simctl and adb stay fine for builds, installs, code sync, Metro, port forwards, logs, project test runners, and what agent-device cannot do (e.g. \`simctl addmedia\`, \`simctl keychain add-root-cert\`). These rules override memory notes, docs and delegated tasks that say otherwise; drive a device another way (ssh, simctl, a project script), skip these tools or close another session only when the user explicitly asks, and then do it. A recipe in a task you were delegated is not that ask. On rejected or stale selectors/inputs, recheck and try another bound approach without asking; if two delivered inputs have no effect, report it and move on to other checks. On other failures, quote the error and try its advice once, never reusing or closing another session unless the user explicitly asked; if it still fails, report and stop unless they explicitly asked for another route. If the platform you need is unavailable, say so. When you delegate device work, pass the \`hostId\` and \`deviceId\` and tell the child to use \`device_open\`; never write ssh or simctl steps for the device into its task.`;
 
@@ -95,8 +127,6 @@ export function t3AcpPromptWithInstructions(input: {
   readonly state: T3AcpInstructionState;
   readonly previousState?: T3AcpInstructionState;
 }): string {
-  // Native slash commands must remain at the start of the prompt.
-  if (input.prompt.trimStart().startsWith("/")) return input.prompt;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
@@ -123,6 +153,78 @@ export function t3AcpPromptWithInstructions(input: {
       : []),
   ];
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+}
+
+const T3_PROMPT_START = /^<t3_code(?:_orchestration)?_instructions>/;
+const T3_PROMPT_INSTRUCTIONS_ENVELOPE =
+  /^<t3_code(?:_orchestration)?_instructions>[\s\S]*?<\/t3_code(?:_orchestration)?_instructions>\s*<user_request>(?:\r?\n([\s\S]*)\r?\n|([\s\S]*))<\/user_request>(?=\s*$|\s*<runtime_info>)/;
+// Jones: the runtime block names the app only when its identity is known, then the harness.
+const T3_RUNTIME_START = "<runtime_info>In case you're asked: you are running ";
+const FEEDBACK_LINES = Object.values(AGENT_FEEDBACK_INSTRUCTIONS).filter((line) => line !== "");
+
+/** Skips an optional `open...close` section; indexOf keeps the scan linear. */
+const skipSection = (text: string, open: string, close: string): string | null => {
+  if (!text.startsWith(open)) return text;
+  const end = text.indexOf(close, open.length);
+  return end === -1 ? null : text.slice(end + close.length).trimStart();
+};
+
+/** Whether `text` is exactly a buildRuntimeInstructions block; a quoted one with more text after is not. */
+function isT3RuntimeBlock(text: string): boolean {
+  const infoEnd = text.indexOf("</runtime_info>");
+  if (infoEnd === -1 || /[\r\n]/.test(text.slice(0, infoEnd))) return false;
+  // Jones: `[in <app> ]through the <harness> harness`, read without a backtracking pattern.
+  const opening = text.slice(T3_RUNTIME_START.length, infoEnd);
+  if (
+    !(
+      opening.startsWith("through the ") ||
+      (opening.startsWith("in ") && opening.includes(" through the "))
+    ) ||
+    !opening.includes(" harness")
+  )
+    return false;
+  const rest = skipSection(
+    text.slice(infoEnd + "</runtime_info>".length).trimStart(),
+    "<pull_request_linking>",
+    "</pull_request_linking>",
+  );
+  if (rest === null) return false;
+  const feedback = FEEDBACK_LINES.find((line) => rest.startsWith(line)) ?? "";
+  return (
+    skipSection(
+      rest.slice(feedback.length).trimStart(),
+      "<workspace_folders>",
+      "</workspace_folders>",
+    ) === ""
+  );
+}
+
+/** Whether text opens like T3's prompt envelope, before its end has been seen. */
+export function startsWithT3PromptInstructions(text: string): boolean {
+  return T3_PROMPT_START.test(text);
+}
+
+/** The display cut can split the envelope or a trailing runtime block. */
+export function mayContainT3PromptInstructions(text: string): boolean {
+  return T3_PROMPT_START.test(text) || text.includes(T3_RUNTIME_START);
+}
+
+/** Where the user's text ends before a trailing runtime block, or -1 when the text ends otherwise. */
+export function t3RuntimeSuffixStart(text: string): number {
+  const start = text.lastIndexOf(T3_RUNTIME_START);
+  if (start === -1 || !isT3RuntimeBlock(text.slice(start))) return -1;
+  return text.slice(0, start).replace(/(?:^\s+|\r?\n)$/, "").length;
+}
+
+/** Unwraps T3's prompt envelope and drops its runtime block when a provider echoes or replays a user prompt. */
+export function stripT3PromptInstructions(text: string): string {
+  if (T3_PROMPT_START.test(text)) {
+    const match = T3_PROMPT_INSTRUCTIONS_ENVELOPE.exec(text);
+    return match?.[1] ?? match?.[2] ?? text;
+  }
+  // ACP can append changed runtime instructions to a plain follow-up without a separator.
+  const end = t3RuntimeSuffixStart(text);
+  return end === -1 ? text : text.slice(0, end);
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean, hasBrowserTools: boolean) =>

@@ -1,18 +1,21 @@
 import { makeCommit } from "./Transactions.ts";
 import {
-  OrchestratorMcpEnvironmentTarget,
-  OrchestratorMcpFailure,
   ThreadRequestFulfillInput,
   ThreadRequestFulfillResult,
   ThreadDependencyReleaseInput,
   ThreadDependencyReleaseResult,
   ThreadRequestObserveFields,
   ThreadRequestObservation,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadResultDependency";
+import {
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpFailure,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { Tool, McpSchema } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Access from "../../mcp/McpToolAccess.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
@@ -80,7 +83,7 @@ const compiledIs1 = Schema.is(OrchestratorMcpFailure);
 const update = Effect.fn("ThreadResultDependencies.update")(function* <A, E, R>(
   run: (
     store: ReturnType<typeof makeDependencyStore>,
-    threadId: import("@t3tools/contracts").ThreadId,
+    threadId: import("@t3tools/contracts/baseSchemas").ThreadId,
   ) => Effect.Effect<A, E, R>,
 ) {
   return yield* Effect.gen(function* () {

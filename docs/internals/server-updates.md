@@ -53,6 +53,13 @@ runtime that installed it. Until a deferred local upgrade restarts, systemd (bef
 daemon-reload) and launchd (before bootstrap) can respawn the old launcher, which
 rejects the state the new installer wrote.
 
+On macOS the launch agent runs a copy of `t3` in `runtime/service-launcher`, so its program
+path never changes. A Jones Mac runtime's `t3` is a script that opens `Jones Code.app` in its
+own folder, so [linkLauncherApp](../../apps/server/src/jones/cloud/launcherPointer.ts) links the
+active runtime's app beside the copy. Without the link, the next login cannot start the service.
+The 0.1.17 launcher does not add it and keeps running after updates, so each managed server
+adds it at startup too.
+
 Task Scheduler tracks only the console host it started, not the launcher. `schtasks /End`
 kills that host and nothing else; the launcher takes its closed console as SIGTERM. The task
 reads as stopped at once, and `/Run` then starts a second launcher beside the first, so a
@@ -583,8 +590,9 @@ actual durations and signed errors as results become known. Retention is eight
 runs, up to 512 steps per run and 2 MiB total. Local medians use successful
 samples in the same database size band by owner, preview status and migration
 ID or explicitly comparable class. The large-database priors for upstream 133
-and 134 come from one observed Laptop run. Other uncalibrated estimates carry
-unknown confidence. Jones and preview batches mark provisional successes as
+and 134 come from one observed Laptop run. An uncalibrated step on an existing
+database is unclassified: the CLI reports its forecast, and its run's total, as
+null. The file keeps a numeric placeholder there so older builds can read it. Jones and preview batches mark provisional successes as
 rolled back on transaction failure. Interrupted records can remain planned.
 The history contains no SQL, paths, payloads or raw errors. These advisory
 measurements have no role in readiness, deadline or recovery decisions.
@@ -614,8 +622,43 @@ one fresh fence check.
 This journal-only settlement requires matching manifest and transaction evidence
 in intent/preparing/quiescent state, or a matching intent alone, before any state
 pairing or app swap. Trial, cold, paired, swapped, blocked, legacy and unknown states
-are not eligible. A valid candidate trial or later paired rollback still follows
+are not eligible. The fence recognizes fewer of these than the helper, for example
+not an update that used Clone, so startup also asks the helper once about an
+unsettled or unknown transaction that has an ID. If the helper refuses, the
+fence's own refusal stands. A claimed preparation without an activation intent is
+withdrawn and retired instead, under the owner lease, so not while another desktop
+holds it. A valid candidate trial or later paired rollback still follows
 its existing path. No automatic broad repair or artifact deletion is implied.
+
+The helper, the app and its server write a record beside its place first and then link
+it there, so a record under its own name is always complete. A write that is cut off
+leaves `<record>.json.<32 hex>` or `.jones-recovery-probe-*` beside the records. These are
+never evidence. The fence passes over them where nothing else is unfinished, and
+otherwise asks the helper as described above. The helper deletes them once it holds the
+activation lock, except when it only looks (startup inspection, database retirement,
+manual settlement, and the install doctor without `--fix`). The app and its server write
+without that lock, and write a record again if it was cleared away unfinished. Only the
+names in the helper's `UPDATE_RECORDS` count; the fence and the rescue tool list the same
+ones. A file with any other name, or a probe folder that holds anything but its own two
+files, stays, and is refused as before. The rescue tool clears the same leftovers itself,
+because the helper that is installed on the Mac may be older.
+
+A stop just after the link leaves a finished file with two names. The install record, a
+finished download and the helper are read where a file with two names is refused, so their
+readers first drop the second one. They drop only `<file>.<32 hex>` in the same folder, and
+only if it is the same file. Any other second name stays, and the file is refused.
+
+Earlier versions wrote six records of a preparation straight into place, so a full disk
+or a power cut could leave one empty. The rescue tool moves such a record aside, puts the
+preparation away through the helper and only then deletes it. If the helper refuses, the
+record goes back. It does this only while the update has neither an intent nor a journal.
+An older version's claim (`preparationClaimProtocol` 2) cannot be withdrawn, so there the
+helper's quiescent inspection has to prove that nothing runs any more. If such a claim
+was handed over (`prepare-dispatched`, `continuation` or `activation-request`, finished
+or not), it stays and the rescue tool stops. The app keeps refusing such a record.
+
+A stop between putting a preparation away and writing its receipt leaves it in
+`retired-preparations` without one. The rescue tool finishes the receipt.
 
 If the fence still refuses, startup reports **Jones Code could not start safely**
 with the code, optional transaction ID and the
@@ -639,12 +682,15 @@ shell alone does not wake a settled run: most are dev servers nobody waits on, s
 that note waits for the next user message.
 
 A run is marked running before its provider accepts the prompt, so recovery treats a run
-without a provider turn as never started. A user's prompt the provider never received
-joins the held queue. With restart continuation on, a delegated, agent-sent, or scheduled
-prompt has nobody to review it, so recovery starts it again under the same run. The resend
-skips every thread and Stop that a continuation skips, and gives up after three tries so a
-start that crashes the server cannot loop. A crash after the provider received the prompt
-but before its turn was recorded can repeat that prompt.
+without a provider turn as never started. Recovery keeps or sends a prompt again only with
+[retained proof](../../apps/server/src/jones/provider/UnsentStartProof.ts) that no worker
+took its start; without it the run is cancelled, so no prompt is sent twice.
+With restart continuation on, a proven delegated, agent-sent, or scheduled prompt starts
+again under the same run, skipping every thread and Stop that a continuation skips.
+
+A user's prompt starts again only when it is the thread's first message and a planned
+shutdown recorded the resend within the last five minutes, at most three times. A crash, an
+older quit, a Stop, a follow-up run, or turning continuation off leaves it unsent.
 
 Recovery retires effects tied to the lost process and records continuation intent
 in the durable outbox. That intent survives another restart before provider startup.

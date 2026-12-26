@@ -1,6 +1,26 @@
 import { randomUUID } from "../../lib/utils";
 import * as Equal from "effect/Equal";
-import type { EnvironmentId, MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  MessageId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  THREAD_MONITOR_LIMITS,
+  type DesktopThreadMonitorMainBridge,
+  type ThreadMonitorAction,
+  type ThreadMonitorActionResult,
+  type ThreadMonitorDetail,
+  type ThreadMonitorDraft,
+  type ThreadMonitorEnvironment,
+  type ThreadMonitorGroup,
+  type ThreadMonitorLifetime,
+  type ThreadMonitorRef,
+  type ThreadMonitorRow,
+  type ThreadMonitorCounts,
+  type ThreadMonitorViewState,
+} from "@t3tools/contracts/jones/desktopThreadMonitor";
 import {
   MonitorActionLedger,
   MonitorLifetimeFence,
@@ -9,21 +29,6 @@ import {
   monitorThreadKey,
   sameMonitorLifetime,
 } from "@t3tools/client-runtime/jones/thread-monitor";
-import { THREAD_MONITOR_LIMITS } from "@t3tools/contracts/jones/desktopThreadMonitor";
-import type {
-  DesktopThreadMonitorMainBridge,
-  ThreadMonitorAction,
-  ThreadMonitorActionResult,
-  ThreadMonitorDetail,
-  ThreadMonitorDraft,
-  ThreadMonitorEnvironment,
-  ThreadMonitorGroup,
-  ThreadMonitorLifetime,
-  ThreadMonitorRef,
-  ThreadMonitorRow,
-  ThreadMonitorCounts,
-  ThreadMonitorViewState,
-} from "@t3tools/contracts/jones/desktopThreadMonitor";
 
 import { clearedMonitorViewState, emptyMonitorViewState } from "./viewState";
 

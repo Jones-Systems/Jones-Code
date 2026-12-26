@@ -1,8 +1,8 @@
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2ProviderThread,
-  ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 
 import { baselineIsNews } from "./checkObservation.ts";
 

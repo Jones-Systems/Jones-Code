@@ -1,23 +1,26 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import type { AuthSessionState } from "@t3tools/contracts/auth";
 import {
   EnvironmentId,
   ProjectId,
-  ProviderInstanceId,
   MessageId,
   RuntimeRequestId,
   RunId,
   ThreadId,
-  type AuthSessionState,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ThreadProjection,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { Profiler, StrictMode, memo, useLayoutEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";

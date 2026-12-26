@@ -2,35 +2,43 @@
    migrate them to Story or real in-memory layers before adding cases. */
 /* oxlint-disable effecttsgo/node-builtin-import -- synthetic replica files are inspected byte for byte. */
 import * as NodeFS from "node:fs";
-import { NodeServices } from "@effect/platform-node";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthSessionId,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
+  HISTORY_MIRROR_INVENTORY_ROUTE,
+  HISTORY_MIRROR_SYNC_ROUTE,
+  type HistoryMirrorInventoryEntry,
+  type HistoryMirrorInventoryResponse,
+  type HistoryMirrorSyncResponse,
+  THREAD_HISTORY_MIRROR_VERSION,
+} from "@t3tools/contracts/jones/historyMirror";
+import {
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadListResult,
   type OrchestratorMcpThreadReadResult,
-  PeerLinkError,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
-import {
-  HISTORY_MIRROR_SYNC_ROUTE,
-  THREAD_HISTORY_MIRROR_VERSION,
-} from "@t3tools/contracts/jones/historyMirror";
+} from "@t3tools/contracts/orchestratorMcp";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
-import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import { describe, expect } from "vite-plus/test";
 
 import * as Auth from "../../auth/EnvironmentAuth.ts";
@@ -39,17 +47,22 @@ import * as Config from "../../config.ts";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Links from "../../peer/PeerLinks.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
+import * as Sqlite from "../../persistence/Sqlite.ts";
+import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 import * as Settings from "../../serverSettings.ts";
 import { peerTransportFailures } from "../peerTransport/PeerMcpTransport.ts";
 import { runMigrations as runJonesMigrations } from "../persistence/JonesMigrations.ts";
 import { makeMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
+import { readerPoolOptions } from "../serverParallelism/persistenceOptions.ts";
+import { backgroundRead } from "../serverParallelism/readClassification.ts";
 import { makeHistoryMirrorControl } from "./controlStore.ts";
 import * as HistoryMirror from "./HistoryMirror.ts";
 import { routeLayer } from "./http.ts";
 import { isMirrorReadTool, routeRead } from "./mcp.ts";
 import { replicaPath } from "./replica.ts";
 import * as Signals from "./signals.ts";
+import { inventoryDigest } from "./sourceExport.ts";
 import { mirrorKeyName, SOURCE_EPOCH_NAME } from "./tickets.ts";
 
 const START = Date.parse("2026-03-01T00:00:00.000Z");
@@ -73,6 +86,12 @@ interface Network {
   >;
   readonly offline: Set<string>;
   readonly hits: Array<{ readonly origin: string; readonly path: string }>;
+  /** Authentication failures a node answers with, by origin, instead of reading its sessions. */
+  readonly authFailures: Map<string, Auth.ServerAuthInternalError>;
+  /** How many of the next link lookups end with an interrupt inherited from shared work. */
+  interruptedLookups: number;
+  /** When every node answers that the link just used now ends, as a source that renews it does. */
+  linkExpiresAt: DateTime.Utc | undefined;
   clock: Context.Context<never>;
 }
 
@@ -80,6 +99,9 @@ const makeNetwork = (): Network => ({
   handlers: new Map(),
   offline: new Set(),
   hits: [],
+  authFailures: new Map(),
+  interruptedLookups: 0,
+  linkExpiresAt: undefined,
   clock: Context.empty(),
 });
 
@@ -99,6 +121,8 @@ interface Node {
   readonly sessions: Map<string, AuthSessionId>;
   /** Links from this environment, by peer, with the token it presents there. */
   readonly links: Map<string, string>;
+  /** When this environment believes each renewed link ends, by peer. */
+  readonly linkEnds: Map<string, string>;
   readonly secrets: Map<string, Uint8Array>;
   readonly context: Context.Context<NodeServicesR>;
   readonly mirror: HistoryMirror.HistoryMirror["Service"];
@@ -126,6 +150,7 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
   const origin = `https://${name}.invalid`;
   const sessions = new Map<string, AuthSessionId>();
   const links = new Map<string, string>();
+  const linkEnds = new Map<string, string>();
   const secrets = new Map<string, Uint8Array>();
   const fetch: typeof globalThis.fetch = (input, init) => {
     const request = new Request(input, init);
@@ -144,26 +169,46 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
     }),
     Layer.mock(Auth.EnvironmentAuth)({
       authenticateMcpClient: (request) => {
+        const failure = network.authFailures.get(origin);
+        if (failure !== undefined) return Effect.fail(failure);
         const token = (request.headers.authorization ?? "").replace(/^Bearer /, "");
         const sessionId = sessions.get(token);
         return sessionId === undefined
           ? Effect.fail(new Auth.ServerAuthMissingCredentialError({}))
-          : Effect.succeed({ sessionId, label: "Synthetic", access: "read-only", peerLink: true });
+          : Effect.succeed({
+              sessionId,
+              label: "Synthetic",
+              access: "read-only",
+              peerLink: true,
+              ...(network.linkExpiresAt === undefined
+                ? {}
+                : { linkExpiresAt: network.linkExpiresAt }),
+            });
       },
     }),
     Layer.mock(Links.PeerLinks)({
       get: (peer) => Effect.succeed(links.has(peer) ? Option.some({} as never) : Option.none()),
       resolve: (peer) => {
+        if (network.interruptedLookups > 0) {
+          network.interruptedLookups--;
+          return Effect.interrupt;
+        }
         const token = links.get(peer);
         return token === undefined
           ? Effect.fail(new PeerLinkError({ reason: "unknown_link", message: "Not linked." }))
           : Effect.succeed({
+              link: { environmentId: peer, expiresAt: DateTime.makeUnsafe(START + 30 * DAY) },
               url: `https://${peer.replace("synthetic-", "")}.invalid`,
               token,
               generation: "generation",
               capabilities: { threadHistoryMirrorVersion: THREAD_HISTORY_MIRROR_VERSION },
             } as unknown as Links.ResolvedPeerLink);
       },
+      recordExpiry: (peer, generation, expiresAt) =>
+        Effect.sync(() => {
+          expect(generation).toBe("generation");
+          linkEnds.set(peer, DateTime.formatIso(expiresAt));
+        }),
     }),
     FetchHttpClient.layer.pipe(Layer.provide(Layer.succeed(FetchHttpClient.Fetch, fetch))),
     Signals.layer,
@@ -198,6 +243,7 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
     stateDir: config.stateDir,
     sessions,
     links,
+    linkEnds,
     secrets,
     context,
     mirror: Context.get(context, HistoryMirror.HistoryMirror),
@@ -480,6 +526,254 @@ const syncHits = (network: Network) =>
     (hit) => hit.origin === "https://laptop.invalid" && hit.path === HISTORY_MIRROR_SYNC_ROUTE,
   ).length;
 
+const inventoryHits = (network: Network) =>
+  network.hits.filter(
+    (hit) => hit.origin === "https://laptop.invalid" && hit.path === HISTORY_MIRROR_INVENTORY_ROUTE,
+  ).length;
+
+const POOL_MIRROR = EnvironmentId.make("synthetic-mirror");
+const POOL_OTHER_MIRROR = EnvironmentId.make("synthetic-other-mirror");
+const POOL_SESSION = AuthSessionId.make("synthetic-mirror-session");
+const POOL_TOKEN = "synthetic-mirror-token";
+
+const poolAdmissionFailure = () =>
+  new SqlError.SqlError({
+    reason: SqlError.classifySqliteError(
+      new SqliteReaderAdmissionError({ reason: "queue-timeout" }),
+      {
+        message: "SQLite reader admission failed",
+        operation: "acquire",
+      },
+    ),
+  });
+
+/**
+ * Lets a test act on one source statement: fail it as a busy reader would, or run work first.
+ * Everything else reaches the real pooled client unchanged.
+ */
+type PoolHook = (
+  text: string,
+  values: ReadonlyArray<unknown>,
+) => Effect.Effect<void, SqlError.SqlError> | null;
+
+const poolHookedSql = (sql: SqlClient.SqlClient, hooks: { current: PoolHook | undefined }) =>
+  new Proxy(sql, {
+    apply(target, thisArg, args: Array<unknown>) {
+      const statement = Reflect.apply(target, thisArg, args) as Effect.Effect<
+        unknown,
+        SqlError.SqlError
+      >;
+      const strings = args[0];
+      const hook = hooks.current;
+      if (hook === undefined || !Array.isArray(strings)) return statement;
+      const before = hook((strings as ReadonlyArray<string>).join("?"), args.slice(1));
+      return before === null ? statement : Effect.andThen(before, statement);
+    },
+  });
+
+/** Pauses the first statement matching `match` until released; `entered` marks the pause. */
+const poolPauseAt = Effect.fn("test.pauseAt")(function* (
+  hooks: { current: PoolHook | undefined },
+  match: (text: string, values: ReadonlyArray<unknown>) => boolean,
+) {
+  const entered = yield* Deferred.make<void>();
+  const release = yield* Deferred.make<void>();
+  let paused = false;
+  hooks.current = (text, values) => {
+    if (paused || !match(text, values)) return null;
+    paused = true;
+    return Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)));
+  };
+  return {
+    entered: Deferred.await(entered),
+    release: Deferred.succeed(release, undefined).pipe(Effect.asVoid),
+  };
+});
+
+const poolAuthFailures = { current: undefined as Auth.ServerAuthInternalError | undefined };
+
+const poolSourceLayer = (dbPath: string, backgroundQueueTimeoutMs: number) =>
+  Layer.mergeAll(
+    Layer.succeed(
+      ServerSecretStore.ServerSecretStore,
+      ServerSecretStore.ServerSecretStore.of({
+        get: () => Effect.succeedNone,
+        set: () => Effect.void,
+        create: () => Effect.void,
+        getOrCreateRandom: (_, bytes) => Effect.succeed(new Uint8Array(bytes).fill(7)),
+        remove: () => Effect.void,
+      }),
+    ),
+    Layer.mock(Environment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("synthetic-source")),
+    }),
+    Layer.mock(Settings.ServerSettingsService)({
+      getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+    }),
+    Layer.mock(Auth.EnvironmentAuth)({
+      authenticateMcpClient: (request) => {
+        if (poolAuthFailures.current !== undefined) return Effect.fail(poolAuthFailures.current);
+        return (request.headers.authorization ?? "") === `Bearer ${POOL_TOKEN}`
+          ? Effect.succeed({
+              sessionId: POOL_SESSION,
+              label: "Synthetic",
+              access: "read-only",
+              peerLink: true,
+            })
+          : Effect.fail(new Auth.ServerAuthMissingCredentialError({}));
+      },
+    }),
+    Layer.mock(HistoryMirror.HistoryMirror)({}),
+    Sqlite.layerFromPath(dbPath, { ...readerPoolOptions(2), backgroundQueueTimeoutMs }),
+  ).pipe(Layer.provideMerge(NodeServices.layer));
+
+interface PoolSource {
+  readonly sql: SqlClient.SqlClient;
+  readonly hooks: { current: PoolHook | undefined };
+  readonly post: (
+    route: string,
+    body: unknown,
+    context?: Context.Context<never>,
+  ) => Effect.Effect<{ status: number; body: any; retryAfter: string | null }>;
+}
+
+const withPoolSource = <A, E>(
+  use: (source: PoolSource) => Effect.Effect<A, E>,
+  backgroundQueueTimeoutMs = 30_000,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "jones-mirror-pool-" });
+    const context = yield* Layer.build(
+      poolSourceLayer(path.join(directory, "state.sqlite"), backgroundQueueTimeoutMs),
+    );
+    const sql = Context.get(context, SqlClient.SqlClient);
+    const hooks: PoolSource["hooks"] = { current: undefined };
+    const web = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        HttpRouter.toWebHandler(
+          routeLayer.pipe(
+            Layer.provide(
+              Layer.succeedContext(
+                Context.add(context, SqlClient.SqlClient, poolHookedSql(sql, hooks)),
+              ),
+            ),
+            Layer.provide(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      ),
+      ({ dispose }) => Effect.promise(dispose),
+    );
+    const outer = yield* Effect.context<never>();
+    const post: PoolSource["post"] = (route, body, requestContext = outer) =>
+      Effect.promise(async () => {
+        const response = await web.handler(
+          new Request(`https://source.invalid${route}`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${POOL_TOKEN}`, "content-type": "application/json" },
+            body: JSON.stringify(body),
+          }),
+          requestContext,
+        );
+        return {
+          status: response.status,
+          body: await response.json(),
+          retryAfter: response.headers.get("retry-after"),
+        };
+      });
+    yield* poolSeed(sql);
+    poolAuthFailures.current = undefined;
+    return yield* use({ sql, hooks, post });
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => (poolAuthFailures.current = undefined))),
+    Effect.scoped,
+    Effect.provide(NodeServices.layer),
+  );
+
+const poolSeed = Effect.fn("test.seed")(function* (sql: SqlClient.SqlClient) {
+  yield* sql`INSERT INTO auth_sessions
+    (session_id, subject, scopes, method, client_label, client_device_type, issued_at, expires_at)
+    VALUES (${POOL_SESSION}, 'mcp-client', '[]', 'bearer-access-token', 'Synthetic', 'bot',
+      ${iso(START)}, '2099-01-01T00:00:00.000Z')`;
+  yield* makePeerLinkSourceReadGrants(sql).record(POOL_SESSION);
+  for (const [projectId, title] of [
+    [P1, "Alpha"],
+    [P2, "Private"],
+  ] as const)
+    yield* sql`INSERT INTO projection_projects
+      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES (${projectId}, ${title}, ${"/synthetic/" + projectId}, '[]', ${iso(START)}, ${iso(START)})`;
+  yield* poolSetGrant(sql, { allowMirrorSync: true });
+});
+
+const poolSetGrant = (
+  sql: SqlClient.SqlClient,
+  grant: { readonly allowMirrorSync: boolean; readonly excludedProjectIds?: Array<ProjectId> },
+) =>
+  Effect.gen(function* () {
+    const control = makeHistoryMirrorControl(sql);
+    const current = yield* control.activeGrant(POOL_SESSION);
+    const result = yield* control.setGrant({
+      sessionId: POOL_SESSION,
+      expectedRevision: current?.revision ?? 0,
+      allowMirrorSync: grant.allowMirrorSync,
+      allowOfflineMirrorRead: false,
+      excludedProjectIds: grant.excludedProjectIds ?? [],
+      offlineRetentionDays: 7,
+    });
+    expect(result).not.toBe("conflict");
+  });
+
+const poolInsertThread = (
+  sql: SqlClient.SqlClient,
+  input: { readonly id: string; readonly projectId?: ProjectId; readonly at: number },
+) =>
+  sql`INSERT INTO orchestration_v2_projection_threads
+    (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+     created_at, updated_at, archived_at, deleted_at, payload_json)
+    VALUES (${input.id}, ${input.projectId ?? P1}, ${"Thread " + input.id}, 'codex', 'full-access',
+      'default', ${iso(START)}, ${iso(input.at)}, NULL, NULL,
+      ${json({ createdBy: "user", creationSource: "web", modelSelection: { model: "synthetic" } })})`;
+
+const poolInsertMessages = (
+  sql: SqlClient.SqlClient,
+  threadId: string,
+  count: number,
+  text: (index: number) => string = (index) => `message ${index}`,
+) =>
+  sql.withTransaction(
+    Effect.forEach(
+      Array.from({ length: count }, (_, index) => index),
+      (index) =>
+        sql`INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+          VALUES (${`${threadId}-m${String(index).padStart(5, "0")}`}, ${threadId}, 'run-1',
+            ${index % 2 === 0 ? "user" : "assistant"}, 0, ${iso(START + index * 1000)},
+            ${iso(START + index * 1000)}, ${json({ text: text(index), attachments: [] })})`,
+      { discard: true },
+    ),
+  );
+
+const poolSyncBody = (overrides: Record<string, unknown> = {}) => ({
+  mirrorEnvironmentId: POOL_MIRROR,
+  mode: "snapshot",
+  cursor: null,
+  since: null,
+  ...overrides,
+});
+const poolInventoryBody = { mirrorEnvironmentId: POOL_MIRROR, after: null };
+
+/** A poolTraced request context: the handler's statements record which connection served them. */
+const poolTraced = Effect.gen(function* () {
+  const { queries, trace } = traceSqlRouting();
+  const context = yield* trace(Effect.context<never>());
+  return { queries, context };
+});
+const poolWrites = (queries: ReadonlyArray<{ query: string; connection: unknown }>) =>
+  queries.filter((entry) => entry.connection !== "reader");
+
 describe("thread history mirror across synthetic environments", () => {
   it.effect(
     "is off until granted, honours exclusions, then syncs snapshots, deltas and rollbacks",
@@ -555,6 +849,113 @@ describe("thread history mirror across synthetic environments", () => {
       expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
       expect(threadIds(yield* listLocal(mirror, laptop))).toEqual([]);
     }),
+  );
+
+  it.effect(
+    "regression: a snapshot longer than one burst continues before it reconciles or turns fresh",
+    () =>
+      Effect.gen(function* () {
+        const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+        yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+        // More than 20 pages of 50, older than the seeded threads so they page first.
+        const BULK = 1_020;
+        yield* sourceSql(
+          laptop,
+          (
+            sql,
+          ) => sql`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ${BULK - 1})
+            INSERT INTO orchestration_v2_projection_threads
+              (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+               created_at, updated_at, archived_at, deleted_at, payload_json)
+            SELECT printf('t-bulk-%04d', i), ${P1}, printf('Bulk %d', i), 'codex', 'full-access',
+              'default', ${iso(START)}, ${iso(START)}, NULL, NULL,
+              ${json({ createdBy: "user", creationSource: "web", modelSelection: { model: "synthetic" } })}
+            FROM n`,
+        );
+        yield* subscribe();
+
+        // One burst: 20 pages, then it stops without an inventory and without calling it fresh.
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("syncing");
+        expect(syncHits(network)).toBe(20);
+        expect(inventoryHits(network)).toBe(0);
+        const partial = yield* subscription(mirror, laptop);
+        expect(partial).toMatchObject({
+          syncState: "syncing",
+          lastSyncedAt: null,
+          leaseExpiresAt: null,
+          lastError: null,
+          threadCount: 1_000,
+        });
+        // A partial first copy is not served as the source's history.
+        expect((yield* Effect.flip(listLocal(mirror, laptop))).code).toBe("orchestration_error");
+
+        // The next burst finishes the round, reconciles once and only then turns fresh.
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+        expect(inventoryHits(network)).toBe(1);
+        // The snapshot left nothing for the inventory to refetch.
+        expect(syncHits(network)).toBe(21);
+        const done = yield* subscription(mirror, laptop);
+        expect(done?.syncState).toBe("fresh");
+        expect(done?.lastSyncedAt).not.toBeNull();
+        expect(done?.threadCount).toBe(BULK + 3);
+      }),
+  );
+
+  it.effect(
+    "regression: reconcile asks again for threads a budget cut from a targeted page, then stops",
+    () =>
+      Effect.gen(function* () {
+        const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+        yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+        yield* subscribe();
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+
+        // Older than any delta window, so only the next inventory finds them. Three of these
+        // exceed the source's 8 MiB page budget, so a targeted page returns two at a time.
+        const big = ["t-big-0", "t-big-1", "t-big-2", "t-big-3"];
+        for (const id of big)
+          yield* insertThread(laptop, {
+            id,
+            projectId: P1,
+            title: `${id} ${"b".repeat(3 * 1024 * 1024)}`,
+            at: START,
+          });
+        // The inventory also lists a ghost the source never exports, as when a thread is deleted
+        // between the inventory and the targeted pages.
+        const targeted: Array<ReadonlyArray<string>> = [];
+        const serve = network.handlers.get(laptop.origin)!;
+        network.handlers.set(laptop.origin, async (request, clock) => {
+          const path = new URL(request.url).pathname;
+          if (path === HISTORY_MIRROR_SYNC_ROUTE) {
+            const body = (await request.clone().json()) as {
+              readonly threadIds?: ReadonlyArray<string>;
+            };
+            if (body.threadIds !== undefined) targeted.push(body.threadIds);
+          }
+          const response = await serve(request, clock);
+          if (path !== HISTORY_MIRROR_INVENTORY_ROUTE || !response.ok) return response;
+          const page = (await response.json()) as {
+            readonly entries: ReadonlyArray<HistoryMirrorInventoryEntry>;
+          };
+          const entries = [
+            ...page.entries,
+            { threadId: ThreadId.make("t-ghost"), updatedAt: iso(START) },
+          ].toSorted((left, right) => (left.threadId < right.threadId ? -1 : 1));
+          return Response.json({ ...page, entries, digest: inventoryDigest(entries) });
+        });
+
+        yield* TestClock.adjust("25 hours");
+        expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+        // Each retry asks only for what is still missing; an empty answer ends the batch.
+        expect(targeted).toEqual([
+          [...big, "t-ghost"],
+          ["t-big-2", "t-big-3", "t-ghost"],
+          ["t-ghost"],
+        ]);
+        const listed = threadIds(yield* listLocal(mirror, laptop));
+        for (const id of big) expect(listed).toContain(id);
+        expect(listed).not.toContain("t-ghost");
+      }),
   );
 
   it.effect("never stores webhook tokens, side chats or system messages", () =>
@@ -737,6 +1138,243 @@ describe("thread history mirror across synthetic environments", () => {
     }),
   );
 
+  /** Holds the source's next answer on `path` until released, after it was computed there. */
+  const holdAnswer = (network: Network, node: Node, path: string) => {
+    const handler = network.handlers.get(node.origin)!;
+    const gate = Promise.withResolvers<void>();
+    const state = { held: false, release: () => gate.resolve() };
+    network.handlers.set(node.origin, async (request, clock) => {
+      const response = await handler(request, clock);
+      if (!state.held && new URL(request.url).pathname === path) {
+        state.held = true;
+        await gate.promise;
+      }
+      return response;
+    });
+    return state;
+  };
+
+  it.effect.each([
+    { phase: "a page", path: HISTORY_MIRROR_SYNC_ROUTE },
+    { phase: "the inventory", path: HISTORY_MIRROR_INVENTORY_ROUTE },
+  ])("leaves nothing behind when it is turned off while $phase is on its way", ({ path }) =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      const held = holdAnswer(network, laptop, path);
+      const syncing = yield* Effect.forkChild(mirror.mirror.syncOnce(laptop.id));
+      yield* eventually(() => held.held, "held answer");
+      yield* mirror.mirror.setSubscription({ sourceEnvironmentId: laptop.id, enabled: false });
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+      held.release();
+      expect(yield* Fiber.join(syncing)).toBe("disabled");
+
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+      expect(mirror.secrets.has(mirrorKeyName(laptop.id))).toBe(false);
+      expect(yield* subscription(mirror, laptop)).toMatchObject({
+        enabled: false,
+        syncState: "idle",
+        lastSyncedAt: null,
+        leaseExpiresAt: null,
+        threadCount: 0,
+      });
+
+      // Turned on again, it copies everything rather than carrying on from the stale cursor.
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual([
+        "t-alpha",
+        "t-beta",
+        "t-private",
+      ]);
+    }),
+  );
+
+  it.effect("recopies from the start when it is cleared while a page is on its way", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      // The next page carries only what changed since then.
+      yield* touchThread(laptop, "t-beta", START + 60_000, "touch");
+      const held = holdAnswer(network, laptop, HISTORY_MIRROR_SYNC_ROUTE);
+      const syncing = yield* Effect.forkChild(mirror.mirror.syncOnce(laptop.id));
+      yield* eventually(() => held.held, "held answer");
+      expect(yield* mirror.mirror.purge(laptop.id, "purged")).toBe(true);
+      held.release();
+      expect(yield* Fiber.join(syncing)).toBe("purged");
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(threadIds(yield* listLocal(mirror, laptop))).toEqual([
+        "t-alpha",
+        "t-beta",
+        "t-private",
+      ]);
+    }),
+  );
+
+  it.effect("deletes a copy that was turned off but left on disk", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      // Only the switch was saved: the server stopped before it deleted the copy.
+      yield* sourceSql(mirror, (sql) =>
+        makeHistoryMirrorControl(sql).setSubscription({
+          sourceEnvironmentId: laptop.id,
+          enabled: false,
+        }),
+      );
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(true);
+      const worker = yield* Effect.forkChild(mirror.mirror.run);
+      yield* eventually(
+        () => !NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id)),
+        "left-over copy deleted",
+      );
+      yield* eventually(() => !mirror.secrets.has(mirrorKeyName(laptop.id)), "key deleted");
+      yield* Fiber.interrupt(worker);
+    }),
+  );
+
+  it.effect("copies every thread again when its file is gone, not only the newest changes", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      // A restored backup holds the subscription and its cursor, never the copy itself.
+      const path = replicaPath(mirror.stateDir, laptop.id);
+      for (const suffix of ["", "-wal", "-shm"]) NodeFS.rmSync(path + suffix, { force: true });
+      yield* TestClock.adjust("1 hour");
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const restored = yield* HistoryMirror.make.pipe(Effect.provideContext(mirror.context));
+          expect(yield* restored.syncOnce(laptop.id)).toBe("fresh");
+          const listed = yield* listLocal({ ...mirror, mirror: restored }, laptop);
+          expect(threadIds(listed)).toEqual(["t-alpha", "t-beta", "t-private"]);
+        }),
+      );
+    }),
+  );
+
+  it.effect("reports no copy, not an empty one, when a corrupt file was just replaced", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      network.offline.add(laptop.origin);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const fresh = yield* HistoryMirror.make.pipe(Effect.provideContext(mirror.context));
+          const path = replicaPath(mirror.stateDir, laptop.id);
+          NodeFS.writeFileSync(path, Buffer.alloc(16_384, 0x5a));
+          for (const suffix of ["-wal", "-shm"]) NodeFS.rmSync(path + suffix, { force: true });
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const refusal = yield* Effect.flip(listLocal({ ...mirror, mirror: fresh }, laptop));
+            expect(refusal.code).toBe("orchestration_error");
+          }
+          expect(yield* fresh.syncOnce(laptop.id)).toBe("offline_source");
+          expect((yield* fresh.listSubscriptions)[0]?.lastSyncedAt).toBe(null);
+        }),
+      );
+    }),
+  );
+
+  it.effect("lets the source's retention end a copy whose first round never finished", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true, offlineRetentionDays: 2 });
+      for (let index = 0; index < 60; index++)
+        yield* insertThread(laptop, {
+          id: `t-more-${index}`,
+          projectId: P1,
+          title: `More ${index}`,
+          at: START + 6000 + index,
+        });
+      yield* subscribe();
+      // The source answers one page, then goes away.
+      const handler = network.handlers.get(laptop.origin)!;
+      network.handlers.set(laptop.origin, async (request, clock) => {
+        const response = await handler(request, clock);
+        network.offline.add(laptop.origin);
+        return response;
+      });
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("offline_source");
+      expect((yield* subscription(mirror, laptop))?.threadCount).toBeGreaterThan(0);
+      yield* TestClock.adjust("1 day");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("offline_source");
+      yield* TestClock.adjust("2 days");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("purged");
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+    }),
+  );
+
+  it.effect("counts each evicted thread once, however often the inventory brings it back", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      for (let index = 0; index < 3; index++)
+        yield* insertThread(laptop, {
+          id: `t-archived-${index}`,
+          projectId: P1,
+          title: `Archived ${index}`,
+          at: START,
+          archivedAt: iso(START),
+        });
+      // Nothing fits, so every archived thread goes.
+      yield* subscribe(1);
+      const evicted = Effect.gen(function* () {
+        yield* mirror.mirror.syncOnce(laptop.id);
+        return (yield* subscription(mirror, laptop))?.evictedThreadCount;
+      });
+      expect(yield* evicted).toBe(3);
+      yield* TestClock.adjust("1 hour");
+      expect(yield* evicted).toBe(3);
+      yield* TestClock.adjust("1 day");
+      expect(yield* evicted).toBe(3);
+      // With room again, the next inventory brings them back for good.
+      yield* subscribe(64 * 1024 * 1024);
+      yield* TestClock.adjust("1 day");
+      expect(yield* evicted).toBe(0);
+      expect(threadIds(yield* listLocal(mirror, laptop))).toContain("t-archived-0");
+    }),
+  );
+
+  it.effect("keeps the replica when the source is busy authenticating, then syncs again", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      // Session validation could not get a reader: the source answers 503, never 401/403.
+      network.authFailures.set(
+        laptop.origin,
+        new Auth.ServerAuthSessionCredentialValidationError({
+          cause: new SqlError.SqlError({
+            reason: SqlError.classifySqliteError(
+              new SqliteReaderAdmissionError({ reason: "queue-timeout" }),
+              {
+                message: "SQLite reader admission failed",
+                operation: "acquire",
+              },
+            ),
+          }),
+        }),
+      );
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("error");
+      expect((yield* subscription(mirror, laptop))?.syncState).toBe("error");
+      expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(true);
+      expect(threadIds(yield* listLocal(mirror, laptop))).toContain("t-alpha");
+      expect(mirror.secrets.has(mirrorKeyName(laptop.id))).toBe(true);
+      network.authFailures.delete(laptop.origin);
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+    }),
+  );
+
   it.effect("serves an authorized third peer through a source-signed ticket only", () =>
     Effect.gen(function* () {
       const { network, laptop, mirror, mini, peerD, mirrorSession, miniSession, subscribe } =
@@ -747,9 +1385,14 @@ describe("thread history mirror across synthetic environments", () => {
         excludedProjectIds: [P2],
       });
       yield* subscribe();
+      // Each call renews its link there. A mirror that kept the old end would purge itself on it.
+      const renewed = iso(START + 40 * DAY);
+      network.linkExpiresAt = DateTime.makeUnsafe(renewed);
       expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect([...mirror.linkEnds]).toEqual([[laptop.id, renewed]]);
       for (const reader of [mini, peerD]) yield* reader.mirror.setRoute(laptop.id, mirror.id, true);
       expect(yield* mini.mirror.refreshTicket(laptop.id)).toBe(true);
+      expect([...mini.linkEnds]).toEqual([[laptop.id, renewed]]);
       // Peer D has a link but no offline-read grant: no ticket.
       expect(yield* peerD.mirror.refreshTicket(laptop.id)).toBe(false);
 
@@ -757,6 +1400,7 @@ describe("thread history mirror across synthetic environments", () => {
       const viaRoute = yield* listLocal(mini, laptop);
       expect(threadIds(viaRoute)).toEqual(["t-alpha", "t-beta"]);
       expect(viaRoute.historyProvenance).toMatchObject({ source: "mirror", readOnly: true });
+      expect(mini.linkEnds.get(mirror.id)).toBe(renewed);
       expect((yield* Effect.flip(listLocal(peerD, laptop))).code).toBe("capability_denied");
 
       // Revoking Mini at the source reaches the mirror on its next sync; the old ticket fails.
@@ -836,6 +1480,12 @@ describe("thread history mirror across synthetic environments", () => {
       yield* subscribe();
       const worker = yield* Effect.forkChild(mirror.mirror.run);
       yield* eventually(() => syncHits(network) >= 1);
+      // The source yields between exported threads, so let the first round finish before the
+      // clock moves: the debounce below must start before it is adjusted.
+      for (let turn = 0; turn < 2000; turn++) {
+        if ((yield* subscription(mirror, laptop))?.lastSyncedAt) break;
+        yield* settle;
+      }
       // The wake queued when the subscription was enabled runs once after its 2 s debounce.
       yield* TestClock.adjust("3 seconds");
       yield* eventually(() => syncHits(network) >= 2);
@@ -878,5 +1528,415 @@ describe("thread history mirror across synthetic environments", () => {
       expect((yield* subscription(mirror, laptop))?.syncState).toBe("fresh");
       yield* Fiber.interrupt(worker);
     }),
+  );
+});
+
+describe("history mirror workers", () => {
+  it.effect("sync again after a sync inherits an interrupt, and stop with their server", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      network.interruptedLookups = 1;
+      const worker = yield* Effect.forkChild(mirror.mirror.run);
+      yield* eventually(() => network.interruptedLookups === 0, "interrupted lookup");
+      yield* settle;
+      expect(syncHits(network)).toBe(0);
+      yield* TestClock.adjust("20 seconds");
+      yield* eventually(() => syncHits(network) >= 1, "sync after the interrupt");
+
+      yield* Fiber.interrupt(worker);
+      const stopped = syncHits(network);
+      yield* TestClock.adjust("1 hour");
+      for (let turn = 0; turn < 20; turn++) yield* settle;
+      expect(syncHits(network)).toBe(stopped);
+    }),
+  );
+});
+
+describe("history mirror source reader pool", () => {
+  it.effect("steady-state sync and inventory run no writer SQL and probe tables once", () =>
+    withPoolSource(({ sql, post }) =>
+      Effect.gen(function* () {
+        yield* poolInsertThread(sql, { id: "t-alpha", at: START + 1000 });
+        yield* poolInsertMessages(sql, "t-alpha", 3);
+        // First bind poolWrites once.
+        const first = yield* poolTraced;
+        const bound = yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody(), first.context);
+        expect(bound.status).toBe(200);
+        expect(
+          poolWrites(first.queries).filter(({ query }) =>
+            query.includes("UPDATE jones_peer_link_history_mirror_grants"),
+          ),
+        ).toHaveLength(1);
+
+        const steady = yield* poolTraced;
+        const synced = yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody(), steady.context);
+        expect(synced.status).toBe(200);
+        const body = synced.body as HistoryMirrorSyncResponse;
+        expect(body.threads.map((thread) => thread.threadId)).toEqual(["t-alpha"]);
+        const inventory = yield* post(
+          HISTORY_MIRROR_INVENTORY_ROUTE,
+          poolInventoryBody,
+          steady.context,
+        );
+        expect(inventory.status).toBe(200);
+        expect(
+          (inventory.body as HistoryMirrorInventoryResponse).entries.map((entry) => entry.threadId),
+        ).toEqual(["t-alpha"]);
+        expect(poolWrites(steady.queries)).toEqual([]);
+        const touched = (table: string) =>
+          steady.queries.filter(({ query }) => query.includes(table));
+        for (const table of [
+          "orchestration_v2_projection_threads",
+          "orchestration_v2_projection_messages",
+          "jones_peer_link_history_mirror_grants",
+        ]) {
+          expect(touched(table).length, table).toBeGreaterThan(0);
+          expect(new Set(touched(table).map(({ connection }) => connection))).toEqual(
+            new Set(["reader"]),
+          );
+        }
+        // Table presence is cached by the route layer, not re-probed per request.
+        expect(touched("sqlite_master")).toEqual([]);
+
+        // An already-recorded peer session only probes, on a reader.
+        const recorded = traceSqlRouting();
+        yield* makePeerLinkSourceReadGrants(sql).record(POOL_SESSION).pipe(recorded.trace);
+        expect(recorded.queries.length).toBeGreaterThan(0);
+        expect(poolWrites(recorded.queries)).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect(
+    "binds a mirror once, refuses another mirror without writing, and keeps control poolWrites on the writer",
+    () =>
+      withPoolSource(({ sql, post }) =>
+        Effect.gen(function* () {
+          expect((yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody())).status).toBe(200);
+          const wrong = yield* poolTraced;
+          const refused = yield* post(
+            HISTORY_MIRROR_SYNC_ROUTE,
+            poolSyncBody({ mirrorEnvironmentId: POOL_OTHER_MIRROR }),
+            wrong.context,
+          );
+          expect(refused.status).toBe(409);
+          expect(refused.body.code).toBe("conflict");
+          expect(poolWrites(wrong.queries)).toEqual([]);
+          const inventory = yield* post(
+            HISTORY_MIRROR_INVENTORY_ROUTE,
+            { ...poolInventoryBody, mirrorEnvironmentId: POOL_OTHER_MIRROR },
+            wrong.context,
+          );
+          expect(inventory.status).toBe(409);
+          expect(poolWrites(wrong.queries)).toEqual([]);
+
+          const control = makeHistoryMirrorControl(sql);
+          const grant = yield* control.activeGrant(POOL_SESSION);
+          expect(grant?.mirrorEnvironmentId).toBe(POOL_MIRROR);
+          // A caller holding another revision cannot confirm a binding, even a matching one.
+          expect(
+            yield* control.bindMirror(POOL_SESSION, POOL_MIRROR, grant!.keyId!, {
+              allowMirrorSync: true,
+              revision: grant!.revision + 1,
+              mirrorEnvironmentId: null,
+              keyId: null,
+            }),
+          ).toBe(false);
+          expect(yield* control.bindMirror(POOL_SESSION, POOL_MIRROR, grant!.keyId!)).toBe(true);
+          expect(yield* control.bindMirror(POOL_SESSION, POOL_MIRROR, "another-key")).toBe(false);
+
+          const transactional = traceSqlRouting();
+          const subscription = yield* control
+            .setSubscription({ sourceEnvironmentId: POOL_MIRROR, enabled: true })
+            .pipe(transactional.trace);
+          expect(subscription.enabled).toBe(1);
+          const route = yield* control
+            .setRoute(POOL_MIRROR, POOL_OTHER_MIRROR, true)
+            .pipe(transactional.trace);
+          expect(route?.mirror_environment_id).toBe(POOL_OTHER_MIRROR);
+          expect(transactional.queries.length).toBeGreaterThan(0);
+          expect(transactional.queries.every(({ connection }) => connection === "writer")).toBe(
+            true,
+          );
+        }),
+      ),
+  );
+
+  it.effect("answers busy, never unauthenticated, when authentication cannot read", () =>
+    withPoolSource(({ post }) =>
+      Effect.gen(function* () {
+        poolAuthFailures.current = new Auth.ServerAuthSessionCredentialValidationError({
+          cause: poolAdmissionFailure(),
+        });
+        const busy = yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody());
+        expect(busy.status).toBe(503);
+        expect(busy.body.code).toBe("mirror_unavailable");
+        expect(busy.retryAfter).toBe("15");
+        poolAuthFailures.current = new Auth.ServerAuthSessionCredentialValidationError({
+          cause: new Error("synthetic internal failure"),
+        });
+        const failed = yield* post(HISTORY_MIRROR_INVENTORY_ROUTE, poolInventoryBody);
+        expect(failed.status).toBe(500);
+        expect(failed.body.code).toBe("mirror_unavailable");
+        poolAuthFailures.current = undefined;
+        expect((yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody())).status).toBe(200);
+      }),
+    ),
+  );
+
+  it.effect("refuses a busy first thread with 503 and returns a partial page after progress", () =>
+    withPoolSource(({ sql, hooks, post }) =>
+      Effect.gen(function* () {
+        for (const [index, id] of ["t-1", "t-2", "t-3"].entries())
+          yield* poolInsertThread(sql, { id, at: START + (index + 1) * 1000 });
+        const failOn =
+          (threadId: string): PoolHook =>
+          (text, values) =>
+            text.includes("COUNT(*) AS total") && values.includes(threadId)
+              ? Effect.fail(poolAdmissionFailure())
+              : null;
+        hooks.current = failOn("t-1");
+        const busy = yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody());
+        expect(busy.status).toBe(503);
+        expect(busy.retryAfter).toBe("15");
+        hooks.current = failOn("t-2");
+        const partial = yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody());
+        expect(partial.status).toBe(200);
+        const page = partial.body as HistoryMirrorSyncResponse;
+        expect(page.threads.map((thread) => thread.threadId)).toEqual(["t-1"]);
+        expect(page.hasMore).toBe(true);
+        hooks.current = undefined;
+        const rest = yield* post(
+          HISTORY_MIRROR_SYNC_ROUTE,
+          poolSyncBody({ cursor: page.nextCursor }),
+        );
+        expect(
+          (rest.body as HistoryMirrorSyncResponse).threads.map((thread) => thread.threadId),
+        ).toEqual(["t-2", "t-3"]);
+      }),
+    ),
+  );
+
+  it.effect("admits one export at a time and serves interactive reads beside it", () =>
+    withPoolSource(({ sql, hooks, post }) =>
+      Effect.gen(function* () {
+        yield* poolInsertThread(sql, { id: "t-held", at: START + 1000 });
+        // Paused between reads, with no reader leased: a second export is refused at once.
+        const between = yield* poolPauseAt(hooks, (text) =>
+          text.includes("g.allow_offline_mirror_read = 1"),
+        );
+        const first = yield* Effect.forkChild(post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody()), {
+          startImmediately: true,
+        });
+        yield* between.entered;
+        const second = yield* post(HISTORY_MIRROR_INVENTORY_ROUTE, poolInventoryBody);
+        expect(second.status).toBe(503);
+        expect(second.retryAfter).toBe("15");
+        expect(second.body.message).toContain("already in progress");
+        yield* between.release;
+        expect((yield* Fiber.join(first)).status).toBe(200);
+
+        // Paused inside a thread's read transaction: the shared reader is leased, slot 0 is not.
+        const inside = yield* poolPauseAt(
+          hooks,
+          (text, values) => text.includes("COUNT(*) AS total") && values.includes("t-held"),
+        );
+        const sync = yield* Effect.forkChild(post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody()), {
+          startImmediately: true,
+        });
+        yield* inside.entered;
+        const interactive = traceSqlRouting();
+        const rows = yield* sql<{ value: number }>`SELECT 1 AS value`.pipe(
+          NodeSqliteClient.readOnly,
+          interactive.trace,
+        );
+        expect(rows).toEqual([{ value: 1 }]);
+        expect(interactive.queries.map(({ connection }) => connection)).toEqual(["reader"]);
+        // A background read waits for the leased shared slot instead.
+        const background = yield* Effect.forkChild(
+          sql`SELECT 1 AS value`.pipe(NodeSqliteClient.readOnly, backgroundRead),
+          { startImmediately: true },
+        );
+        expect(background.pollUnsafe()).toBeUndefined();
+        yield* inside.release;
+        expect((yield* Fiber.join(sync)).status).toBe(200);
+        expect(yield* Fiber.join(background)).toEqual([{ value: 1 }]);
+        hooks.current = undefined;
+        expect((yield* post(HISTORY_MIRROR_INVENTORY_ROUTE, poolInventoryBody)).status).toBe(200);
+      }),
+    ),
+  );
+
+  it.effect("refuses a page or inventory whose grant changed while it was read", () =>
+    withPoolSource(({ sql, hooks, post }) =>
+      Effect.gen(function* () {
+        yield* poolInsertThread(sql, { id: "t-alpha", at: START + 1000 });
+        expect((yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody())).status).toBe(200);
+        const changeDuring = Effect.fn("test.changeDuring")(function* (
+          route: string,
+          body: unknown,
+          marker: string,
+        ) {
+          const pause = yield* poolPauseAt(hooks, (text) => text.includes(marker));
+          const request = yield* Effect.forkChild(post(route, body), { startImmediately: true });
+          yield* pause.entered;
+          yield* poolSetGrant(sql, { allowMirrorSync: true });
+          yield* pause.release;
+          return yield* Fiber.join(request);
+        });
+        const inventory = yield* changeDuring(
+          HISTORY_MIRROR_INVENTORY_ROUTE,
+          poolInventoryBody,
+          "SELECT t.thread_id, t.updated_at",
+        );
+        expect(inventory.status).toBe(409);
+        expect(inventory.body.code).toBe("conflict");
+        const sync = yield* changeDuring(
+          HISTORY_MIRROR_SYNC_ROUTE,
+          poolSyncBody(),
+          "COUNT(*) AS total",
+        );
+        expect(sync.status).toBe(409);
+        expect(sync.body.code).toBe("conflict");
+        hooks.current = undefined;
+        expect((yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody())).status).toBe(200);
+      }),
+    ),
+  );
+
+  it.effect("an excluded-everything grant answers without reading history", () =>
+    withPoolSource(({ sql, post }) =>
+      Effect.gen(function* () {
+        yield* poolInsertThread(sql, { id: "t-alpha", at: START + 1000 });
+        yield* poolSetGrant(sql, {
+          allowMirrorSync: true,
+          excludedProjectIds: [ProjectId.make("*")],
+        });
+        const request = yield* poolTraced;
+        const synced = yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody(), request.context);
+        expect(synced.status).toBe(200);
+        expect((synced.body as HistoryMirrorSyncResponse).threads).toEqual([]);
+        const inventory = yield* post(
+          HISTORY_MIRROR_INVENTORY_ROUTE,
+          poolInventoryBody,
+          request.context,
+        );
+        expect(inventory.status).toBe(200);
+        expect((inventory.body as HistoryMirrorInventoryResponse).entries).toEqual([]);
+        expect(
+          request.queries.filter(({ query }) =>
+            query.includes("FROM orchestration_v2_projection_threads t"),
+          ),
+        ).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect(
+    "scans a long thread by keyset in one read snapshot and bounds it by rows and time",
+    () =>
+      withPoolSource(({ sql, hooks, post }) =>
+        Effect.gen(function* () {
+          yield* poolInsertThread(sql, { id: "t-long", at: START + 1000 });
+          yield* poolInsertMessages(sql, "t-long", 450);
+          // Bind first: only the steady state is poolTraced.
+          expect(
+            (yield* post(HISTORY_MIRROR_SYNC_ROUTE, poolSyncBody({ threadIds: ["t-long"] })))
+              .status,
+          ).toBe(200);
+          const request = yield* poolTraced;
+          const synced = yield* post(
+            HISTORY_MIRROR_SYNC_ROUTE,
+            poolSyncBody({ threadIds: ["t-long"] }),
+            request.context,
+          );
+          const [thread] = (synced.body as HistoryMirrorSyncResponse).threads;
+          expect(thread!.itemCount).toBe(450);
+          expect(thread!.truncatedOlder).toBe(false);
+          expect(thread!.items.map((item) => item.position)).toEqual(
+            Array.from({ length: 450 }, (_, index) => index),
+          );
+          const scans = request.queries.filter(({ query }) =>
+            query.includes("FROM orchestration_v2_projection_messages m"),
+          );
+          expect(scans.some(({ query }) => query.includes("(m.created_at, m.message_id) <"))).toBe(
+            true,
+          );
+          expect(scans.some(({ query }) => /OFFSET/i.test(query))).toBe(false);
+          expect(new Set(request.queries.map(({ connection }) => connection))).toEqual(
+            new Set(["reader"]),
+          );
+
+          // Row cap: the first user prompt plus the newest that fit.
+          yield* poolInsertThread(sql, { id: "t-rows", at: START + 2000 });
+          yield* poolInsertMessages(sql, "t-rows", 2_100);
+          const rows = yield* post(
+            HISTORY_MIRROR_SYNC_ROUTE,
+            poolSyncBody({ threadIds: ["t-rows"] }),
+          );
+          const [capped] = (rows.body as HistoryMirrorSyncResponse).threads;
+          expect(capped!.items).toHaveLength(2_000);
+          expect(capped!.truncatedOlder).toBe(true);
+          expect(capped!.items.map((item) => item.position)).toEqual([
+            0,
+            ...Array.from({ length: 1_999 }, (_, index) => 101 + index),
+          ]);
+
+          // Serialized cap: many small texts with large attachment metadata stop before the text cap.
+          yield* poolInsertThread(sql, { id: "t-meta", at: START + 3000 });
+          yield* sql.withTransaction(
+            Effect.forEach(
+              Array.from({ length: 400 }, (_, index) => index),
+              (index) =>
+                sql`INSERT INTO orchestration_v2_projection_messages
+                (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+                VALUES (${`t-meta-m${String(index).padStart(5, "0")}`}, 't-meta', 'run-1',
+                  ${index % 2 === 0 ? "user" : "assistant"}, 0, ${iso(START + index * 1000)},
+                  ${iso(START + index * 1000)}, ${json({
+                    text: "x",
+                    attachments: Array.from({ length: 32 }, (_, slot) => ({
+                      id: `a-${index}-${slot}`,
+                      type: "file",
+                      name: "n".repeat(240),
+                      mimeType: "text/plain",
+                      sizeBytes: 1,
+                    })),
+                  })})`,
+              { discard: true },
+            ),
+          );
+          const meta = yield* post(
+            HISTORY_MIRROR_SYNC_ROUTE,
+            poolSyncBody({ threadIds: ["t-meta"] }),
+          );
+          const [heavy] = (meta.body as HistoryMirrorSyncResponse).threads;
+          expect(heavy!.truncatedOlder).toBe(true);
+          expect(heavy!.items.length).toBeLessThan(400);
+          expect(
+            heavy!.items.reduce((sum, item) => sum + Buffer.byteLength(JSON.stringify(item)), 0),
+          ).toBeLessThanOrEqual(2 * 1024 * 1024);
+
+          // Time bound: past the per-thread budget the scan stops between keyset steps.
+          let stepped = false;
+          hooks.current = (text, values) =>
+            !stepped && text.includes("ORDER BY m.created_at DESC") && values.includes("t-long")
+              ? Effect.suspend(() => {
+                  stepped = true;
+                  return TestClock.adjust("6 seconds");
+                })
+              : null;
+          const slow = yield* post(
+            HISTORY_MIRROR_SYNC_ROUTE,
+            poolSyncBody({ threadIds: ["t-long"] }),
+          );
+          const [timed] = (slow.body as HistoryMirrorSyncResponse).threads;
+          expect(timed!.truncatedOlder).toBe(true);
+          // The first prompt plus the newest keyset step.
+          expect(timed!.items).toHaveLength(201);
+          expect(timed!.items.at(-1)!.position).toBe(449);
+        }),
+      ),
   );
 });

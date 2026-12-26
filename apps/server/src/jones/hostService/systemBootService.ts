@@ -196,7 +196,11 @@ export const readBinding = Effect.fn("jones.system_boot_service.read_binding")(f
     unitDigest: unit.digest,
     planSha256: parsed.planSha256,
     controlGroup: retained.controlGroup,
-    launcherEntry: path.join(baseDir, "runtime", "versions", launcher.version, "t3"),
+    // The owned drop-in runs the stable shim when the unit was adopted with the launcher pointer.
+    launcherEntry:
+      plan.launcherPointer === undefined
+        ? path.join(baseDir, "runtime", "versions", launcher.version, "t3")
+        : path.join(baseDir, "runtime", "launcher", "t3-launcher"),
     killMode: unit.killMode,
     slice: unit.slice,
   } satisfies SystemServiceBinding;

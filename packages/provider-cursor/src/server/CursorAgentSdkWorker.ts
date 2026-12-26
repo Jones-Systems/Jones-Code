@@ -70,7 +70,6 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
     Queue.offerUnsafe(outgoing, encodeWorkerFrame(message));
   };
 
-  let activeSendStarts = 0;
   // One worker hosts every Cursor session; each session is keyed by its open request id.
   const sessions = new Map<number, CursorAgentSdk.CursorAgentSdkSession>();
   const openingSessionIds = new Set<number>();
@@ -86,8 +85,14 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
     }
   >();
   const backgroundShellStops = new Map<string, () => void>();
-  const startingSendIds = new Set<number>();
-  const pendingCancelledSendIds = new Set<number>();
+  const startingSends = new Map<
+    number,
+    {
+      readonly sessionId: number;
+      readonly controller: AbortController;
+      readonly promptConfirmed: Deferred.Deferred<void>;
+    }
+  >();
   const sessionIdByOptions = new WeakMap<object, number>();
   let shuttingDown = false;
 
@@ -95,7 +100,7 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
     const boundSessionId = sessionIdByOptions.get(input.options);
     return (event) =>
       Effect.sync(() => {
-        if (activeSendStarts > 0 && event.payload.type === "run.cancel") {
+        if (startingSends.size > 0 && event.payload.type === "run.cancel") {
           writeMessage({
             type: "protocolLog",
             providerSessionId: input.providerSessionId,
@@ -120,6 +125,10 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
     const current = sessions.get(sessionId);
     sessions.delete(sessionId);
     const drains: Array<Deferred.Deferred<void>> = [];
+    // Stop closes the session when the worker hasn't acknowledged the send yet.
+    for (const start of startingSends.values()) {
+      if (start.sessionId === sessionId) start.controller.abort();
+    }
     for (const [sendId, entry] of activeRuns.entries()) {
       if (entry.sessionId === sessionId) {
         activeRuns.delete(sendId);
@@ -129,14 +138,19 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
     if (current === undefined) {
       return Exit.void;
     }
-    // Give a run stopped by close time to forward its native exit and drain before replying.
-    const closeExit = yield* Effect.exit(
+    // A successful reply certifies the session closed and its runs drained.
+    return yield* Effect.exit(
       current.close.pipe(
         Effect.andThen(Effect.forEach(drains, Deferred.await, { discard: true })),
-        Effect.timeoutOption(CLOSE_GRACE),
+        Effect.timeout(CLOSE_GRACE),
+        Effect.catchTags({
+          TimeoutError: (cause) =>
+            Effect.fail(
+              new CursorAgentSdk.CursorAgentSdkRunnerError({ method: "agent.close", cause }),
+            ),
+        }),
       ),
     );
-    return Exit.isFailure(closeExit) ? closeExit : Exit.void;
   });
 
   // Untraced: shutdown helper invoked from close request or finalizer.
@@ -225,26 +239,40 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
           });
           return;
         }
-        startingSendIds.add(req.id);
-        activeSendStarts += 1;
+        // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- A separate cancel request can stop startup while the send fiber still owes a response.
+        const start = new AbortController();
+        const promptConfirmed = yield* Deferred.make<void>();
+        startingSends.set(req.id, {
+          sessionId: req.sessionId,
+          controller: start,
+          promptConfirmed,
+        });
         const exit = yield* Effect.exit(
           session.send({
             message: req.message,
+            startSignal: start.signal,
             ...(req.options === undefined ? {} : { options: req.options }),
             ...(req.summarize === undefined ? {} : { summarize: req.summarize }),
             ...(req.resume === undefined ? {} : { resume: req.resume }),
             onDelta: (update) =>
               Effect.sync(() => {
-                if (sessions.has(req.sessionId) && !pendingCancelledSendIds.has(req.id)) {
+                if (sessions.has(req.sessionId) && !start.signal.aborted) {
                   writeMessage({ type: "delta", sendId: req.id, update });
                 }
               }),
             onStartupPhase: (phase) =>
               Effect.sync(() => {
-                if (startingSendIds.has(req.id)) {
+                if (startingSends.has(req.id) && !start.signal.aborted) {
                   writeMessage({ type: "startupPhase", sendId: req.id, phase });
                 }
               }),
+            ...(req.confirmPrompt === true
+              ? {
+                  onPromptReady: Effect.sync(() =>
+                    writeMessage({ type: "promptReady", sendId: req.id }),
+                  ).pipe(Effect.andThen(Deferred.await(promptConfirmed))),
+                }
+              : {}),
             ...(req.listenBackgroundShells === true
               ? {
                   onBackgroundShell: (event: CursorAgentSdk.CursorBackgroundShellEvent) =>
@@ -276,16 +304,8 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
                 }
               : {}),
           }),
-        ).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              startingSendIds.delete(req.id);
-              activeSendStarts -= 1;
-            }),
-          ),
-        );
+        ).pipe(Effect.ensuring(Effect.sync(() => startingSends.delete(req.id))));
         if (Exit.isFailure(exit)) {
-          pendingCancelledSendIds.delete(req.id);
           writeMessage({
             type: "response",
             id: req.id,
@@ -296,7 +316,7 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
         }
         const run = exit.value;
         // Session closed or cancel arrived while send was starting: stop the run immediately.
-        if (!sessions.has(req.sessionId) || pendingCancelledSendIds.delete(req.id)) {
+        if (!sessions.has(req.sessionId) || start.signal.aborted) {
           yield* run.cancel.pipe(Effect.timeoutOption(CLOSE_GRACE), Effect.ignore);
           const aborted = Object.assign(new Error("Cursor run was cancelled while starting."), {
             name: "AbortError",
@@ -355,6 +375,13 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
         return;
       }
 
+      case "confirmPrompt": {
+        const starting = startingSends.get(req.sendId);
+        if (starting !== undefined) yield* Deferred.succeed(starting.promptConfirmed, undefined);
+        writeMessage({ type: "response", id: req.id, ok: true, result: null });
+        return;
+      }
+
       case "stopBackgroundShell": {
         const key = `${req.sessionId}:${req.sendId}:${req.shellId}`;
         const stop = backgroundShellStops.get(key);
@@ -392,9 +419,7 @@ const runCursorSdkWorkerWithStdio = Effect.fn("CursorAgentSdkWorker.run")(functi
       case "cancel": {
         const entry = activeRuns.get(req.sendId);
         if (entry === undefined) {
-          if (startingSendIds.has(req.sendId)) {
-            pendingCancelledSendIds.add(req.sendId);
-          }
+          startingSends.get(req.sendId)?.controller.abort();
           writeMessage({ type: "response", id: req.id, ok: true, result: null });
           return;
         }

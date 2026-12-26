@@ -1,5 +1,4 @@
-// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Native Promise queue deadlines share Playwright callback time and retain active work until settlement.
-import { PreviewAutomationControlReason } from "@t3tools/contracts";
+import { PreviewAutomationControlReason } from "@t3tools/contracts/previewAutomation";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -17,43 +16,6 @@ export class BrowserControlInterrupted extends Schema.TaggedError<BrowserControl
   },
 ) {}
 
-// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
-export class BrowserActionNotStarted extends Error {
-  constructor() {
-    super("The preview request deadline elapsed before its action started.");
-  }
-}
-
-export const assertBrowserActionDeadline = (deadlineMs?: number) => {
-  if (deadlineMs !== undefined && Date.now() >= deadlineMs) throw new BrowserActionNotStarted();
-};
-
-export class BrowserRequestDeadline {
-  readonly deadlineMs: number;
-  private started = false;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  constructor(timeoutMs: number) {
-    this.deadlineMs = Date.now() + timeoutMs;
-  }
-  start = () => {
-    assertBrowserActionDeadline(this.deadlineMs);
-    this.started = true;
-    if (this.timer !== undefined) clearTimeout(this.timer);
-  };
-  response<A>(work: Promise<A>): Promise<A> {
-    const waiting = new Promise<never>((_, reject) => {
-      this.timer = setTimeout(
-        () => {
-          if (!this.started) reject(new BrowserActionNotStarted());
-        },
-        Math.max(0, this.deadlineMs - Date.now()),
-      );
-    });
-    return Promise.race([work, waiting]).finally(() => {
-      if (this.timer !== undefined) clearTimeout(this.timer);
-    });
-  }
-}
 const settle = (work: Promise<unknown>) =>
   work.then(
     () => undefined,
@@ -62,8 +24,9 @@ const settle = (work: Promise<unknown>) =>
 
 /** Reserves control immediately, but drains running work before the new owner can act. */
 export class SessionControl {
-  readonly agentId: string | null;
+  private agent_: string | null;
   private readonly onGenerationChange: () => void;
+  private readonly around: <A>(run: () => Promise<A>, agent: boolean) => Promise<A>;
   private tail: Promise<unknown> = Promise.resolve();
   private latestHuman: {
     entry: { viewerId: string; key: string; input: unknown; run: (input: never) => Promise<void> };
@@ -75,22 +38,46 @@ export class SessionControl {
   private epoch = 0;
   private closed = false;
 
-  constructor(agentId: string | null, onGenerationChange: () => void = () => {}) {
-    this.agentId = agentId;
+  constructor(
+    agentId: string | null,
+    onGenerationChange: () => void = () => {},
+    /** Wraps each piece of work once its turn comes, so the page paints for it. */
+    around: <A>(run: () => Promise<A>, agent: boolean) => Promise<A> = (run) => run(),
+  ) {
+    this.agent_ = agentId;
     this.onGenerationChange = onGenerationChange;
+    this.around = around;
+  }
+
+  get agentId() {
+    return this.agent_;
+  }
+
+  /**
+   * Jones: passes the tab from an agent session that ended to the next one. Work the old session
+   * still has queued then fails its ownership check. A person's control always wins.
+   */
+  inherit(from: string, to: string) {
+    if (this.closed || this.owner !== null || this.agent_ !== from) return false;
+    this.agent_ = to;
+    return true;
   }
 
   get controller() {
     return this.owner;
   }
 
+  get isOpen() {
+    return !this.closed;
+  }
+
   get generation() {
     return this.epoch;
   }
 
-  private enqueue<A>(run: () => Promise<A>): Promise<A> {
+  private enqueue<A>(run: () => Promise<A>, agent = false): Promise<A> {
     this.latestHuman = null;
-    const result = this.tail.then(run);
+    const result = this.tail.then(() => this.around(run, agent));
     this.tail = result.then(
       () => this.pending,
       () => this.pending,
@@ -111,7 +98,7 @@ export class SessionControl {
     this.handoff.add(settled);
   }
 
-  private assertOpen() {
+  assertOpen() {
     if (this.closed)
       throw new BrowserControlInterrupted({
         message: "This browser tab is closed.",
@@ -126,42 +113,35 @@ export class SessionControl {
     this.onGenerationChange();
   }
 
+  /** Jones: drops queued agent work and makes agents look again, though nobody took control. */
+  interrupt() {
+    if (!this.closed && this.owner === null) this.changeOwner(null);
+  }
+
   private async action<A>(allowed: () => boolean, run: () => Promise<A>, deadlineMs?: number) {
-    // The receive budget and queue deadline share Date.now(); do not compare to performance.now().
-    assertBrowserActionDeadline(deadlineMs);
     this.assertOpen();
     if (!allowed())
       throw new BrowserControlInterrupted({ message: "You do not control this browser tab." });
     const epoch = this.epoch;
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-    const queued = this.enqueue(async () => {
-      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
-      assertBrowserActionDeadline(deadlineMs);
+    // Only agents act while nobody controls the tab.
+    const agent = this.owner === null;
+    return this.enqueue(async () => {
       this.assertOpen();
       if (epoch !== this.epoch || !allowed()) throw new BrowserControlInterrupted();
+      if (deadlineMs !== undefined && performance.now() >= deadlineMs) {
+        throw new DOMException(
+          "This browser request expired before it could start.",
+          "TimeoutError",
+        );
+      }
       return run();
-    });
-    if (deadlineMs === undefined) return queued;
-    const waiting = new Promise<never>((_, reject) => {
-      deadlineTimer = setTimeout(
-        () => reject(new BrowserActionNotStarted()),
-        Math.max(0, deadlineMs - Date.now()),
-      );
-    });
-    // Expiring a waiter does not release the running action's queue permit.
-    return Promise.race([queued, waiting]).finally(() => {
-      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
-    });
+    }, agent);
   }
 
   agentMayAct(agentId: string) {
     return this.agentId === null || this.agentId === agentId;
   }
 
-  /**
-   * An agent action. It may act on its own tab or on one a human opened, but
-   * never while a human controls the tab; taking control interrupts it.
-   */
   agent<A>(agentId: string, run: () => Promise<A>, deadlineMs?: number) {
     if (!this.agentMayAct(agentId))
       return Promise.reject(
@@ -187,10 +167,10 @@ export class SessionControl {
   /** Read without control or queueing so agents can observe without delaying human input. */
   observe<A>(run: () => Promise<A>) {
     this.assertOpen();
-    return run();
+    return this.around(run, true);
   }
 
-  system<A>(run: () => Promise<A>) {
+  async system<A>(run: () => Promise<A>) {
     this.assertOpen();
     return this.enqueue(async () => {
       this.assertOpen();

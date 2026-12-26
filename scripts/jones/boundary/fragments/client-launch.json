@@ -32,6 +32,10 @@
       "to": "apps/server/src/jones/orchestration/IdleWorktreeAdmission.ts"
     },
     {
+      "from": "apps/server/src/mcp/threadAccess.ts",
+      "to": "apps/server/src/jones/orchestration/IdleWorktreeAdmission.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
       "to": "apps/server/src/jones/orchestration/IdleWorktreeAdmission.ts"
     },

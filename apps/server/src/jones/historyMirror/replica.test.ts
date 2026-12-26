@@ -9,7 +9,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import {
   HISTORY_MIRROR_LIMITS,
   type HistoryMirrorItem,
@@ -170,6 +170,28 @@ describe("history mirror replica", () => {
     expect([...replica.inventory().keys()]).toEqual(["t1"]);
     expect(replica.search({ query: "needle", excluded: [], limit: 10 })).toHaveLength(1);
     expect(replica.meta()).toMatchObject({ grantRevision: 2, excludedProjectIds: ["project-b"] });
+    replica.close();
+  });
+
+  it("finds every matching thread when one thread matches many times", () => {
+    const dir = stateDir();
+    const { replica } = Replica.open(dir, source);
+    replica.applyPage(
+      page([
+        thread(
+          "busy",
+          {},
+          Array.from({ length: 60 }, (_, index) => item(index, "needle needle needle")),
+        ),
+        ...["quiet-1", "quiet-2"].map((id) =>
+          thread(id, {}, [item(0, "a longer question that mentions the needle only once", "user")]),
+        ),
+      ]),
+      date,
+    );
+    const found = replica.search({ query: "needle", excluded: [], limit: 10 });
+    expect(found.map((row) => row.thread_id).toSorted()).toEqual(["busy", "quiet-1", "quiet-2"]);
+    expect(replica.search({ query: "needle", excluded: [], limit: 2 })).toHaveLength(2);
     replica.close();
   });
 

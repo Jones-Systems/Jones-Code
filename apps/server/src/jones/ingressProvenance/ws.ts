@@ -1,9 +1,9 @@
 import {
-  MESSAGE_ORIGINS_RPC_METHODS,
   MessageOriginsError,
   type MessageOriginsListInput,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/ingressProvenance";
+import { MESSAGE_ORIGINS_RPC_METHODS } from "@t3tools/contracts/jones/messageOriginsRpc";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";

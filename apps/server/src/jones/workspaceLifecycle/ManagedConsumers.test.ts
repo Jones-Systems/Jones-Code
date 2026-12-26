@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { CommandId, MessageId } from "@t3tools/contracts";
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -261,7 +261,7 @@ it.effect(
           yield* f.seed;
           // Keep the worker's original admission live through the loaded-session probes.
           const captured =
-            yield* Deferred.make<Effect.Effect<void, Adapter.ProviderAdapterV2Error>>();
+            yield* Deferred.make<Effect.Effect<void, Adapter.ProviderAdapterError>>();
           const loaded = yield* Deferred.make<void>();
           const release = yield* Deferred.make<void>();
           f.state.beforeProviderEnsure = Effect.gen(function* () {
@@ -308,7 +308,7 @@ it.effect(
               threadId,
               existingProviderThread: providerThread,
               modelSelection: selection,
-              runtimePolicy: Adapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimePolicy: Adapter.ProviderAdapterRuntimePolicy.make({
                 runtimeMode: "full-access",
                 interactionMode: "default",
                 cwd: f.linked,
@@ -325,7 +325,7 @@ it.effect(
                 threadId,
                 providerThread,
                 modelSelection: selection,
-                runtimePolicy: Adapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimePolicy: Adapter.ProviderAdapterRuntimePolicy.make({
                   runtimeMode: "full-access",
                   interactionMode: "default",
                   cwd: f.linked,

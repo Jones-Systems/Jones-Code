@@ -1,20 +1,19 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-  UsageLimitSourceId,
-  type ProviderConsumeResetCreditOutcome,
-  type ProviderConsumeResetCreditResult,
-  type ServerProvider,
-  type ServerProviderUsageLimits,
-  type UsageLimitSourceConsumeResetCreditInput,
-  type UsageLimitSourceSnapshot,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type {
+  ProviderConsumeResetCreditOutcome,
+  ProviderConsumeResetCreditResult,
+  ServerProviderUsageLimits,
+  UsageLimitSourceConsumeResetCreditInput,
+  UsageLimitSourceSnapshot,
+} from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
-import { McpSchema, McpServer } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -43,6 +42,7 @@ const hub = {
   sourceId: UsageLimitSourceId.make("hub"),
   accountId: "codex-account",
   creditId: "banked",
+  binding: "seen-on-hub",
 };
 
 const before: ServerProviderUsageLimits = {
@@ -113,16 +113,22 @@ const mcpClient = McpSchema.McpServerClient.of({
   getClient: Effect.die("No client callback expected"),
 });
 
-const fixture = (outcome: ProviderConsumeResetCreditOutcome = "reset", hubReadback = true) => {
+const fixture = (
+  outcome: ProviderConsumeResetCreditOutcome = "reset",
+  hubReadback = true,
+  providers?: ReadonlyArray<ServerProvider>,
+) => {
   let localLimits = before;
   let hubSources: ReadonlyArray<UsageLimitSourceSnapshot> = [source];
   const providerRefreshes: Array<ProviderInstanceId | undefined> = [];
   const sourceRefreshes: Array<true> = [];
   const localRedemptions: Array<string | undefined> = [];
+  const localBindings: Array<string | undefined> = [];
   const hubRedemptions: Array<UsageLimitSourceConsumeResetCreditInput> = [];
-  const redeemLocal = (creditId: string | undefined) =>
+  const redeemLocal = (creditId: string | undefined, binding?: string) =>
     Effect.sync(() => {
       localRedemptions.push(creditId);
+      localBindings.push(binding);
       if (outcome === "reset") localLimits = after;
       return outcome;
     });
@@ -159,11 +165,14 @@ const fixture = (outcome: ProviderConsumeResetCreditOutcome = "reset", hubReadba
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProviderRegistry)({
-          getProviders: Effect.sync(() => [
-            { ...provider, usageLimits: localLimits },
-            disabledProvider,
-            unsupportedProvider,
-          ]),
+          getProviders: Effect.sync(
+            () =>
+              providers ?? [
+                { ...provider, usageLimits: localLimits },
+                disabledProvider,
+                unsupportedProvider,
+              ],
+          ),
           refreshUsageLimits: (id) =>
             Effect.sync(() => {
               providerRefreshes.push(id);
@@ -209,7 +218,14 @@ const fixture = (outcome: ProviderConsumeResetCreditOutcome = "reset", hubReadba
       ),
     ),
   );
-  return { layer, providerRefreshes, sourceRefreshes, localRedemptions, hubRedemptions };
+  return {
+    layer,
+    providerRefreshes,
+    sourceRefreshes,
+    localRedemptions,
+    localBindings,
+    hubRedemptions,
+  };
 };
 
 const call = (
@@ -245,6 +261,17 @@ it.effect("reads cached local and hub limits with a read-only caller", () => {
     });
     expect(test.providerRefreshes).toEqual([]);
     expect(test.sourceRefreshes).toEqual([]);
+  }).pipe(Effect.provide(test.layer));
+});
+
+// Linked environments read this answer, so the reader has to accept null for both fields.
+it.effect("sends null for a provider without a name or usage limits", () => {
+  const { displayName: _name, usageLimits: _limits, ...bare } = provider;
+  const test = fixture("reset", true, [{ ...bare, enabled: false, status: "disabled" }]);
+  return Effect.gen(function* () {
+    expect((yield* call(read, {}, readOnly)).structuredContent).toMatchObject({
+      providers: [{ instanceId: codex, displayName: null, usageLimits: null }],
+    });
   }).pipe(Effect.provide(test.layer));
 });
 
@@ -304,10 +331,11 @@ it.effect.each([
     const result = yield* call(consume, {
       environmentId: fullAccess.environmentId,
       instanceId: codex,
-      ...(creditId === undefined ? {} : { creditId }),
+      ...(creditId === undefined ? {} : { creditId, binding: "seen" }),
     });
     expect(result.structuredContent).toEqual({ outcome, usageLimits });
     expect(test.localRedemptions).toEqual([creditId]);
+    expect(test.localBindings).toEqual([creditId && "seen"]);
     expect(test.hubRedemptions).toEqual([]);
   }).pipe(Effect.provide(test.layer));
 });

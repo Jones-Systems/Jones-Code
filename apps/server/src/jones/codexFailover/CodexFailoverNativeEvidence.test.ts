@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { ServerNotification__CodexErrorInfo } from "effect-codex-app-server/schema";
+import type { V2CodexErrorInfo } from "effect-codex-app-server/schema";
 
 import {
   codexFailoverContraryInfo,
@@ -62,7 +62,7 @@ describe("Codex failover native evidence", () => {
     ] as const;
     for (const variant of variants) {
       for (const httpStatusCode of [400, 401, 403, 429, 503]) {
-        const info = { [variant]: { httpStatusCode } } as ServerNotification__CodexErrorInfo;
+        const info = { [variant]: { httpStatusCode } } as V2CodexErrorInfo;
         assert.equal(codexFailoverContraryInfo(info), [400, 401, 403].includes(httpStatusCode));
       }
     }

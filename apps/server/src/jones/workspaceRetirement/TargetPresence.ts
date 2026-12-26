@@ -2,7 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
-import type { WorkspaceRetirementOutcome } from "@t3tools/contracts";
+import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
 import { fdPath, git, openAbsolute } from "./Filesystem.ts";
 import type { DutyIdentity } from "./DutyIdentity.ts";
 

@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, type AuthSessionState } from "@t3tools/contracts";
+import type { AuthSessionState } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 const seam = vi.hoisted(() => ({ read: vi.fn<() => Promise<AuthSessionState>>() }));

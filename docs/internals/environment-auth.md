@@ -149,15 +149,18 @@ load sibling assets; directory-scoped workspace previews are a separate grant.
 Clients should share the authored file reference so they do not disclose the
 temporary URL's credential.
 
-`filesystem:read` is checked when the URL is minted. The URL also names the
-client session that minted it, inside its signature, and is served only while
-that session would still be admitted to a socket: revoking the client or the
-peer, letting its session expire, or replacing the reusable dev credential
-stops its URLs at once with `403`, rather than when they expire.
-[Asset session grants](../../apps/server/src/jones/assets/AssetSessionGrants.ts)
-make that check and fail closed when the session record cannot be read. Clients
-mint new URLs when they reconnect, so active viewing is unaffected. URLs minted
-before this check existed carry no session and run to their one-hour expiry.
+The server signs the issuing session ID and the permission required by
+`assets.createUrl` into each new URL. For host files that is `filesystem:read`.
+On every request, [asset session grants](../../apps/server/src/jones/assets/AssetSessionGrants.ts)
+recheck that permission using the same session and renewal rules as socket
+admission. A missing, revoked, expired or unreadable session, a replaced
+development credential, or a lost permission returns `403`. An invalid signature
+or expired URL returns `404`. Older URLs without a session keep their signed
+expiry.
+
+Anyone with the URL can use it while the grant holds. The check applies when
+the server receives a request. It cannot recall a cached copy, stop a transfer
+already admitted, or verify the identity of the person presenting the URL.
 
 Host videos can change in place. Their [HTTP
 responses](../../apps/server/src/http.ts) omit cache validators because file

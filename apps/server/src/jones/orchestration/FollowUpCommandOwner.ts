@@ -1,9 +1,7 @@
 import * as CheckoutIntent from "../ordinaryCheckout/CheckoutIntent.ts";
-import {
-  OrchestratorMcpFailure,
-  type OrchestrationV2ServerCommand,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -91,7 +89,11 @@ export const make = Effect.fn("CoreFollowUpCommandOwner.make")(function* <E>(
     )
       return yield* denied();
     const parent = yield* projections
-      .getThreadRecords(captured.thread.threadId, ["runs", "providerThreads"])
+      .getThreadRecords(captured.thread.threadId, ["runs", "providerThreads"], {
+        // Every run followUpOwnerRun can pick, so an unreadable older run cannot hold this one.
+        runStatuses: ["preparing", "starting", "running", "waiting"],
+        includeLatestExecutedRun: true,
+      })
       .pipe(Effect.mapError(failed));
     const run = parent.runs.find((run) => run.id === runId);
     if (

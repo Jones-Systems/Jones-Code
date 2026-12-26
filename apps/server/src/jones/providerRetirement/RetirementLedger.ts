@@ -1,4 +1,5 @@
-import { ProviderRuntimeBinding, ProviderSessionId, type ThreadId } from "@t3tools/contracts";
+import { ProviderSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -38,6 +39,8 @@ export function makeRetirementLedger() {
   const pending = new Set<Retirement>();
   // Completion releases pending proof, but a transferred producer/thread incarnation stays fenced.
   const retiredWriters = new WeakMap<object, Set<ThreadId>>();
+  // A close that failed with no later proof to observe. Waiting on it cannot help.
+  const unprovable = new WeakSet<Scope.Closeable>();
   const retain = (input: Omit<Retirement, "completion">): Retirement => {
     if (input.kind === "transfer") {
       const threads = retiredWriters.get(input.source) ?? new Set<ThreadId>();
@@ -78,6 +81,21 @@ export function makeRetirementLedger() {
           record.threadIds.has(threadId) &&
           (destinationKey === undefined || destinationKey === record.conversationKey),
       ),
+    /** Session teardowns still closing this thread's previous runtime, on any provider. */
+    pendingClosures: (threadId: ThreadId) =>
+      [...pending].filter(
+        (record) =>
+          record.kind !== "transfer" &&
+          record.threadIds.has(threadId) &&
+          !unprovable.has(record.scope),
+      ),
+    /** The scope's close failed and nothing can still prove its writer ended; it stays fenced. */
+    markUnprovable: (scope: Scope.Closeable) => {
+      unprovable.add(scope);
+    },
+    /** Unfinished retirements holding this thread, whichever session owns them. */
+    pendingForThread: (threadId: ThreadId) =>
+      [...pending].some((record) => record.threadIds.has(threadId)),
     /** Any unfinished retirement of this session's runtime or of this thread's writer. */
     pendingFor: (input: {
       readonly providerSessionId: ProviderSessionId;

@@ -3,12 +3,14 @@ import {
   getSuperwhisperTargetKey,
   type SuperwhisperArmStatus,
   type SuperwhisperTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
+import { removeCaptureRecord } from "./captureRecords";
+import { discardUnboundQuestionMarks } from "./questionMarks";
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
 import {
   getDesktopSuperwhisperBridge,
@@ -31,7 +33,7 @@ export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = fa
   }
 }
 
-export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router: AnyRouter) {
+export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router?: AnyRouter) {
   const key = resolveSuperwhisperTargetKey(target);
   const store = useSuperwhisperStore.getState();
   const pending = store.pendingByTarget[key];
@@ -42,8 +44,9 @@ export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router: Any
     return;
   }
   const armId = store.armIdByTargetKey[key];
-  if (armId) void cancelSuperwhisperArm(armId);
-  else void armSuperwhisperTarget(target, router);
+  if (!armId) void armSuperwhisperTarget(target, router);
+  // A transcript on its way to the server can no longer be stopped.
+  else if (store.armsById[armId]?.state !== "delivering") void cancelSuperwhisperArm(armId);
 }
 
 export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?: AnyRouter) {
@@ -71,6 +74,7 @@ export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?:
     );
   } finally {
     store.clearPending(targetKey, id);
+    discardUnboundQuestionMarks(targetKey);
   }
 }
 
@@ -84,11 +88,24 @@ export async function cancelSuperwhisperArm(armId: string) {
   if (store.pendingByTarget[key]?.phase === "cancelling") return;
   const id = Symbol();
   store.setPending(key, { id, phase: "cancelling", armId });
+  // A window that reloads before the reply has lost nothing. A failed cancel records it again.
+  removeCaptureRecord(armId);
   let reconcile = false;
   try {
     const result = await bridge.cancel({ armId });
-    if (result.cancelled || !result.arm) store.removeArm(armId, "cancelled");
-    else {
+    if (result.cancelled || !result.arm) {
+      const { state } = useSuperwhisperStore.getState().armsById[armId] ?? arm;
+      store.removeArm(armId, "cancelled");
+      if (state === "stabilizing" || state === "delivering") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "info",
+            title: m(msg("Transcript not sent")),
+            description: m(msg("The recording is still in Superwhisper.")),
+          }),
+        );
+      }
+    } else {
       store.upsertArm(result.arm, true);
       reconcile = true;
     }

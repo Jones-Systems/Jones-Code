@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import {
+  pendingUserInputPriority,
+  type ThreadPendingUserInput,
+} from "@t3tools/client-runtime/state/thread-requests";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { useLayoutEffect, useMemo } from "react";
 
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -10,9 +14,17 @@ interface RequestSelection {
   readonly requestId: RuntimeRequestId;
 }
 
+type RequestPriorities = ReadonlyMap<RuntimeRequestId, number>;
+
+/**
+ * Keeps the selected request, or its nearest surviving neighbor, unless a request that just
+ * arrived outranks it in `priorities` (lower first): then the most urgent arrival is selected, so
+ * a blocking request is not hidden behind an older card the user had open.
+ */
 export function reconcileRequestSelection(
   previous: RequestSelection | undefined,
   requestIds: readonly RuntimeRequestId[],
+  priorities?: RequestPriorities,
 ): RequestSelection | undefined {
   const first = requestIds[0];
   if (first === undefined) return undefined;
@@ -25,13 +37,30 @@ export function reconcileRequestSelection(
   }
 
   const survivingIds = new Set(requestIds);
+  let requestId: RuntimeRequestId;
   if (survivingIds.has(previous.requestId)) {
-    return { requestIds, requestId: previous.requestId };
+    requestId = previous.requestId;
+  } else {
+    const previousIndex = previous.requestIds.indexOf(previous.requestId);
+    const next = previous.requestIds.slice(previousIndex + 1).find((id) => survivingIds.has(id));
+    const prior = previous.requestIds
+      .slice(0, previousIndex)
+      .findLast((id) => survivingIds.has(id));
+    requestId = next ?? prior ?? first;
   }
-  const previousIndex = previous.requestIds.indexOf(previous.requestId);
-  const next = previous.requestIds.slice(previousIndex + 1).find((id) => survivingIds.has(id));
-  const prior = previous.requestIds.slice(0, previousIndex).findLast((id) => survivingIds.has(id));
-  return { requestIds, requestId: next ?? prior ?? first };
+  const kept = priorities?.get(requestId);
+  if (kept !== undefined) {
+    const knownIds = new Set(previous.requestIds);
+    let urgent: { readonly id: RuntimeRequestId; readonly priority: number } | undefined;
+    for (const id of requestIds) {
+      const priority = priorities?.get(id);
+      if (knownIds.has(id) || priority === undefined || priority >= (urgent?.priority ?? kept))
+        continue;
+      urgent = { id, priority };
+    }
+    if (urgent) requestId = urgent.id;
+  }
+  return { requestIds, requestId };
 }
 
 export function moveRequestSelection(
@@ -64,23 +93,34 @@ function updateSelection(
 
 export function useInputRequestSelection(
   thread: { readonly environmentId: EnvironmentId; readonly id: ThreadId } | null,
-  requests: readonly { readonly requestId: RuntimeRequestId }[] | null,
+  requests:
+    | readonly Pick<ThreadPendingUserInput, "requestId" | "questions" | "responseCapability">[]
+    | null,
 ) {
   const threadKey = thread === null ? null : JSON.stringify([thread.environmentId, thread.id]);
   const selections = useAtomValue(selectionsAtom);
   const requestIds = useMemo(() => requests?.map((request) => request.requestId), [requests]);
+  const priorities = useMemo(
+    () =>
+      new Map(
+        requests?.map((request) => [request.requestId, pendingUserInputPriority(request)] as const),
+      ),
+    [requests],
+  );
   const selection =
     threadKey === null || requestIds === undefined
       ? undefined
-      : reconcileRequestSelection(selections.get(threadKey), requestIds);
+      : reconcileRequestSelection(selections.get(threadKey), requestIds, priorities);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the committed request order in the scoped registry for finding a surviving neighbor after projection updates.
   useLayoutEffect(() => {
     // A missing projection during navigation or reconnect is not a resolution.
     if (threadKey !== null && requestIds !== undefined) {
-      updateSelection(threadKey, (current) => reconcileRequestSelection(current, requestIds));
+      updateSelection(threadKey, (current) =>
+        reconcileRequestSelection(current, requestIds, priorities),
+      );
     }
-  }, [threadKey, requestIds]);
+  }, [threadKey, requestIds, priorities]);
 
   if (threadKey === null || !selection || selection.requestIds.length < 2) {
     return { requestId: selection?.requestId, pager: null };

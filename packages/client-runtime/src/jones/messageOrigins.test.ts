@@ -1,7 +1,26 @@
-import { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { mobileDispatcherRequestPrefix } from "./dispatcher/deriveDispatcherFailureRecovery.ts";
+import {
+  deriveDispatcherFailureRecovery,
+  dispatcherRetryInput,
+  mobileDispatcherRequestPrefix,
+} from "./dispatcher/deriveDispatcherFailureRecovery.ts";
 import {
   MOBILE_UI_INGRESS_PROVENANCE,
   applyMessageOriginsEvent,
@@ -183,6 +202,201 @@ describe("messageOrigins client-runtime helpers", () => {
           createdBy: "agent",
           creationSource: "mcp",
         },
+      }),
+    ).toBeNull();
+  });
+});
+
+const now = DateTime.makeUnsafe("2026-12-02T09:00:00Z");
+const ref = { environmentId: EnvironmentId.make("mini"), threadId: ThreadId.make("dispatcher") };
+const runId = RunId.make("failed-run");
+const nodeId = NodeId.make("root");
+const instanceId = ProviderInstanceId.make("claudeAgent");
+const message = {
+  id: MessageId.make("request"),
+  threadId: ref.threadId,
+  runId,
+  nodeId,
+  createdBy: "user",
+  creationSource: "mobile",
+  role: "user",
+  text: "Start the garden planner",
+  attachments: [],
+  streaming: false,
+  createdAt: now,
+  updatedAt: now,
+} satisfies OrchestrationV2ConversationMessage;
+const run = {
+  id: runId,
+  threadId: ref.threadId,
+  userMessageId: message.id,
+  ordinal: 1,
+  rootNodeId: nodeId,
+  status: "failed",
+  providerInstanceId: instanceId,
+  modelSelection: { instanceId, model: "model" },
+  providerThreadId: null,
+  activeAttemptId: null,
+  requestedAt: now,
+  startedAt: now,
+  completedAt: now,
+  checkpointId: null,
+  contextHandoffId: null,
+} satisfies OrchestrationV2Run;
+const base = {
+  threadId: ref.threadId,
+  runId,
+  nodeId,
+  providerThreadId: null,
+  providerTurnId: null,
+  nativeItemRef: null,
+  parentItemId: null,
+  title: null,
+  startedAt: now,
+  completedAt: now,
+  updatedAt: now,
+  status: "completed" as const,
+};
+const signInExpired: OrchestrationV2TurnItem = {
+  ...base,
+  id: TurnItemId.make("error"),
+  ordinal: 9,
+  type: "error",
+  status: "failed",
+  failure: {
+    code: null,
+    class: "permission_error",
+    message: "Claude could not authenticate.",
+    retryable: false,
+  },
+};
+const tool = (toolName: string): OrchestrationV2TurnItem => ({
+  ...base,
+  id: TurnItemId.make(toolName),
+  ordinal: 2,
+  type: "dynamic_tool",
+  toolName,
+  input: {},
+});
+const reply = (text: string): OrchestrationV2TurnItem => ({
+  ...base,
+  id: TurnItemId.make("reply"),
+  ordinal: 3,
+  type: "assistant_message",
+  messageId: MessageId.make("reply"),
+  text,
+  streaming: false,
+});
+
+const derive = (
+  items: readonly OrchestrationV2TurnItem[] = [],
+  {
+    live = true,
+    ...projection
+  }: {
+    live?: boolean;
+    messages?: readonly OrchestrationV2ConversationMessage[];
+    runs?: readonly OrchestrationV2Run[];
+  } = {},
+) =>
+  deriveDispatcherFailureRecovery({
+    ref,
+    live,
+    slotFailure: null,
+    projection: {
+      thread: { id: ref.threadId },
+      runs: [run],
+      messages: [message],
+      turnItems: [...items, signInExpired],
+      visibleTurnItems: [],
+      ...projection,
+    },
+  });
+const sendAgainId = "dispatcher-retry:failed-run";
+
+describe("sending a started Dispatcher request again", () => {
+  it("offers a separate, owner-chosen attempt with the failed run's fixed identity", () => {
+    const recovery = derive();
+    expect(recovery).toMatchObject({ retryId: null, sendAgainId });
+    const send = () =>
+      dispatcherRetryInput(ref, recovery!, {
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+    expect(send()).toMatchObject({
+      commandId: sendAgainId,
+      message: { messageId: sendAgainId, text: message.text },
+      dispatchMode: "queue",
+    });
+    expect(send()).toEqual(send());
+  });
+
+  it("keeps the automatic-safe retry for a prompt that never started", () => {
+    expect(
+      deriveDispatcherFailureRecovery({
+        ref,
+        live: true,
+        slotFailure: null,
+        projection: {
+          thread: { id: ref.threadId },
+          runs: [{ ...run, startedAt: null }],
+          messages: [message],
+          turnItems: [
+            {
+              ...signInExpired,
+              failure: {
+                code: "queued_start_failed",
+                class: "unknown",
+                message: "x",
+                retryable: false,
+              },
+            } as OrchestrationV2TurnItem,
+          ],
+          visibleTurnItems: [],
+        },
+      }),
+    ).toMatchObject({ retryId: sendAgainId, sendAgainId: null });
+    // Without that proof an unstarted run offers neither.
+    expect(derive([], { runs: [{ ...run, startedAt: null }] })).toMatchObject({
+      retryId: null,
+      sendAgainId: null,
+    });
+  });
+
+  it.each([
+    "mcp__t3-code__t3_thread_send",
+    "t3-code.t3_thread_launch",
+    "mcp__t3-code__create_threads",
+    "mcp__t3-code__delegate_task",
+    "mcp__t3-code__t3_thread_handoff",
+    "Bash",
+  ])("never offers it after %s", (name) => {
+    expect(derive([tool(name)])).toMatchObject({ retryId: null, sendAgainId: null });
+  });
+
+  it("allows lookups, which reach no other thread", () => {
+    expect(
+      derive([tool("mcp__t3-code__t3_routing_index"), tool("t3-code.t3_thread_list")]),
+    ).toMatchObject({ sendAgainId });
+  });
+
+  it("withholds it after an answer but not after the provider's own error text", () => {
+    expect(derive([reply("I sent this to the garden thread.")])?.sendAgainId).toBeNull();
+    expect(derive([reply("API Error: 401\nI also started a thread.")])?.sendAgainId).toBeNull();
+    expect(derive([reply("API Error: 401 Credentials expired.")])).toMatchObject({ sendAgainId });
+    expect(derive([reply("Claude could not authenticate.")])).toMatchObject({ sendAgainId });
+  });
+
+  it("withholds it when the state is stale, already sent again, or superseded", () => {
+    expect(derive([], { live: false })?.sendAgainId).toBeNull();
+    expect(
+      derive([], {
+        messages: [message, { ...message, id: MessageId.make(sendAgainId), runId: null }],
+      })?.sendAgainId,
+    ).toBeNull();
+    expect(
+      derive([], {
+        runs: [run, { ...run, id: RunId.make("next"), ordinal: 2, status: "running" }],
       }),
     ).toBeNull();
   });

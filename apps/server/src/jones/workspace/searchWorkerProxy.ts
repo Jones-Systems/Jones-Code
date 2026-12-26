@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as ServerCompute from "../serverCompute/ServerCompute.ts";
 import type { ComputeFailure } from "../serverCompute/failure.ts";
-import type { ProjectEntryKind } from "@t3tools/contracts";
+import type { ProjectEntryKind } from "@t3tools/contracts/project";
 import type { WorkspaceKey, WorkspaceJobs } from "../serverParallelism/computeContract.ts";
 import type { WorkspaceSearchIndex } from "../../workspace/WorkspaceSearchIndex.ts";
 import {

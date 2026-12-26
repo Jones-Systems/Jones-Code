@@ -2,11 +2,12 @@ import "./testing/reactOwnerStacks";
 import "../../index.css";
 import { describe, expect, it } from "vite-plus/test";
 import { commands } from "vite-plus/test/browser";
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   JonesInstallPlanResult,
   JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
+import { isSettledOperationReceipt } from "@t3tools/client-runtime/jones/install-plan";
 import { JonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
 import { render, type Screen } from "../../../test/render";
 import { InstallStatusPanel } from "./InstallStatusPanel";
@@ -382,12 +383,10 @@ async function installFollower(world: World, label: string, recovery?: "Clone") 
   // A follower that reports its recovery policy asks the reader to choose one.
   if (recovery !== undefined)
     await world.screen.getByRole("button", { name: recovery, exact: true }).click();
-  await world.until(
-    `${label} installs the target`,
-    () =>
-      phaseOf(world, label, "install") !== undefined &&
-      phaseOf(world, label, "install") !== "running",
-  );
+  await world.until(`${label} installs the target`, () => {
+    const receipt = receiptOf(world, label, "install");
+    return receipt !== undefined && isSettledOperationReceipt(receipt);
+  });
   await click(world, "Back to all devices");
 }
 

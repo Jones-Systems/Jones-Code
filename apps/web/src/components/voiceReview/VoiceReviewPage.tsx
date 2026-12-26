@@ -1,12 +1,15 @@
-import { EnvironmentId, type VoiceReviewDirectDeliveryReceipt } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   ThreadRegistryComposedSnapshot,
   ThreadRegistryWorkstreams,
+} from "@t3tools/contracts/threadRegistry";
+import type {
+  VoiceReviewDirectDeliveryReceipt,
   VoiceReviewDraft,
   VoiceReviewDraftList,
   VoiceReviewRecentEntry,
   VoiceReviewRecentList,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import { personalWorkstreamClosedLifecycle } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { PENDING_READ_INTERVAL_MS } from "@t3tools/client-runtime/jones/prompt-sync";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
@@ -181,9 +184,16 @@ class PendingDraftStore {
    */
   private ended = new Map<
     string,
-    { readonly draft: VoiceReviewDraft; readonly outcome: string | null }
+    {
+      readonly draft: VoiceReviewDraft;
+      readonly outcome: string | null;
+      readonly observedAt: number;
+    }
   >();
-  private views: ReadonlyMap<string, PendingDraftView> = new Map();
+  private snapshot: {
+    readonly views: ReadonlyMap<string, PendingDraftView>;
+    readonly deletedKeys: ReadonlySet<string>;
+  } = { views: new Map(), deletedKeys: new Set() };
   /** Drafts this tab deleted, newest last, so the detail pane can confirm the deletion. */
   private deletedIds: string[] = [];
   constructor(
@@ -196,7 +206,7 @@ class PendingDraftStore {
       this.listeners.delete(listener);
     };
   };
-  getSnapshot = () => this.views;
+  getSnapshot = () => this.snapshot;
   private publish = () => {
     for (const [id, { actions }] of this.controllers) {
       if (actions.draft.state === "deleted" && actions.outcome !== null && !this.deleted(id)) {
@@ -214,13 +224,14 @@ class PendingDraftStore {
         this.ended.set(id, {
           draft: { ...actions.draft, text: null },
           outcome: actions.outcome,
+          observedAt: actions.observedAt,
         });
       }
       controller.unsubscribe();
       this.controllers.delete(id);
     }
-    this.views = new Map([
-      ...[...this.ended].map(([id, { draft, outcome }]): [string, PendingDraftView] => [
+    const views = new Map([
+      ...[...this.ended].map(([id, { draft, outcome, observedAt }]): [string, PendingDraftView] => [
         id,
         {
           draft,
@@ -242,7 +253,7 @@ class PendingDraftStore {
           error: null,
           outcome,
           gone: false,
-          observedAt: 0,
+          observedAt,
           dirty: false,
           retained: false,
         },
@@ -275,14 +286,14 @@ class PendingDraftStore {
         },
       ]),
     ]);
+    this.snapshot = {
+      views,
+      deletedKeys: new Set(this.deletedIds.map((id) => voiceItemKey(id))),
+    };
     for (const listener of this.listeners) listener();
   };
   private deleted(id: string) {
     return this.deletedIds.includes(id);
-  }
-  /** Whether this tab deleted the prompt with this list key; the views snapshot tracks changes. */
-  deletedKey(key: string) {
-    return this.deletedIds.some((id) => voiceItemKey(id) === key);
   }
   sync(drafts: readonly VoiceReviewDraft[], startedAt: number, brokerClock?: string) {
     this.listed = new Set(
@@ -419,19 +430,15 @@ export function EnvironmentVoiceReview({
   const loading = observation === null && failure === null;
   const [now, setNow] = useState(() => performance.now());
   const [store] = useState(() => new PendingDraftStore(transport, reads.pending));
-  const views = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the countdown clock while visible; the shared pending read owns its own cadence.
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") setNow(performance.now());
-    };
-    const tick = window.setInterval(onVisibility, 1000);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.clearInterval(tick);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
+  const { views, deletedKeys } = useSyncExternalStore(
+    store.subscribe,
+    store.getSnapshot,
+    store.getSnapshot,
+  );
+  let latestNow = Math.max(now, observation?.receivedAt ?? 0, observation?.startedAt ?? 0);
+  for (const view of views.values()) {
+    if (view.observedAt > latestNow) latestNow = view.observedAt;
+  }
   const pending = drafts.filter((draft) => !terminalStates.has(draft.state));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Apply committed server draft observations to the external action controllers.
   useEffect(() => {
@@ -453,7 +460,7 @@ export function EnvironmentVoiceReview({
       if (known && (known.draft === null || known.draft.revision >= draft.revision)) continue;
       next.set(draft.id, {
         draft: { ...draft, text: null },
-        until: known?.until ?? releasedDeadline(draft, now),
+        until: known?.until ?? releasedDeadline(draft, latestNow),
       });
       changed = true;
     }
@@ -462,7 +469,7 @@ export function EnvironmentVoiceReview({
       if (entry.draft === null) {
         if (reported.has(id)) continue;
         next.delete(id);
-      } else if (recentDraftIds?.has(id) || now >= entry.until) {
+      } else if (recentDraftIds?.has(id) || latestNow >= entry.until) {
         next.set(id, { draft: null, until: entry.until });
       } else {
         continue;
@@ -470,6 +477,14 @@ export function EnvironmentVoiceReview({
       changed = true;
     }
     if (changed) setReleased(next);
+  }
+  let minReleasedUntil = Infinity;
+  if (retainReleased) {
+    for (const entry of released.values()) {
+      if (entry.draft !== null && entry.until < minReleasedUntil) {
+        minReleasedUntil = entry.until;
+      }
+    }
   }
   const announced = useRef(new Set<string>());
   const previousPending = useRef<ReadonlySet<string> | null>(null);
@@ -552,22 +567,40 @@ export function EnvironmentVoiceReview({
       pendingIds.has(id) &&
       draft.state !== "deleted" &&
       draft.state !== "expired" &&
-      now < deadline;
+      latestNow < deadline;
     if (retained) {
       showCapturedText.add(id);
       nextExpiry = Math.min(nextExpiry, deadline);
     }
     items.push(pendingPromptItem(retained ? draft : { ...draft, text: null }));
   }
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Withdraw cached captured text at its earliest retention deadline.
+  const nextDeadline = Math.min(nextExpiry, minReleasedUntil);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Withdraw cached captured text and expire released-wait rows at their exact deadlines, even when hidden or returning from background.
   useEffect(() => {
-    if (!Number.isFinite(nextExpiry) || nextExpiry <= now) return;
-    const timer = window.setTimeout(
-      () => setNow(performance.now()),
-      Math.max(0, Math.min(nextExpiry - performance.now(), 2_147_483_647)),
-    );
-    return () => window.clearTimeout(timer);
-  }, [nextExpiry, now]);
+    if (!Number.isFinite(nextDeadline)) return;
+    let timer: number | undefined;
+    const check = () => {
+      window.clearTimeout(timer);
+      const current = performance.now();
+      if (current >= nextDeadline) {
+        setNow(current);
+        return;
+      }
+      timer = window.setTimeout(
+        check,
+        Math.max(1, Math.min(Math.ceil(nextDeadline - current), 2_147_483_647)),
+      );
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") check();
+    };
+    check();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [nextDeadline]);
   // No count until a read succeeds, so a failed first read never shows as zero.
   const pendingCount = loaded ? counted : null;
   const qualifier: PromptCount["qualifier"] =
@@ -607,7 +640,7 @@ export function EnvironmentVoiceReview({
   const firstKey = groups[0]?.items[0]?.key ?? null;
   if (wide && selected === null && firstKey !== null) setSelected(firstKey);
   const selectedItem = items.find((item) => item.key === selected) ?? null;
-  const deletedSelection = selected !== null && store.deletedKey(selected);
+  const deletedSelection = selected !== null && deletedKeys.has(selected);
   const selectedDirty =
     selectedItem?.draft !== null && selectedItem?.draft !== undefined
       ? (views.get(selectedItem.draft.id)?.dirty ?? false)
@@ -624,6 +657,179 @@ export function EnvironmentVoiceReview({
   };
   const formatTime = usePromptTime();
   const reviewTime = useReviewTime(environmentId);
+  const pendingPaneActive = pane === undefined || pane === "pending";
+  let maxCountdownEnd = -Infinity;
+  for (const item of items) {
+    const draft = item.draft;
+    if (
+      !draft ||
+      draft.state !== "held" ||
+      draft.remaining_ms === null ||
+      draft.remaining_ms <= 0
+    ) {
+      continue;
+    }
+    const observedAt = views.get(draft.id)?.observedAt ?? latestNow;
+    const endAt = observedAt + draft.remaining_ms;
+    if (endAt > maxCountdownEnd) maxCountdownEnd = endAt;
+  }
+  return (
+    <div hidden={!pendingPaneActive} className="min-w-0 space-y-3">
+      {error ? (
+        <p role="alert" className="text-sm">
+          {error}
+        </p>
+      ) : null}
+      {switchTo !== null ? (
+        <Alert variant="warning">
+          <AlertTitle>Switch prompts?</AlertTitle>
+          <AlertDescription>
+            This prompt has unsaved changes, an action in progress, or an outcome that is not
+            confirmed. Switching keeps that work with this prompt. It does not save, resume, or
+            retry anything.
+          </AlertDescription>
+          <AlertAction>
+            <Button variant="outline" onClick={() => setSwitchTo(null)}>
+              Keep reviewing
+            </Button>
+            <Button
+              onClick={() => {
+                commitSelection(switchTo);
+              }}
+            >
+              Switch prompt
+            </Button>
+          </AlertAction>
+        </Alert>
+      ) : null}
+      {omittedDrafts > 0 ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {gt`${plural(
+            { count: omittedDrafts },
+            {
+              one: part`${{ count: omittedDrafts }} prompt could not be read and is not shown.`,
+              other: part`${{ count: omittedDrafts }} prompts could not be read and are not shown.`,
+            },
+          )}`}
+        </p>
+      ) : null}
+      {qualifier !== "" && pending.length > 0 ? (
+        <p className="text-xs text-muted-foreground">Searching {pending.length} loaded prompts.</p>
+      ) : null}
+      {loading && drafts.length === 0 ? (
+        <div role="status" aria-label="Loading voice prompts…" className="space-y-1.5">
+          <p className="text-sm text-muted-foreground">
+            <T>Loading voice prompts…</T>
+          </p>
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-16 w-full" />
+        </div>
+      ) : (
+        <PendingPromptsStage
+          environmentId={environmentId}
+          active={pendingPaneActive}
+          groups={groups}
+          items={items}
+          views={views}
+          releasedWaiting={releasedWaiting}
+          showCapturedText={showCapturedText}
+          selected={selected}
+          selectedItem={selectedItem}
+          deletedSelection={deletedSelection}
+          linkedKey={linkedKey}
+          listView={listView}
+          blocked={blocked}
+          omittedDrafts={omittedDrafts}
+          error={error}
+          reviewTime={reviewTime}
+          formatTime={formatTime}
+          store={store}
+          fetchDiagnostics={review.diagnostics}
+          onChoose={choose}
+          onLinkSelection={onLinkSelection}
+          baseNow={latestNow}
+          maxCountdownEnd={maxCountdownEnd}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * Isolated 1s countdown clock mounted only while the Pending pane is visible and at least one
+ * held prompt is actively counting down.
+ */
+function HoldCountdownTicker({ onTick }: { readonly onTick: (now: number) => void }) {
+  const tick = useEffectEvent(() => {
+    if (document.visibilityState === "visible") onTick(performance.now());
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Drive the 1s hold countdown only while Pending is visible and a held prompt is counting down.
+  useEffect(() => {
+    tick();
+    const interval = window.setInterval(tick, 1000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, []);
+  return null;
+}
+
+function PendingPromptsStage({
+  environmentId,
+  active,
+  groups,
+  items,
+  views,
+  releasedWaiting,
+  showCapturedText,
+  selected,
+  selectedItem,
+  deletedSelection,
+  linkedKey,
+  listView,
+  blocked,
+  omittedDrafts,
+  error,
+  reviewTime,
+  formatTime,
+  store,
+  fetchDiagnostics,
+  onChoose,
+  onLinkSelection,
+  baseNow,
+  maxCountdownEnd,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly active: boolean;
+  readonly groups: ReturnType<typeof filteredPromptGroups>;
+  readonly items: readonly PromptItem[];
+  readonly views: ReadonlyMap<string, PendingDraftView>;
+  readonly releasedWaiting: ReadonlySet<string>;
+  readonly showCapturedText: ReadonlySet<string>;
+  readonly selected: string | null;
+  readonly selectedItem: PromptItem | null;
+  readonly deletedSelection: boolean;
+  readonly linkedKey: string | undefined;
+  readonly listView: PromptListView | undefined;
+  readonly blocked: boolean;
+  readonly omittedDrafts: number;
+  readonly error: string | null;
+  readonly reviewTime: ReturnType<typeof useReviewTime>;
+  readonly formatTime: (ms: number) => string;
+  readonly store: PendingDraftStore;
+  readonly fetchDiagnostics: Parameters<typeof RoutingDiagnostics>[0]["fetchDiagnostics"];
+  readonly onChoose: (key: string) => void;
+  readonly onLinkSelection: ((key: string) => void) | undefined;
+  readonly baseNow: number;
+  readonly maxCountdownEnd: number;
+}) {
+  const gt = useGT();
+  const [tickNow, setTickNow] = useState(baseNow);
+  const now = Math.max(baseNow, tickNow);
+  const hasActiveCountdown = active && Number.isFinite(maxCountdownEnd) && now < maxCountdownEnd;
   // A released or ended prompt with no local work shows only its text-free draft, never the
   // text a controller still holds from before the release.
   const textFree = (id: string) => {
@@ -676,135 +882,84 @@ export function EnvironmentVoiceReview({
     };
   };
   return (
-    <div hidden={pane !== undefined && pane !== "pending"} className="min-w-0 space-y-3">
-      {error ? (
-        <p role="alert" className="text-sm">
-          {error}
-        </p>
-      ) : null}
-      {switchTo !== null ? (
-        <Alert variant="warning">
-          <AlertTitle>Switch prompts?</AlertTitle>
-          <AlertDescription>
-            This prompt has unsaved changes, an action in progress, or an outcome that is not
-            confirmed. Switching keeps that work with this prompt. It does not save, resume, or
-            retry anything.
-          </AlertDescription>
-          <AlertAction>
-            <Button variant="outline" onClick={() => setSwitchTo(null)}>
-              Keep reviewing
-            </Button>
-            <Button
-              onClick={() => {
-                commitSelection(switchTo);
+    <>
+      {hasActiveCountdown ? <HoldCountdownTicker onTick={setTickNow} /> : null}
+      <PromptMasterDetail
+        label="Pending prompts"
+        groups={groups.map((group) => ({
+          key: group.key,
+          label: group.label,
+          rows: group.items.map(rows),
+        }))}
+        selectedKey={selected}
+        onSelect={onChoose}
+        viewKey={listView?.key}
+        empty={
+          listView && items.length > 0 ? (
+            <PromptFilteredEmpty view={listView} />
+          ) : error ? null : (
+            <div className="rounded-xl border border-dashed">
+              <Empty size="compact">
+                <EmptyMedia variant="icon">
+                  <InboxIcon aria-hidden />
+                </EmptyMedia>
+                <EmptyHeader>
+                  <EmptyTitle>
+                    {omittedDrafts > 0
+                      ? gt`No readable prompts in this sample.`
+                      : gt`No prompts waiting`}
+                  </EmptyTitle>
+                  {omittedDrafts === 0 ? (
+                    <EmptyDescription>
+                      {reviewTime?.status !== "ready"
+                        ? gt`New voice prompts appear here for review. You can edit, pause, delete or send them.`
+                        : reviewTime.settings.hold_seconds > 0
+                          ? gt`New voice prompts wait here with ${{ duration: formatReviewTimeLong(reviewTime.settings.hold_seconds) }} to review. Nothing sends until you choose Send now.`
+                          : gt`New voice prompts wait here until you send them. You can edit, pause or delete them first.`}
+                    </EmptyDescription>
+                  ) : null}
+                </EmptyHeader>
+              </Empty>
+            </div>
+          )
+        }
+        detail={
+          selectedItem?.draft ? (
+            <PendingPromptDetail
+              key={selectedItem.key}
+              item={selectedItem}
+              environmentId={environmentId}
+              active={active}
+              view={views.get(selectedItem.draft.id)}
+              textFree={textFree(selectedItem.draft.id)}
+              capturedTextRetained={showCapturedText.has(selectedItem.draft.id)}
+              now={now}
+              unavailable={blocked}
+              store={store}
+              fetchDiagnostics={fetchDiagnostics}
+              formatTime={formatTime}
+              onSelectDependency={(id) => {
+                const key = voiceItemKey(id);
+                if (items.some((item) => item.key === key)) onChoose(key);
               }}
-            >
-              Switch prompt
-            </Button>
-          </AlertAction>
-        </Alert>
-      ) : null}
-      {omittedDrafts > 0 ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          {gt`${plural(
-            { count: omittedDrafts },
-            {
-              one: part`${{ count: omittedDrafts }} prompt could not be read and is not shown.`,
-              other: part`${{ count: omittedDrafts }} prompts could not be read and are not shown.`,
-            },
-          )}`}
-        </p>
-      ) : null}
-      {qualifier !== "" && pending.length > 0 ? (
-        <p className="text-xs text-muted-foreground">Searching {pending.length} loaded prompts.</p>
-      ) : null}
-      {loading && drafts.length === 0 ? (
-        <div role="status" aria-label="Loading voice prompts…" className="space-y-1.5">
-          <p className="text-sm text-muted-foreground">
-            <T>Loading voice prompts…</T>
-          </p>
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
-        </div>
-      ) : (
-        <PromptMasterDetail
-          label="Pending prompts"
-          groups={groups.map((group) => ({
-            key: group.key,
-            label: group.label,
-            rows: group.items.map(rows),
-          }))}
-          selectedKey={selected}
-          onSelect={choose}
-          viewKey={listView?.key}
-          empty={
-            listView && items.length > 0 ? (
-              <PromptFilteredEmpty view={listView} />
-            ) : error ? null : (
-              <div className="rounded-xl border border-dashed">
-                <Empty size="compact">
-                  <EmptyMedia variant="icon">
-                    <InboxIcon aria-hidden />
-                  </EmptyMedia>
-                  <EmptyHeader>
-                    <EmptyTitle>
-                      {omittedDrafts > 0
-                        ? gt`No readable prompts in this sample.`
-                        : gt`No prompts waiting`}
-                    </EmptyTitle>
-                    {omittedDrafts === 0 ? (
-                      <EmptyDescription>
-                        {reviewTime?.status !== "ready"
-                          ? gt`New voice prompts appear here for review. You can edit, pause, delete or send them.`
-                          : reviewTime.settings.hold_seconds > 0
-                            ? gt`New voice prompts wait here with ${{ duration: formatReviewTimeLong(reviewTime.settings.hold_seconds) }} to review. Nothing sends until you choose Send now.`
-                            : gt`New voice prompts wait here until you send them. You can edit, pause or delete them first.`}
-                      </EmptyDescription>
-                    ) : null}
-                  </EmptyHeader>
-                </Empty>
-              </div>
-            )
-          }
-          detail={
-            selectedItem?.draft ? (
-              <PendingPromptDetail
-                key={selectedItem.key}
-                item={selectedItem}
-                environmentId={environmentId}
-                active={pane === undefined || pane === "pending"}
-                view={views.get(selectedItem.draft.id)}
-                textFree={textFree(selectedItem.draft.id)}
-                capturedTextRetained={showCapturedText.has(selectedItem.draft.id)}
-                now={now}
-                unavailable={blocked}
-                store={store}
-                fetchDiagnostics={review.diagnostics}
-                formatTime={formatTime}
-                onSelectDependency={(id) => {
-                  const key = voiceItemKey(id);
-                  if (items.some((item) => item.key === key)) choose(key);
-                }}
-                dependencyPresent={(id) => items.some((item) => item.key === voiceItemKey(id))}
-              />
-            ) : selected !== null && deletedSelection ? (
-              <DeletedPromptNotice />
-            ) : selected !== null ? (
-              <section className="rounded-md border p-4 text-sm text-muted-foreground">
-                {linkedKey
-                  ? "This prompt is not in the current sample."
-                  : "This prompt left Pending. It may now be under Queued."}
-              </section>
-            ) : (
-              <section className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
-                <T>Select a prompt to review it.</T>
-              </section>
-            )
-          }
-        />
-      )}
-    </div>
+              dependencyPresent={(id) => items.some((item) => item.key === voiceItemKey(id))}
+            />
+          ) : selected !== null && deletedSelection ? (
+            <DeletedPromptNotice />
+          ) : selected !== null ? (
+            <section className="rounded-md border p-4 text-sm text-muted-foreground">
+              {linkedKey
+                ? "This prompt is not in the current sample."
+                : "This prompt left Pending. It may now be under Queued."}
+            </section>
+          ) : (
+            <section className="rounded-xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+              <T>Select a prompt to review it.</T>
+            </section>
+          )
+        }
+      />
+    </>
   );
 }
 

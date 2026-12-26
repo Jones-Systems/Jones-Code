@@ -9,8 +9,9 @@ import {
   type PersonalWorkstreamView,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
@@ -155,6 +156,16 @@ function resetPickerState() {
   pickerController.setAlwaysShow.mockClear();
 }
 
+function enableAlwaysShow(targetEnvironmentId = environmentId) {
+  pickerState = {
+    ...pickerState,
+    environments: pickerState.environments.map((entry) =>
+      entry.environmentId === targetEnvironmentId ? { ...entry, supportsAlwaysShow: true } : entry,
+    ),
+    alwaysShowThreadKeys: new Set(),
+  };
+}
+
 function DraftPicker({
   targetEnvironmentId = environmentId,
   disabled = false,
@@ -162,15 +173,17 @@ function DraftPicker({
   targetEnvironmentId?: EnvironmentId;
   disabled?: boolean;
 }) {
-  const selected = useComposerDraftStore(
-    (store) => store.getDraftSession(draftId)?.newThreadWorkstreamId,
-  );
+  const draft = useComposerDraftStore((store) => store.getDraftSession(draftId));
   return (
     <NewThreadWorkstreamPicker
       environmentId={targetEnvironmentId}
-      value={selected ?? null}
+      value={draft?.newThreadWorkstreamId ?? null}
       disabled={disabled}
       onChange={(id) => useComposerDraftStore.getState().setNewThreadWorkstream(draftId, id)}
+      alwaysShow={draft?.newThreadAlwaysShow ?? false}
+      onAlwaysShowChange={(alwaysShow) =>
+        useComposerDraftStore.getState().setNewThreadAlwaysShow(draftId, alwaysShow)
+      }
     />
   );
 }
@@ -203,6 +216,106 @@ it("selects, persists, and clears an eligible Workstream on the current draft", 
   } finally {
     drafts.clearDraftThread(draftId);
   }
+});
+
+it.each(["subtle", "pill"] as const)(
+  "places draft Workstream and Always show beside the paperclip in the %s style",
+  async (style) => {
+    using _style = { [Symbol.dispose]: resetComposerWorkstreamStyle };
+    using _picker = { [Symbol.dispose]: resetPickerState };
+    enableAlwaysShow();
+    setComposerWorkstreamStyle(style);
+    const composerActions = (draft: boolean) => (
+      <ComposerLayoutActions>
+        <div className="me-1.5 flex shrink-0 items-center">
+          <ComposerAttachButton onOpenPicker={() => {}} />
+        </div>
+        {draft ? <DraftPicker /> : <ThreadWorkstreamPicker thread={mainThread} canOperate />}
+      </ComposerLayoutActions>
+    );
+    const geometry = (name: string) => {
+      const attach = page.getByRole("button", { name: "Attach files" }).element();
+      const workstream = page.getByRole("button", { name }).element();
+      const alwaysShow = page.getByRole("button", { name: "Always show thread: off" }).element();
+      const picker = workstream.closest('[data-workstream-assign-drop-target="inline"]')!;
+      const attachRect = attach.getBoundingClientRect();
+      const workstreamRect = workstream.getBoundingClientRect();
+      const alwaysShowRect = alwaysShow.getBoundingClientRect();
+      expect(picker.nextElementSibling).toBe(alwaysShow);
+      expect(attachRect.right).toBeLessThan(workstreamRect.left);
+      expect(workstreamRect.right).toBeLessThan(alwaysShowRect.left);
+      expect(picker.previousElementSibling?.getAttribute("data-orientation") === "vertical").toBe(
+        style === "subtle",
+      );
+      return [
+        workstreamRect.left - attachRect.right,
+        workstreamRect.top - attachRect.top,
+        workstreamRect.width,
+        workstreamRect.height,
+        alwaysShowRect.left - workstreamRect.right,
+        alwaysShowRect.width,
+        alwaysShowRect.height,
+        getComputedStyle(workstream).backgroundColor,
+      ];
+    };
+
+    await using screen = await render(composerActions(true), { router: false });
+    const draftGeometry = geometry("Workstream for new thread");
+    await screen.rerender(composerActions(false));
+    expect(geometry("Workstream for thread")).toEqual(draftGeometry);
+  },
+);
+
+it("toggles Always show on and off on the draft before a thread exists", async () => {
+  using _picker = { [Symbol.dispose]: resetPickerState };
+  const drafts = useComposerDraftStore.getState();
+  drafts.setProjectDraftThreadId(project, draftId, {
+    threadId: ThreadId.make("picker-test-thread"),
+  });
+  try {
+    enableAlwaysShow();
+    await using _screen = await render(<DraftPicker />, { router: false });
+    const off = page.getByRole("button", { name: "Always show thread: off" });
+    await expect.element(off).toHaveTextContent("AS");
+    await expect.element(off).toHaveAttribute("aria-pressed", "false");
+    await off.click();
+
+    const on = page.getByRole("button", { name: "Always show thread: on" });
+    await expect.element(on).toHaveAttribute("aria-pressed", "true");
+    expect(drafts.getDraftSession(draftId)?.newThreadAlwaysShow).toBe(true);
+    await on.click();
+
+    await expect.element(off).toHaveAttribute("aria-pressed", "false");
+    expect(drafts.getDraftSession(draftId)?.newThreadAlwaysShow).toBe(false);
+    expect(pickerController.setAlwaysShow).not.toHaveBeenCalled();
+  } finally {
+    drafts.clearDraftThread(draftId);
+  }
+});
+
+it("shows draft Always show only when supported and disables it while busy or offline", async () => {
+  using _picker = { [Symbol.dispose]: resetPickerState };
+  await using screen = await render(<DraftPicker />, { router: false });
+  const alwaysShow = page.getByRole("button", { name: "Always show thread: off" });
+  await expect.element(alwaysShow).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "Workstream for new thread" }))
+    .toBeEnabled();
+
+  enableAlwaysShow();
+  await screen.rerender(<DraftPicker disabled />);
+  await expect.element(alwaysShow).toBeDisabled();
+
+  enableAlwaysShow(offlineEnvironmentId);
+  await screen.rerender(<DraftPicker targetEnvironmentId={offlineEnvironmentId} />);
+  await expect.element(alwaysShow).toBeDisabled();
+  await expect
+    .element(page.getByRole("button", { name: "Workstream for new thread" }))
+    .toBeDisabled();
+
+  enableAlwaysShow(unconfirmedEnvironmentId);
+  await screen.rerender(<DraftPicker targetEnvironmentId={unconfirmedEnvironmentId} />);
+  await expect.element(alwaysShow).not.toBeInTheDocument();
 });
 
 function dragFixture({
@@ -271,31 +384,31 @@ function dragFixture({
         />
         <div
           data-chat-column
-          className={inline ? "min-h-96" : undefined}
+          className="min-h-96"
           {...workstreamReferenceDropHandlers(onDropWorkstream)}
           onDragOver={onUnclaimedDrag}
           onDrop={onUnclaimedDrag}
         >
           <div data-conversation>Timeline</div>
-          {inline ? (
-            <form data-slot="composer-host" className="my-8 ms-24 w-96">
-              <textarea aria-label="Prompt" className="block h-12 w-full" />
-              <ComposerLayoutActions>
-                <div className="me-1.5 flex shrink-0 items-center">
-                  <ComposerAttachButton onOpenPicker={() => {}} />
-                </div>
+          <form data-slot="composer-host" className="my-8 ms-24 w-96">
+            <textarea aria-label="Prompt" className="block h-12 w-full" />
+            <ComposerLayoutActions>
+              <div className="me-1.5 flex shrink-0 items-center">
+                <ComposerAttachButton onOpenPicker={() => {}} />
+              </div>
+              {inline ? (
                 <ThreadWorkstreamPicker
                   thread={{ ...mainThread, environmentId: targetEnvironmentId }}
                   canOperate={canOperate}
                 />
-                <div data-chat-composer-actions="right" style={{ marginLeft: rightGap }}>
-                  <button type="button">Model</button>
-                </div>
-              </ComposerLayoutActions>
-            </form>
-          ) : (
-            <DraftPicker targetEnvironmentId={targetEnvironmentId} disabled={disabled} />
-          )}
+              ) : (
+                <DraftPicker targetEnvironmentId={targetEnvironmentId} disabled={disabled} />
+              )}
+              <div data-chat-composer-actions="right" style={{ marginLeft: rightGap }}>
+                <button type="button">Model</button>
+              </div>
+            </ComposerLayoutActions>
+          </form>
         </div>
       </RegistryContext.Provider>
     ),
@@ -481,7 +594,7 @@ it.each([
   },
   {
     side: "right",
-    point: (r: DOMRect) => ({ clientX: r.right + 36, clientY: r.top + r.height / 2 }),
+    point: (r: DOMRect) => ({ clientX: r.right + 16, clientY: r.top + r.height / 2 }),
   },
   {
     side: "below",
@@ -720,24 +833,26 @@ it("switches from Plain to Pill live in Appearance and restores the default", as
   expect(window.localStorage.getItem("jones.composer-workstream-style.v1")).toBeNull();
 });
 
-it("highlights the plain inline control on hover and shares the footer drag outline in both styles", async () => {
+it("matches the draft and active Workstream hover and drag styles", async () => {
   using _style = { [Symbol.dispose]: resetComposerWorkstreamStyle };
   using fixture = dragFixture({ inline: true });
   await using screen = await render(
     <>
       {fixture.ui()}
-      <DraftPicker />
+      <ComposerLayoutActions>
+        <DraftPicker />
+      </ComposerLayoutActions>
     </>,
     { router: false },
   );
   const target = dragTargets(screen.container);
   const inline = page.getByRole("button", { name: "Workstream for thread" });
-  const footer = page.getByRole("button", { name: "Workstream for new thread" });
-  const footerTarget = footer.element().closest('[data-workstream-assign-drop-target="footer"]')!;
+  const draft = page.getByRole("button", { name: "Workstream for new thread" });
+  const draftTarget = draft.element().closest('[data-workstream-assign-drop-target="inline"]')!;
   const inlineButtonStyle = getComputedStyle(inline.element());
-  const footerButtonStyle = getComputedStyle(footer.element());
+  const draftButtonStyle = getComputedStyle(draft.element());
   const inlineTargetStyle = getComputedStyle(target.picker);
-  const footerTargetStyle = getComputedStyle(footerTarget);
+  const draftTargetStyle = getComputedStyle(draftTarget);
   const transparent = "rgba(0, 0, 0, 0)";
 
   expect(inlineButtonStyle.backgroundColor).toBe(transparent);
@@ -745,17 +860,17 @@ it("highlights the plain inline control on hover and shares the footer drag outl
   expect(inlineButtonStyle.boxShadow).toBe("none");
   expect(inlineTargetStyle.boxShadow).toBe("none");
 
-  await footer.hover();
-  const hoverBackground = footerButtonStyle.backgroundColor;
+  await draft.hover();
+  const hoverBackground = draftButtonStyle.backgroundColor;
   expect(hoverBackground).not.toBe(transparent);
   target.start();
-  expect(target.drag(footer.element(), "dragover")).toBe(false);
-  expect(footerTarget).toHaveAttribute("data-workstream-assign-over");
-  const dragBackground = footerTargetStyle.backgroundColor;
-  const dragRing = footerTargetStyle.boxShadow;
+  expect(target.drag(draft.element(), "dragover")).toBe(false);
+  expect(draftTarget).toHaveAttribute("data-workstream-assign-over");
+  const dragBackground = draftTargetStyle.backgroundColor;
+  const dragRing = draftTargetStyle.boxShadow;
   expect(dragBackground).not.toBe(transparent);
   expect(dragRing).toContain("inset");
-  expect(footerButtonStyle.backgroundColor).toBe(transparent);
+  expect(draftButtonStyle.backgroundColor).toBe(transparent);
   target.end();
 
   await inline.hover();
@@ -988,6 +1103,8 @@ it("renders the normal workstream menu structure with inline icons, checkmarks, 
       environmentId={environmentId}
       value={null}
       onChange={onChange}
+      alwaysShow={false}
+      onAlwaysShowChange={() => {}}
       disabled={false}
     />,
     { router: false },
@@ -1051,13 +1168,7 @@ it("renders the normal workstream menu structure with inline icons, checkmarks, 
 
 it("renders the AS button beside the thread Workstream picker and toggles always-show", async () => {
   resetPickerState();
-  pickerState = {
-    ...personalState,
-    environments: personalState.environments.map((entry) =>
-      entry.environmentId === environmentId ? { ...entry, supportsAlwaysShow: true } : entry,
-    ),
-    alwaysShowThreadKeys: new Set(),
-  };
+  enableAlwaysShow();
   setAssignment(mainThread, workstream.id);
 
   const screen = await render(<ThreadWorkstreamPicker thread={mainThread} canOperate />);

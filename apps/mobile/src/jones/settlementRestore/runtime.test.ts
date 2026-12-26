@@ -1,18 +1,16 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { it as effectIt } from "@effect/vitest";
 import { makePromisePorts } from "./promisePorts.testkit";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  CommandId,
-  EnvironmentId,
   SETTLEMENT_RESTORE_CAPABILITY,
-  ThreadId,
   type SettlementRestoreInspection,
   type SettlementRestoreRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementRestore";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({

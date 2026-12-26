@@ -2,7 +2,8 @@ import {
   resolveMessageOriginBadge,
   type MessageOriginBadge,
 } from "@t3tools/client-runtime/jones/message-origins";
-import type { MessageId, MessageOrigin } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { MessageOrigin } from "@t3tools/contracts/jones/ingressProvenance";
 import { type ColorValue, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";

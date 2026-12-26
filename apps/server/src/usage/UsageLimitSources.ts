@@ -1,38 +1,43 @@
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
-  DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   HttpQuotaResponse,
   UsageLimitSourceError,
   type UsageLimitSourceConsumeResetCreditInput,
   type ProviderConsumeResetCreditResult,
-  type ProviderDriverKind,
-  type ServerSettings,
-  UsageLimitSourceConfig,
-  settingsSecretLiteral,
-  type UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerUsageLimits";
+import {
+  DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
+  UsageLimitSourceConfig,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
+import { settingsSecretLiteral } from "@t3tools/contracts/settingsSecretValue";
+import type { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
-import { hubRoutes } from "@t3tools/shared/usageLimits";
+import { hubRoutes, windowLimitsModel } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as HttpClientError from "effect/http/HttpClientError";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
-import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
-import { makeCliproxyApi } from "./cliproxyApi.ts";
+import { makeCliproxyApi, type SavedHubReset } from "./cliproxyApi.ts";
 
 const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
 const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
@@ -69,6 +74,8 @@ export class UsageLimitSources extends Context.Service<
     readonly refresh: Effect.Effect<void>;
     readonly consumeResetCredit: (
       input: UsageLimitSourceConsumeResetCreditInput,
+      /** Jones: the request as it was saved before it is sent. */
+      saved?: SavedHubReset,
     ) => Effect.Effect<ProviderConsumeResetCreditResult, UsageLimitSourceError>;
   }
 >()("t3/usage/UsageLimitSources") {}
@@ -166,6 +173,9 @@ function missingManagementKey(config: UsageLimitSourceConfig): string {
     ? "No management key configured."
     : "Could not read the management key from its secret provider.";
 }
+
+// Each hub read makes management calls for every account, so minute-long health checks read it less often.
+const HUB_AUTOMATIC_READ_INTERVAL_MS = 5 * 60_000;
 
 /** @public */
 export const make = Effect.gen(function* () {
@@ -270,24 +280,41 @@ export const make = Effect.gen(function* () {
 
   // Serialize refreshes so slow old-settings reads cannot resurrect removed sources after newer refreshes.
   const refreshLock = yield* Semaphore.make(1);
-  const refresh = Effect.gen(function* () {
-    const settings = yield* settingsService.getSettings.pipe(
-      Effect.orElseSucceed((): ServerSettings | null => null),
-    );
-    const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
-      ([, config]) => config.enabled,
-    );
-    const snapshots = yield* Effect.forEach(
-      entries,
-      ([id, config]) => readSource(id as UsageLimitSourceId, config),
-      { concurrency: "unbounded" },
-    );
-    yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
-  }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
+  const refreshSources = Effect.fn("UsageLimitSources.refresh")(
+    function* (automatic: boolean) {
+      const settings = yield* settingsService.getSettings.pipe(
+        Effect.orElseSucceed((): ServerSettings | null => null),
+      );
+      const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
+        ([, config]) => config.enabled,
+      );
+      const previous = yield* Ref.get(stateRef);
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const snapshots = yield* Effect.forEach(
+        entries,
+        ([id, config]) => {
+          const last =
+            automatic && config.kind === "cliproxy"
+              ? previous.find((source) => source.id === id)
+              : undefined;
+          return last && now - Date.parse(last.checkedAt) < HUB_AUTOMATIC_READ_INTERVAL_MS
+            ? Effect.succeed(last)
+            : readSource(id as UsageLimitSourceId, config);
+        },
+        { concurrency: "unbounded" },
+      );
+      yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
+    },
+    refreshLock.withPermits(1),
+    Effect.ignoreCause({ log: true }),
+  );
+  const refresh = refreshSources(false);
+  const automaticRefresh = refreshSources(true);
 
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
   const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
     input: UsageLimitSourceConsumeResetCreditInput,
+    saved?: SavedHubReset,
   ) {
     const settings = yield* settingsService.getSettings.pipe(
       // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
@@ -307,6 +334,7 @@ export const make = Effect.gen(function* () {
       { url: config.url, managementKey },
       input.accountId,
       input.creditId,
+      saved,
     );
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
     const snapshot = yield* readSource(input.sourceId, config);
@@ -318,7 +346,23 @@ export const make = Effect.gen(function* () {
   const emptyWatchedSettings = {
     usageLimitSources: {} as ServerSettings["usageLimitSources"],
   };
-  const settingsChanges = yield* settingsService.subscribeChanges;
+  const intervalOf = (settings: ServerSettings) =>
+    Duration.toMillis(
+      resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval,
+    );
+  const intervalChanges = yield* Queue.sliding<void>(1);
+  const lastInterval = yield* Ref.make<number | undefined>(undefined);
+  const settingsChanges = (yield* settingsService.subscribeChanges).pipe(
+    Stream.tap((settings) =>
+      Ref.getAndSet(lastInterval, intervalOf(settings)).pipe(
+        Effect.flatMap((previous) =>
+          previous === intervalOf(settings)
+            ? Effect.void
+            : Queue.offer(intervalChanges, undefined).pipe(Effect.asVoid),
+        ),
+      ),
+    ),
+  );
   yield* Stream.concat(
     Stream.fromEffect(
       settingsService.getSettings.pipe(
@@ -342,14 +386,21 @@ export const make = Effect.gen(function* () {
   );
   yield* Effect.forever(
     interval.pipe(
-      Effect.flatMap((wait) => Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds")),
-      Effect.andThen(interval),
+      Effect.tap((wait) => Ref.set(lastInterval, Duration.toMillis(wait))),
+      Effect.flatMap((wait) =>
+        // oxlint-disable-next-line effecttsgo/race-first-with-sleep-to-timeout -- races the interval against a settings-change signal, not a timeout
+        Effect.raceFirst(
+          Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds").pipe(Effect.as(true)),
+          Queue.take(intervalChanges).pipe(Effect.as(false)),
+        ),
+      ),
+      Effect.flatMap((elapsed) => (elapsed ? interval : Effect.succeed(Duration.zero))),
       Effect.flatMap((current) =>
         Duration.isPositive(current)
           ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
           : Effect.succeed(false),
       ),
-      Effect.flatMap((shouldRun) => (shouldRun ? refresh : Effect.void)),
+      Effect.flatMap((shouldRun) => (shouldRun ? automaticRefresh : Effect.void)),
       Effect.ignoreCause({ log: true }),
     ),
   ).pipe(Effect.forkScoped);

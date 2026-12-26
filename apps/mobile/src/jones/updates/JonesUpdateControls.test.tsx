@@ -1,12 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import type { JonesUpdateObservation } from "@t3tools/client-runtime/jones/updates";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesOperationReceipt,
   JonesOperationStartInput,
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
-import { EnvironmentId } from "@t3tools/contracts";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import type { AlertButton } from "react-native";
 import type { ReactNode } from "react";
 import { act } from "react";

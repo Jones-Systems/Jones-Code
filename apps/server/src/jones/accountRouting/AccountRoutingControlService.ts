@@ -1,21 +1,20 @@
-import {
-  ProviderDriverKind,
-  type ModelSelection,
-  type ProjectId,
-  type RuntimeMode,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   AccountRoutingControlError,
   AutoRoutingFamily,
   type AccountRoutingPreview,
   type AccountRoutingPreviewInput,
+  type AccountRoutingProvenance,
   type AccountRoutingRearmInput,
   type AccountRoutingUpdateInput,
   type FamilyRoutingPolicy,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -23,7 +22,20 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";
-import { activeRoutingRule, isAccountInPreferredSet, reroutesAgentPins } from "./routingPolicy.ts";
+import { currentKey, namesAccount } from "./accountLinks.ts";
+import { candidateDrop } from "./accountObservation.ts";
+import { billingAnswers } from "./claudeBilling.ts";
+import { matchingLimit } from "./reactiveAccountLimits.ts";
+import { paidSafety } from "./policy.ts";
+import {
+  billingSnapshot,
+  UNOBSERVED,
+  activeRoutingRule,
+  deduplicateCandidatesByAccount,
+  isAccountInPreferredSet,
+  liveBilling,
+  reroutesAgentPins,
+} from "./routingPolicy.ts";
 import {
   InvalidRoutingPolicy,
   RoutingPolicyRevisionConflict,
@@ -58,6 +70,86 @@ const fromStore = (error: { readonly _tag: string; readonly message?: string }) 
   if (isInvalidPolicy(error)) return invalid(error.message);
   return unavailable();
 };
+
+function boundAccountStaleness(
+  {
+    observed,
+    evaluation,
+    previewPolicy,
+    previewLimits,
+    provenance,
+  }: Effect.Success<ReturnType<typeof previewRoutingPolicy>>,
+  savedKey: string,
+  { instanceId, model }: ModelSelection,
+  stored: AccountRoutingProvenance | undefined,
+): boolean | undefined {
+  const boundKey = currentKey(observed.links, savedKey);
+  // Baseline preferences are built from completed probes. Only an explicit rule
+  // can exclude a missing account by preferred-set membership alone.
+  const member = evaluation.launchCandidates.find(
+    (candidate) => candidate.accountIdentityDigest === boundKey,
+  );
+  // Resolve the freshest compatible reading before billing filters out launchers.
+  const [observedAccount] = deduplicateCandidatesByAccount(
+    observed.members.filter((candidate) => candidate.accountIdentityDigest === boundKey),
+  );
+  const billing =
+    evaluation.billingSafety.find(
+      (row) => row.instanceId === instanceId && row.accountKey === boundKey,
+    )?.decision ?? paidSafety(UNOBSERVED, evaluation.reportedBilling.get(savedKey)?.state);
+  if (
+    previewPolicy?.exclude.includes(boundKey) ||
+    (evaluation.preferenceSource === "rule" && !isAccountInPreferredSet(evaluation, boundKey)) ||
+    evaluation.billingSafety.some((row) => row.accountKey === boundKey && row.status === "on") ||
+    // A worker whose own check failed has no row above. Its account's saved report still counts.
+    billing === "on" ||
+    billing === "reported_limited" ||
+    matchingLimit(previewLimits, { accountIdentityDigest: boundKey, allowanceKey: model }) ||
+    member?.allowance.status === "blocked" ||
+    (observedAccount?.evidence?.zeroAllowance ?? observedAccount?.allowance)?.status === "blocked"
+  )
+    return true;
+
+  const drop = observed.candidateDrops.find((row) => row.instanceId === instanceId)?.reason;
+  if (drop !== undefined) {
+    return drop === "settingsOverride" || drop === "modelUnsupported" || drop === "modeUnsupported"
+      ? true
+      : undefined;
+  }
+  const bound = observed.members.find((candidate) => candidate.instanceId === instanceId);
+  // Without its full local record, the launcher cannot prove the key the thread was bound to.
+  if (
+    bound &&
+    bound.bindingDigest !== savedKey &&
+    !namesAccount(observed.links, savedKey, bound.bindingDigest)
+  )
+    return true;
+  // A paid-on account returned above. A failed usage read also blocks new
+  // launches, but says nothing about a running worker.
+  if (evaluation.billingDrops.has(instanceId)) return undefined;
+  // An alias can supply allowance for selection, but cannot complete the
+  // running instance's missing probe. Only a verified winner settles identity.
+  if (
+    !bound ||
+    bound.allowance.status === "unknown" ||
+    !member ||
+    member.allowance.status === "unknown"
+  )
+    return undefined;
+  const winner = evaluation.decision;
+  if ("instanceId" in winner && winner.allowanceVerified) {
+    const selected = evaluation.launchCandidates.find(
+      (candidate) => candidate.instanceId === winner.instanceId,
+    );
+    if (selected?.accountIdentityDigest !== undefined)
+      return selected.accountIdentityDigest !== boundKey;
+  }
+  return (
+    stored !== undefined &&
+    (stored.policyRevision !== provenance.policyRevision ||
+      stored.familyEpoch !== provenance.familyEpoch)
+  );
+}
 
 const make = Effect.gen(function* () {
   const store = yield* RoutingPolicyStore;
@@ -126,7 +218,11 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    const decision = evaluation.decision;
+    const winner = evaluation.decision;
+    const decision =
+      observed.deadlineReached && "instanceId" in winner && !winner.allowanceVerified
+        ? { reason: "noAllowance" as const, nextReset: null }
+        : winner;
     const exclusions = new Set(previewPolicy?.exclude);
     const considered = new Map(
       evaluation.launchCandidates.map((candidate) => [candidate.accountIdentityDigest, candidate]),
@@ -147,8 +243,25 @@ const make = Effect.gen(function* () {
       })();
       return { instanceId, accountKey: digest, reason };
     });
+    const candidateDrops = observed.candidateDrops
+      .concat(
+        Array.from(evaluation.billingDrops, ([instanceId, reason]) => ({ instanceId, reason })),
+      )
+      .map(candidateDrop);
     return {
       ...provenance,
+      ...(observed.family === "claudeAgent"
+        ? {
+            // Clients that predate `decision` read these two fields. Neither may ask for an
+            // attestation, which this server never needs.
+            billingSafety: evaluation.billingSafety.map((row) => ({
+              ...row,
+              status: row.decision === "reported_off" ? ("verified_off" as const) : row.status,
+              attestationAllowed: false,
+            })),
+          }
+        : {}),
+      ...(candidateDrops.length > 0 ? { candidateDrops } : {}),
       preferredAccounts: evaluation.preferredAccounts,
       candidates,
       ...("instanceId" in decision
@@ -253,7 +366,50 @@ const make = Effect.gen(function* () {
     let agentPins = previous?.agentPins ?? "honor";
     let exclude = previous?.exclude ?? [];
     let rules = previous?.rules ?? [];
-    if (action.type === "off") {
+    let billingSafetyAttestations = previous?.billingSafetyAttestations;
+    let issuedAt: number | undefined;
+    if (action.type === "attest" || action.type === "revokeAttestation") {
+      if (family !== "claudeAgent") return yield* invalid("Billing attestations require Claude.");
+      const remaining = (billingSafetyAttestations ?? []).filter(
+        ({ accountKey }) => accountKey !== action.accountKey,
+      );
+      billingSafetyAttestations = remaining;
+      if (action.type === "attest") {
+        if (!input.context)
+          return yield* invalid("Attestation requires a project and model to verify the account.");
+        const observed = yield* observeRoutingAccounts({
+          projectId: input.context.projectId,
+          modelSelection: { family, model: input.context.model },
+          runtimeMode: input.context.runtimeMode ?? "approval-required",
+        }).pipe(Effect.provide(probeContext), Effect.mapError(unavailable));
+        const now = yield* Clock.currentTimeMillis;
+        issuedAt = now;
+        const { billingObservations, links } = observed;
+        const reported = yield* store.billing
+          .read(now, links, billingAnswers(links, liveBilling(billingObservations, now)))
+          .pipe(Effect.mapError(unavailable));
+        const billing = billingSnapshot(billingObservations, now, reported, links);
+        if (
+          observed.deadlineReached ||
+          !billing.some(
+            (row) =>
+              row.accountKey === action.accountKey && !row.paidOnVeto && row.attestationAllowed,
+          )
+        )
+          return yield* invalid(
+            "Attestation requires a verified Claude account that explicitly reports usage unavailable.",
+          );
+        billingSafetyAttestations = [
+          ...remaining,
+          {
+            accountKey: action.accountKey,
+            paidSafety: "owner_attested_off",
+            issuedAt: DateTime.formatIso(DateTime.makeUnsafe(issuedAt)),
+            expiresAt: action.expiresAt,
+          },
+        ];
+      }
+    } else if (action.type === "off") {
       rules = rules.map((rule) => ({ ...rule, enabled: false }));
     } else {
       const resolve = yield* resolveAliases(input, previous);
@@ -313,12 +469,10 @@ const make = Effect.gen(function* () {
           agentPins,
           exclude,
           rules,
-          ...(previous?.billingSafetyAttestations === undefined
-            ? {}
-            : { billingSafetyAttestations: previous.billingSafetyAttestations }),
+          ...(billingSafetyAttestations === undefined ? {} : { billingSafetyAttestations }),
         },
         expectedRevision,
-        yield* Clock.currentTimeMillis,
+        issuedAt ?? (yield* Clock.currentTimeMillis),
       )
       .pipe(Effect.andThen(status(family)), sql.withTransaction, Effect.mapError(fromStore));
   });
@@ -339,13 +493,13 @@ const make = Effect.gen(function* () {
       runtimeMode: thread.runtimeMode,
       ...(thread.worktreePath === null ? {} : { cwd: thread.worktreePath }),
     }).pipe(Effect.provide(probeContext), Effect.option);
+    const routingStale =
+      result._tag === "None"
+        ? undefined
+        : boundAccountStaleness(result.value, boundKey, thread.modelSelection, provenance);
     return {
       ...(provenance === undefined ? {} : { accountRoutingProvenance: provenance }),
-      ...(result._tag === "None"
-        ? {}
-        : {
-            routingStale: !isAccountInPreferredSet(result.value.evaluation, boundKey),
-          }),
+      ...(routingStale === undefined ? {} : { routingStale }),
     };
   });
 

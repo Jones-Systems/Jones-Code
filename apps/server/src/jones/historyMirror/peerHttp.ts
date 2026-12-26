@@ -1,12 +1,16 @@
 import { HistoryMirrorRefusal } from "@t3tools/contracts/jones/historyMirror";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { LINK_EXPIRES_AT_HEADER } from "../../mcp/McpInvocationContext.ts";
-import type { ResolvedPeerLink } from "../../peer/PeerLinks.ts";
+import type { PeerLinks, ResolvedPeerLink } from "../../peer/PeerLinks.ts";
+import { recordLinkRenewal } from "../peerTransport/linkRenewal.ts";
 
 export type PeerPostOutcome<A> =
   | { readonly _tag: "ok"; readonly value: A; readonly linkExpiresAt: string | undefined }
@@ -39,10 +43,15 @@ const readBody = <E>(stream: Stream.Stream<Uint8Array, E>, limit: number) =>
     Effect.map(({ chunks, bytes }) => Buffer.concat(chunks, bytes).toString("utf8")),
   );
 
-/** POSTs JSON to a linked peer's history-mirror route with the link's bearer token. */
+/**
+ * POSTs JSON to a linked peer's history-mirror route with the link's bearer token, and keeps the
+ * later end its answer gives the link. A mirror whose link expires purges its replica, and
+ * syncing can be the only use a link gets.
+ */
 export const postPeer = <A>(
   http: HttpClient.HttpClient,
-  link: Pick<ResolvedPeerLink, "url" | "token">,
+  links: Pick<PeerLinks["Service"], "recordExpiry">,
+  link: Pick<ResolvedPeerLink, "link" | "generation" | "url" | "token">,
   route: string,
   body: unknown,
   success: Schema.Decoder<A>,
@@ -95,5 +104,8 @@ export const postPeer = <A>(
       }),
       Effect.orElseSucceed(
         () => ({ _tag: "unreachable", message: "The peer could not be reached." }) as const,
+      ),
+      Effect.tap((outcome) =>
+        outcome._tag === "ok" ? recordLinkRenewal(links, link, outcome.linkExpiresAt) : Effect.void,
       ),
     );

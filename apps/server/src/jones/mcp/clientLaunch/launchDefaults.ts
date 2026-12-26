@@ -1,5 +1,6 @@
 import { concreteLaunchSelection } from "../accountRouting.ts";
-import { type ProjectId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
 import type { Caller } from "../../../mcp/threadAccess.ts";

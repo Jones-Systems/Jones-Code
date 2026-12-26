@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "pending-input-priority",
+  "jonesOwnedPaths": ["packages/client-runtime/src/jones/pendingUserInputPriority.ts"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/client-runtime/src/state/threadRequests.ts",
+      "to": "packages/client-runtime/src/jones/pendingUserInputPriority.ts"
+    }
+  ]
+}

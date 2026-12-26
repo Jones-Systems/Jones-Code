@@ -1,14 +1,17 @@
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  CommandId,
-  MessageId,
-  missingWorkspaceMessage,
+  mobileDispatcherRequestPrefix,
+  readMobileDispatcherEnvelope,
   type DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
+import {
+  missingWorkspaceMessage,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
   latestRootProviderFailureItem,
   latestUnheldRun,
@@ -42,21 +45,10 @@ export function dispatcherSlotFailure(
   return "needs_reset";
 }
 
-export const mobileDispatcherRequestPrefix =
-  "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: ";
-
-export function readMobileDispatcherEnvelope(text: string) {
-  if (!text.startsWith(mobileDispatcherRequestPrefix)) return null;
-  const end = text.indexOf("\n", mobileDispatcherRequestPrefix.length);
-  if (end <= mobileDispatcherRequestPrefix.length) return null;
-  const separator = text.indexOf("\n\n", end);
-  if (separator <= end) return null;
-  return {
-    id: text.slice(mobileDispatcherRequestPrefix.length, end),
-    preamble: text.slice(end + 1, separator),
-    body: text.slice(separator + 2),
-  };
-}
+export {
+  mobileDispatcherRequestPrefix,
+  readMobileDispatcherEnvelope,
+} from "@t3tools/contracts/jones/dispatcher";
 
 const agentMessageHeader = /^\*\*T3M\*\* · From (.+) · Sent: [^\n]+\n\n/u;
 
@@ -86,6 +78,66 @@ function originalPrompt(message: OrchestrationV2ConversationMessage) {
 function routingTool(item: RoutingCall) {
   const kind = resolveT3McpToolId(item.toolName);
   return kind === "t3_thread_send" || kind === "t3_thread_launch" ? kind : null;
+}
+
+const lookupTools = [
+  "ToolSearch",
+  "tool_search",
+  "orchestrator_capabilities",
+  "list_organization_thread_metadata",
+  "t3_dispatcher_get",
+  "t3_environment_links",
+  "t3_project_list",
+  "t3_project_read",
+  "t3_routing_index",
+  "t3_thread_list",
+  "t3_thread_read",
+  "t3_thread_search",
+  "t3_thread_workstream_read",
+  "t3_workstreams_list",
+];
+
+/** Claude Code prints its own sign-in and API errors as assistant text. A longer reply is an answer. */
+const providerErrorText =
+  /^(?:API Error\b|Failed to authenticate\b|Invalid API key\b|Not logged in\b|OAuth token\b|Please run \/login\b)[^\n]*$/iu;
+
+function isAnswerText(text: string, failureMessage: string | undefined) {
+  const trimmed = text.trim();
+  return trimmed !== "" && trimmed !== failureMessage?.trim() && !providerErrorText.test(trimmed);
+}
+
+/**
+ * Whether a started attempt could have answered or passed work on. Unrecognized work counts as
+ * routing: another tool or a shell command can reach a thread too.
+ */
+function mayHaveRoutedOrAnswered(
+  item: OrchestrationV2TurnItem,
+  failureMessage: string | undefined,
+) {
+  switch (item.type) {
+    case "user_message":
+    case "reasoning":
+    case "error":
+    case "system_notice":
+    case "notification":
+    case "checkpoint":
+    case "compaction":
+    case "handoff":
+    case "todo_list":
+      return false;
+    case "assistant_message":
+      return isAnswerText(item.text, failureMessage) || !!item.attachments?.length;
+    case "dynamic_tool": {
+      const name = item.toolName ?? "";
+      return !lookupTools.some(
+        (tool) =>
+          name === tool ||
+          (name.endsWith(tool) && /[^a-z0-9]$/iu.test(name.slice(0, -tool.length))),
+      );
+    }
+    default:
+      return true;
+  }
 }
 
 /** Only link destinations reported by the tool itself, never those merely named in its inputs. */
@@ -198,14 +250,12 @@ export function deriveDispatcherFailureRecovery(input: {
       ? threadError.lastError
       : null;
   const retryId = relevantRun ? "dispatcher-retry:" + relevantRun.id : null;
-  const canRetry =
+  const beforeStart = relevantRun?.startedAt === null && relevantRun.workStartedAt === undefined;
+  const canResend =
     kind === "run_failed" &&
     input.live &&
     !!message &&
     relevantRun?.status === "failed" &&
-    relevantRun.startedAt === null &&
-    relevantRun.workStartedAt === undefined &&
-    (failure?.code === "queued_start_failed" || failure?.code === "context_handoff_unsupported") &&
     !projection?.visibleTurnItems.some(
       ({ item, sourceThreadId }) =>
         sourceThreadId === ref.threadId &&
@@ -216,6 +266,24 @@ export function deriveDispatcherFailureRecovery(input: {
     !projection?.messages.some((entry) => entry.id === retryId) &&
     !message.context?.checkoutRecovery &&
     !runs.some((entry) => entry.status === "queued");
+  const canRetry =
+    canResend &&
+    beforeStart &&
+    (failure?.code === "queued_start_failed" || failure?.code === "context_handoff_unsupported");
+  const canSendAgain =
+    canResend &&
+    !beforeStart &&
+    relevantRun.output === undefined &&
+    !turnItems.some(
+      (item) => item.runId === relevantRun.id && mayHaveRoutedOrAnswered(item, failure?.message),
+    ) &&
+    !projection?.messages.some(
+      (entry) =>
+        entry.threadId === ref.threadId &&
+        entry.role === "assistant" &&
+        entry.runId === relevantRun.id &&
+        (isAnswerText(entry.text, failure?.message) || entry.attachments.length > 0),
+    );
   return {
     kind,
     runId: relevantRun?.id,
@@ -234,13 +302,25 @@ export function deriveDispatcherFailureRecovery(input: {
           : undefined,
     calls,
     destinations: dispatcherRoutingDestinations(ref, calls),
+    /** The prompt never reached the agent, so sending it again cannot repeat anything. */
     retryId: canRetry ? retryId : null,
+    /**
+     * The first attempt reached the agent and failed with no routing or answer on record. Same
+     * identity as a retry: one failed run can produce only one more attempt.
+     */
+    sendAgainId: canSendAgain ? retryId : null,
   };
 }
 
 export type DispatcherFailureRecovery = NonNullable<
   ReturnType<typeof deriveDispatcherFailureRecovery>
 >;
+
+export function dispatcherResendId(
+  recovery: Pick<DispatcherFailureRecovery, "retryId" | "sendAgainId"> | null | undefined,
+) {
+  return recovery?.retryId ?? recovery?.sendAgainId ?? null;
+}
 
 export function dispatcherRetryInput(
   ref: ScopedThreadRef,
@@ -250,7 +330,8 @@ export function dispatcherRetryInput(
     "modelSelection" | "modelSelectionExplicit" | "runtimeMode" | "interactionMode"
   >,
 ): StartThreadTurnInput | null {
-  const { retryId, message } = recovery;
+  const { message } = recovery;
+  const retryId = dispatcherResendId(recovery);
   if (!message || !retryId) return null;
   return {
     ...settings,

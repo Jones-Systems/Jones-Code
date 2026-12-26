@@ -9,7 +9,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
 import { inspectRecordingFolder, readRecordingFiles, readRegularFileSafe } from "./metaParser.ts";
+import { delaysImportUntilMs, recordingPhase } from "./recordingActivity.ts";
 import { readSuperwhisperModeHints } from "./rootResolver.ts";
+import { EARLY_META, wav } from "./superwhisperFixtures.ts";
 
 const withFolder = (run: (folder: string) => Promise<void>) =>
   Effect.gen(function* () {
@@ -50,6 +52,32 @@ describe("Superwhisper recording metadata", () => {
       const exact = await readRegularFileSafe(target, max);
       if (exact.kind !== "ready") throw new Error("Expected a valid file at the size limit");
       assert.equal(exact.bytes.length, max);
+    }),
+  );
+
+  it.effect("reads the audio length of a finished, growing or damaged WAV", () =>
+    withFolder(async (folder) => {
+      const wav = NodePath.join(folder, "output.wav");
+      const audioMs = async (bytes: Buffer) => {
+        await NodeFSP.writeFile(wav, bytes);
+        return (await readRecordingFiles(folder)).audioMs;
+      };
+      // macOS pads the header so that the audio starts at 4096 bytes.
+      const bytes = Buffer.alloc(4_096 + 48_000);
+      bytes.write("RIFF", 0, "latin1");
+      bytes.write("WAVEfmt ", 8, "latin1");
+      bytes.writeUInt32LE(16, 16);
+      bytes.writeUInt32LE(32_000, 28);
+      bytes.write("FLLR", 36, "latin1");
+      bytes.writeUInt32LE(4_044, 40);
+      bytes.write("data", 4_088, "latin1");
+      assert.equal(await audioMs(bytes), 1_500);
+      bytes.writeUInt32LE(32_000, 4_092);
+      assert.equal(await audioMs(bytes), 1_000);
+      bytes.writeUInt32LE(0xffffffff, 4_092);
+      assert.equal(await audioMs(bytes), 1_500);
+      assert.isNull(await audioMs(bytes.subarray(0, 40)));
+      assert.isNull(await audioMs(Buffer.from("wave")));
     }),
   );
 
@@ -251,6 +279,37 @@ describe("Superwhisper recording metadata", () => {
           rawText: "",
           usedLlmResult: false,
         });
+      }),
+  );
+
+  // The waits are those of Jarvis's `superwhisper_activity.py`.
+  const said = { rawResult: "a", result: "a", modeName: "Voice" };
+  const nothing = { rawResult: "", duration: 20_000, processingTime: 500 };
+  const toFormat = { ...said, languageModelKey: "model" };
+  const formatted = { ...said, llmResult: "A.", languageModelName: "Model" };
+  it.effect.each([
+    { name: "no audio", audio: null, meta: null, phase: "empty", seconds: 190 },
+    { name: "unreadable audio", audio: Buffer.from("wave"), phase: "unfinished", seconds: 120 },
+    { name: "an open header", audio: wav(20, true), phase: "unfinished", seconds: 120 },
+    { name: "running audio", audio: wav(20), phase: "unfinished", seconds: 120 },
+    { name: "a transcript", meta: said, phase: "finished", seconds: 0 },
+    { name: "an empty transcript", meta: nothing, phase: "finished", seconds: 120 },
+    { name: "text still to be formatted", meta: toFormat, phase: "finished", seconds: 120 },
+    { name: "formatted text", meta: formatted, phase: "finished", seconds: 0 },
+  ])(
+    "finds a recording with $name $phase and holds back Jarvis for $seconds s",
+    ({ audio = wav(20), meta = EARLY_META, phase, seconds }) =>
+      withFolder(async (folder) => {
+        const written = 1_800_000_000;
+        if (audio) {
+          await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), audio);
+          await NodeFSP.utimes(NodePath.join(folder, "output.wav"), written, written);
+        }
+        if (meta) await NodeFSP.writeFile(NodePath.join(folder, "meta.json"), JSON.stringify(meta));
+        const result = await inspect(folder);
+        assert.equal(recordingPhase(result), phase);
+        const until = delaysImportUntilMs(result, (written - 50) * 1_000);
+        assert.equal(until && until / 1_000 - written, seconds);
       }),
   );
 });

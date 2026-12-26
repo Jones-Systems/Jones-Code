@@ -37,6 +37,8 @@ import {
 } from "./CursorAgentSdkWorkerProtocol.ts";
 
 const WORKER_CLOSE_TIMEOUT = Duration.seconds(3);
+// Allow the worker's three-second close grace plus time to deliver the reply.
+const SILENT_SESSION_CLOSE_TIMEOUT = Duration.seconds(5);
 const WORKER_EXIT_TIMEOUT = Duration.seconds(2);
 const RUN_CALLBACK_DRAIN_TIMEOUT = Duration.seconds(1);
 const MAX_STDERR_CHARS = 8_192;
@@ -85,6 +87,7 @@ interface ActiveWorkerRun {
   readonly waitDeferred: Deferred.Deferred<RunResult, CursorAgentSdk.CursorAgentSdkRunnerError>;
   readonly stopDelivery: Deferred.Deferred<void>;
   readonly onStartupPhase: ((phase: string) => Effect.Effect<void>) | undefined;
+  readonly promptReady: Deferred.Deferred<void>;
   doneEnqueued: boolean;
   backgroundShellRosterClosed: boolean;
   shellStartDeliveryFailed: boolean;
@@ -433,6 +436,13 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               }
               return Effect.void;
             }
+            case "promptReady": {
+              const run = activeRuns.get(parsed.sendId);
+              // A stopped run never confirms, so its prepared prompt is not sent.
+              return run === undefined || isRunDeliveryStopped(run)
+                ? Effect.void
+                : Deferred.succeed(run.promptReady, undefined).pipe(Effect.asVoid);
+            }
             case "startupPhase": {
               const run = activeRuns.get(parsed.sendId);
               if (run === undefined || isRunDeliveryStopped(run)) return Effect.void;
@@ -523,18 +533,14 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                         shellId: id,
                       }),
                       "shell.stop",
-                    ).pipe(
-                      Effect.ignore,
-                      Effect.ensuring(
-                        Effect.sync(() => {
-                          if (pendingShellStops.get(key) === stopFiber) {
-                            pendingShellStops.delete(key);
-                          }
-                        }),
-                      ),
-                    ),
+                    ).pipe(Effect.ignore),
                   );
                   pendingShellStops.set(key, stopFiber);
+                  stopFiber.addObserver(() => {
+                    if (pendingShellStops.get(key) === stopFiber) {
+                      pendingShellStops.delete(key);
+                    }
+                  });
                 };
                 Queue.offerUnsafe(sessionState.queue, {
                   listener,
@@ -750,6 +756,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             waitDeferred,
             stopDelivery: yield* Deferred.make<void>(),
             onStartupPhase,
+            promptReady: yield* Deferred.make<void>(),
             doneEnqueued: false,
             backgroundShellRosterClosed: false,
             shellStartDeliveryFailed: false,
@@ -934,19 +941,56 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           }
         });
         const sessionClosedDone = yield* Deferred.make<void>();
-        const closeWorkerSession = Effect.suspend(() => {
-          sessionClosed = true;
-          return worker
-            .drainBackgroundShellStops(sessionId)
-            .pipe(
-              Effect.andThen(
-                worker.request((id) => ({ id, type: "closeSession", sessionId }), "agent.close"),
-              ),
-              Effect.timeoutOption(WORKER_CLOSE_TIMEOUT),
-              Effect.ignore,
-              Effect.ensuring(worker.settleSessionRuns(sessionId)),
-            );
-        }).pipe(Effect.ensuring(Deferred.succeed(sessionClosedDone, undefined)));
+        const sessionCloseAcknowledged = yield* Deferred.make<boolean>();
+        const settleClosedSession = worker
+          .settleSessionRuns(sessionId)
+          .pipe(Effect.ensuring(Deferred.succeed(sessionClosedDone, undefined)));
+        const requestWorkerSessionClose = (timeout: Duration.Duration) =>
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              // Only the first request can prove closure: a second would find the session removed.
+              if (sessionClosed) {
+                const reply = yield* restore(
+                  Deferred.await(sessionCloseAcknowledged).pipe(Effect.timeoutOption(timeout)),
+                );
+                return Option.getOrElse(reply, () => false);
+              }
+              sessionClosed = true;
+              return yield* restore(
+                worker.drainBackgroundShellStops(sessionId).pipe(
+                  Effect.andThen(
+                    worker.request(
+                      (id) => ({ id, type: "closeSession", sessionId }),
+                      "agent.close",
+                    ),
+                  ),
+                  Effect.timeoutOption(timeout),
+                  Effect.map(Option.isSome),
+                  Effect.orElseSucceed(() => false),
+                ),
+              ).pipe(
+                Effect.onExit((exit) =>
+                  Deferred.succeed(sessionCloseAcknowledged, Exit.isSuccess(exit) && exit.value),
+                ),
+              );
+            }),
+          );
+        const closeWorkerSession = requestWorkerSessionClose(WORKER_CLOSE_TIMEOUT).pipe(
+          Effect.asVoid,
+          Effect.ensuring(settleClosedSession),
+        );
+        const retireSilentSession = yield* Effect.cached(
+          Effect.suspend(() =>
+            lease.users > 1
+              ? requestWorkerSessionClose(SILENT_SESSION_CLOSE_TIMEOUT).pipe(
+                  Effect.flatMap((acknowledged) =>
+                    acknowledged ? Effect.void : worker.close(false),
+                  ),
+                  Effect.ensuring(settleClosedSession),
+                )
+              : worker.close(false),
+          ),
+        );
         const release = (closeInWorker: boolean) =>
           (closeInWorker ? closeWorkerSession : Effect.void).pipe(
             Effect.ensuring(forgetLogger),
@@ -1036,6 +1080,19 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               let rejectedByWorker = false;
               let runHandedOff = false;
               const sendMethod = sendInput.resume === true ? "run.resume" : "run.start";
+              const { onPromptReady } = sendInput;
+              // Fails the send, or never ends: only the worker's answer says the run started.
+              const confirmPrompt =
+                onPromptReady === undefined
+                  ? Effect.never
+                  : Deferred.await(runState.promptReady).pipe(
+                      Effect.andThen(onPromptReady),
+                      Effect.andThen(
+                        worker.request((id) => ({ id, type: "confirmPrompt", sendId }), sendMethod),
+                      ),
+                      Effect.mapError((cause) => toRunnerError(sendMethod, cause)),
+                      Effect.andThen(Effect.never),
+                    );
               return yield* Effect.gen(function* () {
                 const sendRequest = worker.requestWithId(
                   sendId,
@@ -1052,6 +1109,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                     ...(sendInput.onBackgroundShell === undefined
                       ? {}
                       : { listenBackgroundShells: true }),
+                    ...(onPromptReady === undefined ? {} : { confirmPrompt: true }),
                   },
                   sendMethod,
                   {
@@ -1063,7 +1121,11 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                     },
                   },
                 );
-                const started = (yield* sendRequest.pipe(
+                const started = (yield* (
+                  onPromptReady === undefined
+                    ? sendRequest
+                    : Effect.raceFirst(sendRequest, confirmPrompt)
+                ).pipe(
                   withSendReplyDeadline,
                   Effect.mapError((cause) => toRunnerError(sendMethod, cause)),
                   Effect.tapError(closeStalledWorker),
@@ -1177,7 +1239,8 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                     Effect.tapError((error) =>
                       isCursorWorkerTimeout(error.cause)
                         ? Deferred.fail(runState.waitDeferred, error).pipe(
-                            Effect.andThen(worker.close(false)),
+                            Effect.andThen(retireSilentSession),
+                            Effect.uninterruptible,
                           )
                         : Effect.void,
                     ),

@@ -1,9 +1,6 @@
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type QualifiedQuotaMap,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { QualifiedQuotaMap } from "@t3tools/contracts/providerQueue";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -38,7 +35,7 @@ import {
 } from "./policy.ts";
 
 import { accountIdentityDigest } from "./accountBinding.ts";
-import { recordReactiveAccountLimit } from "./reactiveAccountLimits.ts";
+import { rejection } from "./reactiveAccountLimits.ts";
 import {
   deduplicateCandidatesByAccount,
   evaluateRoutingPolicy,
@@ -256,6 +253,7 @@ describe("Claude baseline routing", () => {
       evidence: {
         observedAt: now,
         windows: [{ ...week, scope }],
+        expiringWeeklyAllowance: claudeAllowance({ ...input, relaxExpiringWeekly: true }),
         zeroAllowance: claudeAllowance({ ...input, drainToZero: true }),
       },
     };
@@ -271,20 +269,21 @@ describe("Claude baseline routing", () => {
     });
 
   it.each([
-    [75, 50],
     [50, 92],
-    [99.9, 99.9],
+    [70, 99.9],
   ])(
     "verifies expiring allowance at %s%% session and %s%% weekly usage",
     (sessionUsed, weeklyUsed) => {
       const expiring = candidate(a, sessionUsed, weeklyUsed, day);
       const result = evaluate([expiring, fallback]);
       expect(result.decision).toEqual({ instanceId: a, allowanceVerified: true });
-      expect(result.launchCandidates[0]?.allowance).toBe(expiring.evidence.zeroAllowance);
+      expect(result.launchCandidates[0]?.allowance).toMatchObject({ status: "eligible" });
     },
   );
 
   it.each([
+    [70.01, 50],
+    [99.9, 99.9],
     [100, 50],
     [50, 100],
   ])("spills at %s%% session and %s%% weekly usage", (sessionUsed, weeklyUsed) => {
@@ -309,7 +308,7 @@ describe("Claude baseline routing", () => {
     },
   );
 
-  it("requires an account-wide weekly reset to open normal reserves", () => {
+  it("never relaxes the session reserve for an account reset", () => {
     expect(evaluate([candidate(a, 75, 50, day, "account"), fallback]).decision).toEqual({
       instanceId: b,
       allowanceVerified: true,
@@ -327,44 +326,47 @@ describe("Claude baseline routing", () => {
     rules: [],
   };
 
-  it("keeps normal reserves in an active manual phase", () => {
-    const expiring = candidate(a, 75, 92, day);
-    expect(
-      evaluate([expiring, fallback], {
-        ...policy,
-        rules: [
-          {
-            id: "manual",
-            label: "Manual",
-            enabled: true,
-            onComplete: "hold",
-            phases: [
-              {
-                id: "first",
-                accounts: [expiring.accountIdentityDigest, fallback.accountIdentityDigest],
-                strategy: "ordered",
-                drainTo: "normal",
-                until: "allHitWeeklyZero",
-                whenStalled: "wait",
-              },
-            ],
-          },
-        ],
-      }),
-    ).toMatchObject({
-      decision: { instanceId: b, allowanceVerified: true },
-      ruleId: "manual",
-      phaseIndex: 0,
-    });
-  });
+  it.each(["normal", "zero"] as const)(
+    "applies %s reserves only as requested in a manual phase",
+    (drainTo) => {
+      const expiring = candidate(a, 75, 92, day);
+      expect(
+        evaluate([expiring, fallback], {
+          ...policy,
+          rules: [
+            {
+              id: "manual",
+              label: "Manual",
+              enabled: true,
+              onComplete: "hold",
+              phases: [
+                {
+                  id: "first",
+                  accounts: [expiring.accountIdentityDigest, fallback.accountIdentityDigest],
+                  strategy: "ordered",
+                  drainTo,
+                  until: "allHitWeeklyZero",
+                  whenStalled: "wait",
+                },
+              ],
+            },
+          ],
+        }),
+      ).toMatchObject({
+        decision: { instanceId: drainTo === "zero" ? a : b, allowanceVerified: true },
+        ruleId: "manual",
+        phaseIndex: 0,
+      });
+    },
+  );
 
   it.each([
     { status: "on" },
-    { status: "unknown", attestationAllowed: true },
+    { status: "unknown", attestationAllowed: false },
   ] satisfies ReadonlyArray<ObservedPaidSafety>)(
     "excludes expiring allowance with paid safety $status",
     (billing) => {
-      expect(evaluate([candidate(a, 75, 92, day, "weekly", billing), fallback]).decision).toEqual({
+      expect(evaluate([candidate(a, 60, 92, day, "weekly", billing), fallback]).decision).toEqual({
         instanceId: b,
         allowanceVerified: true,
       });
@@ -372,14 +374,22 @@ describe("Claude baseline routing", () => {
   );
 
   it("honors explicit exclusions and reactive limits on expiring accounts", () => {
-    const expiring = candidate(c, 75, 92, day);
+    const expiring = candidate(c, 65, 92, day);
     const candidates = [expiring, fallback];
     expect(
       evaluate(candidates, { ...policy, exclude: [expiring.accountIdentityDigest] }).decision,
     ).toEqual({ instanceId: b, allowanceVerified: true });
 
-    recordReactiveAccountLimit(family, expiring.accountIdentityDigest, now + hour, now);
-    expect(evaluate(candidates).decision).toEqual({ instanceId: b, allowanceVerified: true });
+    const limit = rejection(family, expiring.accountIdentityDigest, now + hour, now, "five_hour")!;
+    expect(
+      evaluateRoutingPolicy({
+        family,
+        candidates,
+        now,
+        traits: { requiresPaidSafety: true },
+        limits: [limit],
+      }).decision,
+    ).toEqual({ instanceId: b, allowanceVerified: true });
   });
 });
 
@@ -576,6 +586,141 @@ describe("Claude contextual evidence", () => {
     expect(claudeProbeAllowance(probe, "claude-fable-5", now, now)?.status).toBe("blocked");
   });
 
+  it("requires consistent positive headroom when Opus is reported twice", () => {
+    const allowance = claudeProbeAllowance(
+      {
+        ...probe,
+        usage: {
+          ...probe.usage,
+          rate_limits: {
+            ...probe.usage.rate_limits,
+            seven_day_opus: { utilization: 100, resets_at: resetAt },
+            ...({
+              model_scoped: [{ display_name: "Opus", utilization: 10, resets_at: resetAt }],
+            } as object),
+          },
+        },
+      },
+      "claude-opus-4-6",
+      now,
+      now,
+    );
+    expect(allowance && readRoutingEvidence(allowance)?.headroom).toEqual([
+      "five_hour",
+      "seven_day",
+    ]);
+  });
+
+  const allowanceWith = (fields: Record<string, unknown>) =>
+    claudeProbeAllowance(
+      {
+        ...probe,
+        usage: { ...probe.usage, rate_limits: { ...probe.usage.rate_limits, ...fields } },
+      },
+      "claude-opus-4-6",
+      now,
+      now,
+    )!;
+  it("relaxes only weekly windows expiring in the next day", () => {
+    const allowance = allowanceWith({
+      seven_day: { utilization: 95, resets_at: resetAt },
+      seven_day_opus: { utilization: 90, resets_at: "2026-11-20T16:00:00Z" },
+    });
+    const evidence = readRoutingEvidence(allowance)!;
+    const result = evaluateRoutingPolicy({
+      family: ProviderDriverKind.make("claudeAgent"),
+      now,
+      candidates: [{ instanceId: a, allowance, evidence }],
+    });
+    expect(result.decision).toEqual({ reason: "noAllowance", nextReset: now + 2 * day });
+    expect(evidence.zeroAllowance?.status).toBe("eligible");
+  });
+
+  it("requires explicit idle or unambiguous future resets for headroom", () => {
+    const base = { seven_day_opus: null };
+    for (const five_hour of [
+      undefined,
+      { utilization: 0 },
+      ...["bad", "2026-12-01", "2026-12-01T11:00:00", "2027-02-30T10:00:00Z", checkedAt].map(
+        (resets_at) => ({ utilization: 0, resets_at }),
+      ),
+    ]) {
+      const allowance = allowanceWith({ ...base, five_hour });
+      expect(allowance.status).toBe("unknown");
+      expect(readRoutingEvidence(allowance)?.headroom).not.toContain("five_hour");
+    }
+    expect(allowanceWith({ ...base, seven_day: undefined }).status).toBe("unknown");
+    expect(allowanceWith({ ...base, five_hour: { utilization: 0, resets_at: null } }).status).toBe(
+      "eligible",
+    );
+    expect(
+      allowanceWith({
+        ...base,
+        five_hour: { utilization: 95, resets_at: "bad" },
+        seven_day: undefined,
+      }),
+    ).toEqual({ status: "blocked", resetsAt: null });
+  });
+
+  it("counts session exhaustion only for any-account phases and ignores model caps", () => {
+    const family = ProviderDriverKind.make("claudeAgent");
+    const accountIdentityDigest = "claude-synthetic";
+    const evaluate = (used: number, until: AccountRoutingPhase["until"]) => {
+      const allowance = allowanceWith({
+        five_hour: { ...probe.usage.rate_limits.five_hour, utilization: used },
+        seven_day_opus: { utilization: 100, resets_at: resetAt },
+      });
+      return evaluateRoutingPolicy({
+        family,
+        now,
+        candidates: [
+          {
+            instanceId: a,
+            accountIdentityDigest,
+            allowance,
+            evidence: readRoutingEvidence(allowance)!,
+          },
+        ],
+        policy: {
+          family,
+          schemaVersion: 1,
+          revision: 1,
+          epoch: 1,
+          updatedAt: checkedAt,
+          agentPins: "honor",
+          exclude: [],
+          rules: [
+            {
+              id: "test",
+              label: "Test",
+              enabled: true,
+              onComplete: "hold",
+              phases: [
+                {
+                  id: "one",
+                  accounts: [accountIdentityDigest],
+                  strategy: "ordered",
+                  drainTo: "zero",
+                  until,
+                  whenStalled: "wait",
+                },
+              ],
+            },
+          ],
+        },
+      });
+    };
+    expect(evaluate(100, "allHitAnyAccountWindowZero")).toMatchObject({
+      decision: { reason: "ruleComplete", nextReset: now + hour },
+      newLatches: [{ reason: "accountWindowZero" }],
+    });
+    expect(evaluate(100, "allHitWeeklyZero")).toMatchObject({
+      decision: { reason: "phaseStalled", nextReset: now + day },
+      newLatches: [],
+    });
+    expect(evaluate(99, "allHitAnyAccountWindowZero").newLatches).toEqual([]);
+  });
+
   it("blocks overdrawn Claude allowance even with paid fallback disabled", () => {
     const overdrawn = {
       ...probe,
@@ -613,7 +758,10 @@ describe("Claude contextual evidence", () => {
     expect(blocked?.status).toBe("blocked");
     expect(blocked && readRoutingEvidence(blocked)).toMatchObject({
       observedAt: now,
-      windows: [{ ...weekly(20, day), scope: "weekly" }],
+      windows: [
+        { ...weekly(20, day), scope: "weekly" },
+        { ...session(100, hour), scope: "account" },
+      ],
       zeroAllowance: { status: "blocked" },
     });
     const softBlock = claudeProbeAllowance(probe, "claude-opus-4-6", now, now);
@@ -1003,6 +1151,30 @@ describe("family routing policies", () => {
       expect(evaluate(policy([first]), [expiring, higherPace]).decision).toMatchObject({
         instanceId: "wallace",
       });
+    });
+
+    it("waits for the last blocker on each account before comparing accounts", () => {
+      const first = phase("one", [malcolm, wallace]);
+      const member = (key: string, sessionReset: number, modelReset: number) => {
+        const sample = account(
+          key === malcolm ? "malcolm" : "wallace",
+          key,
+          100,
+          monday,
+          "account",
+        );
+        return {
+          ...sample,
+          allowance: { status: "blocked" as const, resetsAt: monday + modelReset },
+          evidence: {
+            observedAt: monday,
+            windows: [{ ...sample.evidence!.windows[0]!, resetsAt: monday + sessionReset }],
+          },
+        };
+      };
+      expect(
+        evaluate(policy([first]), [member(malcolm, 100, 900), member(wallace, 600, 300)]).decision,
+      ).toEqual({ reason: "phaseStalled", nextReset: monday + 600 });
     });
 
     it("spills to baseline or waits for the earliest known reset within the phase", () => {

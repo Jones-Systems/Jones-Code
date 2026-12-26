@@ -1,3 +1,5 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert } from "@effect/vitest";
 import {
@@ -9,22 +11,23 @@ import {
   TurnItemId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ExecutionNode,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  type OrchestrationV2RunAttempt,
-  type ProviderRuntimeEvidenceCapture,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeEvidenceCapture } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Cause from "effect/Cause";
@@ -38,6 +41,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as Stream from "effect/Stream";
 import * as RunExecutionService from "../../orchestration-v2/RunExecutionService.ts";
+import * as DelegateLaunches from "../../orchestration-v2/DelegateLaunches.ts";
 import * as CheckpointService from "../../orchestration-v2/CheckpointService.ts";
 import * as RunFinalizationService from "../../orchestration-v2/RunFinalizationService.ts";
 import * as TurnItemPositionStore from "../../orchestration-v2/TurnItemPositionStore.ts";
@@ -60,6 +64,11 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderControlTerminalDrain } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+
+// Upstream's run execution paces delegate launches; no provider instance reports limits here.
+const layerDelegateLaunches = DelegateLaunches.layer.pipe(
+  Layer.provide(ProviderInstanceRegistry.layerEmpty),
+);
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -350,6 +359,8 @@ export const historyScenario = ({
     RunExecutionService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          NodeServices.layer,
+          layerDelegateLaunches,
           ingestionLayer,
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
@@ -907,7 +918,7 @@ export const historyScenario = ({
             Effect.sync(() => {
               interrupts++;
             }),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
         run,
         rootNode,
         providerThread,

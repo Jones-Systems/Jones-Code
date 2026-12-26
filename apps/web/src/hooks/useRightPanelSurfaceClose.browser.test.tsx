@@ -1,9 +1,10 @@
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../test/render";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
-import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useRightPanelSurfaceClose } from "./useRightPanelSurfaceClose";
 
 const fixture = vi.hoisted(() => ({
@@ -11,6 +12,7 @@ const fixture = vi.hoisted(() => ({
   allowed: new Set<string>(),
   sessions: new Map<string, string>(),
   failClose: false,
+  offline: false,
   previewSessions: {} as Record<string, unknown>,
   shells: new Map<string, unknown>(),
 }));
@@ -21,6 +23,7 @@ vi.mock("../components/ChatView.logic", () => ({
   agentControlledBrowserCloseConfirmation: () => null,
 }));
 vi.mock("../previewStateStore", () => ({
+  readThreadPreviewState: () => ({ sessions: fixture.previewSessions, desktopByTabId: {} }),
   useThreadPreviewState: () => ({ sessions: fixture.previewSessions, desktopByTabId: {} }),
   setActivePreviewTab: () => {},
   beginPreviewSessionClose: () => {},
@@ -36,12 +39,18 @@ vi.mock("../state/session", () => ({
   readEnvironmentScope: (id: string) => fixture.allowed.has(id),
 }));
 vi.mock("../state/entities", () => ({
-  useQuietThreadShell: () => null,
+  useThreadWorkspace: () => null,
   useProject: () => null,
   readThreadShell: (ref: ScopedThreadRef) => fixture.shells.get(ref.threadId) ?? null,
   waitForThreadShellRemoval: async () => true,
 }));
-vi.mock("../state/terminalSessions", () => ({ useKnownTerminalSessions: () => null }));
+vi.mock("../state/terminalSessions", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    useKnownTerminalSessions: () => null,
+    knownTerminalSessionsAtom: () => Atom.make(null),
+  };
+});
 vi.mock("../composerDraftStore", async () => {
   const Schema = await import("effect/Schema");
   return {
@@ -57,7 +66,9 @@ vi.mock("../state/use-atom-command", () => ({
       input: { threadId: string; terminalId: string; data?: string };
     }) => {
       const key = `${request.environmentId}/${request.input.threadId}/${request.input.terminalId}`;
-      if (label === "terminal close" && fixture.failClose) return { _tag: "Failure" };
+      if (fixture.offline || (label === "terminal close" && fixture.failClose)) {
+        return { _tag: "Failure" };
+      }
       if (label === "terminal close" || label === "terminal write") fixture.sessions.delete(key);
       return { _tag: "Success" };
     },
@@ -75,6 +86,7 @@ function setup(mode: "single" | "all") {
   fixture.allowed = new Set(["environment-a", "environment-b"]);
   fixture.sessions = new Map();
   fixture.failClose = false;
+  fixture.offline = false;
   useRightPanelStore.setState({ byThreadKey: {} });
   useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {} });
   const original: ScopedThreadRef = {
@@ -157,3 +169,18 @@ it.each([
     ).toHaveLength(1);
   },
 );
+
+it("shows a terminal again when neither its close nor its exit reaches the server", async () => {
+  const { original, Harness, resolve } = setup("single");
+  useTerminalUiStateStore.getState().reconcileTerminalIds(original, ["term-1"], "server-1");
+  fixture.offline = true;
+  await using screen = await render(<Harness threadRef={original} />);
+  await screen.getByRole("button").click();
+  await act(async () => {
+    resolve(true);
+  });
+  // The reconnected server still lists the running terminal.
+  useTerminalUiStateStore.getState().reconcileTerminalIds(original, ["term-1"], "server-1");
+  const terminals = useTerminalUiStateStore.getState().terminalUiStateByThreadKey;
+  expect(selectThreadTerminalUiState(terminals, original).terminalIds).toEqual(["term-1"]);
+});

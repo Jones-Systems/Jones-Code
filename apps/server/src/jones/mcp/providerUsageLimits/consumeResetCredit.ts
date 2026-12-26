@@ -1,9 +1,9 @@
-import {
-  ProviderSetupError,
-  type ProviderConsumeResetCreditInput,
-  type ProviderConsumeResetCreditResult,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type {
+  ProviderConsumeResetCreditInput,
+  ProviderConsumeResetCreditResult,
+  ServerProviderUsageLimits,
+} from "@t3tools/contracts/providerUsageLimits";
 import * as Effect from "effect/Effect";
 
 import { ProviderInstanceRegistry } from "../../../provider/ProviderInstanceRegistry.ts";
@@ -41,7 +41,7 @@ export const consumeResetCredit = Effect.fnUntraced(function* (
     );
   }
 
-  const { instanceId, creditId } = input;
+  const { instanceId, creditId, binding } = input;
   const instances = yield* ProviderInstanceRegistry;
   const instance = yield* instances.getInstance(instanceId);
   const setupError = (detail: string, cause?: unknown) =>
@@ -61,7 +61,7 @@ export const consumeResetCredit = Effect.fnUntraced(function* (
   }
 
   const outcome = yield* instance
-    .consumeResetCredit(creditId)
+    .consumeResetCredit(creditId, binding)
     .pipe(Effect.mapError((error) => setupError(error.detail, error)));
   return readBack
     ? withUsageLimits({ outcome }, (yield* instance.snapshot.getSnapshot).usageLimits)

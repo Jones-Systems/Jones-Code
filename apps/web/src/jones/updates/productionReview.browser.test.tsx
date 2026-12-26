@@ -3,19 +3,9 @@ import { act, render, stubGlobal, type Screen } from "../../../test/render";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import * as Cause from "effect/Cause";
-import {
-  AuthOrchestrationReadScope,
-  EnvironmentId,
-  EnvironmentInternalError,
-} from "@t3tools/contracts";
-import {
-  JonesOperationNotSentError,
-  type JonesStopCommand,
-  type JonesUpdateObservation,
-  type JonesOperationCommand,
-} from "@t3tools/client-runtime/jones/updates";
-import { JONES_ACTION_JOURNAL_KEY } from "@t3tools/client-runtime/jones/updates/action-journal";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentInternalError } from "@t3tools/contracts/environmentHttp";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import type {
   JonesOperationReceipt,
@@ -23,6 +13,14 @@ import type {
   JonesRecoveryPolicy,
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import {
+  JonesOperationNotSentError,
+  type JonesStopCommand,
+  type JonesUpdateObservation,
+  type JonesOperationCommand,
+} from "@t3tools/client-runtime/jones/updates";
+import { JONES_ACTION_JOURNAL_KEY } from "@t3tools/client-runtime/jones/updates/action-journal";
 import "../../index.css";
 
 const h = vi.hoisted(() => ({
@@ -598,6 +596,55 @@ describe("production web review authority", () => {
     ).toEqual([]);
     expect(h.legacy).not.toHaveBeenCalled();
     expect(h.native).not.toHaveBeenCalled();
+  });
+
+  it("alarms about a request that failed, not about accepted or cancelled ones", async () => {
+    await using _fixture = await fixture();
+    const { a, b } = hosts();
+    const alerts = () =>
+      [...container.querySelectorAll('[role="alert"]')].map((node) => node.textContent);
+    await draw("connections", b);
+    await click("Install");
+    await act(async () => h.confirmations[0]!(false));
+    expect(container.textContent).toContain("Nothing was sent.");
+    expect(alerts()).toEqual([]);
+
+    const { stagedHandle: _stage, ...unstaged } = state(a, true);
+    h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
+    await draw("connections", a);
+    await click("Download");
+    expect(h.operation).toHaveBeenCalledOnce();
+    const { operationId } = h.operation.mock.calls[0]![0].input.input as JonesOperationStartInput;
+    h.observations.set(a, { state: { ...unstaged, phase: "downloading" }, freshness: "fresh" });
+    await draw("connections", a);
+    expect(alerts()).toEqual([]);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("downloading");
+
+    const unavailable = ["The exact outcome is unavailable. Nothing will be resent."];
+    await click("Read operation status");
+    expect(alerts()).toEqual(unavailable);
+    h.canRead.add(a);
+    h.operation.mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("offline")) });
+    await click("Read operation status");
+    expect(alerts()).toEqual(unavailable);
+    h.operation.mockResolvedValue(success({ receipts: [{ operationId, receipt: null }] }));
+    await click("Read operation status");
+    expect(alerts()).toEqual(unavailable);
+    const { receipt } = webJonesJournal.getSnapshot().duties.find((d) => d.id === operationId)!;
+    h.operation.mockResolvedValue(success({ receipts: [{ operationId, receipt }] }));
+    await click("Read operation status");
+    expect(alerts()).toEqual([]);
+
+    h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
+    await draw("connections", a);
+    h.stop.mockImplementation(async ({ input }) => {
+      await input.beforeSend?.();
+      const stop = { stopId: input.input.stopId, requestedAt: receipt!.updatedAt };
+      return success({ ...receipt, phase: "stopped", stop: { ...stop, result: "stopped" } });
+    });
+    await click("Stop download");
+    expect(container.textContent).toContain("Download stopped. Nothing was installed.");
+    expect(alerts()).toEqual([]);
   });
 
   it.each(["running", "already settled"] as const)(

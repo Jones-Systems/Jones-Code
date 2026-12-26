@@ -7,7 +7,7 @@ import {
   ProviderThreadId,
   ProviderTurnId,
   RuntimeRequestId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ReadPriority } from "@t3tools/shared/jones/sqliteReadPriority";
 import type { SqliteReaderObservation } from "@t3tools/shared/jones/sqliteReaderContracts";
@@ -37,8 +37,7 @@ type ControlReceipt = {
   readonly value: number;
 };
 
-// Two exercises the real action reservation; three adds the urgent lane.
-// One is the supported mixed-only daemon fallback and has no action reservation.
+// Each daemon size runs upstream's per-lane pools, so the control lane is always present.
 const controlCases = ([2, 3] as const).flatMap((size) =>
   [false, true].flatMap((inherited) =>
     [1, 2, 3].flatMap((concurrency) =>
@@ -107,12 +106,8 @@ it.effect.each(controlCases)(
             // claim, queue or action-admission algorithm is substituted.
             nextClaimableAt: (input) =>
               Effect.gen(function* () {
-                const target =
-                  concurrency >= 3
-                    ? input?.urgentOnly === true
-                    : concurrency === 2
-                      ? input?.excludeTitleGeneration === true
-                      : true;
+                // Every daemon size runs a control lane worker (upstream lanes, 8f712c20).
+                const target = input?.lane === "control";
                 if (target && !parkedOnce) {
                   parkedOnce = true;
                   yield* Deferred.succeed(parked, undefined);

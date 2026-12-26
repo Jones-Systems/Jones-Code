@@ -25,7 +25,7 @@ describe("persistent Undo settle production entry points", () => {
       /= useThreadListActions\(\);\s*const \{[\s\S]*?undoSettleThread,[\s\S]*?\} = threadListActions;/,
     );
     expect(sidebar).toContain("onUndoSettleThread={undoSettleThread}");
-    const row = source("threads/thread-list-v2-items.tsx");
+    const row = source("threads/thread-list-items.tsx");
     expect(row).toContain("...settlementRestoreMenuItems({");
     expect(row).toMatch(/nativeEvent.event === "undo-settle"\) void onUndoSettleThread\(thread\)/);
     expect(row).toContain('nativeEvent.event === "unsettle") handleUnsettle()');

@@ -1,7 +1,11 @@
 import * as Schema from "effect/Schema";
 import { ThreadReferenceExcerpt } from "./jones/threadReferenceExcerpt.ts";
 import { PersonalWorkstreamId } from "./jones/workstreamsPersonal.ts";
-import { CheckoutRecreationRequest, CheckoutRecoveryAnswer } from "./jones/workspaceRecreation.ts";
+import {
+  CheckoutRecreationRequest,
+  CheckoutRecoveryAnswer,
+  OwnerQuestionAnswer,
+} from "./jones/workspaceRecreation.ts";
 
 import { SnapShotSource } from "./chatAttachment.ts";
 
@@ -346,6 +350,7 @@ export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   checkoutRecreation: Schema.optional(CheckoutRecreationRequest),
   checkoutRecovery: Schema.optional(CheckoutRecoveryAnswer),
+  ownerAnswer: Schema.optional(OwnerQuestionAnswer),
   guest: Schema.optional(GuestMessageAttribution),
   records: Schema.Array(Schema.Unknown)
     .check(

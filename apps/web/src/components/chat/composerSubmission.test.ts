@@ -1,4 +1,4 @@
-import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -98,6 +98,7 @@ const enterIntent = {
   context: {},
   platform: "Linux",
   isSoftwareKeyboardOpen: false,
+  hasSoftwareKeyboard: false,
   isDraftThread: false,
   isRunning: true,
   prompt: "",

@@ -17,20 +17,16 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as TestClock from "effect/testing/TestClock";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  AuthSessionId,
-  EnvironmentHttpApi,
-  EnvironmentId,
-  type JonesUpdateState,
-} from "@t3tools/contracts";
-import { FLEET_UPDATES_HTTP_BASE } from "@t3tools/contracts/jones/fleet-updates";
-import type {
-  FleetEnrollment,
-  FleetHostOperation,
-  FleetStageInput,
+  FLEET_UPDATES_HTTP_BASE,
+  type FleetEnrollment,
+  type FleetHostOperation,
+  type FleetStageInput,
 } from "@t3tools/contracts/jones/fleet-updates";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as AuthHttp from "../../auth/http.ts";
 import {
@@ -2703,6 +2699,43 @@ describe("plan-managed follower targets", () => {
       });
       expect((yield* f.service.planDirective(directive).pipe(Effect.flip)).reason).toBe("conflict");
       expect(f.follower()?.directive).toBeUndefined();
+    }),
+  );
+});
+
+describe("fleet follower and inherited interrupts", () => {
+  it.effect("ends an interrupted pass normally, shows it and recovers on the next", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.enroll({ enrollment, expectedEnrollmentId: null });
+      yield* f.service.follow;
+      const before = (yield* f.service.status()).follower;
+      let interrupts = 1;
+      const refreshPolicy = Effect.suspend(() =>
+        interrupts-- > 0 ? Effect.interrupt : Effect.void,
+      );
+      Object.assign(f.updates, { refreshPolicy });
+      yield* f.service.follow;
+      expect((yield* f.service.status()).follower).toMatchObject({
+        state: "unavailable",
+        reason: "The update check stopped unexpectedly. It will run again.",
+      });
+      yield* f.service.follow;
+      expect((yield* f.service.status()).follower).toEqual(before);
+    }),
+  );
+
+  it.effect("stops a pass that is being shut down", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const entered = yield* Deferred.make<void>();
+      vi.spyOn(f.updates, "state").mockReturnValue(
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+      );
+      const following = yield* f.service.follow.pipe(Effect.forever, Effect.forkScoped);
+      yield* Deferred.await(entered);
+      yield* Fiber.interrupt(following);
+      expect(following.pollUnsafe()?._tag).toBe("Failure");
     }),
   );
 });

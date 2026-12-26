@@ -27,12 +27,31 @@ function commitTypes(options) {
     .join("");
 }
 
+function git(cwd, args, options) {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: [options?.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    env: {
+      PATH: process.env.PATH,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "Fixture",
+      GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+      GIT_COMMITTER_NAME: "Fixture",
+      GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    },
+    ...options,
+  });
+}
+
 test("docs-only changes skip package work; all unknown/global/manifest changes select the full graph", () => {
   const docs = select(["docs/operations/development.md", "README.md"], packages);
   for (const job of [
     "typecheck",
     "build",
     "test_web",
+    "test_web_install_rehearsal",
     "test_server",
     "test_desktop",
     "test_mobile",
@@ -43,6 +62,8 @@ test("docs-only changes skip package work; all unknown/global/manifest changes s
     assert.equal(docs[job], false, job);
   assert.equal(docs.test_packages, "[]");
   const full = select(null, packages);
+  assert.equal(full.test_web, true);
+  assert.equal(full.test_web_install_rehearsal, false);
   for (const file of [
     "unrecognized/file.ts",
     "package.json",
@@ -81,6 +102,24 @@ test("package selection follows imported dependency and test-only edges", () => 
   assert.ok(JSON.parse(rust.test_packages).includes("@t3tools/scripts"));
 });
 
+test("Nitro mobile runs in the package batch when its inputs change", () => {
+  const nitro = "@t3tools/mobile-nitro";
+  const ownChange = select(["apps/mobile-nitro/src/features/files/fileTree.test.ts"], packages);
+  assert.equal(ownChange.test_mobile, false);
+  for (const file of [
+    "apps/mobile-nitro/src/features/files/fileTree.test.ts",
+    "packages/contracts/src/baseSchemas.ts",
+    "apps/mobile/src/i18n/translations/en.json",
+  ]) {
+    assert.ok(JSON.parse(select([file], packages).test_packages).includes(nitro), file);
+  }
+  for (const file of ["apps/mobile/src/app.tsx", "apps/web/src/main.tsx", "docs/README.md"]) {
+    assert.ok(!JSON.parse(select([file], packages).test_packages).includes(nitro), file);
+  }
+  assert.ok(packageBatch(packages).includes(nitro));
+  assert.ok(JSON.parse(select(null, packages).test_packages).includes(nitro));
+});
+
 // Each path below was a real miss found by linux-changes.diff.node-test.mjs:
 // a suite imports it without a package.json dependency, so the upstream
 // selector skipped that suite when only this path changed.
@@ -96,8 +135,12 @@ test("undeclared cross-workspace imports select their importing suites (DIFF-3 r
     // apps/server/src/ws.test.ts
     ["packages/client-runtime/src/state/shellReducer.ts", ["test_server"]],
     // apps/web/src/jones/installStatus/fleetRehearsalCommand.ts
-    ["apps/server/src/jones/updates/installCloseoutCli.ts", ["test_web", "@t3tools/evals"]],
-    ["apps/server/integration/jones-e2e/installRehearsal/seams.ts", ["test_web"]],
+    [
+      "apps/server/src/jones/updates/installCloseoutCli.ts",
+      ["test_web_install_rehearsal", "@t3tools/evals"],
+    ],
+    ["apps/server/integration/jones-e2e/installRehearsal/seams.ts", ["test_web_install_rehearsal"]],
+    ["apps/server/src/device/deviceToolVersions.json", ["test_web"]],
     // apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts
     ["apps/server/src/environment/nativeStoreAuthorityPersistence.ts", ["test_desktop"]],
     // evals/workflow-authoring/grade.ts and evals/voice-cleanup/opencode.ts
@@ -105,8 +148,13 @@ test("undeclared cross-workspace imports select their importing suites (DIFF-3 r
     ["packages/provider-testing/src/TestProviderHost.ts", ["@t3tools/evals"]],
     // apps/mobile/app.config.test.ts
     ["apps/web/public/.well-known/assetlinks.json", ["test_mobile"]],
-    // apps/desktop/src/jones/updates/jonesColdBackendCustody.testFixtures.ts
-    ["scripts/jones/updates/native-fixture-support.mjs", ["test_desktop", "test_server"]],
+    // apps/server/src/jones/settlementRestore/SettlementRestore.integration.test.ts
+    ["apps/mobile/src/jones/settlementRestore/action.ts", ["test_mobile", "test_server"]],
+    ["apps/mobile/src/jones/settlementRestore/promisePorts.testkit.ts", ["test_server"]],
+    // apps/server/src/jones/upstreamPointers.test.ts
+    ["apps/web/src/lib/bootError.ts", ["test_web", "test_server"]],
+    // apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts
+    ["scripts/jones/updates/paired-executor-fixture.mjs", ["test_desktop", "test_server"]],
     // apps/server/vite.config.ts
     ["scripts/jones/serverParallelism/seaAssets.ts", ["test_server"]],
     // apps/server/src/jones/importedHistory/ApplicationBirth.test.ts
@@ -131,6 +179,24 @@ test("undeclared cross-workspace imports select their importing suites (DIFF-3 r
   assert.equal(boundary.test_server, false);
   assert.equal(boundary.test_desktop, false);
   assert.equal(boundary.test_web, false);
+});
+
+test("server-only changes run the web rehearsal without selecting the web shards", () => {
+  for (const file of [
+    "apps/server/src/server.ts",
+    "apps/server/src/jones/updates/installCloseoutCli.ts",
+    "apps/server/integration/jones-e2e/installRehearsal/seams.ts",
+  ]) {
+    const server = select([file], packages);
+    assert.equal(server.test_server, true, file);
+    assert.equal(server.test_web, false, file);
+    assert.equal(server.test_web_install_rehearsal, true, file);
+
+    const both = select([file, "apps/web/src/main.tsx"], packages);
+    assert.equal(both.test_server, true, file);
+    assert.equal(both.test_web, true, file);
+    assert.equal(both.test_web_install_rehearsal, false, file);
+  }
 });
 
 test("the split and package batch partition every previously enrolled workspace test", () => {
@@ -159,7 +225,7 @@ test("exact PR diffs include both rename sides without line-oriented filename lo
     return "apps/web/src/deleted.ts\0docs/moved file.md\0";
   });
   assert.deepEqual(result.files, ["apps/web/src/deleted.ts", "docs/moved file.md"]);
-  assert.deepEqual(calls[2], [
+  assert.deepEqual(calls.at(-1), [
     "git",
     [
       "diff",
@@ -332,22 +398,6 @@ test("a depth-two merge checkout recovers the missing event base and keeps the m
   const checkout = path.join(root, "checkout");
   fs.mkdirSync(source);
   fs.mkdirSync(checkout);
-  const git = (cwd, args, options) =>
-    execFileSync("git", args, {
-      cwd,
-      encoding: "utf8",
-      stdio: [options?.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-      env: {
-        PATH: process.env.PATH,
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_AUTHOR_NAME: "Fixture",
-        GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-        GIT_COMMITTER_NAME: "Fixture",
-        GIT_COMMITTER_EMAIL: "fixture@example.invalid",
-      },
-      ...options,
-    });
   const commit = (file) => {
     fs.mkdirSync(path.dirname(path.join(source, file)), { recursive: true });
     fs.writeFileSync(path.join(source, file), file);
@@ -391,6 +441,79 @@ test("a depth-two merge checkout recovers the missing event base and keeps the m
   assert.equal(result.serverCacheEligible, true);
   assert.equal(git(checkout, ["rev-parse", "HEAD"]).trim(), merge);
   assert.equal(git(checkout, ["status", "--porcelain"]), "");
+});
+
+test("selection follows the tested merge, not what main changed since the PR branched", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "jones-ci-tested-merge-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  git(root, ["init", "-b", "main"]);
+  const server = "apps/server/src/changed.ts";
+  const web = "apps/web/src/changed.ts";
+  const mobile = "apps/mobile/src/changed.ts";
+  let commits = 0;
+  // Checks out `from`, writes one version of each file and commits.
+  const commit = (from, files) => {
+    if (from) git(root, ["checkout", "--detach", from]);
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    }
+    git(root, ["add", "."]);
+    git(root, ["commit", "-m", `Change ${++commits}`]);
+    return git(root, ["rev-parse", "HEAD"]).trim();
+  };
+  const start = commit(null, { [server]: "old", [web]: "old", [mobile]: "old" });
+  const serverOnMain = commit(start, { [server]: "new" });
+  const webOnMain = commit(serverOnMain, { [web]: "new" });
+  const webTakenBack = commit(webOnMain, { [web]: "old" });
+  const classify = ({ base, onto, head, main = webTakenBack }) => {
+    git(root, ["checkout", "--detach", onto]);
+    git(root, ["merge", "--no-ff", "-m", "Merge the PR head", head]);
+    const pr = { number: 12, base: { sha: base, ref: "main" }, head: { sha: head } };
+    const result = changedPaths(
+      "pull_request",
+      { ...event, pull_request: pr },
+      (command, args, options) => {
+        if (command === "git") return git(root, args, options);
+        if (args[1] === "repos/Jones-Systems/Jones-Code/pulls/12") return JSON.stringify(pr);
+        assert.equal(args[1], `repos/Jones-Systems/Jones-Code/compare/${onto}...main`);
+        if (main === null) throw new Error("API unavailable");
+        const sha = git(root, ["merge-base", onto, main]).trim();
+        return JSON.stringify({ merge_base_commit: { sha } });
+      },
+    );
+    return { files: result.files, selected: select(result.files, packages) };
+  };
+
+  // The PR branched before main changed the server.
+  const mobilePr = commit(start, { [mobile]: "new" });
+  const behind = classify({ base: serverOnMain, onto: serverOnMain, head: mobilePr });
+  assert.deepEqual(behind.files, [mobile]);
+  assert.equal(behind.selected.test_mobile, true);
+  assert.equal(behind.selected.test_server, false);
+
+  // GitHub merged onto a newer main, which no longer has the web change this PR also makes.
+  const webAndMobilePr = commit(start, { [web]: "new", [mobile]: "new" });
+  const newer = classify({ base: webOnMain, onto: webTakenBack, head: webAndMobilePr });
+  assert.deepEqual(newer.files, [mobile, web]);
+  assert.equal(newer.selected.test_web, true);
+  assert.equal(newer.selected.test_server, false);
+  // Without proof that GitHub merged onto main, the event's own revisions still decide.
+  const unproved = { base: webOnMain, onto: webTakenBack, head: webAndMobilePr, main: null };
+  assert.deepEqual(classify(unproved).files, [mobile, server]);
+
+  // A merge onto another branch leaves out what that branch would bring to main.
+  const lowerPr = commit(start, { [web]: "lower" });
+  const upperPr = commit(lowerPr, { [mobile]: "new" });
+  const stale = classify({ base: serverOnMain, onto: lowerPr, head: upperPr });
+  assert.deepEqual(stale.files, [mobile, server, web]);
+  assert.equal(stale.selected.test_web, true);
+
+  // Main already has the whole change, so the merge changes nothing.
+  const serverPr = commit(start, { [server]: "new" });
+  const landed = classify({ base: webOnMain, onto: webOnMain, head: serverPr });
+  assert.equal(landed.files, null);
+  assert.deepEqual(landed.selected, select(null, packages));
 });
 
 test("missing PR object recovery fails closed on unbound identity, missing commits and racing metadata", () => {

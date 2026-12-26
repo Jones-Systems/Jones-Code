@@ -1,11 +1,9 @@
+import type { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  CommandId,
-  EnvironmentId,
   SettlementRestoreCommand,
   SettlementRestoreInspectQuery,
   SettlementRestoreInspection,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementRestore";
 import * as Cause from "effect/Cause";
 
 import type { AtomCommandResult } from "../../state/runtime.ts";

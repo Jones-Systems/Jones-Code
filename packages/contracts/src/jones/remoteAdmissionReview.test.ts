@@ -5,11 +5,8 @@ import {
   RemoteAdmissionStatus,
   RemoteAdmissionEvaluation,
 } from "./remoteAdmission.ts";
-import {
-  EnvironmentAuthenticatedAuth,
-  EnvironmentInternalError,
-  EnvironmentHttpConflictError,
-} from "../environmentHttp.ts";
+import { EnvironmentHttpConflictError } from "../environmentConnectHttp.ts";
+import { EnvironmentAuthenticatedAuth, EnvironmentInternalError } from "../environmentHttp.ts";
 import { RemoteAdmissionDecision } from "./remoteAdmissionHttp.ts";
 import {
   REMOTE_ADMISSION_REVIEW_VERSION,
@@ -214,6 +211,10 @@ describe("remote admission review compatibility", () => {
     };
     expect(decode(originalV2)).toEqual(originalV2);
     expect(decode(originalV2).features.managedAccess).toBeUndefined();
+    // An older receiver reports no screening status; a reader must not take that as "off".
+    expect(decode(originalV2).screeningEnabled).toBeUndefined();
+    const reported = { ...originalV2, screeningEnabled: false };
+    expect(decode(reported)).toEqual(reported);
   });
 
   it("uses typed disjoint held counts and bounded opaque per-view paging", () => {

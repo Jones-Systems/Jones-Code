@@ -1,42 +1,28 @@
 import {
-  type LocalProviderUpdateOutcome,
   type LocalEnvironmentProvidersInput,
-  type LocalEnvironmentUpdateGroup,
-  type ProviderUpdateToastView,
-  type ProviderUpdateSidebarPillView,
-  firstRejectedProviderUpdateMessage,
-  collectUpdatedProviderSnapshots,
   buildLocalEnvironmentUpdateGroups,
-  collectProviderUpdateOutcomeSnapshots,
-  getProviderUpdateProgressToastView,
-  resolveEnvironmentUpdateRowStatus,
   providerUpdateNotificationKey,
   hasOneClickUpdateProviderCandidate,
   getProviderUpdateRunToastView,
 } from "./ProviderUpdateLaunchNotification.logic";
 import {
   collectProviderUpdateCandidates,
-  deriveEnvironmentDisplayLabel,
   environmentGroupsWithUpdates,
-  isTerminalProviderUpdatePhase,
-  localEnvironmentUpdateNotificationKey,
 } from "./ProviderUpdateLaunchNotification.logic";
+import { canUpdateProvider } from "@t3tools/client-runtime/provider-update";
 import { describe, expect, it } from "vite-plus/test";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  EnvironmentId,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 import {
   canOneClickUpdateProviderCandidate,
   getProviderUpdateSidebarPillView,
   isProviderUpdateCandidate,
-  isProviderSettingsUpdateCandidate,
+  reuseProviderUpdateCandidates,
   type ProviderUpdateCandidate,
 } from "./ProviderUpdateLaunchNotification.logic";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 
 const checkedAt = "2026-04-23T10:00:00.000Z";
@@ -92,6 +78,40 @@ function updateCandidate(input: Parameters<typeof provider>[0]): ProviderUpdateC
 }
 
 describe("provider update launch notification logic", () => {
+  // Jones targets every connected instance of a driver, not only the freshest one.
+  it("keeps update targets across check-time refreshes until an instance changes", () => {
+    const a = provider({ driver: driver("codex"), instanceId: instanceId("codex-a") });
+    const b = provider({ driver: driver("codex"), instanceId: instanceId("codex-b") });
+    const at = (id: string, time: string): ServerProvider => ({
+      ...(id === "codex-a" ? a : b),
+      checkedAt: time,
+    });
+    const first = reuseProviderUpdateCandidates(null, [
+      at("codex-a", laterCheckedAt),
+      at("codex-b", checkedAt),
+    ]);
+    expect(first.map((candidate) => candidate.instanceId)).toEqual(["codex-a", "codex-b"]);
+
+    const refreshedA = reuseProviderUpdateCandidates(first, [
+      at("codex-a", "2026-04-23T10:01:30.000Z"),
+      at("codex-b", checkedAt),
+    ]);
+    expect(refreshedA).toBe(first);
+
+    const refreshedB = reuseProviderUpdateCandidates(refreshedA, [
+      at("codex-a", "2026-04-23T10:01:30.000Z"),
+      at("codex-b", "2026-04-23T10:02:00.000Z"),
+    ]);
+    expect(refreshedB).toBe(first);
+
+    const withoutB = reuseProviderUpdateCandidates(refreshedB, [
+      at("codex-a", "2026-04-23T10:01:30.000Z"),
+    ]);
+    expect(withoutB).not.toBe(first);
+    expect(withoutB.map((candidate) => candidate.instanceId)).toEqual(["codex-a"]);
+    expect(withoutB[0]).toBe(first[0]);
+  });
+
   it("offers one-click updates for a managed runtime that has no update command", () => {
     const candidate = updateCandidate({
       driver: driver("antigravity"),
@@ -107,8 +127,8 @@ describe("provider update launch notification logic", () => {
 
     expect(canOneClickUpdateProviderCandidate(candidate, [candidate])).toBe(true);
     expect(canOneClickUpdateProviderCandidate(manual, [manual])).toBe(false);
-    expect(isProviderSettingsUpdateCandidate(candidate)).toBe(true);
-    expect(isProviderSettingsUpdateCandidate(manual)).toBe(false);
+    expect(canUpdateProvider(candidate)).toBe(true);
+    expect(canUpdateProvider(manual)).toBe(false);
   });
 
   it("allows one-click updates when provider instances use different update commands", () => {
@@ -268,44 +288,6 @@ describe("provider update launch notification logic", () => {
     );
   });
 
-  it("tracks updated provider snapshots by instance instead of collapsing to a sibling driver", () => {
-    const targetInstanceId = instanceId("codex_personal");
-    const siblingInstanceId = instanceId("codex");
-    const updatedPersonal = provider({
-      driver: driver("codex"),
-      instanceId: targetInstanceId,
-      version: "1.1.0",
-      latestVersion: "1.1.0",
-      advisoryStatus: "current",
-      updateState: {
-        status: "succeeded",
-        startedAt: checkedAt,
-        finishedAt: checkedAt,
-        message: "Provider updated.",
-        output: null,
-      },
-    });
-    const currentDefaultSibling = provider({
-      driver: driver("codex"),
-      instanceId: siblingInstanceId,
-      version: "1.1.0",
-      latestVersion: "1.1.0",
-      advisoryStatus: "current",
-      updateState: undefined,
-    });
-
-    expect(
-      collectUpdatedProviderSnapshots({
-        results: [
-          AsyncResult.success({
-            providers: [updatedPersonal, currentDefaultSibling],
-          }),
-        ],
-        providerInstanceIds: new Set([targetInstanceId]),
-      }),
-    ).toEqual([updatedPersonal]);
-  });
-
   it("shows the active sidebar pill for an update on a non-default instance", () => {
     const view = getProviderUpdateSidebarPillView([
       provider({ driver: driver("claudeAgent") }),
@@ -434,73 +416,6 @@ describe("provider update launch notification logic", () => {
       title: "Claude v1.1.0 update failed",
     });
   });
-  describe("multi-backend update outcomes", () => {
-    const terminalState = (
-      status: "succeeded" | "failed" | "unchanged",
-      message: string,
-    ): NonNullable<ServerProvider["updateState"]> => ({
-      status,
-      startedAt: checkedAt,
-      finishedAt: checkedAt,
-      message,
-      output: null,
-    });
-
-    const fulfilledOutcome = (
-      isPrimary: boolean,
-      snapshot: ServerProvider | null,
-      environment = "env",
-    ): PromiseSettledResult<LocalProviderUpdateOutcome> => ({
-      status: "fulfilled",
-      value: {
-        environmentId: environment as LocalProviderUpdateOutcome["environmentId"],
-        isPrimary,
-        driver: snapshot?.driver ?? driver("codex"),
-        instanceId: snapshot?.instanceId ?? instanceId("codex"),
-        provider: snapshot,
-      },
-    });
-
-    it("surfaces a secondary backend's failed update over the primary's success", () => {
-      const snapshots = collectProviderUpdateOutcomeSnapshots([
-        fulfilledOutcome(
-          true,
-          provider({
-            driver: driver("codex"),
-            updateState: terminalState("succeeded", "Provider updated."),
-          }),
-        ),
-        fulfilledOutcome(
-          false,
-          provider({
-            driver: driver("codex"),
-            updateState: terminalState("failed", "npm: NotFound"),
-          }),
-        ),
-      ]);
-
-      expect(snapshots).toHaveLength(1);
-      expect(snapshots[0]?.updateState?.status).toBe("failed");
-      expect(
-        getProviderUpdateProgressToastView({ providers: snapshots, providerCount: 1 }),
-      ).toMatchObject({ phase: "failed" });
-    });
-
-    it("treats a rejected dispatch as not contributing a snapshot", () => {
-      const primary = provider({
-        driver: driver("codex"),
-        updateState: terminalState("succeeded", "Provider updated."),
-      });
-      const results: PromiseSettledResult<LocalProviderUpdateOutcome>[] = [
-        fulfilledOutcome(true, primary),
-        { status: "rejected", reason: new Error("WebSocket closed") },
-      ];
-
-      expect(collectProviderUpdateOutcomeSnapshots(results)).toEqual([primary]);
-      expect(firstRejectedProviderUpdateMessage(results)).toBe("WebSocket closed");
-    });
-  });
-
   describe("per-environment update grouping", () => {
     const environment = (
       input: {
@@ -607,117 +522,6 @@ describe("provider update launch notification logic", () => {
         "env-windows",
       ]);
     });
-
-    it("keys the notification by environment, driver and latest version", () => {
-      const noUpdates = buildLocalEnvironmentUpdateGroups([
-        environment({
-          environmentId: "env-windows",
-          isPrimary: true,
-          providers: [
-            provider({ driver: driver("codex"), advisoryStatus: "current", latestVersion: null }),
-          ],
-        }),
-      ]);
-      expect(localEnvironmentUpdateNotificationKey(noUpdates.groups)).toBeNull();
-
-      const both = buildLocalEnvironmentUpdateGroups([
-        environment({
-          environmentId: "env-windows",
-          isPrimary: true,
-          providers: [provider({ driver: driver("codex"), latestVersion: "1.1.0" })],
-        }),
-        environment({
-          environmentId: "env-wsl",
-          providers: [provider({ driver: driver("codex"), latestVersion: "1.1.0" })],
-        }),
-      ]);
-      const key = localEnvironmentUpdateNotificationKey(both.groups);
-      expect(key).toContain("env-windows=codex:codex:1.1.0:one-click");
-      expect(key).toContain("env-wsl=codex:codex:1.1.0:one-click");
-    });
-
-    it("labels environments by platform so they are distinguishable", () => {
-      expect(
-        deriveEnvironmentDisplayLabel({
-          isWsl: false,
-          wslDistro: null,
-          platformOs: "windows",
-          fallbackLabel: "Jgratton24",
-        }),
-      ).toBe("Windows");
-      expect(
-        deriveEnvironmentDisplayLabel({
-          isWsl: true,
-          wslDistro: null,
-          platformOs: "linux",
-          fallbackLabel: "Jgratton24",
-        }),
-      ).toBe("WSL");
-      expect(
-        deriveEnvironmentDisplayLabel({
-          isWsl: true,
-          wslDistro: "ubuntu",
-          platformOs: "linux",
-          fallbackLabel: "Jgratton24",
-        }),
-      ).toBe("WSL · ubuntu");
-      expect(
-        deriveEnvironmentDisplayLabel({
-          isWsl: false,
-          wslDistro: null,
-          platformOs: undefined,
-          fallbackLabel: "My Device",
-        }),
-      ).toBe("My Device");
-    });
-  });
-
-  describe("isTerminalProviderUpdatePhase", () => {
-    it("treats succeeded/failed/unchanged as terminal", () => {
-      expect(isTerminalProviderUpdatePhase("succeeded")).toBe(true);
-      expect(isTerminalProviderUpdatePhase("failed")).toBe(true);
-      expect(isTerminalProviderUpdatePhase("unchanged")).toBe(true);
-    });
-
-    it("treats running/initial as non-terminal so they are not persisted", () => {
-      expect(isTerminalProviderUpdatePhase("running")).toBe(false);
-      expect(isTerminalProviderUpdatePhase("initial")).toBe(false);
-    });
-  });
-
-  describe("resolveEnvironmentUpdateRowStatus", () => {
-    const group: LocalEnvironmentUpdateGroup = {
-      environmentId: "env-wsl" as EnvironmentId,
-      label: "WSL",
-      isPrimary: false,
-      isSettling: false,
-      candidates: [updateCandidate({ driver: driver("codex"), latestVersion: "1.1.0" })],
-      providers: [],
-    };
-    const succeededResult: ProviderUpdateToastView = {
-      phase: "succeeded",
-      type: "success",
-      title: "Provider updated",
-      description: "New sessions will use the updated provider.",
-    };
-    const successPill: ProviderUpdateSidebarPillView = {
-      key: "succeeded:codex",
-      tone: "success",
-      title: "Codex updated",
-      description: "New sessions will use the updated provider.",
-    };
-
-    it("prefers a transport error", () => {
-      expect(
-        resolveEnvironmentUpdateRowStatus({
-          group,
-          error: "boom",
-          result: succeededResult,
-          pill: successPill,
-          isPending: true,
-        }),
-      ).toMatchObject({ kind: "failed", text: "boom" });
-    });
   });
 
   it("retains every provider instance as an update candidate", () => {
@@ -736,31 +540,6 @@ describe("provider update launch notification logic", () => {
         provider({ driver: driver("cursor"), latestVersion: "0.3.0" }),
       ]),
     ).toHaveLength(3);
-  });
-
-  it("keeps unchanged providers actionable from settings", () => {
-    const view = getProviderUpdateProgressToastView({
-      providers: [
-        provider({
-          driver: driver("cursor"),
-          updateState: {
-            status: "unchanged",
-            startedAt: checkedAt,
-            finishedAt: checkedAt,
-            message: "still old",
-            output: null,
-          },
-        }),
-      ],
-      providerCount: 1,
-    });
-
-    expect(view).toMatchObject({
-      phase: "unchanged",
-      type: "warning",
-      title: "Provider update could not be verified",
-      description: "still old",
-    });
   });
 
   it("keeps unchanged sidebar pill states dismissible", () => {
@@ -804,7 +583,7 @@ it("does not offer incompatible latest versions and restores suggestions after p
     };
     const expected = latestVersionStatus === "supported" || latestVersionStatus === "unknown";
     expect(isProviderUpdateCandidate(snapshot)).toBe(expected);
-    expect(isProviderSettingsUpdateCandidate(snapshot)).toBe(expected);
+    expect(canUpdateProvider(snapshot)).toBe(expected);
   }
 });
 describe("getProviderUpdateRunToastView", () => {
@@ -942,14 +721,6 @@ describe("getProviderUpdateRunToastView", () => {
         "Laptop · Codex: The installed version could not be verified.",
       );
       if (hasFailure) expect(view?.description).toContain("Other · Codex: Connection lost");
-      expect(
-        getProviderUpdateProgressToastView({ providers: [unverified], providerCount: 1 }),
-      ).toMatchObject({
-        phase: "unchanged",
-        type: "warning",
-        title: "Provider update could not be verified",
-        description: "The installed version could not be verified.",
-      });
     },
   );
 

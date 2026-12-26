@@ -7,7 +7,7 @@ import {
   providerInstanceInitials,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   AnthropicIcon,
   AntigravityIcon,
@@ -19,6 +19,7 @@ import {
 } from "../Icons";
 
 import { cn } from "~/lib/utils";
+import { AccountInitialsBadge } from "../../jones/providerIcon/AccountInitialsBadge";
 import { providerClients } from "../settings/providerDriverMeta";
 import { ProviderPackageIcon } from "./ProviderPackageIcon";
 import {
@@ -94,6 +95,7 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
   acpRegistryAgentId?: string | undefined;
   acpRegistryIconUrl?: string | undefined;
   showBadge?: boolean;
+  badgeText?: string | undefined;
   badgeContent?: "initials" | "none";
   size?: "default" | "compact";
   className?: string;
@@ -176,25 +178,30 @@ export const ProviderInstanceIcon = memo(function ProviderInstanceIcon(props: {
             iconClassName,
           )}
         >
-          {providerInstanceInitials(props.displayName)}
+          {props.badgeText ?? providerInstanceInitials(props.displayName)}
         </span>
       )}
-      {isCustomEndpoint ? null : props.showBadge ? (
+      {!isCustomEndpoint && props.showBadge && badgeContent === "initials" ? (
+        <AccountInitialsBadge
+          accented={accentColor !== undefined}
+          compact={props.size === "compact"}
+          borderColor={indicatorBackground}
+          className={props.badgeClassName}
+        >
+          {props.badgeText ?? providerInstanceInitials(props.displayName)}
+        </AccountInitialsBadge>
+      ) : null}
+      {!isCustomEndpoint && props.showBadge && badgeContent === "none" ? (
         <span
           className={cn(
-            "pointer-events-none absolute right-0 bottom-0 z-10 flex h-3.5 min-w-3.5 items-center justify-center rounded-full border px-0.5 text-4xs font-semibold leading-none shadow-sm",
-            accentColor
-              ? "bg-(--provider-accent) text-(--provider-accent-foreground)"
-              : "bg-card text-muted-foreground",
-            props.size === "compact" &&
-              "right-[-0.1875rem] bottom-[-0.1875rem] h-3 min-w-3 px-0.5 text-5xs",
+            "pointer-events-none absolute right-0 bottom-0 z-10 flex h-3.5 min-w-3.5 rounded-full border shadow-sm",
+            accentColor ? "bg-(--provider-accent)" : "bg-card",
+            props.size === "compact" && "right-[-0.1875rem] bottom-[-0.1875rem] h-3 min-w-3",
             props.badgeClassName,
           )}
           style={{ borderColor: indicatorBackground }}
           aria-hidden
-        >
-          {badgeContent === "initials" ? providerInstanceInitials(props.displayName) : null}
-        </span>
+        />
       ) : null}
     </span>
   );

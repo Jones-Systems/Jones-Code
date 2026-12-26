@@ -1,28 +1,28 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { getProviderRestartNotice } from "@t3tools/client-runtime/provider-update";
+import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
   defaultInstanceIdForDriver,
-  PROVIDER_DISPLAY_NAMES,
-  type EnvironmentId,
-  type ExecutionEnvironmentPlatformOs,
   type ProviderDriverKind,
   type ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { msg, plural, part } from "gt-react";
+import { getLocale, mSource, msg, plural, part } from "gt-react";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
+import { reuseProvidersIgnoringCheckedAt } from "../state/serverProviders.logic";
 
 import {
   canOneClickUpdateProviderCandidate,
   collectProviderUpdateCandidates,
   isProviderUpdateActive,
-  isProviderUpdateCandidate,
-  providerUpdateNotificationKey,
   type ProviderUpdateCandidate,
 } from "@t3tools/client-runtime/jones/provider-updates";
 
@@ -30,17 +30,10 @@ export {
   canOneClickUpdateProviderCandidate,
   collectProviderUpdateCandidates,
   hasOneClickUpdateProviderCandidate,
-  isProviderUpdateActive,
   isProviderUpdateCandidate,
   providerUpdateNotificationKey,
   type ProviderUpdateCandidate,
 } from "@t3tools/client-runtime/jones/provider-updates";
-
-export type ProviderSettingsUpdateCandidate = ServerProvider & {
-  readonly versionAdvisory: NonNullable<ServerProvider["versionAdvisory"]> & {
-    readonly canUpdate: true;
-  };
-};
 
 export type ProviderUpdateSidebarPillTone = "loading" | "warning" | "error" | "success";
 
@@ -106,18 +99,6 @@ function getProviderUpdatedTitle(
     : resolve(msg`${{ provider: providerName }} updated`);
 }
 
-// Only OpenCode reports an installed CLI apart from a running external server.
-export function getProviderRestartNotice(
-  provider: Pick<ServerProvider, "version" | "installedVersion" | "updateState">,
-): string | null {
-  return provider.updateState?.status === "succeeded" &&
-    provider.installedVersion != null &&
-    provider.version != null &&
-    provider.installedVersion !== provider.version
-    ? provider.updateState.message
-    : null;
-}
-
 function getProviderUpdatedDescription(providerCount: number, resolve: MessageResolver): string {
   return providerCount === 1
     ? resolve(msg("New sessions will use the updated provider."))
@@ -137,16 +118,15 @@ function getProviderFailedUpdateTitle(
     : resolve(msg`${{ provider: providerName }} update failed`);
 }
 
-export function isProviderSettingsUpdateCandidate(
-  provider: ServerProvider,
-): provider is ProviderSettingsUpdateCandidate {
-  return (
-    provider.enabled &&
-    provider.compatibilityAdvisory?.latestVersionStatus !== "broken" &&
-    provider.compatibilityAdvisory?.latestVersionStatus !== "unsupported" &&
-    provider.versionAdvisory?.status === "behind_latest" &&
-    provider.versionAdvisory.canUpdate === true
+/** Picks targets from fresh check times, then keeps `previous` while only check times change. */
+export function reuseProviderUpdateCandidates(
+  previous: ReadonlyArray<ProviderUpdateCandidate> | null,
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyArray<ProviderUpdateCandidate> {
+  const candidates = collectProviderUpdateCandidates(providers).filter((candidate) =>
+    canOneClickUpdateProviderCandidate(candidate, providers),
   );
+  return reuseProvidersIgnoringCheckedAt(previous, candidates);
 }
 
 function formatProviderList(
@@ -156,82 +136,7 @@ function formatProviderList(
   const names = providers.map(
     (provider) => PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver,
   );
-  if (names.length <= 1) return names.join("");
-  if (names.length === 2) {
-    return resolve(msg`${{ first: names[0] }} and ${{ second: names[1] }}`);
-  }
-  return resolve(
-    msg`${{ items: names.slice(0, -1).join(", ") }}, and ${{ last: names[names.length - 1] }}`,
-  );
-}
-
-function getProviderUpdateRunningToastView(providerCount: number): ProviderUpdateToastView {
-  return {
-    phase: "running",
-    type: "loading",
-    title: providerCount === 1 ? "Updating provider" : "Updating providers",
-    description: "Running provider update command.",
-  };
-}
-
-export function getProviderUpdateProgressToastView(
-  input: {
-    readonly providers: ReadonlyArray<ServerProvider>;
-    readonly providerCount: number;
-  },
-  resolve: MessageResolver = m,
-): ProviderUpdateToastView {
-  const providers = dedupeProvidersByInstanceId(input.providers);
-  const failedProviders = providers.filter((provider) => provider.updateState?.status === "failed");
-  if (failedProviders.length > 0) {
-    return {
-      phase: "failed",
-      type: "error",
-      title:
-        failedProviders.length === 1
-          ? resolve(msg("Provider update failed"))
-          : resolve(msg("Provider updates failed")),
-      description: getFailedProviderUpdateDescription(failedProviders, resolve),
-    };
-  }
-
-  const unchangedProviders = providers.filter(
-    (provider) => provider.updateState?.status === "unchanged",
-  );
-  if (unchangedProviders.length > 0) {
-    return {
-      phase: "unchanged",
-      type: "warning",
-      title:
-        unchangedProviders.length === 1
-          ? "Provider update could not be verified"
-          : "Provider updates could not be verified",
-      description: getUnverifiedProviderUpdateDescription(unchangedProviders),
-    };
-  }
-
-  if (providers.some(isProviderUpdateActive)) {
-    return getProviderUpdateRunningToastView(input.providerCount);
-  }
-
-  const hasCompleteProviderSnapshots = providers.length >= input.providerCount;
-  const allProvidersUpdated =
-    hasCompleteProviderSnapshots &&
-    providers.every(
-      (provider) =>
-        provider.updateState?.status === "succeeded" || !isProviderUpdateCandidate(provider),
-    );
-  if (allProvidersUpdated) {
-    return {
-      phase: "succeeded",
-      type: "success",
-      title: input.providerCount === 1 ? "Provider updated" : "Provider updates finished",
-      description: getProviderUpdatedDescription(input.providerCount, resolve),
-      dismissAfterVisibleMs: PROVIDER_UPDATE_SUCCESS_VISIBLE_MS,
-    };
-  }
-
-  return getProviderUpdateRunningToastView(input.providerCount);
+  return formatConjunctionList(names, getLocale(), resolve);
 }
 
 export interface ProviderUpdateRun {
@@ -257,7 +162,7 @@ export type ProviderUpdateRunOutcome =
 
 export function getProviderUpdateRunOutcome(
   run: ProviderUpdateRun,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ProviderUpdateRunOutcome {
   if (isAtomCommandInterrupted(run.result)) return { status: "interrupted" };
   const label = `${run.machineLabel} · ${PROVIDER_DISPLAY_NAMES[run.driver] ?? run.driver}`;
@@ -293,7 +198,7 @@ export function countUpdatedProviders(outcomes: ReadonlyArray<ProviderUpdateRunO
 
 export function getProviderUpdateRunToastView(
   runs: ReadonlyArray<ProviderUpdateRun>,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): {
   readonly type: "success" | "error" | "warning";
   readonly title: string;
@@ -422,7 +327,7 @@ function latestTerminalProvidersByDriver(providers: ReadonlyArray<ServerProvider
 export function getProviderUpdateSidebarPillView(
   providers: ReadonlyArray<ServerProvider>,
   options?: ProviderUpdateSidebarPillOptions,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ProviderUpdateSidebarPillView | null {
   // Filter active instances before deduplicating drivers because update state is per instance.
   const activeProviders = dedupeProvidersByDriver(providers.filter(isProviderUpdateActive));
@@ -586,77 +491,6 @@ function getFailedProviderUpdateDescription(
   );
 }
 
-export interface LocalProviderUpdateOutcome {
-  readonly environmentId: EnvironmentId;
-  readonly isPrimary: boolean;
-  readonly driver: ProviderDriverKind;
-  readonly instanceId: ProviderInstanceId;
-  readonly provider: ServerProvider | null;
-}
-
-const PROVIDER_UPDATE_STATUS_SEVERITY: Record<string, number> = {
-  succeeded: 1,
-  queued: 2,
-  running: 2,
-  unchanged: 3,
-  failed: 4,
-};
-
-function providerUpdateOutcomeSeverity(provider: ServerProvider): number {
-  return PROVIDER_UPDATE_STATUS_SEVERITY[provider.updateState?.status ?? ""] ?? 0;
-}
-
-export function firstRejectedProviderUpdateMessage(
-  results: ReadonlyArray<PromiseSettledResult<unknown>>,
-): string | null {
-  const rejected = results.find((result) => result.status === "rejected");
-  if (!rejected) {
-    return null;
-  }
-  return rejected.reason instanceof Error ? rejected.reason.message : "Provider update failed.";
-}
-
-export function collectProviderUpdateOutcomeSnapshots(
-  results: ReadonlyArray<PromiseSettledResult<LocalProviderUpdateOutcome>>,
-): ServerProvider[] {
-  const worstByDriver = new Map<ProviderDriverKind, ServerProvider>();
-  for (const result of results) {
-    if (result.status !== "fulfilled" || result.value.provider === null) {
-      continue;
-    }
-    const provider = result.value.provider;
-    const current = worstByDriver.get(provider.driver);
-    if (
-      !current ||
-      providerUpdateOutcomeSeverity(provider) > providerUpdateOutcomeSeverity(current)
-    ) {
-      worstByDriver.set(provider.driver, provider);
-    }
-  }
-  return [...worstByDriver.values()];
-}
-
-export function deriveEnvironmentDisplayLabel(input: {
-  readonly isWsl: boolean;
-  readonly wslDistro: string | null;
-  readonly platformOs: ExecutionEnvironmentPlatformOs | undefined;
-  readonly fallbackLabel: string;
-}): string {
-  if (input.isWsl) {
-    return input.wslDistro ? `WSL · ${input.wslDistro}` : "WSL";
-  }
-  switch (input.platformOs) {
-    case "windows":
-      return "Windows";
-    case "darwin":
-      return "macOS";
-    case "linux":
-      return "Linux";
-    default:
-      return input.fallbackLabel;
-  }
-}
-
 export type EnvironmentUpdateConnectionState = "connecting" | "ready" | "disconnected" | "error";
 
 export interface LocalEnvironmentProvidersInput {
@@ -704,91 +538,6 @@ export function environmentGroupsWithUpdates(
   return groups.filter((group) => group.candidates.length > 0);
 }
 
-export function localEnvironmentUpdateNotificationKey(
-  groups: ReadonlyArray<LocalEnvironmentUpdateGroup>,
-): string | null {
-  const parts = environmentGroupsWithUpdates(groups)
-    .map((group) => {
-      const providerParts = providerUpdateNotificationKey(group.candidates);
-      return `${group.environmentId}=${providerParts}`;
-    })
-    .toSorted();
-  return parts.length > 0 ? parts.join("|") : null;
-}
-
-export type ProviderUpdateRowStatusKind = "idle" | "loading" | "success" | "failed" | "unchanged";
-
-export interface ProviderUpdateRowStatus {
-  readonly kind: ProviderUpdateRowStatusKind;
-  readonly text: string;
-}
-
-function environmentProviderNames(group: LocalEnvironmentUpdateGroup): string {
-  return dedupeProvidersByDriver(group.candidates)
-    .map((candidate) => PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver)
-    .join(", ");
-}
-
-export function resolveEnvironmentUpdateRowStatus(input: {
-  readonly group: LocalEnvironmentUpdateGroup;
-  readonly error: string | undefined;
-  readonly result: ProviderUpdateToastView | undefined;
-  readonly pill: ProviderUpdateSidebarPillView | null;
-  readonly isPending: boolean;
-}): ProviderUpdateRowStatus {
-  if (input.error) {
-    return { kind: "failed", text: input.error };
-  }
-  if (input.result) {
-    switch (input.result.phase) {
-      case "succeeded":
-        return { kind: "success", text: "Updated" };
-      case "failed":
-        return { kind: "failed", text: input.result.description };
-      case "unchanged":
-        return { kind: "unchanged", text: input.result.description };
-    }
-  }
-  if (input.pill) {
-    switch (input.pill.tone) {
-      case "success":
-        return { kind: "success", text: "Updated" };
-      case "error":
-        return { kind: "failed", text: input.pill.description };
-      case "warning":
-        return { kind: "unchanged", text: input.pill.description };
-      default:
-        return { kind: "loading", text: "Updating…" };
-    }
-  }
-  if (input.result || input.isPending) {
-    return { kind: "loading", text: "Updating…" };
-  }
-  return { kind: "idle", text: environmentProviderNames(input.group) };
-}
-
-export type ProviderUpdateToastType = "warning" | "loading" | "error" | "success";
-
-export type ProviderUpdateToastPhase = "initial" | "running" | "failed" | "unchanged" | "succeeded";
-
-export interface ProviderUpdateToastView {
-  readonly phase: ProviderUpdateToastPhase;
-  readonly type: ProviderUpdateToastType;
-  readonly title: string;
-  readonly description: string;
-  readonly dismissAfterVisibleMs?: number;
-}
-
-/**
- * A non-terminal ("initial"/"running") snapshot never re-polls itself, so
- * storing one pins an update row's spinner indefinitely once its pending flag
- * expires; such phases must be dropped in favor of the live per-environment
- * provider state instead of being persisted.
- */
-export function isTerminalProviderUpdatePhase(phase: ProviderUpdateToastPhase): boolean {
-  return phase === "succeeded" || phase === "failed" || phase === "unchanged";
-}
-
 function dedupeProvidersByInstanceId<T extends ServerProvider>(providers: ReadonlyArray<T>): T[] {
   const latestProviderByInstanceId = new Map<ProviderInstanceId, T>();
 
@@ -800,26 +549,4 @@ function dedupeProvidersByInstanceId<T extends ServerProvider>(providers: Readon
   }
 
   return [...latestProviderByInstanceId.values()];
-}
-
-export function collectUpdatedProviderSnapshots(input: {
-  readonly results: ReadonlyArray<
-    AtomCommandResult<{ readonly providers: ReadonlyArray<ServerProvider> }, unknown>
-  >;
-  readonly providerInstanceIds: ReadonlySet<ProviderInstanceId>;
-}): ServerProvider[] {
-  const matchedProviders: ServerProvider[] = [];
-
-  for (const result of input.results) {
-    if (result._tag === "Failure") {
-      continue;
-    }
-    for (const provider of result.value.providers) {
-      if (input.providerInstanceIds.has(provider.instanceId)) {
-        matchedProviders.push(provider);
-      }
-    }
-  }
-
-  return dedupeProvidersByInstanceId(matchedProviders);
 }

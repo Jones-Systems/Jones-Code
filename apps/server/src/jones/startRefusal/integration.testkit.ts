@@ -6,15 +6,16 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Subagent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Continuations from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import type * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
@@ -31,8 +32,8 @@ import * as Stream from "effect/Stream";
 import * as Config from "../../config.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
@@ -48,10 +49,10 @@ export const selection = { instanceId: instance, model: "test" };
 const adapter = {
   instanceId: instance,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("Refusal fixtures never open a provider"),
-} as Adapter.ProviderAdapterV2["Service"];
+} as Adapter.ProviderAdapter["Service"];
 export const database = Sqlite.layerMemory;
 const config = Layer.unwrap(
   Effect.gen(function* () {

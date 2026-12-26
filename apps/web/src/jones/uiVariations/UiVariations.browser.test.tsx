@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import type { DesktopBridge, UiVariationEntry, UiVariationsSnapshot } from "@t3tools/contracts";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
+import type { UiVariationEntry, UiVariationsSnapshot } from "@t3tools/contracts/jones/uiVariations";
 import { render } from "../../../test/render";
 import { searchSettings } from "../../components/settings/settingsSearch";
 import { computeUiVariationsPopoverContentWidth } from "./SidebarUiVariationsButton";

@@ -57,12 +57,15 @@
     "apps/server/src/jones/workspaceRetirement/SettlementLifecycle.test.ts",
     "apps/server/src/jones/workspaceRetirement/SettlementRecovery.test.ts",
     "apps/server/src/jones/workspaceRetirement/SettlementRecovery.ts",
+    "apps/server/src/jones/workspaceRetirement/SharedParentWorktree.ts",
     "apps/server/src/jones/workspaceRetirement/TargetPresence.node-test.mjs",
     "apps/server/src/jones/workspaceRetirement/TargetPresence.test.ts",
     "apps/server/src/jones/workspaceRetirement/TargetPresence.testkit.ts",
     "apps/server/src/jones/workspaceRetirement/TargetPresence.ts",
     "apps/server/src/jones/workspaceRetirement/TerminalCwdObservation.ts",
-    "apps/server/src/jones/workspaceRetirement/UnregisteredCheckout.ts"
+    "apps/server/src/jones/workspaceRetirement/UnregisteredCheckout.ts",
+    "apps/server/src/jones/workspaceRetirement/CheckoutOwed.ts",
+    "apps/server/src/jones/workspaceRetirement/CheckoutNeed.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
@@ -222,6 +225,22 @@
     {
       "from": "apps/server/src/orchestration-v2/ThreadSettlementService.ts",
       "to": "apps/server/src/jones/workspaceRetirement/SettlementRecovery.ts"
+    },
+    {
+      "from": "apps/server/src/storageCleanup.ts",
+      "to": "apps/server/src/jones/workspaceRetirement/CheckoutOwed.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/workspaceRetirement/CheckoutOwed.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/checkoutOwed.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/checkoutOwed.ts"
     }
   ]
 }

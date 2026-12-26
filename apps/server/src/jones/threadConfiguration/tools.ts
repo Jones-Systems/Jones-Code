@@ -2,9 +2,11 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import {
   ThreadSelfConfigurationInput,
   ThreadSelfConfigurationResult,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+} from "@t3tools/contracts/jones/threadSelfConfiguration";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Effect from "effect/Effect";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";

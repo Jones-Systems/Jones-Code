@@ -1,9 +1,8 @@
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -60,7 +59,9 @@ export const makeQueueHoldStore = (sql: SqlClient.SqlClient, presence: JonesTabl
         ON CONFLICT(run_id) DO UPDATE SET
           thread_id = excluded.thread_id,
           reason = excluded.reason,
-          held_at = excluded.held_at`;
+          held_at = excluded.held_at
+        -- A restart re-emits every hold; work waiting for its checkout still waits for it.
+        WHERE NOT (jones_queue_holds.reason = 'checkout' AND excluded.reason = 'restart')`;
   });
   const get = Effect.fn("QueueHoldStore.get")(function* (runIds: ReadonlyArray<RunId>) {
     const holds = new Map<RunId, QueueHold>();

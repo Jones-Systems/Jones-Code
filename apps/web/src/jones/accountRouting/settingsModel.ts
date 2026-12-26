@@ -1,14 +1,16 @@
+import type {
+  AccountRoutingPhase,
+  AccountRoutingUpdateInput,
+  AutoRoutingFamily,
+} from "@t3tools/contracts/jones/accountRouting";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
-  ProviderInstanceId,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   textGeneratorForSelection,
-  type AccountRoutingPhase,
-  type AccountRoutingUpdateInput,
-  type AutoRoutingFamily,
-  type ServerProvider,
-} from "@t3tools/contracts";
-import type { ServerSettings } from "@t3tools/contracts/settings";
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 

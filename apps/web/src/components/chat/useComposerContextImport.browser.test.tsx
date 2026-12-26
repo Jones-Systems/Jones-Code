@@ -8,21 +8,16 @@ import {
   makeThreadRequestsResolvedAnnouncer,
   type PendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useEffect } from "react";
-import {
-  type ComposerContextRecord,
-  ComposerContextId,
-  EnvironmentId,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  RuntimeRequestId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import { type ComposerContextRecord, ComposerContextId } from "@t3tools/contracts/composerContext";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render, stubGlobal } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
-import { formatInlineContextReference } from "../../lib/composerContextReferences";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { rememberCopiedComposerAttachments } from "../../lib/copiedComposerAttachments";
 import {
   questionAttachmentDraftId,
@@ -35,6 +30,12 @@ import { toastManager } from "../ui/toast";
 import { pendingDraftWork } from "./pendingDraftWork";
 import { useComposerContextImport } from "./useComposerContextImport";
 
+// This harness supplies its own mocked environment connections and stubs global fetch;
+// no local primary environment belongs to it. Keep unrelated bootstrap polling out of its HTTP oracle.
+vi.mock("~/localEnvironment", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/localEnvironment")>()),
+  isLocalEnvironmentDisabled: () => true,
+}));
 vi.mock("~/state/use-atom-query-runner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/use-atom-query-runner")>()),
   useAtomQueryRunner: () => async () => ({ _tag: "Success", value: { relativeUrl: "/file" } }),

@@ -28,7 +28,7 @@ import * as WebSocketRpc from "../ws.ts";
 import { WorkstreamFleetWorker } from "../jones/workstreams/personal/fleetWorker.ts";
 import * as WsGuestShareService from "../guest/GuestShareService.ts";
 import * as ShellMaterialization from "../jones/orchestration/shellMaterialization.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { makeGitVcsDriverCore } from "../vcs/GitVcsDriverCore.ts";
@@ -50,16 +50,39 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Console from "effect/Console";
 import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
-import type { ProjectScript } from "@t3tools/contracts";
-import type { OrchestrationV2PrivateEvent } from "@t3tools/contracts";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+} from "@t3tools/contracts/environment";
+import { EnvironmentOrchestrationHttpApi } from "@t3tools/contracts/environmentHttp";
+import { GitCommandError } from "@t3tools/contracts/git";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import {
+  type OrchestrationV2PrivateEvent,
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ThreadProjectionJson,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProjectScript } from "@t3tools/contracts/project";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { WorktreeSetupStreamEvent } from "@t3tools/contracts/worktreeSetup";
 import type { LegacyPreflightReceipt } from "../jones/legacyBootstrap/StorageSchema.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as ProcessRunner from "../processRunner.ts";
-import { ProviderDriverKind } from "@t3tools/contracts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -69,20 +92,12 @@ import {
   legacyNeverInvokedSetupOpen,
   legacyPreparationReleaseBlocker,
 } from "./LegacyBootstrap.ts";
-import { OrchestrationDispatchCommandError } from "@t3tools/contracts";
 import * as WsFileSystem from "effect/FileSystem";
 import { it as effectIt } from "@effect/vitest";
 import * as WsSocket from "effect/socket/Socket";
 import * as WsQueue from "effect/Queue";
 import * as WsFiber from "effect/Fiber";
 import * as WsHttpServerRequest from "effect/http/HttpServerRequest";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  ORCHESTRATION_V2_WS_METHODS,
-  OrchestrationV2ThreadProjectionJson,
-  WorktreeSetupStreamEvent,
-  WS_METHODS,
-} from "@t3tools/contracts";
 import * as WsTraceDiagnostics from "../diagnostics/TraceDiagnostics.ts";
 import * as WsProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as WsEffectOutbox from "./EffectOutbox.ts";
@@ -132,6 +147,7 @@ import * as WsRepositoryIdentityResolver from "../project/RepositoryIdentityReso
 import * as WsAgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as WsCheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as WsCheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as WsHomeWidgets from "../homeWidgets.ts";
 import * as WsProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as WsSecretCheck from "../secrets/SecretCheck.ts";
 import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
@@ -179,23 +195,9 @@ import * as WsRelayClient from "@t3tools/shared/relayClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
-import { ORCHESTRATION_PROTOCOL_QUERY_PARAM } from "@t3tools/contracts";
 import * as WsPreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 
 import { expect, it } from "vite-plus/test";
-import {
-  CommandId,
-  GitCommandError,
-  EnvironmentOrchestrationHttpApi,
-  EventId,
-  MessageId,
-  ProjectId,
-  ProviderInstanceId,
-  RunId,
-  ORCHESTRATION_PROTOCOL_HEADER,
-  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-  ThreadId,
-} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -643,7 +645,7 @@ const unrelatedWsOwners = Layer.mergeAll(
   ThreadViewers.layer,
   Layer.mock(FeedbackStore.FeedbackStore)({}),
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
-  Workflows.layerDisabled,
+  Layer.succeed(Workflows.Workflows, Workflows.disabled),
   Layer.mock(TaskFolders.TaskFolders)({}),
   Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
   Layer.mock(LayoutCommandApprovalWrites.LayoutCommandApprovalWrites)({}),
@@ -679,7 +681,10 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     }),
     WsTokenAccountingService.layer,
     Layer.mock(Threads.ThreadManagementService)({ getThreadSnapshot: denyRpcWork }),
-    Layer.mock(WsApplicationEventStore.OrchestrationEventStore)({}),
+    Layer.mock(WsApplicationEventStore.OrchestrationEventStore)({
+      eventLogId: "test",
+      holdsCursor: () => true,
+    }),
     Layer.mock(ProjectStore.ProjectStoreV2)({}),
     Layer.mock(WsProjectService.ProjectService)({}),
     Layer.mock(WsManagedProjectFolders.ManagedProjectFolders)({
@@ -698,7 +703,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsAnalyticsService.AnalyticsService)({}),
     Layer.mock(WsThreadLaunchService.ThreadLaunchService)({ launch: denyRpcWork }),
     Layer.mock(WsScheduledTasks.ScheduledTaskService)({}),
-    Layer.mock(WsPullRequestService.PullRequestService)({}),
+    Layer.mock(WsPullRequestService.PullRequestService)({ pollsChecks: () => false }),
     Layer.succeed(WsPullRequestReviewGuideService.PullRequestReviewGuideService, {
       get: denyRpcWork,
       generate: denyRpcWork,
@@ -777,6 +782,8 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     ),
     Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
     Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+    Layer.mock(WsCheckpointStore.CheckpointStore)({}),
+    Layer.mock(WsHomeWidgets.HomeWidgetService)({}),
     Layer.mock(QueueCompatibility.QueueCompatibility)({}),
     Layer.mock(SecretResolver.SecretResolver)({}),
     Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
@@ -908,6 +915,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
       "deleted_error",
       "survivor_error",
       "actual_release",
+      "actual_replaced_checkout",
       "actual_guard_rejected",
       "actual_sync",
       "actual_async",
@@ -1187,11 +1195,11 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                 {
                   instanceId: modelSelection.instanceId,
                   driver: ProviderDriverKind.make("codex"),
-                  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+                  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
                   planSelectionTransition: () =>
                     Effect.succeed({ type: "apply_on_next_turn" as const }),
                   openSession: () => Effect.die("No provider entry in receiving RPC fixture"),
-                } as ProviderAdapterV2Shape,
+                } as ProviderAdapterShape,
               ]);
               const orchestrator = ProviderReplayHarness.layerWithRegistry(
                 { name: "legacy-authenticated-receiving" },
@@ -1200,12 +1208,15 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
               ).pipe(Layer.provide(terminal));
               const receipts = Receipts.layer.pipe(Layer.provide(receivingDatabase));
               const serverSettings = WsServerSettings.layerTest();
+              // The replay runtime also exposes its own settings and receipts; this fixture's are
+              // provided first so they are the ones thread management reads.
               const productionThreads = Threads.layer.pipe(
-                Layer.provide(orchestrator),
-                Layer.provide(receipts),
                 Layer.provide(serverSettings),
+                Layer.provide(receipts),
                 Layer.provide(receivingDatabase),
+                Layer.provide(orchestrator),
               );
+              let replaced = false;
               const threads = Layer.effect(
                 Threads.ThreadManagementService,
                 Effect.gen(function* () {
@@ -1213,7 +1224,25 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                   return Threads.ThreadManagementService.of({
                     ...actual,
                     dispatch: (command) =>
-                      actual.dispatch(command).pipe(
+                      Effect.suspend(() => {
+                        if (
+                          command.type === "prepared-run.release" &&
+                          scenario === "actual_replaced_checkout" &&
+                          !replaced
+                        ) {
+                          replaced = true;
+                          return actual
+                            .dispatch({
+                              type: "thread.metadata.update",
+                              threadId,
+                              commandId: CommandId.make("replace-before-release"),
+                              worktreePath: cwd + "/replacement",
+                              branch: "replacement",
+                            })
+                            .pipe(Effect.andThen(actual.dispatch(command)));
+                        }
+                        return actual.dispatch(command);
+                      }).pipe(
                         Effect.flatMap((result) => {
                           if (failureReplyLost && command.type === "prepared-run.fail") {
                             failureReplyCalls++;
@@ -1330,7 +1359,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                         else if (
                           args.includes("rev-parse") &&
                           args.includes("--symbolic-full-name") &&
-                          args.at(-1) === "main"
+                          (args.at(-1) === "main" || args.at(-1) === "refs/heads/main")
                         )
                           stdout = "refs/heads/main\n";
                         else if (args.includes("rev-parse")) stdout = `${oid}\n`;
@@ -1563,17 +1592,18 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
               const launch = WsThreadLaunchService.layerProduction.pipe(
                 Layer.provide(ThreadMetadataReads.layer.pipe(Layer.provide(receivingDatabase))),
                 Layer.provide(
+                  // The replay runtime also exposes a stub thread management; provideMerge keeps
+                  // the fixture's own services ahead of it.
                   Layer.mergeAll(
                     external,
                     threads,
                     receipts,
                     IdAllocator.layer,
                     outbox,
-                    orchestrator,
                     store,
                     launchSink,
                     receivingDatabase,
-                  ),
+                  ).pipe(Layer.provideMerge(orchestrator)),
                 ),
               );
               return Layer.mergeAll(
@@ -1582,11 +1612,11 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                 receipts,
                 outbox,
                 store,
-                orchestrator,
                 external,
                 ProjectStore.layer.pipe(Layer.provide(receivingDatabase)),
                 ApplicationEvents.layer.pipe(Layer.provide(receivingDatabase)),
               ).pipe(
+                Layer.provideMerge(orchestrator),
                 Layer.provideMerge(ProjectionStore.layer.pipe(Layer.provide(receivingDatabase))),
               );
             })
@@ -1614,8 +1644,13 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(Threads.ThreadManagementService)({
             getThreadShell: () => Effect.succeed(null),
             dispatch: () => Effect.die("No ordinary dispatch fallback"),
+            // Launch checks the provider instance before writing; the fixture's instance is enabled.
+            assertProviderInstanceEnabled: () => Effect.void,
           }),
-          Layer.mock(WsApplicationEventStore.OrchestrationEventStore)({}),
+          Layer.mock(WsApplicationEventStore.OrchestrationEventStore)({
+            eventLogId: "test",
+            holdsCursor: () => true,
+          }),
           Layer.mock(ProjectStore.ProjectStoreV2)({}),
           Layer.mock(WsProjectService.ProjectService)({
             getById: () =>
@@ -1648,7 +1683,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsProviderSessionManager.ProviderSessionManagerV2)({}),
           Layer.mock(WsAnalyticsService.AnalyticsService)({
             record: () => Effect.succeed(false),
-            recordOwners: () => Effect.void,
+            watchOwners: () => Effect.void,
           }),
           Layer.mock(WsThreadLaunchService.ThreadLaunchService)({
             preflightLegacyBootstrap: (binding) =>
@@ -1694,7 +1729,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
               }),
           }),
           Layer.mock(WsScheduledTasks.ScheduledTaskService)({}),
-          Layer.mock(WsPullRequestService.PullRequestService)({}),
+          Layer.mock(WsPullRequestService.PullRequestService)({ pollsChecks: () => false }),
           Layer.succeed(WsPullRequestReviewGuideService.PullRequestReviewGuideService, {
             get: () => Effect.die("Legacy bootstrap must not read a pull request review guide."),
             generate: () =>
@@ -1786,6 +1821,8 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           ),
           Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
           Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
+          Layer.mock(WsCheckpointStore.CheckpointStore)({}),
+          Layer.mock(WsHomeWidgets.HomeWidgetService)({}),
           Layer.mock(QueueCompatibility.QueueCompatibility)({}),
           Layer.mock(SecretResolver.SecretResolver)({}),
           Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
@@ -2894,6 +2931,31 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
             expect(Option.isSome(c)).toBe(true);
             if (Option.isNone(c)) return yield* Effect.die("Actual C receipt required");
             expect(c.value.commandType).toBe("prepared-run.release");
+            if (scenario === "actual_replaced_checkout" || scenario === "actual_release") {
+              const received = yield* readRetainedProjection(threads, threadId);
+              const replaced = scenario === "actual_replaced_checkout";
+              expect(received.thread.worktreePath).toBe(replaced ? cwd + "/replacement" : null);
+              expect(frame.exit._tag).toBe(replaced ? "Failure" : "Success");
+              expect(c.value.status).toBe(replaced ? "rejected" : "accepted");
+              const run = received.runs[0]!;
+              const replay = yield* threads
+                .dispatch({
+                  type: "prepared-run.release",
+                  commandId,
+                  threadId,
+                  runId: run.id,
+                  legacyBootstrap: run.legacyBootstrap!,
+                })
+                .pipe(Effect.exit);
+              expect(replay._tag).toBe(frame.exit._tag);
+              expect(yield* receipts.getByCommandId(commandId)).toEqual(c);
+              expect(
+                (yield* outbox.listByThreadId(threadId)).filter(
+                  (e) => e.request.type === "provider-turn.start",
+                ),
+              ).toHaveLength(replaced ? 0 : 1);
+              if (replaced) return;
+            }
             const observation = yield* makeCommandObservationQuery();
             const observed = yield* observation.observe({ threadId, commandId, messageId });
             expect(observed.commandStatus).toBe(c.value.status);

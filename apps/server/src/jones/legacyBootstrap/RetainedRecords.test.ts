@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { RunId, ThreadId } from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -69,10 +69,10 @@ const run = {
 };
 const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT)`;
+  yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT, updated_at TEXT NOT NULL DEFAULT '')`;
   yield* sql`CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY,thread_id TEXT,ordinal INTEGER,payload_json TEXT)`;
   // Literal historical fixture bytes; this is deliberately not a fresh public write path.
-  yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${threadId},${yield* encodeHistoricalJson(thread)})`;
+  yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,payload_json) VALUES (${threadId},${yield* encodeHistoricalJson(thread)})`;
   yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES (${runId},${threadId},1,${yield* encodeHistoricalJson(run)})`;
   return sql;
 });

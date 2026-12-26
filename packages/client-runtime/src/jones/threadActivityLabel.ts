@@ -1,9 +1,8 @@
+import type { ProviderTurnId, RunId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2RunStatus,
   OrchestrationV2TurnItem,
-  ProviderTurnId,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 export function hasThreadProviderActivity(
   items: ReadonlyArray<

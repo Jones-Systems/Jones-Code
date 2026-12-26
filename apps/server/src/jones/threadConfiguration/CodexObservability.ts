@@ -1,4 +1,7 @@
-import type { CodexThreadSettingsObservation, ObservedRuntimeIdentity } from "@t3tools/contracts";
+import type {
+  CodexThreadSettingsObservation,
+  ObservedRuntimeIdentity,
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
 
 export function codexThreadSettings(
   sourceEvent: CodexThreadSettingsObservation["sourceEvent"],

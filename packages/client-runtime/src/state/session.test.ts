@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, type AuthSessionState } from "@t3tools/contracts";
+import type { AuthSessionState } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -9,7 +10,9 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -133,6 +136,25 @@ describe("environment session state", () => {
       expect((yield* harness.nextSettled())._tag).toBe("Failure");
 
       yield* TestClock.adjust("2 seconds");
+      expect(yield* harness.nextSettled()).toMatchObject({ _tag: "Success", value: SESSION });
+    }),
+  );
+
+  it.effect("keeps asking for permissions while the host is failing", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness((requestNumber) =>
+        Promise.resolve(
+          requestNumber <= 7 ? new Response(null, { status: 503 }) : Response.json(SESSION),
+        ),
+      );
+      expect((yield* harness.nextSettled())._tag).toBe("Failure");
+
+      for (const seconds of [2, 5, 15, 16, 32, 60]) {
+        yield* TestClock.adjust(`${seconds} seconds`);
+        expect((yield* harness.nextSettled())._tag).toBe("Failure");
+      }
+
+      yield* TestClock.adjust("1 minute");
       expect(yield* harness.nextSettled()).toMatchObject({ _tag: "Success", value: SESSION });
     }),
   );

@@ -1,4 +1,5 @@
-import type { EnvironmentId, HostStatusSnapshot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
 
 export async function discoverGlobalHostStatusSource(
   connections: {

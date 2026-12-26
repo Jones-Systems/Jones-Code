@@ -1,4 +1,4 @@
-import type { ProviderTurnId } from "@t3tools/contracts";
+import type { ProviderTurnId } from "@t3tools/contracts/baseSchemas";
 import type { CodexAppServerClientOptions } from "effect-codex-app-server/client";
 import type * as CodexErrors from "effect-codex-app-server/errors";
 import * as Context from "effect/Context";

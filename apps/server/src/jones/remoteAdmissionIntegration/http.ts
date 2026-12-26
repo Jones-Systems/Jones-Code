@@ -1,4 +1,9 @@
-import { AuthAccessWriteScope, EnvironmentHttpApi } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import {
+  EnvironmentHttpApi,
+  EnvironmentAuthenticatedPrincipal,
+} from "@t3tools/contracts/environmentHttp";
+import type { RemoteAdmissionReviewForbidden } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpEffect from "effect/http/HttpEffect";
@@ -56,8 +61,6 @@ export const remoteAdmissionHttpApiLayer = HttpApiBuilder.group(
 );
 
 // V2 errors are deliberately separate from the historic tagged V1 error channel.
-import type { RemoteAdmissionReviewForbidden } from "@t3tools/contracts/jones/remoteAdmissionReview";
-import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts";
 import { RemoteAdmissionReviewService } from "./ReviewService.ts";
 const reviewPrincipal = Effect.gen(function* () {
   yield* HttpEffect.appendPreResponseHandler((_request, response) =>

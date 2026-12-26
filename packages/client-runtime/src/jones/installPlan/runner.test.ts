@@ -5,8 +5,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import { EnvironmentId, type ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlan,
   JonesInstallPlanDevice,
@@ -20,7 +23,6 @@ import type {
   JonesOperationReceipt,
   JonesOperationStartInput,
 } from "@t3tools/contracts/jones/jonesOperations";
-import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,

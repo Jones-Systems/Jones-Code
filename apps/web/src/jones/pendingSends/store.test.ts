@@ -6,11 +6,11 @@ import {
   CommandId,
   ProjectId,
   RunId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import type { ChatMessage } from "../../types";
 import { createPendingSendStore } from "./store";
-import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import { canSendAfterInitialMessageRejection } from "./newThread";
 
 const env = EnvironmentId.make("env");

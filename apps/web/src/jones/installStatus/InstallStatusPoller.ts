@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   createStatusPoller,
   deviceHasRecoveryDuty,
@@ -9,6 +9,7 @@ import { getDocumentActivity, subscribeDocumentActivity } from "../../lib/docume
 import { refreshArchivedDeviceEvidence, refreshDeviceEvidence } from "./actions";
 import { targetForDesktop } from "./entrypoints";
 import { installStatusStore, selectedHistoryPlan, type InstallStatusStore } from "./panelUi";
+import type { InstallObservationOptions } from "./production";
 import {
   installPlanServices,
   nativePlanIssue,
@@ -96,7 +97,8 @@ export function startInstallStatusPoller(
     const before = services.devices().find((d) => d.environmentId === environmentId);
     if (before !== undefined && before.observation.freshness !== "fresh")
       services.kick?.(environmentId);
-    const observed = await services.observe(environmentId);
+    const observationOptions: InstallObservationOptions = { signal };
+    const observed = await services.observe(environmentId, observationOptions);
     if (!stillCurrent()) return;
     store.update({
       devices: store.get().devices.map((d) => (d.environmentId === environmentId ? observed : d)),
@@ -105,35 +107,51 @@ export function startInstallStatusPoller(
     if (observed.observation.freshness !== "fresh")
       throw new Error("Status for this device is not fresh.");
     const read = await requestInstallPlan({ type: "read" }, binding);
-    if (!stillCurrent() || nativePlanIssue(read) !== undefined) return;
-    const planId = openArchiveId();
-    if (planId !== undefined && pendingArchiveDevice(id, planId)) {
-      const selection = store.historySelection();
-      const stillShowing = () =>
-        stillCurrent() && store.historySelection() === selection && openArchiveId() === planId;
-      const history = await readTargetPlan(binding, { planId, archived: true });
-      if (stillShowing() && history.plan !== null && nativePlanIssue(history.result) === undefined)
-        await refreshArchivedDeviceEvidence(
-          binding,
-          environmentId,
-          history.plan,
-          observed,
-          stillShowing,
-        );
+    if (!stillCurrent()) return;
+    if (nativePlanIssue(read) === undefined) {
+      const planId = openArchiveId();
+      if (planId !== undefined && pendingArchiveDevice(id, planId)) {
+        const selection = store.historySelection();
+        const stillShowing = () =>
+          stillCurrent() && store.historySelection() === selection && openArchiveId() === planId;
+        const history = await readTargetPlan(binding, { planId, archived: true });
+        if (
+          stillShowing() &&
+          history.plan !== null &&
+          nativePlanIssue(history.result) === undefined
+        )
+          await refreshArchivedDeviceEvidence(
+            binding,
+            environmentId,
+            history.plan,
+            observed,
+            stillShowing,
+          );
+      }
+      const plan = read.state.current;
+      if (plan !== null) {
+        const stillPollingPlan = () =>
+          stillCurrent() && store.get().native?.current?.planId === plan.planId;
+        if (stillPollingPlan())
+          await refreshDeviceEvidence(binding, environmentId, plan, observed, {
+            refreshInstallOutcome: false,
+            stillCurrent: stillPollingPlan,
+          });
+      }
     }
-    const plan = read.state.current;
-    if (plan === null) return;
-    const stillPollingPlan = () =>
-      stillCurrent() && store.get().native?.current?.planId === plan.planId;
-    if (stillPollingPlan())
-      await refreshDeviceEvidence(binding, environmentId, plan, observed, {
-        refreshInstallOutcome: false,
-        stillCurrent: stillPollingPlan,
-      });
+    if (stillCurrent() && observed.fleetStatusState === "failed")
+      throw new Error("Could not read fleet enrollment status for this device.");
+  };
+  const remoteIds = () => {
+    const laptopId = store.get().native?.laptop.environmentId;
+    return services
+      .devices()
+      .map((device) => device.environmentId)
+      .filter((id) => id !== laptopId);
   };
   const poller = createStatusPoller({
     ...options.poller,
-    devices: () => services.devices().map((d) => d.environmentId),
+    devices: remoteIds,
     isActive,
     attention,
     tick,
@@ -153,7 +171,7 @@ export function startInstallStatusPoller(
   // Device work or the device list changing moves a device between cadence tiers.
   let tiers = "";
   const stopStore = store.subscribe(() => {
-    const ids = services.devices().map((d) => d.environmentId);
+    const ids = remoteIds();
     const next = `${ids.join(",")}|${ids.filter(isActive).join(",")}|${store.get().historyPlanId ?? ""}`;
     if (next === tiers) return;
     tiers = next;

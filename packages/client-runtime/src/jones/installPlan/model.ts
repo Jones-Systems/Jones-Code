@@ -1,4 +1,9 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  FleetHostStatus,
+  FleetPlanDirectiveFenceEvidence,
+  FleetPlanDirectiveInput,
+} from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlan,
   JonesInstallPlanDevice,
@@ -9,20 +14,16 @@ import type {
   JonesInstallPlanTarget,
   JonesInstallPlanResult,
 } from "@t3tools/contracts/jones/installPlan";
-import { JonesOperationReceipt as ReceiptSchema } from "@t3tools/contracts/jones/jonesOperations";
-import type {
-  JonesOperationAction,
-  JonesOperationReceipt,
-  JonesOperationStartInput,
+import {
+  JonesOperationReceipt as ReceiptSchema,
+  type JonesOperationAction,
+  type JonesOperationReceipt,
+  type JonesOperationStartInput,
 } from "@t3tools/contracts/jones/jonesOperations";
-import type {
-  FleetHostStatus,
-  FleetPlanDirectiveFenceEvidence,
-  FleetPlanDirectiveInput,
-} from "@t3tools/contracts/jones/fleet-updates";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
 import { jonesInstallBlock, type JonesUpdateObservation } from "../updates/installEligibility.ts";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import type { FleetStatusReadState, InstallPlanDeviceObservation } from "./presentation.ts";
 
 const terminal = new Set<JonesOperationReceipt["phase"]>([
   "completed",
@@ -322,13 +323,61 @@ export function canReplayDirective(
   );
 }
 
+export type JoinBlockerCategory = "info" | "permission" | "capability" | "unresolved_work";
+
+export type JoinBlockerCode =
+  | "no_device_status"
+  | "status_loading"
+  | "status_stale"
+  | "updates_unsupported"
+  | "session_checking"
+  | "session_check_failed"
+  | "session_signed_out"
+  | "permission_denied"
+  | "missing_operations_capability"
+  | "missing_installed_source"
+  | "missing_environment_id"
+  | "enrollment_pending"
+  | "enrollment_read_failed"
+  | "identity_changed"
+  | "missing_directive_support"
+  | "following_enrollment_pending"
+  | "locked_active_work"
+  | "recovery_history_required";
+
+export interface JoinBlockedHistory {
+  readonly code: JoinBlockerCode;
+  readonly category: JoinBlockerCategory;
+  readonly reason: string;
+  readonly firstSeenAt: string;
+  readonly lastSeenAt: string;
+  readonly clearedAt?: string;
+}
+
 export type InstallPlanSelectability =
   | {
       readonly selectable: true;
       readonly route: JonesInstallPlanSelection["route"];
       readonly enrollmentId?: string;
     }
-  | { readonly selectable: false; readonly reason: string };
+  | {
+      readonly selectable: false;
+      readonly code: JoinBlockerCode;
+      readonly category: JoinBlockerCategory;
+      readonly reason: string;
+    };
+
+function joinBlocked(code: JoinBlockerCode, category: JoinBlockerCategory, reason: string) {
+  return { selectable: false as const, code, category, reason };
+}
+
+function joinIdentityChanged() {
+  return joinBlocked(
+    "identity_changed",
+    "capability",
+    "The host identity changed. Refresh now or reconnect this device.",
+  );
+}
 
 export function supportsInstallPlanMutations(capability: JonesUpdateState["capability"]): boolean {
   return capability.operations === 1 && capability.download && capability.install;
@@ -407,25 +456,68 @@ export function allowsOperationRecovery(
 export function selectability(
   observation: JonesUpdateObservation,
   fleetStatus?: FleetHostStatus | null,
+  options?: { readonly fleetStatusState?: FleetStatusReadState | undefined },
 ): InstallPlanSelectability {
   const state = observation.state;
+  if (observation.freshness === "unsupported")
+    return joinBlocked(
+      "updates_unsupported",
+      "capability",
+      observation.message ?? "This device doesn't support remote Jones Code updates from here.",
+    );
+  if (observation.freshness === "loading")
+    return joinBlocked(
+      "status_loading",
+      "info",
+      observation.message ??
+        "Waiting for current update status. This refreshes automatically, or choose Refresh now.",
+    );
   if (observation.freshness !== "fresh" || state === null)
-    return { selectable: false, reason: "Waiting for fresh update status." };
-  if (!supportsInstallPlanMutations(state.capability) || state.installedSource === undefined)
-    return {
-      selectable: false,
-      reason: "This host needs durable update operations and a verified installed source.",
-    };
+    return joinBlocked(
+      "status_stale",
+      "info",
+      observation.message ??
+        "Update status is stale. Check the connection, then choose Refresh now.",
+    );
+  if (!supportsInstallPlanMutations(state.capability))
+    return joinBlocked(
+      "missing_operations_capability",
+      "capability",
+      "This build doesn't support coordinated plan updates yet. Update it directly first.",
+    );
+  if (state.installedSource === undefined)
+    return joinBlocked(
+      "missing_installed_source",
+      "capability",
+      "This build has no verified installed source commit, so it can't join a source-matched plan.",
+    );
   if (state.environmentId === undefined)
-    return { selectable: false, reason: "This host has no verified environment identity." };
+    return joinBlocked(
+      "missing_environment_id",
+      "capability",
+      "This host has no verified environment identity.",
+    );
   if (fleetStatus === undefined)
-    return { selectable: false, reason: "Waiting for fleet enrollment status." };
-  if (hostIdentityChanged(state.environmentId, state, fleetStatus))
-    return { selectable: false, reason: "The host identity changed." };
+    return options?.fleetStatusState === "failed"
+      ? joinBlocked(
+          "enrollment_read_failed",
+          "info",
+          "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
+        )
+      : joinBlocked(
+          "enrollment_pending",
+          "info",
+          "Device is online; still checking how it receives updates. Choose Refresh now if this doesn't clear.",
+        );
+  if (hostIdentityChanged(state.environmentId, state, fleetStatus)) return joinIdentityChanged();
   const enrollment = fleetStatus?.enrollment;
   if (enrollment?.enabled) {
     if (fleetStatus?.planDirectiveProtocol !== 1)
-      return { selectable: false, reason: "This enrolled host needs plan directive support." };
+      return joinBlocked(
+        "missing_directive_support",
+        "capability",
+        "This enrolled host needs plan directive support from a newer build.",
+      );
     return {
       selectable: true,
       route: "follower-operations",
@@ -434,8 +526,72 @@ export function selectability(
   }
   // A follower policy without fresh enrollment evidence cannot be treated as a manual host.
   if (state.policy !== undefined)
-    return { selectable: false, reason: "Waiting for this following host's enrollment status." };
+    return joinBlocked(
+      "following_enrollment_pending",
+      "info",
+      "Waiting for this following host's enrollment status. Choose Refresh now.",
+    );
   return { selectable: true, route: "operations" };
+}
+
+export function evaluateDeviceJoinability(
+  device: (InstallPlanDeviceObservation & { readonly environmentId: EnvironmentId }) | undefined,
+  options?: {
+    readonly locked?: boolean;
+    readonly recoveryHeld?: boolean;
+    readonly recoveryMessage?: string | undefined;
+  },
+): InstallPlanSelectability {
+  if (options?.locked)
+    return joinBlocked(
+      "locked_active_work",
+      "unresolved_work",
+      "Unresolved update work is still active. Open device details for recovery options.",
+    );
+  if (options?.recoveryHeld)
+    return joinBlocked(
+      "recovery_history_required",
+      "unresolved_work",
+      options.recoveryMessage ?? "Review this device in Recovery history first.",
+    );
+  if (device === undefined)
+    return joinBlocked(
+      "no_device_status",
+      "info",
+      "Waiting for update status from this device. Choose Refresh now to check.",
+    );
+  const { observation, fleetStatus, fleetStatusState } = device;
+  if (observation.freshness !== "fresh" || observation.state === null)
+    return selectability(observation, fleetStatus, { fleetStatusState });
+
+  const access = device.sessionAccess ?? (device.canOperate ? "granted" : "scope_missing");
+  switch (access) {
+    case "checking":
+      return joinBlocked(
+        "session_checking",
+        "info",
+        "Checking your permission to update this device. This refreshes automatically.",
+      );
+    case "check_failed":
+      return joinBlocked(
+        "session_check_failed",
+        "info",
+        "Couldn't verify your permission to update this device. Choose Refresh now.",
+      );
+    case "signed_out":
+      return joinBlocked(
+        "session_signed_out",
+        "permission",
+        "Sign in to this device's session before installing updates.",
+      );
+  }
+  if (access === "scope_missing" || !device.canOperate)
+    return joinBlocked("permission_denied", "permission", "This session cannot change updates.");
+
+  const evaluation = selectability(observation, fleetStatus, { fleetStatusState });
+  return evaluation.selectable && observation.state.environmentId !== device.environmentId
+    ? joinIdentityChanged()
+    : evaluation;
 }
 
 export function startPlan(input: {

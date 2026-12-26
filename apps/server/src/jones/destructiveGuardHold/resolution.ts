@@ -2,7 +2,7 @@ import type {
   DestructiveGuardHold,
   DestructiveGuardHoldDecision,
   DestructiveGuardHoldResolution,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 
 export type ResolutionPlan =
   | { readonly ok: true; readonly decision: DestructiveGuardHoldDecision }

@@ -1,9 +1,15 @@
-import { DISPATCHER_SLOT_VERSION, INSTALL_STATUS_TOOL } from "@t3tools/contracts";
-import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts/jones/dispatcher";
+import { INSTALL_STATUS_TOOL } from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
+import type {
+  LinkedSendReceiptInput,
+  LinkedSendReceiptResult,
+} from "@t3tools/contracts/jones/linkedSendReceipt";
 import {
-  type EnvironmentId,
-  type LinkedSendReceiptInput,
-  type LinkedSendReceiptResult,
+  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
+  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
+} from "@t3tools/contracts/jones/remoteTaskObservation";
+import {
   OrchestratorMcpFailure,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -14,9 +20,10 @@ import {
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
-  REMOTE_TASK_NAMED_SETTLEMENT_VERSION,
-  REMOTE_TASK_SEND_SETTLEMENT_VERSION,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
+import * as OwnerSelectedSettle from "../jones/settlementOrigins/ownerSelectedSettle.ts";
+import { changesGateScript, requireLinkedGateScripts } from "../jones/scheduledTasks/gateScript.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -25,14 +32,19 @@ import * as Tool from "effect/ai/Tool";
 
 import { assertNotLinked } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { readCaller, validateThreadWaitTimeoutMs } from "../mcp/threadAccess.ts";
+import {
+  MAX_WAIT_TIMEOUT_MS as THREAD_WAIT_LIMIT_MS,
+  readCaller,
+  validateThreadWaitTimeoutMs,
+} from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 // Match local waits: return before MCP client timeouts and T3 Connect's ~100 s idle drop.
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 const MAX_WAIT_TIMEOUT_MS = 60 * 60 * 1_000;
-const FORWARDED_WAIT_CHUNK_MS = 45_000;
+/** The longest wait sent in one call. A caller that polls should ask for this much per round. */
+export const FORWARDED_WAIT_CHUNK_MS = THREAD_WAIT_LIMIT_MS;
 
 type Scope = McpInvocationContext.McpInvocationScope;
 
@@ -84,7 +96,12 @@ export class PeerForwarding extends Context.Service<
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
-      options?: { readonly namedSettlementOnly: true; readonly expectedGeneration?: string },
+      options?: {
+        readonly namedSettlementOnly?: true;
+        readonly expectedGeneration?: string;
+        /** Upstream: the peer wakes the wait when its pending-question set no longer matches. */
+        readonly questionCursor?: string;
+      },
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
@@ -188,6 +205,11 @@ const make = Effect.gen(function* () {
         {},
         true,
         generation,
+        undefined,
+        undefined,
+        undefined,
+        // Followers ask before every wait, and a peer's features change only when it restarts.
+        true,
       );
       if (
         input.remoteTaskSend !== undefined &&
@@ -233,6 +255,9 @@ const make = Effect.gen(function* () {
         },
         true,
         generation,
+        undefined,
+        undefined,
+        options?.questionCursor,
       );
       remaining -= chunk;
       if (!result.timedOut || remaining <= 0) return result;
@@ -281,27 +306,52 @@ const make = Effect.gen(function* () {
         options?.handoffFingerprintInput,
         tool.name === INSTALL_STATUS_TOOL ? false : options?.recordLinkMetadata,
       );
+    const peerCapabilities = (reuseForSession?: true) =>
+      forward<OrchestratorMcpCapabilitiesResult>(
+        scope,
+        "orchestrator_capabilities",
+        OrchestratorMcpCapabilitiesInput,
+        OrchestratorMcpCapabilitiesResult,
+        environmentId,
+        {},
+        true,
+        options?.expectedGeneration,
+        undefined,
+        undefined,
+        undefined,
+        reuseForSession,
+      );
+    // Treat session-cached capabilities as a positive fast-path only: if a required feature is
+    // missing, re-probe live so a peer upgrade/restart on the same link generation cannot deadlock.
+    const requirePeerCapability = (
+      check: (
+        capabilities: OrchestratorMcpCapabilitiesResult,
+      ) => Effect.Effect<void, OrchestratorMcpFailure>,
+    ) =>
+      peerCapabilities(true).pipe(
+        Effect.flatMap((capabilities) =>
+          check(capabilities).pipe(
+            Effect.catchIf(
+              (failure) => failure.code === "capability_denied",
+              () => peerCapabilities().pipe(Effect.flatMap(check)),
+            ),
+          ),
+        ),
+      );
+    const requireGateScripts = changesGateScript(tool.name, params)
+      ? requirePeerCapability(requireLinkedGateScripts)
+      : Effect.void;
     const requireDispatcher =
       tool.name === "t3_dispatcher_get" || tool.name === "t3_dispatcher_rotate"
-        ? forward<OrchestratorMcpCapabilitiesResult>(
-            scope,
-            "orchestrator_capabilities",
-            OrchestratorMcpCapabilitiesInput,
-            OrchestratorMcpCapabilitiesResult,
-            environmentId,
-            {},
-            true,
-          ).pipe(
-            Effect.flatMap(({ features }) =>
-              features.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION
-                ? Effect.void
-                : Effect.fail(
-                    new OrchestratorMcpFailure({
-                      code: "capability_denied",
-                      message: "This linked environment does not support Dispatcher slots.",
-                    }),
-                  ),
-            ),
+        ? requirePeerCapability(({ features }) =>
+            features.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION
+              ? Effect.void
+              : Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "capability_denied",
+                    message: "This linked environment does not support Dispatcher slots.",
+                  }),
+                ),
           )
         : Effect.void;
     const newest = newestPage(tool.name, params);
@@ -318,9 +368,12 @@ const make = Effect.gen(function* () {
           ),
         ) as Effect.Effect<Tool.Success<typeof tool>, OrchestratorMcpFailure>)
       : newest === undefined
-        ? forwardTool(params)
+        ? OwnerSelectedSettle.forwardOwnerSelected(tool.name, params, forwardTool)
         : readNewestOrRetry(forwardTool, newest, params);
-    const checked = Effect.andThen(requireDispatcher, forwarded);
+    const checked = requireDispatcher.pipe(
+      Effect.andThen(requireGateScripts),
+      Effect.andThen(forwarded),
+    );
     return options?.existingTask === true ? checked : Effect.andThen(requireEnabled, checked);
   });
 

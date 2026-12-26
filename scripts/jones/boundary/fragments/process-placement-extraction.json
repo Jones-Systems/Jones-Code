@@ -41,7 +41,7 @@
       "to": "apps/server/src/jones/processPlacement/processPlacementSpawner.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/processPlacement/scopedCommand.ts"
     }
   ]

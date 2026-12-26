@@ -3,11 +3,8 @@ import { act, render } from "../../../test/render";
 import { type ComponentProps } from "react";
 import { describe, expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ProviderOptionDescriptor,
-} from "@t3tools/contracts";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { ComposerQuickControls } from "./ComposerQuickControls";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { describeComposerEffort } from "../../components/chat/ComposerModelEffort";

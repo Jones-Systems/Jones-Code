@@ -3,6 +3,7 @@
 import { isCleanEndpoint } from "./clientEndpoint.ts";
 import { profileError } from "./deploymentProfile.ts";
 import * as Identity from "./identity.ts";
+import type { ExpansionProject } from "./projects.ts";
 
 /** Worker environment variable (deployment input) holding the allowed `workflow_ref` claims. */
 export const workflowRefsKey = "ALLOWED_WRITER_WORKFLOW_REFS";
@@ -11,6 +12,8 @@ export interface WriterPolicy {
   readonly repositoryId: string;
   readonly repositoryOwnerId: string;
   readonly branch: string;
+  readonly endpoint?: string;
+  readonly visibility?: "public" | "private";
   /** Exact `workflow_ref` claims of the workflows that may publish shared main-branch entries. */
   readonly workflowRefs: readonly string[];
 }
@@ -63,7 +66,27 @@ export function scopeMatchesPolicy(scope: PinnedScope, policy: WriterPolicy) {
     scope.repository_id === policy.repositoryId &&
     scope.repository_owner_id === policy.repositoryOwnerId &&
     scope.branch === policy.branch &&
-    isCleanEndpoint(scope.endpoint) &&
+    (policy.endpoint === undefined
+      ? isCleanEndpoint(scope.endpoint)
+      : scope.endpoint === policy.endpoint) &&
     scope.pull_requests === 0
   );
+}
+
+export function projectWriterPolicy(project: ExpansionProject): WriterPolicy {
+  return {
+    repositoryId: String(project.repositoryId),
+    repositoryOwnerId: String(project.repositoryOwnerId),
+    branch: project.branch,
+    workflowRefs: project.allowedWriterWorkflowRefs,
+    endpoint: project.endpoint,
+    visibility: project.visibility,
+  };
+}
+
+export function scopeMatchesProject(
+  scope: PinnedScope & { readonly scope_id: string },
+  project: ExpansionProject,
+) {
+  return scope.scope_id === project.slug && scopeMatchesPolicy(scope, projectWriterPolicy(project));
 }

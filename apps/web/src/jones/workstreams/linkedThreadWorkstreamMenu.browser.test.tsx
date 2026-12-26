@@ -6,9 +6,10 @@ import {
   type PersonalWorkstreamsController,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
-import { expect, it, vi } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
@@ -16,6 +17,11 @@ import { MarkdownThreadLink } from "../../components/chat/MarkdownThreadLink";
 import { ToastProvider } from "../../components/ui/toast";
 import { dismissContextMenu } from "../../contextMenuFallback";
 import { appAtomRegistry as registry } from "../../rpc/atomRegistry";
+import {
+  PersonalWorkstreamsNotifications,
+  reconcilePersonalConditions,
+  showPersonalFailure,
+} from "./personalNotifications";
 
 const fixture = vi.hoisted(() => ({
   sourceId: "source",
@@ -94,6 +100,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
   useEnvironmentIdentities: () => [
     { environmentId: EnvironmentId.make(fixture.targetId), label: "Destination" },
   ],
+  useEnvironmentSaved: (environmentId) => environmentId === fixture.targetId,
 }));
 vi.mock("../../state/orchestration", () => ({
   orchestrationEnvironment: {
@@ -158,4 +165,42 @@ it("assigns and unassigns the exact linked thread without navigating to it", asy
   } finally {
     fixture.canOperate = true;
   }
+});
+
+it("opens the settings a failure notice names without reloading the app", async () => {
+  // A page load would end this test, so stop it and count it.
+  const pageLoad = vi.fn((event: Event) => event.preventDefault());
+  const navigation = (window as unknown as { readonly navigation: EventTarget }).navigation;
+  navigation.addEventListener("navigate", pageLoad);
+  onTestFinished(() => navigation.removeEventListener("navigate", pageLoad));
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <ToastProvider>
+        <PersonalWorkstreamsNotifications />
+      </ToastProvider>
+    </RegistryContext>,
+  );
+
+  showPersonalFailure({
+    action: "assign",
+    reason: "offline",
+    environmentId: target,
+    dedupeKey: "assign:offline",
+  });
+  await page.getByRole("button", { name: "Open Connections" }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/settings/connections"),
+  );
+
+  reconcilePersonalConditions({
+    ...initialState,
+    environments: [
+      { environmentId: source, status: "sync_failed", confirmed: false, workstreamCount: 0 },
+    ],
+  });
+  await page.getByRole("button", { name: "Open Workstreams settings" }).click();
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe("/settings/jones-code"),
+  );
+  expect(pageLoad).not.toHaveBeenCalled();
 });

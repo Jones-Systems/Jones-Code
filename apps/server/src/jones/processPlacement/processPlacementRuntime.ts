@@ -1,7 +1,7 @@
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as AgentScopeLive from "../../process/agentScope.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import { readProcessPlacementBinding } from "./processPlacement.ts";

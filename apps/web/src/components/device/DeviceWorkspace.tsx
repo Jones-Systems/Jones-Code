@@ -1,13 +1,15 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
+
 import * as Schema from "effect/Schema";
-import type { DeviceHostSummary, DeviceSummary, EnvironmentId } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DeviceHostSummary, DeviceSummary } from "@t3tools/contracts/device";
+import { useMessages, useGT } from "gt-react";
 import { useRef, useState } from "react";
 import {
   captureDeviceScreenshot,
   DeviceScreenshotError,
 } from "@t3tools/client-runtime/device/screenshot";
+import { SimulatorVideoSize } from "~/jones/device/SimulatorVideoSize";
 import { refreshDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
 import { DeviceControlsRail } from "./DeviceControlsRail";
 import { DeviceStreamView } from "./DeviceStreamView";
@@ -29,6 +31,7 @@ export function DeviceWorkspace(props: {
   onClose: () => void;
   onPowerOff: () => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [axOverlay, setAxOverlay] = useState(false);
@@ -124,6 +127,15 @@ export function DeviceWorkspace(props: {
           access={access}
           axOverlay={axOverlay}
           onAxOverlayChange={setAxOverlay}
+          videoSize={
+            access && props.device.platform === "ios" && props.hostKind !== "simlock" ? (
+              <SimulatorVideoSize
+                environmentId={props.environmentId}
+                access={access}
+                deviceId={props.device.id}
+              />
+            ) : null
+          }
           onClose={() => setToolsOpen(false)}
           className="absolute inset-y-0 right-0 z-10 w-full max-w-72 border-l shadow-lg @[700px]:static @[700px]:w-72 @[700px]:shrink-0 @[700px]:shadow-none"
         />

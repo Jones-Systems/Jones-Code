@@ -1,15 +1,12 @@
+import type { MessageId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type IngressChannel,
   type IngressProvenance,
   type IngressTrustTier,
-  type MessageId,
   type MessageOrigin,
   type MessageOriginsEvent,
-  type RunId,
-  type RuntimeRequestId,
-  type ThreadId,
   isTaintedIngressTrustTier,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/ingressProvenance";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -21,6 +18,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
+import { readSlot } from "../dispatcher/slotStore.ts";
 import { type IngressPrincipal, effectiveIngressProvenance } from "./principal.ts";
 import * as Store from "./store.ts";
 
@@ -86,6 +84,8 @@ export class IngressProvenanceService extends Context.Service<
     readonly readMessageOrigin: (
       messageId: MessageId,
     ) => Effect.Effect<MessageOrigin | undefined, IngressProvenanceError>;
+    /** The thread bound as this environment's primary Dispatcher, or `null` when unbound. */
+    readonly readBoundDispatcherThreadId: Effect.Effect<ThreadId | null, IngressProvenanceError>;
     /** Public message origin labels recorded for a thread, keyed by message ID. */
     readonly listMessageOrigins: (
       threadId: ThreadId,
@@ -111,6 +111,10 @@ export class IngressProvenanceService extends Context.Service<
       threadId: ThreadId,
       requestId: RuntimeRequestId,
     ) => Effect.Effect<ResolvedRunLineage | undefined, IngressProvenanceError>;
+    /** `lineageForRun(...)?.channel` for many runs in one statement; a clean run has no entry. */
+    readonly channelsForRuns: (
+      runIds: ReadonlyArray<RunId>,
+    ) => Effect.Effect<ReadonlyMap<RunId, IngressChannel>, IngressProvenanceError>;
     /** Hands a tainted run's root lineage to a run it started or steered. Clean runs write nothing. */
     readonly propagate: (
       input: PropagateLineageInput,
@@ -275,6 +279,14 @@ const make = Effect.gen(function* () {
     return runId === null ? undefined : yield* lineageForRun(threadId, runId);
   });
 
+  const channelsForRuns = Effect.fn("IngressProvenanceService.channelsForRuns")(
+    function* (runIds: ReadonlyArray<RunId>) {
+      return yield* Store.readRunChannels(runIds, scheduledTaskSeedKey(""));
+    },
+    withSql,
+    Effect.mapError(storageError),
+  );
+
   const propagate = Effect.fn("IngressProvenanceService.propagate")(
     function* (input: PropagateLineageInput) {
       if (!isTaintedIngressTrustTier(input.from.trustTier)) return;
@@ -317,15 +329,23 @@ const make = Effect.gen(function* () {
     Effect.mapError(storageError),
   );
 
+  const readBoundDispatcherThreadId = readSlot().pipe(
+    Effect.map((slot) => slot.binding?.threadId ?? null),
+    withSql,
+    Effect.mapError(storageError),
+  );
+
   return IngressProvenanceService.of({
     recordQueueIngress,
     recordMessageIngress,
     readMessageOrigin,
+    readBoundDispatcherThreadId,
     listMessageOrigins,
     subscribeMessageOrigins,
     lineageForRun,
     currentRun,
     lineageForRequest,
+    channelsForRuns,
     propagate,
     seedScheduledTask,
   });

@@ -1,9 +1,6 @@
-import {
-  CommandId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2Subagent,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -85,8 +82,13 @@ export const resolveDelegateCommandId = Effect.fn("jones.mcp.resolveDelegateComm
   if (input.clientRequestId === undefined) return input.primary;
   if (Option.isSome(yield* threads.getCommandReceipt(input.primary))) return input.primary;
   const { subagents } = yield* threads.getThreadRecords(input.parentThreadId, ["subagents"]);
-  return (
-    findLegacyDelegateCommandId(subagents, input.parentThreadId, input.clientRequestId) ??
-    input.primary
+  const legacy = findLegacyDelegateCommandId(
+    subagents,
+    input.parentThreadId,
+    input.clientRequestId,
   );
+  if (legacy === undefined) return input.primary;
+  // A recorded legacy task without its receipt is not a new request.
+  if (Option.isNone(yield* threads.getCommandReceipt(legacy))) return yield* unreadable();
+  return legacy;
 }, Effect.mapError(unreadable));

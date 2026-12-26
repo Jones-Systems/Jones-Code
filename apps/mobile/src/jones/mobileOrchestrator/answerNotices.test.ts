@@ -1,4 +1,10 @@
-import { EnvironmentId, MessageId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -296,6 +302,33 @@ describe("dispatcher answer notices", () => {
       ]);
     },
   );
+
+  it("reads a loaded answer again only after it changed", () => {
+    let reads = 0;
+    const loaded: Message = {
+      ...reply,
+      get text() {
+        reads += 1;
+        return reply.text;
+      },
+    };
+    const records = reconcileAnswerRecords([], dispatcher, project([original, loaded]));
+    expect(records).toContainEqual(expect.objectContaining({ ...scope, kind: "answer", markdown }));
+    reads = 0;
+    // Each piece of a streamed reply is a new projection around the same loaded messages.
+    for (const text of ["Look", "Looking", "Looking at it"]) {
+      const streamed = { ...wakeReply, text, streaming: true };
+      expect(
+        reconcileAnswerRecords(records, dispatcher, project([original, loaded, streamed])),
+      ).toBe(records);
+    }
+    expect(reads).toBe(0);
+
+    const corrected = { ...reply, text: reply.text.replace("passed", "failed") };
+    expect(reconcileAnswerRecords([], dispatcher, project([original, corrected]))).toContainEqual(
+      expect.objectContaining({ ...scope, markdown: markdown.replace("passed", "failed") }),
+    );
+  });
 
   it("keeps scoped records separate and a dismissal defeats replay after restart", () => {
     const records = reconcileAnswerRecords([], dispatcher, project([original, reply]));

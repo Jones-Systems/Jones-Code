@@ -11,18 +11,17 @@ import {
   EventId,
   MessageId,
   NodeId,
-  type OrchestrationV2DomainEvent,
-  ProviderDriverKind,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   CheckpointScopeId,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -39,7 +38,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
-import { resolveCodexRollbackTurnCount } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { resolveCodexRollbackTurnCount } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as CheckpointService from "../../orchestration-v2/CheckpointService.ts";
 import * as CheckpointRollbackService from "../../orchestration-v2/CheckpointRollbackService.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -52,7 +51,7 @@ import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimePolicy from "../../orchestration-v2/RuntimePolicy.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
@@ -117,15 +116,12 @@ it.effect.each(["waiting"])(
           }),
           layerIdAllocator,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            // Restore safety reads every thread's scope and live-session folders at once; none exist here.
+            getCheckpointScopeCwds: () => Effect.succeed(new Map()),
+            getLiveSessionCwds: () => Effect.succeed(new Map()),
             getThread,
             getCheckpointRollbackContext,
-            getShellSnapshot: () =>
-              Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 0,
-                threads: [],
-                archivedThreads: [],
-              }),
+            getRestoreIsolationThreads: () => Effect.succeed({ threads: [], peers: [] }),
           }),
           Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ open }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: resolveRuntimePolicy }),
@@ -273,7 +269,7 @@ it.effect.each([
           Layer.mock(GitWorkflow.GitWorkflowService)({
             pruneWorktrees: (input) =>
               Effect.sync(() => {
-                assert.deepEqual(input, { cwd: workspaceRoot });
+                assert.deepEqual(input, { cwd: workspaceRoot, path: worktreePath, branch });
                 calls.push("prune");
               }),
             createWorktree: (input) =>
@@ -312,25 +308,25 @@ it.effect.each([
           }),
           layerIdAllocator,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            // Restore safety reads every thread's scope and live-session folders at once; none exist here.
+            getCheckpointScopeCwds: () => Effect.succeed(new Map()),
+            getLiveSessionCwds: () => Effect.succeed(new Map()),
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
-            getShellSnapshot: () =>
-              Effect.succeed({
-                schemaVersion: 1,
-                snapshotSequence: 0,
-                threads: shared
-                  ? [
-                      {
-                        id: ThreadId.make("rollback-worktree-sharer"),
-                        projectId,
-                        worktreePath,
-                        deletedAt: null,
-                        lineage: {},
-                      },
-                    ]
-                  : [],
-                archivedThreads: [],
-              } as never),
+            getRestoreIsolationThreads: () => {
+              const sharers = shared
+                ? [
+                    {
+                      id: ThreadId.make("rollback-worktree-sharer"),
+                      projectId,
+                      worktreePath,
+                      deletedAt: null,
+                      lineage: {},
+                    },
+                  ]
+                : [];
+              return Effect.succeed({ threads: sharers, peers: sharers } as never);
+            },
             getCheckpointContext: () => Effect.succeed({ checkpointScopes: [] } as never),
             getThreadProviderContext: () => Effect.succeed({ providerSessions: [] } as never),
           }),
@@ -553,15 +549,12 @@ it.effect.each([{ restoreFiles: true, status: "ready" }])(
             }),
             layerIdAllocator,
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              // Restore safety reads every thread's scope and live-session folders at once; none exist here.
+              getCheckpointScopeCwds: () => Effect.succeed(new Map()),
+              getLiveSessionCwds: () => Effect.succeed(new Map()),
               getThread: () => Effect.succeed(projection.thread),
               getCheckpointRollbackContext: () => Effect.succeed(projection),
-              getShellSnapshot: () =>
-                Effect.succeed({
-                  schemaVersion: 1,
-                  snapshotSequence: 0,
-                  threads: [],
-                  archivedThreads: [],
-                }),
+              getRestoreIsolationThreads: () => Effect.succeed({ threads: [], peers: [] }),
             }),
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
               open: () =>
@@ -935,7 +928,7 @@ const seedRollbackHistory = Effect.fnUntraced(function* (
               ),
               Effect.andThen(afterOpen),
               Effect.as({
-                rollbackThread: (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
+                rollbackThread: (input: ProviderAdapter.ProviderAdapterRollbackThreadInput) =>
                   Effect.gen(function* () {
                     rollbackCounts.push(yield* resolveCodexRollbackTurnCount(input));
                     return { providerThread: input.providerThread };

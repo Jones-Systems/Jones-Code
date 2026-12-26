@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import {
-  AuthSessionId,
-  type EnvironmentSessionPrincipalShape,
-  type ThreadRegistryThread,
-} from "@t3tools/contracts";
+import { AuthSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import type { ThreadRegistryThread } from "@t3tools/contracts/threadRegistry";
 import * as Effect from "effect/Effect";
-import { makeVoiceReviewNativeReadPort } from "./native.ts";
+import { makeVoiceReviewNativeReadPort, makeVoiceReviewScopedNativeReadPort } from "./native.ts";
 import type { VoiceReviewPersonalMembership } from "./bridge.ts";
 
 const principal: EnvironmentSessionPrincipalShape = {
@@ -90,5 +88,93 @@ describe("voice personal membership read adapter", () => {
       readIdentities: () => projection,
     });
     expect(await port.read(principal, [identity])).toEqual([]);
+  });
+});
+
+describe("voice scoped batch personal membership read adapter", () => {
+  const binding = {
+    registry_host: "native-host",
+    registry_environment: "native-environment",
+  };
+
+  it("requires read scope before touching local batch state", async () => {
+    const readThreads = vi.fn(() =>
+      Effect.succeed(new Map([[ThreadId.make("native-thread"), membership]])),
+    );
+    const port = makeVoiceReviewScopedNativeReadPort({
+      binding,
+      environmentId: "native-environment",
+      readThreads,
+    });
+    await expect(
+      port.resolvePage({ ...principal, scopes: new Set() }, [thread(key)], 50),
+    ).rejects.toThrow();
+    expect(readThreads).not.toHaveBeenCalled();
+    const resolved = await port.resolvePage(principal, [thread(key)], 50);
+    expect(readThreads).toHaveBeenCalledExactlyOnceWith([ThreadId.make("native-thread")]);
+    expect(resolved.memberships).toEqual([membership]);
+  });
+
+  it("extracts only canonical binding-matched keys and ignores broker registration claims", async () => {
+    const readThreads = vi.fn((ids: readonly ThreadId[]) =>
+      Effect.succeed(
+        new Map(ids.map((id) => [id, id === ThreadId.make("native-thread") ? membership : null])),
+      ),
+    );
+    const port = makeVoiceReviewScopedNativeReadPort({
+      binding,
+      environmentId: "native-environment",
+      readThreads,
+    });
+    const forged = {
+      ...thread('["other-host","native-environment","native-thread"]'),
+      registration: { thread_id: "native-thread", environment: "native-environment" },
+    };
+    const nonCanonical = thread('[ "native-host", "native-environment", "spaced" ]');
+    const emptyId = thread('["native-host","native-environment",""]');
+    const unassignedKey = '["native-host","native-environment","unassigned"]';
+    const resolved = await port.resolvePage(
+      principal,
+      [thread(key), forged, nonCanonical, emptyId, thread(unassignedKey), thread(key)],
+      50,
+    );
+    expect(readThreads).toHaveBeenCalledExactlyOnceWith([
+      ThreadId.make("native-thread"),
+      ThreadId.make("unassigned"),
+    ]);
+    expect(Array.from(resolved.identities.keys())).toEqual([key, unassignedKey]);
+    expect(resolved.memberships).toEqual([membership]);
+  });
+
+  it("rejects pages exceeding the limit or returning unrequested or mismatched memberships", async () => {
+    const readThreads = vi.fn(() =>
+      Effect.succeed(new Map([[ThreadId.make("other-thread"), membership]])),
+    );
+    const port = makeVoiceReviewScopedNativeReadPort({
+      binding,
+      environmentId: "native-environment",
+      readThreads,
+    });
+    const secondKey = '["native-host","native-environment","second-thread"]';
+    await expect(
+      port.resolvePage(principal, [thread(key), thread(secondKey)], 1),
+    ).rejects.toThrow();
+    expect(readThreads).not.toHaveBeenCalled();
+
+    // Unrequested DB thread ID is rejected.
+    await expect(port.resolvePage(principal, [thread(key)], 50)).rejects.toThrow();
+
+    // Mismatched membership identity is rejected.
+    const mismatched = makeVoiceReviewScopedNativeReadPort({
+      binding,
+      environmentId: "native-environment",
+      readThreads: () =>
+        Effect.succeed(
+          new Map([
+            [ThreadId.make("native-thread"), { ...membership, environment_id: "other-env" }],
+          ]),
+        ),
+    });
+    await expect(mismatched.resolvePage(principal, [thread(key)], 50)).rejects.toThrow();
   });
 });

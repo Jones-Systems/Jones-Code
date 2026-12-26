@@ -1,8 +1,15 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import "~/index.css";
+import { EnvironmentId, NodeId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import { makeThreadFixture } from "../../test-fixtures";
-import { childInputNowItem as childInputBannerItem } from "./ThreadActivityBanners";
+import {
+  backgroundWorkNowItems,
+  childInputNowItem as childInputBannerItem,
+} from "./ThreadActivityBanners";
+import { ThreadNow } from "./ThreadNow";
 
 it("opens each remote child's owning environment from its title and question or approval action", async () => {
   const question = makeThreadFixture({
@@ -68,4 +75,66 @@ it("keeps a child approval visible while its parent awaits an answer", async () 
     { router: false },
   );
   await expect.element(screen.getByRole("button", { name: "Open approval" })).toBeVisible();
+});
+
+it("says a task sent to another computer still waits to be matched there", async () => {
+  const itemId = TurnItemId.make("unmatched-item");
+  const at = DateTime.makeUnsafe("2026-12-20T00:00:00Z");
+  await using screen = await render(
+    <ThreadNow
+      attention={null}
+      goal={null}
+      work={
+        backgroundWorkNowItems({
+          environmentId: EnvironmentId.make("mac"),
+          threadId: ThreadId.make("parent"),
+          locale: undefined,
+          tasks: [
+            {
+              taskId: "unmatched-task",
+              nativeItemId: itemId,
+              kind: "subagent",
+              description: "Run the full suite",
+              awaitingRemoteMatch: true,
+            },
+          ],
+          turnItems: [
+            {
+              id: itemId,
+              threadId: ThreadId.make("parent"),
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "waiting",
+              title: "Run the full suite",
+              startedAt: at,
+              completedAt: null,
+              updatedAt: at,
+              type: "subagent",
+              subagentId: NodeId.make("unmatched-task"),
+              origin: "app_owned",
+              driver: ProviderDriverKind.make("remote"),
+              providerInstanceId: ProviderInstanceId.make("remote"),
+              childThreadId: null,
+              prompt: "",
+              progress: "Remote launch reconciliation in Boat is on hold.",
+              result: null,
+            },
+          ],
+          stopDisabled: false,
+          stopping: false,
+          onStop: async () => undefined,
+          onOpenThread: () => undefined,
+        }).background
+      }
+    />,
+  );
+  // The line cuts off its end at phone width, so the reason comes first.
+  await expect
+    .element(screen.getByText("Waiting to be matched with another computer Run the full suite"))
+    .toBeVisible();
 });

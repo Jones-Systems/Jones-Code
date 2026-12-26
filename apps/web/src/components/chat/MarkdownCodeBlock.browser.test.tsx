@@ -1,10 +1,11 @@
+import { Suspense } from "react";
 import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
 import "../../index.css";
 
 import { ensureClientSettingsHydrated } from "../../hooks/useSettings";
-import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
+import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./MarkdownCodeBlock";
 
 it("copies a fenced command without the fence's closing newline", async () => {
   await ensureClientSettingsHydrated();
@@ -25,4 +26,20 @@ it("copies a fenced command without the fence's closing newline", async () => {
   using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
   await screen.getByRole("button", { name: "Copy code" }).click();
   await vi.waitFor(() => expect(write).toHaveBeenCalledWith("sudo pacman -S patchelf"));
+});
+
+it("keeps line breaks and completed lines' DOM while streaming", async () => {
+  const block = (code: string) => (
+    <Suspense>
+      <SuspenseShikiCodeBlock language="ts" code={code} themeName="pierre-light" isStreaming />
+    </Suspense>
+  );
+  await using screen = await render(block("const a = 1;\nconst b = 2;"), { router: false });
+  const code = () => screen.container.querySelector(".chat-markdown-shiki code");
+  await vi.waitFor(() => expect(code()?.textContent).toBe("const a = 1;\nconst b = 2;"));
+  const firstLine = code()?.querySelector(".line");
+
+  await screen.rerender(block("const a = 1;\nconst b = 2;\nconst c = 3;"));
+  expect(code()?.textContent).toBe("const a = 1;\nconst b = 2;\nconst c = 3;");
+  expect(code()?.querySelector(".line")).toBe(firstLine);
 });

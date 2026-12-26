@@ -9,33 +9,35 @@ import {
 import { canonicalJson as stable, PRUNE_BATCH_SIZE } from "../remoteDelegation/shared.ts";
 /* oxlint-disable effecttsgo/node-builtin-import -- hashes and IDs bind durable receiving intents. */
 import * as NodeCrypto from "node:crypto";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import {
-  OrchestratorMcpFailure,
-  AuthOrchestrationOperateScope,
-  CommandId,
-  ProjectId,
-  ThreadId,
   RemoteAdmissionReceiverPolicy,
   publicRemoteAdmission,
   type RemoteAdmissionPublicStatus,
   type RemoteAdmissionRecord,
-  type RemoteAdmissionPolicyUpdate,
-  type RemoteAdmissionDecision,
-  type RemoteAdmissionSnapshot,
-  type EnvironmentSessionPrincipalShape,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmission";
+import type {
+  RemoteAdmissionPolicyUpdate,
+  RemoteAdmissionDecision,
+  RemoteAdmissionSnapshot,
+} from "@t3tools/contracts/jones/remoteAdmissionHttp";
+import {
+  type RemoteAdmissionAccessBinding,
+  type RemoteAdmissionReviewDecision,
+  RemoteAdmissionLaunchResult,
+} from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
-import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as DateTime from "effect/DateTime";
 import * as ServerSettings from "../../serverSettings.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
-import type {
-  RemoteAdmissionAccessBinding,
-  RemoteAdmissionReviewDecision,
-} from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -51,7 +53,6 @@ import {
 } from "../remoteDelegation/LaunchFences.ts";
 import { classifyLaunchEvidence, recoveryNamespaceIdentities } from "./LaunchRecovery.ts";
 import { classifyNonLaunchDispatch, reconcileDispatchOutcome } from "./DispatchOutcome.ts";
-import { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { isRemoteAdmissionOwner } from "./owner.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import { resolveRemoteEvaluationModel } from "../../textGeneration/jones/remoteEvaluationModel.ts";
@@ -85,6 +86,7 @@ export class RemoteAdmissionIntake extends Context.Service<
     ) => Effect.Effect<unknown, OrchestratorMcpFailure>;
     readonly attention: () => Effect.Effect<{ readonly count: number }, RemoteAdmissionIntakeError>;
     readonly snapshot: () => Effect.Effect<RemoteAdmissionSnapshot, RemoteAdmissionIntakeError>;
+    readonly screeningEnabled: () => Effect.Effect<boolean, RemoteAdmissionIntakeError>;
     readonly updatePolicy: (
       input: RemoteAdmissionPolicyUpdate,
     ) => Effect.Effect<RemoteAdmissionSnapshot, RemoteAdmissionIntakeError>;
@@ -111,14 +113,15 @@ const StoredResult = Schema.Struct({
   launchResult: Schema.optionalKey(RemoteAdmissionLaunchResult),
 });
 const decodeStoredResult = Schema.decodeUnknownEffect(Schema.fromJsonString(StoredResult));
-// An admission whose handler never recorded a result: the request fiber was cut off or the
-// server stopped mid-handler. Whether the handler's effect happened is unknown, so the
-// admission is closed with this unknown outcome and never automatically replayed.
-const interruptedFailure = () =>
+// A lost response cannot establish whether the handler took effect. Preserve uncertainty
+// for receipt reconciliation without allowing another invocation of the same command.
+const interruptedFailure = (operation: string) =>
   new OrchestratorMcpFailure({
     code: "orchestration_error",
     message:
-      "The receiving environment stopped before this request finished, so it may or may not have taken effect. Check that environment before submitting a new request.",
+      operation === "t3_thread_send"
+        ? "The receiving environment could not confirm this message. It may or may not have taken effect. Recheck the original request there before sending again."
+        : "The receiving environment stopped before this request finished, so it may or may not have taken effect. Check that environment before submitting a new request.",
   });
 const dispatchCommandId = (admissionId: string) => `admission:${admissionId}`;
 const linkedQuestion = (operation: string, params: Params, invocation: Invocation) =>
@@ -214,6 +217,11 @@ const pinOriginTitle = (invocation: Invocation, previous: RemoteAdmissionRecord)
     },
   };
 };
+const outdatedReasons = new Set(
+  (["target configuration", "screening settings"] as const).map(
+    (changed) => new RemoteAdmission.RemoteAdmissionOutdated({ changed }).message,
+  ),
+);
 const pending = (record: RemoteAdmissionRecord) =>
   new OrchestratorMcpFailure({
     code:
@@ -222,7 +230,9 @@ const pending = (record: RemoteAdmissionRecord) =>
         : "remote_admission_pending",
     message:
       record.status === "denied"
-        ? "The receiving environment refused this request."
+        ? record.reason !== null && outdatedReasons.has(record.reason)
+          ? record.reason
+          : "The receiving environment refused this request."
         : record.status === "cancelled"
           ? "The remote request was withdrawn."
           : "This request needs input from the receiving owner.",
@@ -234,7 +244,12 @@ const decodeRemoteAdmissionReceiverPolicyJson = Schema.decodeEffect(
 );
 const decodeOrchestratorMcpFailure = Schema.decodeUnknownEffect(OrchestratorMcpFailure);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
-const isSenderUnauthorized = Schema.is(RemoteAdmission.RemoteAdmissionSenderUnauthorized);
+const isRefusal = Schema.is(
+  Schema.Union([
+    RemoteAdmission.RemoteAdmissionSenderUnauthorized,
+    RemoteAdmission.RemoteAdmissionOutdated,
+  ]),
+);
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -332,9 +347,7 @@ const make = Effect.gen(function* () {
       currentPolicy: yield* policy(),
     };
   });
-  // Admissions this process claimed for dispatch. A handler that dies in this process leaves
-  // its claim visible to the sender and owner, as before. A `dispatching` row outside this set
-  // was claimed by an earlier process, so its handler cannot still be running.
+  // Keep live claims out of recovery until the result commits or the send is quarantined.
   const tracker = yield* Effect.serviceOption(ReceiverClaimTracker);
   const claimedHere = Option.isSome(tracker) ? tracker.value : new Set<string>();
   const entering = new Set<string>();
@@ -384,7 +397,11 @@ const make = Effect.gen(function* () {
             : null;
         const saved =
           answered === null
-            ? { ok: false, value: interruptedFailure(), ...(launchResult ? { launchResult } : {}) }
+            ? {
+                ok: false,
+                value: interruptedFailure(record.envelope.operation),
+                ...(launchResult ? { launchResult } : {}),
+              }
             : { ok: true, value: answered };
         const inserted = yield* sql`INSERT OR IGNORE INTO jones_remote_admission_results
           (admission_id, result_json) VALUES (${record.id}, ${encodeJson(saved)}) RETURNING admission_id`;
@@ -414,9 +431,8 @@ const make = Effect.gen(function* () {
     const { params, invocation, target } = unpack(record);
     const resolveTarget = targets.get(record.envelope.operation);
     if (!resolveTarget || stable(yield* resolveTarget(params, invocation)) !== stable(target)) {
-      return yield* new OrchestratorMcpFailure({
-        code: "request_conflict",
-        message: "The receiving target configuration changed. Submit a new request.",
+      return yield* new RemoteAdmission.RemoteAdmissionOutdated({
+        changed: "target configuration",
       });
     }
   });
@@ -434,11 +450,11 @@ const make = Effect.gen(function* () {
     }
     const handler = handlers.get(record.envelope.operation);
     if (!handler) return yield* pending(record);
-    const { params, invocation } = unpack(record);
+    const { invocation } = unpack(record);
     if (invocation.client)
       yield* assertUnfenced(invocation.client.sessionId, record.idempotencyKey);
     const commandId = dispatchCommandId(record.id);
-    const claim = yield* withSettings(() =>
+    const acquire = withSettings(() =>
       sql.withTransaction(
         Effect.gen(function* () {
           const hasAttempt =
@@ -471,8 +487,14 @@ const make = Effect.gen(function* () {
             currentPolicy: record.envelope.receiverPolicy,
             checkCurrentAuthority: (current) =>
               currentAuthority(current).pipe(
+                Effect.filterOrFail(
+                  ({ currentPolicy }) =>
+                    stable(currentPolicy) === stable(current.envelope.receiverPolicy),
+                  () =>
+                    new RemoteAdmission.RemoteAdmissionOutdated({ changed: "screening settings" }),
+                ),
                 Effect.mapError((cause) =>
-                  isSenderUnauthorized(cause)
+                  isRefusal(cause)
                     ? cause
                     : new RemoteAdmission.RemoteAdmissionPersistenceError({ cause }),
                 ),
@@ -494,18 +516,56 @@ const make = Effect.gen(function* () {
           Effect.fail(isOrchestratorMcpFailure(error.cause) ? error.cause : error),
       }),
     );
+    // Install recovery atomically with claiming. A disconnected caller or a defect can
+    // interrupt any step between the durable claim and the terminal transaction.
+    const saved = yield* Effect.acquireUseRelease(
+      acquire,
+      (claim) => runClaim(claim, handler),
+      (claim, exit) => {
+        if (!claim.claimed || Exit.isSuccess(exit)) return Effect.void;
+        return settleInterrupted(claim.record).pipe(
+          Effect.asVoid,
+          Effect.ensuring(Effect.sync(() => claimedHere.delete(record.id))),
+        );
+      },
+    );
+    return yield* deliver(saved);
+  });
+  // Bound the wait, even for an uninterruptible handler. Only the waiter writes the
+  // admission result. Late effects can still be proved by the exact send receipts.
+  const boundedSend = (send: ReturnType<Handler>) =>
+    Effect.acquireUseRelease(
+      send.pipe(Effect.forkIn(serviceScope)),
+      (fiber) =>
+        Fiber.join(fiber).pipe(
+          Effect.timeoutOrElse({
+            duration: "1 minute",
+            orElse: () => Effect.fail(interruptedFailure("t3_thread_send")),
+          }),
+        ),
+      (fiber) => Effect.sync(() => fiber.interruptUnsafe()),
+    );
+  const runClaim = Effect.fn("RemoteAdmissionIntake.runClaim")(function* (
+    claim: { readonly claimed: boolean; readonly record: RemoteAdmissionRecord },
+    handler: Handler,
+  ) {
+    const { record } = claim;
     if (!claim.claimed) {
-      // Claimed by a process that has since stopped: close it with a recorded failure
-      // instead of leaving the sender to retry against `dispatching` forever.
-      if (claim.record.status === "dispatching" && !claimedHere.has(record.id))
-        return yield* deliver(yield* settleInterrupted(claim.record));
-      return yield* pending(claim.record);
+      if (record.status === "dispatching" && !claimedHere.has(record.id))
+        return yield* settleInterrupted(record);
+      return yield* pending(record);
     }
     claimedHere.add(record.id);
+    const { params, invocation } = unpack(record);
+    const commandId = dispatchCommandId(record.id);
     // The linked answer commits proof of this admission with its orchestration receipt.
-    const answerBinding = questionAnswerBinding(claim.record, params, invocation);
-    const outcome = yield* handler(params, invocation).pipe(
+    const answerBinding = questionAnswerBinding(record, params, invocation);
+    const work = handler(params, invocation).pipe(
       Effect.provideService(LinkedQuestionAnswerCommand, answerBinding),
+    );
+    const outcome = yield* (
+      record.envelope.operation === "t3_thread_send" ? boundedSend(work) : work
+    ).pipe(
       Effect.map((value) => ({ ok: true, value })),
       Effect.catchIf(Schema.is(OrchestratorMcpFailure), (error) =>
         Effect.succeed({ ok: false, value: error }),
@@ -524,7 +584,7 @@ const make = Effect.gen(function* () {
       record.envelope.operation === "t3_thread_launch"
         ? Option.isSome(recoveryEvidence)
           ? // The handler has returned. Keep the tracker held until the terminal write commits.
-            yield* recoveryEvidence.value.read(claim.record, { claimClosed: true }).pipe(
+            yield* recoveryEvidence.value.read(record, { claimClosed: true }).pipe(
               Effect.map((raw) => classifyLaunchEvidence(raw).result),
               Effect.orElseSucceed(() => unknownLaunchResult),
             )
@@ -570,7 +630,7 @@ const make = Effect.gen(function* () {
       }),
     );
     claimedHere.delete(record.id);
-    return yield* deliver(outcome);
+    return outcome;
   });
   const dispatch = (record: RemoteAdmissionRecord) =>
     Effect.suspend(() => {
@@ -599,11 +659,10 @@ const make = Effect.gen(function* () {
           else yield* finishClaim(record);
         }).pipe(
           Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Unable to reconcile a remote admission claim.", {
-                  admissionId: row.id,
-                }),
+            Effect.logWarning("Unable to reconcile a remote admission claim.", {
+              admissionId: row.id,
+              cause,
+            }),
           ),
         );
       }
@@ -642,11 +701,10 @@ const make = Effect.gen(function* () {
             )
             .pipe(
               Effect.catchCause((cause) =>
-                Cause.hasInterrupts(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("Unable to reconcile a remote admission outcome.", {
-                      admissionId: row.id,
-                    }),
+                Effect.logWarning("Unable to reconcile a remote admission outcome.", {
+                  admissionId: row.id,
+                  cause,
+                }),
               ),
             );
         }
@@ -991,6 +1049,9 @@ const make = Effect.gen(function* () {
       ),
     ),
     snapshot,
+    screeningEnabled: Effect.fn("RemoteAdmissionIntake.screeningEnabled")(function* () {
+      return (yield* policy()).enabled;
+    }, Effect.mapError(intakeError)),
     attention: Effect.fn("RemoteAdmissionIntake.attention")(() =>
       sql<{
         count: number;
@@ -1073,7 +1134,17 @@ const make = Effect.gen(function* () {
               )
                 return existing;
               if (input.decision === "approve") {
-                const authority = yield* currentAuthority(existing);
+                const authority = yield* currentAuthority(existing).pipe(
+                  Effect.catchTags({
+                    // This request can never run as shown. Close it, so the owner is not left with
+                    // a card that cannot be approved and the sender learns to ask again.
+                    RemoteAdmissionOutdated: (outdated) =>
+                      admissions
+                        .refuse({ ...input, reason: outdated.message })
+                        .pipe(Effect.as({ outdated })),
+                  }),
+                );
+                if ("outdated" in authority) return authority;
                 if (!authority.authorized)
                   return yield* new RemoteAdmission.RemoteAdmissionPolicyChanged({});
                 if (stable(existing.envelope.receiverPolicy) !== stable(authority.currentPolicy))
@@ -1098,6 +1169,7 @@ const make = Effect.gen(function* () {
           ),
         input.decision === "approve",
       );
+      if ("outdated" in committed) return yield* committed.outdated;
       if (committed.status === "approved")
         yield* dispatch(committed).pipe(
           Effect.catch((cause) =>
@@ -1108,14 +1180,16 @@ const make = Effect.gen(function* () {
       return committed;
     }, Effect.mapError(intakeError)),
     resumeApproved: Effect.fn("RemoteAdmissionIntake.resumeApproved")(function* () {
-      // Startup recovery of this receiver's own state, before approved requests resume.
+      // Startup recovery of this receiver's own state, before approved requests resume. Every step
+      // catches any cause, so an interrupt inherited from shared work neither keeps the scan from
+      // starting nor ends it.
       yield* recoverDispatching().pipe(
-        Effect.catch((cause) =>
+        Effect.catchCause((cause) =>
           Effect.logWarning("Unable to close interrupted remote admissions.", { cause }),
         ),
       );
       yield* reconcileDispatchOutcomes().pipe(
-        Effect.catch((cause) =>
+        Effect.catchCause((cause) =>
           Effect.logWarning("Unable to reconcile remote admission outcomes.", { cause }),
         ),
       );
@@ -1126,14 +1200,14 @@ const make = Effect.gen(function* () {
             Effect.andThen(pruneFinished(now)),
           ),
         ),
-        Effect.catch((cause) =>
+        Effect.catchCause((cause) =>
           Effect.logWarning("Unable to prune finished remote admissions.", { cause }),
         ),
       );
       if (!reactorStarted) {
         reactorStarted = true;
         yield* drainApproved.pipe(
-          Effect.catch((cause) =>
+          Effect.catchCause((cause) =>
             Effect.logWarning("Remote admission reactor scan deferred", { cause }),
           ),
           Effect.repeat(Schedule.spaced("1 second")),

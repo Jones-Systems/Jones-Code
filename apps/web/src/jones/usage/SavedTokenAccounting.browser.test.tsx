@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest, type Screen } from "../../../test/render";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   TOKEN_ACCOUNTING_CAVEATS,
   TOKEN_ACCOUNTING_IDENTITY_ALGORITHM,
   TOKEN_ACCOUNTING_PROJECTION_SCHEMA,
@@ -9,14 +9,14 @@ import {
   TokenAccountingReadResult,
   type TokenAccountingMetric,
   type TokenAccountingReport,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/tokenAccounting";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import {
   AVAILABLE_CONNECTION_STATE,
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 

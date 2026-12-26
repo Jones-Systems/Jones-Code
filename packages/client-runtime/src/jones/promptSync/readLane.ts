@@ -110,7 +110,7 @@ export class ReadLane<A> {
   /** Discards reads started before the last idle eviction. */
   private epoch = 0;
   private readonly inFlight: InFlight<A>[] = [];
-  private trailing: Promise<ReadObservation<A>> | null = null;
+  private trailing: PromiseWithResolvers<ReadObservation<A>> | null = null;
   /** A read that {@link ReadLane.refresh} started in the current synchronous turn. */
   private joinable: InFlight<A> | null = null;
   private failures = 0;
@@ -187,23 +187,19 @@ export class ReadLane<A> {
   refresh(): Promise<ReadObservation<A>> {
     const joinable = this.joinable;
     if (joinable !== null && this.inFlight.includes(joinable)) return joinable.outcome;
-    if (this.inFlight.length < MAX_READS_IN_FLIGHT) {
-      const outcome = this.start();
-      const started = this.inFlight.at(-1)!;
-      this.joinable = started;
-      queueMicrotask(() => {
-        if (this.joinable === started) this.joinable = null;
-      });
-      return outcome;
+    if (this.trailing !== null) return this.trailing.promise;
+    if (this.inFlight.length >= MAX_READS_IN_FLIGHT) {
+      this.trailing = Promise.withResolvers<ReadObservation<A>>();
+      this.trailing.promise.catch(noop);
+      return this.trailing.promise;
     }
-    if (this.trailing === null) {
-      const trailing = this.whenSlotFree().then(() => {
-        if (this.trailing === trailing) this.trailing = null;
-        return this.start();
-      });
-      this.trailing = trailing;
-    }
-    return this.trailing;
+    const outcome = this.start();
+    const started = this.inFlight.at(-1)!;
+    this.joinable = started;
+    queueMicrotask(() => {
+      if (this.joinable === started) this.joinable = null;
+    });
+    return outcome;
   }
 
   /** Apply a confirmed change to cached and already-started reads without renewing their age. */
@@ -292,15 +288,15 @@ export class ReadLane<A> {
 
   /** The cadence continues from the newest outcome once no read is running. */
   private continueCadence() {
+    // Claim the slot in the same turn that checks it. A later promise callback could
+    // race another refresh, or restart a read after the lane was dropped.
+    if (this.trailing !== null && this.inFlight.length < MAX_READS_IN_FLIGHT) {
+      const trailing = this.trailing;
+      this.trailing = null;
+      trailing.resolve(this.start());
+      return;
+    }
     if (this.listeners.size > 0 && this.inFlight.length === 0) this.scheduleAfterSettle();
-  }
-
-  /** Resolves once fewer than {@link MAX_READS_IN_FLIGHT} reads run. */
-  private whenSlotFree(): Promise<void> {
-    if (this.inFlight.length < MAX_READS_IN_FLIGHT) return Promise.resolve();
-    return Promise.race(this.inFlight.map(({ outcome }) => outcome.then(noop, noop))).then(() =>
-      this.whenSlotFree(),
-    );
   }
 
   private publish(change: Partial<Pick<ReadLaneSnapshot<A>, "observation" | "failure">>) {
@@ -356,6 +352,7 @@ export class ReadLane<A> {
     this.applied = this.sequence;
     this.failures = 0;
     this.inFlight.length = 0;
+    this.trailing?.reject(new Error("Queued prompt refresh cancelled"));
     this.trailing = null;
     this.joinable = null;
     this.snapshot = {

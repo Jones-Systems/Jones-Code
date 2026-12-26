@@ -6,7 +6,8 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
-import { ServerActivation } from "../../serverActivation.ts";
+import { forkParked, ServerActivation } from "../../serverActivation.ts";
+import { keepRunning } from "./keepRunning.ts";
 import {
   LIVENESS_RECOVERY_CODE,
   RESTART_BACKOFF_CAP_MS,
@@ -341,6 +342,33 @@ describe("ReactorRegistry supervision", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("replaces a hung loop on request without waiting for it, and only while it runs", () =>
+    Effect.gen(function* () {
+      const starts = yield* Ref.make(0);
+      // Neither its replacement nor the closing scope can wait for a run like this one.
+      const loop = Ref.updateAndGet(starts, (n) => n + 1).pipe(
+        Effect.flatMap((n) => (n === 1 ? Effect.uninterruptible(Effect.never) : Effect.never)),
+      );
+      const registry = yield* makeRegistry;
+      const id = ReactorId.make("hung");
+      assert.isFalse(yield* registry.restart(id, "not registered"));
+      yield* registry.fork(spec("hung"), loop);
+      yield* settle;
+      assert.isTrue(yield* registry.restart(id, "no sweep completed"));
+      yield* settle;
+      assert.strictEqual(yield* Ref.get(starts), 2, "restarts without a backoff");
+      assert.deepInclude(yield* healthOf(registry, "hung"), {
+        state: "running",
+        restartCount: 1,
+        lastError: "no sweep completed",
+      });
+
+      yield* registry.fork(spec("process", { restart: "process" }), Effect.never);
+      yield* settle;
+      assert.isFalse(yield* registry.restart(ReactorId.make("process"), "not supervised"));
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("records no failure or restart when the reactor's scope closes", () =>
     Effect.gen(function* () {
       const registry = yield* makeRegistry;
@@ -417,6 +445,48 @@ describe("ReactorRegistry.fork", () => {
           { id: "b", serves: ["delegated_task", "pr_merge"], mode: "event" },
         ],
       );
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("keepRunning", () => {
+  it.effect("runs a loop again after an inherited interrupt, a failure or a plain end", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const ends = [Effect.interrupt, Effect.fail("broken"), Effect.void, Effect.never];
+      let runs = 0;
+      let stopped = 0;
+      yield* keepRunning(
+        "loop",
+        Effect.suspend(() => ends[runs++]!).pipe(
+          Effect.onInterrupt(() => Effect.sync(() => stopped++)),
+        ),
+      ).pipe(Scope.provide(scope));
+      yield* TestClock.adjust("1 minute");
+      assert.strictEqual(runs, ends.length);
+
+      const before = stopped;
+      yield* Scope.close(scope, Exit.void);
+      assert.strictEqual(stopped, before + 1);
+      yield* TestClock.adjust("10 minutes");
+      assert.strictEqual(runs, ends.length);
+    }),
+  );
+
+  it.effect("holds a parked loop until the server activates", () =>
+    Effect.gen(function* () {
+      const activation = yield* Deferred.make<void>();
+      let runs = 0;
+      yield* keepRunning(
+        "parked",
+        Effect.sync(() => runs++).pipe(Effect.andThen(Effect.never)),
+        forkParked,
+      ).pipe(Effect.provideService(ServerActivation, Deferred.await(activation)));
+      yield* TestClock.adjust("1 minute");
+      assert.strictEqual(runs, 0);
+      yield* Deferred.succeed(activation, undefined);
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual(runs, 1);
     }).pipe(Effect.scoped),
   );
 });

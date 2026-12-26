@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, type DesktopUpdateState } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlan,
   JonesInstallPlanCommandReceipt,
@@ -12,7 +14,6 @@ import type {
   JonesOperationReceipt,
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
-import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import {
   advanceInstallPlan,
   startPlan,
@@ -1209,6 +1210,390 @@ describe("bound Install status actions", () => {
         ).rejects.toThrow("changed");
         expect(f.installPlan.mock.calls.map(([request]) => request.type)).toEqual(["read"]);
       } finally {
+        f.unbind();
+      }
+    },
+  );
+
+  it.each(["before click", "during confirmation", "before claim"] as const)(
+    "installs a staged device even when a peer device reports progress %s",
+    async (timing) => {
+      const f = bindFixture();
+      const peerId = EnvironmentId.make("peer-host");
+      const peerOperationId = "77777777-7777-4777-8777-777777777777";
+      const installOperationId = "88888888-8888-4888-8888-888888888888";
+      const stagedHandle = "staged-handle-1";
+      const installedSource = "d".repeat(40);
+      const completedDownload: JonesOperationReceipt = {
+        ...running,
+        phase: "completed",
+        staged: {
+          stagedHandle,
+          sourceSha: source,
+          sourceTree: target.sourceTree,
+          artifactId: 8,
+          createdByOperation: true,
+        },
+      };
+      const peerInput = {
+        operationId: peerOperationId,
+        environmentId: peerId,
+        action: {
+          kind: "install" as const,
+          stagedHandle: "peer-stage",
+          currentVersion: "0.1.1",
+          targetSource: source,
+        },
+        expectedInstalledSource: installedSource,
+        correlation: { planId: plan.planId, deviceKey: peerId },
+      };
+      const peerDevice = {
+        environmentId: peerId,
+        label: "Mini",
+        route: "operations" as const,
+        membership: "selected" as const,
+        addedAt: at,
+        operations: [
+          {
+            operationId: peerOperationId,
+            step: "install" as const,
+            request: { kind: "operation-start" as const, input: peerInput },
+            receipt: {
+              protocol: 1 as const,
+              ...peerInput,
+              phase: "accepted" as const,
+              acceptedAt: at,
+              updatedAt: at,
+            },
+            lease: { claimant: "window:a", reservedAt: at, leaseUntil: grant.leaseUntil },
+          },
+        ],
+      };
+      const targetDevice = {
+        ...f.state.current!.devices[0]!,
+        operations: [
+          { ...f.state.current!.devices[0]!.operations[0]!, receipt: completedDownload },
+        ],
+      };
+      let currentPlan: JonesInstallPlan = {
+        ...f.state.current!,
+        revision: 4,
+        laptop: {
+          ...f.state.current!.laptop,
+          gate: {
+            openedAt: at,
+            basis: "plan-install",
+            transactionId: "tx-1",
+            activeGeneration: "gen-1",
+            activeSource: source,
+            activeTree: target.sourceTree,
+          },
+        },
+        devices: [peerDevice, targetDevice],
+      };
+      const bumpPeerProgress = () => {
+        currentPlan = {
+          ...currentPlan,
+          revision: currentPlan.revision + 1,
+          devices: currentPlan.devices.map((candidate) =>
+            candidate.environmentId !== peerId
+              ? candidate
+              : {
+                  ...candidate,
+                  operations: candidate.operations.map((op) => ({
+                    ...op,
+                    receipt: { ...op.receipt!, phase: "completed" as const },
+                  })),
+                },
+          ),
+        };
+      };
+      const displayedRevision = currentPlan.revision;
+      if (timing === "before click") bumpPeerProgress();
+      let docRevision = 10;
+      const stateFor = (): JonesInstallPlanState => ({
+        ...f.state,
+        documentRevision: ++docRevision,
+        view: { complete: false, recoveryHistory: 1 },
+        current: currentPlan,
+      });
+      const installReceipt = (
+        input: Extract<JonesInstallPlanGrant["request"], { kind: "operation-start" }>["input"],
+      ): JonesOperationReceipt => ({
+        protocol: 1,
+        ...input,
+        phase: "accepted",
+        acceptedAt: at,
+        updatedAt: at,
+      });
+      const claimedRequests: Extract<JonesInstallPlanRequest, { type: "claim" }>[] = [];
+      f.installPlan.mockImplementation(async (request): Promise<JonesInstallPlanResult> => {
+        if (request.type === "claim") {
+          claimedRequests.push(request);
+          if (timing === "before claim") bumpPeerProgress();
+          if (
+            request.expectedRevision !== undefined &&
+            request.expectedRevision !== currentPlan.revision
+          )
+            return {
+              state: stateFor(),
+              refused: { code: "stale-revision", message: "The plan changed." },
+            };
+          const grantedInput = {
+            operationId: installOperationId,
+            environmentId: hostId,
+            expectedInstalledSource: request.expectedInstalledSource!,
+            action: request.action!,
+            correlation: { planId: plan.planId, deviceKey: hostId },
+          };
+          const nextOp = {
+            operationId: installOperationId,
+            step: "install" as const,
+            lease: {
+              claimant: request.claimant,
+              reservedAt: at,
+              leaseUntil: grant.leaseUntil,
+            },
+            ...(request.review === undefined ? {} : { review: request.review }),
+            request: { kind: "operation-start" as const, input: grantedInput },
+          };
+          currentPlan = {
+            ...currentPlan,
+            revision: currentPlan.revision + 1,
+            devices: currentPlan.devices.map((candidate) =>
+              candidate.environmentId !== hostId
+                ? candidate
+                : { ...candidate, operations: [...candidate.operations, nextOp] },
+            ),
+          };
+          return {
+            state: stateFor(),
+            grant: {
+              planId: plan.planId,
+              environmentId: hostId,
+              operationId: installOperationId,
+              step: "install",
+              leaseUntil: grant.leaseUntil,
+              request: { kind: "operation-start", input: grantedInput },
+            },
+          };
+        }
+        if (request.type === "report" && request.evidence.kind === "receipt") {
+          const { receipt } = request.evidence;
+          currentPlan = {
+            ...currentPlan,
+            revision: currentPlan.revision + 1,
+            devices: currentPlan.devices.map((candidate) =>
+              candidate.environmentId !== request.environmentId
+                ? candidate
+                : {
+                    ...candidate,
+                    operations: candidate.operations.map((op) =>
+                      op.operationId === request.operationId ? { ...op, receipt } : op,
+                    ),
+                  },
+            ),
+          };
+        }
+        return { state: stateFor() };
+      });
+      const stagedDevice: InstallStatusDevice = {
+        environmentId: hostId,
+        label: "VPS",
+        canOperate: true,
+        fleetStatus: ordinaryFleet,
+        observation: {
+          freshness: "fresh",
+          state: {
+            ...desktop.jones!,
+            environmentId: hostId,
+            phase: "staged",
+            currentVersion: "0.1.1",
+            stagedHandle,
+            installedSource: {
+              repository: target.repository,
+              sha: installedSource,
+              tree: "c".repeat(40),
+            },
+            provenance: {
+              ...desktop.jones!.provenance!,
+              repository: target.repository,
+              sourceSha: source,
+              sourceTree: target.sourceTree,
+              version: target.version,
+            },
+            capability: { ...desktop.jones!.capability, operations: 1, install: true },
+          },
+        },
+      };
+      const operation = vi.fn<InstallPlanServices["operation"]>(async (_id, command) => {
+        if (command.action !== "operationStart") throw new Error("Unexpected host command.");
+        expect(await command.beforeSend?.()).toBe(true);
+        return installReceipt(command.input);
+      });
+      const unbind = bindInstallPlanServices(
+        {
+          ...f.services,
+          devices: () => [stagedDevice],
+          observe: async () => stagedDevice,
+          operation,
+          confirm: async () => {
+            if (timing === "during confirmation") bumpPeerProgress();
+            return true;
+          },
+        },
+        f.store,
+      );
+      try {
+        await performPanelAction(hostId, "install", {
+          planId: plan.planId,
+          expectedRevision: displayedRevision,
+          operationId: hostOperationId,
+          stagedHandle,
+        });
+        expect(claimedRequests).toHaveLength(1);
+        expect(claimedRequests[0]?.expectedRevision).toBeUndefined();
+        expect(operation).toHaveBeenCalledTimes(1);
+      } finally {
+        unbind();
+        f.unbind();
+      }
+    },
+  );
+
+  it.each(["target device ended", "target device claimed", "plan cancelled"] as const)(
+    "refuses a staged install without claiming when %s during confirmation",
+    async (scenario) => {
+      const f = bindFixture();
+      const stagedHandle = "staged-handle-1";
+      const installedSource = "d".repeat(40);
+      const completedDownload: JonesOperationReceipt = {
+        ...running,
+        phase: "completed",
+        staged: {
+          stagedHandle,
+          sourceSha: source,
+          sourceTree: target.sourceTree,
+          artifactId: 8,
+          createdByOperation: true,
+        },
+      };
+      const targetDevice = {
+        ...f.state.current!.devices[0]!,
+        operations: [
+          { ...f.state.current!.devices[0]!.operations[0]!, receipt: completedDownload },
+        ],
+      };
+      let currentPlan: JonesInstallPlan | null = {
+        ...f.state.current!,
+        revision: 4,
+        devices: [targetDevice],
+      };
+      let docRevision = 10;
+      f.installPlan.mockImplementation(async () => ({
+        state: {
+          ...f.state,
+          documentRevision: ++docRevision,
+          view: { complete: false, recoveryHistory: 1 },
+          current: currentPlan,
+        },
+      }));
+      const stagedDevice: InstallStatusDevice = {
+        environmentId: hostId,
+        label: "VPS",
+        canOperate: true,
+        fleetStatus: ordinaryFleet,
+        observation: {
+          freshness: "fresh",
+          state: {
+            ...desktop.jones!,
+            environmentId: hostId,
+            phase: "staged",
+            currentVersion: "0.1.1",
+            stagedHandle,
+            installedSource: {
+              repository: target.repository,
+              sha: installedSource,
+              tree: "c".repeat(40),
+            },
+            provenance: {
+              ...desktop.jones!.provenance!,
+              repository: target.repository,
+              sourceSha: source,
+              sourceTree: target.sourceTree,
+              version: target.version,
+            },
+            capability: { ...desktop.jones!.capability, operations: 1, install: true },
+          },
+        },
+      };
+      const unbind = bindInstallPlanServices(
+        {
+          ...f.services,
+          devices: () => [stagedDevice],
+          observe: async () => stagedDevice,
+          confirm: async () => {
+            if (scenario === "plan cancelled") currentPlan = null;
+            else if (scenario === "target device claimed")
+              currentPlan = {
+                ...currentPlan!,
+                revision: currentPlan!.revision + 1,
+                devices: [
+                  {
+                    ...targetDevice,
+                    operations: [
+                      ...targetDevice.operations,
+                      {
+                        operationId: earlierOperationId,
+                        step: "install",
+                        lease: {
+                          claimant: "window:other",
+                          reservedAt: at,
+                          leaseUntil: grant.leaseUntil,
+                        },
+                        request: {
+                          kind: "operation-start",
+                          input: {
+                            operationId: earlierOperationId,
+                            environmentId: hostId,
+                            expectedInstalledSource: installedSource,
+                            action: {
+                              kind: "install",
+                              stagedHandle,
+                              currentVersion: "0.1.1",
+                              targetSource: source,
+                            },
+                            correlation: { planId: plan.planId, deviceKey: hostId },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                ],
+              };
+            else
+              currentPlan = {
+                ...currentPlan!,
+                revision: currentPlan!.revision + 1,
+                devices: [{ ...targetDevice, ended: { at } }],
+              };
+            return true;
+          },
+        },
+        f.store,
+      );
+      try {
+        await expect(
+          performPanelAction(hostId, "install", {
+            planId: plan.planId,
+            expectedRevision: 4,
+            operationId: hostOperationId,
+            stagedHandle,
+          }),
+        ).rejects.toThrow("This update plan or attempt changed. Refresh Install status.");
+        expect(f.installPlan.mock.calls.map(([request]) => request.type)).toEqual(["read", "read"]);
+      } finally {
+        unbind();
         f.unbind();
       }
     },

@@ -16,9 +16,11 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { WORK_MODE_INTERVAL_MS, WORK_MODE_SENTINEL } from "@t3tools/shared/jones/workMode";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -50,7 +52,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderAdapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ProviderRuntimeRecovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
@@ -78,7 +80,7 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
 const fixture = workModeFixture();
 const session = fixture.providerSessions[0]!;
 const unexpected = () => Effect.die("Unexpected provider operation in admission test");
-const runtime: ProviderAdapterV2SessionRuntime = {
+const runtime: ProviderAdapterSessionRuntime = {
   instanceId: session.providerInstanceId,
   driver: session.driver,
   providerSessionId: session.id,

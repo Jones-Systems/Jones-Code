@@ -1,7 +1,7 @@
 import * as Context from "effect/Context";
 import * as Fiber from "effect/Fiber";
 import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
-import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts";
+import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

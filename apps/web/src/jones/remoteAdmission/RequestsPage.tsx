@@ -4,13 +4,19 @@ import { LAPTOP_RECEIVER, type RequestsSearch } from "./navigation";
 import { Link } from "@tanstack/react-router";
 import { LaptopIcon, SlidersHorizontalIcon } from "lucide-react";
 import { T } from "gt-react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { WorkspacePageContainer } from "../../components/WorkspacePageContainer";
 import { Button } from "../../components/ui/button";
 import { useEnvironments } from "../../state/environments";
 import { groupAdmissions } from "./presentation";
 import { RequestReviewRow } from "./RequestReviewRow";
-import { actionableAdmissions, admissionBindingKey, requestBlockedReason } from "./store";
+import { ReviewedElsewhere } from "./ReviewedElsewhere";
+import {
+  actionableAdmissions,
+  admissionBindingKey,
+  hasTerminalLoadFailure,
+  requestBlockedReason,
+} from "./store";
 import { useAdmission } from "./useAdmission";
 import { ownerLoadMessage } from "./availability";
 import { UnavailableControl } from "./UnavailableControl";
@@ -111,7 +117,7 @@ function LegacyEnvironmentRequests({
 }) {
   const state = useAdmission(environmentId);
   const { snapshot, store, loadFailed, loadFailure, loading, error } = state;
-  const terminal = loadFailure === "unauthorized" || loadFailure === "unsupported";
+  const terminal = hasTerminalLoadFailure(state);
   const records = snapshot?.pending ?? [];
   // V1 can only recover records present in its bounded owner snapshot.
   const exact =
@@ -131,18 +137,18 @@ function LegacyEnvironmentRequests({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="min-w-0 text-base font-semibold wrap-anywhere">
           {label}{" "}
-          <span className="text-sm font-normal text-muted-foreground">
-            ·{" "}
-            {terminal
-              ? loadFailure === "unauthorized"
-                ? "owner access required"
-                : "unsupported"
-              : snapshot
-                ? `${held} need review${loadFailed || loading ? " (last known)" : ""}`
-                : loadFailed
-                  ? "inaccessible"
-                  : "loading"}
-          </span>
+          {loadFailure === "unauthorized" ? null : (
+            <span className="text-sm font-normal text-muted-foreground">
+              ·{" "}
+              {terminal
+                ? "unsupported"
+                : snapshot
+                  ? `${held} need review${loadFailed || loading ? " (last known)" : ""}`
+                  : loadFailed
+                    ? "inaccessible"
+                    : "loading"}
+            </span>
+          )}
         </h2>
         <UnavailableControl
           label="Refresh"
@@ -166,7 +172,9 @@ function LegacyEnvironmentRequests({
           </Button>
         </UnavailableControl>
       </div>
-      {loadFailed ? (
+      {loadFailure === "unauthorized" ? (
+        <ReviewedElsewhere label={label} />
+      ) : loadFailed ? (
         <p
           role="alert"
           className="rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-sm dark:bg-warning/12"

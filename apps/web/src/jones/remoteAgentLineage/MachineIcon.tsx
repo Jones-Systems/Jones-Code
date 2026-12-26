@@ -1,5 +1,5 @@
 import type { LucideProps } from "lucide-react";
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
 import { resolveMachineIdentity } from "./model";
 

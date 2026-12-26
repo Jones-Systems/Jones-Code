@@ -1,4 +1,5 @@
-import { CommandId, MessageId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { DesignRequestBinding } from "@t3tools/contracts/jones/designRequests";
 import {
   createDesignRequestGateway,
@@ -9,14 +10,15 @@ import {
 } from "@t3tools/client-runtime/jones/design-requests";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { PrimaryEnvironmentHttpClient } from "../../environments/primary/httpClient";
 import { runPrimaryHttp } from "../../lib/runtime";
-import { useThreadShells } from "../../state/entities";
+import { useQuietThreadShell } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
-import { threadEnvironment } from "../../state/threads";
+import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { loadDesignRequestRegistry, type DesignRequestRegistrySnapshot } from "./registry";
@@ -35,6 +37,9 @@ const designRequestThreadCandidates = (
     interactionMode: thread.interactionMode,
   }));
 
+const threadRefsAsRegistryInput = (refs: readonly ScopedThreadRef[]) =>
+  refs.map((ref) => ({ environmentId: ref.environmentId, id: ref.threadId }));
+
 export interface DesignRequestRouter {
   readonly registry: DesignRequestRegistrySnapshot;
   readonly route: DesignRequestResolvedRoute;
@@ -47,14 +52,16 @@ export interface DesignRequestRouter {
  * shipped `startThreadTurn` command. Submit re-reads controller state before dispatching.
  */
 export function useDesignRequestRouter(binding: DesignRequestBinding | null): DesignRequestRouter {
-  const shells = useThreadShells();
+  const atomRegistry = useContext(RegistryContext);
+  // Track thread identity changes via threadRefsAtom so streaming ticks never re-render this route.
+  const threadRefs = useAtomValue(environmentThreadShells.threadRefsAtom);
   const personal = usePersonalWorkstreams();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const startTurn = useOrchestrationCommand(threadEnvironment.startTurn, { reportFailure: false });
   const [revision, setRevision] = useState(0);
   const [now, setNow] = useState(Date.now);
   const threadIdentityKey = JSON.stringify(
-    shells.map((thread) => [thread.environmentId, thread.id]).toSorted(),
+    threadRefs.map((ref) => [ref.environmentId, ref.threadId]).toSorted(),
   );
   const boundWorkstreamId = binding?.workstreamId ?? null;
   const registryKey = JSON.stringify([
@@ -67,13 +74,42 @@ export function useDesignRequestRouter(binding: DesignRequestBinding | null): De
   ]);
   const [observation, setObservation] = useState({ key: registryKey, snapshot: LOADING });
   const registry = observation.key === registryKey ? observation.snapshot : LOADING;
-  const latest = useRef({ shells, primaryEnvironmentId, binding, startTurn, registryKey });
+  const matchingPlacements =
+    binding === null || registry.placements === null
+      ? []
+      : registry.placements.items.filter((item) => item.workstreamId === binding.workstreamId);
+  const candidatePlacement = matchingPlacements.length === 1 ? matchingPlacements[0] : undefined;
+  const targetRef: ScopedThreadRef | null =
+    candidatePlacement !== undefined &&
+    primaryEnvironmentId !== null &&
+    candidatePlacement.environmentId === primaryEnvironmentId
+      ? {
+          environmentId: EnvironmentId.make(candidatePlacement.environmentId),
+          threadId: ThreadId.make(candidatePlacement.threadId),
+        }
+      : null;
+  const targetShell = useQuietThreadShell(targetRef);
+  const latest = useRef({
+    atomRegistry,
+    threadRefs,
+    primaryEnvironmentId,
+    binding,
+    startTurn,
+    registryKey,
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish committed design-request routing inputs to asynchronous gallery submissions.
   useLayoutEffect(() => {
-    latest.current = { shells, primaryEnvironmentId, binding, startTurn, registryKey };
+    latest.current = {
+      atomRegistry,
+      threadRefs,
+      primaryEnvironmentId,
+      binding,
+      startTurn,
+      registryKey,
+    };
   });
   const loadRegistry = useEffectEvent((signal: AbortSignal) =>
-    loadDesignRequestRegistry(shells, signal, boundWorkstreamId),
+    loadDesignRequestRegistry(threadRefsAsRegistryInput(threadRefs), signal, boundWorkstreamId),
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the current design registry and abort its response when its routing identity changes.
@@ -103,7 +139,7 @@ export function useDesignRequestRouter(binding: DesignRequestBinding | null): De
     data: registry.data,
     placements: registry.placements,
     primaryEnvironmentId,
-    threads: designRequestThreadCandidates(shells),
+    threads: targetShell === null ? [] : designRequestThreadCandidates([targetShell]),
     now,
   });
 
@@ -116,20 +152,24 @@ export function useDesignRequestRouter(binding: DesignRequestBinding | null): De
       jonesOrigin: window.location.origin,
       resolveRoute: async () => {
         const current = latest.current;
+        const freshShells = current.atomRegistry.get(environmentThreadShells.threadShellsAtom);
         const snapshot = await loadDesignRequestRegistry(
-          current.shells,
+          freshShells,
           undefined,
           current.binding?.workstreamId ?? null,
         );
         setNow(Date.now());
         setObservation({ key: current.registryKey, snapshot });
+        const latestShells = latest.current.atomRegistry.get(
+          environmentThreadShells.threadShellsAtom,
+        );
         return resolveDesignRequestRoute({
           binding: latest.current.binding,
           registry: snapshot.status,
           data: snapshot.data,
           placements: snapshot.placements,
           primaryEnvironmentId: latest.current.primaryEnvironmentId,
-          threads: designRequestThreadCandidates(latest.current.shells),
+          threads: designRequestThreadCandidates(latestShells),
           now: Date.now(),
         });
       },
@@ -160,9 +200,9 @@ export function useDesignRequestRouter(binding: DesignRequestBinding | null): De
         };
       },
       isReadableThread: (threadId) =>
-        latest.current.shells.some(
-          (thread) =>
-            thread.environmentId === latest.current.primaryEnvironmentId && thread.id === threadId,
+        latest.current.threadRefs.some(
+          (ref) =>
+            ref.environmentId === latest.current.primaryEnvironmentId && ref.threadId === threadId,
         ),
     });
   }, []);

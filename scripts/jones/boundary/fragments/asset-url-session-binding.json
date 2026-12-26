@@ -14,6 +14,10 @@
       "to": "apps/server/src/jones/assets/AssetSessionGrants.ts"
     },
     {
+      "from": "apps/server/src/ws.test.ts",
+      "to": "apps/server/src/jones/assets/AssetSessionGrants.ts"
+    },
+    {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/assets/AssetSessionGrants.ts"
     }

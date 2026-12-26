@@ -1,16 +1,14 @@
 import { describe, expect, it } from "@effect/vitest";
+import { CommandId, EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import {
-  ChatAttachmentId,
-  ComposerContextId,
-  CommandId,
-  EnvironmentId,
-  MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2ThreadLaunchError,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadLaunchInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";

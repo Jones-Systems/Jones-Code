@@ -1,17 +1,14 @@
+import { CommandId, EventId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   THREAD_SELF_CONFIGURATION_APPLICATION,
-  CommandId,
-  EventId,
-  MessageId,
   type LiveCodexServiceTierInput,
   type LiveCodexServiceTierResult,
-  type ThreadId,
-  type OrchestrationV2DomainEvent,
   ThreadSelfConfigurationInput,
   type ThreadSelfConfigurationResult,
   type ThreadConfigurationEvidence,
   type ThreadExecutionPrecondition,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadSelfConfiguration";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { makeOwnerSelectionStore } from "./ownerSelectionStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

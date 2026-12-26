@@ -1,4 +1,4 @@
-import type { DestructiveGuardHold } from "@t3tools/contracts";
+import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 
 const GUARD_RESULT_KIND = "jones.destructive-guard-result/v1";
 

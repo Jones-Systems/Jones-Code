@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import {
@@ -6,22 +7,23 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
-  type ModelSelection,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2TurnItem,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2ServerCommand,
+  OrchestrationV2Subagent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
 import * as DateTime from "effect/DateTime";
@@ -39,7 +41,8 @@ import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Locks from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Switch from "../../orchestration-v2/ProviderSwitchService.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { countSqlReads } from "../testing/SqlReads.testkit.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import type {
   RecordedAppThread,
   RecordedLifecycleEvent,
@@ -108,6 +111,8 @@ const registry = Registry.ProviderRegistry.of({
   runtimeModeLimits: () => Effect.succeed([]),
   invalidateModelCaches: () => Effect.void,
   refreshModelCatalog: Effect.void,
+  preloadAdapter: () => Effect.void,
+  rescanWorkspace: () => Effect.void,
   prepareUpdate: () => Effect.void,
   applySecretAndRefresh: () => Effect.die("unused"),
   refreshInstance: () => Effect.succeed(catalog),
@@ -126,7 +131,7 @@ const adapters = Adapters.ProviderAdapterRegistryV2.of({
       driver,
       continuationKey: "shared-history",
       enabled: true,
-      capabilities: CodexProviderCapabilitiesV2,
+      capabilities: CodexProviderCapabilities,
     }),
 });
 const transitions = Switch.ProviderSwitchServiceV2.of({
@@ -494,7 +499,7 @@ const nativeChild = Effect.fn("CodexFailover.test.nativeChild")(function* (
     lastRunOrdinal: null,
     pendingBackgroundTasks: [],
   };
-  // Use the same child-thread materializer and links as CodexAdapterV2.
+  // Use the same child-thread materializer and links as CodexAdapter.
   const thread = makeSubagentChildThread({
     parentThread,
     childThreadId,
@@ -1364,6 +1369,43 @@ it.effect("native ownership cycles are finite and never qualify a source as quie
     yield* ctx.service.afterChildWorkSettled(child.thread.id);
     assert.equal((yield* ctx.store.getEvidence(providerTurnId))?.state, "deferred");
     assert.lengthOf(ctx.dispatched, 0);
+  }).pipe(Effect.provide(testLayer)),
+);
+
+// Every finished step of every thread asks for its owners, so the parent's task list must not matter.
+it.effect("a finished step reads the same few rows however many tasks its parent has", () =>
+  Effect.gen(function* () {
+    const ctx = yield* makeService();
+    const child = yield* nativeChild(ctx, "child");
+    const lineage = yield* Lineage.make();
+    const reads = Effect.fnUntraced(function* () {
+      assert.deepEqual(yield* lineage.settleThreadIds(child.thread.id), [
+        child.thread.id,
+        threadId,
+      ]);
+      return {
+        parent: yield* countSqlReads(lineage.settleThreadIds(threadId)),
+        child: yield* countSqlReads(lineage.settleThreadIds(child.thread.id)),
+      };
+    });
+    const few = yield* reads();
+    yield* ctx.sink.write({
+      events: Array.from({ length: 40 }, (_, index) => ({
+        id: EventId.make(`sibling:${index}`),
+        type: "subagent.updated" as const,
+        threadId,
+        occurredAt: ctx.now,
+        payload: {
+          ...child.task,
+          id: NodeId.make(`node:sibling:${index}`),
+          childThreadId: null,
+          providerThreadId: null,
+        },
+      })),
+    });
+    const many = yield* reads();
+    assert.deepEqual(many, few);
+    assert.deepEqual(many.parent, { statements: 1, rows: 1 });
   }).pipe(Effect.provide(testLayer)),
 );
 

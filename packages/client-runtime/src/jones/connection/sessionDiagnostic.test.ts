@@ -1,12 +1,9 @@
-import {
-  AuthStandardClientScopes,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ServerConfig,
-  WsSubscribeServerConfigRpc,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { RelayAuthInvalidError, RelayEnvironmentConnectScope } from "@t3tools/contracts/relay";
+import { WsSubscribeServerConfigRpc, WS_METHODS } from "@t3tools/contracts/rpc";
+import { ServerConfig } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -19,11 +16,12 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Socket from "effect/socket/Socket";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as Authorization from "../../authorization/service.ts";
 import * as TokenStore from "../../authorization/tokenStore.ts";
 import * as Connectivity from "../../connection/connectivity.ts";
+import type { ConnectionCredential } from "../../connection/catalog.ts";
 import * as ConnectionCredentialStore from "../../connection/credentialStore.ts";
 import { connectionDiagnosisText, presentConnectionDiagnosis } from "../../connection/diagnosis.ts";
 import * as Driver from "../../connection/driver.ts";
@@ -264,10 +262,20 @@ const harness = Effect.fn("ConnectDiagnosticTest.harness")(function* (scenario: 
       );
     },
   });
-  const credentials = ConnectionCredentialStore.layerMemory();
+  // A store that lives only as long as its layer (upstream removed layerMemory from production).
+  const stored = new Map<string, ConnectionCredential>();
+  const credentials = Layer.succeed(
+    ConnectionCredentialStore.ConnectionCredentialStore,
+    ConnectionCredentialStore.make({
+      get: (connectionId) => Effect.sync(() => Option.fromNullishOr(stored.get(connectionId))),
+      put: (connectionId, credential) =>
+        Effect.sync(() => void stored.set(connectionId, credential)),
+      remove: (connectionId) => Effect.sync(() => void stored.delete(connectionId)),
+    }),
+  );
   // Keep the authorization service's renewal scope alive for the whole test.
   const authorizationContext = yield* Layer.build(
-    Authorization.layer.pipe(
+    Authorization.layerWithOptions().pipe(
       Layer.provide(
         Layer.mergeAll(
           httpLayer,

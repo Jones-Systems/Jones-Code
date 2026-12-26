@@ -1,11 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DISPATCHER_SLOT_VERSION,
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
   type DispatcherSlotState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/dispatcher";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 

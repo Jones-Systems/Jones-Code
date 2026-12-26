@@ -12,13 +12,15 @@ import {
 } from "@t3tools/client-runtime/jones/attention-notifications";
 import { useEffect, useId, useSyncExternalStore } from "react";
 
+import { readLocalAnswerDraft } from "./answerDraftBridge";
+
 let answerDrafts: AnswerDraftStore | null = null;
 let dismissed: DismissedNotificationsStore | null = null;
 let focusScope: AttentionFocusScope | null = null;
 
 /** The window's answer drafts, mirrored to the same app's other windows. */
 export function getAnswerDraftStore(): AnswerDraftStore {
-  return (answerDrafts ??= createAnswerDraftStore());
+  return (answerDrafts ??= createAnswerDraftStore({ readLocalDraft: readLocalAnswerDraft }));
 }
 
 /** Requests hidden from the notification stack; the requests themselves stay pending. */

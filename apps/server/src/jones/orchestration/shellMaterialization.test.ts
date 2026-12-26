@@ -1,15 +1,12 @@
 import { describe, assert, it } from "@effect/vitest";
-import {
-  EventId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2ThreadShell,
-  RunId,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ShellStreamItem,
-} from "@t3tools/contracts";
+import { EventId, ProjectId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2StoredEvent,
+  OrchestrationV2ThreadShell,
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ShellStreamItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Cause from "effect/Cause";

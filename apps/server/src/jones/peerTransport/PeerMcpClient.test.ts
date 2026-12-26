@@ -1,10 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
-import {
-  EnvironmentId,
-  INSTALL_STATUS_TOOL,
-  ThreadId,
-  type LinkedRequestContext,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { INSTALL_STATUS_TOOL } from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
+import type { LinkedRequestContext } from "@t3tools/contracts/jones/remoteAdmission";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -990,6 +987,55 @@ it.effect.each([
     Effect.provide(fixture((body) => respond(body.id), { linkLayer: recordingLinks(outcomes) })),
   );
 });
+
+const optionalAnswer = {
+  ...input,
+  success: Schema.Struct({
+    count: Schema.Number,
+    limits: Schema.optional(Schema.Struct({ used: Schema.optional(Schema.Number) })),
+    note: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+};
+
+it.effect.each([
+  { name: "structured", result: (value: unknown) => ({ content: [], structuredContent: value }) },
+  { name: "text", result: (value: unknown) => ({ content: content(value) }) },
+])("reads null as a missing optional field in a $name answer", ({ result }) => {
+  const outcomes: Array<{ generation: string; error: string | null }> = [];
+  const answers = [
+    { count: 1, limits: null, note: null },
+    { count: 2, limits: { used: null } },
+    { count: 3 },
+  ];
+  return Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const first = yield* client.call(optionalAnswer);
+    expect(first.limits).toBeUndefined();
+    // A field that may really be null keeps its null.
+    expect(first.note).toBeNull();
+    expect((yield* client.call(optionalAnswer)).limits?.used).toBeUndefined();
+    expect(yield* client.call(optionalAnswer)).toEqual({ count: 3 });
+    expect(outcomes.map(({ error }) => error)).toEqual([null, null, null]);
+  }).pipe(
+    Effect.provide(
+      fixture((body) => answer(body.id, result(answers.shift())), {
+        linkLayer: recordingLinks(outcomes),
+      }),
+    ),
+  );
+});
+
+it.effect("still refuses null for a required field", () =>
+  Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const failure = yield* client.call(optionalAnswer).pipe(Effect.flip);
+    expect(failure.message).toContain("did not match this version");
+  }).pipe(
+    Effect.provide(
+      fixture((body) => answer(body.id, { content: [], structuredContent: { count: null } })),
+    ),
+  ),
+);
 
 it.effect("clears an earlier failure after a refused call, then after a success", () => {
   const outcomes: Array<{ generation: string; error: string | null }> = [];

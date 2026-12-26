@@ -1,4 +1,4 @@
-import type { HostStatus, HostStatusSnapshot } from "@t3tools/contracts";
+import type { HostStatus, HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
 export { fetchHostStatus } from "./jones/hostStatus/state";
 
 export const HOST_STATUS_NAMES = {
@@ -9,7 +9,9 @@ export const HOST_STATUS_NAMES = {
 } as const;
 export const HOST_STATUS_IDS = ["vps", "test", "mini", "home"] as const;
 
-const HOST_STATUS_MAX_AGE_MS = 30_000;
+const HOST_STATUS_POLL_INTERVAL_MS = 10_000;
+const HOST_STATUS_FAILURE_RETRY_DELAYS_MS = [2_000, 4_000, HOST_STATUS_POLL_INTERVAL_MS] as const;
+const HOST_STATUS_MAX_AGE_MS = 90_000;
 const HOST_STATUS_MAX_FUTURE_SKEW_MS = 5_000;
 // oxlint-disable-next-line t3code/no-em-dash-copy -- Owner-approved missing-reading symbol, not prose punctuation.
 const UNAVAILABLE_READING = "—";
@@ -41,6 +43,11 @@ function utilizationHealth(percent: number): MetricHealth {
         : "healthy";
 }
 
+// Demand above the core count is expected on busy hosts, so CPU turns red only past double.
+function cpuLoadHealth(shownPercent: number): MetricHealth {
+  return shownPercent > 200 ? "critical" : shownPercent > 100 ? "warning" : "healthy";
+}
+
 function storageFreeHealth(
   id: HostStatus["id"],
   availableStorageBytes: number | undefined,
@@ -70,13 +77,20 @@ function worstHealth(base: MetricHealth, ...others: ReadonlyArray<HostMetricHeal
   return worst;
 }
 
-function freshHostStatus(host: HostStatus, now: number): HostStatus {
+function freshHostStatus(host: HostStatus, now: number, refreshFailed = false): HostStatus {
   if (host.status === "unavailable") return host;
   const age = now - Date.parse(host.sampledAt);
   return !Number.isFinite(age) ||
     age < -HOST_STATUS_MAX_FUTURE_SKEW_MS ||
     age >= HOST_STATUS_MAX_AGE_MS
-    ? { id: host.id, status: "unavailable", reason: "stale" }
+    ? refreshFailed
+      ? {
+          id: host.id,
+          status: "unavailable",
+          reason: "upstream_unavailable",
+          diagnostic: "upstream_failure",
+        }
+      : { id: host.id, status: "unavailable", reason: "stale" }
     : host;
 }
 
@@ -121,13 +135,15 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
   const roundedDemand = cpuDemandPercent === undefined ? undefined : Math.round(cpuDemandPercent);
   const overloadedDemand =
     cpuDemandPercent !== undefined && roundedDemand !== undefined && roundedDemand > 100;
-  const cpuHealth = utilizationHealth(overloadedDemand ? cpuDemandPercent : host.cpuUsagePercent);
   const storageHealth = storageFreeHealth(
     host.id,
     host.availableStorageBytes,
     host.totalStorageBytes,
   );
-  const cpu = `${overloadedDemand ? roundedDemand : roundedBusy}%`;
+  const shownCpuPercent = overloadedDemand ? roundedDemand : roundedBusy;
+  // From the rounded number, so the color never disagrees with the reading.
+  const cpuHealth = cpuLoadHealth(shownCpuPercent);
+  const cpu = `${shownCpuPercent}%`;
   const availableMemoryBytes = host.availableMemoryBytes;
   const formatGB = (bytes: number) => `${Number((bytes / 1024 ** 3).toFixed(1))} GB`;
   const coreUnit = host.logicalCpuCount === 1 ? "core" : "cores";
@@ -200,6 +216,13 @@ export function hostStatusMetrics(sample: HostStatus | undefined) {
 export interface HostStatusCache {
   snapshot: HostStatusSnapshot | null;
   settledAt: number;
+  consecutiveFailures?: number;
+  lastRefreshFailed?: boolean;
+}
+
+export interface ObserveHostStatusOptions {
+  readonly wakeEvents?: Pick<EventTarget, "addEventListener" | "removeEventListener"> | null;
+  readonly registerRefresh?: (refreshNow: () => void) => void;
 }
 
 export function observeHostStatus(
@@ -207,6 +230,7 @@ export function observeHostStatus(
   receive: (snapshot: HostStatusSnapshot | null) => void,
   request: (signal: AbortSignal) => Promise<HostStatusSnapshot>,
   cache: HostStatusCache = { snapshot: null, settledAt: -Infinity },
+  options?: ObserveHostStatusOptions,
 ) {
   let disposed = false;
   let pending = false;
@@ -217,6 +241,16 @@ export function observeHostStatus(
     clearTimeout(expiryTimer);
     expiryTimer = undefined;
   };
+  const nextRetryDelayMs = () => {
+    const failures = cache.consecutiveFailures ?? 0;
+    if (failures <= 0) return HOST_STATUS_POLL_INTERVAL_MS;
+    return HOST_STATUS_FAILURE_RETRY_DELAYS_MS[
+      Math.min(failures - 1, HOST_STATUS_FAILURE_RETRY_DELAYS_MS.length - 1)
+    ]!;
+  };
+  const needsImmediateRecovery = () =>
+    Boolean(cache.lastRefreshFailed) ||
+    (cache.snapshot !== null && cache.snapshot.hosts.some((host) => host.status === "unavailable"));
   const publish = (snapshot: HostStatusSnapshot | null) => {
     clearExpiry();
     if (snapshot === null) {
@@ -225,7 +259,8 @@ export function observeHostStatus(
       return;
     }
     const now = Date.now();
-    const hosts = snapshot.hosts.map((host) => freshHostStatus(host, now));
+    const refreshFailed = Boolean(cache.lastRefreshFailed);
+    const hosts = snapshot.hosts.map((host) => freshHostStatus(host, now, refreshFailed));
     cache.snapshot = { ...snapshot, hosts };
     receive(cache.snapshot);
     const deadlines = hosts.flatMap((host) =>
@@ -240,10 +275,14 @@ export function observeHostStatus(
       );
     }
   };
-  const schedule = () => {
+  const schedule = (immediate = false) => {
     clearTimeout(pollTimer);
     if (disposed || pending || visibility.visibilityState !== "visible") return;
-    const delay = cache.settledAt + 10_000 - Date.now();
+    if (immediate) {
+      void refresh();
+      return;
+    }
+    const delay = cache.settledAt + nextRetryDelayMs() - Date.now();
     if (delay <= 0) void refresh();
     else pollTimer = setTimeout(() => void refresh(), delay);
   };
@@ -254,11 +293,15 @@ export function observeHostStatus(
       const snapshot = await request(abort.signal);
       if (!disposed) {
         cache.settledAt = Date.now();
+        cache.consecutiveFailures = 0;
+        cache.lastRefreshFailed = false;
         publish(snapshot);
       }
     } catch {
       if (!disposed) {
         cache.settledAt = Date.now();
+        cache.consecutiveFailures = (cache.consecutiveFailures ?? 0) + 1;
+        cache.lastRefreshFailed = true;
         publish(cache.snapshot);
       }
     } finally {
@@ -268,9 +311,22 @@ export function observeHostStatus(
   };
   const onVisibility = () => {
     publish(cache.snapshot);
-    schedule();
+    schedule(visibility.visibilityState === "visible" && needsImmediateRecovery());
   };
+  const onWake = () => {
+    if (disposed || visibility.visibilityState !== "visible") return;
+    publish(cache.snapshot);
+    schedule(needsImmediateRecovery());
+  };
+  const wakeEvents = options?.wakeEvents;
   visibility.addEventListener("visibilitychange", onVisibility);
+  wakeEvents?.addEventListener("focus", onWake);
+  wakeEvents?.addEventListener("online", onWake);
+  options?.registerRefresh?.(() => {
+    if (disposed || visibility.visibilityState !== "visible") return;
+    publish(cache.snapshot);
+    schedule(true);
+  });
   publish(cache.snapshot);
   schedule();
   return () => {
@@ -278,6 +334,8 @@ export function observeHostStatus(
     clearTimeout(pollTimer);
     clearExpiry();
     visibility.removeEventListener("visibilitychange", onVisibility);
+    wakeEvents?.removeEventListener("focus", onWake);
+    wakeEvents?.removeEventListener("online", onWake);
     abort.abort();
   };
 }

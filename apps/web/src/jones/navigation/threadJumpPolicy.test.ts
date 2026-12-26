@@ -2,7 +2,7 @@ import {
   STATIC_KEYBINDING_COMMANDS,
   THREAD_JUMP_KEYBINDING_COMMANDS,
   type KeybindingCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/keybindings";
 import {
   compileResolvedKeybindingsConfig,
   DEFAULT_KEYBINDINGS,
@@ -10,7 +10,7 @@ import {
 } from "@t3tools/shared/keybindings";
 import { describe, expect, it } from "vite-plus/test";
 
-import { isThreadNavigationShortcut } from "../../keybindings";
+import { isThreadNavigationShortcut, resolveShortcutCommand } from "../../keybindings";
 import { searchSettings } from "../../components/settings/settingsSearch";
 import {
   SIDEBAR_THREAD_JUMP_ENABLED,
@@ -22,6 +22,18 @@ import {
 describe("threadJumpPolicy", () => {
   it("disables sidebar thread jump shortcuts and hints in Jones Code", () => {
     expect(SIDEBAR_THREAD_JUMP_ENABLED).toBe(false);
+  });
+
+  it("rejects all numbered thread jumps during ordinary desktop shortcut resolution", () => {
+    for (const key of "123456789") {
+      expect(
+        resolveShortcutCommand(
+          { key, metaKey: true, ctrlKey: false, shiftKey: false, altKey: false },
+          DEFAULT_RESOLVED_KEYBINDINGS,
+          { platform: "MacIntel", context: { isDesktop: true } },
+        ),
+      ).toBeNull();
+    }
   });
 
   it("identifies only thread.jump.* commands", () => {

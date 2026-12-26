@@ -8,13 +8,9 @@ import * as NodeChildProcess from "node:child_process";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqlite from "@t3tools/shared/nodeSqliteClient";
-import {
-  EnvironmentId,
-  GitCommandError,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -347,19 +343,19 @@ it.effect.each([
           );
         if (legacy) {
           assert.equal(
-            (yield* worktree.handoff(scope, input).pipe(Effect.flip)).code,
+            (yield* worktree.handoff(scope, input, null).pipe(Effect.flip)).code,
             "operation_failed",
           );
           assert.equal((yield* policy.readHandoff(threadId))?.phase, "checkout_created");
           assert.deepEqual(binds, [original]);
           const conflict = yield* worktree
-            .handoff(scope, { ...input, clientRequestId: "changed" })
+            .handoff(scope, { ...input, clientRequestId: "changed" }, null)
             .pipe(Effect.flip);
           assert.equal(conflict.code, "invalid_request");
           assert.equal(created, 1);
           if (scenario === "checkout-drift") {
             git(checkout, "commit", "--allow-empty", "-qm", "unexpected");
-            const drift = yield* worktree.handoff(scope, input).pipe(Effect.flip);
+            const drift = yield* worktree.handoff(scope, input, null).pipe(Effect.flip);
             assert.include(drift.message, "handoff_unknown");
             assert.deepEqual(binds, [original]);
             assert.equal(setupCount, 0);
@@ -368,7 +364,7 @@ it.effect.each([
           }
           if (scenario === "other-rejection") {
             assert.include(
-              (yield* worktree.handoff(scope, input).pipe(Effect.flip)).message,
+              (yield* worktree.handoff(scope, input, null).pipe(Effect.flip)).message,
               "unrelated refusal",
             );
             assert.deepEqual(binds, [original, original]);
@@ -379,12 +375,18 @@ it.effect.each([
           git(repo, "commit", "--allow-empty", "-qm", "advance main");
         }
         if (scenario === "checkout-interruption") {
-          assert.equal((yield* worktree.handoff(scope, input).pipe(Effect.result))._tag, "Failure");
+          assert.equal(
+            (yield* worktree.handoff(scope, input, null).pipe(Effect.result))._tag,
+            "Failure",
+          );
           assert.equal((yield* policy.readHandoff(threadId))?.phase, "checkout_issued");
         }
         if (scenario === "setup-unknown") {
-          assert.equal((yield* worktree.handoff(scope, input).pipe(Effect.result))._tag, "Failure");
-          const retry = yield* worktree.handoff(scope, input).pipe(Effect.flip);
+          assert.equal(
+            (yield* worktree.handoff(scope, input, null).pipe(Effect.result))._tag,
+            "Failure",
+          );
+          const retry = yield* worktree.handoff(scope, input, null).pipe(Effect.flip);
           assert.include(retry.message, "handoff_unknown");
           assert.equal(setupCount, 1);
           assert.equal(created, 1);
@@ -410,7 +412,8 @@ it.effect.each([
         }
         // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
         const result = yield* Effect.gen(function* () {
-          if (scenario !== "registered-callback") return yield* worktree.handoff(scope, input);
+          if (scenario !== "registered-callback")
+            return yield* worktree.handoff(scope, input, null);
           yield* policy.attachForTurn(threadId, "run:registered", input.continuationPrompt, []);
           const journal = yield* policy.readHandoff(threadId);
           assert.equal(journal?.phase, "done");
@@ -428,6 +431,7 @@ it.effect.each([
             yield* worktree.handoff(
               scope,
               input,
+              null,
               Effect.die("Replay must not reacquire live execution"),
             ),
             result,

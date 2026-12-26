@@ -69,6 +69,11 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
 - Never start a development server against live `~/.t3/userdata`, open that
   state read-write, or clean it up. Reading or copying private state requires
   exact authorization; its presence on this machine is not permission.
+- M Jones grants standing read-only permission to inspect `~/.t3/userdata/logs/`
+  and desktop app logs without asking per task. Redact secrets and tokens in
+  reports. Modifying, truncating, or deleting logs and accessing any other
+  private state under `~/.t3/userdata`, databases, or credentials still require
+  explicit authorization.
 - M Jones grants standing browser and computer-use permission for behavioral
   testing of owner-built local apps, including Jones Code and T3 Code. Do not
   ask again per task; follow [local app testing permission](docs/operations/contributor-guidance.md#local-app-testing-permission)
@@ -86,6 +91,10 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
   and delegate the execution lane with an explicit `target.environmentId`
   (Mac mini first, then VPS or Test Server), or push focused changes and let
   GitHub CI verify.
+- Lint with `vp exec effect-tsgo vp lint <files>`; plain `vp lint` stops with
+  `Unknown plugin: 'effecttsgo'`. If `vp` is not on PATH, use
+  `node_modules/.bin/vp` of an installed worktree;
+  `node scripts/setup-worktree.ts` prints one.
 - These instructions do not authorize credential access, shared route changes,
   process termination outside the task, privileged operations, release, or
   deployment. Ordinary PR publication and merge follow the contract below.
@@ -125,8 +134,14 @@ Release, deployment, sudo, branch/worktree deletion, and bypasses are excluded.
 Ordinary PR merges require the required `Check` job to pass on the current
 head; other checks are advisory and never hold a merge. `Check` rejects failed
 classifiers and unexplained skips; a job may skip only when its successful
-classifier explicitly selects it out. Main pushes and unknown or complete-stack
-changes retain full Linux qualification. Keep the macOS enrollment path gates.
+classifier explicitly selects it out. Unknown or complete-stack changes retain
+full Linux qualification. Main pushes do too, with one owner-approved exception:
+a canonical `push` to `main` whose exact tree already passed a same-repository
+PR `Check` replays that run instead of repeating the Linux suites, backed by the
+nightly uncached serial oracle. Moved trees, `workflow_dispatch` and any doubt
+keep full qualification. See
+[main tree replay](docs/operations/contributor-guidance.md#replaying-a-qualified-tree-on-main).
+Keep the macOS enrollment path gates.
 Native E2E and artifact workflows are advisory and use their declared nightly,
 label, manual or packaging-path triggers. Every retained test must run on a
 suitable trigger. See
@@ -155,14 +170,6 @@ for metadata conventions (`--id`, `--name`, `--description`, `--branch`,
 `--commit`, `--source-label`), reusing the same `--id` when pushing updates
 (which preserves `createdAt` ordering and lights the unseen-update dot), and
 removing the variation (`--remove <slug>`) after its PR merges or is abandoned.
-
-## Requests panel on the installed laptop build
-
-M Jones reports that the Requests panel is currently nonfunctional on his
-laptop running Jones Code `0.1.9-preview.20261118.44414757277.1`. Use direct
-`t3_thread_send` for ordinary messages to known threads. Remove this note
-after Requests review and notification routing are verified on the shipped
-replacement build on that setup.
 
 ## Documentation
 

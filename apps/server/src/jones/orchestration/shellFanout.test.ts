@@ -1,11 +1,11 @@
+import { expect } from "vite-plus/test";
 import { describe, assert, it } from "@effect/vitest";
+import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestrationV2GetShellSnapshotError,
-  ProjectId,
-  ThreadId,
-  type ApplicationStoredEvent,
   type OrchestrationV2ShellStreamItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import { seedForkShell, withNativeWatchdog } from "./shellCost.testFixtures.ts";
 import * as Deferred from "effect/Deferred";
@@ -30,7 +30,11 @@ import * as ShellMaterialization from "./shellMaterialization.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- The diagnostic retains raw nested exit reasons after interruption without acquiring another runtime.
 import * as NodeConsole from "node:console";
 import * as Cause from "effect/Cause";
-import { bufferLatestLiveStream } from "../../orchestration-v2/LiveStreamBudget.ts";
+import {
+  bufferLatestLiveStream,
+  makeLiveStreamBudget,
+  replayAndBufferProjectedLiveEvents,
+} from "../../orchestration-v2/LiveStreamBudget.ts";
 
 // Service-boundary accounting, not SQLite-query counts or WebSocket throughput.
 // Only the exported V2 handler is exercised; unsupported fake calls fail closed.
@@ -69,6 +73,7 @@ const composedPair = Effect.fn("shellFanout.composedPair")(function* (input: {
   const applicationEvents = boundedService<
     OrchestrationEventStore.OrchestrationEventStore["Service"]
   >({
+    eventLogId: "test-event-log",
     latestApplicationSequence: Effect.sync(input.version),
     streamProjectedApplicationEvents: ({ project }) =>
       Stream.unwrap(
@@ -333,6 +338,7 @@ for (const clients of [1, 2, 8, 32]) {
         const applicationEvents = boundedService<
           OrchestrationEventStore.OrchestrationEventStore["Service"]
         >({
+          eventLogId: "test-event-log",
           latestApplicationSequence: Effect.sync(() => committedSequence),
           streamProjectedApplicationEvents: ({ project }) => live.pipe(Stream.map(project)),
         });
@@ -553,5 +559,71 @@ describe("shell fanout diagnostics", () => {
         assert.strictEqual(enrichmentFinalizations, 1);
       }),
     ),
+  );
+});
+
+describe("Live event admission", () => {
+  const MiB = 1024 * 1024;
+  const large = { sequence: 2, text: "é".repeat(4_200_000) };
+
+  it.effect("delivers an indivisible event on replay and live, then advances in order", () =>
+    Effect.gen(function* () {
+      const pubsub = yield* PubSub.unbounded<typeof large>();
+      const next = { sequence: 3, text: "next" };
+      const pull = yield* Stream.toPull(
+        replayAndBufferProjectedLiveEvents({
+          subscribe: PubSub.subscribe(pubsub),
+          afterSequence: 1,
+          latestSequence: Effect.succeed(3),
+          replay: () => Stream.make(large, next),
+          project: (event) => event,
+        }),
+      );
+      expect((yield* pull).map((event) => event.sequence)).toEqual([2]);
+      expect(yield* pull).toEqual([next]);
+      const live = { ...large, sequence: 4 };
+      const reading = yield* pull.pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* PubSub.publish(pubsub, live);
+      expect((yield* Fiber.join(reading))[0]).toBe(live);
+      const tail = { sequence: 5, text: "tail" };
+      const ack = yield* pull.pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* PubSub.publish(pubsub, tail);
+      expect(yield* Fiber.join(ack)).toEqual([tail]);
+    }),
+  );
+
+  it.effect("charges a replacement at its full size until ACK and rejects a second item", () =>
+    Effect.gen(function* () {
+      const budget = yield* makeLiveStreamBudget();
+      const first = yield* budget.retain({ sequence: 1, text: "first" });
+      const [replacement] = yield* budget.replace([first], [large]);
+      const pull = yield* Stream.toPull(budget.deliver(Stream.succeed(replacement!)));
+      expect((yield* pull)[0]).toBe(large);
+      expect(yield* budget.usage).toEqual({
+        retainedItems: 1,
+        retainedSerializedBytes: Buffer.byteLength(JSON.stringify(large)),
+      });
+      const result = yield* budget.retain({ sequence: 3 }).pipe(Effect.result);
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") expect(result.failure._tag).toBe("LiveStreamBufferError");
+    }),
+  );
+
+  it.effect(
+    "keeps explicit limits, multi-item totals and the absolute singleton ceiling hard",
+    () =>
+      Effect.gen(function* () {
+        const explicit = yield* makeLiveStreamBudget({ maxSerializedBytes: 8 * MiB });
+        expect((yield* explicit.retain(large).pipe(Effect.result))._tag).toBe("Failure");
+        const disabled = yield* makeLiveStreamBudget({ maxItems: 0 });
+        expect((yield* disabled.retain(large).pipe(Effect.result))._tag).toBe("Failure");
+        const multiple = yield* makeLiveStreamBudget();
+        const half = { text: "a".repeat(4 * MiB) };
+        yield* multiple.retain(half);
+        expect((yield* multiple.retain(half).pipe(Effect.result))._tag).toBe("Failure");
+        const oversized = yield* makeLiveStreamBudget();
+        const beyond = { text: "a".repeat(9 * MiB) };
+        expect((yield* oversized.replace([], [beyond]).pipe(Effect.result))._tag).toBe("Failure");
+      }),
   );
 });

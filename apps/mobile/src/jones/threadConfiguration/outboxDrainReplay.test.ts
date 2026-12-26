@@ -3,24 +3,28 @@ import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/prepared
 import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
+  ThreadSyncError,
 } from "@t3tools/client-runtime/state/threads";
 import {
-  ChatAttachmentId,
   CommandId,
-  ComposerContextId,
   EnvironmentId,
   MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
-  OrchestrationV2ThreadLaunchError,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ThreadLaunchError,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult, type Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import type * as Atom from "effect/reactivity/Atom";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import {
@@ -654,7 +658,10 @@ describe("mobile outbox drain replay ordering", () => {
       },
       {
         reason: "unreadable projection",
-        state: { ...live, error: Option.some("Projection unavailable") },
+        state: {
+          ...live,
+          error: Option.some(new ThreadSyncError({ detail: "Projection unavailable" })),
+        },
       },
       { reason: "cached projection", state: { ...live, status: "cached" as const } },
     ];

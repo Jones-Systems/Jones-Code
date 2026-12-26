@@ -2,18 +2,20 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, assert, it } from "@effect/vitest";
 import {
   EventId,
+  MessageId,
   NodeId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -30,9 +32,9 @@ import {
 } from "../updates/plannedContinuityPolicy.ts";
 import * as Fixture from "./OrphanedRunRecords.testkit.ts";
 import * as OrphanedRunRecords from "./OrphanedRunRecords.ts";
-import { FetchHttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Stream from "effect/Stream";
@@ -40,11 +42,12 @@ import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderRuntimeRecovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
@@ -180,6 +183,57 @@ const singleRunThread = (
     providerThreadId,
     common,
   };
+};
+
+/** A message `fixture`'s run was steered with, which its agent never reported reading. */
+const unreadSteer = (
+  fixture: Pick<
+    ReturnType<typeof singleRunThread>,
+    "threadId" | "runId" | "rootNodeId" | "providerTurnId" | "common"
+  >,
+  text: string,
+) => {
+  const { threadId, runId, rootNodeId, providerTurnId, common } = fixture;
+  const messageId = MessageId.make(`${threadId}:message:steer`);
+  const itemId = IdAllocator.derive.userTurnItem({ messageId });
+  const sent = {
+    threadId,
+    runId,
+    nodeId: rootNodeId,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    text,
+    attachments: [],
+    updatedAt: common.now,
+  };
+  const events: Array<OrchestrationV2DomainEvent> = [
+    {
+      id: EventId.make(`${threadId}:event:steer`),
+      type: "message.updated",
+      threadId,
+      runId,
+      nodeId: rootNodeId,
+      occurredAt: common.now,
+      payload: { ...sent, id: messageId, role: "user", streaming: false, createdAt: common.now },
+    },
+    Fixture.turnItemUpdated({
+      ...sent,
+      id: itemId,
+      type: "user_message",
+      messageId,
+      inputIntent: "steer",
+      status: "pending",
+      providerThreadId: common.providerThreadId,
+      providerTurnId,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 2,
+      title: null,
+      startedAt: common.now,
+      completedAt: null,
+    }),
+  ];
+  return { itemId, events };
 };
 
 it.layer(testLayer)("OrphanedRunRecords", (it) => {
@@ -352,6 +406,95 @@ it.layer(testLayer)("OrphanedRunRecords", (it) => {
     }),
   );
 
+  it.effect("leaves an ended run's cards to the user and its unread steer to recovery", () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const fixture = singleRunThread("answerable", "completed", now);
+      const { threadId, runId, rootNodeId, providerTurnId, providerThreadId } = fixture;
+      const steer = unreadSteer(fixture, "Also check the docs");
+      const card = (name: string, ordinal: number) => ({
+        id: TurnItemId.make(`answerable:item:${name}`),
+        threadId,
+        runId,
+        nodeId: rootNodeId,
+        providerThreadId,
+        providerTurnId,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "waiting" as const,
+        title: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      });
+      const link = card("link", 3);
+      const feedback = card("feedback", 4);
+      const handoff = card("handoff", 5);
+      const secret = card("secret", 6);
+      yield* sink.write({
+        events: [
+          ...fixture.events,
+          ...steer.events,
+          Fixture.turnItemUpdated({
+            ...link,
+            type: "link_request",
+            reason: "Needs the build machine",
+            linkStatus: "pending",
+          }),
+          Fixture.turnItemUpdated({
+            ...feedback,
+            type: "feedback_request",
+            preview: {
+              kind: "bug",
+              subject: "Search",
+              expected: "Results",
+              actual: "None",
+              workaround: "",
+              trace: null,
+            },
+            feedbackStatus: "pending",
+          }),
+          Fixture.turnItemUpdated({
+            ...handoff,
+            type: "handoff_request",
+            handoffStatus: "pending",
+          }),
+          Fixture.turnItemUpdated({
+            ...secret,
+            type: "secret_request",
+            label: "Synthetic token",
+            reason: "Only its run waits for this card",
+            secretStatus: "pending",
+          }),
+        ],
+      });
+
+      yield* (yield* OrphanedRunRecords.OrphanedRunRecords).closeAtStartup;
+
+      const status = yield* statusOf(threadId);
+      assert.deepStrictEqual(
+        {
+          reasoning: status.get(fixture.itemId),
+          secret: status.get(secret.id),
+          steer: status.get(steer.itemId),
+          link: status.get(link.id),
+          feedback: status.get(feedback.id),
+          handoff: status.get(handoff.id),
+        },
+        {
+          reasoning: "interrupted",
+          secret: "interrupted",
+          steer: "pending",
+          link: "waiting",
+          feedback: "waiting",
+          handoff: "waiting",
+        },
+      );
+    }),
+  );
+
   it.effect("skips deleted threads", () =>
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
@@ -408,10 +551,10 @@ describe("orphaned run records integration", () => {
     orchestrationAdapter: {
       instanceId,
       driver,
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
       openSession: () => Effect.die("startup recovery opens no provider session"),
-    } as ProviderAdapterV2Shape,
+    } as ProviderAdapterShape,
     textGeneration: {} as ProviderInstance["textGeneration"],
   } satisfies ProviderInstance;
 
@@ -525,6 +668,37 @@ describe("orphaned run records integration", () => {
           yield* recovery.reconcile("startup");
           assert.strictEqual(yield* events.latestSequence(), sequenceAfterFirstPass);
         }),
+    );
+
+    it.effect("tells the user once about a steer the ended run never confirmed reading", () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const events = yield* EventStore.EventStoreV2;
+        const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const fixture = singleRunThread("startup-steer", "completed", yield* DateTime.now);
+        const steer = unreadSteer(fixture, "Also check the docs");
+        yield* sink.write({ events: [...fixture.events, ...steer.events] });
+
+        yield* recovery.reconcile("startup");
+        yield* orchestrator.recoverDelegatedTasks;
+
+        const { projection, status } = yield* statusesOf(fixture.threadId);
+        assert.strictEqual(status.get(fixture.providerTurnId), "interrupted");
+        assert.strictEqual(status.get(steer.itemId), "cancelled");
+        const notices = projection.turnItems.flatMap((item) =>
+          item.type === "system_notice" ? [item.message] : [],
+        );
+        assert.strictEqual(notices.length, 1);
+        assert.include(notices[0], 'Resend it if needed: "Also check the docs"');
+        assert.strictEqual(projection.runs.length, 1);
+
+        const sequenceAfterFirstStart = yield* events.latestSequence();
+        yield* TestClock.adjust("1 minute");
+        yield* recovery.reconcile("startup");
+        yield* orchestrator.recoverDelegatedTasks;
+        assert.strictEqual(yield* events.latestSequence(), sequenceAfterFirstStart);
+      }),
     );
   });
 });

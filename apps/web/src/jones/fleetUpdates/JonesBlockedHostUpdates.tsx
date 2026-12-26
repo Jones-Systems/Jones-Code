@@ -2,7 +2,7 @@ import { Tooltip, TooltipTrigger, TooltipPopup } from "../../components/ui/toolt
 import { outcomeBuildDetail } from "../updates/buildPairs";
 import { jonesUpdatePresentation } from "@t3tools/client-runtime/jones/updates";
 import { useEffect, useRef, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import type { JonesUpdateBridgeInput } from "@t3tools/client-runtime/jones/fleet-updates";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";

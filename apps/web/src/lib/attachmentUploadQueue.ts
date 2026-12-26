@@ -1,15 +1,15 @@
-import { msg, type Msg } from "gt-react";
+import { mSource, getMessages, msg, type Msg } from "gt-react";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   type ChatAttachment,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { translatableError, errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
+  ATTACHMENT_UPLOADS_PER_ENVIRONMENT,
   attachmentUploadError,
   createAttachmentUploadRegistry,
 } from "@t3tools/client-runtime/state/attachment-uploads";
@@ -24,7 +24,7 @@ import { create } from "zustand";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import {
   DraftId,
@@ -39,9 +39,9 @@ import { assetEnvironment } from "../state/assets";
 import { attachmentEnvironment } from "../state/attachments";
 import { readEnvironmentScope, readPreparedConnection } from "../state/session";
 import type { AttachmentUploadState, ReadyAttachmentUpload } from "./attachmentUploadState";
-import { m } from "../i18n/messages";
+import { transferWithRefusalRetry, watchUploadOrigin } from "../jones/attachmentUploadRecovery";
+import { forgetVoiceRecording, readVoiceRecording } from "./voiceRecordingStore";
 
-const MAX_UPLOADS_PER_ENVIRONMENT = 3;
 const UPLOAD_STALL_TIMEOUT_MS = 5 * 60_000;
 
 interface AttachmentUploadStore {
@@ -150,14 +150,21 @@ function uploadBytes(input: {
   readonly signal: AbortSignal;
   readonly onProgress: (progress: number) => void;
   readonly onTransportFailure: () => void;
-}): Promise<void> {
+  readonly canRetry: boolean;
+}): Promise<void | "refused"> {
   const xhr = new XMLHttpRequest();
-  return new Promise<void>((resolve, reject) => {
+  return new Promise<void | "refused">((resolve, reject) => {
     xhr.open("POST", input.url, true);
     xhr.timeout = UPLOAD_STALL_TIMEOUT_MS;
     xhr.setRequestHeader("Content-Type", input.mimeType);
     const startedAt = performance.now();
+    let sentBytes = false;
+    let refused = false;
+    xhr.upload.onerror = () => {
+      refused = !sentBytes && performance.now() - startedAt < 100;
+    };
     xhr.upload.addEventListener("progress", (event) => {
+      if (event.loaded > 0) sentBytes = true;
       // `timeout` counts from the start of the request. Moving it forward with each progress
       // event lets a large file take as long as it needs and still ends one that stops moving.
       xhr.timeout = Math.ceil(performance.now() - startedAt) + UPLOAD_STALL_TIMEOUT_MS;
@@ -169,18 +176,19 @@ function uploadBytes(input: {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve();
       } else {
-        reject(new Error(m(msg`Upload rejected (${{ status: xhr.status }})`)));
+        reject(translatableError(msg`Upload rejected (${{ status: xhr.status }})`));
       }
     });
     xhr.addEventListener("error", () => {
+      if (input.canRetry && refused) return resolve("refused");
       input.onTransportFailure();
-      reject(new Error(m(msg("Upload failed"))));
+      reject(translatableError(msg("Upload failed")));
     });
     xhr.addEventListener("timeout", () => {
       input.onTransportFailure();
-      reject(new Error(m(msg("Upload timed out"))));
+      reject(translatableError(msg("Upload timed out")));
     });
-    xhr.addEventListener("abort", () => reject(new Error(m(msg("Upload cancelled")))));
+    xhr.addEventListener("abort", () => reject(translatableError(msg("Upload cancelled"))));
     input.signal.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(input.file);
   });
@@ -190,7 +198,7 @@ const canOperate = (environmentId: EnvironmentId) =>
   readEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
 
 const uploadFailureReason = (reasonMessage: string) => ({
-  reason: m(reasonMessage),
+  reason: reasonMessage,
   reasonMessage,
 });
 
@@ -200,18 +208,19 @@ const failUpload = (job: UploadJob, reasonMessage: string | Msg, attachmentId?: 
     setUploadState(job.image.id, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: m(reasonMessage),
+      reason: mSource(reasonMessage),
       reasonMessage,
       ...(attachmentId ? { attachmentId } : {}),
       ...(job.previous ? { previous: job.previous } : {}),
     }),
-  ).pipe(Effect.andThen(Effect.fail(attachmentUploadError(new Error(m(reasonMessage))))));
+  ).pipe(Effect.andThen(Effect.fail(attachmentUploadError(translatableError(reasonMessage)))));
 
 /** Uploads one composer attachment, writing the state its composer shows as it goes. */
 const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: UploadJob) {
   if (!canOperate(job.environmentId)) {
     return yield* failUpload(job, msg("This connection cannot upload attachments."));
   }
+  let file = job.image.file;
   if (job.persistedAttachmentId) {
     const verification = yield* verifyPersistedAttachmentUpload({
       registry: appAtomRegistry,
@@ -228,7 +237,10 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
       stampDraftFileUpload(job, job.persistedAttachmentId);
       return job.persistedAttachmentId;
     }
-    if (verification.status === "missing" && !job.image.file && job.image.type === "file") {
+    if (verification.status === "missing" && !file && job.image.type === "file") {
+      file = yield* Effect.promise(() => readVoiceRecording(job.image));
+    }
+    if (verification.status === "missing" && !file && job.image.type === "file") {
       const draftTarget = resolveCurrentFileDraftTarget(job);
       if (
         draftTarget !== undefined &&
@@ -243,10 +255,10 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
       ) {
         // The draft now shows the file as missing, so the composer has no upload to show.
         clearUploadState(job.image.id);
-        return yield* attachmentUploadError(new Error(m(msg("Uploaded file expired."))));
+        return yield* attachmentUploadError(translatableError(msg("Uploaded file expired.")));
       }
     }
-    if (verification.status === "failed" || !job.image.file) {
+    if (verification.status === "failed" || !file) {
       // Failed-state ids get deleted on retry/release; exclude persisted ids after transient verification failure.
       return yield* failUpload(
         job,
@@ -264,7 +276,9 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
           (supportedMimeType) => supportedMimeType === job.image.mimeType.toLowerCase(),
         );
   if (!mimeType) return yield* failUpload(job, msg("Unsupported image type"));
-  const file = job.image.file;
+  if (!file && job.image.type === "file") {
+    file = yield* Effect.promise(() => readVoiceRecording(job.image));
+  }
   if (!file) return yield* failUpload(job, msg("Original file is no longer available"));
   if (!canOperate(job.environmentId)) {
     return yield* failUpload(job, msg("This connection cannot upload attachments."));
@@ -289,30 +303,33 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
       return connection ? resolveAssetUrl(connection.httpBaseUrl, relativeUrl) : null;
     },
     transport: (url) =>
-      Effect.tryPromise({
-        try: (signal) =>
-          uploadBytes({
-            url,
-            file,
-            mimeType,
-            signal,
-            onTransportFailure: () => {
-              transportFailed = true;
-            },
-            onProgress: (progress) => {
-              const step = Math.floor(progress * 20);
-              if (step === lastStep || signal.aborted) return;
-              lastStep = step;
-              setUploadState(job.image.id, {
-                status: "uploading",
-                environmentId: job.environmentId,
-                progress,
-                ...(job.previous ? { previous: job.previous } : {}),
-              });
-            },
-          }),
-        catch: attachmentUploadError,
-      }),
+      transferWithRefusalRetry((canRetry) =>
+        Effect.tryPromise({
+          try: (signal) =>
+            uploadBytes({
+              canRetry,
+              url,
+              file,
+              mimeType,
+              signal,
+              onTransportFailure: () => {
+                transportFailed = true;
+              },
+              onProgress: (progress) => {
+                const step = Math.floor(progress * 20);
+                if (step === lastStep || signal.aborted) return;
+                lastStep = step;
+                setUploadState(job.image.id, {
+                  status: "uploading",
+                  environmentId: job.environmentId,
+                  progress,
+                  ...(job.previous ? { previous: job.previous } : {}),
+                });
+              },
+            }),
+          catch: attachmentUploadError,
+        }),
+      ),
   });
   if (result.status === "uploaded") {
     setUploadState(job.image.id, {
@@ -326,6 +343,7 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
     }
     return result.attachmentId;
   }
+  const m = yield* Effect.promise(() => getMessages());
   return yield* failUpload(
     job,
     result.step === "mint"
@@ -357,7 +375,7 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
 const uploads = createAttachmentUploadRegistry<UploadJob>({
   key: jobKey,
   environmentId: (job) => job.environmentId,
-  concurrencyPerEnvironment: MAX_UPLOADS_PER_ENVIRONMENT,
+  concurrencyPerEnvironment: ATTACHMENT_UPLOADS_PER_ENVIRONMENT,
   upload: (job) =>
     uploadJob(job).pipe(
       Effect.catchDefect((defect) =>
@@ -446,12 +464,7 @@ export function startAttachmentUpload(input: {
       (state) => state.phase === "connected",
     );
   const ownsImage = () => heldUploads.get(input.image.id)?.job === job;
-  let wasConnected = isConnected();
-  const stopWatchingConnection = appAtomRegistry.subscribe(connectionAtom, () => {
-    const connected = isConnected();
-    const reconnected = connected && !wasConnected;
-    wasConnected = connected;
-    if (!reconnected) return;
+  const retryAfterRecovery = () => {
     // HTTP failures can follow reconnection; await the attempt and retry only if this job still owns the file.
     Effect.runFork(
       awaitHeldUpload(input.image.id).pipe(
@@ -468,11 +481,22 @@ export function startAttachmentUpload(input: {
         ),
       ),
     );
+  };
+  let wasConnected = isConnected();
+  const stopConnection = appAtomRegistry.subscribe(connectionAtom, () => {
+    const connected = isConnected();
+    const reconnected = connected && !wasConnected;
+    wasConnected = connected;
+    if (reconnected) retryAfterRecovery();
   });
+  const stopOrigin = watchUploadOrigin(job.environmentId, retryAfterRecovery);
   heldUploads.set(input.image.id, {
     job,
     release: uploads.hold(job),
-    stopWatchingConnection,
+    stopWatchingConnection: () => {
+      stopConnection();
+      stopOrigin();
+    },
   });
   // A finished upload lets go of its image; a failed one stays held for its retry.
   uploads.current(jobKey(job))?.addObserver((exit) => {
@@ -617,7 +641,11 @@ export async function refreshExpiredAttachmentUploads(input: {
       // The user may have removed or replaced the attachment while verification was in flight.
       if (readAttachmentUpload(image.id) !== upload) return;
       if (verification.status === "verified") return;
-      if (verification.status === "missing" && image.file) {
+      if (
+        verification.status === "missing" &&
+        (image.file || (image.type === "file" && (await readVoiceRecording(image)) !== null))
+      ) {
+        if (readAttachmentUpload(image.id) !== upload) return;
         clearUploadState(image.id);
         startAttachmentUpload({
           environmentId: input.environmentId,
@@ -668,6 +696,7 @@ export function getUploadedAttachments(input: {
 export function releaseDraftAttachment(
   attachment: ComposerImageAttachment | ComposerFileAttachment,
 ): void {
+  if (attachment.type === "file") forgetVoiceRecording(attachment.name);
   if (
     attachment.type === "file" &&
     attachment.uploadedAttachmentId !== undefined &&

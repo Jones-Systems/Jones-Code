@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Sqlite from "@t3tools/shared/nodeSqliteClient";
-import type { RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import events from "../../persistence/Migrations/001_OrchestrationEvents.ts";
 import receipts from "../../persistence/Migrations/002_OrchestrationCommandReceipts.ts";
 import core from "../persistence/Migrations/116_JonesRemoteAdmission.ts";
@@ -155,6 +155,34 @@ it.effect(
         (yield* store.retry({ ...input, commandKey: "different" }).pipe(Effect.result))._tag,
       ).toBe("Failure");
     }).pipe(Effect.provide(memory)),
+);
+it.effect("retrying a risky launch refuses a timed approval and leaves nothing behind", () =>
+  Effect.gen(function* () {
+    const { sql, store } = yield* setup(() => Effect.succeed(proof()));
+    const evaluator = JSON.stringify({ verdict: "hold", category: "risky", reason: "Synthetic" });
+    yield* sql`INSERT INTO jones_remote_admission_extensions(admission_id,binding_json,evaluator_json)
+      VALUES(${record.id},${JSON.stringify({
+        receiverEnvironmentId: "receiver",
+        sessionId: "session",
+        originEnvironmentId: "origin-environment",
+        originThreadId: "origin",
+        destinationThreadId: null,
+        operation: "t3_thread_send",
+        runtimeMode: "auto",
+        interactionMode: "default",
+      })},${evaluator})`;
+    const input = { id: record.id, bindingDigest: record.bindingDigest, commandKey: "retry" };
+    const refused = yield* store
+      .retry({ ...input, grant: { durationSeconds: 86400 } })
+      .pipe(Effect.flip);
+    expect(refused).toMatchObject({ _tag: "ReceiverAccessGrantIneligible" });
+    for (const table of ["attempts", "fences", "grants"])
+      expect(yield* sql`SELECT * FROM ${sql(`jones_remote_admission_${table}`)}`).toEqual([]);
+    const attempt = yield* store.retry(input);
+    expect(
+      yield* sql`SELECT evaluator_json FROM jones_remote_admission_extensions WHERE admission_id=${attempt.childAdmissionId}`,
+    ).toEqual([{ evaluator_json: evaluator }]);
+  }).pipe(Effect.provide(memory)),
 );
 it.effect(
   "positive evidence arriving after preparation closes the registered child without launch",

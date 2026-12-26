@@ -1,4 +1,4 @@
-import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
@@ -12,18 +12,30 @@ import {
   makeJonesTablePresence,
   type JonesTablePresence,
 } from "../persistence/JonesTablePresence.ts";
+import {
+  makeAccountLinkStore,
+  namesAccount,
+  NO_ACCOUNT_LINKS,
+  relink,
+  relinkPolicy,
+  spreadBlocks,
+  type AccountLinks,
+} from "./accountLinks.ts";
+import { billingAnswers, makeClaudeBillingStore } from "./claudeBilling.ts";
+import { makeReactiveLimitStore, reconciledLimits } from "./reactiveAccountLimits.ts";
 import type { FamilyRoutingTraits } from "./policy.ts";
 import {
   activeRoutingRule,
   evaluateRoutingPolicy,
   FamilyRoutingPolicy,
+  liveBilling,
   PhaseLatchReason,
   reroutesAgentPins,
   validateRoutingPolicy,
   type AccountRoutingRule,
-  hasActiveBillingAttestation,
   type PhaseAccountLatch,
   type RoutingCandidate,
+  type BillingObservation,
 } from "./routingPolicy.ts";
 
 export class RoutingPolicyRevisionConflict extends Schema.TaggedError<
@@ -85,6 +97,9 @@ function samePhaseProgress(previous: AccountRoutingRule, next: AccountRoutingRul
 }
 
 export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTablePresence) => {
+  const limits = makeReactiveLimitStore(sql, tables);
+  const billing = makeClaudeBillingStore(sql, tables);
+  const links = makeAccountLinkStore(sql, tables);
   const available = tables("jones_account_routing_policies");
 
   const readPolicy = Effect.fn("RoutingPolicyStore.readPolicy")(function* (
@@ -232,38 +247,49 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return { policy: saved.policy, latches: yield* readLatches(family) };
   }, sql.withTransaction);
 
-  const hasClaudeBillingAttestation = Effect.fn("RoutingPolicyStore.hasClaudeBillingAttestation")(
-    function* (accountKey: string) {
-      if (!(yield* available)) return false;
-      const saved = yield* readPolicy(ProviderDriverKind.make("claudeAgent"));
-      return hasActiveBillingAttestation(saved?.policy, accountKey, yield* Clock.currentTimeMillis);
-    },
-  );
-
   const evaluate = Effect.fn("RoutingPolicyStore.evaluate")(function* (input: {
     readonly family: ProviderDriverKind;
     readonly traits?: FamilyRoutingTraits;
+    readonly billingObservations?: readonly BillingObservation[];
     readonly candidates: ReadonlyArray<RoutingCandidate>;
+    /** From an account's earlier key to the current one, which every candidate here already uses. */
+    readonly links?: AccountLinks;
     readonly preferredInstanceId?: ProviderInstanceId;
     readonly agentPinHint?: ProviderInstanceId;
   }) {
-    if (!(yield* available)) return undefined;
-    const saved = yield* readPolicy(input.family);
-    if (!saved) return undefined;
+    const saved = (yield* available) ? yield* readPolicy(input.family) : undefined;
     const now = yield* Clock.currentTimeMillis;
-    if (input.agentPinHint !== undefined && !reroutesAgentPins(saved.policy, now))
+    if (input.agentPinHint !== undefined && !reroutesAgentPins(saved?.policy, now))
       return yield* new InvalidRoutingPolicy({
         message: "The policy now honors the requested account. Retry the launch.",
       });
+    const links = input.links ?? NO_ACCOUNT_LINKS;
+    const stored = yield* limits.read(input.family, now);
+    const activeLimits = (rows: typeof stored) =>
+      reconciledLimits(relink(links, rows), input.candidates, now);
+    for (const row of stored) if (activeLimits([row]).length === 0) yield* limits.clear(row);
+    const answers = billingAnswers(links, liveBilling(input.billingObservations ?? [], now));
+    const reportedBilling = input.traits?.requiresPaidSafety
+      ? yield* billing.read(now, links, answers)
+      : undefined;
     // Read and evaluate under the same transaction as the latch writes so concurrent
     // edits and admissions cannot commit results calculated for a different phase.
-    const latches = yield* readLatches(input.family);
     const evaluation = evaluateRoutingPolicy({
       ...input,
-      policy: saved.policy,
-      latches,
+      limits: spreadBlocks(links, activeLimits(stored)),
+      ...(reportedBilling === undefined ? {} : { reportedBilling }),
+      ...(saved
+        ? {
+            policy: relinkPolicy(links, saved.policy),
+            latches: relink(links, yield* readLatches(input.family)),
+          }
+        : {}),
       now,
     });
+    // The check before the prompt reads what is saved, and its launcher may not see this itself.
+    for (const [accountKey, checkedOffAt] of answers)
+      yield* billing.clear(accountKey, checkedOffAt, links);
+    if (!saved) return { ...evaluation, policyRevision: 0, familyEpoch: 0 };
     for (const {
       ruleId,
       phaseIndex,
@@ -273,10 +299,15 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
       evidence,
     } of evaluation.newLatches) {
       const evidenceJson = yield* encodeLatchEvidence({ reason, ...evidence });
-      yield* sql`INSERT INTO jones_account_routing_latches
+      // Save progress under the key the policy itself uses, which can be the earlier one.
+      const phase = saved.policy.rules.find(({ id }) => id === ruleId)?.phases[phaseIndex];
+      for (const key of phase?.accounts ?? []) {
+        if (!namesAccount(links, key, accountKey)) continue;
+        yield* sql`INSERT INTO jones_account_routing_latches
           (family, rule_id, phase_index, account_key, hit_at, evidence_json)
-          VALUES (${input.family}, ${ruleId}, ${phaseIndex}, ${accountKey}, ${hitAt},
-            ${evidenceJson})`;
+          VALUES (${input.family}, ${ruleId}, ${phaseIndex}, ${key}, ${hitAt},
+            ${evidenceJson}) ON CONFLICT DO NOTHING`;
+      }
     }
     const epoch =
       saved.policy.epoch +
@@ -287,7 +318,7 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return { ...evaluation, policyRevision: saved.policy.revision, familyEpoch: epoch };
   }, sql.withTransaction);
 
-  return { read, readEpoch, peek, save, rearm, evaluate, hasClaudeBillingAttestation };
+  return { limits, billing, links, read, readEpoch, peek, save, rearm, evaluate };
 };
 
 export class RoutingPolicyStore extends Context.Service<

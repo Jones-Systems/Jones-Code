@@ -1,14 +1,13 @@
-import type {
-  CommandId,
-  OrchestrationV2Command,
-  OrchestrationV2ThreadLaunchInput,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type DispatchDeliveryEvidence,
   type LaunchDeliveryEvidence,
   initialMessageCommandId,
 } from "@t3tools/contracts/jones/deliveryEvidence";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ThreadLaunchInput,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";

@@ -9,7 +9,7 @@ import {
   assertStandardScopes,
   pairNodeClient,
 } from "./support/node-client.mjs";
-import { MOVED_ROW_QUIET_MS, waitForRowToSettle } from "./support/native-ui.mjs";
+import { MOVED_ROW_QUIET_MS, readSavedSnapshot, waitForRowToSettle } from "./support/native-ui.mjs";
 import twoClientsOneServer, {
   assertProjection,
   metadataBytes,
@@ -541,3 +541,24 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test("a saved read waits for the server and records how long that took", async () => {
+  const clock = fakeClock();
+  const reads = [{ title: "old" }, { title: "old" }, { title: "new" }];
+  const saved = await readSavedSnapshot(
+    async () => reads.shift(),
+    ({ title }) => title === "new",
+    { ...clock, intervalMs: 50 },
+  );
+  NodeAssert.deepEqual(saved, { snapshot: { title: "new" }, waitedMs: 100 });
+});
+
+NodeTest.test("a save that never lands returns the unsaved state to the assertion", async () => {
+  const clock = fakeClock();
+  const lost = await readSavedSnapshot(
+    async () => ({ title: "old" }),
+    ({ title }) => title === "new",
+    { ...clock, timeoutMs: 5000 },
+  );
+  NodeAssert.deepEqual(lost, { snapshot: { title: "old" }, waitedMs: 5000 });
+});

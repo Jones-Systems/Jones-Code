@@ -1,16 +1,27 @@
-import { WS_METHODS } from "@t3tools/contracts";
 import type {
   AccountRoutingPreviewInput,
   AccountRoutingReadInput,
   AccountRoutingRearmInput,
   AccountRoutingUpdateInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import {
   AccountRoutingControlService,
   unavailableAccountRoutingControl,
 } from "./AccountRoutingControlService.ts";
+
+// Services supplied to the route layer are not inherited by per-socket handlers.
+export const accountRoutingSocketLayer = Effect.serviceOption(AccountRoutingControlService).pipe(
+  Effect.map(
+    Option.match({
+      onNone: () => Layer.empty,
+      onSome: (service) => Layer.succeed(AccountRoutingControlService, service),
+    }),
+  ),
+);
 
 export const makeAccountRoutingRpcHandlers = Effect.gen(function* () {
   const service = Option.getOrUndefined(yield* Effect.serviceOption(AccountRoutingControlService));

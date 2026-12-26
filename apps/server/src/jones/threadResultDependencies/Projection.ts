@@ -1,7 +1,5 @@
-import type {
-  OrchestrationV2PendingBackgroundTask,
-  ThreadResultDependency,
-} from "@t3tools/contracts";
+import type { ThreadResultDependency } from "@t3tools/contracts/jones/threadResultDependency";
+import type { OrchestrationV2PendingBackgroundTask } from "@t3tools/contracts/orchestrationV2";
 
 import type { WakeHoldState } from "./WakeObligations.ts";
 
@@ -37,13 +35,13 @@ export function roster(
 export function byThread(
   dependencies: ReadonlyArray<
     ThreadResultDependency & {
-      readonly waiterThreadId: import("@t3tools/contracts").ThreadId;
+      readonly waiterThreadId: import("@t3tools/contracts/baseSchemas").ThreadId;
       readonly wakeHold?: WakeHoldState;
     }
   >,
 ) {
   const grouped = new Map<
-    import("@t3tools/contracts").ThreadId,
+    import("@t3tools/contracts/baseSchemas").ThreadId,
     (ThreadResultDependency & { readonly wakeHold?: WakeHoldState })[]
   >();
   for (const dependency of dependencies) {

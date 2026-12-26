@@ -1,19 +1,19 @@
 import { makePeerLinkSourceReadGrants } from "../jones/persistence/PeerLinkSourceReadGrants.ts";
 import {
-  AuthSessionId,
   AuthAdministrativeScopes,
   AuthStandardClientScopes,
   AuthEnvironmentScopes,
+  AuthWebSocketTicketUse,
   type AuthClientMetadata,
   type AuthClientSession,
   type AuthEnvironmentScope,
-  AuthWebSocketTicketUse,
-  RuntimeMode,
   type ServerAuthSessionMethod,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import type { JonesAuthClientPresentation } from "@t3tools/contracts/jones/authClientPresentation";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { makeSessionPresentation } from "../jones/auth/SessionPresentation.ts";
 import { makeConnectionBookkeeping } from "../jones/auth/connectionBookkeeping.ts";
-import type { JonesAuthClientPresentation } from "@t3tools/contracts/jones/authClientPresentation";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -440,6 +440,10 @@ export class SessionStore extends Context.Service<
       SessionCredentialError | ServerAuthInvalidCredentialError | ServerAuthInternalError
     >;
     readonly verify: (token: string) => Effect.Effect<VerifiedSession, SessionCredentialError>;
+    /** Checks that a session row is still present, unrevoked, and unexpired. */
+    readonly verifyActive: (
+      sessionId: AuthSessionId,
+    ) => Effect.Effect<void, SessionCredentialError>;
     /**
      * Moves a live session's expiry to `expiresAt` unless it is already within `step` of it, and
      * returns the expiry it now has. None when it is revoked, expired or missing.
@@ -479,6 +483,8 @@ export class SessionStore extends Context.Service<
     readonly watchInvalidation: (
       sessionId: AuthSessionId,
       proofKeyThumbprint?: string,
+      /** A signed asset still needs this grant on the current session rows. */
+      requiredScope?: AuthEnvironmentScope,
     ) => Effect.Effect<
       {
         readonly admit: Effect.Effect<boolean, SessionCredentialVerificationError>;
@@ -716,6 +722,9 @@ export const make = Effect.gen(function* () {
           expiresAt: row.value.expiresAt,
           lastConnectedAt: row.value.lastConnectedAt,
           connected,
+          ...(row.value.proofKeyThumbprint
+            ? { proofKeyThumbprint: row.value.proofKeyThumbprint }
+            : {}),
         }),
       ),
     );
@@ -900,6 +909,7 @@ export const make = Effect.gen(function* () {
               expiresAt: sessionExpiresAt,
               lastConnectedAt: null,
               connected: false,
+              ...(claims.jkt ? { proofKeyThumbprint: claims.jkt } : {}),
             }),
           );
         }),
@@ -1026,6 +1036,33 @@ export const make = Effect.gen(function* () {
       } satisfies VerifiedSession;
     },
   );
+
+  const verifyActive: SessionStore["Service"]["verifyActive"] = Effect.fn(
+    "SessionStore.verifyActive",
+  )(function* (sessionId) {
+    const row = yield* authSessions
+      .getById({ sessionId })
+      .pipe(
+        Effect.mapError((cause) => new SessionCredentialVerificationError({ sessionId, cause })),
+      );
+    if (Option.isNone(row)) {
+      return yield* new UnknownSessionTokenError({ sessionId });
+    }
+    if (row.value.revokedAt !== null) {
+      return yield* new SessionTokenRevokedError({
+        sessionId,
+        revokedAt: row.value.revokedAt,
+      });
+    }
+    const observedAt = yield* DateTime.now;
+    if (row.value.expiresAt.epochMilliseconds <= observedAt.epochMilliseconds) {
+      return yield* new SessionTokenExpiredError({
+        sessionId,
+        expiresAt: row.value.expiresAt,
+        observedAt,
+      });
+    }
+  });
 
   const extend: SessionStore["Service"]["extend"] = Effect.fn("SessionStore.extend")(
     function* (sessionId, expiresAt, step) {
@@ -1268,6 +1305,7 @@ export const make = Effect.gen(function* () {
             expiresAt: row.expiresAt,
             lastConnectedAt: row.lastConnectedAt,
             connected: connectedSessions.has(row.sessionId),
+            ...(row.proofKeyThumbprint ? { proofKeyThumbprint: row.proofKeyThumbprint } : {}),
           }),
         ),
       );
@@ -1331,6 +1369,7 @@ export const make = Effect.gen(function* () {
   const watchInvalidation = Effect.fn("SessionStore.watchInvalidation")(function* (
     sessionId: AuthSessionId,
     proofKeyThumbprint?: string,
+    requiredScope?: AuthEnvironmentScope,
   ) {
     // Subscribe before reading: revocation can race with the WebSocket upgrade.
     const subscription = yield* PubSub.subscribe(changesPubSub);
@@ -1371,7 +1410,15 @@ export const make = Effect.gen(function* () {
     const check = Effect.gen(function* () {
       while (true) {
         const rows = yield* Effect.forEach(chain, readRow);
-        if (rows.some((row) => Option.isNone(row) || row.value.revokedAt !== null)) return false;
+        if (
+          rows.some(
+            (row) =>
+              Option.isNone(row) ||
+              row.value.revokedAt !== null ||
+              (requiredScope !== undefined && !row.value.scopes.includes(requiredScope)),
+          )
+        )
+          return false;
         // A removal published while a reader was in flight may postdate its snapshot.
         // Resolve it here, before the socket can dispatch, on the same committed reader path.
         const queued = yield* PubSub.takeUpTo(subscription, Number.POSITIVE_INFINITY);
@@ -1461,6 +1508,7 @@ export const make = Effect.gen(function* () {
     renew,
     extend,
     verify,
+    verifyActive,
     issueWebSocketToken,
     verifyWebSocketToken,
     listActive,

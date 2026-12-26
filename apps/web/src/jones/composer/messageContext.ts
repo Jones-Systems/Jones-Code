@@ -1,4 +1,4 @@
-import type { OrchestrationMessageContext } from "@t3tools/contracts";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import { serializeLegacyContextMessage } from "@t3tools/shared/composerContextLegacySend";
 export function withMessageContext(input: {
   readonly text: string;

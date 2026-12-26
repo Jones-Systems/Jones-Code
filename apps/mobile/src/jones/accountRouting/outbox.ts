@@ -1,12 +1,10 @@
-import {
-  ORCHESTRATION_V2_WS_METHODS,
-  type OrchestrationCommandObservation,
-} from "@t3tools/contracts";
-import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
+import type { OrchestrationCommandObservation } from "@t3tools/contracts/legacyOrchestrationCompatibility";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import { msg } from "gt-react-native";
 
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/currentMessages";
 
 export const AUTO_ROUTING_OUTBOX_VERSION = 5;
 
@@ -21,12 +19,17 @@ export function automaticAccountWorkspaceError(input: {
   readonly mode: "local" | "worktree";
   readonly pullRequestReference?: string | undefined;
   readonly scratch?: boolean;
+  readonly supportsWorktreeAuto: boolean;
 }): string | undefined {
-  if (input.mode === "local" && input.pullRequestReference === undefined && !input.scratch)
+  if (
+    (input.mode === "local" || input.supportsWorktreeAuto) &&
+    input.pullRequestReference === undefined &&
+    !input.scratch
+  )
     return undefined;
   return m(
     msg(
-      "Automatic account selection needs an existing project folder or worktree. Choose a specific account to create a workspace.",
+      "Automatic account selection is unavailable for this workspace. Choose a specific account.",
     ),
   );
 }

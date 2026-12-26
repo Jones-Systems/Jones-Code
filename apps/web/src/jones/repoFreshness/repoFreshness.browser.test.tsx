@@ -4,13 +4,20 @@ import {
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
-  DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
-  ProjectId,
   type AuthEnvironmentScope,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepoFreshnessStatus } from "@t3tools/contracts/jones/repoFreshness";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -284,15 +291,64 @@ it("applies a single cadence to the selected environments and only their chosen 
         {
           environmentId,
           input: {
-            patch: {
-              projectSettingsOverrides: { [projectId]: { repoFreshnessCadenceSeconds: 0 } },
-            },
+            patch: { setRepoFreshnessCadence: { projectId, cadenceSeconds: 0 } },
           },
         },
       ]),
     );
   expect(fixture.toast).not.toHaveBeenCalled();
 });
+
+const codex = ProviderInstanceId.make("codex_work");
+
+it.each([
+  ["a server", (patch: ServerSettingsPatch) => patch],
+  [
+    "an older server",
+    ({ setRepoFreshnessCadence: _unknown, ...patch }: ServerSettingsPatch): ServerSettingsPatch =>
+      patch,
+  ],
+] as const)(
+  "keeps what another device just changed on the project, with %s",
+  async (_, understood) => {
+    setupFixture();
+    // This page still shows the project as it was before the other device's change.
+    let saved: ServerSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: {
+          defaultAutoPull: false,
+          newWorktreesStartFromOrigin: true,
+          providerInstances: { [codex]: { enabled: false } },
+          repoFreshnessCadenceSeconds: 120,
+        },
+      },
+    };
+    fixture.settings.mockImplementation(
+      async ({ input }: { readonly input: { readonly patch: ServerSettingsPatch } }) => {
+        saved = applyServerSettingsPatch(saved, understood(input.patch));
+        return AsyncResult.success(saved);
+      },
+    );
+    await using screen = await render(
+      <RepoFreshnessSettings members={settingsMembers.slice(0, 1)} />,
+    );
+    await expect
+      .element(screen.getByRole("combobox", { name: "Automatic fetch" }))
+      .toHaveTextContent("2 minutes");
+    await pickCadence("5 minutes");
+
+    await expect
+      .poll(() => saved.projectSettingsOverrides[projectId])
+      .toEqual({
+        defaultAutoPull: false,
+        newWorktreesStartFromOrigin: true,
+        providerInstances: { [codex]: { enabled: false } },
+        repoFreshnessCadenceSeconds: 300,
+      });
+    expect(fixture.toast).not.toHaveBeenCalled();
+  },
+);
 
 it("reports which environment could not confirm a bulk save", async () => {
   setupFixture();

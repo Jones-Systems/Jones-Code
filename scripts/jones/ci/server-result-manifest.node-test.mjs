@@ -8,6 +8,7 @@ import {
   alwaysFresh,
   buildManifest,
   buildRunManifest,
+  cacheEnvironment,
   canonicalRepository,
   childEnvironment,
   chooseAudit,
@@ -58,11 +59,34 @@ import {
   serve,
   server,
   stubInputs,
+  successfulServerJobs,
   text,
   token,
   twoShards,
+  v2Receipts,
   writeReceipts,
 } from "./server-result-stubs.node-test-support.mjs";
+
+NodeTest.test(
+  "an explicit cache epoch salts the environment digest without changing the default",
+  () => {
+    const env = { CI: "true", GITHUB_ACTIONS: "true", NODE_ENV: "test", ImageVersion: "1" };
+    const original = sha256(
+      JSON.stringify(["true", "true", "test", null, null, null, null, "1", null]),
+    );
+    NodeAssert.equal(serverEnvironmentDigest(env), original);
+    NodeAssert.equal(
+      serverEnvironmentDigest({ ...env, JONES_SERVER_R2_CACHE_EPOCH: "" }),
+      original,
+    );
+    const bumped = serverEnvironmentDigest({ ...env, JONES_SERVER_R2_CACHE_EPOCH: "2" });
+    NodeAssert.notEqual(bumped, original);
+    NodeAssert.notEqual(
+      serverEnvironmentDigest({ ...env, JONES_SERVER_R2_CACHE_EPOCH: "3" }),
+      bumped,
+    );
+  },
+);
 
 async function planShard(options) {
   return planPreparedShard({ ...options, prepared: await prepareManifest(options) });
@@ -70,7 +94,7 @@ async function planShard(options) {
 
 NodeTest.test("manifest preparation and environment capture run without Vite or the app", (t) => {
   const directory = scratch(t);
-  for (const file of ["server-result-manifest.mjs", "server-result-cases.mjs"])
+  for (const file of ["server-result-manifest.mjs", "server-result-cases.mjs", "test-receipt.cjs"])
     NodeFS.copyFileSync(NodePath.join(import.meta.dirname, file), NodePath.join(directory, file));
   const env = {
     RUNNER_TEMP: directory,
@@ -93,6 +117,44 @@ NodeTest.test("manifest preparation and environment capture run without Vite or 
     NodeFS.readFileSync(env.GITHUB_ENV, "utf8"),
     `JONES_SERVER_ENVIRONMENT_DIGEST=${serverEnvironmentDigest(env)}\n`,
   );
+});
+
+NodeTest.test("cache environment uses the first parent of a shallow PR merge checkout", (t) => {
+  const directory = scratch(t);
+  const checkout = NodePath.join(directory, "checkout");
+  const git = (...args) =>
+    NodeChildProcess.execFileSync(
+      "git",
+      ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", ...args],
+      { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+  git("init", "--object-format=sha1", "--initial-branch=main");
+  git("commit", "--allow-empty", "-m", "base");
+  const staleBase = git("rev-parse", "HEAD");
+  const tree = git("rev-parse", "HEAD^{tree}");
+  const firstParent = git("commit-tree", tree, "-p", staleBase, "-m", "live main");
+  const secondParent = git("commit-tree", tree, "-p", staleBase, "-m", "PR head");
+  const merge = git("commit-tree", tree, "-p", firstParent, "-p", secondParent, "-m", "PR merge");
+  git("update-ref", "HEAD", merge);
+  git("clone", "--depth=1", "--no-local", directory, checkout);
+  NodeAssert.equal(git("-C", checkout, "rev-parse", "--is-shallow-repository"), "true");
+
+  const env = prEnvironment(directory, {
+    github: "https://api.github.com",
+    worker: "https://cache.example",
+  });
+  const configuredBase = (head, cwd) => {
+    const event = JSON.parse(NodeFS.readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+    event.pull_request.head.sha = head;
+    event.pull_request.base.sha = staleBase;
+    NodeFS.writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify(event));
+    return cacheEnvironment(env, { cwd }).baseSha;
+  };
+  NodeAssert.equal(configuredBase(secondParent, checkout), firstParent);
+  NodeAssert.equal(configuredBase(firstParent, checkout), staleBase);
+  git("update-ref", "HEAD", secondParent);
+  NodeAssert.equal(configuredBase(secondParent, directory), staleBase);
+  NodeAssert.equal(configuredBase(secondParent, NodePath.join(directory, "missing")), staleBase);
 });
 
 NodeTest.test("the publish CLI loads its inputs and handles a missing cache endpoint", (t) => {
@@ -389,6 +451,25 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("one refused fetch is repeated instead of losing the shard's reuse", async (t) => {
+  const wanted = Buffer.from("the manifest");
+  const worker = await serve(t, (_request, response) =>
+    worker.requests.length === 1
+      ? send(response, 503, "Service unavailable (concurrency_limit)", { "Retry-After": "60" })
+      : send(response, 200, exact(wanted)),
+  );
+  const value = await fetchManifestBytes({
+    endpoint: worker.url + "/projects/t3code",
+    token,
+    identity: producer,
+    expectedSha256: sha256(wanted),
+    retryDelayMs: 1,
+  });
+  NodeAssert.deepEqual(value, wanted);
+  NodeAssert.equal(worker.requests.length, 2);
+  NodeAssert.deepEqual(worker.requests[1].body, worker.requests[0].body);
+});
+
 NodeTest.test("every Worker failure is a structured fallback, never an exception", async (t) => {
   const cases = [
     ["rate-limited", (_request, r) => send(r, 429, "Too many requests")],
@@ -419,10 +500,13 @@ NodeTest.test("every Worker failure is a structured fallback, never an exception
         identity: producer,
         expectedSha256: sha256("the manifest"),
         timeoutMs: 300,
+        retryDelayMs: 1,
       }),
       (error) => error instanceof CacheFallback && error.reason === reason,
       reason,
     );
+    // Only a busy or failing Worker is asked again, and only once.
+    NodeAssert.equal(worker.requests.length, reason.startsWith("server-error-") ? 2 : 1, reason);
   }
   // A closed port is a network error, not a crash.
   await NodeAssert.rejects(
@@ -437,54 +521,241 @@ NodeTest.test("every Worker failure is a structured fallback, never an exception
   );
 });
 
-NodeTest.test("the canonical producer is the newest verified main run with a marker", async (t) => {
-  const digest = sha256("manifest");
-  const older = "c".repeat(40);
-  const github = await githubStub(t, {
-    runs: [
-      mainRun({ id: 600, head_sha: "d".repeat(40) }),
-      mainRun({ id: 590, head_sha: baseCommit, conclusion: "failure" }),
-      mainRun({ id: 580, head_sha: baseCommit, head_branch: "feature" }),
-      mainRun({ id: 570, head_sha: baseCommit, event: "workflow_dispatch" }),
-      mainRun({ id: 560, head_sha: baseCommit, path: ".github/workflows/other.yml" }),
-      mainRun({ id: 550, head_sha: baseCommit, repository: { full_name: "Jones-Systems/Fork" } }),
-      mainRun({ id: 540, head_sha: baseCommit }),
-      mainRun({ id: 530, head_sha: older }),
-      mainRun({ id: 500 }),
-    ],
-    ancestors: [baseCommit, older, commit],
-    artifacts: {
-      600: [marker("d".repeat(40))],
-      580: [marker(baseCommit)],
-      570: [marker(baseCommit)],
-      560: [marker(baseCommit)],
-      550: [marker(baseCommit)],
-      540: [marker(baseCommit, "1", digest, { expired: true }), marker(commit)],
-      530: [marker(older, "1"), marker(older, "3", sha256("later attempt")), marker(older, "2")],
-      500: [marker(commit, "1", digest)],
-    },
-  });
-  const resolved = await resolveProducer({
+NodeTest.test(
+  "producer selection rejects invalid runs and picks the latest valid marker attempt",
+  async (t) => {
+    const digest = sha256("manifest");
+    const older = "c".repeat(40);
+    const github = await githubStub(t, {
+      runs: [
+        mainRun({ id: 600, head_sha: "d".repeat(40) }),
+        mainRun({ id: 590, head_sha: baseCommit, conclusion: "failure" }),
+        mainRun({ id: 588, head_sha: baseCommit, conclusion: "cancelled" }),
+        mainRun({ id: 587, head_sha: baseCommit, conclusion: "timed_out" }),
+        mainRun({ id: 585, head_sha: baseCommit, status: "in_progress" }),
+        mainRun({ id: 580, head_sha: baseCommit, head_branch: "feature" }),
+        mainRun({ id: 570, head_sha: baseCommit, event: "workflow_dispatch" }),
+        mainRun({ id: 560, head_sha: baseCommit, path: ".github/workflows/other.yml" }),
+        mainRun({ id: 550, head_sha: baseCommit, repository: { full_name: "Jones-Systems/Fork" } }),
+        mainRun({ id: 540, head_sha: baseCommit }),
+        mainRun({ id: 530, head_sha: older }),
+        mainRun({ id: 500 }),
+      ],
+      ancestors: [baseCommit, older, commit],
+      artifacts: {
+        600: [marker("d".repeat(40))],
+        590: [marker(baseCommit, "1", digest, { expired: true })],
+        588: [marker(baseCommit)],
+        587: [marker(baseCommit)],
+        585: [marker(baseCommit)],
+        580: [marker(baseCommit)],
+        570: [marker(baseCommit)],
+        560: [marker(baseCommit)],
+        550: [marker(baseCommit)],
+        540: [marker(baseCommit, "1", digest, { expired: true }), marker(commit)],
+        530: [marker(older, "1"), marker(older, "3", sha256("later attempt")), marker(older, "2")],
+        500: [marker(commit, "1", digest)],
+      },
+    });
+    const resolved = await resolveProducer({
+      api: github.url,
+      repository: canonicalRepository,
+      token: "ghs_token",
+      baseSha: baseCommit,
+    });
+    // 600 diverged from the base; 590-540 fail a canonical-run rule or have no valid marker.
+    NodeAssert.deepEqual(resolved, {
+      repository: canonicalRepository,
+      commit: older,
+      run: "530",
+      attempt: "3",
+      manifestSha256: sha256("later attempt"),
+    });
+    const calls = github.requests.map((request) => request.url.split("?")[0]);
+    NodeAssert.ok(
+      github.requests.every((request) => request.headers.authorization === "Bearer ghs_token"),
+    );
+    NodeAssert.ok(calls.includes(`/repos/${canonicalRepository}/actions/runs/530/artifacts`));
+    for (const rejected of [588, 587, 585, 580, 570, 560, 550])
+      NodeAssert.ok(
+        !calls.includes(`/repos/${canonicalRepository}/actions/runs/${rejected}/artifacts`),
+      );
+    NodeAssert.ok(calls.every((path) => !path.endsWith("/jobs")));
+  },
+);
+
+function resolveStubProducer(github) {
+  return resolveProducer({
     api: github.url,
     repository: canonicalRepository,
-    token: "ghs_token",
+    token,
     baseSha: baseCommit,
   });
-  // 600 is not an ancestor of the base; 590-540 fail a canonical-run rule or have no valid marker.
-  NodeAssert.deepEqual(resolved, {
-    repository: canonicalRepository,
-    commit: older,
-    run: "530",
-    attempt: "3",
-    manifestSha256: sha256("later attempt"),
-  });
-  const calls = github.requests.map((request) => request.url.split("?")[0]);
-  NodeAssert.ok(
-    github.requests.every((request) => request.headers.authorization === "Bearer ghs_token"),
-  );
-  NodeAssert.ok(calls.includes(`/repos/${canonicalRepository}/actions/runs/530/artifacts`));
-  NodeAssert.ok(!calls.includes(`/repos/${canonicalRepository}/actions/runs/600/artifacts`));
+}
+
+function jobRequests(github) {
+  return github.requests.map(({ url }) => url).filter((url) => url.includes("/jobs?"));
+}
+
+const attemptJobs = (attempt, page = 1) =>
+  `/repos/${canonicalRepository}/actions/runs/501/attempts/${attempt}/jobs?per_page=100&page=${page}`;
+
+NodeTest.test(
+  "a closer failed main run can produce from the newest verified marker attempt",
+  async (t) => {
+    const closer = "c".repeat(40);
+    const digest = sha256("verified attempt");
+    const github = await githubStub(t, {
+      runs: [mainRun(), mainRun({ id: 501, head_sha: closer, conclusion: "failure" })],
+      ancestors: [closer, commit],
+      artifacts: {
+        500: [marker(commit)],
+        501: [
+          marker(closer, "1"),
+          marker(closer, "2", digest),
+          marker(closer, "3"),
+          marker(closer, "4", digest, { expired: true }),
+        ],
+      },
+      jobs: {
+        501: {
+          1: successfulServerJobs(),
+          2: [
+            ...successfulServerJobs(),
+            { name: "Test", status: "completed", conclusion: "failure" },
+          ],
+          3: successfulServerJobs().slice(1),
+          4: successfulServerJobs(),
+        },
+      },
+    });
+    NodeAssert.deepEqual(await resolveStubProducer(github), {
+      repository: canonicalRepository,
+      commit: closer,
+      run: "501",
+      attempt: "2",
+      manifestSha256: digest,
+    });
+    NodeAssert.equal(
+      github.requests[0].url,
+      `/repos/${canonicalRepository}/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=30`,
+    );
+    NodeAssert.deepEqual(jobRequests(github), [attemptJobs(3), attemptJobs(2)]);
+  },
+);
+
+NodeTest.test("an unverified failed main run falls through to a green producer", async (t) => {
+  const jobs = successfulServerJobs();
+  for (const [name, attempt] of [
+    ["missing shard", jobs.slice(1)],
+    ["failed shard", [{ ...jobs[0], conclusion: "failure" }, ...jobs.slice(1)]],
+    ["missing publisher", jobs.slice(0, -1)],
+    ["failed publisher", [...jobs.slice(0, -1), { ...jobs.at(-1), conclusion: "failure" }]],
+    ["cancelled duplicate shard", [...jobs, { ...jobs[0], conclusion: "cancelled" }]],
+    [
+      "incomplete extra shard",
+      [...jobs, { ...jobs[0], name: "Test Server 9", status: "in_progress" }],
+    ],
+  ]) {
+    await t.test(name, async (t) => {
+      const github = await githubStub(t, {
+        runs: [mainRun({ id: 501, head_sha: baseCommit, conclusion: "failure" }), mainRun()],
+        artifacts: { 501: [marker(baseCommit, "2")], 500: [marker(commit)] },
+        jobs: { 501: { 1: jobs, 2: attempt } },
+      });
+      NodeAssert.equal((await resolveStubProducer(github)).run, "500");
+      NodeAssert.deepEqual(jobRequests(github), [attemptJobs(2)]);
+    });
+  }
 });
+
+NodeTest.test(
+  "attempt job pagination verifies shards and detects failures on later pages",
+  async (t) => {
+    const filler = Array.from({ length: 100 }, (_, i) => ({ name: `Other job ${i}` }));
+    const jobs = successfulServerJobs();
+    for (const [attempt, expectedRun] of [
+      [[...filler, ...jobs], "501"],
+      [[...jobs, ...filler, { ...jobs[0], conclusion: "failure" }], "500"],
+      [[...jobs, ...Array.from({ length: 5 }, () => filler).flat()], "500"],
+    ]) {
+      const github = await githubStub(t, {
+        runs: [mainRun({ id: 501, head_sha: baseCommit, conclusion: "failure" }), mainRun()],
+        artifacts: { 501: [marker(baseCommit)], 500: [marker(commit)] },
+        jobs: { 501: { 1: attempt } },
+      });
+      NodeAssert.equal((await resolveStubProducer(github)).run, expectedRun);
+      NodeAssert.deepEqual(
+        jobRequests(github),
+        Array.from({ length: Math.min(Math.ceil(attempt.length / 100), 5) }, (_, i) =>
+          attemptJobs(1, i + 1),
+        ),
+      );
+    }
+  },
+);
+
+NodeTest.test(
+  "the default candidate budget allows early failures and bounds artifact lookups",
+  async (t) => {
+    const earlyFailures = Array.from({ length: 20 }, (_, i) =>
+      mainRun({ id: 520 - i, head_sha: baseCommit, conclusion: "failure" }),
+    );
+    for (const count of [5, 10, 19, 20]) {
+      const github = await githubStub(t, {
+        runs: [...earlyFailures.slice(0, count), mainRun()],
+        artifacts: { 500: [marker(commit)] },
+      });
+      if (count < 20) NodeAssert.equal((await resolveStubProducer(github)).run, "500");
+      else
+        await NodeAssert.rejects(resolveStubProducer(github), { reason: "no-canonical-producer" });
+      NodeAssert.equal(
+        github.requests.filter(({ url }) => url.includes("/artifacts?")).length,
+        Math.min(count + 1, 20),
+      );
+      NodeAssert.deepEqual(jobRequests(github), []);
+    }
+  },
+);
+
+NodeTest.test(
+  "producer selection prefers the closest related main run with a marker",
+  async (t) => {
+    const ahead = "d".repeat(40);
+    const run = (id, head_sha) => mainRun({ id, head_sha });
+    const resolve = async (
+      distanceAhead,
+      distanceBehind,
+      runs = [run(501, ahead), run(500, commit)],
+    ) => {
+      const github = await githubStub(t, {
+        runs,
+        ancestors: [baseCommit, commit],
+        comparisons: {
+          [ahead]: { status: "ahead", ahead_by: distanceAhead, behind_by: 0 },
+          [commit]: { status: "behind", ahead_by: 0, behind_by: distanceBehind },
+        },
+        artifacts: { 501: [marker(ahead)], 500: [marker(commit)], 499: [marker(baseCommit)] },
+      });
+      return resolveProducer({
+        api: github.url,
+        repository: canonicalRepository,
+        token,
+        baseSha: baseCommit,
+      });
+    };
+    // No successful run for the checkout base: the next main push is much closer.
+    NodeAssert.equal((await resolve(1, 20)).commit, ahead);
+    NodeAssert.equal((await resolve(5, 4)).commit, commit);
+    NodeAssert.equal((await resolve(4, 4)).commit, commit);
+    NodeAssert.equal((await resolve(20, 21)).commit, ahead);
+    NodeAssert.equal((await resolve(21, 30)).commit, commit);
+    NodeAssert.equal(
+      (await resolve(1, 20, [run(501, ahead), run(499, baseCommit)])).commit,
+      baseCommit,
+    );
+  },
+);
 
 NodeTest.test("a main run path may carry its own branch ref but no other ref", async (t) => {
   const resolve = (runs) =>
@@ -635,13 +906,13 @@ NodeTest.test(
     );
     const fresh = await planning(t, {
       manifestFiles: {
-        "integration/transferBudgetV2.integration.test.ts": fileEntry({
-          inputDigest: digestOf("integration/transferBudgetV2.integration.test.ts"),
+        "benchmarks/transferBudgetV2.integration.test.ts": fileEntry({
+          inputDigest: digestOf("benchmarks/transferBudgetV2.integration.test.ts"),
         }),
       },
     });
     const forced = await planShard({
-      files: ["integration/transferBudgetV2.integration.test.ts"],
+      files: ["benchmarks/transferBudgetV2.integration.test.ts"],
       shard: "1/8",
       env: prEnvironment(fresh.directory, fresh.urls),
       inputs: stubInputs(),
@@ -649,7 +920,7 @@ NodeTest.test(
       allowLoopbackHttp: true,
     });
     NodeAssert.deepEqual(forced.cachedFiles, []);
-    NodeAssert.deepEqual(forced.freshFiles, ["integration/transferBudgetV2.integration.test.ts"]);
+    NodeAssert.deepEqual(forced.freshFiles, ["benchmarks/transferBudgetV2.integration.test.ts"]);
     NodeAssert.equal(forced.audit, null);
   },
 );
@@ -684,6 +955,7 @@ NodeTest.test(
         runtime: plannedRuntime,
         allowLoopbackHttp: true,
         timeoutMs: 400,
+        retryDelayMs: 1,
       });
       NodeAssert.equal(plan.mode, "fallback", name);
       NodeAssert.equal(plan.reason, reason, name);
@@ -791,7 +1063,7 @@ NodeTest.test("untrusted or unconfigured runs never contact the cache", async (t
   NodeAssert.equal(setup.github.requests.length, 0);
 });
 
-NodeTest.test("the audit file rotates deterministically with run, attempt and shard", () => {
+NodeTest.test("the audit rotates with run and shard but stays fixed across attempts", () => {
   const hits = planned.slice().reverse();
   const identity = { commit: "f".repeat(40), run: "900", attempt: "1", shard: "3/8" };
   NodeAssert.equal(chooseAudit([], identity), null);
@@ -806,8 +1078,23 @@ NodeTest.test("the audit file rotates deterministically with run, attempt and sh
       chooseAudit(hits, { ...identity, attempt: String(attempt) }),
     ),
   );
-  NodeAssert.ok(attempts.size > 1);
+  NodeAssert.equal(attempts.size, 1);
+  const runs = new Set([1, 2, 3, 4, 5, 6].map((run) => chooseAudit(hits, { ...identity, run })));
+  NodeAssert.ok(runs.size > 1);
   for (const file of chosen) NodeAssert.ok(hits.includes(file));
+});
+
+NodeTest.test("a rerun ignores even a valid manifest prepared on the first attempt", async (t) => {
+  const setup = await planning(t, { manifestFiles: everyFile() });
+  const env = prEnvironment(setup.directory, setup.urls);
+  const prepared = await prepareManifest({ env, runtime, allowLoopbackHttp: true });
+  const options = { files: planned, shard: "1/8", inputs: stubInputs(), runtime, prepared };
+  NodeAssert.ok(planPreparedShard({ ...options, env }).cachedFiles.length > 0);
+  const plan = planPreparedShard({ ...options, env: { ...env, GITHUB_RUN_ATTEMPT: "2" } });
+  NodeAssert.equal(plan.reason, "rerun");
+  NodeAssert.deepEqual(plan.freshFiles, planned);
+  NodeAssert.deepEqual(plan.cachedFiles, []);
+  NodeAssert.equal(plan.audit, null);
 });
 
 const outcome = { cases: 4, caseDigest: "2".repeat(64), passed: 3, skipped: 1, failed: 0 };
@@ -1121,7 +1408,7 @@ NodeTest.test("a manifest is built only from complete, fresh, matching main rece
     [...built.excluded],
     [
       ["src/dynamic.test.ts", "dynamic-import"],
-      ["integration/transferBudgetV2.integration.test.ts", "always-fresh"],
+      ["benchmarks/transferBudgetV2.integration.test.ts", "always-fresh"],
     ],
   );
 
@@ -1241,4 +1528,117 @@ NodeTest.test("a manifest is built only from complete, fresh, matching main rece
   );
   writeReceipts(NodePath.join(moved, "receipts"), relocated);
   NodeAssert.equal(build(moved).entries, 2);
+});
+
+const receiptNow = Date.parse("2026-12-17T10:00:00.000Z");
+const buildAt = (directory) =>
+  buildRunManifest({
+    directory: NodePath.join(directory, "receipts"),
+    env: runEnvironment(directory),
+    serverRoot: server(directory),
+    expectedShards: 2,
+    inputsFor: () => publisherInputs,
+    runtime,
+    now: receiptNow,
+  });
+
+NodeTest.test("the publisher decodes v1 serial, v2 serial and v2 parallel main receipts", (t) => {
+  const digests = new Map();
+  for (const [name, mode, overrides] of [
+    ["v1 serial", "serial", () => ({})],
+    ["v2 serial", "serial", (shards) => v2Receipts(shards, "serial")],
+    ["v2 parallel", "parallel", (shards) => v2Receipts(shards, "parallel")],
+  ]) {
+    const directory = scratch(t);
+    writeReceipts(
+      NodePath.join(directory, "receipts"),
+      twoShards(directory),
+      overrides(twoShards(directory)),
+    );
+    const built = buildAt(directory);
+    NodeAssert.equal(built.executionMode, mode, name);
+    NodeAssert.equal(built.entries, 2, name);
+    digests.set(name, built.sha256);
+  }
+  // How files ran is evidence about the run, not part of what each file produced.
+  NodeAssert.equal(new Set(digests.values()).size, 1);
+});
+
+NodeTest.test("parallel and v2 evidence is rejected unless the receipt itself proves it", (t) => {
+  const parallel = (shards, extra) => v2Receipts(shards, "parallel", extra);
+  const cases = [
+    [
+      "a v1 receipt cannot claim parallel files",
+      (shards) =>
+        parallel(shards).map((receipt) => ({ ...receipt, schema: "jones.ci-test-receipt/v1" })),
+      /does not belong/,
+    ],
+    [
+      "an unknown schema version",
+      (shards) => parallel(shards, () => ({ schema: "jones.ci-test-receipt/v3" })),
+      /does not belong/,
+    ],
+    [
+      "a mode that disagrees with the command",
+      (shards) => parallel(shards, () => ({ executionMode: "serial" })),
+      /does not belong/,
+    ],
+    [
+      "a serial command recorded as parallel",
+      (shards) => v2Receipts(shards, "serial", () => ({ executionMode: "parallel" })),
+      /does not belong/,
+    ],
+    [
+      "a parallel shard that is not the plain hosted lane runner command",
+      (shards) =>
+        parallel(shards, (index) => ({
+          command: `node scripts/jones/ci/server-hosted-run.mjs --shard ${index + 1}/2 --r2-manifest-path x`,
+        })),
+      /does not belong/,
+    ],
+    [
+      "a missing freshProducedAt",
+      (shards) => parallel(shards, () => ({ freshProducedAt: undefined })),
+      /does not belong/,
+    ],
+    [
+      "a freshProducedAt that is not an exact UTC timestamp",
+      (shards) => parallel(shards, () => ({ freshProducedAt: "2026-12-17 09:30:00" })),
+      /does not belong/,
+    ],
+    [
+      "a freshProducedAt from the future",
+      (shards) => parallel(shards, () => ({ freshProducedAt: "2026-12-17T11:00:00.000Z" })),
+      /incomplete or from the future/,
+    ],
+    [
+      "no file timings",
+      (shards) => parallel(shards, () => ({ fileTimings: null })),
+      /incomplete or from the future/,
+    ],
+    [
+      "timings that do not cover every reported file",
+      (shards) => parallel(shards, () => ({ fileTimings: { "apps/server/src/a.test.ts": 5 } })),
+      /incomplete or from the future/,
+    ],
+    [
+      "a negative file timing",
+      (shards) => parallel(shards, () => ({ fileTimings: { "apps/server/src/a.test.ts": -1 } })),
+      /does not belong/,
+    ],
+    [
+      "one serial and one parallel shard",
+      (shards) => [v2Receipts(shards, "serial")[0], parallel(shards)[1]],
+      /does not belong/,
+    ],
+  ];
+  for (const [name, overrides, pattern] of cases) {
+    const directory = scratch(t);
+    writeReceipts(
+      NodePath.join(directory, "receipts"),
+      twoShards(directory),
+      overrides(twoShards(directory)),
+    );
+    NodeAssert.throws(() => buildAt(directory), pattern, name);
+  }
 });

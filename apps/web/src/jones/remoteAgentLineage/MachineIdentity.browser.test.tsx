@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ComponentProps } from "react";
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
@@ -74,7 +74,7 @@ function render(props: Partial<ComponentProps<typeof BranchToolbar>>) {
     root.rerender(
       <BranchToolbar
         layout="panel"
-        panelSection="workspace"
+        panelSection="all"
         environmentId={EnvironmentId.make("local")}
         threadId={ThreadId.make("thread")}
         projectId={ProjectId.make("project")}
@@ -178,12 +178,9 @@ it("shows the saved Mini → VPS route alongside the clickable parent breadcrumb
         activeThreadTitle="Review the deployment"
         isServerThread
         activeProject={null}
-        parentThreadLink={{
-          threadId: ThreadId.make("parent"),
-          title: "Parent task",
-          open: openParent,
-        }}
-        onOpenThread={vi.fn()}
+        originTitle="Parent task"
+        originDescription="Open parent thread: Parent task"
+        onOpenOrigin={openParent}
         rightPanelOpen={false}
         onNewThreadInProject={vi.fn()}
       />,

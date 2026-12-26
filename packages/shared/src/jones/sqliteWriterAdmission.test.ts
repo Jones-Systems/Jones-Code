@@ -470,9 +470,11 @@ it.effect("retires real stale requests overlapping a pending truncate acknowledg
       const { sql, worker, traffic, journal } = fixture;
       const { releasePin } = yield* pinSmallWal(fixture);
       const initial = traffic.next();
-      // A failed rollback still checks the WAL and advances the generation.
+      // A moot rollback still checks the WAL and advances the generation. The client
+      // treats a ROLLBACK with no active transaction as a success, so only its
+      // checkpoint traffic matters here.
       // A new mutation would correctly wait behind the held checkpoint traffic.
-      assert.isTrue(Exit.isFailure(yield* Effect.exit(sql.unsafe("ROLLBACK").unprepared)));
+      yield* Effect.exit(sql.unsafe("ROLLBACK").unprepared);
       assert.equal(traffic.sendNext(), initial);
       const initialReply = yield* checkpointReply(fixture, initial);
       assert.equal(initialReply.blocked, true);
@@ -481,7 +483,7 @@ it.effect("retires real stale requests overlapping a pending truncate acknowledg
       assert.equal(overlapping.type, "check");
       assert.isAbove(Number(overlapping.id), Number(initial.id));
       assert.isAbove(Number(overlapping.generation), Number(initial.generation));
-      assert.isTrue(Exit.isFailure(yield* Effect.exit(sql.unsafe("ROLLBACK").unprepared)));
+      yield* Effect.exit(sql.unsafe("ROLLBACK").unprepared);
       const truncate = holdMessage(worker, (message) => message.type === "truncate-request");
       fixture.own(truncate.release);
       releasePin();

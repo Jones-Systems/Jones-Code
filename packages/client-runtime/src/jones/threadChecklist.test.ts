@@ -1,11 +1,40 @@
 import { describe, expect, it } from "@effect/vitest";
-import { IsoDateTime, type ThreadChecklistItem } from "@t3tools/contracts";
+import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  THREAD_CHECKLIST_DEFAULT_ID,
+  ThreadChecklistError,
+  type ThreadChecklist,
+  type ThreadChecklistAddItemInput,
+  type ThreadChecklistItem,
+  type ThreadChecklistRemoveItemInput,
+} from "@t3tools/contracts/jones/threadChecklist";
+import { THREAD_CHECKLIST_RPC_METHODS } from "@t3tools/contracts/jones/threadChecklistRpc";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+
+import {
+  AVAILABLE_CONNECTION_STATE,
+  PrimaryConnectionTarget,
+  type PreparedConnection,
+} from "../connection/model.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { EnvironmentRpcUnavailableError, RpcPermissionGuard } from "../rpc/client.ts";
+import type { RpcSession } from "../rpc/session.ts";
 
 import {
   distinctChecklistSections,
   filterThreadChecklistItems,
+  applyOptimisticThreadChecklistStatuses,
+  createChecklistRowPresses,
   groupThreadChecklistItems,
+  makeThreadChecklistAddItem,
+  moveThreadChecklistItem,
   nextToggledChecklistStatus,
+  planThreadChecklistDrop,
+  removeThreadChecklistItem,
+  selectThreadChecklist,
+  supportsMultipleThreadChecklists,
   supportsThreadChecklists,
 } from "./threadChecklist.ts";
 
@@ -81,5 +110,228 @@ describe("threadChecklist client-runtime helpers", () => {
     ]);
 
     expect(distinctChecklistSections(items)).toEqual(["Backend", "UI"]);
+  });
+
+  it("only reports multiple checklists when the server also supports checklists", () => {
+    expect(supportsMultipleThreadChecklists(null)).toBe(false);
+    expect(
+      supportsMultipleThreadChecklists({
+        capabilities: { repositoryIdentity: false, supportsThreadChecklists: true },
+      }),
+    ).toBe(false);
+    expect(
+      supportsMultipleThreadChecklists({
+        capabilities: {
+          repositoryIdentity: false,
+          supportsThreadChecklists: true,
+          supportsMultipleThreadChecklists: true,
+        },
+      }),
+    ).toBe(true);
+  });
+
+  it("moves items one step within their lane and across section edges", () => {
+    const items = [
+      makeItem("a", "open", "Work", 0),
+      makeItem("b", "open", "Work", 1),
+      makeItem("c", "done", "Work", 2),
+      makeItem("x", "open", "Other", 3),
+      makeItem("y", "open", "Other", 4),
+    ];
+    const ids = (list: ReadonlyArray<ThreadChecklistItem> | null) => list?.map((item) => item.id);
+
+    expect(ids(moveThreadChecklistItem(items, "b", -1))).toEqual(["b", "a", "c", "x", "y"]);
+    // An unfinished item never steps below a done one; past the edge it joins the next section.
+    const crossed = moveThreadChecklistItem(items, "b", 1);
+    expect(ids(crossed)).toEqual(["a", "c", "b", "x", "y"]);
+    expect(crossed?.find((item) => item.id === "b")?.section).toBe("Other");
+    // A done item joins the next section's done items.
+    expect(ids(moveThreadChecklistItem(items, "c", 1))).toEqual(["a", "b", "x", "y", "c"]);
+    expect(moveThreadChecklistItem(items, "a", -1)).toBeNull();
+    expect(moveThreadChecklistItem(items, "missing", 1)).toBeNull();
+  });
+
+  it("plans drops that join the target section and keep done items at the bottom", () => {
+    const items = [
+      makeItem("a", "open", "Work", 0),
+      makeItem("b", "open", "Work", 1),
+      makeItem("c", "done", "Work", 2),
+      makeItem("x", "open", "Other", 3),
+    ];
+    const dropped = planThreadChecklistDrop(items, "a", "x");
+    expect(dropped?.map((item) => item.id)).toEqual(["b", "c", "x", "a"]);
+    expect(dropped?.find((item) => item.id === "a")?.section).toBe("Other");
+    // Dragging a done item above unfinished ones settles back to the same order.
+    expect(planThreadChecklistDrop(items, "c", "a")).toBeNull();
+    expect(planThreadChecklistDrop(items, "a", "a")).toBeNull();
+  });
+
+  it("applies pending check-offs with the server's ordering rules", () => {
+    const items = [
+      makeItem("a", "open", null, 0),
+      makeItem("b", "open", null, 1),
+      makeItem("c", "open", null, 2),
+    ];
+    const checked = applyOptimisticThreadChecklistStatuses(items, new Map([["a", "done"]]));
+    expect(checked.map((item) => item.id)).toEqual(["b", "c", "a"]);
+    expect(checked[2]!.status).toBe("done");
+    const reopened = applyOptimisticThreadChecklistStatuses(checked, new Map([["a", "open"]]));
+    expect(reopened.map((item) => item.id)).toEqual(["a", "b", "c"]);
+    expect(applyOptimisticThreadChecklistStatuses(items, new Map([["a", "open"]]))).toBe(items);
+  });
+
+  it("selects the requested checklist and falls back to the primary one", () => {
+    const checklist = (checklistId: string): ThreadChecklist => ({
+      threadId: ThreadId.make("thread-1"),
+      checklistId,
+      title: checklistId,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+      items: [],
+    });
+    const lists = [checklist("default"), checklist("qa")];
+    expect(selectThreadChecklist(lists, "qa")?.checklistId).toBe("qa");
+    expect(selectThreadChecklist(lists, "gone")?.checklistId).toBe("default");
+    expect(selectThreadChecklist(lists, null)?.checklistId).toBe("default");
+    expect(selectThreadChecklist([], "qa")).toBeNull();
+  });
+});
+
+const threadId = ThreadId.make("thread");
+const environmentId = EnvironmentId.make("checklist-env");
+
+/** Keeps items as the server does: a repeated add fails on its ID, a repeated remove on a missing one. */
+const makeChecklistServer = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
+  const item = (id: string, text: string) => ({
+    id,
+    text,
+    status: "open" as const,
+    section: null,
+    note: null,
+    position: 0,
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  });
+  let replyLost = false;
+  let items = ids.map((id) => item(id, `Task ${id}`));
+  const checklist = (): ThreadChecklist => ({
+    threadId,
+    checklistId: THREAD_CHECKLIST_DEFAULT_ID,
+    title: "Release steps",
+    items,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const session = {
+    initialConfig: Effect.succeed({
+      environment: { capabilities: { supportsThreadChecklists: true } },
+    }),
+    client: {
+      [THREAD_CHECKLIST_RPC_METHODS.get]: () =>
+        Effect.sync(() => ({ threadId, checklist: checklist(), checklists: [checklist()] })),
+      [THREAD_CHECKLIST_RPC_METHODS.addItem]: (input: ThreadChecklistAddItemInput) =>
+        Effect.gen(function* () {
+          const id = input.id ?? `generated-${items.length + 1}`;
+          if (items.some((entry) => entry.id === id)) {
+            return yield* new ThreadChecklistError({ code: "duplicate_item_id" });
+          }
+          items = [...items, item(id, input.text)];
+          if (!replyLost) return checklist();
+          replyLost = false;
+          return yield* new EnvironmentRpcUnavailableError({
+            environmentId,
+            message: "The reply was lost.",
+          });
+        }),
+      [THREAD_CHECKLIST_RPC_METHODS.removeItem]: (input: ThreadChecklistRemoveItemInput) =>
+        Effect.suspend(() => {
+          if (!items.some((entry) => entry.id === input.itemId)) {
+            return Effect.fail(new ThreadChecklistError({ code: "item_not_found" }));
+          }
+          items = items.filter((entry) => entry.id !== input.itemId);
+          return Effect.succeed(checklist());
+        }),
+    },
+  } as unknown as RpcSession;
+  const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+    target: new PrimaryConnectionTarget({
+      environmentId,
+      label: "Test",
+      httpBaseUrl: "https://checklist.example.test",
+      wsBaseUrl: "wss://checklist.example.test",
+    }),
+    state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+    session: yield* SubscriptionRef.make(Option.some(session)),
+    prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+    connect: Effect.void,
+    disconnect: Effect.void,
+    retryNow: Effect.void,
+  });
+  return {
+    loseNextReply: () => {
+      replyLost = true;
+    },
+    texts: () => items.map((entry) => entry.text),
+    provide: <A, E>(
+      write: Effect.Effect<A, E, EnvironmentSupervisor.EnvironmentSupervisor>,
+    ): Effect.Effect<A, E> =>
+      write.pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
+      ),
+  };
+});
+
+describe("repeated checklist writes", () => {
+  it.effect("reports a second press on Remove as removed", () =>
+    Effect.gen(function* () {
+      const server = yield* makeChecklistServer(["1", "2"]);
+      const remove = removeThreadChecklistItem({ threadId, itemId: "1" }).pipe(server.provide);
+      yield* remove;
+      const repeated = yield* remove;
+      expect(repeated.items.map((entry) => entry.id)).toEqual(["2"]);
+    }),
+  );
+
+  it.effect("adds an item once when the reply to the first try was lost", () =>
+    Effect.gen(function* () {
+      const server = yield* makeChecklistServer([]);
+      const addItem = makeThreadChecklistAddItem();
+      const add = addItem({ threadId, text: "Post the notes" }).pipe(server.provide);
+      server.loseNextReply();
+      yield* Effect.flip(add);
+      expect(server.texts()).toEqual(["Post the notes"]);
+
+      yield* add;
+      expect(server.texts()).toEqual(["Post the notes"]);
+      // A later add with the same words is a new item.
+      yield* add;
+      expect(server.texts()).toEqual(["Post the notes", "Post the notes"]);
+    }),
+  );
+});
+
+describe("presses on checklist rows", () => {
+  it("drops the second half of a double press, which lands on the next item", () => {
+    let time = 1_000;
+    const presses = createChecklistRowPresses(() => time);
+    expect(presses.accept()).toBe(true);
+    time += 150;
+    expect(presses.accept()).toBe(false);
+    time += 400;
+    expect(presses.accept()).toBe(true);
+  });
+
+  it("drops a press made as a slowly removed row leaves", () => {
+    let time = 1_000;
+    const presses = createChecklistRowPresses(() => time);
+    presses.accept();
+    time += 2_000;
+    presses.rowsMoved();
+    time += 50;
+    expect(presses.accept()).toBe(false);
   });
 });

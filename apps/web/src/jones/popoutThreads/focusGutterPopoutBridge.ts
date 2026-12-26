@@ -1,10 +1,10 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { msg } from "gt-react";
 import { useEffect, useRef } from "react";
 
 import { toastManager } from "../../components/ui/toast";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import {
   closeThreadPopout,
   isThreadPoppedOut,

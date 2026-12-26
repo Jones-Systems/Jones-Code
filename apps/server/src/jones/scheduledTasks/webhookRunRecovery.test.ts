@@ -6,10 +6,12 @@ import {
   ScheduledTaskUpsertInput,
   ScheduledTaskWebhookDeliveryId,
   type ScheduledTask,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/scheduledTask";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -396,6 +398,37 @@ it.effect("a delivery whose task cannot be read yet is left for a later pass", (
     );
 
     yield* nothingLeft;
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a cut-off delivery whose run hangs does not hold back other tasks' deliveries", () =>
+  Effect.gen(function* () {
+    const before = yield* lifetime("hang", ({ service, launches }) =>
+      Effect.forEach(["stuck", "waiting"], (name) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(yield* hookTask(`scheduled-task:${name}`));
+          yield* deliver(service, task, name);
+          return yield* Queue.take(launches);
+        }),
+      ),
+    );
+
+    yield* lifetime(
+      ({ commandId }) => (commandId === before[0]!.commandId ? "hang" : "complete"),
+      ({ launches, tick }) =>
+        Effect.gen(function* () {
+          const pass = yield* Effect.forkChild(tick);
+          const started = yield* Effect.forEach(before, () => Queue.take(launches)).pipe(
+            Effect.timeoutOption("2 seconds"),
+            TestClock.withLive,
+          );
+          assert.deepEqual(
+            Option.getOrElse(started, () => []).map(({ commandId }) => commandId),
+            before.map(({ commandId }) => commandId),
+          );
+          yield* Fiber.interrupt(pass);
+        }),
+    );
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

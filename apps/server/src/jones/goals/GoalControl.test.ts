@@ -3,24 +3,26 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it, assert } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  OrchestratorMcpFailure,
   EnvironmentId,
   ThreadId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
-  ProviderDriverKind,
   RunId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ProviderGoal,
-  type ThreadGoalInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadGoalInput } from "@t3tools/contracts/jones/threadGoal";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderGoal,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderGoalControlInput } from "@t3tools/provider-core/server/jones/runtimeTypes";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
@@ -31,7 +33,6 @@ import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { nativeConversationMustBePreserved } from "./preserveGoalConversation.ts";
 import type * as CodexClient from "effect-codex-app-server/client";
 import { controlCodexGoal } from "./CodexGoalControl.ts";
-import type { OrchestrationV2Run } from "@t3tools/contracts";
 import { hasRetainedGoalStopTarget } from "./stopTarget.ts";
 
 const threadId = ThreadId.make("goal-thread");
@@ -159,7 +160,7 @@ function fixture(
           reason: "readback",
         };
       }),
-  } as ProviderAdapterV2SessionRuntime;
+  } as ProviderAdapterSessionRuntime;
   // Ids prefixed "other-" stand for a second thread bound to its own copy of this session.
   const thread = (id: string = threadId) => ({
     id,

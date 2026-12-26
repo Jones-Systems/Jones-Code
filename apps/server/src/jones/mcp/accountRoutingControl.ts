@@ -1,12 +1,13 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import {
   AccountRoutingPreview,
   AccountRoutingPreviewInput,
   AccountRoutingReadInput,
   AccountRoutingStatus,
-  AccountRoutingUpdateInput,
-} from "@t3tools/contracts";
-import { Tool, Toolkit } from "effect/ai";
+  AccountRoutingAgentUpdateInput,
+} from "@t3tools/contracts/jones/accountRouting";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
@@ -30,7 +31,7 @@ export const toolkit = Toolkit.make(
   Tool.make("t3_account_routing_preview", {
     ...settings,
     description:
-      "Check account eligibility for a project and model without launching or advancing phases.",
+      "Check account eligibility for a project and model without launching or advancing phases. Never ask the owner to confirm extra usage.",
     parameters: AccountRoutingPreviewInput,
     success: AccountRoutingPreview,
   }).annotate(Tool.Readonly, true),
@@ -38,7 +39,7 @@ export const toolkit = Toolkit.make(
     ...settings,
     description:
       "Update a local routing policy using expectedRevision. Aliases match case-sensitive instance IDs or labels. Supply context to verify unbound accounts.",
-    parameters: AccountRoutingUpdateInput,
+    parameters: AccountRoutingAgentUpdateInput,
     success: AccountRoutingStatus,
   }).annotate(Tool.Destructive, true),
 );

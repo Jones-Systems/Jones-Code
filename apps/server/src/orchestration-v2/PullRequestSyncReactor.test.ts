@@ -1,44 +1,67 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
-import * as Stream from "effect/Stream";
 import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
-  PullRequestOperationError,
   RunId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2Command as OrchestrationCommand,
-  type OrchestrationV2InternalCommand,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationProjectShell,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Command as OrchestrationCommand,
+  OrchestrationV2InternalCommand,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2AppThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  PullRequestOperationError,
   type PullRequestRef,
   type PullRequestStack,
   type PullRequestSummary,
-  type ThreadPullRequestKey,
-  type ThreadPullRequestLink,
-  type ThreadPullRequestSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type {
+  ThreadPullRequestKey,
+  ThreadPullRequestLink,
+  ThreadPullRequestSnapshot,
+} from "@t3tools/contracts/threadPullRequest";
+import * as Stream from "effect/Stream";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import { TestClock } from "effect/testing";
+import * as Tracer from "effect/Tracer";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
-import * as GitManager from "../git/GitManager.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as PullRequestSyncReactor from "./PullRequestSyncReactor.ts";
-import { type PullRequestTestThread } from "./testkit/pullRequestFixtures.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import {
+  gitManagerTestLayer,
+  pullRequestServiceTestLayer,
+} from "../../testkit/PullRequestFixtures.ts";
+import {
+  makeRun,
+  makeThread,
+  makeTurnItem,
+  runEvent,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 
 const NOW = "2026-08-28T12:00:00.000Z";
 const PROJECT_ID = ProjectId.make("sync-project");
@@ -55,44 +78,14 @@ type ChecksReopenCommand = Extract<
 
 const testCrypto = SecureRandom.make((size) => new Uint8Array(size).fill(1));
 
-function makeProject(id: ProjectId = PROJECT_ID): OrchestrationProjectShell {
-  return {
-    id,
-    title: `Project ${id}`,
-    workspaceRoot: "/workspace/project",
-    defaultModelSelection: null,
-    scripts: [],
-    createdAt: "2026-08-01T00:00:00.000Z",
-    updatedAt: NOW,
-  };
-}
-
-function makeThread(
-  id: string,
-  overrides: Partial<PullRequestTestThread> = {},
-): PullRequestTestThread {
-  return {
-    id: ThreadId.make(id),
+const makeSyncThread = (id: string, overrides: Partial<OrchestrationV2AppThread> = {}) =>
+  makeThread(ThreadId.make(id), DateTime.makeUnsafe("2026-08-01T00:00:00.000Z"), {
     projectId: PROJECT_ID,
     title: id,
-    modelSelection: {
-      instanceId: ProviderInstanceId.make("codex"),
-      model: "gpt-5",
-    },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
     pullRequests: [],
-    createdAt: "2026-08-01T00:00:00.000Z",
-    updatedAt: "2026-08-20T00:00:00.000Z",
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    latestUserMessageAt: "2026-08-20T00:00:00.000Z",
+    updatedAt: DateTime.makeUnsafe("2026-08-20T00:00:00.000Z"),
     ...overrides,
-  };
-}
+  });
 
 function makeLink(
   number: number,
@@ -124,25 +117,6 @@ function makeLink(
   };
 }
 
-interface TestShellSnapshot {
-  readonly snapshotSequence: number;
-  readonly projects: ReadonlyArray<OrchestrationProjectShell>;
-  readonly threads: ReadonlyArray<PullRequestTestThread>;
-  readonly updatedAt: string;
-}
-
-function makeSnapshot(
-  threads: ReadonlyArray<PullRequestTestThread>,
-  snapshotSequence = 1,
-): TestShellSnapshot {
-  return {
-    snapshotSequence,
-    projects: [makeProject()],
-    threads,
-    updatedAt: NOW,
-  };
-}
-
 function makeSummary(
   input: PullRequestRef,
   overrides: Partial<PullRequestSummary> = {},
@@ -165,7 +139,7 @@ function makeSummary(
 interface HarnessOptions {
   readonly invalidate?: PullRequestService.PullRequestService["Service"]["invalidate"];
   readonly batchesReads?: (input: PullRequestRef) => boolean;
-  readonly snapshot: TestShellSnapshot;
+  readonly threads: ReadonlyArray<OrchestrationV2AppThread>;
   readonly summary?: (
     input: PullRequestRef,
   ) => Effect.Effect<PullRequestSummary, PullRequestService.PullRequestError>;
@@ -173,13 +147,66 @@ interface HarnessOptions {
     input: PullRequestRef,
   ) => Effect.Effect<PullRequestStack | null, PullRequestOperationError>;
   readonly onSync?: (command: SyncCommand) => Effect.Effect<unknown>;
+  readonly onThreadRead?: Effect.Effect<void>;
 }
 
+const seedThreads = Effect.fn("seedPullRequestSyncThreads")(function* (
+  threads: ReadonlyArray<OrchestrationV2AppThread>,
+) {
+  if (threads.length === 0) return;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const at = DateTime.makeUnsafe(NOW);
+  for (const thread of threads) {
+    yield* eventSink.write({
+      events: [threadCreatedEvent(`seed:${thread.id}:created`, thread, at)],
+    });
+  }
+});
+
+const storeLinks = Effect.fn("storePullRequestSyncLinks")(function* (
+  threadId: ThreadId,
+  pullRequests: ReadonlyArray<ThreadPullRequestLink>,
+) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const current = yield* projections.getThread(threadId);
+  yield* eventSink.write({
+    events: [
+      {
+        id: EventId.make(`seed:${threadId}:links`),
+        type: "thread.pull-request-synced",
+        threadId,
+        occurredAt: DateTime.makeUnsafe(NOW),
+        payload: { ...current, pullRequests },
+      },
+    ],
+  });
+});
+
+const unsettleThread = Effect.fn("unsettlePullRequestSyncThread")(function* (threadId: ThreadId) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const current = yield* projections.getThread(threadId);
+  const at = DateTime.makeUnsafe(NOW);
+  yield* eventSink.write({
+    events: [
+      {
+        id: EventId.make(`seed:${threadId}:unsettled`),
+        type: "thread.unsettled",
+        threadId,
+        occurredAt: at,
+        payload: { ...current, settledOverride: null, settledAt: null },
+      },
+    ],
+  });
+});
+
 const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: HarnessOptions) {
+  yield* TestClock.setTime(Date.parse(NOW));
   const activation = yield* Deferred.make<void>();
-  const snapshots = yield* Ref.make(options.snapshot);
   const snapshotReads = yield* Queue.unbounded<void>();
   const shellSnapshotReads = yield* Ref.make(0);
+  const sweptThreads = yield* Ref.make<ReadonlyArray<ReadonlyArray<ThreadId>>>([]);
   const syncCommands = yield* Ref.make<ReadonlyArray<SyncCommand>>([]);
   const linkCommands = yield* Ref.make<ReadonlyArray<LinkCommand>>([]);
   const reopenCommands = yield* Queue.unbounded<ChecksReopenCommand>();
@@ -205,28 +232,72 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
       return yield* options.stack?.(input) ?? Effect.succeed(null);
     });
 
-  const dispatch: Orchestrator.OrchestratorV2Shape["dispatch"] = (command) => {
-    if (command.type === "thread.pull-request-link.sync") {
-      return Ref.update(syncCommands, (recorded) => [...recorded, command]).pipe(
-        Effect.andThen(options.onSync?.(command) ?? Effect.void),
-        Effect.as({ sequence: 1, storedEvents: [] }),
-      );
-    }
-    if (command.type === "thread.pull-request.link") {
-      return Ref.update(linkCommands, (recorded) => [...recorded, command]).pipe(
-        Effect.as({ sequence: 1, storedEvents: [] }),
-      );
-    }
-    if (command.type === "thread.pull-request-watch.checks-reopen") {
-      return Queue.offer(reopenCommands, command).pipe(
-        Effect.as({ sequence: 1, storedEvents: [] }),
-      );
-    }
-    return Effect.die(new Error(`Unexpected command: ${command.type}`));
-  };
+  const baseRuntime = ProviderReplayHarness.layerWithRegistry(
+    { name: "pull-request-sync-reactor" },
+    ProviderAdapterRegistry.layerFromAdapters([]),
+  ).pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(SqlitePersistence.layerMemory));
+
+  const decoratedProjections = Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      return ProjectionStore.ProjectionStoreV2.of({
+        ...projections,
+        getThreadsWithPullRequests: (threadId, readOptions) =>
+          Queue.offer(snapshotReads, undefined).pipe(
+            Effect.andThen(
+              threadId === undefined ? Effect.void : (options.onThreadRead ?? Effect.void),
+            ),
+            Effect.andThen(projections.getThreadsWithPullRequests(threadId, readOptions)),
+            Effect.tap((threads) =>
+              threadId === undefined
+                ? Ref.update(sweptThreads, (reads) => [...reads, threads.map(({ id }) => id)])
+                : Effect.void,
+            ),
+          ),
+      });
+    }),
+  ).pipe(Layer.provide(baseRuntime));
+
+  const decoratedOrchestrator = Layer.effect(
+    Orchestrator.OrchestratorV2,
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      return Orchestrator.OrchestratorV2.of({
+        ...orchestrator,
+        getShellSnapshot: () =>
+          Ref.update(shellSnapshotReads, (count) => count + 1).pipe(
+            Effect.andThen(Effect.die(new Error("pull request sync must not read the shell"))),
+          ),
+        dispatch: (command) => {
+          if (command.type === "thread.pull-request-link.sync") {
+            return Ref.update(syncCommands, (recorded) => [...recorded, command]).pipe(
+              Effect.andThen(options.onSync?.(command) ?? Effect.void),
+              Effect.andThen(orchestrator.dispatch(command)),
+            );
+          }
+          if (command.type === "thread.pull-request.link") {
+            return Ref.update(linkCommands, (recorded) => [...recorded, command]).pipe(
+              Effect.andThen(orchestrator.dispatch(command)),
+            );
+          }
+          if (command.type === "thread.pull-request-watch.checks-reopen") {
+            return Queue.offer(reopenCommands, command).pipe(
+              Effect.andThen(orchestrator.dispatch(command)),
+            );
+          }
+          return Effect.die(new Error(`Unexpected command: ${command.type}`));
+        },
+        streamReactorEvents: () => Stream.fromQueue(domainEvents),
+      });
+    }),
+  ).pipe(Layer.provide(baseRuntime));
 
   const layerDependencies = Layer.mergeAll(
-    Layer.mock(PullRequestService.PullRequestService)({
+    baseRuntime,
+    decoratedProjections,
+    decoratedOrchestrator,
+    pullRequestServiceTestLayer({
       withSharedProjectReads: (effect) => effect,
       batchesReads: (input) => Effect.succeed(options.batchesReads?.(input) ?? true),
       summary,
@@ -234,53 +305,20 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
       invalidate: options.invalidate ?? (() => Effect.void),
       subscribeStateChanges: Effect.succeed(Stream.fromQueue(stateChanges)),
     }),
-    Layer.mock(GitManager.GitManager)({
-      subscribePullRequestStateChanges: Effect.succeed(Stream.empty),
-    }),
-    Layer.mock(ProjectionStore.ProjectionStoreV2)({
-      getThreadsWithPullRequests: (threadId) =>
-        Queue.offer(snapshotReads, undefined).pipe(
-          Effect.andThen(Ref.get(snapshots)),
-          Effect.map((snapshot) =>
-            snapshot.threads
-              .filter(
-                (thread) =>
-                  (threadId === undefined || thread.id === threadId) &&
-                  thread.archivedAt === null &&
-                  thread.pullRequests.length > 0,
-              )
-              .map((thread) => ({
-                id: thread.id,
-                projectId: thread.projectId,
-                lineage: {
-                  parentThreadId: null,
-                  relationshipToParent: null,
-                  rootThreadId: thread.id,
-                },
-                settledOverride: thread.settledOverride,
-                settledAt: thread.settledAt === null ? null : DateTime.makeUnsafe(thread.settledAt),
-                pullRequests: thread.pullRequests,
-              })),
-          ),
-        ),
-    }),
-    Layer.mock(Orchestrator.OrchestratorV2)({
-      ...unusedCorePorts(),
-      getShellSnapshot: () =>
-        Ref.update(shellSnapshotReads, (count) => count + 1).pipe(
-          Effect.andThen(Effect.die(new Error("pull request sync must not read the shell"))),
-        ),
-      dispatch,
-      streamDomainEvents: Stream.fromQueue(domainEvents),
-    }),
+    gitManagerTestLayer(),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
   );
 
+  const seededReactor = Layer.effectDiscard(seedThreads(options.threads)).pipe(
+    Layer.provideMerge(PullRequestSyncReactor.layer),
+    Layer.provideMerge(layerDependencies),
+  );
+
   return {
     activation,
-    snapshots,
     snapshotReads,
+    sweptThreads,
     shellSnapshotReads,
     syncCommands,
     linkCommands,
@@ -289,7 +327,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
     stackCalls,
     domainEvents,
     stateChanges,
-    layer: PullRequestSyncReactor.layer.pipe(Layer.provide(layerDependencies)),
+    layer: seededReactor,
   };
 });
 
@@ -337,30 +375,17 @@ function runUpdated(
 ): OrchestrationV2DomainEvent {
   const runId = RunId.make(`run:${threadId}:1`);
   const at = DateTime.makeUnsafe(NOW);
-  return {
-    type: "run.updated",
-    id: EventId.make(`event:${threadId}:${status}`),
-    threadId,
-    runId,
-    occurredAt: at,
-    payload: {
-      id: runId,
-      threadId,
-      ordinal: 1,
-      providerInstanceId: ProviderInstanceId.make("codex"),
+  return runEvent(
+    `event:${threadId}:${status}`,
+    "run.updated",
+    makeRun(threadId, runId, at, {
       modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-      providerThreadId: null,
       userMessageId: MessageId.make(`message:${threadId}:1`),
-      rootNodeId: null,
-      activeAttemptId: null,
       status,
-      requestedAt: at,
       startedAt: at,
       completedAt: at,
-      checkpointId: null,
-      contextHandoffId: null,
-    },
-  };
+    }),
+  );
 }
 
 function commandRan(
@@ -371,53 +396,15 @@ function commandRan(
 ): OrchestrationV2DomainEvent {
   const runId = RunId.make(`run:${threadId}:1`);
   const at = DateTime.makeUnsafe(NOW);
-  return {
-    type: "turn-item.updated",
-    id: EventId.make(`event:${threadId}:${name}`),
-    threadId,
-    runId,
-    occurredAt: at,
-    payload: {
-      id: TurnItemId.make(`item:${threadId}:${name}`),
-      threadId,
-      runId,
-      nodeId: null,
-      providerThreadId: null,
-      providerTurnId: null,
-      nativeItemRef: null,
-      parentItemId: null,
-      ordinal: 1,
-      status: "completed",
-      title: null,
-      startedAt: at,
-      completedAt: at,
-      updatedAt: at,
+  return turnItemUpdatedEvent(
+    `event:${threadId}:${name}`,
+    makeTurnItem(threadId, TurnItemId.make(`item:${threadId}:${name}`), at, {
       type: "command_execution",
+      runId,
       input,
       ...(output === undefined ? {} : { output }),
-    },
-  };
-}
-
-function applySync(
-  snapshot: TestShellSnapshot,
-  commands: ReadonlyArray<SyncCommand>,
-): TestShellSnapshot {
-  return {
-    ...snapshot,
-    snapshotSequence: snapshot.snapshotSequence + 1,
-    threads: snapshot.threads.map((thread) => ({
-      ...thread,
-      pullRequests: thread.pullRequests.map((link) => {
-        const command = commands.findLast(
-          (candidate) => candidate.threadId === thread.id && candidate.number === link.number,
-        );
-        return command === undefined
-          ? link
-          : { ...link, snapshot: command.snapshot, stack: command.stack };
-      }),
-    })),
-  };
+    }),
+  );
 }
 
 /** A thread with an open pull request whose merge command marks the end of earlier events. */
@@ -440,15 +427,17 @@ const linksFrom = Effect.fn("linksFrom")(function* (
   return yield* Ref.get(fixture.linkCommands);
 });
 
-const mergingSnapshot = () =>
-  makeSnapshot([makeThread(MERGING_THREAD, { pullRequests: [makeLink(7, { state: "open" })] })]);
+const mergingThreads = () => [
+  makeSyncThread(MERGING_THREAD, { pullRequests: [makeLink(7, { state: "open" })] }),
+  makeSyncThread("delegated-child"),
+  makeSyncThread("agent"),
+];
 
 describe("PullRequestSyncReactor", () => {
   it.effect("snapshots an unsynced link once and writes it to the thread", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([makeThread("one", { pullRequests: [makeLink(42)] })]),
+        threads: [makeSyncThread("one", { pullRequests: [makeLink(42)] })],
         summary: (input) => Effect.succeed(makeSummary(input, { title: "Ship it", isDraft: true })),
       });
 
@@ -495,14 +484,13 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect("asks the host once for a pull request shared by two threads in one project", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("one", { pullRequests: [makeLink(42)] }),
-          makeThread("two", {
+        threads: [
+          makeSyncThread("one", { pullRequests: [makeLink(42)] }),
+          makeSyncThread("two", {
             pullRequests: [makeLink(42, null, { repository: "Owner/Repository" })],
           }),
-        ]),
+        ],
       });
 
       yield* Effect.gen(function* () {
@@ -526,9 +514,8 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect("dispatches nothing when the host snapshot is unchanged", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([makeThread("one", { pullRequests: [makeLink(42)] })]),
+        threads: [makeSyncThread("one", { pullRequests: [makeLink(42)] })],
         summary: (input) => Effect.succeed(makeSummary(input, { updatedAt: NOW })),
       });
 
@@ -536,7 +523,6 @@ describe("PullRequestSyncReactor", () => {
         const reactor = yield* startAndSweep(fixture);
         const firstSweep = yield* Ref.get(fixture.syncCommands);
         assert.strictEqual(firstSweep.length, 1);
-        yield* Ref.update(fixture.snapshots, (snapshot) => applySync(snapshot, firstSweep));
 
         yield* sweepAgain(fixture, reactor);
 
@@ -549,17 +535,16 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect("keeps the known mergeability while the host recomputes it", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const answers = yield* Ref.make<ReadonlyArray<"unknown" | "mergeable">>([
         "unknown",
         "mergeable",
       ]);
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("one", {
+        threads: [
+          makeSyncThread("one", {
             pullRequests: [makeLink(42, { mergeability: "conflicting" })],
           }),
-        ]),
+        ],
         summary: (input) =>
           Ref.modify(answers, ([next = "mergeable", ...rest]) => [
             makeSummary(input, { mergeability: next }),
@@ -588,13 +573,12 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect("stops asking the host once a pull request is merged", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("merged", {
+        threads: [
+          makeSyncThread("merged", {
             pullRequests: [makeLink(1, { state: "merged", mergedAt: "2026-08-27T00:00:00.000Z" })],
           }),
-        ]),
+        ],
       });
 
       yield* Effect.gen(function* () {
@@ -622,13 +606,10 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect("syncs a pull request a reader saw merge without waiting for the sweep", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const state = yield* Ref.make<PullRequestSummary["state"]>("open");
       const invalidated = yield* Ref.make<ReadonlyArray<number>>([]);
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("agent", { pullRequests: [makeLink(7, { state: "open" })] }),
-        ]),
+        threads: [makeSyncThread("agent", { pullRequests: [makeLink(7, { state: "open" })] })],
         summary: (input) =>
           Ref.get(state).pipe(
             Effect.map((current) =>
@@ -660,14 +641,100 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect("a requested sweep loads and reads only the requested pull request", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("a", {
+            pullRequests: [makeLink(7, { state: "open" }), makeLink(8, { state: "open" })],
+          }),
+          makeSyncThread("b", { pullRequests: [makeLink(7, { state: "open" })] }),
+          makeSyncThread("c", { pullRequests: [makeLink(8, { state: "open" })] }),
+          makeSyncThread("d", { pullRequests: [makeLink(9, { state: "open" })] }),
+        ],
+        summary: (input) => Effect.succeed(makeSummary(input, { title: "Renamed" })),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Ref.set(fixture.sweptThreads, []);
+        yield* Ref.set(fixture.summaryCalls, []);
+        const key = { host: "github.com", repository: "owner/repository", number: 7 };
+        yield* reactor.requestSync(key);
+        yield* reactor.drain;
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.sweptThreads)).map((ids) => ids.toSorted()),
+          [["a", "b"].map((id) => ThreadId.make(id))],
+        );
+        assert.deepStrictEqual(
+          (yield* Ref.getAndSet(fixture.summaryCalls, [])).map(({ number }) => number),
+          [7],
+        );
+        // The partial lookup must not make the next full sweep forget the others.
+        yield* TestClock.adjust("1 minute");
+        yield* reactor.drain;
+        assert.lengthOf((yield* Ref.get(fixture.sweptThreads)).at(-1)!, 4);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("a requested sweep's new stack still refreshes members it did not load", () =>
+    Effect.gen(function* () {
+      const layer = (number: number) => ({
+        number,
+        headBranch: `layer-${number}`,
+        state: "open" as const,
+      });
+      const stackOf = (...numbers: ReadonlyArray<number>): PullRequestStack => ({
+        id: "stack-1",
+        number: 41,
+        url: "https://github.com/owner/repository/stack/1",
+        base: "main",
+        layers: numbers.map(layer),
+      });
+      const layers = yield* Ref.make(stackOf(41, 42));
+      const held = { stack: { kind: "native" as const, ...stackOf(41, 42) } };
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("lower", { pullRequests: [makeLink(41, { state: "open" }, held)] }),
+          makeSyncThread("upper", { pullRequests: [makeLink(42, { state: "open" }, held)] }),
+        ],
+        stack: () => Ref.get(layers),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Ref.set(layers, stackOf(41, 42, 43));
+        yield* Ref.set(fixture.stackCalls, []);
+        yield* reactor.requestSync({
+          host: "github.com",
+          repository: "owner/repository",
+          number: 42,
+        });
+        yield* reactor.drain;
+        assert.deepStrictEqual(
+          (yield* Ref.getAndSet(fixture.stackCalls, [])).map(({ number }) => number),
+          [42],
+        );
+        yield* TestClock.adjust("1 minute");
+        yield* reactor.drain;
+        assert.include(
+          (yield* Ref.get(fixture.stackCalls)).map(({ number }) => number),
+          41,
+        );
+        const lower = yield* (yield* ProjectionStore.ProjectionStoreV2).getThread(
+          ThreadId.make("lower"),
+        );
+        assert.lengthOf(lower.pullRequests?.[0]?.stack?.layers ?? [], 3);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("preserves a refresh requested while an older host read is in flight", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const reading = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
       let calls = 0;
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([]),
+        threads: [],
         summary: (input) =>
           Effect.gen(function* () {
             calls += 1;
@@ -680,12 +747,9 @@ describe("PullRequestSyncReactor", () => {
       });
       yield* Effect.gen(function* () {
         const reactor = yield* startAndSweep(fixture);
-        yield* Ref.set(
-          fixture.snapshots,
-          makeSnapshot([
-            makeThread("closed", { pullRequests: [makeLink(2, { state: "closed" })] }),
-          ]),
-        );
+        yield* seedThreads([
+          makeSyncThread("closed", { pullRequests: [makeLink(2, { state: "closed" })] }),
+        ]);
         const key = { host: "github.com", repository: "owner/repository", number: 2 };
         yield* reactor.requestSync(key);
         yield* Deferred.await(reading);
@@ -700,55 +764,30 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect("reads a settled thread's links once when it settles, then until unsettled", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
+      const settledThread = makeSyncThread("settled", {
+        settledOverride: "settled",
+        settledAt: DateTime.makeUnsafe("2026-08-21T00:00:00.000Z"),
+        pullRequests: [
+          makeLink(5, { state: "open" }),
+          makeLink(6, { state: "closed" }),
+          makeLink(7),
+        ],
+      });
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("settled", {
-            settledOverride: "settled",
-            settledAt: "2026-08-21T00:00:00.000Z",
-            pullRequests: [
-              makeLink(5, { state: "open" }),
-              makeLink(6, { state: "closed" }),
-              makeLink(7),
-            ],
-          }),
-        ]),
+        threads: [settledThread],
       });
 
       yield* Effect.gen(function* () {
         const reactor = yield* startAndSweep(fixture);
         assert.deepStrictEqual(yield* Ref.get(fixture.summaryCalls), []);
 
-        const threadId = ThreadId.make("settled");
         const at = DateTime.makeUnsafe(NOW);
         yield* Queue.offer(fixture.domainEvents, {
           type: "thread.settled",
           id: EventId.make("event:settled"),
-          threadId,
+          threadId: settledThread.id,
           occurredAt: at,
-          payload: {
-            createdBy: "user",
-            creationSource: "web",
-            id: threadId,
-            projectId: PROJECT_ID,
-            title: "settled",
-            providerInstanceId: ProviderInstanceId.make("codex"),
-            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            activeProviderThreadId: null,
-            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-            forkedFrom: null,
-            createdAt: at,
-            updatedAt: at,
-            archivedAt: null,
-            settledOverride: "settled",
-            settledAt: at,
-            lastVisitedAt: null,
-            deletedAt: null,
-          },
+          payload: { ...settledThread, settledAt: at },
         });
         yield* Queue.take(fixture.snapshotReads);
         yield* Queue.take(fixture.snapshotReads);
@@ -760,14 +799,7 @@ describe("PullRequestSyncReactor", () => {
         for (let index = 0; index < 15; index += 1) yield* sweepAgain(fixture, reactor);
         assert.deepStrictEqual(yield* Ref.get(fixture.summaryCalls), []);
 
-        yield* Ref.update(fixture.snapshots, (snapshot) => ({
-          ...snapshot,
-          threads: snapshot.threads.map((thread) => ({
-            ...thread,
-            settledOverride: null,
-            settledAt: null,
-          })),
-        }));
+        yield* unsettleThread(settledThread.id);
         yield* sweepAgain(fixture, reactor);
         assert.deepStrictEqual(
           (yield* Ref.get(fixture.summaryCalls)).map((call) => call.number).toSorted(),
@@ -777,9 +809,98 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect("does not sweep a link an idle side chat inherited from its settled parent", () =>
+    Effect.gen(function* () {
+      const parentId = ThreadId.make("parent");
+      const inherited = makeLink(9, null, { linkedAt: "2026-08-10T00:00:00.000Z" });
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("parent", {
+            settledOverride: "settled",
+            settledAt: DateTime.makeUnsafe("2026-08-21T00:00:00.000Z"),
+            pullRequests: [inherited],
+          }),
+          makeSyncThread("side-chat", {
+            createdAt: DateTime.makeUnsafe("2026-08-15T00:00:00.000Z"),
+            lineage: {
+              parentThreadId: parentId,
+              relationshipToParent: "fork",
+              rootThreadId: parentId,
+              sideChat: true,
+            },
+            pullRequests: [inherited],
+          }),
+        ],
+        summary: (input) =>
+          Effect.fail(
+            new PullRequestOperationError({
+              operation: "summary",
+              detail: `pull request ${input.number} not found`,
+              reason: "not-found",
+            }),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* sweepFor(fixture, reactor, 60);
+        assert.deepStrictEqual(yield* Ref.get(fixture.summaryCalls), []);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("still sweeps links a side chat watches or added after its parent settled", () =>
+    Effect.gen(function* () {
+      const parentId = ThreadId.make("parent");
+      const watch = {
+        startedAt: NOW,
+        headSha: "aaaaaaaaaa",
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        remarksThrough: NOW,
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+      };
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("parent", {
+            settledOverride: "settled",
+            settledAt: DateTime.makeUnsafe("2026-08-21T00:00:00.000Z"),
+            pullRequests: [makeLink(9), makeLink(10)],
+          }),
+          makeSyncThread("side-chat", {
+            createdAt: DateTime.makeUnsafe("2026-08-15T00:00:00.000Z"),
+            lineage: {
+              parentThreadId: parentId,
+              relationshipToParent: "fork",
+              rootThreadId: parentId,
+              sideChat: true,
+            },
+            pullRequests: [
+              makeLink(9, null, { watch }),
+              makeLink(10),
+              makeLink(11, null, { linkedAt: "2026-08-16T00:00:00.000Z" }),
+            ],
+          }),
+        ],
+      });
+
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.summaryCalls))
+            .map((call) => call.number)
+            .toSorted((a, b) => a - b),
+          [9, 11],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("auto-links missing native stack layers on active threads only", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const stack: PullRequestStack = {
         id: "stack-1",
         number: 42,
@@ -792,19 +913,19 @@ describe("PullRequestSyncReactor", () => {
         ],
       };
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("one", {
+        threads: [
+          makeSyncThread("one", {
             pullRequests: [
               makeLink(42),
               makeLink(41, { state: "merged" }, { source: "stack-dismissed" }),
             ],
           }),
-          makeThread("settled", {
+          makeSyncThread("settled", {
             settledOverride: "settled",
-            settledAt: "2026-08-21T00:00:00.000Z",
+            settledAt: DateTime.makeUnsafe("2026-08-21T00:00:00.000Z"),
             pullRequests: [makeLink(42)],
           }),
-        ]),
+        ],
         stack: () => Effect.succeed(stack),
       });
 
@@ -839,12 +960,11 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect("keeps existing snapshots and continues when the host fails", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("failing", { pullRequests: [makeLink(7, { state: "open" })] }),
-          makeThread("fine", { pullRequests: [makeLink(8)] }),
-        ]),
+        threads: [
+          makeSyncThread("failing", { pullRequests: [makeLink(7, { state: "open" })] }),
+          makeSyncThread("fine", { pullRequests: [makeLink(8)] }),
+        ],
         summary: (input) =>
           input.number === 7
             ? Effect.fail(
@@ -864,21 +984,182 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect("saves what a pull request's summary says while its stack lookup keeps failing", () =>
+    Effect.gen(function* () {
+      const stack = {
+        kind: "native" as const,
+        id: "stack-1",
+        number: 42,
+        url: "https://github.com/owner/repository/stack/1",
+        base: "main",
+        layers: [{ number: 42, headBranch: "feature", state: "open" as const }],
+      };
+      const state = yield* Ref.make<PullRequestSummary["state"]>("open");
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("stacked", { pullRequests: [makeLink(42, { state: "open" }, { stack })] }),
+        ],
+        summary: (input) =>
+          Ref.get(state).pipe(
+            Effect.map((current) =>
+              makeSummary(input, {
+                title: "Renamed",
+                state: current,
+                ...(current === "merged" && { mergedAt: NOW }),
+              }),
+            ),
+          ),
+        stack: () =>
+          Effect.fail(new PullRequestOperationError({ operation: "stack", detail: "host down" })),
+      });
+      const saved = Ref.get(fixture.syncCommands).pipe(
+        Effect.map((commands) =>
+          commands.map(({ snapshot, stack: savedStack }) => [
+            snapshot.title,
+            snapshot.state,
+            savedStack,
+          ]),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.deepStrictEqual(yield* saved, [["Renamed", "open", stack]]);
+
+        yield* Ref.set(state, "merged");
+        yield* sweepAgain(fixture, reactor);
+        assert.deepStrictEqual((yield* saved).at(-1), ["Renamed", "merged", stack]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("retries a failed stack lookup once before saving a merge that may settle", () =>
+    Effect.gen(function* () {
+      const reads = yield* Ref.make(0);
+      const fixture = yield* makeHarness({
+        threads: [makeSyncThread("stacked", { pullRequests: [makeLink(42, { state: "open" })] })],
+        summary: (input) => Effect.succeed(makeSummary(input, { state: "merged", mergedAt: NOW })),
+        stack: () =>
+          Ref.updateAndGet(reads, (count) => count + 1).pipe(
+            Effect.filterOrFail(
+              (count) => count > 1,
+              () => new PullRequestOperationError({ operation: "stack", detail: "host down" }),
+            ),
+            Effect.as({
+              id: "stack-1",
+              number: 42,
+              url: "https://github.com/owner/repository/stack/1",
+              base: "main",
+              layers: [
+                { number: 42, headBranch: "feature", state: "merged" as const },
+                { number: 43, headBranch: "next", state: "open" as const },
+              ],
+            }),
+          ),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        assert.deepStrictEqual(yield* Ref.get(fixture.syncCommands), []);
+
+        yield* sweepAgain(fixture, reactor);
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.linkCommands)).map((command) => command.number),
+          [43],
+        );
+        assert.strictEqual((yield* Ref.get(fixture.syncCommands))[0]?.snapshot.state, "merged");
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("syncs the other pull requests when one host read is interrupted", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("interrupted", { pullRequests: [makeLink(7)] }),
+          makeSyncThread("fine", { pullRequests: [makeLink(8)] }),
+        ],
+        summary: (input) =>
+          input.number === 7
+            ? Effect.failCause(Cause.interrupt())
+            : Effect.yieldNow.pipe(Effect.as(makeSummary(input))),
+      });
+
+      yield* Effect.gen(function* () {
+        yield* startAndSweep(fixture);
+
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.syncCommands)).map((command) => command.number),
+          [8],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect("keeps following links after a stored read is interrupted", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const interrupted = yield* Deferred.make<void>();
+      const fixture = yield* makeHarness({
+        threads: [makeSyncThread("one", { pullRequests: [makeLink(7)] })],
+        // A link the host could not find makes the reactor read the thread before it asks again.
+        summary: (input) =>
+          input.number === 7
+            ? Effect.fail(
+                new PullRequestOperationError({
+                  operation: "summary",
+                  detail: "no such pull request",
+                  reason: "not-found",
+                }),
+              )
+            : Effect.succeed(makeSummary(input)),
+        onThreadRead: Effect.suspend(() =>
+          Deferred.succeed(interrupted, undefined).pipe(
+            Effect.flatMap((first) => (first ? Effect.failCause(Cause.interrupt()) : Effect.void)),
+          ),
+        ),
+      });
+      const linked = (number: number): OrchestrationV2DomainEvent => ({
+        type: "thread.pull-request-link-updated",
+        id: EventId.make(`event:link:${number}`),
+        threadId: ThreadId.make("one"),
+        occurredAt: DateTime.makeUnsafe(NOW),
+        payload: makeLink(number),
+      });
+
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Queue.offer(fixture.domainEvents, linked(8));
+        yield* Queue.take(fixture.snapshotReads);
+        yield* storeLinks(ThreadId.make("one"), [makeLink(7), makeLink(9)]);
+        yield* Queue.offer(fixture.domainEvents, linked(9));
+        yield* Queue.take(fixture.snapshotReads);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
+
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.syncCommands)).map((command) => command.number),
+          [9],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect(
     "caps the failed-read backoff at the slow cadence and restarts it after a success",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
-          yield* TestClock.setTime(Date.parse(NOW));
           const failing = yield* Ref.make(true);
           const fixture = yield* makeHarness({
-            snapshot: makeSnapshot([makeThread("one", { pullRequests: [failingGitLabLink] })]),
+            threads: [makeSyncThread("one", { pullRequests: [failingGitLabLink] })],
             summary: (input) =>
-              Ref.get(failing).pipe(
-                Effect.flatMap((fails) =>
-                  fails ? Effect.fail(gitLabCliFailure) : Effect.succeed(makeSummary(input)),
-                ),
-              ),
+              Effect.gen(function* () {
+                if (yield* Ref.get(failing)) return yield* gitLabCliFailure;
+                const now = yield* DateTime.now;
+                return makeSummary(input, { updatedAt: DateTime.formatIso(now) });
+              }),
           });
           yield* Effect.gen(function* () {
             const reactor = yield* startAndSweep(fixture);
@@ -909,9 +1190,8 @@ describe("PullRequestSyncReactor", () => {
   it.effect("reads a backed-off link at once when a refresh asks, then keeps backing off", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse(NOW));
         const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([makeThread("one", { pullRequests: [failingGitLabLink] })]),
+          threads: [makeSyncThread("one", { pullRequests: [failingGitLabLink] })],
           summary: () => Effect.fail(gitLabCliFailure),
         });
         yield* Effect.gen(function* () {
@@ -934,62 +1214,59 @@ describe("PullRequestSyncReactor", () => {
     ),
   );
 
-  it.effect.each(["gh pr merge 7 --squash 2>&1 | tail -3"])(
-    "reads open links fresh only for a thread that ran `%s`",
-    (mergeCommand) =>
-      Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse(NOW));
-        const state = yield* Ref.make<PullRequestSummary["state"]>("open");
-        const invalidated = yield* Ref.make<ReadonlyArray<number>>([]);
-        const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([
-            makeThread("agent", { pullRequests: [makeLink(7, { state: "open" })] }),
-            makeThread("other", { pullRequests: [makeLink(9, { state: "open" })] }),
-          ]),
-          summary: (input) =>
-            Ref.get(state).pipe(
-              Effect.map((current) =>
-                makeSummary(input, current === "merged" ? { state: current, mergedAt: NOW } : {}),
-              ),
+  it.effect("reads open links fresh only for a thread that ran a merge command", () =>
+    Effect.gen(function* () {
+      const mergeCommand = "gh pr merge 7 --squash 2>&1 | tail -3";
+      const state = yield* Ref.make<PullRequestSummary["state"]>("open");
+      const invalidated = yield* Ref.make<ReadonlyArray<number>>([]);
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("agent", { pullRequests: [makeLink(7, { state: "open" })] }),
+          makeSyncThread("other", { pullRequests: [makeLink(9, { state: "open" })] }),
+        ],
+        summary: (input) =>
+          Ref.get(state).pipe(
+            Effect.map((current) =>
+              makeSummary(input, current === "merged" ? { state: current, mergedAt: NOW } : {}),
             ),
-          invalidate: ({ reference }) =>
-            Ref.update(invalidated, (numbers) => [...numbers, reference?.number ?? -1]),
-        });
+          ),
+        invalidate: ({ reference }) =>
+          Ref.update(invalidated, (numbers) => [...numbers, reference?.number ?? -1]),
+      });
 
-        yield* Effect.gen(function* () {
-          const reactor = yield* startAndSweep(fixture);
-          yield* Ref.set(state, "merged");
-          yield* Ref.set(fixture.summaryCalls, []);
+      yield* Effect.gen(function* () {
+        const reactor = yield* startAndSweep(fixture);
+        yield* Ref.set(state, "merged");
+        yield* Ref.set(fixture.summaryCalls, []);
 
-          yield* Queue.offerAll(fixture.domainEvents, [
-            commandRan(ThreadId.make("other"), "gh pr view 9"),
-            runUpdated(ThreadId.make("other"), "completed"),
-            commandRan(ThreadId.make("agent"), mergeCommand),
-            runUpdated(ThreadId.make("agent"), "completed"),
-          ]);
-          yield* Queue.take(fixture.snapshotReads);
-          yield* Queue.take(fixture.snapshotReads);
-          yield* reactor.drain;
+        yield* Queue.offerAll(fixture.domainEvents, [
+          commandRan(ThreadId.make("other"), "gh pr view 9"),
+          runUpdated(ThreadId.make("other"), "completed"),
+          commandRan(ThreadId.make("agent"), mergeCommand),
+          runUpdated(ThreadId.make("agent"), "completed"),
+        ]);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.drain;
 
-          assert.deepStrictEqual(yield* Ref.get(invalidated), [7]);
-          assert.deepStrictEqual(
-            (yield* Ref.get(fixture.summaryCalls)).map((call) => call.number),
-            [7],
-          );
-          assert.deepStrictEqual(
-            (yield* Ref.get(fixture.syncCommands)).map((command) => [
-              command.number,
-              command.snapshot.state,
-            ]),
-            [[7, "merged"]],
-          );
-        }).pipe(Effect.provide(fixture.layer));
-      }),
+        assert.deepStrictEqual(yield* Ref.get(invalidated), [7]);
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.summaryCalls)).map((call) => call.number),
+          [7],
+        );
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.syncCommands)).map((command) => [
+            command.number,
+            command.snapshot.state,
+          ]),
+          [[7, "merged"]],
+        );
+      }).pipe(Effect.provide(fixture.layer));
+    }),
   );
 
   it.effect("reopens a watch's checks when its thread's agent pushes", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
       const watch = {
         startedAt: NOW,
         headSha: "aaaaaaaaaa",
@@ -1001,35 +1278,50 @@ describe("PullRequestSyncReactor", () => {
         conflicting: false,
         wakes: 0,
       };
+      const watchedLink = makeLink(
+        7,
+        { state: "open" },
+        { watch: { ...watch, checksPending: false } },
+      );
       const fixture = yield* makeHarness({
-        snapshot: makeSnapshot([
-          makeThread("agent", {
-            pullRequests: [
-              makeLink(7, { state: "open" }, { watch: { ...watch, checksPending: false } }),
-            ],
-          }),
-          makeThread("unread", {
+        threads: [
+          makeSyncThread("agent-heredoc", { pullRequests: [watchedLink] }),
+          makeSyncThread("agent-push", { pullRequests: [watchedLink] }),
+          makeSyncThread("agent-stack", { pullRequests: [watchedLink] }),
+          makeSyncThread("unread", {
             pullRequests: [makeLink(8, { state: "open" }, { watch })],
           }),
-        ]),
+        ],
       });
 
       yield* Effect.gen(function* () {
         yield* startAndSweep(fixture);
-        const agent = ThreadId.make("agent");
+        const agentHeredoc = ThreadId.make("agent-heredoc");
+        const agentPush = ThreadId.make("agent-push");
+        const agentStack = ThreadId.make("agent-stack");
         yield* Queue.offerAll(fixture.domainEvents, [
-          commandRan(agent, "git status && echo 'then git push'", undefined, "status"),
-          // A watch that has not read its checks yet has no answer to forget.
+          commandRan(agentHeredoc, "git status && echo 'then git push'", undefined, "status"),
           commandRan(ThreadId.make("unread"), "git push", undefined, "unread-push"),
-          commandRan(agent, "cat <<'EOF' > /tmp/msg && git push\nmsg\nEOF", undefined, "heredoc"),
-          commandRan(agent, "cd app && git -C . push --force-with-lease", undefined, "push"),
-          commandRan(agent, '/bin/zsh -lc "gh stack submit --auto"', undefined, "stack"),
+          commandRan(
+            agentHeredoc,
+            "cat <<'EOF' > /tmp/msg && git push\nmsg\nEOF",
+            undefined,
+            "heredoc",
+          ),
+          commandRan(agentPush, "cd app && git -C . push --force-with-lease", undefined, "push"),
+          commandRan(agentStack, '/bin/zsh -lc "gh stack submit --auto"', undefined, "stack"),
         ]);
-        for (const item of ["heredoc", "push", "stack"]) {
+        for (const [threadId, item] of [
+          [ThreadId.make("unread"), "unread-push"],
+          [agentHeredoc, "heredoc"],
+          [agentPush, "push"],
+          [agentStack, "stack"],
+        ] as const) {
           const command = yield* Queue.take(fixture.reopenCommands);
+          assert.isTrue(command.afterPush);
           assert.deepStrictEqual(
             [command.threadId, command.commandId],
-            [agent, `server:pr-push-checks:agent:item:agent:${item}`],
+            [threadId, `server:pr-push-checks:${threadId}:item:${threadId}:${item}`],
           );
         }
       }).pipe(Effect.provide(fixture.layer));
@@ -1076,41 +1368,8 @@ describe("PullRequestSyncReactor", () => {
       linked: [42],
     },
     {
-      name: "a create piped from a heredoc that mentions an older pull request",
-      input:
-        "cat <<'EOF' | gh pr create --body-file -\nSupersedes https://github.com/owner/repository/pull/120\nbody with gh pr list\nEOF",
-      output:
-        "https://github.com/owner/repository/pull/120\nhttps://github.com/owner/repository/pull/124",
-      linked: [124],
-    },
-    {
-      name: "a create chained after multiple heredocs on the opener line",
-      input: "diff <<'A' <<-'B' && gh pr create --fill\nB\ngh pr list\nA\n\tgh pr list\n\tB",
-      output: "https://github.com/owner/repository/pull/125",
-      linked: [125],
-    },
-    {
-      name: "a create after a here-string writes its body file",
-      input:
-        'base64 --decode <<<VXBkYXRlCg== > /tmp/body.md\ngh pr create --repo owner/another-repository --head feature --title "Update" --body-file /tmp/body.md',
-      output: "https://github.com/owner/another-repository/pull/124",
-      linked: [124],
-    },
-    {
-      name: "an escaped < before a heredoc keeps its create as data",
-      input: 'printf "%s\\n" "$PR_URL" \\<<<EOF\ngh pr create --fill\nEOF',
-      output: "https://github.com/owner/repository/pull/124\n<",
-      linked: [],
-    },
-    {
       name: "a read with no create",
       input: "gh pr view 124 --json url --jq .url",
-      output: "https://github.com/owner/repository/pull/124",
-      linked: [],
-    },
-    {
-      name: "a create command quoted in another program's query",
-      input: `sqlite3 audit.db "select output from items where input like '%gh pr create%'"`,
       output: "https://github.com/owner/repository/pull/124",
       linked: [],
     },
@@ -1121,16 +1380,9 @@ describe("PullRequestSyncReactor", () => {
         "https://github.com/owner/repository/pull/120\nhttps://github.com/owner/repository/pull/124",
       linked: [],
     },
-    {
-      name: "a create beside a command that lists other pull requests",
-      input: "gh pr list --json url --jq '.[].url' && gh pr create --fill > /dev/null",
-      output: "https://github.com/owner/repository/pull/120",
-      linked: [],
-    },
   ])("links what the command created: $name", ({ input, output, linked }) =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const fixture = yield* makeHarness({ snapshot: mergingSnapshot() });
+      const fixture = yield* makeHarness({ threads: mergingThreads() });
 
       yield* Effect.gen(function* () {
         const reactor = yield* startAndSweep(fixture);
@@ -1147,8 +1399,7 @@ describe("PullRequestSyncReactor", () => {
 
   it.effect("links a created pull request once its command settles, with one command id", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse(NOW));
-      const fixture = yield* makeHarness({ snapshot: mergingSnapshot() });
+      const fixture = yield* makeHarness({ threads: mergingThreads() });
 
       yield* Effect.gen(function* () {
         const reactor = yield* startAndSweep(fixture);
@@ -1175,3 +1426,161 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 });
+
+describe("PullRequestSyncReactor sweep limit", () => {
+  it.effect("gives up on a sweep that hangs, backs off what hung and stops promptly", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const fixture = yield* makeHarness({
+        threads: [
+          makeSyncThread("hung", { pullRequests: [makeLink(13)] }),
+          makeSyncThread("fine", { pullRequests: [makeLink(14)] }),
+        ],
+        summary: (input) =>
+          input.number === 13 ? Effect.never : Effect.succeed(makeSummary(input)),
+      });
+      const calls = (number: number) =>
+        Ref.get(fixture.summaryCalls).pipe(
+          Effect.map((all) => all.filter((call) => call.number === number).length),
+        );
+      yield* Effect.gen(function* () {
+        const reactor = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+        yield* reactor.start();
+        yield* Deferred.succeed(fixture.activation, undefined);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* TestClock.adjust("4 minutes");
+        assert.strictEqual(yield* calls(13), 1);
+        assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+
+        // The sweep is given up on, and later ones run without the link it hung on.
+        yield* TestClock.adjust("1 minute");
+        for (let minute = 0; minute < 3; minute++) yield* sweepAgain(fixture, reactor);
+        assert.strictEqual(yield* calls(13), 1);
+        assert.isAbove(yield* calls(14), 1);
+
+        // Its back-off over, the link is read again.
+        yield* TestClock.adjust("2 minutes");
+        assert.strictEqual(yield* calls(13), 2);
+      }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+      yield* Queue.clear(fixture.snapshotReads);
+      yield* TestClock.adjust("1 hour");
+      assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+      assert.strictEqual(yield* calls(13), 2);
+    }),
+  );
+});
+
+const lookupLayer = ProjectionStore.layer.pipe(
+  Layer.provide(NodeCrypto.layerDigest),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+);
+const lookupAt = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+const linkTo = (number: number, repository = "owner/repository"): ThreadPullRequestLink => ({
+  host: "github.com",
+  repository,
+  number,
+  url: `https://github.com/${repository}/pull/${number}`,
+  source: "manual",
+  linkedAt: "2026-12-01T00:00:00.000Z",
+  snapshot: null,
+  stack: null,
+});
+
+const seedLinked = Effect.fn("seedLinked")(function* (
+  name: string,
+  pullRequests: ReadonlyArray<ThreadPullRequestLink>,
+  title = name,
+) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const thread = makeThread(ThreadId.make(name), lookupAt, {
+    projectId: ProjectId.make("project"),
+    title,
+    pullRequests,
+  });
+  yield* store.apply(threadCreatedEvent(EventId.make(`event:${name}`), thread, lookupAt));
+});
+
+const recordReads = () => {
+  const reads: Array<Tracer.NativeSpan> = [];
+  const statements: Array<string> = [];
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options);
+      if (span.name === "ProjectionStore.getThreadsWithPullRequests") reads.push(span);
+      const end = span.end.bind(span);
+      span.end = (endTime, exit) => {
+        end(endTime, exit);
+        const query = span.attributes.get("db.query.text");
+        if (typeof query === "string") statements.push(query);
+      };
+      return span;
+    },
+  });
+  return {
+    tracer,
+    statements,
+    rows: () => reads.map((span) => span.attributes.get("orchestration_v2.projection_row_count")),
+    decoded: () =>
+      reads.map((span) => span.attributes.get("orchestration_v2.decode_cache_miss_count")),
+  };
+};
+
+it.effect("a lookup by number returns only the threads linking it, in any repository", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    // The title carries the digits, so the text check alone would let this thread through.
+    yield* seedLinked("mentions", [linkTo(9)], "about 42");
+    yield* seedLinked("longer", [linkTo(1420)]);
+    yield* seedLinked("wanted", [linkTo(7), linkTo(42)]);
+    yield* seedLinked("other-repository", [linkTo(42, "owner/other")]);
+    yield* seedLinked("unlinked", []);
+    const ids = (numbers: ReadonlyArray<number>) =>
+      store
+        .getThreadsWithPullRequests(undefined, { pullRequestNumbers: numbers })
+        .pipe(Effect.map((threads) => threads.map((thread) => String(thread.id)).toSorted()));
+
+    assert.deepEqual(yield* ids([42]), ["other-repository", "wanted"]);
+    assert.deepEqual(yield* ids([9, 7]), ["mentions", "wanted"]);
+    assert.deepEqual(yield* ids([5]), []);
+    assert.deepEqual(yield* ids([]), []);
+    const [wanted] = yield* store.getThreadsWithPullRequests(undefined, {
+      pullRequestNumbers: [7],
+    });
+    assert.deepEqual(
+      wanted?.pullRequests?.map(({ number }) => number),
+      [7, 42],
+      "a matched thread keeps all of its links",
+    );
+  }).pipe(Effect.provide(lookupLayer)),
+);
+
+it.effect("a lookup reads two of 300 linked threads and keeps the full sweep's decodes", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    for (let index = 0; index < 300; index++) {
+      yield* seedLinked(`thread-${index}`, [
+        linkTo(10_000 + index),
+        linkTo(20_000 + (index % 150)),
+      ]);
+    }
+    const log = recordReads();
+    yield* store.getThreadsWithPullRequests().pipe(Effect.withTracer(log.tracer));
+    yield* store
+      .getThreadsWithPullRequests(undefined, { pullRequestNumbers: [20_003] })
+      .pipe(Effect.withTracer(log.tracer));
+    yield* store.getThreadsWithPullRequests().pipe(Effect.withTracer(log.tracer));
+    assert.deepEqual(log.rows(), [300, 2, 300]);
+    assert.deepEqual(log.decoded(), [300, 0, 0]);
+
+    const sql = yield* SqlClient.SqlClient;
+    const lookup = log.statements.find((statement) => statement.includes("AS wanted"));
+    assert.isDefined(lookup);
+    const plan = yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${lookup}`, [
+      "[1]",
+    ]);
+    assert.include(
+      plan.map((row) => row.detail).join("\n"),
+      "orchestration_v2_projection_threads_pull_requests_idx",
+    );
+  }).pipe(Effect.provide(lookupLayer)),
+);

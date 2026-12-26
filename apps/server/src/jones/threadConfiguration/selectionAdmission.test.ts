@@ -1,18 +1,21 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { ModelSelection, ServerProvider } from "@t3tools/contracts";
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
-import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { selectionAdmissionReason } from "./selectionAdmission.ts";
-import { assert } from "@effect/vitest";
 import {
+  ProjectId,
   ProviderThreadId,
   RunId,
   RunAttemptId,
   ThreadId,
-  type OrchestrationV2Run,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2AppThread,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { selectionAdmissionReason } from "./selectionAdmission.ts";
+import { assert } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import { executionProjection, selectionAheadOfQueuedPicks } from "./executionSelection.ts";
 

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { UNATTESTED_INGRESS_PROVENANCE } from "@t3tools/contracts";
+import { UNATTESTED_INGRESS_PROVENANCE } from "@t3tools/contracts/jones/ingressProvenance";
 import type { ResolvedRunLineage } from "../ingressProvenance/IngressProvenanceService.ts";
 import { REQUEST_DESTRUCTIVE_BATCH_APPROVAL_TOOL, holdOriginFor, toolkit } from "./tools.ts";
 

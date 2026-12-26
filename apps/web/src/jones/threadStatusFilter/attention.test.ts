@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { makeThreadFixture } from "../../test-fixtures";
 import { resolveNavigationAttentionPill } from "./attention";
 
@@ -41,5 +41,22 @@ describe("composed navigation attention", () => {
         thread: { ...thread, pendingSubagentRequest: "approval" },
       })?.label,
     ).toBe("Pending Approval");
+  });
+
+  it("labels input only the user can finish outside the thread as Needs you", () => {
+    const thread = makeThreadFixture({
+      runtime,
+      hasPendingUserInput: true,
+      pendingBackgroundTasks: [{ taskId: "sign-in", kind: "command", needsUserAction: true }],
+    });
+    expect(resolveNavigationAttentionPill({ thread })).toMatchObject({
+      label: "Needs you",
+      colorClass: "text-indigo-600 dark:text-indigo-300/90",
+    });
+    expect(
+      resolveNavigationAttentionPill({
+        thread: { ...thread, pendingSubagentRequest: "user_input" },
+      })?.label,
+    ).toBe("Awaiting Input");
   });
 });

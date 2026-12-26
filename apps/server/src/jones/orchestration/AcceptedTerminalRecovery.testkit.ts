@@ -4,15 +4,14 @@ import {
   CheckpointScopeId,
   CommandId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   ThreadId,
-  type OrchestrationV2TurnItem,
-  type ProviderRuntimeEvidenceCapture,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeEvidenceCapture } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderControlTerminalDrain } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import { retryAdmissionUnavailable } from "./AcceptedTerminalRecovery.ts";
@@ -145,7 +144,7 @@ export function registerAcceptedTerminalRecoveryTests(
               startedAt: DateTime.subtract(completedAt, { seconds: 10 }),
               completedAt,
             },
-          } satisfies ProviderAdapter.ProviderAdapterV2Event;
+          } satisfies ProviderAdapter.ProviderAdapterEvent;
           drain.capture(event);
           return Stream.make(event);
         },
@@ -394,7 +393,7 @@ export function registerAcceptedTerminalRecoveryTests(
               { type: "provider_turn.updated", driver, providerTurn: childTurn },
               { type: "turn_item.updated", driver, turnItem: runningItem },
               original,
-            ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>).pipe(
+            ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>).pipe(
               Stream.concat(
                 Stream.fromEffect(
                   Deferred.succeed(waitingForLateEvent, undefined).pipe(
@@ -415,7 +414,7 @@ export function registerAcceptedTerminalRecoveryTests(
                         driver,
                         providerTurn: { ...childTurn, status: "completed", completedAt },
                       },
-                    ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>),
+                    ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>),
                   ),
                 ),
               ),
@@ -489,7 +488,7 @@ export function registerAcceptedTerminalRecoveryTests(
           key: `accepted-race:${race}`,
           shouldFinalizeRun: () => Effect.succeed(current),
           events: (ids) =>
-            Stream.make<ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>>(
+            Stream.make<ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>>(
               terminalEvent(ids, "completed"),
             ),
           beforeTerminalWrite: () =>
@@ -518,7 +517,7 @@ export function registerAcceptedTerminalRecoveryTests(
           key: "accepted-nontransient",
           shouldFinalizeRun: () => Effect.succeed(true),
           events: (ids) =>
-            Stream.make<ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>>({
+            Stream.make<ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>>({
               ...terminalEvent(ids, "failed"),
               providerTurn: {
                 id: ids.rootProviderTurnId,
@@ -589,7 +588,7 @@ export function registerAcceptedTerminalRecoveryTests(
               : Effect.succeed([]),
           shouldFinalizeRun: () => Effect.succeed(true),
           events: (ids) =>
-            Stream.make<ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>>(
+            Stream.make<ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>>(
               {
                 type: "provider_turn.updated",
                 driver: ProviderDriverKind.make("codex"),
@@ -651,7 +650,7 @@ export function registerAcceptedTerminalRecoveryTests(
           key: "accepted-midrun-exhausted",
           shouldFinalizeRun: () => Effect.succeed(true),
           events: (ids) =>
-            Stream.make<ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>>({
+            Stream.make<ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>>({
               type: "provider_turn.updated",
               driver: ProviderDriverKind.make("codex"),
               providerTurn: {

@@ -1,4 +1,5 @@
-import type { ServerProvider, ServerProviderUsageLimits } from "@t3tools/contracts";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,7 +17,28 @@ export type ClaudeProbeAccount = {
   readonly workspaceId: string | undefined;
 };
 
+/** What a sign-in that cannot report its own usage shows instead. */
+export type ClaudeCompanionUsage = {
+  /**
+   * The verified account the reading belongs to, or null when the companion is not that account.
+   * Absent when no companion was read, so the probed sign-in's own scope stands.
+   */
+  readonly usageScope?: string | null;
+} & (
+  | Required<Pick<ClaudeCapabilitiesProbe, "usage" | "usageCheckedAt">>
+  | {
+      readonly unavailable: {
+        readonly reason: "unsupported" | "probeFailed";
+        readonly message?: string;
+      };
+    }
+);
+
 export type ClaudeProbeIdentity = {
+  /** Undefined when the probed sign-in's own answer stands. */
+  readonly readCompanionUsage?: (
+    capabilities: ClaudeCapabilitiesProbe,
+  ) => Effect.Effect<ClaudeCompanionUsage | undefined>;
   /** An environment token replaces the saved sign-in, so its organization is not the file's. */
   readonly oauthTokenOverridesSavedSignIn: boolean;
   readonly usageAccess: Effect.Effect<boolean>;
@@ -170,6 +192,29 @@ export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(
       ...(auth ? { auth } : {}),
       usageScope,
       onCommit: invalidate,
+    };
+  }
+  const companion = yield* input.readCompanionUsage?.(capabilities) ?? Effect.undefined;
+  if (companion) {
+    if (!(yield* stillSignedInTo(account, input)) || (yield* input.usageAccess) !== allowed) {
+      return undefined;
+    }
+    // The companion supplies usage only: reset credits stay with the sign-in that redeems them.
+    const read =
+      "usage" in companion
+        ? claudeUsageResponseToLimits({
+            response: companion.usage,
+            checkedAt: companion.usageCheckedAt,
+          })
+        : {
+            limits: makeUnavailableUsageLimits({ checkedAt, ...companion.unavailable }),
+            names: { overageIncluded: undefined },
+          };
+    return {
+      usageLimits: read.limits,
+      ...(auth ? { auth } : {}),
+      usageScope: companion.usageScope === undefined ? usageScope : companion.usageScope,
+      onCommit: invalidate.pipe(Effect.andThen(input.recordLimitNames(read.names))),
     };
   }
   const { limits, names } = claudeUsageResponseToLimits({

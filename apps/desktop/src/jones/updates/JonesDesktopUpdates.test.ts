@@ -9,11 +9,15 @@ import * as NodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import { JonesActiveInstall, JonesInstallIntent } from "./jonesActivation.ts";
-import type { DesktopUpdateState } from "@t3tools/contracts";
-import { EnvironmentId } from "@t3tools/contracts";
-import type {
-  JonesActionsCandidate,
-  JonesStagedArtifact,
+import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import {
+  jonesCandidateHandle,
+  JONES_ACTIONS_RECEIPT_FILE,
+  publishJonesCompletedStage,
+  type JonesActionsCandidate,
+  type JonesStagedArtifact,
 } from "@t3tools/shared/jones/jonesActions";
 import {
   JonesDesktopUpdateController,
@@ -88,6 +92,31 @@ function claimedPreparation(home: string, transactionId: unknown): string {
   });
 }
 
+/** Records under their final name before their content is there: a power cut would leave them so. */
+async function watchUnfinishedRecords(home: string) {
+  const probe = await NodeFSP.open(home, "r");
+  const files: NodeFSP.FileHandle = Object.getPrototypeOf(probe);
+  await probe.close();
+  const written: string[] = [];
+  const unfinished: string[] = [];
+  const writeFile = files.writeFile;
+  const spy = vi.spyOn(files, "writeFile").mockImplementation(async function (
+    this: NodeFSP.FileHandle,
+    ...args
+  ) {
+    const root = NodePath.join(home, "runtime");
+    for (const name of await NodeFSP.readdir(root, { recursive: true })) {
+      const info = await NodeFSP.lstat(NodePath.join(root, name));
+      if (!info.isFile() || info.size > 0) continue;
+      const [record, scratch] = NodePath.basename(name).split(/\.(?=[0-9a-f]{32}$)/);
+      written.push(record!);
+      if (scratch === undefined) unfinished.push(name);
+    }
+    return writeFile.apply(this, args);
+  });
+  return { written, unfinished, stop: () => spy.mockRestore() };
+}
+
 const fixtures = new Set<string>();
 async function cleanupFixture(root: string): Promise<void> {
   await NodeFSP.rm(root, { recursive: true, force: true });
@@ -103,6 +132,7 @@ async function fixture(
   terminal?: "committed" | "rolled-back",
   attemptLayout = false,
   buildMetadata: Record<string, unknown> = {},
+  stagedHandle = handle,
 ) {
   const parent = NodePath.join(NodeOS.homedir(), ".cache", "jones-updater-test-fixtures");
   await NodeFSP.mkdir(parent, { recursive: true, mode: 0o700 });
@@ -246,7 +276,7 @@ async function fixture(
           schema: 1,
           source: "jones-actions",
           channel: "jones-main",
-          stagedHandle: handle,
+          stagedHandle,
           candidate: selection,
           payloadPath: NodePath.join(
             home,
@@ -254,7 +284,7 @@ async function fixture(
             "jones-updates",
             "artifacts",
             ...(attemptLayout ? ["attempts", "stage-artifact"] : []),
-            handle,
+            stagedHandle,
             "qualified.dmg",
           ),
           receipt: {
@@ -283,7 +313,7 @@ async function fixture(
       const appPath = NodePath.join(
         stageRoot,
         ...(attemptLayout ? ["attempts", "stage-native"] : []),
-        handle,
+        stagedHandle,
         "Candidate.app",
       );
       const executablePath = NodePath.join(appPath, "Contents", "MacOS", "Jones");
@@ -294,7 +324,7 @@ async function fixture(
       await NodeFSP.writeFile(executablePath, "staged-native-executable");
       await NodeFSP.writeFile(asarPath, "staged-asar");
       const staged = {
-        handle,
+        handle: stagedHandle,
         receiptPath: NodePath.join(NodePath.dirname(appPath), "mac-app-receipt.json"),
         appPath,
         executablePath,
@@ -371,8 +401,8 @@ function planControllerFixture(
       bindLaptopInstall: (binding) => coordinator.bindLaptopInstall(binding),
       recordLaptopOutcome: (outcome) => coordinator.recordLaptopOutcome(outcome),
       preparationHeld: (operationId) => coordinator.preparationHeld(operationId),
-      recordLaptopAdmission: async (operationId) => {
-        await coordinator.recordLaptopAdmission(operationId);
+      recordLaptopAdmission: async (operationId, expectedCopy) => {
+        await coordinator.recordLaptopAdmission(operationId, expectedCopy);
         admissionRecorded.resolve();
       },
       recordLaptopWorker: async (worker) => {
@@ -751,6 +781,28 @@ describe("Jones desktop updates", () => {
     }
   });
 
+  it("finishes a helper whose write was cut off and holds any other file of its name", async () => {
+    const f = await fixture();
+    try {
+      const digest = NodeCrypto.createHash("sha256").update(jonesNativeHelperSource).digest("hex");
+      const updates = NodePath.join(f.home, "runtime", "jones-updates");
+      const helper = NodePath.join(updates, `activate-v1-${digest}.py`);
+      await NodeFSP.mkdir(updates);
+      for (const [found, phase, kept] of [
+        ["foreign helper", "blocked", "foreign helper"],
+        [jonesNativeHelperSource.slice(0, 4096), "no-new", jonesNativeHelperSource],
+      ]) {
+        await NodeFSP.writeFile(helper, found!);
+        const controller = f.restart();
+        await controller.configure();
+        expect(controller.state.jones?.phase).toBe(phase);
+        expect(await NodeFSP.readFile(helper, "utf8")).toBe(kept);
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it("blocks native activation when its explicit fleet binding cannot persist", async () => {
     const f = await fixture();
     const nativeCommand = vi.mocked(NodeChildProcess.execFile);
@@ -945,6 +997,7 @@ describe("Jones desktop updates", () => {
       const nativeSpawn = vi.mocked(NodeChildProcess.spawn);
       const preflight = vi.mocked(preflightJonesCandidateStartupGate);
       const states: DesktopUpdateState[] = [];
+      const records = await watchUnfinishedRecords(f.home);
       let transactionId = "";
       try {
         const controller = new JonesDesktopUpdateController({
@@ -1080,7 +1133,12 @@ describe("Jones desktop updates", () => {
             "continuation.json",
           ),
         );
+        expect(records.written).toEqual(
+          expect.arrayContaining(["prepare-request.json", "activation-request.json"]),
+        );
+        expect(records.unfinished).toEqual([]);
       } finally {
+        records.stop();
         preflight.mockReset();
         nativeCommand.mockReset();
         nativeSpawn.mockReset();
@@ -1168,6 +1226,8 @@ describe("Jones desktop updates", () => {
         const receipt = await NodeFSP.readFile(receiptPath, "utf8");
         const digest = await hashMacApp(appPath);
         preflight.mockResolvedValueOnce(undefined);
+        // Startup already inspected install retention.
+        nativeCommand.mockClear();
         nativeCommand.mockImplementation((_command, args, _options, callback) => {
           if (typeof callback !== "function") throw new Error("Missing callback.");
           if (args?.[0] === "--version") callback(null, "Python 3", "");
@@ -1371,6 +1431,56 @@ describe("Jones desktop updates", () => {
       }
     },
   );
+
+  it("keeps an update action waiting for at most the cleanup command already running", async () => {
+    const f = await fixture();
+    const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+    const operations: string[] = [];
+    let finishCleanup: () => void = () => {};
+    try {
+      await NodeFSP.mkdir(NodePath.join(f.home, "runtime", "jones-manual-installs"));
+      await f.controller.configure();
+      await f.controller.check();
+      await f.controller.download();
+      const cleanupStarted = new Promise<void>((resolve) => {
+        nativeCommand.mockImplementation((_command, args, _options, callback) => {
+          if (typeof callback !== "function" || !Array.isArray(args))
+            throw new Error("Invalid command fixture.");
+          operations.push(String(args[3]));
+          if (args[3] === "--inspect-install-retention") {
+            finishCleanup = () => callback(null, "{}", "");
+            resolve();
+          } else
+            callback(
+              null,
+              JSON.stringify({
+                protocol: 1,
+                operation: "discard-staged",
+                handle,
+                status: "refused",
+              }),
+              "",
+            );
+          return new NodeChildProcess.ChildProcess();
+        });
+      });
+      const cleanup = f.controller.cleanUpInstalls();
+      await cleanupStarted;
+      const discard = f.controller.discard(handle);
+      await vi.waitFor(() => expect(f.controller.busy).toBe("discard"));
+      // The discard reads its selection and helper files before it asks for a command.
+      for (let turn = 0; turn < 50; turn += 1)
+        // oxlint-disable-next-line t3code/no-real-time-wait-in-tests -- zero-delay macrotask boundaries that let the discard's file reads finish, not a wait for time
+        await new Promise((resolve) => setImmediate(resolve));
+      expect(operations).toEqual(["--inspect-install-retention"]);
+      finishCleanup();
+      await Promise.all([cleanup, discard]);
+      expect(operations).toEqual(["--inspect-install-retention", "--discard-staged"]);
+    } finally {
+      nativeCommand.mockReset();
+      await f.cleanup();
+    }
+  });
 
   it.each(["same process", "new generation"] as const)(
     "recovers a lost discard reply in the %s",
@@ -1626,6 +1736,68 @@ describe("Jones desktop updates", () => {
       }
     },
   );
+  it.each([
+    { store: "jones-manual-installs", inspected: true },
+    { store: "jones-updates/transactions", inspected: true },
+    { store: undefined, inspected: false },
+  ])(
+    "inspects install retention after startup when the saved installs are $store",
+    async (example) => {
+      const f = await fixture();
+      const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+      const operations: string[] = [];
+      try {
+        if (example.store !== undefined)
+          await NodeFSP.mkdir(NodePath.join(f.home, "runtime", example.store), { recursive: true });
+        nativeCommand.mockImplementation((_command, args, _options, callback) => {
+          if (typeof callback !== "function") throw new Error("Missing callback.");
+          operations.push(...(args?.slice(3) ?? []).map(String));
+          callback(null, "{}", "");
+          return new NodeChildProcess.ChildProcess();
+        });
+        await f.controller.configure();
+        // The first window waits for this configuration, so it never waits for a cleanup.
+        expect(operations).toEqual([]);
+        await Promise.all([f.controller.cleanUpInstalls(), f.controller.cleanUpInstalls()]);
+        expect(operations).toEqual(example.inspected ? ["--inspect-install-retention"] : []);
+      } finally {
+        nativeCommand.mockReset();
+        await f.cleanup();
+      }
+    },
+  );
+  it("starts without running the helper for the updates this app came from", async () => {
+    const f = await fixture(true, "committed");
+    const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+    try {
+      const transactions = NodePath.join(f.home, "runtime", "jones-updates", "transactions");
+      const file = (id: string) => NodePath.join(transactions, id, "journal.json");
+      const { intent, phase } = JSON.parse(await NodeFSP.readFile(file(handle), "utf8"));
+      const line = [handle, "1".repeat(64), "2".repeat(64), "3".repeat(64)];
+      await NodeFSP.mkdir(NodePath.join(transactions, "3".repeat(64)));
+      for (const [index, transactionId] of line.slice(0, -1).entries()) {
+        const prior = { transactionId: line[index + 1], generation: line[index + 1] };
+        const expected = { ...intent.expected, ...prior };
+        await NodeFSP.mkdir(NodePath.dirname(file(transactionId)), { recursive: true });
+        await NodeFSP.writeFile(
+          file(transactionId),
+          JSON.stringify({ phase, intent: { ...intent, transactionId, expected } }),
+        );
+      }
+      const operations: unknown[] = [];
+      nativeCommand.mockImplementation((_command, args, _options, callback) => {
+        operations.push(args?.[3]);
+        callback?.(new Error("Unexpected helper run."), "", "");
+        return new NodeChildProcess.ChildProcess();
+      });
+      await f.controller.configure();
+      expect(operations).toEqual([]);
+      expect(f.controller.state.jones?.phase).toBe("committed");
+    } finally {
+      nativeCommand.mockReset();
+      await f.cleanup();
+    }
+  });
   it.each(["retired", "writer-busy", "uncertain", "wrong-binding"] as const)(
     "retains current and failed generations while guarded old-success retirement reports %s",
     async (outcome) => {
@@ -1663,6 +1835,11 @@ describe("Jones desktop updates", () => {
           if (typeof callback !== "function") throw new Error("Missing callback.");
           const operation = String(args?.[3]).slice(2);
           operations.push(operation);
+          if (operation === "inspect-install-retention") {
+            // Startup also inspects retention once any update has run here.
+            callback(null, "{}", "");
+            return new NodeChildProcess.ChildProcess();
+          }
           expect(args?.[4]).toBe(oldId);
           if (operation === "retire-transaction" && outcome === "retired")
             NodeFS.unlinkSync(NodePath.join(old, "retained-payload"));
@@ -1692,10 +1869,11 @@ describe("Jones desktop updates", () => {
           return new NodeChildProcess.ChildProcess();
         });
         await f.controller.configure();
+        await f.controller.cleanUpInstalls();
         expect(operations).toEqual(
           outcome === "wrong-binding"
-            ? ["inspect-retirement"]
-            : ["inspect-retirement", "retire-transaction"],
+            ? ["inspect-retirement", "inspect-install-retention"]
+            : ["inspect-retirement", "retire-transaction", "inspect-install-retention"],
         );
         expect(
           await NodeFSP.readFile(NodePath.join(transactions, handle, "journal.json"), "utf8"),
@@ -1818,10 +1996,12 @@ describe("Jones desktop updates", () => {
         await restarted.configure();
         expect(operations[0]).toBe("withdraw-preparation");
         if (outcome === "withdrawn") {
+          await restarted.cleanUpInstalls();
           expect(operations).toEqual([
             "withdraw-preparation",
             "inspect-preparation",
             "retire-preparation",
+            "inspect-install-retention",
           ]);
           expect(restarted.state.jones?.capability.install).toBe(true);
           await expect(NodeFSP.lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1860,6 +2040,11 @@ describe("Jones desktop updates", () => {
           expect(command).toBe("/usr/bin/python3");
           const operation = String(args?.[3]).slice(2);
           operations.push(operation, ...(args?.slice(5) ?? []).map(String));
+          if (operation === "inspect-install-retention") {
+            // Startup also inspects retention once any update has run here.
+            callback(null, "{}", "");
+            return new NodeChildProcess.ChildProcess();
+          }
           expect(args?.[4]).toBe(handle);
           void (async () => {
             if (operation === "retire-preparation") {
@@ -1886,11 +2071,13 @@ describe("Jones desktop updates", () => {
         });
         await f.controller.configure();
         if (outcome === "retired") {
+          await f.controller.cleanUpInstalls();
           expect(operations).toEqual([
             "inspect-preparation",
             "retire-preparation",
             "--plan-sha256",
             "a".repeat(64),
+            "inspect-install-retention",
           ]);
           expect(f.controller.state.jones?.capability.install).toBe(true);
           expect(await NodeFSP.readdir(transactions)).toEqual([]);
@@ -1922,6 +2109,7 @@ describe("Jones desktop updates", () => {
       const nativeCommand = vi.mocked(NodeChildProcess.execFile);
       const preflight = vi.mocked(preflightJonesCandidateStartupGate);
       const proofs = [{ pid: 4242, identity: "Sun Oct 18 10:00:00 2026 Jones Code" }];
+      const records = await watchUnfinishedRecords(f.home);
       let transactionId = "";
       let request: unknown;
       try {
@@ -2036,7 +2224,10 @@ describe("Jones desktop updates", () => {
           expect(controller.state.message).toContain("Install can be retried");
         }
         expect(await NodeFSP.readFile(f.databasePath, "utf8")).toBe("live-state");
+        expect(records.written).toContain("prepare-failure.json");
+        expect(records.unfinished).toEqual([]);
       } finally {
+        records.stop();
         preflight.mockReset();
         nativeCommand.mockReset();
         await f.cleanup();
@@ -2567,6 +2758,20 @@ it("proves Laptop startup only after stage hydration and a fresh native inspecti
     };
     const ready = { owner, backendPid: 4242, run: {} };
     const readiness = vi.fn(async () => ready);
+    // The app was stopped just after it had finished each of these, before it dropped the name
+    // that it wrote them under.
+    const updates = NodePath.join(f.home, "runtime", "jones-updates");
+    const staging = NodePath.join(updates, "staging");
+    const [staged] = await NodeFSP.readdir(staging);
+    const [helper] = (await NodeFSP.readdir(updates)).filter((name) =>
+      name.startsWith("activate-v1-"),
+    );
+    const published = [
+      f.controller.manifestPath,
+      NodePath.join(staging, staged!),
+      NodePath.join(updates, helper!),
+    ];
+    for (const file of published) await NodeFSP.link(file, `${file}.${"a".repeat(32)}`);
     const controller = new JonesDesktopUpdateController({
       ...f.options,
       ordinaryRecoveryReadiness: readiness,
@@ -2640,6 +2845,7 @@ it("proves Laptop startup only after stage hydration and a fresh native inspecti
       activeSource: f.active.sourceSha,
       activeTree: f.active.sourceTree,
     });
+    for (const file of published) expect((await NodeFSP.lstat(file)).nlink).toBe(1);
     status = "refused";
     expect((await inspect()).startupInspectionComplete).toBeUndefined();
     status = "settled";
@@ -3946,3 +4152,143 @@ it.each([
     }
   },
 );
+
+it.each([
+  "ready",
+  "completion",
+  "commit",
+  "sha256",
+  "signature",
+  "worker-running",
+  "worker-unrecorded",
+  "digest-unrecorded",
+  "partial",
+] as const)(
+  "confirms a copy that finished after quit only with each required proof (%s)",
+  async (condition) => {
+    const stagedHandle = jonesCandidateHandle(candidate);
+    const f = await fixture(true, undefined, true, {}, stagedHandle);
+    const worker = { pid: 4242, processGroup: 4242 };
+    const pending = Promise.withResolvers<JonesPreparedStage>();
+    const first = planControllerFixture(f, {
+      prepareStage: async (_candidate, _roots, admitted, hooks) => {
+        await hooks.onStarted?.(worker);
+        await admitted();
+        return pending.promise;
+      },
+    });
+    const command = vi.mocked(NodeChildProcess.execFile);
+    const prior = command.getMockImplementation();
+    try {
+      await first.controller.configure();
+      await first.controller.check();
+      await first.start();
+      await first.admissionRecorded;
+      const persisted = first.persisted();
+      const operation = persisted.document.current!.laptop.operations[0]!;
+      if (condition === "worker-unrecorded") Reflect.deleteProperty(operation, "worker");
+      if (condition === "digest-unrecorded") Reflect.deleteProperty(operation, "expectedCopy");
+      first.coordinator.dispose();
+      const root = first.controller.updaterRoot;
+      const changed =
+        condition === "commit"
+          ? { source: "7".repeat(40) }
+          : condition === "sha256"
+            ? { artifactDigest: "7".repeat(64) }
+            : {};
+      const artifact = await f.options.client!.stage(
+        { ...candidate, ...changed },
+        NodePath.join(root, "artifacts"),
+      );
+      const artifacts = NodePath.join(root, "artifacts");
+      const artifactDirectory = NodePath.dirname(artifact.payloadPath);
+      await NodeFSP.writeFile(
+        NodePath.join(artifactDirectory, JONES_ACTIONS_RECEIPT_FILE),
+        JSON.stringify(artifact),
+        { mode: 0o600 },
+      );
+      await publishJonesCompletedStage(
+        artifacts,
+        stagedHandle,
+        artifactDirectory,
+        JONES_ACTIONS_RECEIPT_FILE,
+      );
+      const apps = NodePath.join(root, "apps");
+      const app = await f.options.stageApp!(artifact, apps, "darwin");
+      await NodeFSP.chmod(app.receiptPath, 0o600);
+      await publishJonesCompletedStage(
+        apps,
+        stagedHandle,
+        NodePath.dirname(app.appPath),
+        "mac-app-receipt.json",
+      );
+      if (condition === "completion")
+        await NodeFSP.unlink(
+          NodePath.join(NodePath.dirname(NodePath.dirname(app.appPath)), "completion.json"),
+        );
+      if (condition === "partial") await NodeFSP.appendFile(app.executablePath, "partial");
+      if (["ready", "partial", "signature"].includes(condition))
+        vi.mocked(preflightJonesCandidateStartupGate).mockResolvedValueOnce(undefined);
+      command.mockImplementation((file, args, options, callback) => {
+        if (
+          file === "/usr/bin/python3" &&
+          Array.isArray(args) &&
+          args[1] === "-c" &&
+          args.at(-1) === app.appPath
+        ) {
+          if (typeof callback !== "function") throw new Error("Missing signature callback.");
+          callback(condition === "signature" ? new Error("Bad signature") : null, "", "");
+          return { exitCode: condition === "signature" ? 1 : 0 } as ReturnType<
+            typeof NodeChildProcess.execFile
+          >;
+        }
+        return prior!(file, args, options, callback);
+      });
+      const restarted = planControllerFixture(
+        f,
+        {},
+        {
+          persisted,
+          workerAbsent: () => condition !== "worker-running",
+        },
+      );
+      await restarted.controller.configure();
+      const install = vi.spyOn(restarted.controller, "install");
+      await restarted.coordinator.recoverInterruptedCopy();
+      const read = await restarted.coordinator.request({ type: "read" });
+      expect(read.state.current?.laptop.operations[0]?.result).toMatchObject(
+        condition === "ready"
+          ? { status: "completed", code: "stage-confirmed" }
+          : { status: "held", code: "copy-unconfirmed" },
+      );
+      expect(restarted.controller.stagedBuild?.handle).toBe(
+        condition === "ready" ? stagedHandle : undefined,
+      );
+      expect(install).not.toHaveBeenCalled();
+    } finally {
+      pending.reject(new JonesStagingExitUnproved(worker, true));
+      if (prior !== undefined) command.mockImplementation(prior);
+      await f.cleanup();
+    }
+  },
+);
+
+it("holds an unreadable selected update and identifies the move-aside tool", async () => {
+  const f = await fixture();
+  await f.controller.configure();
+  await f.controller.check();
+  expect((await f.controller.download()).completed).toBe(true);
+  const staging = NodePath.join(f.controller.updaterRoot, "staging");
+  const [name] = await NodeFSP.readdir(staging);
+  const selection = NodePath.join(staging, name!);
+  const partial = '{"schema":1,"source":"jones-';
+  await NodeFSP.writeFile(selection, partial);
+  const reopened = f.restart();
+  await reopened.configure();
+  expect(reopened.state.jones?.phase).toBe("blocked");
+  expect(reopened.state.message).toContain(
+    `rescue-laptop-update.py --move-aside-selection ${name}`,
+  );
+  expect(await NodeFSP.readFile(selection, "utf8")).toBe(partial);
+  expect((await reopened.download()).completed).toBe(false);
+});

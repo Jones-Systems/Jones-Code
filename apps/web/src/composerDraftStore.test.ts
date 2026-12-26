@@ -6,38 +6,42 @@ import {
   EMPTY_SHELL_STATE,
   type EnvironmentShellState,
   type EnvironmentShellStatus,
+  type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { makeThreadProjectionFixture } from "./test-fixtures";
 import { acknowledgeComposerSelection } from "./jones/threadConfiguration/composerSelection";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   scopedProjectKey,
   scopedThreadKey,
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PreviewAnnotationPayload } from "@t3tools/contracts/ipc";
+import {
+  DEFAULT_MODEL_BY_PROVIDER,
+  type ProviderOptionSelection,
+  DEFAULT_MODEL,
+} from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ThreadShell,
+  OrchestrationV2ShellSnapshot,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   defaultInstanceIdForDriver,
-  DEFAULT_MODEL_BY_PROVIDER,
-  EnvironmentId,
-  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-  RunId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-  type OrchestrationV2ShellSnapshot,
-  type ModelSelection,
-  type PreviewAnnotationPayload,
-  type ProviderOptionSelection,
-  type ScopedThreadRef,
-  type ServerProvider,
-  DEFAULT_MODEL,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { createModelSelection } from "@t3tools/shared/model";
-import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 
 const CODEX_INSTANCE = ProviderInstanceId.make("codex");
 const CLAUDE_AGENT_INSTANCE = ProviderInstanceId.make("claudeAgent");
@@ -60,7 +64,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import {
   clearAllComposerDraftHistory,
   getOrCreateComposerDraftPayloads,
-} from "./components/chat/composerDraftHistoryCache";
+} from "@t3tools/client-runtime/composer-editor/draft-history-cache";
 import { createMemoryStorage } from "./lib/storage";
 
 import {
@@ -76,6 +80,7 @@ import {
   resolveDraftPromotionNavigationTarget,
   restoreFailedDraftThread,
   subscribeDraftThreadPromotion,
+  subscribeMovedComposerDrafts,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   composerFileNeedsReattach,
@@ -86,15 +91,15 @@ import {
   DraftId,
 } from "./composerDraftStore";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
-import { insertInlineContextReference } from "./lib/composerContextReferences";
+import { insertInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { buildMessageContext, terminalContextReference } from "./lib/composerContextRecords";
 import {
-  buildMessageContext,
   environmentContextRecord,
-  terminalContextReference,
-} from "./lib/composerContextRecords";
-import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+  threadContextRecord,
+} from "@t3tools/shared/composerContextReferences";
 import { formatTerminalContextReference, type TerminalContextDraft } from "./lib/terminalContext";
 import { createDeferredStorage } from "./lib/storage";
+import { questionAttachmentDraftId } from "./questionAttachments";
 
 function makeImage(input: {
   id: string;
@@ -594,12 +599,195 @@ describe("composerDraftStore context persistence", () => {
       window.dispatchEvent(
         Object.assign(new Event("storage"), { key: COMPOSER_DRAFT_STORAGE_KEY }),
       );
+      const before = sharedStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY);
       thisTab.useComposerDraftStore.getState().setPrompt(alphaRef, "alpha draft");
+      vi.spyOn(sharedStorage, "getItem").mockImplementationOnce(() => {
+        throw new Error("Storage temporarily unavailable");
+      });
       await vi.advanceTimersByTimeAsync(300);
+      expect(sharedStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)).toBe(before);
 
+      window.dispatchEvent(new Event("beforeunload"));
       const saved = JSON.parse(sharedStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY) as string);
       expect(saved.state.draftsByThreadKey[scopedThreadKey(betaRef)]?.prompt).toBe("beta draft");
       expect(saved.state.draftsByThreadKey[scopedThreadKey(alphaRef)]?.prompt).toBe("alpha draft");
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
+  describe("a draft open in two tabs", () => {
+    type DraftStore = typeof useComposerDraftStore;
+    type DraftActions = ReturnType<DraftStore["getState"]>;
+    const threadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("two-tab-thread"));
+    const image = {
+      id: "first",
+      name: "image.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+      dataUrl: "data:image/png;base64,AA==",
+    };
+    let sharedStorage: ReturnType<typeof createMemoryStorage>;
+
+    beforeEach(() => {
+      sharedStorage = createMemoryStorage();
+      vi.stubGlobal("localStorage", sharedStorage);
+      vi.stubGlobal("window", new EventTarget());
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    });
+
+    const openStore = async (): Promise<DraftStore> => {
+      vi.resetModules();
+      return (await import("./composerDraftStore")).useComposerDraftStore;
+    };
+    const savedDraft = () =>
+      JSON.parse(sharedStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY) as string).state
+        .draftsByThreadKey[scopedThreadKey(threadRef)];
+    const saveFirstImage = async (uploader: DraftActions) => {
+      uploader.setPrompt(threadRef, "uploader draft");
+      uploader.addImages(threadRef, hydrateImagesFromPersisted([image]));
+      await uploader.syncPersistedAttachments(threadRef, [image]);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(savedDraft()).toMatchObject({ prompt: "uploader draft", attachments: [image] });
+    };
+    /** Both tabs load what `seed` saved. */
+    const openTabs = async (seed: (uploader: DraftActions) => void) => {
+      const uploader = (await openStore()).getState();
+      seed(uploader);
+      await vi.advanceTimersByTimeAsync(300);
+      const editorStore = await openStore();
+      return { uploader, editor: editorStore.getState(), editorStore };
+    };
+    const openEditorBeforeUpload = async (seed: (uploader: DraftActions) => void) => {
+      const { uploader, editor } = await openTabs(seed);
+      await saveFirstImage(uploader);
+      return editor;
+    };
+    const seedText = (uploader: DraftActions) => uploader.setPrompt(threadRef, "draft");
+    const seedSettings = (uploader: DraftActions) =>
+      uploader.setRuntimeMode(threadRef, "approval-required");
+
+    it("keeps the first image the other tab saved when this tab edits the prompt", async () => {
+      const editor = await openEditorBeforeUpload(seedText);
+      editor.setPrompt(threadRef, "edited draft");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(savedDraft()).toMatchObject({ prompt: "edited draft", attachments: [image] });
+    });
+
+    it.each([
+      ["a saved draft", seedText, "follow-up"],
+      ["no saved draft", () => {}, "follow-up"],
+      ["only a runtime mode saved", seedSettings, "follow-up"],
+    ])(
+      "does not give the other tab's image to a follow-up typed right after a send: %s",
+      async (_name, seed, followUp) => {
+        const editor = await openEditorBeforeUpload(seed);
+        editor.setPrompt(threadRef, "sent message");
+        editor.clearComposerContent(threadRef);
+        editor.setPrompt(threadRef, followUp);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(savedDraft()).toMatchObject({ prompt: followUp, attachments: [] });
+      },
+    );
+
+    it.each([
+      ["during", false],
+      ["after", true],
+    ])(
+      "does not give an image saved while a message uploads to a follow-up typed %s the upload",
+      async (_name, finishUpload) => {
+        const { uploader, editor } = await openTabs(seedText);
+        const upload = Promise.withResolvers<void>();
+        editor.clearComposerContent(threadRef, { keepSavedUntil: upload.promise });
+        await vi.advanceTimersByTimeAsync(300);
+        await saveFirstImage(uploader);
+        if (finishUpload) {
+          upload.resolve();
+          await upload.promise;
+        }
+        editor.setPrompt(threadRef, "follow-up");
+        await vi.advanceTimersByTimeAsync(300);
+        expect(savedDraft()).toMatchObject({ prompt: "follow-up", attachments: [] });
+      },
+    );
+
+    it("does not give the other tab's image to a follow-up typed after an upload finishes", async () => {
+      const editor = await openEditorBeforeUpload(seedText);
+      const upload = Promise.withResolvers<void>();
+      editor.clearComposerContent(threadRef, { keepSavedUntil: upload.promise });
+      await vi.advanceTimersByTimeAsync(300);
+      upload.resolve();
+      await upload.promise;
+      editor.setPrompt(threadRef, "follow-up");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(savedDraft()).toMatchObject({ prompt: "follow-up", attachments: [] });
+    });
+
+    it("keeps the other tab's image when a discarded draft is restored before it is saved", async () => {
+      const { uploader, editor, editorStore } = await openTabs(seedText);
+      await saveFirstImage(uploader);
+      const key = scopedThreadKey(threadRef);
+      const discarded = editorStore.getState().draftsByThreadKey[key]!;
+      editor.clearComposerContent(threadRef);
+      editorStore.setState((state) => ({
+        draftsByThreadKey: { ...state.draftsByThreadKey, [key]: discarded },
+      }));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(savedDraft()).toMatchObject({ prompt: "uploader draft", attachments: [image] });
+    });
+
+    it("leaves the other tab's draft alone after a send with no follow-up", async () => {
+      const editor = await openEditorBeforeUpload(seedSettings);
+      editor.setPrompt(threadRef, "sent message");
+      editor.clearComposerContent(threadRef);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(savedDraft()).toMatchObject({ prompt: "uploader draft", attachments: [image] });
+    });
+  });
+
+  it("keeps a new image saved when its verification flush cannot read storage", async () => {
+    const sharedStorage = createMemoryStorage();
+    vi.stubGlobal("localStorage", sharedStorage);
+    vi.stubGlobal("window", new EventTarget());
+    vi.useFakeTimers();
+    vi.resetModules();
+    try {
+      const tab = await import("./composerDraftStore");
+      const store = tab.useComposerDraftStore.getState();
+      store.setPrompt(threadRef, "with image");
+      await vi.advanceTimersByTimeAsync(300);
+
+      const image = makeImage({ id: "img-retry", previewUrl: "blob:img-retry" });
+      store.addImage(threadRef, image);
+      const attachment = {
+        id: image.id,
+        name: image.name,
+        mimeType: image.mimeType,
+        sizeBytes: image.sizeBytes,
+        dataUrl: "data:image/png;base64,AA==",
+      };
+      vi.spyOn(sharedStorage, "getItem").mockImplementationOnce(() => {
+        throw new Error("Storage temporarily unavailable");
+      });
+      expect(await store.syncPersistedAttachments(threadRef, [attachment])).toBe(false);
+
+      const draft = () =>
+        tab.useComposerDraftStore.getState().draftsByThreadKey[scopedThreadKey(threadRef)];
+      expect(draft()?.persistedAttachments).toEqual([attachment]);
+      expect(draft()?.nonPersistedImageIds).toEqual([image.id]);
+      window.dispatchEvent(new Event("beforeunload"));
+      expect(draft()?.nonPersistedImageIds).toEqual([]);
+      const saved = JSON.parse(sharedStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY) as string);
+      expect(saved.state.draftsByThreadKey[scopedThreadKey(threadRef)]?.attachments).toEqual([
+        attachment,
+      ]);
     } finally {
       vi.useRealTimers();
       vi.unstubAllGlobals();
@@ -784,6 +972,58 @@ describe("composerDraftStore project draft thread mapping", () => {
     }
   });
 
+  it("clears an environment's question attachment drafts", () => {
+    const store = useComposerDraftStore.getState();
+    const localQuestionDraftId = questionAttachmentDraftId(
+      TEST_ENVIRONMENT_ID,
+      threadId,
+      "request-1",
+      "question-1",
+    );
+    const originalRevokeObjectUrl = URL.revokeObjectURL;
+    const revokeSpy = vi.fn<(url: string) => void>();
+    URL.revokeObjectURL = revokeSpy;
+
+    try {
+      store.setPrompt(localQuestionDraftId, "question answer");
+      store.addImages(localQuestionDraftId, [
+        makeImage({ id: "img-question", previewUrl: "blob:local-question" }),
+      ]);
+
+      clearComposerDraftsEnvironment(TEST_ENVIRONMENT_ID);
+
+      const next = useComposerDraftStore.getState();
+      expect(next.getComposerDraft(localQuestionDraftId)).toBeNull();
+      expect(partializeComposerDraftStoreState(next).draftsByThreadKey).not.toHaveProperty(
+        localQuestionDraftId,
+      );
+      expect(revokeSpy).toHaveBeenCalledWith("blob:local-question");
+    } finally {
+      URL.revokeObjectURL = originalRevokeObjectUrl;
+    }
+  });
+
+  it("does not save an environment's message that is still uploading after it is removed", () => {
+    const store = useComposerDraftStore.getState();
+    const localThreadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, threadId);
+    const localThreadKey = threadKeyFor(threadId, TEST_ENVIRONMENT_ID);
+    const upload = Promise.withResolvers<void>();
+    store.setPrompt(localThreadRef, "message being sent");
+    store.clearComposerContent(localThreadRef, { keepSavedUntil: upload.promise });
+    expect(useComposerDraftStore.getState().sendingDraftsByThreadKey).toHaveProperty(
+      localThreadKey,
+    );
+
+    clearComposerDraftsEnvironment(TEST_ENVIRONMENT_ID);
+
+    const next = useComposerDraftStore.getState();
+    expect(next.sendingDraftsByThreadKey).not.toHaveProperty(localThreadKey);
+    expect(partializeComposerDraftStoreState(next).draftsByThreadKey).not.toHaveProperty(
+      localThreadKey,
+    );
+    upload.resolve();
+  });
+
   it("keeps a group draft apart from the project's ordinary draft, through a reload", () => {
     const store = useComposerDraftStore.getState();
     const group = { id: "group-1", name: "Launch" };
@@ -901,6 +1141,32 @@ describe("composerDraftStore project draft thread mapping", () => {
     expect(draftByKey(draftId)?.prompt).toBe("retry work");
   });
 
+  it("restores a sent draft unpromoted when reloaded before its uploads finish", async () => {
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setPrompt(draftId, "unsent message");
+    markPromotedDraftThreadByRef(scopeThreadRef(TEST_ENVIRONMENT_ID, threadId));
+    const upload = Promise.withResolvers<void>();
+    store.clearComposerContent(draftId, { keepSavedUntil: upload.promise });
+    const reload = () =>
+      useComposerDraftStore.persist.getOptions().merge!(
+        JSON.parse(
+          JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+        ),
+        useComposerDraftStore.getInitialState(),
+      );
+
+    const duringUpload = reload();
+    expect(duringUpload.draftThreadsByThreadKey[draftId]?.promotedTo).toBeNull();
+    expect(duringUpload.draftsByThreadKey[draftId]?.prompt).toBe("unsent message");
+
+    upload.resolve();
+    await upload.promise;
+    expect(reload().draftThreadsByThreadKey[draftId]?.promotedTo).toEqual(
+      scopeThreadRef(TEST_ENVIRONMENT_ID, threadId),
+    );
+  });
+
   it("clears branch and worktree but keeps env mode when remapping a draft to another environment", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, {
@@ -912,6 +1178,7 @@ describe("composerDraftStore project draft thread mapping", () => {
     });
     store.setDraftThreadContext(draftId, { worktreeRepositories: ["/local/api"] });
     store.setNewThreadWorkstream(draftId, "workstream-alpha");
+    store.setNewThreadAlwaysShow(draftId, true);
 
     store.setLogicalProjectDraftThreadId("new-logical-key", projectRef, draftId);
     expect(store.getDraftSession(draftId)?.worktreeRepositories).toEqual(["/local/api"]);
@@ -928,6 +1195,7 @@ describe("composerDraftStore project draft thread mapping", () => {
       envMode: "worktree",
       startFromOrigin: true,
       newThreadWorkstreamId: "workstream-alpha",
+      newThreadAlwaysShow: true,
     });
     expect(store.getDraftSession(draftId)?.worktreeRepositories).toBeUndefined();
   });
@@ -1151,6 +1419,40 @@ function draftPromotionHarness() {
     },
   };
 }
+
+it("takes an unsent draft along when its thread moves to another machine", () => {
+  resetComposerDraftStore();
+  const here = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-moving"));
+  const there = scopeThreadRef(EnvironmentId.make("environment-there"), ThreadId.make("moved"));
+  type Shell = Pick<EnvironmentThreadShell, "handoff">;
+  const move = { handoffId: "handoff", environmentId: there.environmentId, label: "There" };
+  const shellAtom = Atom.make<Shell | null>({ handoff: { ...move, state: "departing" } });
+  const registry = AtomRegistry.make({
+    scheduleTask: (task) => {
+      task();
+      return () => {};
+    },
+  });
+  onTestFinished(() => registry.dispose());
+  onTestFinished(
+    subscribeMovedComposerDrafts({
+      registry,
+      threadRefsAtom: Atom.make<ReadonlyArray<ScopedThreadRef>>([here]),
+      threadShellAtom: () => shellAtom,
+      catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
+    }),
+  );
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(here, "Half-written message");
+  expect(store.getComposerDraft(here)?.prompt).toBe("Half-written message");
+
+  registry.set(shellAtom, {
+    handoff: { ...move, state: "departed", threadId: there.threadId },
+  });
+
+  expect(store.getComposerDraft(there)?.prompt).toBe("Half-written message");
+  expect(store.getComposerDraft(here)).toBeNull();
+});
 
 describe("composerDraftStore draft promotion", () => {
   const projectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, ProjectId.make("project-promotion"));
@@ -1379,6 +1681,49 @@ describe("composerDraftStore modelSelection", () => {
       expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt).toBe("keep this follow-up");
     },
   );
+
+  it("does not wake moved-draft or model-reconciliation subscribers on steady-state typing and still clears confirmed picks", () => {
+    const moveRef = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-typing-perf"));
+    const moveShellRead = vi.fn(() => null);
+    const moveRegistry = AtomRegistry.make({
+      scheduleTask: (task) => {
+        task();
+        return () => {};
+      },
+    });
+    onTestFinished(() => moveRegistry.dispose());
+    onTestFinished(
+      subscribeMovedComposerDrafts({
+        registry: moveRegistry,
+        threadRefsAtom: Atom.make<ReadonlyArray<ScopedThreadRef>>([moveRef]),
+        threadShellAtom: () => Atom.readable(moveShellRead),
+        catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
+      }),
+    );
+
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(moveRef, "first keystroke");
+    moveShellRead.mockClear();
+    store.setPrompt(moveRef, "first keystroke + more");
+    store.setPrompt(moveRef, "first keystroke + more text");
+    // Draft key set did not change, so moved-draft reconciliation did not re-read shells.
+    expect(moveShellRead).not.toHaveBeenCalled();
+
+    // Model reconciliation: confirming a non-explicit pick still clears it without clobbering
+    // prompt text typed while waiting for live confirmation.
+    const h = modelReconciliationHarness(TEST_ENVIRONMENT_ID, threadId, "cached");
+    const pick = h.model();
+    store.setModelSelection(threadRef, pick);
+    store.setPrompt(threadRef, "typing while confirming");
+    h.flush();
+    store.setPrompt(threadRef, "typing while confirming more");
+    h.flush();
+    h.setStatus("live");
+    const after = draftFor(threadId, TEST_ENVIRONMENT_ID);
+    expect(after?.prompt).toBe("typing while confirming more");
+    expect(after?.modelSelectionByProvider).toEqual({});
+    expect(after?.activeProvider).toBeNull();
+  });
 
   it("releases an inactive thread pick only after its queued model becomes durable", () => {
     const store = useComposerDraftStore.getState();
@@ -2000,11 +2345,27 @@ describe("composerDraftStore checkout pull request", () => {
     expect(store().getDraftSession(draftId)?.worktreeRepositories).toEqual([]);
     store().setDraftThreadContext(draftId, { worktreeRepositories: ["/work/api"] });
     store().setNewThreadWorkstream(draftId, "workstream-checkout");
+    store().setNewThreadAlwaysShow(draftId, true);
 
     store().setDraftThreadContext(draftId, { projectRef: otherProjectRef });
     expect(store().getDraftSession(draftId)?.checkoutPullRequest).toBeUndefined();
     expect(store().getDraftSession(draftId)?.worktreeRepositories).toBeUndefined();
     expect(store().getDraftSession(draftId)?.newThreadWorkstreamId).toBe("workstream-checkout");
+    expect(store().getDraftSession(draftId)?.newThreadAlwaysShow).toBe(true);
+  });
+
+  it("persists an explicit Always show off choice and ignores changes during promotion", () => {
+    draftOnMain();
+    store().setNewThreadAlwaysShow(draftId, true);
+    store().setNewThreadAlwaysShow(draftId, false);
+    expect(
+      partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId]
+        ?.newThreadAlwaysShow,
+    ).toBe(false);
+
+    markPromotedDraftThreadByRef(scopeThreadRef(TEST_ENVIRONMENT_ID, threadId));
+    store().setNewThreadAlwaysShow(draftId, true);
+    expect(store().getDraftSession(draftId)?.newThreadAlwaysShow).toBe(false);
   });
 
   it("persists the pull request and still restores drafts saved without one", async () => {
@@ -2012,6 +2373,7 @@ describe("composerDraftStore checkout pull request", () => {
     try {
       await useComposerDraftStore.persist.clearStorage();
       const legacyDraftId = DraftId.make("draft-before-checkout-links");
+      const alwaysShowOffDraftId = DraftId.make("draft-with-always-show-off");
       const storage = useComposerDraftStore.persist.getOptions().storage;
       expect(storage).toBeDefined();
       const persistedDraftThread = (id: ThreadId) => ({
@@ -2038,9 +2400,14 @@ describe("composerDraftStore checkout pull request", () => {
               checkoutPullRequest: checkout,
               worktreeRepositories: ["/work/api"],
               newThreadWorkstreamId: "workstream-checkout",
+              newThreadAlwaysShow: true,
               workspaceExplicit: true,
             },
             [legacyDraftId]: persistedDraftThread(ThreadId.make("thread-legacy")),
+            [alwaysShowOffDraftId]: {
+              ...persistedDraftThread(ThreadId.make("thread-with-always-show-off")),
+              newThreadAlwaysShow: false,
+            },
           },
           logicalProjectDraftThreadKeyByLogicalProjectKey: {
             [scopedProjectKey(projectRef)]: draftId,
@@ -2055,6 +2422,7 @@ describe("composerDraftStore checkout pull request", () => {
       expect(store().getDraftSession(draftId)).toMatchObject({
         worktreeRepositories: ["/work/api"],
         newThreadWorkstreamId: "workstream-checkout",
+        newThreadAlwaysShow: true,
         workspaceExplicit: true,
       });
       const legacy = store().getDraftSession(legacyDraftId);
@@ -2064,6 +2432,8 @@ describe("composerDraftStore checkout pull request", () => {
         partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId],
       ).toMatchObject({ checkoutPullRequest: checkout, worktreeRepositories: ["/work/api"] });
       expect(legacy).not.toHaveProperty("worktreeRepositories");
+      expect(legacy).not.toHaveProperty("newThreadAlwaysShow");
+      expect(store().getDraftSession(alwaysShowOffDraftId)?.newThreadAlwaysShow).toBe(false);
     } finally {
       await useComposerDraftStore.persist.clearStorage();
       vi.useRealTimers();

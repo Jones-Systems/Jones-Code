@@ -1,6 +1,11 @@
 import {
   CommandId,
   type NodeId,
+  type ProviderTurnId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
   OrchestrationV2ExecutionNodeJson,
@@ -8,11 +13,8 @@ import {
   OrchestrationV2ProviderTurnJson,
   type OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
-  ProviderInstanceId,
-  type ProviderTurnId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -22,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import { isUnreadSteer } from "../../orchestration-v2/NotificationMailbox.ts";
 
 /**
  * Startup pass closing provider turns, nodes and items still open under ended work: a
@@ -181,7 +184,8 @@ const make = Effect.gen(function* () {
           AND task.status IN ('pending', 'starting', 'running', 'waiting'))`;
 
   // Open items reached from closed records or their ended runs, through the item indexes.
-  // Background-capable items stay with the upstream stale-item pass.
+  // Background-capable items stay with the upstream stale-item pass. Like the upstream recovery
+  // of cut runs, this leaves the cards the user can still answer after the run.
   const readItems = (
     column: "node_id" | "provider_turn_id" | "run_id",
     values: ReadonlyArray<string>,
@@ -199,7 +203,8 @@ const make = Effect.gen(function* () {
       WHERE ${sql.unsafe(`item.${column}`)} IN ${sql.in(values)}
         AND item.status IN ('pending', 'running', 'waiting')
         AND item.type NOT IN (
-          'command_execution', 'dynamic_tool', 'subagent', 'todo_list', 'proposed_plan')
+          'command_execution', 'dynamic_tool', 'subagent', 'todo_list', 'proposed_plan',
+          'link_request', 'feedback_request', 'handoff_request')
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runtime_requests AS request
           WHERE request.thread_id = item.thread_id AND request.status = 'pending'
@@ -277,7 +282,9 @@ const make = Effect.gen(function* () {
         row.run_id !== null && (row.run_status === null || !ENDED_RUN_STATUSES.has(row.run_status));
       if (keptByNode || keptByRun) continue;
       const closure = yield* decoded(decodeTurnItem, row);
-      if (closure !== undefined) closuresFor(row.thread_id).turnItems.push(closure);
+      // The orchestrator requeues or reports an unread steer later in startup, while it is pending.
+      if (closure === undefined || isUnreadSteer(closure.record)) continue;
+      closuresFor(row.thread_id).turnItems.push(closure);
     }
     return { byThread, skipped };
   }).pipe(Effect.mapError((cause) => new OrphanedRunRecordsError({ cause })));

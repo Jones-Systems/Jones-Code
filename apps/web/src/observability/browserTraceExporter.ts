@@ -1,4 +1,4 @@
-import type { ServerObservability } from "@t3tools/contracts";
+import type { ServerObservability } from "@t3tools/contracts/server";
 import {
   keepRoutineSample,
   ROUTINE_ATTRIBUTE,
@@ -12,8 +12,11 @@ import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { OtlpExporter, OtlpTracer } from "effect/observability";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as OtlpExporter from "effect/observability/OtlpExporter";
+import * as OtlpTracer from "effect/observability/OtlpTracer";
 
 const MAX_PENDING = 512;
 const BATCH_SIZE = 64;
@@ -144,7 +147,13 @@ export const makeBrowserTraceExporter = Effect.fnUntraced(function* (options: {
         .execute(
           HttpClientRequest.bodyText(HttpClientRequest.post(options.url), body, "application/json"),
         )
-        .pipe(Effect.ignore);
+        .pipe(
+          Effect.tapError((error) =>
+            error.response ? Effect.ignore(error.response.arrayBuffer) : Effect.void,
+          ),
+          Effect.flatMap((response) => response.arrayBuffer),
+          Effect.ignore,
+        );
     }
   });
   const otlp = yield* OtlpTracer.make({

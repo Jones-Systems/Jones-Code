@@ -1,4 +1,4 @@
-import type { ProviderApprovalOption } from "@t3tools/contracts";
+import type { ProviderApprovalOption } from "@t3tools/contracts/providerPolicy";
 import type { CommandExecutionRequestApprovalResponse } from "effect-codex-app-server/schema";
 
 // The current command approval protocol supports these decisions independently

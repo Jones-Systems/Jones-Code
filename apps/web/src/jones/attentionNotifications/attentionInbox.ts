@@ -4,13 +4,15 @@ import {
   type AttentionInboxState,
 } from "@t3tools/client-runtime/jones/attention-notifications";
 import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-runtime/jones/live-subscription";
-import { AuthOrchestrationReadScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Stream from "effect/Stream";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentsWithScope } from "../../state/session";
+import { inboxIsAwaited } from "./attentionStack";
 
 // The subscription opens with a snapshot and then sends deltas; folding them here keeps one
 // current copy per environment. A resubscription opens with a fresh snapshot, which replaces it.
@@ -25,7 +27,7 @@ const subscribe = createLiveEnvironmentRpcSubscriptionAtomFamily(connectionAtomR
     ),
 });
 const subscriptions = environmentAtomList("web-attention-inboxes", (environmentId) =>
-  subscribe({ environmentId, input: {} }),
+  subscribe({ environmentId, input: { accepts: ["start_failure"] } }),
 );
 
 export interface AttentionInboxes {
@@ -33,6 +35,8 @@ export interface AttentionInboxes {
   readonly byEnvironment: ReadonlyMap<string, AttentionInboxState>;
   /** Environments that accept `guardHold.*`, so their holds can be shown and answered. */
   readonly guardHoldEnvironments: ReadonlySet<string>;
+  /** Environments whose inbox is not here yet, so nothing missing from them counts as resolved. */
+  readonly awaitedEnvironments: ReadonlySet<string>;
 }
 
 /**
@@ -66,5 +70,19 @@ export function useAttentionInboxes(): AttentionInboxes {
     const state = results[index];
     if (state?.status === "live") byEnvironment.set(environmentId, state.value);
   });
-  return { byEnvironment, guardHoldEnvironments };
+  const awaitedEnvironments = new Set<string>(
+    environments
+      .filter(({ environmentId, connection, serverConfig }) =>
+        inboxIsAwaited({
+          connected: connection.phase === "connected",
+          offersInbox:
+            serverConfig == null
+              ? undefined
+              : serverConfig.environment.capabilities.supportsAttentionInbox === true,
+          hasInbox: byEnvironment.has(environmentId),
+        }),
+      )
+      .map(({ environmentId }) => environmentId),
+  );
+  return { byEnvironment, guardHoldEnvironments, awaitedEnvironments };
 }

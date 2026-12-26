@@ -1,17 +1,17 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Mint a sparse record identity synchronously inside the SQL transaction.
 import * as NodeCrypto from "node:crypto";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ContinuitySnapshot,
   GoalContinuityError,
-  OrchestrationV2ProviderThreadJson,
-  OrchestrationV2RunAttemptJson,
   type ContinuityOwner,
   type ContinuityWitness,
-  type EnvironmentId,
-  type ThreadId,
-  type RuntimeMode,
-  type ProviderInteractionMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
+import {
+  OrchestrationV2ProviderThreadJson,
+  OrchestrationV2RunAttemptJson,
+} from "@t3tools/contracts/orchestrationV2";
+import type { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -90,6 +90,14 @@ export class GoalContinuityStore extends Context.Service<
       after: string,
     ) => Effect.Effect<
       readonly (ContinuityStoredRow & { readonly key: string })[],
+      GoalContinuityError
+    >;
+    readonly undispatchedDeliveries: Effect.Effect<
+      readonly {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+        readonly id: string;
+      }[],
       GoalContinuityError
     >;
     readonly openDeliveries: (
@@ -346,6 +354,17 @@ const make = Effect.gen(function* () {
       open: entry.open_gate === 1,
     }));
   }, Effect.mapError(storageError));
+  const undispatchedDeliveries = Effect.fn("GoalContinuityStore.undispatchedDeliveries")(
+    function* () {
+      if (!(yield* present("jones_goal_continuity_receipts"))) return [];
+      return yield* sql<{ environmentId: EnvironmentId; threadId: ThreadId; id: string }>`
+        SELECT environment_id AS environmentId, thread_id AS threadId, receipt_key AS id
+        FROM jones_goal_continuity_receipts
+        WHERE kind='delivery' AND open_gate=1
+          AND json_extract(payload_json,'$.phase') IN ('pending','prepared')`;
+    },
+    Effect.mapError(storageError),
+  );
   return GoalContinuityStore.of({
     current,
     save,
@@ -353,6 +372,7 @@ const make = Effect.gen(function* () {
     row,
     writeRow,
     openDeliveries,
+    undispatchedDeliveries: undispatchedDeliveries(),
     deliveryPage,
     transaction: Effect.fn("GoalContinuityStore.transaction")((effect) =>
       sql.withTransaction(effect).pipe(Effect.mapError(storageError)),

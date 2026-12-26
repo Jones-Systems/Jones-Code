@@ -96,11 +96,11 @@
       "to": "apps/server/src/jones/startRefusal/Store.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts",
+      "from": "apps/server/testkit/ProviderReplayHarness.ts",
       "to": "apps/server/src/jones/startRefusal/Probe.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts",
+      "from": "apps/server/testkit/ProviderReplayHarness.ts",
       "to": "apps/server/src/jones/startRefusal/Store.ts"
     }
   ]

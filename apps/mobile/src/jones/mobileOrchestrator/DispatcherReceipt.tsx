@@ -1,13 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
-import type {
-  EnvironmentId,
-  MessageId,
-  OrchestrationV2ThreadProjection,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react-native";
 import { useMemo } from "react";
 
@@ -120,6 +118,7 @@ export function dispatcherFallbackAction(
 
 export function DispatcherReceipt(
   props: DispatcherReceiptProps & {
+    readonly answered?: boolean;
     readonly receipt: Receipt;
     readonly projection: OrchestrationV2ThreadProjection | undefined;
   },
@@ -138,6 +137,7 @@ export function DispatcherReceipt(
     routing,
     routingUnconfirmed: routing.includes(null),
   });
+  if (presentation.tile === "working" && (props.answered || receipt.status === null)) return null;
   if (presentation.tile === "clear" && (!props.showReceipts || !destinations.length)) return null;
   const issue = presentation.tile === "issue" ? presentation.issue : null;
   const title = issue
@@ -159,7 +159,9 @@ export function DispatcherReceipt(
       title={title}
       subtitle={props.thread.title}
       composerVisible={props.composerVisible}
-      notification={presentation.notification}
+      notification={
+        issue ? { ...request, kind: "failure", messageId: receipt.messageId, issue } : null
+      }
       detail={issue ? dispatcherIssueDetail(issue, failure, gt) : undefined}
       text={receipt.text}
       attachmentNames={receipt.attachments}

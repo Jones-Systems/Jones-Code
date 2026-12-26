@@ -1,5 +1,6 @@
 import type { M } from "gt-i18n";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlan,
   JonesInstallPlanDevice,
@@ -8,7 +9,6 @@ import type {
   JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesRecoveryPreflight } from "@t3tools/contracts/jones/jonesOperations";
-import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesUpdateObservation } from "../updates/jonesUpdates.ts";
 import { jonesTargetStatus } from "../updates/targetStatus.ts";
 import {
@@ -56,10 +56,20 @@ const copy: Record<InstallPlanDeviceState, string> = {
   fenced: "Waiting for a new download reservation",
 };
 
+export type InstallSessionAccess =
+  | "granted"
+  | "checking"
+  | "check_failed"
+  | "signed_out"
+  | "scope_missing";
+export type FleetStatusReadState = "pending" | "ready" | "failed";
+
 export interface InstallPlanDeviceObservation {
   readonly observation: JonesUpdateObservation;
   readonly fleetStatus?: FleetHostStatus | null;
   readonly canOperate: boolean;
+  readonly sessionAccess?: InstallSessionAccess;
+  readonly fleetStatusState?: FleetStatusReadState;
 }
 
 /** Ledger states whose own text must stay visible over host step progress. */

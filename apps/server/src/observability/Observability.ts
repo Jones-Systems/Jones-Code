@@ -13,6 +13,7 @@ import * as OtlpTracer from "effect/observability/OtlpTracer";
 import * as Statement from "effect/sql/Statement";
 
 import * as ServerConfig from "../config.ts";
+import * as SlowSpanLog from "../jones/resourceTelemetry/SlowSpanLog.ts";
 import * as ResourceAttribution from "../resourceTelemetry/ResourceAttribution.ts";
 import * as ServerLogger from "../serverLogger.ts";
 import * as BrowserTraceCollector from "./BrowserTraceCollector.ts";
@@ -40,7 +41,7 @@ export const layer = Layer.unwrap(
 
     const layerTracer = Layer.unwrap(
       Effect.gen(function* () {
-        const sink = yield* makeTraceSink({
+        const mainSink = yield* makeTraceSink({
           filePath: config.serverTracePath,
           maxBytes: config.traceMaxBytes,
           maxFiles: config.traceMaxFiles,
@@ -53,6 +54,10 @@ export const layer = Layer.unwrap(
               count: stats.count,
               durationMs: stats.durationMs,
             }),
+        });
+        // Jones: slow spans and failed spans also go to small files that outlive main rotation.
+        const sink = yield* SlowSpanLog.withSlowSpanLog(mainSink, {
+          batchWindowMs: config.traceBatchWindowMs,
         });
         const delegate =
           config.otlpTracesUrl === undefined

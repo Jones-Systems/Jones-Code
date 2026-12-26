@@ -4,14 +4,14 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import type { WorkQueueMetadataResult } from "@t3tools/contracts/jones/workQueueMetadata";
 import {
-  AuthSessionId,
   VoiceReviewDraftList,
   VoiceReviewRecentList,
-  type EnvironmentSessionPrincipalShape,
   type VoiceReviewError,
-  type WorkQueueMetadataResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/voiceReview";
 import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vite-plus/test";
 import * as Effect from "effect/Effect";

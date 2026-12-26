@@ -46,7 +46,7 @@ resuming them. An empty replacement directory does not restore a Git checkout.
 ### Setup
 
 Install `vp` using the [root README](../../README.md#install-vp). The checkout
-requires Node `26.13.1` and declares `pnpm@12.14.0`; Bun is optional.
+requires Node `26.15.1` and declares `pnpm@12.14.0`; Bun is optional.
 For an authorized dependency install and development run, use the repository root:
 
 ```sh
@@ -101,6 +101,11 @@ covers isolated synthetic verification; agents must not consume the user's
 pairing token.
 
 See [Dev container](./01_devcontainer.md) for VS Code and Codespaces setup.
+
+When `vp` or `pnpm` is not on PATH, as in most agent shells, setup prints where
+this host has them: `vp` in an installed checkout's `node_modules/.bin`, and
+`pnpm` in the copy Vite+ downloaded. Extend `PATH` for that shell only. A
+checkout's own `vp` needs `pnpm` on PATH for `vp i`.
 
 ### Updating dependencies and verifying test scratch cleanup
 
@@ -439,9 +444,12 @@ While you iterate, run single checks:
 
 ```sh
 vp test run <files>
-vp lint <files>
+vp exec effect-tsgo vp lint <files>
 vp run --filter <package> typecheck
 ```
+
+Plain `vp lint` and `vp check` stop with `Unknown plugin: 'effecttsgo'`: only the
+Effect build of Oxlint has the plugin that the lint config names.
 
 `vp test run` finds only Vitest files. See [test runners](./test-runners.md) for the filename,
 command and CI step of each other kind of test.

@@ -3,13 +3,14 @@ import {
   createAnswerDraftStore,
 } from "@t3tools/client-runtime/jones/attention-notifications";
 import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import {
   usePendingUserInputAnswers,
   usePendingUserInputQuestionIndex,
 } from "../../questionAttachments";
-import { startAnswerDraftBridge } from "./answerDraftBridge";
+import { readLocalAnswerDraft, startAnswerDraftBridge } from "./answerDraftBridge";
 
 const localKey = userInputDraftKey("env-1", "thread-1", "request-1");
 const sharedKey = answerDraftKey("env-1", "thread-1", "request-1");
@@ -23,7 +24,11 @@ function resetLocalDrafts() {
 function bridge(beforeStart?: () => void) {
   resetLocalDrafts();
   beforeStart?.();
-  const shared = createAnswerDraftStore({ windowId: "test", createChannel: () => null });
+  const shared = createAnswerDraftStore({
+    windowId: "test",
+    createChannel: () => null,
+    readLocalDraft: readLocalAnswerDraft,
+  });
   const stop = startAnswerDraftBridge(shared);
   return {
     shared,
@@ -98,6 +103,45 @@ describe("answer draft bridge", () => {
     expect(usePendingUserInputQuestionIndex.getState()[localKey]).toBe(1);
   });
 
+  describe("after the shared draft was retired while the question is still open", () => {
+    const answers = { first: { customAnswer: "long answer" } };
+    const retired = () => {
+      const app = bridge();
+      setLocalAnswers(answers);
+      usePendingUserInputQuestionIndex.setState({ [localKey]: 1 });
+      app.shared.prune(new Set());
+      expect(app.shared.get(sharedKey)).toBeUndefined();
+      return app;
+    };
+
+    it("keeps the answers when the question changes", () => {
+      using app = retired();
+      usePendingUserInputQuestionIndex.setState({ [localKey]: 0 });
+      expect(usePendingUserInputAnswers.getState()[localKey]).toEqual(answers);
+      expect(app.shared.get(sharedKey)).toMatchObject({ answers, questionIndex: 0 });
+    });
+
+    it("stays on the open question when an answer changes", () => {
+      using app = retired();
+      const next = { ...answers, second: { customAnswer: "pasted" } };
+      setLocalAnswers(next);
+      expect(usePendingUserInputQuestionIndex.getState()[localKey]).toBe(1);
+      expect(app.shared.get(sharedKey)).toMatchObject({ answers: next, questionIndex: 1 });
+    });
+
+    it.each(["inline", "popout"] as const)("keeps both when the %s panel claims it", (surface) => {
+      using app = retired();
+      app.shared.claimLease(sharedKey, surface);
+      expect(usePendingUserInputAnswers.getState()[localKey]).toEqual(answers);
+      expect(usePendingUserInputQuestionIndex.getState()[localKey]).toBe(1);
+      expect(app.shared.get(sharedKey)).toMatchObject({
+        answers,
+        questionIndex: 1,
+        lease: surface,
+      });
+    });
+  });
+
   it("leaves keys that are not request drafts alone", () => {
     using app = bridge();
     usePendingUserInputAnswers.setState({
@@ -111,5 +155,107 @@ describe("answer draft bridge", () => {
     app.stop();
     setLocalAnswers({ question: { customAnswer: "typed after stop" } });
     expect(app.shared.get(sharedKey)).toBeUndefined();
+  });
+});
+
+describe("unsent answers when the page reloads", () => {
+  const environmentId = EnvironmentId.make("env-1");
+  const threadId = ThreadId.make("thread-1");
+  const requestId = RuntimeRequestId.make("request-1");
+  const typed = { question: { customAnswer: "ten minutes of typing" } };
+
+  /** Opens the page again and again on one browser storage. */
+  function browser() {
+    const saved = new Map<string, string>();
+    vi.stubGlobal(
+      "window",
+      Object.assign(new EventTarget(), {
+        localStorage: {
+          getItem: (key: string) => saved.get(key) ?? null,
+          setItem: (key: string, value: string) => void saved.set(key, value),
+          removeItem: (key: string) => void saved.delete(key),
+          key: (index: number) => [...saved.keys()][index] ?? null,
+          get length() {
+            return saved.size;
+          },
+        },
+      }),
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    });
+    const open = async () => {
+      vi.resetModules();
+      const { usePendingUserInputAnswers: answers } = await import("../../questionAttachments");
+      const { useComposerDraftStore: drafts } = await import("../../composerDraftStore");
+      const requests = await import("@t3tools/client-runtime/state/thread-requests");
+      return {
+        answers,
+        message: () => drafts.getState().getComposerDraft({ environmentId, threadId })?.prompt,
+        sync: requests.makeThreadRequestsResolvedAnnouncer(environmentId, threadId),
+      };
+    };
+    return { open, saved };
+  }
+
+  it("keeps what was typed and chosen", async () => {
+    const { open } = browser();
+    const first = await open();
+    first.answers.setState({ [localKey]: typed });
+    const answers = {
+      ...typed,
+      choice: { customAnswer: "", selectedOptionValues: ["a", "b"] },
+    };
+    first.answers.setState({ [localKey]: answers });
+
+    const second = await open();
+    expect(second.answers.getState()).toEqual({ [localKey]: answers });
+    // Choosing an option takes the text out of the answer.
+    const chosen = { question: { customAnswer: "", selectedOptionValues: ["a"] } };
+    second.answers.setState({ [localKey]: chosen });
+
+    const third = await open();
+    third.sync([{ id: requestId, status: "pending" }]);
+    expect(third.answers.getState()).toEqual({ [localKey]: chosen });
+  });
+
+  it.each([
+    ["moves the text to the message box when the question was stopped", "ten minutes of typing"],
+    ["forgets the text when the question was answered elsewhere", undefined],
+  ])("%s", async (_name, message) => {
+    const { open, saved } = browser();
+    (await open()).answers.setState({ [localKey]: typed });
+    const reopened = await open();
+    const answered = { status: "resolved", answers: { question: "from the phone" } } as const;
+    reopened.sync([{ id: requestId, ...(message ? { status: "cancelled" } : answered) }]);
+    expect(reopened.message()).toBe(message);
+    expect(reopened.answers.getState()).toEqual({});
+    expect([...saved.keys()].filter((key) => key.includes(requestId))).toEqual([]);
+  });
+
+  it("forgets the answers of a removed environment only", async () => {
+    const { open } = browser();
+    const otherKey = userInputDraftKey("env-10", "thread-1", "request-1");
+    (await open()).answers.setState({ [localKey]: typed, [otherKey]: typed });
+    const { clearSavedAnswers } = await import("../questionAnswer/savedAnswers");
+    clearSavedAnswers(environmentId);
+    expect((await open()).answers.getState()).toEqual({ [otherKey]: typed });
+  });
+
+  it("skips a damaged entry and keeps typing without storage", async () => {
+    const { open, saved } = browser();
+    const otherKey = userInputDraftKey("env-2", "thread-1", "request-1");
+    (await open()).answers.setState({ [localKey]: typed, [otherKey]: typed });
+    for (const key of saved.keys()) if (key.includes("env-2")) saved.set(key, "{");
+    const reopened = await open();
+    expect(reopened.answers.getState()).toEqual({ [localKey]: typed });
+
+    vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+      throw new Error("full");
+    });
+    const longer = { question: { customAnswer: "ten minutes of typing and more" } };
+    reopened.answers.setState({ [localKey]: longer });
+    expect(reopened.answers.getState()).toEqual({ [localKey]: longer });
   });
 });

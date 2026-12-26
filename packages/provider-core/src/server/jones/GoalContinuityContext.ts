@@ -14,7 +14,7 @@ import type {
   DeliveryGate,
   GoalContinuityError,
   RecoveryProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
 import type * as Effect from "effect/Effect";
 import type { ProviderEventProducerOrigin } from "./ProviderEventOrigin.ts";
 

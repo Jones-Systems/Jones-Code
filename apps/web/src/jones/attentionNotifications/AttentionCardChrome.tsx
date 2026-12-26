@@ -1,7 +1,7 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ChevronDownIcon,
   ChevronUpIcon,
@@ -16,11 +16,15 @@ import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { useClientSettings } from "../../hooks/useSettings";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { cn } from "../../lib/utils";
 import { useProject, useThreadShell } from "../../state/entities";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { formatChatTimestampTooltip } from "../../timestampFormat";
 import { requestWorkstreamSidebarFocus } from "../workstreams/workstreamSidebarFocus";
+import { formatAskedAt } from "./askedAt";
 import type { AttentionEntry } from "./attentionStack";
 
 /** Who is asking: the thread's project, its Workstream and its linked pull request, if any. */
@@ -219,10 +223,44 @@ function HeaderIconButton({
   );
 }
 
+/** When the request was asked, with the full date in its tooltip. Its own component, so the clock re-renders only this. */
+function AskedAt({ entry }: { entry: AttentionEntry }) {
+  const gt = useGT();
+  const m = useMessages();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const nowMs = Date.parse(`${useNowMinute()}:00.000Z`);
+  const { waitingSince } = entry;
+  if (waitingSince === null) return null;
+  const label = formatAskedAt(waitingSince, timestampFormat, nowMs);
+  if (label === "") return null;
+  const time = formatChatTimestampTooltip(waitingSince, timestampFormat, m);
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <time
+            data-slot="attention-asked-at"
+            dateTime={waitingSince}
+            className="ms-auto shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+          />
+        }
+      >
+        {label}
+      </TooltipTrigger>
+      <TooltipPopup>
+        {entry.kind === "start_failure"
+          ? gt`Failed to start at ${{ time }}`
+          : gt`Asked at ${{ time }}`}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
 /**
- * The card's header: who is asking on the left (project icon, then the thread title and its
- * Workstream, both clickable), and on the right the pull request, a divider, and icon-only
- * pop-out, hide and minimize controls with minimize farthest right.
+ * The card's header, in two rows. First who is asking (project icon and thread title), then the
+ * pull request, a divider, and icon-only pop-out, hide and minimize controls with minimize
+ * farthest right. Below, the Workstream, the `Context` pill and, under the controls, when it was
+ * asked; whichever is missing leaves no gap.
  */
 export function AttentionRequestHeader({
   entry,
@@ -232,7 +270,7 @@ export function AttentionRequestHeader({
   onHide,
   onMinimize,
   onOpenThread,
-  extra,
+  contextToggle,
 }: {
   entry: AttentionEntry;
   poppedOut: boolean;
@@ -241,7 +279,7 @@ export function AttentionRequestHeader({
   onHide: () => void;
   onMinimize: () => void;
   onOpenThread: () => void;
-  extra?: React.ReactNode;
+  contextToggle?: React.ReactNode;
 }) {
   const gt = useGT();
   const { threadRef, project, workstream, pullRequest, title } = useAttentionIdentity(entry);
@@ -250,45 +288,57 @@ export function AttentionRequestHeader({
       data-slot="attention-header"
       data-tone={tone}
       className={cn(
-        "flex min-w-0 items-start gap-2 rounded-t-2xl px-3 pt-2 pb-1.5",
+        "flex min-w-0 flex-col gap-0.5 rounded-t-2xl px-3 pt-2 pb-1.5",
         tone === "destructive" && "bg-error/6",
       )}
     >
-      <ProjectIcon project={project} className="mt-0.5" />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <ThreadTitle entry={entry} title={title} onOpenThread={onOpenThread} />
-        {workstream ? <WorkstreamButton workstream={workstream} /> : null}
-      </div>
-      {extra}
-      {pullRequest ? (
-        <PullRequestBadge
-          pullRequest={pullRequest}
-          threadRef={threadRef}
-          onOpenThread={onOpenThread}
-        />
-      ) : null}
-      <span aria-hidden className="mt-1 h-4 w-px shrink-0 bg-border/70" />
-      <div className="flex shrink-0 items-center gap-0.5">
-        {onTogglePopout ? (
-          <HeaderIconButton
-            slot="attention-popout"
-            label={poppedOut ? gt`Dock back` : gt`Pop out`}
-            pressed={poppedOut}
-            onClick={onTogglePopout}
-          >
-            <ExternalLinkIcon />
-          </HeaderIconButton>
+      <div className="flex min-w-0 items-center gap-2">
+        <ProjectIcon project={project} />
+        <div className="flex min-w-0 flex-1">
+          <ThreadTitle entry={entry} title={title} onOpenThread={onOpenThread} />
+        </div>
+        {pullRequest ? (
+          <PullRequestBadge
+            pullRequest={pullRequest}
+            threadRef={threadRef}
+            onOpenThread={onOpenThread}
+          />
         ) : null}
-        <HeaderIconButton
-          slot="attention-hide"
-          label={gt`Hide from notifications (stays pending in thread)`}
-          onClick={onHide}
-        >
-          <XIcon />
-        </HeaderIconButton>
-        <HeaderIconButton slot="attention-minimize" label={gt`Minimize`} onClick={onMinimize}>
-          <ChevronDownIcon />
-        </HeaderIconButton>
+        <span aria-hidden className="h-4 w-px shrink-0 bg-border/70" />
+        <div className="flex shrink-0 items-center gap-0.5">
+          {onTogglePopout ? (
+            <HeaderIconButton
+              slot="attention-popout"
+              label={poppedOut ? gt`Dock back` : gt`Pop out`}
+              pressed={poppedOut}
+              onClick={onTogglePopout}
+            >
+              <ExternalLinkIcon />
+            </HeaderIconButton>
+          ) : null}
+          <HeaderIconButton
+            slot="attention-hide"
+            label={
+              entry.kind === "start_failure"
+                ? gt`Dismiss`
+                : gt`Hide from notifications (stays pending in thread)`
+            }
+            onClick={onHide}
+          >
+            <XIcon />
+          </HeaderIconButton>
+          <HeaderIconButton slot="attention-minimize" label={gt`Minimize`} onClick={onMinimize}>
+            <ChevronDownIcon />
+          </HeaderIconButton>
+        </div>
+      </div>
+      <div
+        data-slot="attention-header-details"
+        className="flex min-w-0 items-center gap-2 ps-6 empty:hidden"
+      >
+        {workstream ? <WorkstreamButton workstream={workstream} /> : null}
+        {contextToggle}
+        <AskedAt entry={entry} />
       </div>
     </div>
   );
@@ -392,6 +442,7 @@ export function AttentionQueueBar({
       <ul className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {entries.map((entry) => {
           const destructive = entry.kind === "destructive";
+          const dismissible = entry.kind === "start_failure";
           const selected = entry.key === selectedKey;
           return (
             <li key={entry.key} className="group/pill relative flex shrink-0">
@@ -428,7 +479,11 @@ export function AttentionQueueBar({
                       <button
                         type="button"
                         data-slot="attention-pill-hide"
-                        aria-label={gt`Hide ${{ title: entry.title }} from notifications`}
+                        aria-label={
+                          dismissible
+                            ? gt`Dismiss ${{ title: entry.title }}`
+                            : gt`Hide ${{ title: entry.title }} from notifications`
+                        }
                         className="absolute -end-1 -top-1 hidden size-3.5 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground outline-none group-focus-within/pill:flex group-hover/pill:flex hover:text-foreground"
                         onClick={() => onHide(entry)}
                       />
@@ -436,7 +491,11 @@ export function AttentionQueueBar({
                   >
                     <XIcon aria-hidden className="size-2.5" />
                   </TooltipTrigger>
-                  <TooltipPopup>{gt`Hide from notifications (stays pending in thread)`}</TooltipPopup>
+                  <TooltipPopup>
+                    {dismissible
+                      ? gt`Dismiss`
+                      : gt`Hide from notifications (stays pending in thread)`}
+                  </TooltipPopup>
                 </Tooltip>
               )}
             </li>

@@ -4,23 +4,26 @@ import { EnvironmentNotRegisteredError } from "@t3tools/client-runtime/connectio
 import { isTransportConnectionErrorMessage } from "@t3tools/client-runtime/errors";
 import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/preparedThreadTurn";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
+import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import {
   CommandId,
-  EnvironmentAuthorizationError,
   EnvironmentId,
   MessageId,
-  type ModelCapabilities,
-  ORCHESTRATION_V2_WS_METHODS,
-  OrchestrationDispatchCommandError,
-  OrchestrationV2ThreadLaunchInput,
-  OrchestrationV2WorktreeBaseFreshness,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelCapabilities } from "@t3tools/contracts/model";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ThreadLaunchInput,
+  OrchestrationV2WorktreeBaseFreshness,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { mSource } from "gt-react-native";
 import * as Schema from "effect/Schema";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Socket from "effect/socket/Socket";
 import { onTestFinished, vi } from "vite-plus/test";
@@ -967,20 +970,22 @@ describe("thread outbox", () => {
   });
 
   it("gates a sending file message on the server's file support and limit", () => {
-    expect(
-      resolveThreadOutboxDispatchStep({
-        deliveryAction: "send",
-        fileAttachments: [{ name: "report.pdf", sizeBytes: 42 }],
-        serverConfig: { maxFileUploadBytes: undefined },
-      }),
-    ).toEqual({ step: "restore", reason: "This server does not support file attachments." });
-    expect(
-      resolveThreadOutboxDispatchStep({
-        deliveryAction: "send",
-        fileAttachments: [{ name: "big.zip", sizeBytes: 2 * 1024 * 1024 }],
-        serverConfig: { maxFileUploadBytes: 1024 * 1024 },
-      }),
-    ).toEqual({ step: "restore", reason: "'big.zip' exceeds the 1 MB attachment limit." });
+    const unsupported = resolveThreadOutboxDispatchStep({
+      deliveryAction: "send",
+      fileAttachments: [{ name: "report.pdf", sizeBytes: 42 }],
+      serverConfig: { maxFileUploadBytes: undefined },
+    });
+    expect(unsupported.step === "restore" && unsupported.reason(mSource)).toBe(
+      "This server does not support file attachments.",
+    );
+    const oversized = resolveThreadOutboxDispatchStep({
+      deliveryAction: "send",
+      fileAttachments: [{ name: "big.zip", sizeBytes: 2 * 1024 * 1024 }],
+      serverConfig: { maxFileUploadBytes: 1024 * 1024 },
+    });
+    expect(oversized.step === "restore" && oversized.reason(mSource)).toBe(
+      "'big.zip' exceeds the 1 MB attachment limit.",
+    );
     expect(
       resolveThreadOutboxDispatchStep({
         deliveryAction: "send",

@@ -1,15 +1,16 @@
-import { readT3ToolCall } from "@t3tools/client-runtime/t3ToolSummary";
 import {
-  DispatcherDestinationUnreachable,
   EnvironmentId,
   type MessageId,
-  type OrchestrationV2Run,
   type RunId,
   ThreadId,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { DispatcherDestinationUnreachable } from "@t3tools/contracts/jones/dispatcher";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import {
@@ -20,7 +21,18 @@ import {
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-import { ORCHESTRATOR_ANSWER_HEADER, readOrchestratorRequest } from "./draft";
+import { ORCHESTRATOR_ANSWER_HEADER } from "./draft";
+import {
+  getProjectionDispatcherIndex,
+  matchesReceiptRequest,
+  mergeIndexedRoutingCalls,
+  parseDispatcherToolCall,
+  UUID_REQUEST_ID_PATTERN,
+  type DynamicToolItem,
+  type ParsedToolCall,
+  type ProjectionDispatcherIndex,
+  type RoutingToolItem,
+} from "./projectionIndex";
 
 export type RoutingEvidence =
   | { readonly kind: "routed"; readonly target: ScopedThreadRef }
@@ -30,9 +42,6 @@ export type RoutingEvidence =
     }
   | { readonly kind: "held" | "declined" | "unknown" | "attach-required" };
 type ObservedRoutingEvidence = RoutingEvidence & { readonly operationId: string };
-
-type DynamicToolItem = Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>;
-type RoutingToolItem = Pick<DynamicToolItem, "input" | "output" | "status" | "toolName">;
 
 interface RoutingReceiptEntry {
   readonly key: DynamicToolItem["id"];
@@ -44,31 +53,17 @@ interface RoutingReceiptEntry {
   readonly unattributed?: boolean;
 }
 
-function routingTool(toolName: string | null) {
-  const tool = resolveT3McpToolId(toolName);
-  return tool === "t3_thread_send" || tool === "t3_thread_launch" ? tool : null;
-}
-
-function matchesRequest(operationId: unknown, requestId: string): operationId is string {
-  return (
-    typeof operationId === "string" &&
-    (operationId.includes(":")
-      ? operationId.startsWith(`${requestId}:`)
-      : /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(requestId) &&
-        operationId.startsWith(`${requestId}-`))
-  );
-}
-
 export function observedRoutingEvidence(
   environmentId: EnvironmentId,
   requestId: string,
   item: RoutingToolItem,
 ): ObservedRoutingEvidence | null {
-  const tool = routingTool(item.toolName);
+  const parsed = parseDispatcherToolCall(item);
+  const tool = parsed.routingTool;
   if (!tool) return null;
-  const { args, result } = readT3ToolCall(item.input, item.output);
-  const operationId = args?.clientRequestId;
-  if (!args || !matchesRequest(operationId, requestId)) return null;
+  const { args, result } = parsed;
+  const operationId = parsed.clientRequestId;
+  if (!args || !matchesReceiptRequest(operationId, requestId)) return null;
   const output = result.data;
   const blocked = tool === "t3_thread_send" ? blockedDestination(environmentId, item) : null;
   if (blocked) return { operationId, ...blocked };
@@ -103,10 +98,7 @@ export function observedRoutingEvidence(
   return { operationId, kind: "routed", target };
 }
 
-function remoteTarget(
-  environmentId: EnvironmentId,
-  args: ReturnType<typeof readT3ToolCall>["args"],
-) {
+function remoteTarget(environmentId: EnvironmentId, args: ParsedToolCall["args"]) {
   if (
     typeof args?.environmentId !== "string" ||
     !args.environmentId ||
@@ -122,7 +114,7 @@ function remoteTarget(
 }
 
 function blockedDestination(environmentId: EnvironmentId, item: RoutingToolItem) {
-  const { args, result } = readT3ToolCall(item.input, item.output);
+  const { args, result } = parseDispatcherToolCall(item);
   const target = remoteTarget(environmentId, args);
   return target &&
     result.failed &&
@@ -139,11 +131,11 @@ export function routingReceiptEntries(
 ) {
   const entries: RoutingReceiptEntry[] = [];
   for (const item of items) {
-    if (!routingTool(item.toolName)) continue;
-    const { args } = readT3ToolCall(item.input, undefined);
-    const operationId = args?.clientRequestId;
-    const truncated = args?.truncated === true;
-    if (!matchesRequest(operationId, requestId) && !truncated) continue;
+    const parsed = parseDispatcherToolCall(item);
+    if (!parsed.routingTool) continue;
+    const operationId = parsed.clientRequestId;
+    const truncated = parsed.args?.truncated === true;
+    if (!matchesReceiptRequest(operationId, requestId) && !truncated) continue;
     const evidence = observedRoutingEvidence(environmentId, requestId, item);
     entries.push({
       key: item.id,
@@ -186,9 +178,9 @@ export function resolveRoutingReceiptEntry(
   return !entry.allowBlockedSend && evidence?.kind === "destination_unreachable" ? null : evidence;
 }
 
-function blockedPreflight(
+export function blockedPreflightFromIndex(
   environmentId: EnvironmentId,
-  projection: OrchestrationV2ThreadProjection,
+  index: ProjectionDispatcherIndex,
   message: OrchestrationV2ThreadProjection["messages"][number],
   run: OrchestrationV2Run | undefined,
 ): RoutingReceiptEntry | null {
@@ -197,26 +189,15 @@ function blockedPreflight(
   if (
     run?.status !== "completed" ||
     run.userMessageId !== message.id ||
-    projection.messages.some(
-      (other) => other.runId === run.id && other.role === "user" && other.id !== message.id,
-    )
+    index.hasOtherUserMessageInRun(run.id, message.id, true) ||
+    index.preflightDisqualifiedRunIds.has(run.id)
   )
     return null;
-  const reads = [];
-  for (const item of projection.turnItems) {
-    if (item.runId !== run.id || item.threadId !== message.threadId || item.type !== "dynamic_tool")
-      continue;
-    const tool = resolveT3McpToolId(item.toolName);
-    if (
-      routingTool(item.toolName) ||
-      tool === "t3_thread_handoff" ||
-      tool === "delegate_task" ||
-      tool === "create_threads"
-    ) {
-      return null;
-    }
-    if (tool !== "t3_thread_read") continue;
-    const target = remoteTarget(environmentId, readT3ToolCall(item.input, undefined).args);
+  const readItems = index.threadReadCallsByRunId.get(run.id);
+  if (!readItems || readItems.length === 0) return null;
+  const reads: Array<{ readonly item: DynamicToolItem; readonly target: ScopedThreadRef }> = [];
+  for (const item of readItems) {
+    const target = remoteTarget(environmentId, parseDispatcherToolCall(item).args);
     if (target) reads.push({ item, target });
   }
   reads.sort((left, right) => right.item.ordinal - left.item.ordinal);
@@ -404,82 +385,55 @@ export function recentOrchestratorReceipt(
   exactRequestId?: string,
 ) {
   if (!projection) return null;
-  const belongsToDispatcher = (message: OrchestrationV2ThreadProjection["messages"][number]) =>
-    message.threadId === projection.thread.id &&
-    message.role === "user" &&
-    message.creationSource === "mobile";
+  const index = getProjectionDispatcherIndex(projection);
   const original =
     selection === "request" && messageId !== null
-      ? projection.messages.find(
-          (message) => message.id === messageId && belongsToDispatcher(message),
-        )
+      ? index.firstMobileRequestByMessageId.get(messageId)
       : undefined;
-  const requestId = exactRequestId ?? (original && readOrchestratorRequest(original.text)?.id);
-  for (let index = projection.messages.length - 1; index >= 0; index--) {
-    const message = projection.messages[index];
-    if (
-      !message ||
-      !belongsToDispatcher(message) ||
-      (messageId !== null && !requestId && message.id !== messageId)
-    )
-      continue;
-    const request = readOrchestratorRequest(message.text);
-    if (!request || (requestId && request.id !== requestId)) continue;
-    const binding = dispatcherRunBinding(
-      projection.runs,
-      message.threadId,
-      message.id,
-      message.runId,
-    );
-    const { run, runId } = binding;
-    const calls = projection.turnItems.filter(
-      (item): item is DynamicToolItem =>
-        item.type === "dynamic_tool" &&
-        item.threadId === message.threadId &&
-        routingTool(item.toolName) !== null &&
-        (item.runId === runId ||
-          matchesRequest(readT3ToolCall(item.input, undefined).args?.clientRequestId, request.id)),
-    );
-    const entries = routingReceiptEntries(environmentId, request.id, calls);
-    const sharedRun =
-      run?.userMessageId !== message.id ||
-      projection.messages.some(
-        (other) =>
-          other.threadId === message.threadId &&
-          other.runId === runId &&
-          other.role === "user" &&
-          other.id !== message.id,
-      );
-    const preflight =
-      calls.length === 0 ? blockedPreflight(environmentId, projection, message, run) : null;
-    if (preflight) entries.push(preflight);
-    return {
-      messageId: message.id,
-      text: request.text,
-      status: run?.status ?? null,
-      beforeStart: run?.startedAt === null,
-      run,
-      failure: dispatcherProviderFailure(run, projection.turnItems).reason,
-      waitingForInput: projection.runtimeRequests.some(
-        (entry) =>
-          runId !== undefined &&
-          entry.status === "pending" &&
-          entry.kind !== "auth_refresh" &&
-          projection.nodes.some((node) => node.id === entry.nodeId && node.runId === runId),
-      ),
-      requestId: request.id,
-      attachments: message.attachments.map(({ name }) => name),
-      entries: sharedRun
-        ? entries.map((entry) =>
-            matchesRequest(
-              readT3ToolCall(entry.item.input, undefined).args?.clientRequestId,
-              request.id,
-            )
-              ? entry
-              : { ...entry, unattributed: true },
-          )
-        : entries,
-    };
-  }
-  return null;
+  const requestId = exactRequestId ?? original?.request.id;
+  const matched = requestId
+    ? index.latestMobileRequestByRequestId.get(requestId)
+    : messageId !== null
+      ? index.latestMobileRequestByMessageId.get(messageId)
+      : index.latestMobileRequest;
+  if (!matched) return null;
+
+  const { message, request } = matched;
+  const originalRun = index.runsByUserMessageId.get(message.id);
+  const runId = message.runId ?? originalRun?.id;
+  const run = runId !== undefined ? index.runsById.get(runId) : undefined;
+  const calls = mergeIndexedRoutingCalls([
+    runId !== undefined ? index.routingCallsByRunId.get(runId) : undefined,
+    index.routingCallsByColonPrefix.get(request.id),
+    UUID_REQUEST_ID_PATTERN.test(request.id)
+      ? index.routingCallsByUuidDashPrefix.get(request.id)
+      : undefined,
+  ]);
+  const entries = routingReceiptEntries(environmentId, request.id, calls);
+  const sharedRun =
+    run?.userMessageId !== message.id ||
+    (runId !== undefined && index.hasOtherUserMessageInRun(runId, message.id));
+  const preflight =
+    calls.length === 0 ? blockedPreflightFromIndex(environmentId, index, message, run) : null;
+  if (preflight) entries.push(preflight);
+  const rootFailure =
+    run?.status === "failed" ? (index.anyThreadRootFailureByRunId.get(run.id) ?? null) : null;
+  return {
+    messageId: message.id,
+    text: request.text,
+    status: run?.status ?? null,
+    beforeStart: run?.startedAt === null,
+    run,
+    failure: rootFailure?.failure.message.trim() || undefined,
+    waitingForInput: runId !== undefined && index.pendingRuntimeRequestRunIds.has(runId),
+    requestId: request.id,
+    attachments: message.attachments.map(({ name }) => name),
+    entries: sharedRun
+      ? entries.map((entry) =>
+          matchesReceiptRequest(parseDispatcherToolCall(entry.item).clientRequestId, request.id)
+            ? entry
+            : { ...entry, unattributed: true },
+        )
+      : entries,
+  };
 }

@@ -20,6 +20,7 @@ const SHA = "c".repeat(40);
 const RUNTIME = { mode: "runtime", sourceRunId: "500", digest: "d".repeat(64) } as const;
 
 interface CaptureOptions {
+  oracleEvent?: "schedule" | "workflow_dispatch";
   shardCount?: number;
   attempt?: number;
   weightsInput?: WeightsInput;
@@ -35,8 +36,10 @@ function capture(shardIndex: number, options: CaptureOptions = {}): string {
     checkoutSha: SHA,
     githubSha: SHA,
     repository: "Jones-Systems/Jones-Code",
-    workflowRef: "Jones-Systems/Jones-Code/.github/workflows/ci.yml@refs/heads/main",
-    event: "push",
+    workflowRef: options.oracleEvent
+      ? "Jones-Systems/Jones-Code/.github/workflows/jones-nightly-oracle.yml@refs/heads/main"
+      : "Jones-Systems/Jones-Code/.github/workflows/ci.yml@refs/heads/main",
+    event: options.oracleEvent ?? "push",
     ref: "refs/heads/main",
     runId: "600",
     runAttempt: attempt,
@@ -107,6 +110,36 @@ function inputs(overrides: Partial<AggregateInputs> = {}): AggregateInputs {
 }
 
 describe("decideAggregate", () => {
+  it.each(["schedule", "workflow_dispatch"] as const)(
+    "publishes %s oracle weights only for eight complete serial captures",
+    (oracleEvent) => {
+      const captures = shards([...ALL, 7, 8], { shardCount: 8, oracleEvent });
+      const measure = () => decideAggregate(inputs({ shardCount: 8, captures }));
+      const result = measure();
+      expect(result.status).toBe("published");
+      if (result.status !== "published") throw new Error(result.reason);
+      expect(parseWeightsEnvelope(result.text).source).toMatchObject({
+        event: oracleEvent,
+        workflowRef:
+          "Jones-Systems/Jones-Code/.github/workflows/jones-nightly-oracle.yml@refs/heads/main",
+        shardCount: 8,
+        fileCount: 8,
+        weightsInput: { mode: "checked-in" },
+      });
+      const last = captures.get(8)!;
+      captures.delete(8);
+      expect(measure()).toMatchObject({
+        status: "rejected",
+        reason: expect.stringContaining("missing-shard"),
+      });
+      captures.set(8, last.replace('"fileParallelism":false', '"fileParallelism":true'));
+      expect(measure()).toMatchObject({
+        status: "rejected",
+        reason: expect.stringContaining("parallel-execution"),
+      });
+    },
+  );
+
   it.each(["failure", "cancelled", "skipped", ""])(
     "treats server tests that ended %j as no measurement",
     (testResult) => {
@@ -156,6 +189,156 @@ describe("decideAggregate", () => {
     ).toMatchObject({
       status: "rejected",
       reason: expect.stringContaining("invalid cache receipt"),
+    });
+  });
+
+  describe("parallel lane evidence", () => {
+    const consumer = { commit: SHA, run: "600", attempt: "1" };
+    const outcome = { caseDigest: "c".repeat(64), passed: 3, skipped: 0, failed: 0 };
+
+    /** What the hosted lane runner writes for shard `index` of 6 when no file was reused. */
+    function parallel(index: number, change: (value: Record<string, any>) => void = () => {}) {
+      const value: Record<string, any> = {
+        schema: "jones.server-result-cache/v1",
+        ...consumer,
+        shard: `${index}/6`,
+        executionMode: "parallel",
+        weightsDigest: null,
+        elapsedMs: 1,
+        cacheHits: 0,
+        audit: null,
+        restoredKey: null,
+        r2: {
+          mode: "fallback",
+          reason: "rate-limited",
+          detail: null,
+          producer: null,
+          manifestSha256: null,
+          cached: 0,
+          fresh: 2,
+        },
+        files: {
+          [`src/a${index}.test.ts`]: { ...outcome, execution: "fresh", producer: consumer },
+          [`src/b${index}.test.ts`]: { ...outcome, execution: "fresh", producer: consumer },
+        },
+      };
+      change(value);
+      return JSON.stringify(value);
+    }
+    const receipts = (indexes: number[], change?: (value: Record<string, any>) => void) =>
+      new Map(indexes.map((index) => [index, parallel(index, change)]));
+
+    it("leaves serial weights alone when every shard ran parallel lanes", () => {
+      const outcome = decideAggregate(
+        inputs({ captures: new Map(), cacheReceipts: receipts(ALL) }),
+      );
+      expect(outcome).toEqual({
+        status: "ineligible",
+        exitCode: 0,
+        reason: "6 shards ran parallel lanes; serial weights are not rewritten",
+      });
+      expect(formatSummary(outcome)).toContain("serial weights are not rewritten");
+    });
+
+    it("keeps the per-file reason for mixed evidence", () => {
+      expect(
+        decideAggregate(
+          inputs({ captures: shards([1, 2, 3, 4, 5]), cacheReceipts: receipts([6]) }),
+        ),
+      ).toMatchObject({
+        status: "ineligible",
+        exitCode: 0,
+        reason: expect.stringContaining("per-file"),
+      });
+      // Receipts that never said they ran parallel keep the earlier wording.
+      expect(
+        decideAggregate(
+          inputs({
+            captures: new Map(),
+            cacheReceipts: receipts(ALL, (value) => delete value.executionMode),
+          }),
+        ),
+      ).toMatchObject({ status: "ineligible", reason: expect.stringContaining("per-file") });
+    });
+
+    it("still requires every shard on a first attempt and tolerates a partial rerun", () => {
+      expect(
+        decideAggregate(inputs({ captures: new Map(), cacheReceipts: receipts([1, 2, 3, 4, 5]) })),
+      ).toMatchObject({ status: "rejected", reason: expect.stringContaining("missing-shard") });
+      const rerun = (index: number) =>
+        parallel(index, (value) => {
+          value.attempt = "2";
+          for (const file of Object.values<Record<string, any>>(value.files))
+            file.producer = { ...consumer, attempt: "2" };
+        });
+      expect(
+        decideAggregate(
+          inputs({
+            runAttempt: 2,
+            captures: new Map(),
+            cacheReceipts: new Map([
+              [2, rerun(2)],
+              [5, rerun(5)],
+            ]),
+          }),
+        ),
+      ).toMatchObject({
+        status: "ineligible",
+        exitCode: 0,
+        reason: expect.stringContaining("reran 2 of 6 shards"),
+      });
+    });
+
+    it("rejects any other execution mode and evidence from another run", () => {
+      for (const executionMode of ["serial", "Parallel", "parallel ", "", null, 1, true, {}])
+        expect(
+          decideAggregate(
+            inputs({
+              captures: new Map(),
+              cacheReceipts: receipts(ALL, (value) => (value.executionMode = executionMode)),
+            }),
+          ),
+          JSON.stringify(executionMode),
+        ).toMatchObject({
+          status: "rejected",
+          exitCode: 1,
+          reason: expect.stringContaining("invalid cache receipt"),
+        });
+      for (const change of [
+        (value: Record<string, any>) => (value.commit = "d".repeat(40)),
+        (value: Record<string, any>) => (value.run = "601"),
+        (value: Record<string, any>) => (value.attempt = "2"),
+        (value: Record<string, any>) => (value.shard = "6/8"),
+        (value: Record<string, any>) => (value.weightsDigest = "e".repeat(64)),
+        (value: Record<string, any>) => (value.schema = "jones.server-result-cache/v2"),
+      ])
+        expect(
+          decideAggregate(
+            inputs({
+              captures: new Map(),
+              cacheReceipts: receipts([1, 2, 3, 4, 5], undefined).set(6, parallel(6, change)),
+            }),
+          ),
+        ).toMatchObject({ status: "rejected", reason: expect.stringContaining("shard 6") });
+      expect(
+        decideAggregate(inputs({ captures: shards([3]), cacheReceipts: receipts(ALL) })),
+      ).toMatchObject({
+        status: "rejected",
+        reason: expect.stringContaining("conflicting evidence for shard 3"),
+      });
+    });
+
+    it("measures nothing when the server tests did not pass", () => {
+      for (const testResult of ["failure", "cancelled", "skipped"])
+        expect(
+          decideAggregate(
+            inputs({ testResult, captures: new Map(), cacheReceipts: receipts(ALL) }),
+          ),
+        ).toMatchObject({
+          status: "ineligible",
+          exitCode: 0,
+          reason: expect.stringContaining("server tests ended"),
+        });
     });
   });
 

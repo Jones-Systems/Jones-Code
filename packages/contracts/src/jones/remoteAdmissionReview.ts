@@ -52,6 +52,9 @@ export const RemoteAdmissionReviewCapabilities = Schema.Struct({
   version: Schema.Literal(REMOTE_ADMISSION_REVIEW_VERSION),
   features: RemoteAdmissionReviewFeatures,
   principal: Schema.Struct({ canDecide: Schema.Boolean }),
+  /** Whether this receiver screens incoming requests. Older receivers, and sessions that may not
+   * read it, get no value: absence is never "off". */
+  screeningEnabled: Schema.optionalKey(Schema.Boolean),
 });
 export const RemoteAdmissionReviewCounts = Schema.Struct({
   currentHeldAdmissions: Count,
@@ -220,6 +223,8 @@ export const RemoteAdmissionReviewExtension = Schema.Struct({
   // Exact retained managed scope/restore head, independent of a grant issued by this request.
   managedAccessGrantId: Schema.optionalKey(Schema.NullOr(Id)),
   grantable: Schema.Boolean,
+  /** An open code, so a client must accept values it does not know and rely on `grantable`.
+   * Known: `operation_not_covered`, `risky_request`, `malicious_request`, `screening_incomplete`. */
   grantUnavailableReason: Schema.NullOr(Id),
   grant: Schema.NullOr(RemoteAdmissionGrant),
   evaluator: Schema.NullOr(RemoteAdmissionEvaluation),

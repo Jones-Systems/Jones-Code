@@ -1,4 +1,5 @@
-import type { ProviderDriverKind, ProviderReplayEntry } from "@t3tools/contracts";
+import type { ProviderReplayEntry } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -10,7 +11,7 @@ import type * as EffectAcpClient from "effect-acp/client";
 import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
-import { ACP_PROTOCOL, type AcpAdapterV2RuntimeInput } from "./server/adapter.ts";
+import { ACP_PROTOCOL, type AcpAdapterRuntimeInput } from "./server/adapter.ts";
 import type {
   AcpProcessGroupTerminationError,
   AcpSessionActivationOptions,
@@ -209,7 +210,7 @@ function promptTextOf(payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">)
   return payload.prompt.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
 }
 
-export interface FakeAcpRuntimeAttachment extends Partial<AcpAdapterV2RuntimeInput> {
+export interface FakeAcpRuntimeAttachment extends Partial<AcpAdapterRuntimeInput> {
   readonly additionalDirectories?: ReadonlyArray<string> | undefined;
   readonly resumeMethod?: "load" | "resume" | undefined;
 }
@@ -866,11 +867,11 @@ export interface AcpContractDriverConfig<E = never, R = never> {
     readonly controller: FakeAcpRuntimeController;
     readonly cwd: string;
     readonly model: string;
-  }) => Effect.Effect<ProviderAdapter.ProviderAdapterV2["Service"], E, R>;
+  }) => Effect.Effect<ProviderAdapter.ProviderAdapter["Service"], E, R>;
 }
 
 /**
- * Builds a complete `AdapterContract.suite(...)` driver for any ACP-based `ProviderAdapterV2`
+ * Builds a complete `AdapterContract.suite(...)` driver for any ACP-based `ProviderAdapter`
  * (generic ACP, Antigravity, Fx, Kiro, ACP registry, etc.) in ~10 lines.
  */
 export function makeAcpContractDriver<E = never, R = never>(config: AcpContractDriverConfig<E, R>) {
@@ -962,7 +963,7 @@ export function makeAcpContractDriver<E = never, R = never>(config: AcpContractD
       }),
     usageLimitFailure: {
       unsupported:
-        "AcpAdapterV2 classifies ACP JSON-RPC prompt errors as provider_error rather than usage_limit",
+        "AcpAdapter classifies ACP JSON-RPC prompt errors as provider_error rather than usage_limit",
     } as const,
     transportCrashMidTurn: Effect.fn("AcpContractDriver.transportCrashMidTurn")(function* (ctx: {
       readonly cwd: string;

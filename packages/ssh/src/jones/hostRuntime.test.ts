@@ -46,7 +46,12 @@ printf '%s %s\\n' '${version}' "$*" >> "$JONES_TEST_CALLS"
 case "$1 $2" in
   '__ssh-helper runtime-port')
     [ -z "\${JONES_TEST_PORT_MISSING:-}" ] || exit 1
-    printf '42 3774\\n'
+    if [ -n "\${JONES_TEST_PORT_READS:-}" ] && [ ! -e "$JONES_TEST_PORT_READS" ]; then
+      : > "$JONES_TEST_PORT_READS"
+      printf '%s\\n' "$JONES_TEST_RUNTIME_INFO_FIRST"
+      exit 0
+    fi
+    printf '%s\\n' "\${JONES_TEST_RUNTIME_INFO-42 3774 127.0.0.1}"
     ;;
   '__ssh-helper wait-ready')
     # Fail the first JONES_TEST_READY_FAILURES probes, then follow JONES_TEST_READY_EXIT.
@@ -109,6 +114,91 @@ esac
     });
   });
 
+  it.each(["42 3774", "42 3774 127.0.0.1", "42 3774 ::1"])(
+    'probes and forwards the loopback endpoint from "%s"',
+    (info) => {
+      withHost((home) => {
+        const result = run(home, buildHostRuntimeAttachScript(), { JONES_TEST_RUNTIME_INFO: info });
+        assert.equal(result.status, 0, result.stderr);
+        const ipv6 = info.endsWith(" ::1");
+        assert.deepEqual(JSON.parse(result.stdout), {
+          remotePort: 3774,
+          ...(ipv6 ? { remoteHost: "::1" } : {}),
+          serverKind: "external",
+        });
+        const calls = NodeFS.readFileSync(NodePath.join(home, "calls"), "utf8").split("\n");
+        assert.include(
+          calls,
+          `${hostVersion} __ssh-helper wait-ready 3774 3000 1000${ipv6 ? " ::1" : ""}`,
+        );
+      });
+    },
+  );
+
+  // The service is installed by now: an unusable endpoint from its live
+  // server is a restart in progress (the runtime file is being rewritten),
+  // not a missing setup, so it is retried and then reported as not ready.
+  it("retries an unusable endpoint from an installed server and reports it not ready", () => {
+    withHost((home) => {
+      for (const info of [
+        "",
+        "42",
+        " 3774",
+        "bad 3774",
+        "0 3774",
+        "42 bad",
+        "42 0",
+        "42 03774",
+        "42 65536",
+      ]) {
+        NodeFS.rmSync(NodePath.join(home, "calls"), { force: true });
+        const result = run(
+          home,
+          buildHostRuntimeAttachScript({ attempts: 2, retryDelaySeconds: 0 }),
+          {
+            JONES_TEST_RUNTIME_INFO: info,
+          },
+        );
+        assert.equal(result.status, 1, info);
+        assert.include(result.stderr, "not ready yet", info);
+        assert.notInclude(result.stderr, "Set up Jones Code", info);
+        assert.equal(result.stdout, "", info);
+        const commands = invokedCommands(home);
+        assert.equal(commands.filter((command) => command === "__ssh-helper").length, 2, info);
+        assert.notInclude(NodeFS.readFileSync(NodePath.join(home, "calls"), "utf8"), "wait-ready");
+      }
+    });
+  });
+
+  it("attaches once a restarting server rewrites a zero port", () => {
+    withHost((home) => {
+      // The first runtime-port read sees the file mid-rewrite with port 0.
+      const counter = NodePath.join(home, "port-reads");
+      const result = run(
+        home,
+        buildHostRuntimeAttachScript({ attempts: 3, retryDelaySeconds: 0 }),
+        {
+          JONES_TEST_RUNTIME_INFO_FIRST: "42 0 127.0.0.1",
+          JONES_TEST_PORT_READS: counter,
+        },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), { remotePort: 3774, serverKind: "external" });
+    });
+  });
+
+  it("rejects runtime endpoints on a host it cannot forward before probing readiness", () => {
+    withHost((home) => {
+      for (const info of ["42 3774 0.0.0.0", "42 3774 ::1 extra"]) {
+        const result = run(home, buildHostRuntimeAttachScript(), { JONES_TEST_RUNTIME_INFO: info });
+        assert.equal(result.status, 1, info);
+        assert.include(result.stderr, "Set up Jones Code on this host", info);
+        assert.equal(result.stdout, "", info);
+      }
+      assert.notInclude(NodeFS.readFileSync(NodePath.join(home, "calls"), "utf8"), "wait-ready");
+    });
+  });
+
   it("resolves the latest host active version again for pairing", () => {
     withHost((home, base) => {
       const nextVersion = "0.0.45-preview.20261010.800.1";
@@ -124,6 +214,54 @@ esac
         NodeFS.readFileSync(NodePath.join(home, "calls"), "utf8"),
         `${nextVersion} auth pairing create --base-dir ${base} --json`,
       );
+    });
+  });
+
+  it("uses only the top-level version after a qualified update", () => {
+    withHost((home, base) => {
+      const previous = "0.0.44";
+      installRuntime(base, previous);
+      const statePath = NodePath.join(base, "runtime", "service-state.json");
+      const update = {
+        status: "committed",
+        fromVersion: previous,
+        targetVersion: hostVersion,
+        qualified: { binding: { activeVersion: previous } },
+      };
+      NodeFS.writeFileSync(
+        statePath,
+        JSON.stringify({ protocol: 4, activeVersion: hostVersion, update }),
+      );
+      for (const script of [
+        buildHostRuntimeAttachScript(),
+        buildHostRuntimePairingScript(),
+        buildHostRuntimeRunnerScript(),
+      ]) {
+        const result = run(home, script, {}, ["--version"]);
+        assert.equal(result.status, 0, result.stderr);
+      }
+      const calls = NodeFS.readFileSync(NodePath.join(home, "calls"), "utf8");
+      assert.include(calls, `${hostVersion} __ssh-helper runtime-port`);
+      assert.include(calls, `${hostVersion} auth pairing`);
+      assert.include(calls, `${hostVersion} --version`);
+      assert.notInclude(calls, previous);
+    });
+  });
+
+  it("ignores nested schemas, arrays and quoted delimiters before the root version", () => {
+    withHost((home, base) => {
+      const update = {
+        schema: 1,
+        history: [{ activeVersion: "0.0.1" }],
+        note: '}"\\{[,"activeVersion":',
+      };
+      NodeFS.writeFileSync(
+        NodePath.join(base, "runtime", "service-state.json"),
+        JSON.stringify({ protocol: 4, update, activeVersion: hostVersion }, null, 2),
+      );
+      const result = run(home, buildHostRuntimeRunnerScript(), {}, ["--version"]);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), hostVersion);
     });
   });
 
@@ -197,11 +335,22 @@ esac
     });
   });
 
-  it("rejects traversal and duplicate active versions before executing anything", () => {
+  it("rejects unsafe, ambiguous or malformed state before executing anything", () => {
     withHost((home, base) => {
       for (const state of [
         '{"activeVersion":"../outside"}',
         `{"activeVersion":"${hostVersion}","activeVersion":"${hostVersion}"}`,
+        `{"activeVersion":null,"activeVersion":"${hostVersion}"}`,
+        `{"activeVersion":"${hostVersion}","active\\u0056ersion":null}`,
+        `{"activeVersion":"${hostVersion}","sch\\u0065ma":1}`,
+        `{"activeVersion":"${hostVersion}","schema":null}`,
+        `{"update":{"activeVersion":"${hostVersion}"}}`,
+        `{"activeVersion":false,"update":{"activeVersion":"${hostVersion}"}}`,
+        `[{"activeVersion":"${hostVersion}"}]`,
+        `{"activeVersion":"${hostVersion}"}{}`,
+        `{"activeVersion":"${hostVersion}"}\0{}`,
+        `{"activeVersion":"${hostVersion}","update":[1,]}`,
+        `{"activeVersion":"${hostVersion}","update":{"note":"unfinished}`,
       ]) {
         NodeFS.writeFileSync(NodePath.join(base, "runtime", "service-state.json"), state);
         const result = run(home, buildHostRuntimeAttachScript());

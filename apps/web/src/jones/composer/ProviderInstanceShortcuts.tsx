@@ -1,9 +1,6 @@
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  type ModelSelection,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import type { Ref } from "react";

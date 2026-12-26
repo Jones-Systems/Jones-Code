@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import type { ServerProviderSkill } from "@t3tools/contracts";
+import type { ServerProviderSkill } from "@t3tools/contracts/server";
 import type { Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
 import { createRef, useImperativeHandle, useState } from "react";
@@ -7,13 +7,13 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render.tsx";
 
-import { serializeEditorDoc } from "~/composer-rich-text-doc";
+import { serializeEditorDoc } from "@t3tools/client-runtime/composer-editor/rich-text-doc";
 import {
   ComposerPromptEditorTiptap as ComposerPromptEditor,
   type ComposerPromptEditorHandle,
   type ComposerPromptEditorProps,
 } from "~/components/ComposerPromptEditorTiptap";
-import { formatInlineContextReference } from "~/lib/composerContextReferences";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 
 const review: ServerProviderSkill = {
   name: "review",
@@ -22,7 +22,7 @@ const review: ServerProviderSkill = {
 };
 
 const counts = vi.hoisted(() => ({ serialize: vi.fn(), boundary: vi.fn() }));
-vi.mock(import("~/composer-rich-text-doc"), async (original) => {
+vi.mock(import("@t3tools/client-runtime/composer-editor/rich-text-doc"), async (original) => {
   const actual = await original();
   return {
     ...actual,

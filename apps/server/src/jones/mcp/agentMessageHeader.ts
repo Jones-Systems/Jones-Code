@@ -37,3 +37,8 @@ export function composeAgentMessage(input: {
       : `[${escapeTitle(input.sender.title ?? "") || "Untitled thread"}](t3-thread://v1/${input.sender.id})`);
   return `**T3M** · From ${sender} · Sent: ${sentAt}\n\n${input.body}`;
 }
+
+/** The body a composed message carries; its header names a time, so replays compare bodies. */
+export function agentMessageBody(text: string): string {
+  return text.startsWith("**T3M** · From ") ? text.slice(text.indexOf("\n\n") + 2) : text;
+}

@@ -1,9 +1,6 @@
-import {
-  type AccountRouting,
-  type ModelSelection,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import type { AccountRouting } from "@t3tools/contracts/jones/accountRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { AppModelOption } from "../../modelSelection";
 import {
   type ComposerThreadDraftState,

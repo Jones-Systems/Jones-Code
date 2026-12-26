@@ -1,15 +1,11 @@
 import { makeCommit } from "./Transactions.ts";
-import {
-  CommandId,
-  MessageId,
-  EnvironmentId,
-  type ThreadId,
-  type ThreadRequestObservation,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadRequestObservation } from "@t3tools/contracts/jones/threadResultDependency";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -22,6 +18,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { forkParked, ServerActivation } from "../../serverActivation.ts";
 import type * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
@@ -40,6 +37,8 @@ import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 // can loop when a failure carries no delay of its own.
 const retryDelayMs = (attempt: number) => Math.min(60_000, 1_000 * 2 ** Math.min(attempt, 6));
 const PRUNE_INTERVAL_MS = 60 * 60 * 1_000;
+// The other computer refuses an expired link by its own clock, which may run ahead of this one.
+const LINK_EXPIRY_CLOCK_SKEW = Duration.minutes(5);
 
 export class DependencyReactor extends Context.Service<
   DependencyReactor,
@@ -60,6 +59,7 @@ const make = Effect.gen(function* () {
   const watcher = yield* RequestWatch.RequestWatch;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const forwarding = yield* Forwarding.PeerForwarding;
+  const links = yield* PeerLinks.PeerLinks;
   const peerMonitor = yield* PeerMonitor.make;
   const running = new Map<string, { generation: number; fiber?: Fiber.Fiber<void> }>();
   const mutate = makeCommit(sql, store, changes);
@@ -108,6 +108,15 @@ const make = Effect.gen(function* () {
       creationSource: "server",
     });
   });
+  // An expired link and a revoked one refuse a call with the same code. Linking again renews the
+  // first and leaves the request findable there, so only a refusal of a live link is final.
+  const linkExpired = Effect.fn("DependencyReactor.linkExpired")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const link = yield* links.get(environmentId);
+    const cutoff = DateTime.addDuration(yield* DateTime.now, LINK_EXPIRY_CLOCK_SKEW);
+    return Option.isSome(link) && DateTime.isLessThanOrEqualTo(link.value.expiresAt, cutoff);
+  });
   const follow = Effect.fn("DependencyReactor.follow")(function* (initial: Dependency) {
     let token: string | undefined;
     let unreachable = 0;
@@ -148,24 +157,32 @@ const make = Effect.gen(function* () {
           capabilities: new Set(["orchestration"]),
           client: undefined,
         };
+        const target = EnvironmentId.make(current.targetEnvironmentId);
+        const generation = links
+          .currentGeneration(target)
+          .pipe(Effect.map(Option.getOrUndefined), Effect.orDie);
+        let expired = false;
+        let askedOver: string | undefined;
         // Revalidate the surviving caller/mode limits and resolve the current link on every chunk.
         const observed = yield* peerMonitor(
-          EnvironmentId.make(current.targetEnvironmentId),
-          forwarding.call(
-            scope,
-            ThreadRequestObserveTool,
-            EnvironmentId.make(current.targetEnvironmentId),
-            {
+          target,
+          Effect.gen(function* () {
+            // Read as it asks: the link may be renewed or replaced while a refusal is on its way.
+            expired = yield* linkExpired(target).pipe(Effect.orDie);
+            askedOver = yield* generation;
+            return yield* forwarding.call(scope, ThreadRequestObserveTool, target, {
               operationId: current.operationId,
               ...(token === undefined ? {} : { afterToken: token }),
               fence: current.state === "sending",
               timeoutMs: 50_000,
-            },
-          ),
+            });
+          }),
         ).pipe(Effect.result);
         if (observed._tag === "Failure") {
           if (
-            observed.failure.code === "capability_denied" ||
+            (observed.failure.code === "capability_denied" &&
+              !expired &&
+              (yield* generation) === askedOver) ||
             observed.failure.code === "thread_not_found" ||
             observed.failure.code === "invalid_request"
           ) {
@@ -289,6 +306,44 @@ const make = Effect.gen(function* () {
           yield* orchestrator.finalizeDelegatedTask(threadId);
         }
       });
+      // A pass that fails before it admits a follower leaves nothing else to retry its work, so
+      // it repeats here on the followers' backoff until it succeeds, without holding up the
+      // subscriber. Each key has one retry loop; a failure while that loop reads runs it again.
+      const retrying = new Map<string, { owed: boolean }>();
+      const untilReconciled = Effect.fn("DependencyReactor.untilReconciled")(function* <E>(
+        key: string,
+        warning: string,
+        pass: Effect.Effect<void, E>,
+      ) {
+        const fails = (delayMs: number) =>
+          pass.pipe(
+            Effect.as(false),
+            Effect.catchCause((cause) =>
+              Effect.logWarning(warning, { delayMs, cause }).pipe(Effect.as(true)),
+            ),
+          );
+        if (!(yield* fails(retryDelayMs(0)))) return;
+        const active = retrying.get(key);
+        if (active !== undefined) {
+          active.owed = true;
+          return;
+        }
+        const entry = { owed: true };
+        retrying.set(key, entry);
+        yield* Effect.gen(function* () {
+          for (let attempt = 0; entry.owed; attempt++) {
+            yield* Effect.sleep(retryDelayMs(attempt));
+            entry.owed = false;
+            if (yield* fails(retryDelayMs(attempt + 1))) entry.owed = true;
+          }
+          retrying.delete(key);
+        }).pipe(Effect.forkIn(scope));
+      });
+      const reconcileAll = untilReconciled(
+        "all",
+        "Dependency recovery failed; retrying",
+        reconcile(),
+      );
       // Run a subscriber for the life of the startup scope. If it ends or fails, back off and
       // resubscribe, then reconcile everything once so changes made while it was down are seen.
       // The first run uses the baseline acquired above, which fences startup.
@@ -313,26 +368,17 @@ const make = Effect.gen(function* () {
           });
           yield* Effect.sleep(delayMs);
           run = Effect.scoped(
-            resubscribe.pipe(
-              Effect.flatMap((next) =>
-                reconcile().pipe(
-                  Effect.catchCause((cause) =>
-                    Effect.logWarning("Dependency recovery failed", { cause }),
-                  ),
-                  Effect.andThen(next),
-                ),
-              ),
-            ),
+            resubscribe.pipe(Effect.flatMap((next) => reconcileAll.pipe(Effect.andThen(next)))),
           );
         }
       });
       const consumeChanges = (source: typeof subscription) =>
         Stream.fromSubscription(source).pipe(
           Stream.runForEach((change) =>
-            reconcile(change.threadIds).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Dependency change reconciliation failed", { cause }),
-              ),
+            untilReconciled(
+              `threads:${change.threadIds.join(",")}`,
+              "Dependency change reconciliation failed; retrying",
+              reconcile(change.threadIds),
             ),
           ),
         );
@@ -346,20 +392,23 @@ const make = Effect.gen(function* () {
               event.type === "thread.unsettled",
           ),
           Stream.runForEach((event) =>
-            Effect.gen(function* () {
-              if (event.type === "provider-turn.updated") {
-                for (const hold of yield* store.wakes.armedBy(event.id)) {
-                  const open = Option.isSome(probe)
-                    ? yield* probe.value.open(event.threadId)
-                    : false;
-                  yield* mutate(store.wakes.finishArming(hold, open));
+            untilReconciled(
+              // Only this event can finish the holds it armed, so it never shares a retry.
+              event.type === "provider-turn.updated"
+                ? `event:${event.id}`
+                : `threads:${event.threadId}`,
+              "Dependency event reconciliation failed; retrying",
+              Effect.gen(function* () {
+                if (event.type === "provider-turn.updated") {
+                  for (const hold of yield* store.wakes.armedBy(event.id)) {
+                    const open = Option.isSome(probe)
+                      ? yield* probe.value.open(event.threadId)
+                      : false;
+                    yield* mutate(store.wakes.finishArming(hold, open));
+                  }
                 }
-              }
-              yield* reconcile([event.threadId]);
-            }).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Dependency event reconciliation failed", { cause }),
-              ),
+                yield* reconcile([event.threadId]);
+              }),
             ),
           ),
         );
@@ -380,9 +429,7 @@ const make = Effect.gen(function* () {
             Effect.logWarning("Dependency retention deferred", { cause }),
           ),
         );
-      yield* reconcile().pipe(
-        Effect.catchCause((cause) => Effect.logWarning("Dependency recovery failed", { cause })),
-      );
+      yield* reconcileAll;
       // Retention also runs while the server stays up; the startup pass alone never repeats.
       yield* Effect.sleep(PRUNE_INTERVAL_MS).pipe(
         Effect.andThen(

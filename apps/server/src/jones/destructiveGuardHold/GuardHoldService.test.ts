@@ -1,20 +1,20 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   type DestructiveGuardHold,
   type DestructiveGuardHoldResolution,
   type DestructiveGuardProposal,
   DestructiveGuardHoldError,
-  EnvironmentId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -28,7 +28,7 @@ import {
 } from "../ingressProvenance/principal.ts";
 import { guardEffectDigest } from "./digest.ts";
 import { GuardHoldDelivery, GuardHoldDeliveryError } from "./GuardHoldDelivery.ts";
-import { GuardHoldService, layerWithoutSweep } from "./GuardHoldService.ts";
+import { GuardHoldService, layer, layerWithoutSweep } from "./GuardHoldService.ts";
 
 const threadId = ThreadId.make("thread-1");
 const otherThreadId = ThreadId.make("thread-2");
@@ -513,5 +513,48 @@ describe("GuardHoldService expiry", () => {
         assert.strictEqual(yield* totalChanges, afterCreate);
       }),
     ),
+  );
+});
+
+describe("GuardHoldService background sweep", () => {
+  it.effect("delivers on a later sweep after one inherits an interrupt, until shutdown", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(startedAt);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA foreign_keys = ON`;
+      yield* migration;
+      const scope = yield* Scope.make();
+      let interrupts = false;
+      let attempts = 0;
+      const delivery = Layer.succeed(GuardHoldDelivery, {
+        deliver: () =>
+          Effect.suspend(() => {
+            attempts++;
+            return interrupts
+              ? Effect.interrupt
+              : Effect.fail(new GuardHoldDeliveryError({ cause: "thread unavailable" }));
+          }),
+      });
+      const context = yield* Layer.build(
+        layer.pipe(
+          Layer.provide(delivery),
+          Layer.provide(environment),
+          Layer.provide(SecureRandom.layerWebCrypto),
+        ),
+      ).pipe(Scope.provide(scope));
+      const service = Context.get(context, GuardHoldService);
+      const { hold } = yield* service.create({ threadId, proposal: proposal(), origin });
+      yield* service.resolve(owner, answer(hold));
+      yield* TestClock.adjust("1 second");
+      const resolved = attempts;
+      interrupts = true;
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual(attempts, resolved + 1);
+      yield* TestClock.adjust("30 seconds");
+      assert.strictEqual(attempts, resolved + 2);
+      yield* Scope.close(scope, Exit.void);
+      yield* TestClock.adjust("10 minutes");
+      assert.strictEqual(attempts, resolved + 2);
+    }).pipe(Effect.provide(memory)),
   );
 });

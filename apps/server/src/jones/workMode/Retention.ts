@@ -1,11 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
-import type { ThreadId } from "@t3tools/contracts";
-import type {
-  OrchestrationV2ThreadProjection,
-  ProviderInstanceId,
-  ProviderSessionId,
-} from "@t3tools/contracts";
+import type { ThreadId, ProviderSessionId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { threadShellFromProjection } from "../../orchestration-v2/ProjectionStore.ts";
 import { workModeCandidate, workModeContext } from "./Policy.ts";

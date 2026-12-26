@@ -1,13 +1,8 @@
 import * as Path from "effect/Path";
-import {
-  CommandId,
-  EnvironmentAuthenticatedPrincipal,
-  MessageId,
-  OrchestrationV2Command,
-  ThreadId,
-  type NativeBootstrapDispatchResultV2,
-  type RunId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import type { NativeBootstrapDispatchResultV2 } from "@t3tools/contracts/nativeCreation";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

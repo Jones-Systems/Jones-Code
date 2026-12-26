@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Composer lifecycles own this timer outside an Effect runtime.
-import { PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS } from "@t3tools/contracts";
+import { PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS } from "@t3tools/contracts/server";
 
 const RETRY_COOLDOWN_MS = 10_000;
 const MAX_FAILURES = 3;

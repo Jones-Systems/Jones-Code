@@ -2,7 +2,7 @@ import type {
   OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
   OrchestrationV2RunAttempt,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 
 export type WaitingRunStopEvidence = "persisted_terminal" | "absent_session" | "adapter_confirmed";

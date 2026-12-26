@@ -3,21 +3,21 @@ import * as Digest from "effect/crypto/Digest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, assert, it } from "@effect/vitest";
 import {
-  CodexSettings,
   CommandId,
   MessageId,
   PlanId,
   ProjectId,
-  ProviderInstanceId,
   ThreadId,
-  type ModelSelection,
   type RunId,
   EventId,
   NodeId,
-  OrchestrationV2StoredEvent,
-  ProviderDriverKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import type * as CodexClient from "effect-codex-app-server/client";
@@ -34,21 +34,25 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import { createPendingAttachmentId, resolveAttachmentPath } from "../../attachmentStore.ts";
 import * as Checkpoints from "../../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as Git from "../../git/GitWorkflowService.ts";
-import * as Codex from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CodexTestkit from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CodexTestkit from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as Queue from "../../orchestration-v2/QueueCompatibility.ts";
 import * as Launch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Intake from "../../orchestration-v2/ThreadMessageIntake.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Database from "../../persistence/Sqlite.ts";
 import * as Folders from "../../project/ManagedProjectFolders.ts";
 import * as Clones from "../../project/ProjectCloneTracker.ts";
@@ -67,8 +71,9 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as DateTime from "effect/DateTime";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { dispatchDeliveryEvidence } from "./deliveryEvidence.ts";
+import * as CodexAdapterFixture from "../testing/CodexAdapterConstruction.testkit.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -394,7 +399,7 @@ const fixture = (runEffectWorker: boolean) =>
           ],
           ({ instanceId, transcript, driver }) => {
             const factory = CodexTestkit.makeCodexReplayClientFactory({ transcript, driver });
-            return Codex.makeCodexAdapterV2({
+            return CodexAdapterFixture.makeCodexAdapter({
               digest,
               instanceId,
               settings: decodeCodexSettings({ homePath: home }),
@@ -444,7 +449,7 @@ const fixture = (runEffectWorker: boolean) =>
             original.get(instanceId).pipe(
               Effect.flatMap((adapter) => adapter.getCapabilities()),
               Effect.map((capabilities) => ({
-                driver: Codex.CODEX_DRIVER_KIND,
+                driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
                 continuationKey: `codex:home:${home}`,
                 enabled: true,
                 capabilities,
@@ -492,8 +497,8 @@ const fixture = (runEffectWorker: boolean) =>
     ).pipe(Layer.provide(baseReceipts));
     const baseSettings = Settings.layerTest({
       providerInstances: {
-        [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
-        [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+        [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
+        [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
       },
     });
     const settings = Layer.effect(
@@ -574,7 +579,7 @@ const fixture = (runEffectWorker: boolean) =>
       }),
       Layer.mock(Text.TextGeneration)({}),
       Layer.mock(DocumentText.DocumentText)({
-        ensure: () => Effect.die("This fixture sends no uploads"),
+        ensure: () => Effect.undefined,
       }),
       Layer.mock(Providers.ProviderRegistry)({
         getProviders: Ref.update(providerReads, (count) => count + 1).pipe(Effect.as([])),
@@ -594,7 +599,15 @@ const fixture = (runEffectWorker: boolean) =>
         ),
       ),
     );
-    const layer = Layer.mergeAll(runtime, external, receipts, threads, launches, eventStore);
+    const layer = Layer.mergeAll(
+      runtime,
+      external,
+      receipts,
+      threads,
+      launches,
+      eventStore,
+      database,
+    );
     const launch = (key: string) =>
       ({
         commandId: CommandId.make(`launch:${key}`),
@@ -711,8 +724,8 @@ it.effect(
           yield* Ref.set(f.projectAvailable, false);
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           const readsBeforeRetry = [
@@ -738,8 +751,8 @@ it.effect(
           yield* Ref.set(f.projectAvailable, true);
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           yield* Deferred.succeed(f.firstComplete, undefined);
@@ -807,8 +820,8 @@ it.effect(
           assert.equal((yield* threads.getDispatchDeliveryEvidence(third)).status, "accepted");
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
             },
           });
           assert.isTrue((yield* Intake.dispatchCommand(third, owner)).replayed);
@@ -1019,8 +1032,8 @@ it.effect(
           );
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: false },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: false },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           assert.equal(
@@ -1034,8 +1047,8 @@ it.effect(
           );
           yield* settings.updateSettings({
             providerInstances: {
-              [instanceA]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
-              [instanceB]: { driver: Codex.CODEX_DRIVER_KIND, enabled: true },
+              [instanceA]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
+              [instanceB]: { driver: CodexAdapterSupport.CODEX_DRIVER_KIND, enabled: true },
             },
           });
           yield* Intake.launchThread(shellOnly);
@@ -1111,6 +1124,142 @@ it.effect(
     ).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("a launch retried after its upload is gone returns the thread it already started", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const f = yield* fixture(false);
+      yield* Effect.gen(function* () {
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const threads = yield* Threads.ThreadManagementService;
+        const withUpload = (key: string) => {
+          const input = f.launch(key);
+          const id = ChatAttachmentId.make(createPendingAttachmentId()!);
+          return {
+            pendingPath: path.join(attachmentsDir, `${id}.png`),
+            input: {
+              ...input,
+              initialMessage: {
+                ...input.initialMessage,
+                attachments: [
+                  {
+                    type: "image" as const,
+                    id,
+                    name: "screen.png",
+                    mimeType: "image/png",
+                    sizeBytes: 3,
+                  },
+                ],
+              },
+            },
+          };
+        };
+
+        const sent = withUpload("upload-retry");
+        yield* fs.writeFile(sent.pendingPath, new Uint8Array([1, 2, 3]));
+        const first = yield* Intake.launchThread(sent.input);
+        const attachments = first.projection.messages.flatMap((message) => message.attachments);
+        assert.lengthOf(attachments, 1);
+        yield* fs.remove(sent.pendingPath);
+        const retried = yield* Intake.launchThread(sent.input);
+        assert.isTrue(retried.resumed);
+        assert.equal(retried.threadId, first.threadId);
+        assert.lengthOf(retried.projection.runs, 1);
+        assert.deepEqual(
+          retried.projection.messages.flatMap((message) => message.attachments),
+          attachments,
+        );
+        assert.isTrue(
+          yield* fs.exists(resolveAttachmentPath({ attachmentsDir, attachment: attachments[0]! })!),
+        );
+
+        // This launch made its thread but never recorded the message, so the file is still needed.
+        const unsent = withUpload("upload-unsent");
+        const { initialMessage: _message, ...shell } = unsent.input;
+        yield* Intake.launchThread(shell);
+        const refused = yield* Intake.launchThread(unsent.input).pipe(Effect.flip);
+        assert.equal(refused._tag, "AttachmentClaimError");
+        assert.lengthOf((yield* threads.getThreadProjection(shell.threadId)).messages, 0);
+      }).pipe(Effect.provide(f.layer));
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  { sends: "a message", bootstrap: false },
+  { sends: "a new thread", bootstrap: true },
+])("$sends repeated over HTTP keeps one copy of its upload and outlives it", ({ bootstrap }) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const f = yield* fixture(false);
+      yield* Effect.gen(function* () {
+        const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const threads = yield* Threads.ThreadManagementService;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+          VALUES(${projectId},'Synthetic delivery',${f.cwd},'[]','2026-11-02T00:00:00.000Z','2026-11-02T00:00:00.000Z')`;
+        const { initialMessage: _message, ...shell } = f.launch("http-repeat");
+        if (!bootstrap) yield* Intake.launchThread(shell);
+        const id = createPendingAttachmentId();
+        const pending = path.join(attachmentsDir, `${id}.png`);
+        yield* fs.writeFile(pending, new Uint8Array([1, 2, 3]));
+        const send = Effect.flatMap(Queue.QueueCompatibility, (queue) =>
+          queue.dispatch({
+            type: "thread.turn.start",
+            commandId: "http-repeat:send",
+            threadId: shell.threadId,
+            createdAt: "2026-11-02T00:00:00.000Z",
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            message: {
+              messageId: "http-repeat:message",
+              role: "user",
+              text: "Look at this",
+              attachments: [
+                { type: "image", id, name: "screen.png", mimeType: "image/png", sizeBytes: 3 },
+              ],
+            },
+            ...(bootstrap
+              ? {
+                  bootstrap: {
+                    createThread: {
+                      projectId,
+                      title: shell.title,
+                      modelSelection: selection,
+                      runtimeMode: "full-access",
+                      interactionMode: "default",
+                      branch: null,
+                      worktreePath: null,
+                      createdAt: "2026-11-02T00:00:00.000Z",
+                    },
+                  },
+                }
+              : {}),
+          }),
+        );
+        const stored = fs
+          .readDirectory(attachmentsDir)
+          .pipe(Effect.map((names) => names.toSorted()));
+        const accepted = yield* send;
+        const kept = yield* stored;
+        assert.lengthOf(kept, 2);
+        assert.deepEqual(yield* send, accepted);
+        assert.deepEqual(yield* stored, kept);
+        yield* fs.remove(pending);
+        assert.deepEqual(yield* send, accepted);
+        const { messages } = yield* threads.getThreadProjection(shell.threadId);
+        assert.deepEqual(
+          messages.flatMap((message) => message.attachments.map(({ id }) => `${id}.png`)),
+          yield* stored,
+        );
+      }).pipe(Effect.provide(Queue.layer.pipe(Layer.provideMerge(f.layer))));
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
 describe("plan creation replay", () => {
   it.effect.each([false, true])(
     "replays committed plan create/message receipts before changed defaults and catalog; explicit %s",
@@ -1127,7 +1276,7 @@ describe("plan creation replay", () => {
           const selection = { instanceId, model: "gpt-6.1-sol" };
           let catalogAvailable = true;
           let catalogReads = 0;
-          const adapter: ProviderAdapter.ProviderAdapterV2["Service"] = {
+          const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
             instanceId,
             driver: ProviderDriverKind.make("codex"),
             getCapabilities: () =>
@@ -1135,7 +1284,7 @@ describe("plan creation replay", () => {
                 catalogReads++;
                 if (!catalogAvailable)
                   throw new Error("Receipt replay must precede catalog validation");
-                return CodexProviderCapabilitiesV2;
+                return CodexProviderCapabilities;
               }),
             planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
             openSession: () => Effect.die("This receipt fixture never starts a native provider"),

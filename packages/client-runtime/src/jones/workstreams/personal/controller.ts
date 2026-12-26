@@ -1,10 +1,12 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   canonicalPersonalWorkstream,
   comparePersonalWorkstreams,
   isClosedPersonalWorkstream,
   mergePersonalWorkstreams,
   newPersonalWorkstream,
+  normalizePersonalWorkstreamDescription,
+  withoutPersonalWorkstreamDescription,
   editPersonalWorkstream,
   deletePersonalWorkstream,
   type PersonalWorkstream,
@@ -28,7 +30,9 @@ import {
 import type { ManagePersonalWorkstreamFleetInput } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
 import { pinOrderKeyBetween } from "@t3tools/shared/jones/pinOrder";
 import * as DateTime from "effect/DateTime";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { keepSubscribed } from "../../sync/sessionResubscribe.ts";
 import type {
   PersonalEnvironmentRoutedArrival,
   PersonalRoutedArrivalRef,
@@ -302,12 +306,15 @@ function matchesFleetAction(
     action.kind === "create"
       ? {
           name: action.name,
+          description: action.description,
           orderKey: action.orderKey,
           nameIconProjectKey: action.nameIconProjectKey,
         }
       : action.patch;
   return (
     (patch.name === undefined || patch.name === workstream.name) &&
+    (patch.description === undefined ||
+      normalizePersonalWorkstreamDescription(patch.description) === workstream.description) &&
     (patch.orderKey === undefined || patch.orderKey === workstream.orderKey) &&
     (patch.nameIconProjectKey === undefined ||
       patch.nameIconProjectKey === workstream.nameIcon?.projectKey) &&
@@ -505,15 +512,18 @@ export function createPersonalWorkstreamsController(options: {
     return pending;
   };
   const winners = (confirmedOnly = false) => {
-    const result = new Map<string, PersonalWorkstream>();
+    const copies = new Map<string, PersonalWorkstream[]>();
     for (const e of entries.values()) {
       if (!e.connection.capable || (confirmedOnly && !e.confirmed)) continue;
       for (const w of e.snapshot?.workstreams ?? []) {
-        const old = result.get(w.id);
-        result.set(w.id, old ? mergePersonalWorkstreams([old, w]) : w);
+        const existing = copies.get(w.id);
+        if (existing) existing.push(w);
+        else copies.set(w.id, [w]);
       }
     }
-    return result;
+    return new Map(
+      [...copies].map(([id, definitions]) => [id, mergePersonalWorkstreams(definitions)]),
+    );
   };
   const editableWinners = () => {
     if (fleetMode()) {
@@ -727,7 +737,9 @@ export function createPersonalWorkstreamsController(options: {
     };
   };
   const definitionFor = (entry: Entry, workstream: PersonalWorkstream): PersonalWorkstream => {
-    let local = workstream;
+    let local = entry.snapshot?.supportsDescriptions
+      ? workstream
+      : withoutPersonalWorkstreamDescription(workstream);
     if (!entry.snapshot?.supportsNameIcons && local.nameIcon !== undefined) {
       const { nameIcon: _nameIcon, ...legacy } = local;
       local = legacy;
@@ -835,6 +847,9 @@ export function createPersonalWorkstreamsController(options: {
     const request = options.transport.request;
     if (
       !request ||
+      (((change.kind === "create" && change.description !== undefined) ||
+        (change.kind === "edit" && change.patch.description !== undefined)) &&
+        !authority.snapshot?.supportsDescriptions) ||
       ((action === "nameIcon" ||
         (change.kind === "create" && change.nameIconProjectKey !== undefined)) &&
         !authority.snapshot?.supportsNameIcons) ||
@@ -897,11 +912,14 @@ export function createPersonalWorkstreamsController(options: {
     const requireNameIcons =
       action === "nameIcon" || (action === "create" && w.nameIcon !== undefined);
     const requireSnooze = action === "snooze" || action === "unsnooze";
+    const requireDescriptions =
+      action === "description" || (action === "create" && w.description !== undefined);
     const available = [...entries.values()].filter(writable);
     const targets = available.filter(
       (e) =>
         (!requireNameIcons || e.snapshot?.supportsNameIcons) &&
-        (!requireSnooze || e.snapshot?.supportsSnooze),
+        (!requireSnooze || e.snapshot?.supportsSnooze) &&
+        (!requireDescriptions || e.snapshot?.supportsDescriptions),
     );
     if (!targets.length)
       return fail(
@@ -1431,7 +1449,7 @@ export function createPersonalWorkstreamsController(options: {
       const e = entries.get(thread.environmentId);
       return fleetMode() ? !fleetOwnerFailure(e) : !!e && writable(e);
     },
-    create: async ({ name, nameIconProjectKey }) => {
+    create: async ({ name, nameIconProjectKey, description }) => {
       try {
         const id = uuid();
         const orderKey =
@@ -1444,6 +1462,7 @@ export function createPersonalWorkstreamsController(options: {
           ) ?? "n";
         const input = {
           name: name.trim(),
+          ...(description === undefined ? {} : { description }),
           orderKey,
           ...(nameIconProjectKey === undefined ? {} : { nameIconProjectKey }),
         };
@@ -1457,6 +1476,7 @@ export function createPersonalWorkstreamsController(options: {
         return fail("create", name, "failed");
       }
     },
+    setDescription: (id, description) => edit("description", id, { description }),
     rename: (id, name) => edit("rename", id, { name: name.trim() }),
     setColor: (id, color) => edit("recolor", id, { color }),
     setNameIcon: (id, nameIconProjectKey) => edit("nameIcon", id, { nameIconProjectKey }),
@@ -1619,51 +1639,59 @@ export function createPersonalWorkstreamsController(options: {
         };
         entries.set(c.environmentId, e);
         if (c.capable && c.connected) {
-          try {
-            e.stop = options.transport.subscribe(
-              c,
-              (snapshot) => {
-                if (
-                  !current(e) ||
-                  snapshot.environmentId !== c.environmentId ||
-                  snapshot.sequence < e.sequence
-                )
-                  return;
-                e.snapshot = snapshot;
-                e.sequence = snapshot.sequence;
-                e.confirmed = true;
-                if (e.repairFailures.size > 0) {
-                  for (const observed of snapshot.workstreams) {
-                    const failed = e.repairFailures.get(observed.id);
-                    if (failed && comparePersonalWorkstreams(observed, failed) >= 0)
-                      e.repairFailures.delete(observed.id);
+          e.stop = keepSubscribed((onEnd) => {
+            let ended = false;
+            try {
+              return options.transport.subscribe(
+                c,
+                (snapshot) => {
+                  if (
+                    !current(e) ||
+                    snapshot.environmentId !== c.environmentId ||
+                    snapshot.sequence < e.sequence
+                  )
+                    return;
+                  e.snapshot = snapshot;
+                  e.sequence = snapshot.sequence;
+                  e.confirmed = true;
+                  // Only the attempt that replaced a failed one clears the failure.
+                  if (!ended) e.subscriptionFailed = false;
+                  if (e.repairFailures.size > 0) {
+                    for (const observed of snapshot.workstreams) {
+                      const failed = e.repairFailures.get(observed.id);
+                      if (failed && comparePersonalWorkstreams(observed, failed) >= 0)
+                        e.repairFailures.delete(observed.id);
+                    }
                   }
-                }
-                reconcileRoutedAcknowledgments(e);
-                observeFleet(e, snapshot);
-                for (const [key, { reply }] of e.fleetReplies)
-                  if (reply.sequence <= snapshot.sequence) e.fleetReplies.delete(key);
-                for (const [key, observation] of e.observations) {
-                  if (observation.sequence <= snapshot.sequence) e.observations.delete(key);
-                  else mergeReply(e, observation.reply);
-                }
-                for (const [threadId, observation] of e.alwaysShowObservations) {
-                  if (observation.sequence <= snapshot.sequence)
-                    e.alwaysShowObservations.delete(threadId);
-                }
-                publish();
-                repair();
-              },
-              () => {
-                if (current(e)) {
-                  e.subscriptionFailed = true;
+                  reconcileRoutedAcknowledgments(e);
+                  observeFleet(e, snapshot);
+                  for (const [key, { reply }] of e.fleetReplies)
+                    if (reply.sequence <= snapshot.sequence) e.fleetReplies.delete(key);
+                  for (const [key, observation] of e.observations) {
+                    if (observation.sequence <= snapshot.sequence) e.observations.delete(key);
+                    else mergeReply(e, observation.reply);
+                  }
+                  for (const [threadId, observation] of e.alwaysShowObservations) {
+                    if (observation.sequence <= snapshot.sequence)
+                      e.alwaysShowObservations.delete(threadId);
+                  }
                   publish();
-                }
-              },
-            );
-          } catch {
-            e.subscriptionFailed = true;
-          }
+                  repair();
+                },
+                (error) => {
+                  ended = true;
+                  if (current(e)) {
+                    e.subscriptionFailed = true;
+                    publish();
+                  }
+                  onEnd(error);
+                },
+              );
+            } catch (error) {
+              e.subscriptionFailed = true;
+              throw error;
+            }
+          });
         }
       }
       publish();

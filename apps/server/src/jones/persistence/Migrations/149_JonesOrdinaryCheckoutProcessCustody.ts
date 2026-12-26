@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 
 // Exact released trigger text is a provenance precondition, not a name-only check.
 // runJonesMigrations encloses DDL, replacement and ledger insertion in one transaction.
@@ -15,8 +15,10 @@ export default Effect.gen(function* () {
     readonly sql: string;
   }>`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='jones_ordinary_checkout_owner_identity'`;
   if (prior.length !== 1 || prior[0]!.sql !== releasedOwnerTrigger) {
-    return yield* new SqlError({
-      reason: new UnknownError({ cause: "Unexpected ordinary checkout owner trigger definition" }),
+    return yield* new SqlError.SqlError({
+      reason: new SqlError.UnknownError({
+        cause: "Unexpected ordinary checkout owner trigger definition",
+      }),
     });
   }
   yield* sql.unsafe(

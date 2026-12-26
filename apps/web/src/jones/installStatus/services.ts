@@ -1,11 +1,32 @@
 import { msg } from "gt-react";
-import { m } from "../../i18n/messages";
-import type { DesktopBridge, EnvironmentId } from "@t3tools/contracts";
+import { m } from "../i18n/messages";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
+import type {
+  JonesInstallPlan,
+  JonesInstallPlanDevice,
+  JonesInstallPlanGrant,
+  JonesInstallPlanRequest,
+  JonesInstallPlanReview,
+  JonesInstallPlanResult,
+  JonesInstallPlanState,
+} from "@t3tools/contracts/jones/installPlan";
+import type {
+  JonesOperationReadResult,
+  JonesOperationReceipt,
+  JonesOperationStartInput,
+  JonesAbandonStageResult,
+  JonesRecoverCleanupResult,
+  JonesRecoveryPreflight,
+} from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import type {
   JonesAction,
   JonesOperationBeforeSend,
   JonesOperationCommand,
   JonesStopCommand,
+  JonesUpdateObservation,
 } from "@t3tools/client-runtime/jones/updates";
 import type { JonesExecutorHost } from "@t3tools/client-runtime/jones/updates/executor";
 import type { FleetHostRequest } from "@t3tools/client-runtime/jones/fleet-updates";
@@ -21,25 +42,6 @@ import {
   supportsOperationReceiptReads,
   type PlanEnrollmentMatch,
 } from "@t3tools/client-runtime/jones/install-plan";
-import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
-import type {
-  JonesOperationReadResult,
-  JonesOperationReceipt,
-  JonesOperationStartInput,
-  JonesAbandonStageResult,
-  JonesRecoverCleanupResult,
-  JonesRecoveryPreflight,
-} from "@t3tools/contracts/jones/jonesOperations";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
-import type {
-  JonesInstallPlan,
-  JonesInstallPlanDevice,
-  JonesInstallPlanGrant,
-  JonesInstallPlanRequest,
-  JonesInstallPlanReview,
-  JonesInstallPlanResult,
-  JonesInstallPlanState,
-} from "@t3tools/contracts/jones/installPlan";
 import type { InstallStatusDevice, InstallStatusStore } from "./panelUi";
 import { archivedPlanFrom, installStatusStore, isOlderNativeState, statusTurn } from "./panelUi";
 import { operationAdmissionMessage } from "./copy";
@@ -53,7 +55,13 @@ export interface InstallPlanServices {
   > &
     Partial<Pick<DesktopBridge, "checkForUpdate">>;
   readonly devices: () => readonly InstallStatusDevice[];
-  readonly observe: (environmentId: EnvironmentId) => Promise<InstallStatusDevice>;
+  readonly observe: (
+    environmentId: EnvironmentId,
+    options?: {
+      readonly observation?: JonesUpdateObservation;
+      readonly signal?: AbortSignal;
+    },
+  ) => Promise<InstallStatusDevice>;
   /** Current read scope for receipt reads and late reporting over the authenticated transport. */
   readonly canReadReceipts?: (environmentId: EnvironmentId) => boolean;
   readonly readStatus?: (environmentId: EnvironmentId) => Promise<JonesUpdateState | null>;
@@ -323,7 +331,7 @@ export function bindInstallPlanServices(source: InstallPlanServices, store = ins
   const latest = new Map<EnvironmentId, PlanHostObservation>();
   const services: InstallPlanServices = {
     ...source,
-    async observe(environmentId) {
+    async observe(environmentId, options) {
       const started = ++sequence;
       const remember = (device?: InstallStatusDevice) => {
         const previous = latest.get(environmentId);
@@ -335,7 +343,10 @@ export function bindInstallPlanServices(source: InstallPlanServices, store = ins
           });
       };
       try {
-        const device = await source.observe(environmentId);
+        const device =
+          options === undefined
+            ? await source.observe(environmentId)
+            : await source.observe(environmentId, options);
         remember(device);
         return device;
       } catch (error) {
@@ -529,7 +540,44 @@ export type PlanTarget = {
   readonly planId: string;
   readonly archived?: boolean;
   readonly expectedRevision?: number;
+  /** The plan a person acted on. Only a change of its choices since then refuses the action. */
+  readonly shown?: JonesInstallPlan;
 };
+
+/**
+ * The build and what people chose for it. The revision also counts every progress report, so while
+ * a device downloads it says nothing about whether the plan is still the one a person saw.
+ */
+const planChoices = ({ target, laptop, devices }: JonesInstallPlan) =>
+  JSON.stringify([
+    target,
+    [laptop.autoInstall, laptop.autoInstallHold, laptop.migrationSeconds, laptop.extendedMigration],
+    devices.map((device) => [
+      device.environmentId,
+      device.membership,
+      device.addedAt,
+      device.route,
+      device.enrollmentId,
+      device.autoInstall,
+      device.abandoning,
+      device.ended?.at,
+    ]),
+  ]);
+
+export const isDisplayedPlan = (plan: JonesInstallPlan, target: PlanTarget) =>
+  target.expectedRevision === undefined ||
+  plan.revision === target.expectedRevision ||
+  (target.shown?.planId === plan.planId && planChoices(target.shown) === planChoices(plan));
+
+/** A report can land between the last read and a request. Nothing was changed then: read again. */
+export async function requestLatestPlan<
+  A extends { readonly result: JonesInstallPlanResult | undefined },
+>(readAndRequest: () => Promise<A>) {
+  for (let attempt = 1; ; attempt++) {
+    const answer = await readAndRequest();
+    if (answer.result?.refused?.code !== "stale-revision" || attempt === 3) return answer;
+  }
+}
 
 export function exactPlan(result: JonesInstallPlanResult, planId: string, archived: boolean) {
   if (!archived) return result.state.current?.planId === planId ? result.state.current : null;
@@ -562,11 +610,7 @@ export async function readWritableTarget(
 ) {
   const { result, plan } = await readTargetPlan(binding, target);
   requireWritablePlan(binding, result);
-  if (
-    plan === null ||
-    (target.expectedRevision !== undefined && plan.revision !== target.expectedRevision)
-  )
-    throw new Error(changed);
+  if (plan === null || !isDisplayedPlan(plan, target)) throw new Error(changed);
   return { state: result.state, plan };
 }
 

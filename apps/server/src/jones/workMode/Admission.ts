@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -35,7 +35,7 @@ export const admitWorkMode = Effect.fn("WorkModeAdmission.admitWorkMode")(functi
   },
 ): Effect.fn.Return<
   WorkModeAdmissionResult,
-  E | import("@t3tools/contracts").ServerSettingsError,
+  E | import("@t3tools/contracts/settings").ServerSettingsError,
   ServerSettings.ServerSettingsService
 > {
   if (yield* dependencies.hasReceipt) {

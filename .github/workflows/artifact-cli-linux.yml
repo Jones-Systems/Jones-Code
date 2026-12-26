@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - .github/actions/jones-setup-vp/action.yml
       - .github/workflows/artifact-cli-linux.yml
       - scripts/build-cli-archive.ts
       - scripts/smoke-cli-archive.ts
@@ -27,8 +28,8 @@ permissions:
   actions: read
 
 concurrency:
-  group: artifact-cli-linux-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: artifact-cli-linux-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   build:
@@ -76,16 +77,10 @@ jobs:
         run: mkdir -p "$TMPDIR"
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
+        uses: ./.github/actions/jones-setup-vp
         with:
-          node-version-file: package.json
-          cache: true
-          run-install: |
-            args:
-              - --filter=t3...
-              - --filter=@t3tools/scripts...
-              # vp loads every workspace vite config; apps/mobile/vite.config.ts requires @babel/core.
-              - --filter=@t3tools/mobile...
+          # vp loads every workspace vite config; apps/mobile/vite.config.ts requires @babel/core.
+          install-args: --filter=t3... --filter=@t3tools/scripts... --filter=@t3tools/mobile...
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -136,7 +131,7 @@ jobs:
       - name: Build CLI single-executable
         env:
           # Keep this aligned with engines.node in the root package.json.
-          VP_NODE_VERSION: "26.13.1"
+          VP_NODE_VERSION: "26.15.1"
         run: node apps/server/scripts/cli.ts build-exe --verbose
 
       - name: Build and stage resource monitor

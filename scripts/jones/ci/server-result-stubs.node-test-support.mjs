@@ -15,7 +15,7 @@ import {
 export const commit = "a".repeat(40);
 export const baseCommit = "b".repeat(40);
 export const producer = { repository: canonicalRepository, commit, run: "500", attempt: "1" };
-export const runtime = { node: "v26.13.1", platform: "linux", arch: "x64" };
+export const runtime = { node: "v26.15.1", platform: "linux", arch: "x64" };
 export const token = "reader-token-0123456789abcdef0123456789";
 
 // An independent CBOR writer: the module under test must not be its own oracle.
@@ -136,21 +136,37 @@ export function scratch(t) {
   return directory;
 }
 
-export function githubStub(t, { runs, ancestors = [commit], artifacts = {} }) {
+export function githubStub(
+  t,
+  { runs, ancestors = [commit], comparisons = {}, artifacts = {}, jobs = {} },
+) {
   return serve(t, (request, response) => {
     const url = new URL(request.url, "http://stub");
     const json = (value) =>
       send(response, 200, JSON.stringify(value), { "Content-Type": "application/json" });
     if (url.pathname === `/repos/${canonicalRepository}/actions/workflows/ci.yml/runs`)
       return json({ workflow_runs: runs });
-    if (url.pathname === `/repos/${canonicalRepository}/commits`)
-      return json(ancestors.map((sha) => ({ sha })));
-    const match = /\/actions\/runs\/(\d+)\/artifacts$/.exec(url.pathname);
+    const comparison = /\/compare\/([a-f0-9]+)\.\.\.([a-f0-9]+)$/.exec(url.pathname);
+    if (comparison) {
+      const [, base, head] = comparison;
+      const index = ancestors.filter((sha) => sha !== base).indexOf(head);
+      return json(
+        comparisons[head] ??
+          (index === -1
+            ? { status: "diverged", ahead_by: 1, behind_by: 1 }
+            : { status: "behind", ahead_by: 0, behind_by: index + 1 }),
+      );
+    }
+    const match = /\/actions\/runs\/(\d+)\/(artifacts|attempts\/(\d+)\/jobs)$/.exec(url.pathname);
     if (match) {
+      const [, run, , attempt] = match;
       const page = Number(url.searchParams.get("page") ?? "1");
       const size = Number(url.searchParams.get("per_page") ?? "30");
-      const all = artifacts[match[1]] ?? [];
-      return json({ artifacts: all.slice((page - 1) * size, page * size) });
+      const all = (attempt ? jobs[run]?.[attempt] : artifacts[run]) ?? [];
+      return json({
+        total_count: all.length,
+        [attempt ? "jobs" : "artifacts"]: all.slice((page - 1) * size, page * size),
+      });
     }
     send(response, 404, "not found");
   });
@@ -161,6 +177,7 @@ export const mainRun = (overrides = {}) => ({
   head_sha: commit,
   head_branch: "main",
   event: "push",
+  status: "completed",
   conclusion: "success",
   path: ".github/workflows/ci.yml",
   repository: { full_name: canonicalRepository },
@@ -171,6 +188,12 @@ export const marker = (sha, attempt = "1", digest = sha256("manifest"), override
   expired: false,
   ...overrides,
 });
+
+export const successfulServerJobs = () =>
+  [
+    ...Array.from({ length: 8 }, (_, i) => `Test Server ${i + 1}`),
+    "Server Cache (main R2 publisher)",
+  ].map((name) => ({ name, status: "completed", conclusion: "success" }));
 
 export const planned = [
   "src/a.test.ts",
@@ -288,6 +311,31 @@ export function writeReceipts(directory, shards, overrides = {}) {
   });
 }
 
+/**
+ * Per-shard overrides that turn `writeReceipts` output into v2 receipts: the execution mode with
+ * its matching command, a fresh timestamp and one timing per reported file. `extra(index)` adds
+ * or replaces fields for a single shard.
+ */
+export function v2Receipts(shards, mode, extra = () => ({})) {
+  const count = shards.length;
+  return shards.map((files, index) => ({
+    schema: "jones.ci-test-receipt/v2",
+    command:
+      mode === "parallel"
+        ? `node scripts/jones/ci/server-hosted-run.mjs --shard ${index + 1}/${count}`
+        : `vp run --filter t3 test --shard ${index + 1}/${count} --reporter=default`,
+    executionMode: mode,
+    freshProducedAt: "2026-12-17T09:30:00.000Z",
+    fileTimings: Object.fromEntries(
+      files.map(([name], position) => [
+        "apps/server/" + name.replace(/^.*\/apps\/server\//, ""),
+        100 + position,
+      ]),
+    ),
+    ...extra(index),
+  }));
+}
+
 export const server = (directory) => NodePath.join(directory, "apps/server");
 export const runEnvironment = (directory, extra = {}) => ({
   GITHUB_REPOSITORY: canonicalRepository,
@@ -317,7 +365,7 @@ export const twoShards = (directory) => [
   [
     [NodePath.join(server(directory), "src/b.test.ts"), [["four", "passed"]]],
     [
-      NodePath.join(server(directory), "integration/transferBudgetV2.integration.test.ts"),
+      NodePath.join(server(directory), "benchmarks/transferBudgetV2.integration.test.ts"),
       [["five", "passed"]],
     ],
   ],
@@ -327,7 +375,7 @@ export const publisherInputs = {
   inspect: (file) =>
     file === "src/dynamic.test.ts"
       ? { eligible: false, reason: "dynamic-import:src/dynamic.test.ts" }
-      : file.startsWith("integration/")
+      : file.startsWith("benchmarks/")
         ? { eligible: false, reason: "always-fresh" }
         : { eligible: true, inputDigest: digestOf(file), inputs: 2 },
 };

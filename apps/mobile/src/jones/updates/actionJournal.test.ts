@@ -1,11 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesOperationReceipt,
   JonesOperationStartInput,
 } from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import {
   createJonesActionJournal,
   JONES_ACTION_JOURNAL_KEY,

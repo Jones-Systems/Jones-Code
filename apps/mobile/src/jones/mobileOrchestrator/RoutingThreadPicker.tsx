@@ -1,9 +1,6 @@
 import { LegendList } from "@legendapp/list/react-native";
-import type {
-  EnvironmentProject,
-  EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react-native";
 import { useState, type ReactNode } from "react";
 import { Modal, TextInput, View } from "react-native";
@@ -16,10 +13,7 @@ import { useControlTheme } from "../../components/ui/useControlTheme";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { DispatcherFailoverHosts, type FailoverHostRow } from "./DispatcherFailoverHosts";
 import { ManualThreadButton, PhoneOnlySection } from "./DispatcherRoutingIdentity";
-import {
-  NewDispatcherProjectPicker,
-  type NewDispatcherSettings,
-} from "./NewDispatcherProjectPicker";
+import { NewDispatcherProjectPicker, type CreateDispatcher } from "./NewDispatcherProjectPicker";
 import { isOrchestratorConversation } from "./queues";
 
 export type RoutingPickerPage = "dispatcher" | "dispatcher-project" | "manual" | "manual-project";
@@ -40,7 +34,7 @@ export function RoutingThreadPicker(props: {
   readonly onNew: () => void;
   readonly onManual: () => void;
   readonly onBack: () => void;
-  readonly onCreate: (project: EnvironmentProject, settings: NewDispatcherSettings) => void;
+  readonly onCreate: CreateDispatcher;
   readonly onRetrySelection: () => void;
   readonly failoverHosts: readonly FailoverHostRow[];
   readonly onConnectHost: (id: EnvironmentId) => void;
@@ -111,14 +105,14 @@ export function RoutingThreadPicker(props: {
                     label={manual ? gt`Start new thread` : gt`Start new Dispatcher thread`}
                     size="compact"
                     onPress={props.onNew}
-                    disabled={props.saving || props.pendingStage !== null}
+                    disabled={props.saving}
                   />
                   {!manual ? (
                     <Button
                       label={showOrder ? gt`Bind thread to Primary slot` : gt`Failover order`}
                       size="compact"
                       onPress={() => setOrderOpen(!showOrder)}
-                      disabled={props.saving || props.pendingStage !== null}
+                      disabled={props.saving}
                     />
                   ) : null}
                 </View>
@@ -134,7 +128,7 @@ export function RoutingThreadPicker(props: {
                   />
                 </PhoneOnlySection>
               ) : null}
-              {!creating && !showOrder && !props.pendingStage ? (
+              {!creating && !showOrder ? (
                 <>
                   {!manual ? (
                     <Text className="font-t3-semibold text-foreground">{gt`Bind thread to Primary slot`}</Text>
@@ -152,7 +146,7 @@ export function RoutingThreadPicker(props: {
               {props.error ? <Notice message={props.error} tone="danger" /> : null}
             </View>
             {props.pendingStage ? (
-              <View className="px-4">
+              <View className="px-4 pb-3">
                 <Button
                   label={
                     manual
@@ -166,7 +160,8 @@ export function RoutingThreadPicker(props: {
                   disabled={props.saving}
                 />
               </View>
-            ) : creating ? (
+            ) : null}
+            {creating ? (
               <NewDispatcherProjectPicker
                 permitted={props.createEnvironments}
                 preferredEnvironment={props.preferredEnvironment}

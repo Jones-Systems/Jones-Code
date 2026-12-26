@@ -1,20 +1,37 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
-import { EnvironmentId, ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 const focusWorkstream = vi.hoisted(() => vi.fn());
+const workstream = vi.hoisted(() => ({ name: "Dispatcher" }));
 
 vi.mock(import("./AttentionInputBody"), () => ({
-  AttentionInputBody: (({ entry }: { entry: { title: string } }) => (
-    <div data-testid="input-body">Question for {entry.title}</div>
+  AttentionInputBody: (({
+    entry,
+    contextOpen,
+  }: {
+    entry: { title: string };
+    contextOpen: boolean;
+  }) => (
+    <div data-testid="input-body" data-context-open={contextOpen}>
+      Question for {entry.title}
+    </div>
   )) as never,
 }));
 vi.mock(import("../../components/ProjectFavicon"), () => ({
@@ -23,6 +40,16 @@ vi.mock(import("../../components/ProjectFavicon"), () => ({
 vi.mock(import("../workstreams/workstreamSidebarFocus"), () => ({
   requestWorkstreamSidebarFocus: focusWorkstream,
 }));
+vi.mock(import("../../hooks/useSettings"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    useClientSettings: ((select: (settings: object) => unknown) =>
+      original.useClientSettings((settings) =>
+        select({ ...settings, timestampFormat: "24-hour" }),
+      )) as never,
+  };
+});
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
   useThreadShell: ((ref: { threadId: string } | null) =>
@@ -33,6 +60,8 @@ vi.mock(import("../../state/entities"), async (importOriginal) => ({
           title: `Thread ${ref.threadId}`,
           pullRequests: ref.threadId === "a" ? [pullRequest] : [],
         }) as never,
+  useQuietThreadVisibleTurnItems: ((ref: { threadId: string }) =>
+    ref.threadId === "a" ? [{ item: { id: "m1", type: "assistant_message" } }] : []) as never,
   useProject: ((ref: unknown) =>
     ref === null ? null : { id: "project-1", title: "Jones" }) as never,
 }));
@@ -46,7 +75,7 @@ vi.mock(import("../../state/workstreamsPersonal"), async (importOriginal) => ({
           { workstreamId: "ws-1" },
         ],
       ]),
-      workstreams: [{ id: "ws-1", name: "Dispatcher", color: "#3b82f6" }],
+      workstreams: [{ id: "ws-1", name: workstream.name, color: "#3b82f6" }],
     },
   })) as never,
 }));
@@ -61,12 +90,15 @@ vi.mock(import("../../lib/openPullRequestLink"), async (importOriginal) => ({
 }));
 
 import { render, stubGlobal, type Screen } from "../../../test/render";
+import "~/index.css";
 import { environmentCatalog } from "../../connection/catalog";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { environmentPresentations } from "../../state/presentation";
 import { environmentThreadShells } from "../../state/threads";
 import { makeThreadFixture } from "../../test-fixtures";
+import { AttentionRequestHeader } from "./AttentionCardChrome";
 import { AttentionNotificationCoordinator } from "./AttentionNotificationCoordinator";
+import { quietAllThreadShellsAtom } from "./useAttentionStack";
 import { AttentionNotificationDock, type AttentionTombstone } from "./AttentionNotificationDock";
 import type { AttentionEntry } from "./attentionStack";
 import { getAnswerDraftStore } from "./attentionStores";
@@ -104,6 +136,24 @@ function holdEntry(): AttentionEntry {
       origin: { kind: "manual", device: "MacBook" },
       items: [{ id: "i1", label: "Old caches", sizeBytes: 1024 * 1024 * 1024 }],
     },
+  };
+}
+
+function startFailureEntry(
+  overrides: Partial<Extract<AttentionEntry, { kind: "start_failure" }>> = {},
+): AttentionEntry {
+  return {
+    kind: "start_failure",
+    key: `${env}:run-1`,
+    environmentId: env,
+    threadId: ThreadId.make("b"),
+    requestId: "run-1",
+    title: "Thread b",
+    projectId: ProjectId.make("project-1"),
+    waitingSince: "2026-12-01T10:00:00.000Z",
+    delivery: "not_sent",
+    reason: "Codex is not signed in.",
+    ...overrides,
   };
 }
 
@@ -208,6 +258,35 @@ it("shows the first request's card with its identity and question", async () => 
       .compareDocumentPosition(header.querySelector('[data-slot="attention-thread-title"]')!) &
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
+});
+
+it("opens the question's context from the header, and starts the next question closed", async () => {
+  await using screen = await render(dock());
+  const body = () => screen.getByTestId("input-body").element().getAttribute("data-context-open");
+  const toggle = screen.getByRole("button", { name: "Context", exact: true });
+  expect(toggle.element().closest('[data-slot="attention-header"]')).not.toBeNull();
+  expect(body()).toBe("false");
+  await toggle.click();
+  expect(body()).toBe("true");
+
+  // Thread b has no earlier message, so it has no pill to open.
+  await screen.getByRole("button", { name: "Thread b", exact: true }).click();
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread b");
+  expect(body()).toBe("false");
+  expect(screen.container.querySelector('[data-slot="attention-context-toggle"]')).toBeNull();
+});
+
+it("says when each kind of request came in, and offers Context only for a question", async () => {
+  for (const entry of [inputEntry("a"), holdEntry(), startFailureEntry()]) {
+    await using screen = await render(dock({ entries: [entry] }));
+    const time = screen.container.querySelector<HTMLTimeElement>(
+      '[data-slot="attention-asked-at"]',
+    );
+    expect(time?.dateTime).toBe(entry.waitingSince);
+    expect(screen.container.querySelector('[data-slot="attention-context-toggle"]') !== null).toBe(
+      entry.kind === "input",
+    );
+  }
 });
 
 it("opens the thread from its title and the workstream from its chip", async () => {
@@ -400,9 +479,9 @@ it("offers a quick hide on input pills only", async () => {
     dock({ entries: [holdEntry(), inputEntry("a"), inputEntry("b")], onHide }),
   );
   expect(screen.container.querySelectorAll('[data-slot="attention-pill-hide"]')).toHaveLength(2);
-  await screen
-    .getByRole("button", { name: "Hide Thread b from notifications" })
-    .click({ force: true });
+  // The control appears only while its pill is pointed at.
+  await screen.getByRole("button", { name: "Thread b", exact: true }).hover();
+  await screen.getByRole("button", { name: "Hide Thread b from notifications" }).click();
   expect(onHide).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-b" }));
 });
 
@@ -414,6 +493,39 @@ it("shows a destructive hold's own card, with the shared header", async () => {
   ).not.toBeNull();
   expect(screen.container.querySelector('[data-testid="input-body"]')).toBeNull();
   await expect.element(screen.getByRole("button", { name: "Approve 1 of 1" })).toBeDisabled();
+});
+
+it("says a saved answer did not start the agent, and offers the thread and Dismiss but no resend", async () => {
+  const onOpenThread = vi.fn();
+  const onHide = vi.fn();
+  const entry = startFailureEntry();
+  await using screen = await render(dock({ entries: [entry], onOpenThread, onHide }));
+  const card = screen.container.querySelector<HTMLElement>('[data-kind="start_failure"]')!;
+  expect(card.textContent).toContain("Your answer was saved, but the agent did not start.");
+  expect(card.textContent).toContain("Codex is not signed in.");
+  expect(
+    Array.from(card.querySelectorAll("button"), (button) => button.ariaLabel ?? button.textContent),
+  ).toEqual(["Thread b", "Dismiss", "Minimize", "Open thread"]);
+  await screen.getByRole("button", { name: "Open thread" }).click();
+  expect(onOpenThread).toHaveBeenCalledWith(entry);
+  await screen.getByRole("button", { name: "Dismiss" }).click();
+  expect(onHide).toHaveBeenCalledWith(entry);
+});
+
+it("asks the user to check the thread when the agent may already have the answer", async () => {
+  await using screen = await render(
+    dock({
+      entries: [startFailureEntry({ delivery: "unconfirmed", reason: undefined }), inputEntry("a")],
+    }),
+  );
+  await expect
+    .element(screen.getByRole("status"))
+    .toHaveTextContent(
+      "Your answer was saved, but the agent did not confirm that it started. Check the thread before sending it again.",
+    );
+  expect(
+    screen.container.querySelector('[data-slot="attention-pill-hide"]')?.getAttribute("aria-label"),
+  ).toBe("Dismiss Thread b");
 });
 
 it("does not swap the card when a new request arrives, even one that sorts first", async () => {
@@ -501,4 +613,231 @@ it("floats at the bottom right, at the top right for the in-page pop-out, and fi
   await using fill = await render(dock({ layout: "fill" }));
   expect(slot(fill)).not.toContain("fixed");
   expect(slot(fill)).toContain("h-full");
+});
+
+const LONG_NAME = "A workstream whose name is far longer than any card could show on one line";
+
+/** A minute as `minuteTick` reports it, from a local wall-clock time. */
+const minute = (date: Date) => date.toISOString().slice(0, 16);
+const asked = new Date(2026, 11, 11, 15, 42);
+
+function useWorkstreamName(name: string): Disposable {
+  const previous = workstream.name;
+  workstream.name = name;
+  return { [Symbol.dispose]: () => void (workstream.name = previous) };
+}
+
+function askedEntry(threadId: string, waitingSince: string | null = asked.toISOString()) {
+  return { ...inputEntry(threadId), waitingSince };
+}
+
+/** The header alone, at a card width. Thread a has a workstream and a pull request; b has neither. */
+function header(props: Partial<Parameters<typeof AttentionRequestHeader>[0]> = {}, width = 448) {
+  return (
+    <div style={{ width }}>
+      <AttentionRequestHeader
+        entry={askedEntry("a")}
+        poppedOut={false}
+        onTogglePopout={vi.fn()}
+        onHide={vi.fn()}
+        onMinimize={vi.fn()}
+        onOpenThread={vi.fn()}
+        contextToggle={<button data-slot="attention-context-toggle">Context</button>}
+        {...props}
+      />
+    </div>
+  );
+}
+
+const slot = (screen: Screen, name: string) =>
+  screen.container.querySelector<HTMLElement>(`[data-slot="${name}"]`);
+const box = (screen: Screen, name: string) => slot(screen, name)!.getBoundingClientRect();
+
+it.each([448, 288])(
+  "keeps workstream, Context and time on one row under the controls at %ipx, truncating the workstream",
+  async (width) => {
+    using _minute = vi
+      .spyOn(minuteTick, "getSnapshot")
+      .mockReturnValue(minute(new Date(2027, 0, 2, 9, 0)));
+    using _workstream = useWorkstreamName(LONG_NAME);
+    await using screen = await render(header({}, width));
+
+    const details = slot(screen, "attention-header-details")!;
+    expect([...details.children].map((child) => child.getAttribute("data-slot"))).toEqual([
+      "attention-workstream",
+      "attention-context-toggle",
+      "attention-asked-at",
+    ]);
+    const [chip, context, time, minimize] = [
+      box(screen, "attention-workstream"),
+      box(screen, "attention-context-toggle"),
+      box(screen, "attention-asked-at"),
+      box(screen, "attention-minimize"),
+    ];
+    expect(chip.width).toBeGreaterThan(0);
+    expect(chip.right).toBeLessThanOrEqual(context.left);
+    expect(context.right).toBeLessThanOrEqual(time.left);
+    expect(time.right).toBeCloseTo(minimize.right, 0);
+    expect(time.top).toBeGreaterThanOrEqual(minimize.bottom);
+
+    const label = slot(screen, "attention-asked-at")!;
+    expect(label.textContent).toBe("Dec 11, 2026, 15:42");
+    expect(label.scrollWidth).toBeLessThanOrEqual(label.clientWidth);
+    expect(time.height).toBeLessThan(24);
+    const name = slot(screen, "attention-workstream")!.querySelector(".truncate")!;
+    expect(name.scrollWidth).toBeGreaterThan(name.clientWidth);
+  },
+);
+
+it("keeps the time on the right when nothing else is on its row", async () => {
+  await using screen = await render(header({ entry: askedEntry("b"), contextToggle: null }));
+  expect(slot(screen, "attention-header-details")!.children).toHaveLength(1);
+  expect(box(screen, "attention-asked-at").right).toBeCloseTo(
+    box(screen, "attention-minimize").right,
+    0,
+  );
+});
+
+it.each([null, "not a date"])("shows no time when the request has %s for one", async (since) => {
+  await using screen = await render(header({ entry: askedEntry("b", since), contextToggle: null }));
+  expect(slot(screen, "attention-asked-at")).toBeNull();
+  // The row goes away with its last item rather than leaving a gap.
+  expect(getComputedStyle(slot(screen, "attention-header-details")!).display).toBe("none");
+});
+
+it("changes from the time to the date when midnight passes, and gives the full date on hover", async () => {
+  let current = minute(new Date(2026, 11, 11, 23, 59));
+  const listeners = new Set<() => void>();
+  using _minute = vi.spyOn(minuteTick, "getSnapshot").mockImplementation(() => current);
+  using _subscribe = vi.spyOn(minuteTick, "subscribe").mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  });
+  await using screen = await render(header());
+  const time = slot(screen, "attention-asked-at") as HTMLTimeElement;
+  expect(time.textContent).toBe("15:42");
+  expect(time.dateTime).toBe(asked.toISOString());
+
+  current = minute(new Date(2026, 11, 12, 0, 0));
+  for (const listener of listeners) listener();
+  await expect.poll(() => time.textContent).toBe("Dec 11, 15:42");
+
+  await page.elementLocator(time).hover();
+  await expect.element(page.getByText("Asked at 15:42, 11th December 2026")).toBeVisible();
+});
+
+it("keeps quietAllThreadShellsAtom stable on streaming-only ticks, retains tag-hidden threads, and skips minuteTick when unsnoozed", async () => {
+  const env = EnvironmentId.make("env-quiet-all");
+  const visible = makeThreadFixture({
+    environmentId: env,
+    id: ThreadId.make("visible"),
+    title: "Visible",
+    runtime: {
+      status: "running",
+      activeRunId: RunId.make("run-visible"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "Codex",
+      lastError: null,
+      updatedAt: "2026-12-25T11:59:00Z",
+    },
+  });
+  const tagHidden = makeThreadFixture({
+    environmentId: env,
+    id: ThreadId.make("tag-hidden"),
+    title: "Hidden by tag",
+  });
+  const hiddenSource = { ...tagHidden.source, tags: ["hidden"] };
+  let currentShells = [
+    { ...visible, source: { ...visible.source, itemCount: 1, visibleItemCount: 1 } },
+    { ...tagHidden, source: hiddenSource },
+  ];
+  const readSpy = vi
+    .spyOn(environmentThreadShells.threadShellsAtom, "read")
+    .mockImplementation(() => currentShells);
+  const seeded = { skipInitialRun: true };
+  const registry = AtomRegistry.make({
+    initialValues: [
+      [connectionAtomRuntime.layer, Layer.effectContext(Effect.never), seeded],
+      [environmentCatalog.catalogValueAtom, { isReady: true, entries: new Map() }, seeded],
+      [environmentCatalog.networkStatusValueAtom, "online", seeded],
+      [environmentPresentations.presentationsAtom, new Map(), seeded],
+    ],
+  });
+  const minuteSpy = vi.spyOn(minuteTick, "subscribe");
+  try {
+    registry.mount(connectionAtomRuntime);
+    registry.mount(environmentCatalog.catalogValueAtom);
+    registry.mount(environmentCatalog.networkStatusValueAtom);
+    registry.mount(environmentPresentations.presentationsAtom);
+    registry.mount(environmentThreadShells.threadShellsAtom);
+
+    const emissions = vi.fn();
+    const stop = registry.subscribe(quietAllThreadShellsAtom, emissions);
+    try {
+      const before = registry.get(quietAllThreadShellsAtom);
+      expect(before.map((shell) => shell.id)).toEqual([visible.id, tagHidden.id]);
+
+      // Streaming-only changes on a running shell must not invalidate quietAllThreadShellsAtom.
+      currentShells = [
+        {
+          ...visible,
+          source: {
+            ...visible.source,
+            itemCount: 4,
+            visibleItemCount: 4,
+            updatedAt: DateTime.makeUnsafe("2026-12-25T12:00:00Z"),
+          },
+        },
+        { ...tagHidden, source: hiddenSource },
+      ];
+      registry.refresh(environmentThreadShells.threadShellsAtom);
+      expect(registry.get(quietAllThreadShellsAtom)).toBe(before);
+      expect(emissions).not.toHaveBeenCalled();
+
+      // Timestamp updates on a non-running shell (e.g. failure-edge updatedAt) must propagate.
+      currentShells = [
+        currentShells[0]!,
+        {
+          ...tagHidden,
+          source: {
+            ...hiddenSource,
+            updatedAt: DateTime.makeUnsafe("2026-12-25T12:05:00Z"),
+          },
+        },
+      ];
+      registry.refresh(environmentThreadShells.threadShellsAtom);
+      expect(emissions).toHaveBeenCalledTimes(1);
+      expect(
+        DateTime.toEpochMillis(registry.get(quietAllThreadShellsAtom)[1]!.source.updatedAt),
+      ).toBe(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-25T12:05:00Z")));
+
+      // Non-streaming changes (e.g. title rename) still propagate through quietAllThreadShellsAtom.
+      currentShells = [
+        {
+          ...visible,
+          title: "Renamed",
+          source: { ...visible.source, title: "Renamed" },
+        },
+        currentShells[1]!,
+      ];
+      registry.refresh(environmentThreadShells.threadShellsAtom);
+      expect(emissions).toHaveBeenCalledTimes(2);
+      expect(registry.get(quietAllThreadShellsAtom)[0]?.title).toBe("Renamed");
+
+      // Mounting coordinator with no snoozed shells must not subscribe to minuteTick.
+      minuteSpy.mockClear();
+      await using _screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <AttentionNotificationCoordinator />
+        </RegistryContext.Provider>,
+      );
+      expect(minuteSpy).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  } finally {
+    readSpy.mockRestore();
+    minuteSpy.mockRestore();
+    registry.dispose();
+  }
 });

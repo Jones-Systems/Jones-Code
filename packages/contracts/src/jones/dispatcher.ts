@@ -2,8 +2,10 @@ import * as Schema from "effect/Schema";
 
 import {
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
   ProjectId,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
@@ -47,6 +49,13 @@ export const DispatcherDegradation = Schema.Struct({
       reason: Schema.Literal("checkout_unavailable"),
     }),
   ]),
+  /**
+   * The failed run behind this alert. `issue` is a closed union that older relays decode, so a run
+   * failure keeps the `thread_unavailable` issue and older relays drop this key. `state` is
+   * `waiting` or `stopped` for a Dispatcher that cannot take work, and `held` for a request that
+   * its replacement did not receive. Treat any other value as `waiting`.
+   */
+  failedRun: Schema.optionalKey(Schema.Struct({ runId: RunId, state: Schema.String })),
 });
 export type DispatcherDegradation = typeof DispatcherDegradation.Type;
 
@@ -72,6 +81,66 @@ export const DispatcherModelSummary = Schema.Struct({
 });
 export type DispatcherModelSummary = typeof DispatcherModelSummary.Type;
 
+export const DispatcherHeldRequest = Schema.Struct({
+  threadId: ThreadId,
+  runId: RunId,
+  failedAt: IsoDateTime,
+  /**
+   * `may_have_acted`, `expired`, `unsupported` or `delivery_failed`. Open to later values, which
+   * clients show without an explanation.
+   */
+  reason: Schema.String,
+});
+export type DispatcherHeldRequest = typeof DispatcherHeldRequest.Type;
+
+/** Lets a client that sent the original message follow it to the replacement. */
+export const DispatcherRecoveredRequest = Schema.Struct({
+  fromThreadId: ThreadId,
+  fromMessageId: MessageId,
+  threadId: ThreadId,
+  messageId: MessageId,
+});
+export type DispatcherRecoveredRequest = typeof DispatcherRecoveredRequest.Type;
+
+/** What one run read and routed. A null is unknown, never zero. */
+export const DispatcherRunUsage = Schema.Struct({
+  startingContextTokens: Schema.NullOr(Schema.Number),
+  endingContextTokens: Schema.NullOr(Schema.Number),
+  discoveryCalls: Schema.Number,
+  discoveryResultBytes: Schema.NullOr(Schema.Number),
+  discoveryByTool: Schema.Record(
+    Schema.String,
+    Schema.Struct({ calls: Schema.Number, resultBytes: Schema.NullOr(Schema.Number) }),
+  ),
+  sendCalls: Schema.Number,
+  launchCalls: Schema.Number,
+  timeToFirstSendMs: Schema.NullOr(Schema.Number),
+  timeToFirstLaunchMs: Schema.NullOr(Schema.Number),
+});
+export type DispatcherRunUsage = typeof DispatcherRunUsage.Type;
+
+/** The saved record of one finished Dispatcher run. It never holds message text. */
+export const DispatcherRunRecord = Schema.Struct({
+  runId: RunId,
+  threadId: ThreadId,
+  completedAt: IsoDateTime,
+  runClass: Schema.String,
+  outcome: Schema.String,
+  /** How the request arrived, or null when that was not recorded. */
+  ingressChannel: Schema.NullOr(Schema.String),
+  providerInstanceId: ProviderInstanceId,
+  requestedModel: Schema.String,
+  /** The model the provider reported, or null when it reported none. */
+  observedModel: Schema.NullOr(Schema.String),
+  /** The thread had already been replaced when this run was requested. */
+  onRetiredThread: Schema.Boolean,
+  /** False when the server did not watch the whole run, so its counts may be too low. */
+  completeObservation: Schema.Boolean,
+  usage: Schema.NullOr(DispatcherRunUsage),
+  durationMs: Schema.NullOr(Schema.Number),
+});
+export type DispatcherRunRecord = typeof DispatcherRunRecord.Type;
+
 export const DispatcherSlotState = Schema.Struct({
   slot: DispatcherSlotId,
   revision: NonNegativeInt,
@@ -81,6 +150,7 @@ export const DispatcherSlotState = Schema.Struct({
       threadCreatedAt: IsoDateTime,
       projectId: ProjectId,
       updatedAt: IsoDateTime,
+      threadTitle: Schema.optionalKey(Schema.String),
     }),
   ),
   previousThreadId: Schema.NullOr(ThreadId),
@@ -89,6 +159,15 @@ export const DispatcherSlotState = Schema.Struct({
     Schema.Literals(["thread_unavailable", "checkout_unavailable", "run_failed"]),
   ),
   modelSummary: Schema.NullOr(DispatcherModelSummary),
+  /**
+   * How a failed Dispatcher is being replaced: `recovering` ends within moments, `waiting` needs
+   * time or a usable account, and `stopped` needs the owner. Open to later values.
+   */
+  recovery: Schema.optionalKey(Schema.Struct({ runId: RunId, state: Schema.String })),
+  /** Failed requests on replaced Dispatchers that were not sent again, newest first. */
+  heldRequests: Schema.optionalKey(Schema.Array(DispatcherHeldRequest)),
+  /** Failed requests that a replacement received, newest first. */
+  recoveredRequests: Schema.optionalKey(Schema.Array(DispatcherRecoveredRequest)),
 });
 export type DispatcherSlotState = typeof DispatcherSlotState.Type;
 
@@ -134,4 +213,20 @@ export class DispatcherSlotError extends Schema.TaggedError<DispatcherSlotError>
         return "Dispatcher state is unavailable. Retry with the same request ID.";
     }
   }
+}
+
+export const mobileDispatcherRequestPrefix =
+  "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: ";
+
+export function readMobileDispatcherEnvelope(text: string) {
+  if (!text.startsWith(mobileDispatcherRequestPrefix)) return null;
+  const end = text.indexOf("\n", mobileDispatcherRequestPrefix.length);
+  if (end <= mobileDispatcherRequestPrefix.length) return null;
+  const separator = text.indexOf("\n\n", end);
+  if (separator <= end) return null;
+  return {
+    id: text.slice(mobileDispatcherRequestPrefix.length, end),
+    preamble: text.slice(end + 1, separator),
+    body: text.slice(separator + 2),
+  };
 }

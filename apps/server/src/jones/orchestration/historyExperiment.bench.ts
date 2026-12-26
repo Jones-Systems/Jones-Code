@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The opt-in benchmark emits raw machine-readable timing records without Effect logger metadata.
-import { TurnItemId } from "@t3tools/contracts";
+import { TurnItemId } from "@t3tools/contracts/baseSchemas";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeConsole from "node:console";
 import * as NodePerfHooks from "node:perf_hooks";

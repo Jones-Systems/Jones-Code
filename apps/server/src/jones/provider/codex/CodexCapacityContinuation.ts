@@ -1,5 +1,5 @@
 /**
- * Jones hooks for `CodexAdapterV2.retryCapacityFailure`, the only capacity
+ * Jones hooks for `CodexAdapter.retryCapacityFailure`, the only capacity
  * retry chain: retry policy, classifier, native retry ownership, failover
  * exhaustion signal and the start owner that fences each native turn/start.
  */

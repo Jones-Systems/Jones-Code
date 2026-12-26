@@ -2,12 +2,13 @@
 import { cloneElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { act, render as renderTest, type Screen } from "../../../test/render";
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { EnvironmentId, EventId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -30,6 +31,7 @@ const state = vi.hoisted(() => ({
   projects: [] as unknown[],
   configs: new Map<string, unknown>(),
   showTooltips: false,
+  serverBrowser: false,
   environments: new Map<string, unknown>(),
   quietShells: new Map<string, unknown>(),
   command: vi.fn().mockResolvedValue({ _tag: "Success" }),
@@ -83,7 +85,7 @@ vi.mock(import("../../state/entities"), async (original) => {
   });
   return {
     ...(await original()),
-    useThreadProjection: (() => {
+    useQuietThreadProjection: (() => {
       useSyncExternalStore(
         (listener) => {
           state.listeners.add(listener);
@@ -103,16 +105,26 @@ vi.mock(import("../../state/entities"), async (original) => {
         .filter((shell) => shell.environmentId === ref.environmentId)
         .map((shell) => sourceThread(shell.source as FixtureThread))) as never,
     useProjects: (() => state.projects) as never,
+    useEnvironmentSupportsServerBrowser: () => state.serverBrowser,
     useQuietThreadShell: ((ref: { environmentId: string; threadId: string } | null) =>
       ref
         ? (state.quietShells.get(`${ref.environmentId}:${ref.threadId}`) ?? null)
         : null) as never,
   };
 });
+// Sessions come from the store in these tests, not from a server.
+vi.mock(import("../../components/preview/usePreviewSession"), async (original) => ({
+  ...(await original()),
+  usePreviewSession: () => undefined,
+}));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: string) => state.environments.get(id) ?? null) as never,
   useEnvironmentProviders: (() =>
+    new Map(
+      [...state.configs].map(([id, config]) => [id, (config as { providers: unknown }).providers]),
+    )) as never,
+  useEnvironmentProvidersIgnoringCheckedAt: (() =>
     new Map(
       [...state.configs].map(([id, config]) => [id, (config as { providers: unknown }).providers]),
     )) as never,
@@ -160,6 +172,10 @@ vi.mock(import("../../components/ui/tooltip"), async (original) => {
 });
 
 import { ThreadRelationshipsPanel } from "../../components/chat/ThreadRelationshipsControl";
+import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "../../previewMiniPlayerStore";
+import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "../../previewStateStore";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { RemoteSubagentRow } from "./RemoteRows";
 
 let root: Screen;
@@ -218,6 +234,7 @@ async function setup() {
   state.environments.clear();
   state.quietShells.clear();
   state.showTooltips = false;
+  state.serverBrowser = false;
   state.navigate.mockClear();
   state.command.mockClear();
   state.workflowCommand.mockReset().mockResolvedValue({ _tag: "Success" });
@@ -228,6 +245,115 @@ async function setup() {
   container = root.container as HTMLDivElement;
   return root;
 }
+
+it("counts a pending task before attachment and keeps retry identities across event replay and reconnect", async () => {
+  await using _screen = await setup();
+  const threadId = ThreadId.make("parent");
+  const firstAt = DateTime.makeUnsafe("2026-09-21T12:00:00Z");
+  const retryAt = DateTime.makeUnsafe("2026-09-21T12:01:00Z");
+  const pending: OrchestrationV2Subagent = {
+    id: NodeId.make("first"),
+    threadId,
+    runId: null,
+    parentNodeId: NodeId.make("root"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: "First prompt",
+    title: "Original check",
+    model: null,
+    status: "pending",
+    result: null,
+    startedAt: null,
+    updatedAt: firstAt,
+    completedAt: null,
+  };
+  let projection = {
+    thread: { id: threadId, lineage: { relationshipToParent: null, parentThreadId: null } },
+    runs: [],
+    providerThreads: [],
+    providerSessions: [],
+    contextTransfers: [],
+    subagents: [],
+  } as unknown as OrchestrationV2ThreadProjection;
+  state.projection = projection;
+  await render(
+    <ThreadRelationshipsPanel
+      showSideChats={false}
+      environmentId={EnvironmentId.make("test")}
+      threadId={threadId}
+    />,
+  );
+  const deliver = async (payload: OrchestrationV2Subagent) => {
+    projection = applyOrchestrationV2ProjectionEvent(projection, {
+      type: "subagent.updated",
+      id: EventId.make("event-" + payload.id + "-" + payload.status),
+      threadId,
+      occurredAt: payload.updatedAt,
+      payload,
+    })!;
+    state.projection = projection;
+    await update();
+  };
+  await deliver(pending);
+  expect(heading()).toBe("Linked · 1 pending · 1");
+  expect(linkedToggle().getAttribute("aria-expanded")).toBe("false");
+  const failed = {
+    ...pending,
+    status: "failed",
+    childThreadId: ThreadId.make("failed-child"),
+    completedAt: firstAt,
+  } as const;
+  await deliver(failed);
+  expect(heading()).toBe("Linked · 1");
+  const retry = {
+    ...pending,
+    id: NodeId.make("retry"),
+    title: "Retry check",
+    childThreadId: ThreadId.make("retry-child"),
+    startedAt: retryAt,
+    updatedAt: retryAt,
+  };
+  await deliver(retry);
+  expect(heading()).toBe("Linked · 1 pending · 2");
+  expect(linkedToggle().getAttribute("aria-expanded")).toBe("false");
+  await click(linkedToggle());
+  expectCollapsedGroup("previous", "Previous agents", 1);
+  await click(sectionToggle(false));
+  const checkRows = () => {
+    expect(heading()).toBe("Linked · 1 pending · 2");
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector('[data-linked-group="active"]')?.textContent).toContain(
+      "Retry check",
+    );
+    expect(container.querySelector('[data-linked-group="previous"]')?.textContent).toContain(
+      "Original check",
+    );
+    expect(allByLabel("Stop subagent Retry check")).toHaveLength(1);
+  };
+  checkRows();
+  await deliver(retry);
+  checkRows();
+  // The last row in a snapshot can be an older task for the retry's endpoint.
+  const older = {
+    ...failed,
+    id: NodeId.make("obsolete"),
+    title: "Obsolete check",
+    childThreadId: retry.childThreadId,
+  };
+  state.projection = { ...projection, subagents: [retry, failed, older] };
+  await update();
+  checkRows();
+  await click(byLabel("Stop subagent Retry check"));
+  expect(state.command).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "test",
+    input: { threadId, subagentId: retry.id },
+  });
+});
 
 it("shows the matching child agent details and refreshes them when the agent settles", async () => {
   await using _screen = await setup();
@@ -730,4 +856,103 @@ it("hides the client-local location for tasks delegated back from another server
   });
   await update();
   expect(byLabel("Local destination on VPS").textContent).toContain("on VPS");
+});
+
+it("shows a delegated child's hidden browser tab in the parent thread and opens it in one step", async () => {
+  await using _screen = await setup();
+  resetPreviewStateForTests();
+  usePreviewMiniPlayerStore.setState({ byThreadKey: {} });
+  state.serverBrowser = true;
+  state.environments.set("remote", { label: "Mac mini", connection: { phase: "connected" } });
+  const parentRef = scopeThreadRef(EnvironmentId.make("test"), ThreadId.make("parent"));
+  const localRef = scopeThreadRef(parentRef.environmentId, ThreadId.make("local-child"));
+  const remoteRef = scopeThreadRef(EnvironmentId.make("remote"), ThreadId.make("remote-child"));
+  const agent = (id: string, title: string, target: Record<string, unknown>) => ({
+    id: NodeId.make(id),
+    threadId: parentRef.threadId,
+    runId: null,
+    parentNodeId: NodeId.make("root"),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerThreadId: null,
+    childThreadId: null,
+    nativeTaskRef: null,
+    prompt: title,
+    title,
+    model: null,
+    status: "completed",
+    result: null,
+    startedAt: null,
+    updatedAt: DateTime.makeUnsafe("2026-09-21T12:00:00Z"),
+    completedAt: null,
+    ...target,
+  });
+  state.projection = {
+    thread: { id: parentRef.threadId, lineage: {} },
+    runs: [],
+    providerThreads: [],
+    providerSessions: [],
+    contextTransfers: [],
+    subagents: [
+      agent("local", "Fill in the form", { childThreadId: localRef.threadId }),
+      agent("quiet", "No browser here", { childThreadId: ThreadId.make("quiet-child") }),
+      agent("remote", "Check the page", { remoteChild: { ...remoteRef, label: "Mac mini" } }),
+    ],
+  };
+  const listTab = (ref: typeof localRef, tabId: string, privateSignIn = false) =>
+    reconcilePreviewServerSessions(ref, {
+      sessions: [
+        {
+          threadId: ref.threadId,
+          tabId,
+          navStatus: { _tag: "Success", url: "http://localhost:5173/", title: "Form" },
+          canGoBack: false,
+          canGoForward: false,
+          updatedAt: "2026-09-21T12:00:00.000Z",
+          runtime: "server",
+          automationOwner: "agent",
+          reveal: false,
+          ...(privateSignIn ? { privateSignIn } : {}),
+        },
+      ],
+      serverEpoch: "epoch",
+      revision: privateSignIn ? 2 : 1,
+    });
+  listTab(localRef, "tab_local");
+  listTab(remoteRef, "tab_remote");
+  await render(
+    <AppAtomRegistryProvider>
+      <ThreadRelationshipsPanel
+        showSideChats={false}
+        environmentId={parentRef.environmentId}
+        threadId={parentRef.threadId}
+      />
+    </AppAtomRegistryProvider>,
+  );
+  // The Linked section starts collapsed; the browsers are in view anyway.
+  expect(linkedToggle().getAttribute("aria-expanded")).toBe("false");
+  const browsers = container.querySelector('[aria-label="Agent browsers"]')!;
+  expect(browsers.querySelectorAll("button")).toHaveLength(2);
+  expect(browsers.textContent).not.toContain("Private sign-in");
+  // A child that waits for a person to sign in is found from its parent thread.
+  await act(async () => listTab(localRef, "tab_local", true));
+  expect(browsers.textContent).toContain("Fill in the formPrivate sign-in");
+
+  await click(byLabel("Open the browser of Fill in the form"));
+  expect(usePreviewMiniPlayerStore.getState().byThreadKey["test:parent"]?.source).toEqual(
+    browserMiniPlayerSource("tab_local", localRef.threadId),
+  );
+  expect(state.navigate).not.toHaveBeenCalled();
+
+  await click(byLabel("Open the browser of Check the page on Mac mini"));
+  expect(useRightPanelStore.getState().byThreadKey["remote:remote-child"]?.activeSurfaceId).toBe(
+    "browser:tab_remote",
+  );
+  expect(state.navigate).toHaveBeenCalledWith(
+    expect.objectContaining({
+      params: { environmentId: remoteRef.environmentId, threadId: remoteRef.threadId },
+    }),
+  );
 });

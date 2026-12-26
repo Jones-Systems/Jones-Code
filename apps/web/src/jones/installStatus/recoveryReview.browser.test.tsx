@@ -1,7 +1,7 @@
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesRecoveryPreflight } from "@t3tools/contracts/jones/jonesOperations";
-import { EnvironmentId } from "@t3tools/contracts";
 import { act, render } from "../../../test/render";
 import { chooseRecoveryPolicy, RecoveryReview } from "./recoveryReview";
 import "../../index.css";

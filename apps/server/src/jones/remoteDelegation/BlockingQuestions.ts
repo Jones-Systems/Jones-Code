@@ -1,15 +1,17 @@
-import { ProviderRequestKind } from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type {
-  OrchestratorMcpRemoteWaitReason,
-  OrchestrationV2AppThread,
-  OrchestrationV2ProviderThread,
-  OrchestrationV2ThreadProjection,
   RemoteBlockingQuestions,
   RemoteTaskAttention,
   RemoteTaskObservation,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteTaskObservation";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpRemoteWaitReason } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
+import * as Schema from "effect/Schema";
 
 type Requests = RemoteBlockingQuestions["requests"];
 type Request = Requests[number];

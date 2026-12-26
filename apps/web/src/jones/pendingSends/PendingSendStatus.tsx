@@ -1,4 +1,4 @@
-import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT } from "gt-react";
 import { usePendingSends } from "./hooks";
 import { pendingSends } from "./store";

@@ -5,9 +5,9 @@ import {
   EnvironmentId,
   MessageId,
   ProviderThreadId,
-  ProviderInstanceId,
   ContextTransferId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Layer from "effect/Layer";
@@ -18,12 +18,14 @@ import * as Handoff from "../../orchestration-v2/ContextHandoffService.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import { historicalMessage } from "@t3tools/provider-core/server/handoffBudget";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as Changes from "./DependencyChanges.ts";
 import * as Reactor from "./DependencyReactor.ts";
 import * as Watch from "./RequestWatch.ts";
 import { makeDependencyStore } from "./DependencyStore.ts";
 import { DependencyWakeCommit } from "./DependencyCommit.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { layerMcpServerConfig } from "../mcp/mcpServerConfig.testkit.ts";
 import { notification } from "./Wake.ts";
 import * as Fixture from "../startRefusal/integration.testkit.ts";
 
@@ -34,7 +36,9 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
 
 const layer = Fixture.runtime.pipe(
   Layer.provideMerge(Changes.layer),
-  Layer.provideMerge(Handoff.layer.pipe(Layer.provide(layerIdAllocatorWithRandom))),
+  Layer.provideMerge(
+    Handoff.layer.pipe(Layer.provide([layerIdAllocatorWithRandom, layerMcpServerConfig])),
+  ),
 );
 const prepare = Effect.gen(function* () {
   const f = yield* Fixture.seed;
@@ -288,6 +292,7 @@ it.effect(
             Layer.provideMerge(Watch.layer),
             Layer.provide(NodeCrypto.layer),
             Layer.provide(Layer.mock(Forwarding.PeerForwarding)({})),
+            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
           ),
         ),
       );

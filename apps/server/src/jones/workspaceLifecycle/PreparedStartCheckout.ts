@@ -1,4 +1,5 @@
-import { type OrchestrationV2AppThread, type RunId, type ThreadId } from "@t3tools/contracts";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -461,7 +462,9 @@ const make = Effect.gen(function* () {
       !("creationSource" in message) ||
       !(
         ("scheduledTaskId" in message && message.scheduledTaskId !== undefined) ||
-        (message.createdBy === "agent" && message.creationSource === "mcp")
+        (message.createdBy === "agent" && message.creationSource === "mcp") ||
+        // A planned restart can send a user's first message again. Later ones wait for the user.
+        (message.createdBy === "user" && !promoted && start.payload.ordinal === 1)
       )
     )
       return;
@@ -537,15 +540,16 @@ const make = Effect.gen(function* () {
         input.effects[0].nativeCreationExecutionReference !== undefined
       )
         return;
-      const unattended = yield* sql`
+      const resendable = yield* sql`
         SELECT 1 FROM orchestration_v2_projection_messages
         WHERE message_id = ${start.payload.userMessageId} AND run_id = ${start.payload.id}
           AND thread_id = ${input.threadId} AND role = 'user'
           AND (json_extract(payload_json, '$.scheduledTaskId') IS NOT NULL
             OR (json_extract(payload_json, '$.createdBy') = 'agent'
-              AND json_extract(payload_json, '$.creationSource') = 'mcp'))
+              AND json_extract(payload_json, '$.creationSource') = 'mcp')
+            OR (json_extract(payload_json, '$.createdBy') = 'user' AND ${start.payload.ordinal} = 1))
       `;
-      if (unattended.length !== 1) return;
+      if (resendable.length !== 1) return;
       const snapshot = yield* readSnapshot(input.threadId);
       const strategy = start.payload.workspacePreparation;
       if (

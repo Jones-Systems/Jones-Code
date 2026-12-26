@@ -26,6 +26,18 @@
       "to": "apps/web/src/jones/superwhisper/ComposerSuperwhisperButton.tsx"
     },
     {
+      "from": "apps/web/src/components/chat/ChatComposer.tsx",
+      "to": "apps/web/src/jones/superwhisper/SuperwhisperEnterShortcut.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx",
+      "to": "apps/web/src/jones/superwhisper/questionCaptures.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/usePendingThreadRequests.ts",
+      "to": "apps/web/src/jones/superwhisper/questionCaptures.ts"
+    },
+    {
       "from": "apps/web/src/components/sidebar/SidebarDraftBlock.tsx",
       "to": "apps/web/src/jones/superwhisper/superwhisperPresentation.ts"
     },

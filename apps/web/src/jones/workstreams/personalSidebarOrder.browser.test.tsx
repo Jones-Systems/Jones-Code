@@ -3,14 +3,14 @@ import * as DateTime from "effect/DateTime";
 import "~/index.css";
 import { useAtomValue } from "@effect/atom-react";
 import { createMemoryHistory } from "@tanstack/react-router";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import type * as Context from "effect/Context";
 import {
   scopeProjectRef,
   scopeThreadRef,
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -60,8 +60,9 @@ vi.mock("~/components/ChatView", () => ({
           activeThreadTitle={threadId}
           isServerThread
           activeProject={null}
-          parentThreadLink={null}
-          onOpenThread={() => {}}
+          originTitle={null}
+          originDescription={null}
+          onOpenOrigin={() => {}}
           rightPanelOpen={false}
           onNewThreadInProject={() => {}}
         />
@@ -125,6 +126,7 @@ async function withSidebar(
     activeOrderFixture = false,
     persistAssignments = false,
     namedPinKeys = new Map<string, string>(),
+    authoredAt = new Map<string, string>(),
   } = {},
 ) {
   const threadIds = [
@@ -138,6 +140,9 @@ async function withSidebar(
   const threads = threadIds.map((id) => ({
     ...threadWithHistory(id, 1),
     activeOrderKey: initialActiveOrderKeys.get(id) ?? null,
+    ...(authoredAt.has(id)
+      ? { latestUserAuthoredMessageAt: DateTime.makeUnsafe(authoredAt.get(id)!) }
+      : {}),
     ...((pinnedFixture && !id.startsWith("u")) || namedPinKeys.has(id)
       ? {
           pinnedAt: DateTime.makeUnsafe("2026-11-17T12:00:00Z"),
@@ -383,6 +388,21 @@ it("lays out Unassigned before named Workstreams and traverses that order both w
   });
 });
 
+it("collapses and reopens just the named Workstream from its left color bar", async () => {
+  await withSidebar(async ({ rows }) => {
+    const initial = rows();
+    const rail = page.getByRole("button", {
+      name: "Toggle alpha from the color bar",
+      exact: true,
+    });
+    await rail.click();
+    await vi.waitFor(() => expect(rows()).toEqual(initial.filter((id) => !id.startsWith("a"))));
+    await expect.element(rail).toHaveAttribute("aria-expanded", "false");
+    await rail.click();
+    await vi.waitFor(() => expect(rows()).toEqual(initial));
+  });
+});
+
 it("places drafts beneath the Workstreams header and visits them before Unassigned", async () => {
   await withSidebar(async ({ router, rows, visit, step }) => {
     const draftId = DraftId.make("workstreams-draft");
@@ -451,6 +471,10 @@ it("keeps sidebar drafts visible across every status filter without showing an e
     const draftRows = page.getByTestId("sidebar-draft-row");
     const clickPillAt = async (timeStamp: number) =>
       act(() => {
+        // The press tells the shift guard that the user moved the rows, so it keeps the next click.
+        for (const type of ["pointerdown", "pointerup"]) {
+          pill.element().dispatchEvent(new PointerEvent(type, { bubbles: true }));
+        }
         const event = new MouseEvent("click", { bubbles: true, detail: 1 });
         Object.defineProperty(event, "timeStamp", { value: timeStamp });
         pill.element().dispatchEvent(event);
@@ -478,7 +502,7 @@ it("keeps sidebar drafts visible across every status filter without showing an e
     await expect.element(draftRows.nth(1)).toBeVisible();
     await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
 
-    // Double-click switches to Hide working; triple-click switches to pinned.
+    // Double-click switches to Hide working; triple-click switches to Recent.
     await clickPillAt(4000);
     await clickPillAt(4100);
     await expect.element(pill).toHaveAccessibleName(/Showing Hide working\./);
@@ -488,7 +512,7 @@ it("keeps sidebar drafts visible across every status filter without showing an e
     await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
 
     await clickPillAt(4200);
-    await expect.element(pill).toHaveAccessibleName(/Showing pinned\./);
+    await expect.element(pill).toHaveAccessibleName(/Showing recent\./);
     await expect.element(draftRows.nth(0)).toBeVisible();
     await expect.element(draftRows.nth(1)).toBeVisible();
     await expect.element(page.getByText("No threads yet")).not.toBeInTheDocument();
@@ -511,6 +535,57 @@ it("keeps sidebar drafts visible across every status filter without showing an e
     await expect.element(draftRows.nth(0)).toBeVisible();
     await expect.element(draftRows.nth(1)).toBeVisible();
   });
+});
+
+// The user wrote last in b1, then a7, u1, a3, a1, u2, a2, a5, a4 and a6: across groups and pins.
+const recentOrder = ["b1", "a7", "u1", "a3", "a1", "u2", "a2", "a5", "a4", "a6"];
+const recentAuthoredAt = new Map(
+  recentOrder.map((id, index) => [id, `2026-11-17T12:${String(30 - index)}:00.000Z`]),
+);
+const flatRows = () =>
+  [...document.querySelectorAll<HTMLElement>("[data-thread-item]")].map((row) =>
+    row.dataset.threadItem!.split(":").at(-1),
+  );
+
+it("lists every thread by the user's latest message on triple-click and traverses that order", async () => {
+  await withSidebar(
+    async ({ visit, step }) => {
+      const pill = page.getByRole("button", {
+        name: /Double-click within \d+ ms to hide working threads/,
+      });
+      const clickAt = async (target: Element, timeStamp: number) =>
+        act(() => {
+          const event = new MouseEvent("click", { bubbles: true, detail: 1 });
+          Object.defineProperty(event, "timeStamp", { value: timeStamp });
+          target.dispatchEvent(event);
+        });
+      for (const at of [1000, 1100, 1200]) await clickAt(pill.element(), at);
+      await expect.element(pill).toHaveAccessibleName(/Showing recent\./);
+      await vi.waitFor(() => expect(flatRows()).toEqual(recentOrder));
+      expect(document.querySelector("[data-native-workstream]")).toBeNull();
+      await expect.element(page.getByText("Unassigned", { exact: true })).not.toBeInTheDocument();
+
+      await visit(recentOrder[0]!);
+      for (const id of recentOrder.slice(1, 4)) await step("next", id);
+      await step("previous", recentOrder[2]!);
+
+      await clickAt(pill.element(), 3000);
+      await expect.element(pill).toHaveAccessibleName(/Showing all threads\./);
+      await expect
+        .element(page.getByRole("button", { name: "Collapse alpha", exact: true }))
+        .toBeVisible();
+
+      // A Workstreams pill opens the same view and leaves its own filter as it was.
+      const shared = document.querySelector(
+        '[data-personal-status-surface="header"] [data-status-pill-segment="done"]',
+      )!;
+      for (const at of [5000, 5100, 5200]) await clickAt(shared, at);
+      await expect.element(pill).toHaveAccessibleName(/Showing recent\./);
+      await vi.waitFor(() => expect(flatRows()).toEqual(recentOrder));
+      expect(localStorage.getItem(personalSharedStatusFilterKey)).toBeNull();
+    },
+    { authoredAt: recentAuthoredAt, namedPinKeys: new Map([["a2", "n"]]) },
+  );
 });
 
 it("traverses overflow and collapsed routed rows and finds a hidden anchor before overflow", async () => {

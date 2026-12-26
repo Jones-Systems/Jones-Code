@@ -5,6 +5,7 @@
     "packages/provider-core/src/server/jones/runtimeTypes.ts",
     "packages/provider-core/src/server/jones/ProviderEventOrigin.ts",
     "packages/provider-core/src/server/jones/ProviderRuntimeBindingDiagnostics.ts",
+    "packages/provider-core/src/server/jones/nativeStartFailure.test.ts",
     "apps/server/src/jones/provider/claudeQueryExitObserver.ts",
     "apps/server/src/jones/provider/opencode/OpenCode2ReconnectOrigin.test.ts",
     "packages/provider-acp/src/jones/adapterOriginComposition.test.ts",
@@ -12,7 +13,7 @@
   ],
   "hookPaths": [
     "packages/provider-acp/src/server/adapter.ts",
-    "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+    "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
     "packages/provider-cursor/src/server/adapter.ts",
     "packages/provider-opencode/src/server/v2/adapter.ts",
     "packages/provider-opencode/src/server/adapter.ts",
@@ -20,7 +21,7 @@
     "apps/server/src/orchestration-v2/RunExecutionService.ts",
     "apps/server/src/orchestration-v2/assistantStreaming.ts",
     "packages/provider-core/src/server/failure.ts",
-    "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
+    "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts"
   ],
   "tombstones": [],
   "allowedImports": [
@@ -33,15 +34,15 @@
       "to": "packages/provider-core/src/server/jones/ProviderEventOrigin.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "packages/provider-core/src/server/jones/ProviderEventOrigin.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "packages/provider-core/src/server/jones/ProviderEventOrigin.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "packages/provider-core/src/server/jones/ProviderEventOrigin.ts"
     },
     {
@@ -89,11 +90,11 @@
       "to": "packages/provider-core/src/server/jones/ProviderRuntimeBindingDiagnostics.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/provider/claudeQueryExitObserver.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "apps/server/src/jones/provider/claudeQueryExitObserver.ts"
     },
     {

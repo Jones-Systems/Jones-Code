@@ -1,7 +1,8 @@
-import type { ContextMenuItem, ContextMenuSource, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ContextMenuItem, ContextMenuSource } from "@t3tools/contracts/ipc";
 import { msg } from "gt-react";
 
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
 import { reclaimPopoutForActiveGutter } from "./focusGutterPopoutBridge";
 import { usePopoutSlotStore } from "./popoutSlotStore";
@@ -72,14 +73,16 @@ export function showThreadContextMenu<T extends string>(
       items: readonly ContextMenuItem<U>[],
       position?: { x: number; y: number },
       source?: ContextMenuSource,
+      options?: { minWidth: number },
     ) => Promise<U | null>;
   },
   threadRef: ScopedThreadRef,
   items: ReadonlyArray<ContextMenuItem<T>>,
   position: { x: number; y: number },
   source: ContextMenuSource,
+  options?: { minWidth: number },
 ): Promise<T | ThreadPopoutMenuId | null> {
-  return contextMenu.show(withThreadPopoutMenu(items, threadRef), position, source);
+  return contextMenu.show(withThreadPopoutMenu(items, threadRef), position, source, options);
 }
 
 /** Runs the chosen gutter action; opening in the other gutter moves the thread there. */

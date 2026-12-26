@@ -1,4 +1,4 @@
-import { ServerSelfUpdateError } from "@t3tools/contracts";
+import { ServerSelfUpdateError } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -141,6 +141,12 @@ export class UpdateAdmissionFence extends Context.Service<
     readonly nativeUse: Effect.Effect<NativeAdmissionUse, UpdateAdmissionRefused, Scope.Scope>;
     /** A PTY launch or write that withdraws an automatic update while its quiet check is pending. */
     readonly terminalUse: Effect.Effect<void, UpdateAdmissionRefused, Scope.Scope>;
+    readonly activeCloneCount: Effect.Effect<number>;
+    /**
+     * Held for as long as a repository is cloned, which can take hours. The next server knows
+     * nothing of a clone cut by a restart, so an automatic update waits for it to end.
+     */
+    readonly cloneUse: Effect.Effect<void, UpdateAdmissionRefused, Scope.Scope>;
     readonly withLauncherHandoff: <A, E, R>(
       handoff: Effect.Effect<A, E, R>,
       isKnownRejection: (error: E) => boolean,
@@ -156,6 +162,7 @@ export const make = Effect.gen(function* () {
   const sinks = yield* Ref.make(0);
   let tickets = 0;
   let terminalUses = 0;
+  let clones = 0;
   let providerUpdates = 0;
   let nativeEpoch = 0;
   const uses = new Set<{ epoch: number; invalidated: Deferred.Deferred<void> }>();
@@ -251,6 +258,15 @@ export const make = Effect.gen(function* () {
         terminalUses--;
       }),
   );
+  const cloneUse = Effect.acquireRelease(
+    admitWork(() => {
+      clones++;
+    }),
+    () =>
+      Effect.sync(() => {
+        clones--;
+      }),
+  );
   const isOpen = Ref.get(state).pipe(Effect.map((current) => current.phase === "open"));
   const providerUpdateUse = Effect.acquireRelease(
     Ref.modify(state, (current) => {
@@ -300,7 +316,7 @@ export const make = Effect.gen(function* () {
           phase: "raised",
           ticket,
           mode,
-          tripped: mode === "automatic" && terminalUses > 0,
+          tripped: mode === "automatic" && (terminalUses > 0 || clones > 0),
           refused: false,
         },
       ];
@@ -412,6 +428,8 @@ export const make = Effect.gen(function* () {
     raise,
     nativeUse,
     terminalUse,
+    activeCloneCount: Effect.sync(() => clones),
+    cloneUse,
     withLauncherHandoff,
   });
 });

@@ -6,14 +6,15 @@ import {
   supportsLinkedThreads,
   unionLinkedThreads,
 } from "@t3tools/client-runtime/jones/linked-threads";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   LinkedThreadLink,
   LinkedThreadsListResult,
   LinkThreadsInput,
   ThreadEndpointRef,
 } from "@t3tools/contracts/jones/linkedThreads";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { useContext, useEffect } from "react";

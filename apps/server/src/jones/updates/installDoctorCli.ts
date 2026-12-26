@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { readInstallPlanDocument } from "@t3tools/shared/jones/installPlanStore";
 import { readPrivateJson } from "@t3tools/shared/jones/privateJournal";
+import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
@@ -13,8 +14,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { Command, Flag } from "effect/cli";
-import { FetchHttpClient } from "effect/http";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -329,7 +331,8 @@ export const runInstallDoctor = Effect.fn("InstallDoctor.run")(function* (
     ),
   );
   const retention = yield* inspectRetention(python, helper, manifest);
-  return { report, helper, retention, findings: doctorFindings(report, retention) };
+  const now = yield* Clock.currentTimeMillis;
+  return { report, helper, retention, findings: doctorFindings(report, retention, now) };
 });
 
 export interface FleetDoctorInput {

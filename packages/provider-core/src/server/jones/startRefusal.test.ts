@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderDriverKind, ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts";
+import { ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 
 import { makeProviderFailure } from "../failure.ts";
@@ -9,6 +10,8 @@ import {
   CLAUDE_QUERY_BINDING_UNCONFIRMED_DETAIL,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
   classifyStartRefusal,
+  CodexPreDispatchError,
+  CodexAccountVerificationError,
   isTransientPrePromptStartRefusal,
 } from "./startRefusal.ts";
 
@@ -33,6 +36,47 @@ const outcomeUnknown = new ProviderControlOutcomeUnknown({
   providerSessionId: "provider-session:start-refusal",
   nativeThreadId: "native",
   operation: "retire",
+});
+
+it("formats only closed Codex pre-dispatch fields and ignores raw private diagnostics", () => {
+  const driver = ProviderDriverKind.make("codex");
+  const failure = (cause: unknown) =>
+    makeProviderFailure({
+      cause: new ProviderAdapter.ProviderAdapterTurnStartError({
+        driver,
+        threadId: ThreadId.make("t"),
+        providerThreadId: ProviderThreadId.make("p"),
+        runId: RunId.make("r"),
+        refusedBeforePrompt: true,
+        cause: {
+          _tag: "PromptNotApplied",
+          cause: new ProviderAdapter.ProviderAdapterProtocolError({
+            driver,
+            detail: "private-config",
+            payload: { email: "secret@example.invalid" },
+            cause,
+          }),
+        },
+      }),
+      class: "provider_error",
+    });
+  for (const error of [
+    new CodexPreDispatchError({ stage: "prior turn completion", reason: "deadline" }),
+    new CodexAccountVerificationError({ stage: "usage", reason: "timeout" }),
+  ]) {
+    const value = failure(error);
+    assert.include(value.message, error.stage);
+    assert.include(value.message, "prompt was not sent");
+    assert.notInclude(JSON.stringify(value), "private-config");
+    assert.notInclude(JSON.stringify(value), "secret@example.invalid");
+  }
+  const forged = failure({
+    _tag: "CodexPreDispatchError",
+    stage: "secret-path",
+    reason: "deadline",
+    message: "secret-email",
+  });
+  assert.notInclude(JSON.stringify(forged), "secret");
 });
 
 describe("classifyStartRefusal", () => {
@@ -123,6 +167,45 @@ describe("makeProviderFailure start refusals", () => {
       assert.isFalse(failure.retryable);
       assert.isFalse(isTransientPrePromptStartRefusal(cause));
     }
+  });
+
+  it("sends an Auto thread to its login only when the account itself was refused", () => {
+    const refusal = (reason: string, nativeOutcome = "retired") => {
+      const cause = startError(
+        {
+          _tag: "ClaudeAgentSdkQueryRunnerError",
+          method: "verifyAutoAccount",
+          cause: reason,
+          nativeOutcome,
+        },
+        true,
+      );
+      const { message, retryable } = makeProviderFailure({ cause, class: "provider_error" });
+      return { message, retryable, transient: isTransientPrePromptStartRefusal(cause) };
+    };
+    for (const [reason, says] of [
+      ["timeout", /too busy to confirm .* nobody needs to sign in\./],
+      ["busy", /still finishing earlier work .* nobody needs to sign in\./],
+      ["unanswered", /did not say which subscription .* if it keeps failing/],
+      ["record_unreadable", /account could not be read\. .* start a new thread on a specific/],
+      [CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL, /process ended .* nobody needs to sign in\./],
+    ] as const) {
+      const { message, retryable, transient } = refusal(reason);
+      assert.match(message, says);
+      assert.include(message, "The prompt was not sent.");
+      assert.isTrue(retryable);
+      // Only the short receiver check is worth a second start without asking.
+      assert.equal(transient, reason === "timeout");
+    }
+    assert.match(refusal("usage_access").message, /needs Usage access/);
+    // A new thread takes the account under the key it can prove now.
+    const lost = refusal("record_changed");
+    assert.match(lost.message, /not sent\. Start a new thread; nobody needs to sign in\.$/);
+    assert.isFalse(lost.retryable);
+    const refused = refusal("private-account@example.invalid");
+    assert.match(refused.message, /Check the selected login and try again\.$/);
+    assert.isNull(refused.retryable);
+    assert.isFalse(refusal("timeout", "unknown").transient);
   });
 
   it("replaces the generic start text with the refusal cause", () => {

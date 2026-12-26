@@ -45,11 +45,26 @@ function bundle(directory) {
   return `'use strict';\nconst builtinRequire=require;\nconst path=builtinRequire('node:path');\nconst factories={${factories},${bridgeFactory}};\nconst cache={};\nfunction load(id){if(id.startsWith('node:'))return builtinRequire(id);if(!factories[id])throw new Error('Unbundled module '+id);if(cache[id])return cache[id].exports;const m={exports:{}};cache[id]=m;const r=load;r.main=cache['./cli.cjs'];factories[id](m,m.exports,r,path.join(path.dirname(process.execPath),id),path.dirname(process.execPath));return m.exports;}\nload('./cli.cjs');\n`;
 }
 
+// The single executable embeds the building Node runtime, so the build floor
+// is the shipped runtime's floor. Node 26 before 26.15.1 is affected by
+// CVE-2026-143945.
+function assertBuildNode(version) {
+  const parsed = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (!parsed)
+    throw new Error(`Unrecognized Node version ${version}; cannot verify the build floor`);
+  const [major, minor, patch] = parsed.slice(1).map(Number);
+  if (major < 26)
+    throw new Error("Standalone packaging requires Node 26 or newer with --build-sea");
+  if (major === 26 && (minor < 15 || (minor === 15 && patch < 1)))
+    throw new Error(
+      `Standalone packaging requires Node 26.15.1 or newer (CVE-2026-143945); found ${version}`,
+    );
+}
+
 function main(argv) {
   if (argv.length !== 1 || !path.isAbsolute(argv[0]))
     throw new Error("usage: node build.cjs /absolute/output-binary");
-  if (Number(process.versions.node.split(".")[0]) < 26)
-    throw new Error("Standalone packaging requires Node 26 or newer with --build-sea");
+  assertBuildNode(process.versions.node);
   const runtime = readHostProcess();
   const output = argv[0];
   if (fs.existsSync(output)) throw new Error("Output already exists; choose a new artifact path");
@@ -99,4 +114,4 @@ if (require.main === module) {
     process.exitCode = 1;
   }
 }
-module.exports = { bundleHostProcess, bundle, main };
+module.exports = { assertBuildNode, bundleHostProcess, bundle, main };

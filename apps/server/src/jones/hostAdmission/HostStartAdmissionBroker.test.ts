@@ -1,3 +1,4 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -7,25 +8,32 @@ import {
   ProviderTurnId,
   RunId,
   ThreadId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { HostSystemProbes } from "../../resourceTelemetry/HostResources.ts";
+import * as NativeTelemetryClient from "../../resourceTelemetry/NativeTelemetryClient.ts";
+import * as HostLoad from "./HostLoad.ts";
 import {
   HOST_ADMISSION_BATCH_COOLDOWN_MS,
   HOST_ADMISSION_LAPTOP_BATCH_CAP,
@@ -40,6 +48,7 @@ import {
   layerWithOptions,
   parseMacosVmStat,
   resolveHostAdmissionPolicy,
+  type HostStartAdmissionBrokerService,
 } from "./HostStartAdmissionBroker.ts";
 
 const makeRunRequest = (
@@ -62,6 +71,9 @@ describe("HostStartAdmissionBroker policy and macOS vm_stat helpers", () => {
       swapWindowMs: HOST_ADMISSION_MACOS_SWAP_WINDOW_MS,
       swapThresholdMiBPerSec: HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC,
       swapRecheckMs: HOST_ADMISSION_MACOS_SWAP_RECHECK_MS,
+      loadHoldMode: "enforce",
+      loadSlowPercent: 80,
+      loadHoldPercent: 100,
     });
     assert.deepEqual(resolveHostAdmissionPolicy({ os: "darwin", machineKind: "mac-mini" }), {
       profile: "macos_mini",
@@ -71,6 +83,9 @@ describe("HostStartAdmissionBroker policy and macOS vm_stat helpers", () => {
       swapWindowMs: HOST_ADMISSION_MACOS_SWAP_WINDOW_MS,
       swapThresholdMiBPerSec: HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC,
       swapRecheckMs: HOST_ADMISSION_MACOS_SWAP_RECHECK_MS,
+      loadHoldMode: "enforce",
+      loadSlowPercent: 150,
+      loadHoldPercent: 200,
     });
     assert.deepEqual(resolveHostAdmissionPolicy({ os: "linux", machineKind: "cloud" }), {
       profile: "linux",
@@ -80,6 +95,9 @@ describe("HostStartAdmissionBroker policy and macOS vm_stat helpers", () => {
       swapWindowMs: HOST_ADMISSION_MACOS_SWAP_WINDOW_MS,
       swapThresholdMiBPerSec: HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC,
       swapRecheckMs: HOST_ADMISSION_MACOS_SWAP_RECHECK_MS,
+      loadHoldMode: "enforce",
+      loadSlowPercent: 150,
+      loadHoldPercent: 200,
     });
     assert.equal(
       resolveHostAdmissionPolicy({ os: "linux", profileOverride: "laptop" }).batchCap,
@@ -343,6 +361,36 @@ describe("HostStartAdmissionBroker batching, cooldown, and swap hold", () => {
       ),
   );
 
+  it.effect(
+    "wakes a pre-admitted waiter on release without double charging or waiting for the clock",
+    () =>
+      Effect.gen(function* () {
+        const broker = yield* HostStartAdmissionBroker;
+        const first = yield* broker.tryAdmit({ ...makeRunRequest(1), trackInFlight: true });
+        if (!first.admitted) return assert.fail("Expected a worker slot");
+        const second = makeRunRequest(2);
+        assert.isTrue((yield* broker.tryAdmit(second)).admitted);
+        const waiter = yield* broker
+          .awaitAdmit({
+            ...second,
+            maxConcurrentWorkerStarts: 1,
+            trackInFlight: true,
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        assert.equal((yield* broker.snapshot)?.holdReason, "reserved_capacity");
+        yield* first.release;
+        const release = yield* Fiber.join(waiter);
+        const after = yield* broker.snapshot;
+        assert.equal(after?.activeStarts, 1);
+        assert.equal(after?.batchUsed, 2);
+        assert.equal(after?.queueDepth, 0);
+        assert.equal(after?.state, "open");
+        yield* release;
+      }).pipe(
+        Effect.provide(layerWithOptions({ policy: resolveHostAdmissionPolicy({ os: "linux" }) })),
+      ),
+  );
+
   it.effect("removes cancelled/interrupted awaits from the held queue immediately", () =>
     Effect.gen(function* () {
       const broker = yield* HostStartAdmissionBroker;
@@ -401,6 +449,178 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       providerTurnId: ProviderTurnId.make(`turn:${id}`),
     },
   });
+
+  const capacityFixture = Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const broker = yield* HostStartAdmissionBroker;
+    const started: string[] = [];
+    const holder = yield* broker.tryAdmit({
+      ...makeRunRequest(0),
+      trackInFlight: true,
+      maxConcurrentWorkerStarts: 1,
+    });
+    if (!holder.admitted) return assert.fail("Expected an available worker slot");
+    const makeWorker = (beforeDefer = Effect.void) =>
+      EffectWorker.OrchestrationEffectWorkerV2.pipe(
+        Effect.provide(
+          EffectWorker.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(EffectOutbox.EffectOutboxV2, {
+                  ...outbox,
+                  deferForAdmission: (input) =>
+                    beforeDefer.pipe(Effect.andThen(outbox.deferForAdmission!(input))),
+                }),
+                Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
+                  execute: (effect) =>
+                    Effect.sync(() => {
+                      started.push(effect.id);
+                    }),
+                }),
+                Layer.succeed(HostStartAdmissionBroker, broker),
+              ),
+            ),
+          ),
+        ),
+      );
+    return { outbox, broker, started, release: holder.release, makeWorker };
+  });
+  const capacityLayer = Layer.mergeAll(
+    layerOutbox,
+    layerWithOptions({ policy: resolveHostAdmissionPolicy({ os: "linux" }) }),
+  ).pipe(Layer.provideMerge(TestClock.layer()));
+  const limits = { maxConcurrentWorkerStarts: 1 };
+
+  it.effect("keeps capacity holds quiet across probes and resumes in queue order at release", () =>
+    Effect.gen(function* () {
+      const { outbox, broker, started, release, makeWorker } = yield* capacityFixture;
+      const worker = yield* makeWorker();
+      yield* outbox.enqueue([pendingStart("a"), pendingStart("b")]);
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.isTrue(yield* worker.runOnce(limits));
+      const pending = Option.getOrThrow(yield* outbox.get("a"));
+      assert.equal(pending.attemptCount, 0);
+      const sql = yield* SqlClient.SqlClient;
+      const changes = sql<{ readonly count: number }>`SELECT total_changes() AS count`.pipe(
+        Effect.map((rows) => rows[0]!.count),
+      );
+      const before = yield* changes;
+      for (let tick = 0; tick < 20; tick++) {
+        yield* TestClock.adjust("250 millis");
+        assert.isFalse(yield* worker.runActionOnce(limits));
+        assert.isFalse(yield* worker.runOnce(limits));
+      }
+      assert.equal(yield* changes, before);
+      assert.deepEqual(Option.getOrThrow(yield* outbox.get("a")), pending);
+      const deadline = Option.getOrThrow(yield* worker.nextClaimableAt());
+      assert.isAbove(DateTime.toEpochMillis(deadline), 5_000);
+      assert.isAtMost(DateTime.toEpochMillis(deadline), 30_000);
+      yield* release;
+      yield* worker.awaitWork("turns");
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.deepEqual(started, ["a", "b"]);
+      assert.equal((yield* broker.snapshot)?.activeStarts, 0);
+    }).pipe(Effect.provide(capacityLayer)),
+  );
+
+  it.effect("recovers at the scheduled deadline if another lane consumes the release wake", () =>
+    Effect.gen(function* () {
+      const { outbox, started, release, makeWorker } = yield* capacityFixture;
+      const worker = yield* makeWorker();
+      yield* outbox.enqueue([pendingStart("missed")]);
+      assert.isTrue(yield* worker.runOnce(limits));
+      const deadline = Option.getOrThrow(yield* worker.nextClaimableAt());
+      assert.equal(DateTime.toEpochMillis(deadline), 30_000);
+      const sleeping = yield* Deferred.make<void>();
+      yield* EffectWorker.runDaemonWithOptions({
+        concurrency: 1,
+        livenessPollIntervalMs: 60_000,
+      }).pipe(
+        Effect.provideService(EffectWorker.OrchestrationEffectWorkerV2, {
+          ...worker,
+          // Jones: upstream lanes each await their own wake; only the turns lane holds the start.
+          awaitWork: (lane) =>
+            lane === "turns"
+              ? Deferred.succeed(sleeping, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.never,
+        }),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(sleeping);
+      yield* release;
+      yield* outbox.awaitAvailable("turns");
+      yield* TestClock.adjust("29999 millis");
+      assert.deepEqual(started, []);
+      yield* TestClock.adjust("1 millis");
+      assert.deepEqual(started, ["missed"]);
+    }).pipe(Effect.provide(capacityLayer)),
+  );
+
+  it.effect("does not lose a release between the admission decision and the pending write", () =>
+    Effect.gen(function* () {
+      const { outbox, started, release, makeWorker } = yield* capacityFixture;
+      // Simulate a different lane taking the wake before deferForAdmission has committed.
+      const worker = yield* makeWorker(
+        release.pipe(Effect.andThen(outbox.awaitAvailable("turns"))),
+      );
+      yield* outbox.enqueue([pendingStart("gap")]);
+      assert.isTrue(yield* worker.runOnce(limits));
+      yield* worker.awaitWork("turns");
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.deepEqual(started, ["gap"]);
+      assert.equal(Option.getOrThrow(yield* outbox.get("gap")).attemptCount, 1);
+    }).pipe(Effect.provide(capacityLayer)),
+  );
+
+  it.effect(
+    "rechecks at the safety deadline without spending retries and forgets cancelled starts",
+    () =>
+      Effect.gen(function* () {
+        const { outbox, broker, started, release, makeWorker } = yield* capacityFixture;
+        const worker = yield* makeWorker();
+        const start = pendingStart("cancel");
+        yield* outbox.enqueue([start]);
+        assert.isTrue(yield* worker.runOnce(limits));
+        const held = Option.getOrThrow(yield* outbox.get(start.id));
+        assert.equal(held.availableAt, held.createdAt);
+        yield* TestClock.adjust("30 seconds");
+        assert.isTrue(yield* worker.runOnce(limits));
+        assert.isFalse(yield* worker.runOnce(limits));
+        assert.equal(Option.getOrThrow(yield* outbox.get(start.id)).attemptCount, 0);
+        const cancelled = yield* outbox.cancelUnsettled({
+          threadId: start.threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "stopped",
+        });
+        yield* outbox.signalCancellations(cancelled);
+        assert.equal((yield* broker.snapshot)?.queueDepth, 0);
+        assert.isTrue(Option.isNone(yield* worker.nextClaimableAt()));
+        yield* release;
+        assert.isFalse(yield* worker.runOnce(limits));
+        assert.deepEqual(started, []);
+      }).pipe(Effect.provide(capacityLayer)),
+  );
+
+  it.effect("leaves process-bound starts under normal recovery after losing the local queue", () =>
+    Effect.gen(function* () {
+      const { outbox, makeWorker } = yield* capacityFixture;
+      const worker = yield* makeWorker();
+      yield* outbox.enqueue([pendingStart("recovery")]);
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.isFalse(yield* worker.runOnce(limits));
+
+      // Reopen just the outbox over the same database, with no in-memory hold or release signal.
+      const reopened = yield* EffectOutbox.EffectOutboxV2.pipe(
+        Effect.provide(Layer.fresh(EffectOutbox.layer)),
+      );
+      const next = Option.getOrThrow(yield* reopened.nextClaimableAt());
+      assert.equal(DateTime.toEpochMillis(next), DateTime.toEpochMillis(yield* DateTime.now));
+      assert.deepEqual(yield* reopened.reconcileAfterProcessLoss, { cancelled: 1, requeued: 0 });
+      assert.isTrue(Option.isNone(yield* reopened.claimNext({ workerId: "replacement" })));
+      assert.equal(Option.getOrThrow(yield* reopened.get("recovery")).status, "cancelled");
+    }).pipe(Effect.provide(capacityLayer)),
+  );
 
   it.effect(
     "defers held worker starts without burning attempts and keeps Stop + owner input unstarved",
@@ -488,7 +708,7 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
         const ownerStart = pendingStart("owner-input", ownerThread);
         const stopEffect = pendingStop("stop-control");
         yield* outbox.enqueue([ownerStart, stopEffect]);
-        yield* outbox.notifyAvailable(2);
+        yield* outbox.notifyAvailable(["control", "turns"]);
 
         const priorityStarted = [yield* Queue.take(started), yield* Queue.take(started)].toSorted();
         assert.deepEqual(priorityStarted, ["owner-input", "stop-control"]);
@@ -498,7 +718,7 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
         yield* Deferred.succeed(gate("stop-control"), undefined);
         for (const id of firstTwo) yield* Deferred.succeed(gate(id), undefined);
 
-        yield* TestClock.adjust("300 millis");
+        // Neither the capacity fallback nor the daemon liveness timer should be needed.
         const nextTwo = [yield* Queue.take(started), yield* Queue.take(started)];
         assert.equal(nextTwo.length, 2);
         for (const id of nextTwo) yield* Deferred.succeed(gate(id), undefined);
@@ -600,6 +820,29 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       });
     }),
   );
+
+  it.effect("treats only a delegated thread's first turn as a new worker", () =>
+    Effect.gen(function* () {
+      const classify = (
+        ordinal: number,
+        type: "provider-turn.start" | "provider-turn.restart" = "provider-turn.start",
+      ) =>
+        classifyStartEffect(
+          {
+            ...pendingStart("classify"),
+            request: { type, runId: RunId.make("run:child") },
+          } as unknown as EffectOutbox.OrchestrationEffectV2,
+          {
+            findThread: () => Effect.succeed({ createdBy: "agent" }),
+            getRun: (_threadId: ThreadId, id: RunId) =>
+              Effect.succeed({ id, ordinal, delegatedTaskId: "node:task" }),
+          } as unknown as ProjectionStore.ProjectionStoreV2["Service"],
+        );
+      assert.notProperty(yield* classify(1), "continuesWork");
+      assert.propertyVal(yield* classify(2), "continuesWork", true);
+      assert.propertyVal(yield* classify(1, "provider-turn.restart"), "continuesWork", true);
+    }),
+  );
 });
 
 describe("HostStartAdmissionBroker scheduled wakes", () => {
@@ -665,7 +908,14 @@ describe("HostStartAdmissionBroker scheduled wakes", () => {
         maxConcurrentWorkerStarts: 1,
       });
       assert.isFalse(second.admitted);
-      if (!second.admitted) assert.equal(second.status.reason, "reserved_capacity");
+      if (!second.admitted) {
+        assert.equal(second.status.reason, "reserved_capacity");
+        const snapshot = yield* broker.snapshot;
+        assert.equal(snapshot?.state, "held");
+        assert.equal(snapshot?.holdReason, second.status.reason);
+        assert.equal(snapshot?.nextEligibleAt, second.status.nextEligibleAt);
+        assert.equal(snapshot?.queueDepth, 1);
+      }
 
       const wake = yield* broker.tryAdmit({
         ...makeRunRequest(3, "scheduled_wake"),
@@ -676,6 +926,10 @@ describe("HostStartAdmissionBroker scheduled wakes", () => {
       assert.equal((yield* broker.snapshot)!.activeStarts, 2);
       if (wake.admitted) yield* wake.release;
       assert.equal((yield* broker.snapshot)!.activeStarts, 1);
+      assert.equal((yield* broker.snapshot)?.holdReason, "reserved_capacity");
+      if (worker.admitted) yield* worker.release;
+      assert.equal((yield* broker.snapshot)?.state, "open");
+      assert.isUndefined(yield* broker.getHoldStatus(makeRunRequest(2)));
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -736,6 +990,287 @@ describe("HostStartAdmissionBroker scheduled wakes", () => {
       ),
     );
   });
+});
+
+describe("HostStartAdmissionBroker load hold", () => {
+  /** 16 CPUs, so 24 is 150%, 32 is 200% and 40 is 250%. */
+  const loadSample = (load1: number, cpuPercent: number | null = 40, ioPercent = 0) => ({
+    logicalCpus: 16,
+    load1,
+    congestion: { kind: "pressure" as const, cpuPercent, ioPercent },
+  });
+  const withLoad = <A, E>(
+    initial: HostLoad.HostLoadSample | null,
+    body: (
+      broker: HostStartAdmissionBrokerService,
+      setLoad: (sample: HostLoad.HostLoadSample | null) => Effect.Effect<void>,
+    ) => Effect.Effect<A, E>,
+    policy = resolveHostAdmissionPolicy({ os: "linux" }),
+  ) =>
+    Effect.gen(function* () {
+      const load = yield* Ref.make(initial);
+      return yield* Effect.flatMap(HostStartAdmissionBroker, (broker) =>
+        body(broker, (sample) => Ref.set(load, sample)),
+      ).pipe(
+        Effect.provide(
+          layerWithOptions({
+            policy,
+            sampleHostLoad: Ref.get(load),
+            sampleSwapMiBPerSec: Effect.succeed(0),
+          }),
+        ),
+      );
+    });
+
+  it.effect("holds only new agents from 200%, says why, and resumes at 150%", () =>
+    withLoad(loadSample(32), (broker, setLoad) =>
+      Effect.gen(function* () {
+        const held = yield* broker.tryAdmit(makeRunRequest(1));
+        assert.isFalse(held.admitted);
+        if (!held.admitted) {
+          // Released clients reject an unknown reason, so the wire keeps a known one.
+          assert.equal(held.status.reason, "batch_cooldown");
+          assert.deepEqual(held.status.hostLoad, {
+            mode: "enforce",
+            held: true,
+            slowPercent: 150,
+            holdPercent: 200,
+            loadPercent: 200,
+            logicalCpus: 16,
+            cpuPressurePercent: 40,
+            ioPressurePercent: 0,
+          });
+          assert.include(held.status.detail, "200% of 16 CPUs");
+          assert.include(held.status.detail, held.status.nextEligibleAt);
+        }
+        const snapshot = yield* broker.snapshot;
+        assert.equal(snapshot?.state, "held");
+        assert.isTrue(snapshot?.hostLoad?.held);
+        assert.equal(snapshot?.queueDepth, 1);
+
+        for (const lane of ["owner_input", "control", "scheduled_wake"] as const) {
+          assert.isTrue((yield* broker.tryAdmit(makeRunRequest(50, lane))).admitted);
+        }
+        assert.isTrue(
+          (yield* broker.tryAdmit({ ...makeRunRequest(51), continuesWork: true })).admitted,
+        );
+
+        // Below 200% but above 150%: still held, however long it lasts. Its status keeps up.
+        yield* setLoad(loadSample(25));
+        for (let minute = 0; minute < 30; minute++) {
+          yield* TestClock.adjust("30 seconds");
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+        }
+        yield* setLoad(loadSample(28));
+        yield* TestClock.adjust("5 seconds");
+        const status = yield* broker.getHoldStatus(makeRunRequest(1));
+        assert.equal(status?.hostLoad?.loadPercent, 175);
+
+        yield* setLoad(loadSample(24));
+        const waiter = yield* broker
+          .awaitAdmit(makeRunRequest(1))
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("15 seconds");
+        yield* yield* Fiber.join(waiter);
+        assert.equal((yield* broker.snapshot)?.queueDepth, 0);
+      }),
+    ),
+  );
+
+  it.effect("holds from 100% on a laptop while its CPUs are busy, and slows from 80%", () => {
+    const mac = (load1: number, cpuPercent: number | null) => ({
+      logicalCpus: 10,
+      load1,
+      congestion: { kind: "cpu_busy" as const, cpuPercent },
+    });
+    return withLoad(
+      mac(10, 95),
+      (broker, setLoad) =>
+        Effect.gen(function* () {
+          const held = yield* broker.tryAdmit(makeRunRequest(1));
+          assert.isFalse(held.admitted);
+          if (!held.admitted) assert.equal(held.status.hostLoad?.cpuBusyPercent, 95);
+
+          // Load from swapping, with idle CPUs, is not CPU demand.
+          yield* setLoad(mac(12, 15));
+          yield* TestClock.adjust("10 seconds");
+          assert.isTrue((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+
+          yield* setLoad(mac(8, 95));
+          yield* TestClock.adjust("70 seconds");
+          assert.isTrue((yield* broker.tryAdmit(makeRunRequest(2))).admitted);
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(3))).admitted);
+        }),
+      resolveHostAdmissionPolicy({ os: "darwin", machineKind: "laptop" }),
+    );
+  });
+
+  it.effect("starts one agent every 15 seconds between the slow and hold lines, in order", () =>
+    withLoad(loadSample(25), (broker) =>
+      Effect.gen(function* () {
+        const order: Array<number> = [];
+        const waiters = [];
+        for (let i = 1; i <= 4; i++) {
+          waiters.push(
+            yield* broker.awaitAdmit(makeRunRequest(i)).pipe(
+              Effect.tap(() => Effect.sync(() => order.push(i))),
+              Effect.forkChild({ startImmediately: true }),
+            ),
+          );
+        }
+        assert.deepEqual(order, [1]);
+        yield* TestClock.adjust("14 seconds");
+        assert.deepEqual(order, [1]);
+        yield* TestClock.adjust("1 second");
+        assert.deepEqual(order, [1, 2]);
+        // A newcomer cannot take the turn of an agent that waited longer.
+        const newcomer = yield* broker.tryAdmit(makeRunRequest(9));
+        assert.isFalse(newcomer.admitted);
+        if (!newcomer.admitted) assert.include(newcomer.status.detail, "at most one every 15s");
+        yield* TestClock.adjust("60 seconds");
+        assert.deepEqual(order, [1, 2, 3, 4]);
+        yield* Effect.forEach(waiters, Fiber.join, { discard: true });
+      }),
+    ),
+  );
+
+  it.effect("releases a queue one agent every 15 seconds, and stops when the load returns", () =>
+    withLoad(loadSample(32), (broker, setLoad) =>
+      Effect.gen(function* () {
+        const attempt = Effect.fnUntraced(function* (ids: ReadonlyArray<number>) {
+          const admitted: Array<number> = [];
+          for (const id of ids) {
+            const decision = yield* broker.tryAdmit(makeRunRequest(id));
+            if (decision.admitted && !decision.alreadyAdmitted) admitted.push(id);
+          }
+          return admitted;
+        });
+        const all = Array.from({ length: 30 }, (_, index) => index + 1);
+        assert.deepEqual(yield* attempt(all), []);
+
+        // Even a quiet host releases one at a time, longest wait first. Asking last first changes nothing.
+        yield* setLoad(loadSample(2));
+        yield* TestClock.adjust("30 seconds");
+        assert.deepEqual(yield* attempt([99, ...all.toReversed()]), [1]);
+        const held = yield* broker.tryAdmit(makeRunRequest(30));
+        if (!held.admitted) assert.include(held.status.detail, "at most one every 15s");
+        yield* TestClock.adjust("10 seconds");
+        assert.deepEqual(yield* attempt(all), []);
+        yield* TestClock.adjust("5 seconds");
+        assert.deepEqual(yield* attempt(all), [2]);
+
+        // Those two turned out heavy: the full hold returns instead of releasing more.
+        yield* setLoad(loadSample(34));
+        yield* TestClock.adjust("30 seconds");
+        assert.deepEqual(yield* attempt(all), []);
+        assert.include((yield* broker.snapshot)?.detail ?? "", "overloaded");
+      }),
+    ),
+  );
+
+  it.effect("holds on a Mac until memory pressure has been normal for 60 seconds", () => {
+    const mac = (memoryLevel: number | null) => ({
+      logicalCpus: 10,
+      load1: 2,
+      congestion: { kind: "cpu_busy" as const, cpuPercent: 20 },
+      memoryLevel,
+    });
+    return withLoad(
+      mac(2),
+      (broker, setLoad) =>
+        Effect.gen(function* () {
+          const held = yield* broker.tryAdmit(makeRunRequest(1));
+          assert.isFalse(held.admitted);
+          if (!held.admitted) {
+            assert.isTrue(held.status.hostLoad?.memoryHeld);
+            assert.equal(held.status.hostLoad?.memoryPressureLevel, 2);
+            assert.include(held.status.detail, "memory pressure");
+          }
+
+          // Normal, then critical again: the 60 seconds start over. A failed read ends nothing early.
+          yield* setLoad(mac(1));
+          yield* TestClock.adjust("50 seconds");
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+          yield* setLoad(mac(4));
+          yield* TestClock.adjust("5 seconds");
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+          yield* setLoad(mac(null));
+          yield* TestClock.adjust("55 seconds");
+          assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+          yield* TestClock.adjust("5 seconds");
+          assert.isTrue((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+        }),
+      resolveHostAdmissionPolicy({ os: "darwin", machineKind: "mac-mini" }),
+    );
+  });
+
+  it.effect("starts work when load is unreadable", () =>
+    withLoad(null, (broker) =>
+      Effect.gen(function* () {
+        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+        assert.isNull((yield* broker.snapshot)?.hostLoad?.loadPercent);
+      }),
+    ),
+  );
+
+  it.effect("only logs in record mode, and reads no load when off", () => {
+    const messages: Array<string> = [];
+    const logger = Logger.make<unknown, void>(({ message }) => {
+      messages.push(String(Array.isArray(message) ? message[0] : message));
+    });
+    const wouldHold = () =>
+      messages.filter((message) => message === "host-start-admission.load-would-hold").length;
+    return withLoad(loadSample(40), (broker) =>
+      Effect.gen(function* () {
+        const waiter = yield* broker
+          .awaitAdmit(makeRunRequest(1))
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        assert.equal(wouldHold(), 0);
+
+        // The change wakes the held agent at once.
+        const record = yield* broker.setMode({
+          mode: "custom",
+          custom: { loadHoldMode: "record" },
+        });
+        assert.equal(record.state, "open");
+        assert.isFalse(record.hostLoad?.held);
+        assert.equal(record.hostLoad?.loadPercent, 250);
+        yield* yield* Fiber.join(waiter);
+        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(2))).admitted);
+        assert.equal(wouldHold(), 2);
+
+        const off = yield* broker.setMode({ mode: "custom", custom: { loadHoldMode: "off" } });
+        assert.isNull(off.hostLoad?.loadPercent);
+        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(3))).admitted);
+        assert.equal(wouldHold(), 2);
+      }),
+    ).pipe(Effect.provide(Logger.layer([logger])));
+  });
+
+  it.effect("judges waiting agents by new limits at once, and refuses a slow line above hold", () =>
+    withLoad(loadSample(33), (broker) =>
+      Effect.gen(function* () {
+        const waiter = yield* broker
+          .awaitAdmit(makeRunRequest(1))
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        const raised = yield* broker.setMode({ mode: "custom", custom: { loadHoldPercent: 240 } });
+        assert.equal(raised.hostLoad?.holdPercent, 240);
+        yield* yield* Fiber.join(waiter);
+
+        const lowered = yield* broker.setMode({ mode: "custom", custom: { loadHoldPercent: 120 } });
+        assert.equal(lowered.hostLoad?.slowPercent, 120);
+
+        for (const custom of [
+          { loadHoldPercent: 20 },
+          { loadSlowPercent: 210 },
+          { loadSlowPercent: 130, loadHoldPercent: 120 },
+        ]) {
+          const error = yield* broker.setMode({ mode: "custom", custom }).pipe(Effect.flip);
+          assert.equal(error._tag, "HostStartAdmissionConfigError");
+        }
+      }),
+    ),
+  );
 });
 
 describe("HostStartAdmissionBroker live mode switching", () => {
@@ -837,4 +1372,193 @@ describe("HostStartAdmissionBroker live mode switching", () => {
         ),
       ),
   );
+});
+
+describe("HostStartAdmissionBroker swap sampler", () => {
+  it.effect("keeps sampling after a sample inherits an interrupt, until shutdown", () =>
+    Effect.gen(function* () {
+      let samples = 0;
+      const brokerLayer = layerWithOptions({
+        policy: resolveHostAdmissionPolicy({ os: "darwin", machineKind: "mac-mini" }),
+        sampleSwapMiBPerSec: Effect.suspend(() =>
+          ++samples === 1
+            ? Effect.interrupt
+            : Effect.succeed(HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC * 2),
+        ),
+        swapSampleIntervalMs: 5_000,
+      });
+      yield* Effect.gen(function* () {
+        const broker = yield* HostStartAdmissionBroker;
+        yield* TestClock.adjust("0 millis");
+        assert.equal(samples, 1);
+        yield* TestClock.adjust("5 seconds");
+        assert.equal(samples, 2);
+        assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1))).admitted);
+      }).pipe(Effect.provide(brokerLayer));
+      const stopped = samples;
+      yield* TestClock.adjust("10 minutes");
+      assert.equal(samples, stopped);
+    }),
+  );
+});
+
+describe("HostLoad", () => {
+  const shared = { loadSlowPercent: 150, loadHoldPercent: 200 };
+
+  const sample = (percent: number, congestion: HostLoad.CongestionEvidence) => ({
+    logicalCpus: 16,
+    load1: (percent * 16) / 100,
+    congestion,
+  });
+  const pressure = (
+    cpuPercent: number | null,
+    ioPercent: number | null,
+  ): HostLoad.CongestionEvidence => ({
+    kind: "pressure",
+    cpuPercent,
+    ioPercent,
+  });
+
+  describe("loadBand", () => {
+    const band = (
+      percent: number,
+      evidence: HostLoad.CongestionEvidence,
+      previous: HostLoad.LoadBand = "open",
+    ) => HostLoad.loadBand(sample(percent, evidence), previous, shared);
+
+    it("slows from the slow line, holds at the hold line, and resumes at the slow line", () => {
+      const busy = pressure(40, 0);
+      assert.equal(band(149, busy), "open");
+      assert.equal(band(150, busy), "slow");
+      assert.equal(band(199, busy), "slow");
+      assert.equal(band(200, busy), "held");
+      assert.equal(band(151, busy, "held"), "held");
+      assert.equal(band(150, busy, "held"), "slow");
+    });
+
+    it("accepts either CPU or disk pressure as congestion", () => {
+      assert.equal(band(220, pressure(5, 60)), "held");
+      assert.equal(band(220, pressure(60, 5)), "held");
+      assert.equal(band(220, pressure(5, 5)), "open");
+      // A hold ends only once both are clearly back down.
+      assert.equal(band(220, pressure(5, 15), "held"), "held");
+      assert.equal(band(220, pressure(5, 5), "held"), "open");
+    });
+
+    it("holds from 250% whatever the evidence says", () => {
+      assert.equal(band(249, pressure(0, 0)), "open");
+      assert.equal(band(250, pressure(0, 0)), "held");
+      assert.equal(band(250, { kind: "cpu_busy", cpuPercent: 0 }), "held");
+    });
+
+    it("does not hold agents for a CI burst until 250%", () => {
+      const agents = (cpuPercent: number) => ({ kind: "agents_pressure" as const, cpuPercent });
+      assert.equal(band(249, agents(5)), "open");
+      assert.equal(band(200, agents(40)), "held");
+      assert.equal(band(250, agents(0)), "held");
+    });
+
+    it("does not read missing evidence as calm", () => {
+      assert.equal(band(200, pressure(null, null)), "held");
+      assert.equal(band(200, pressure(5, null)), "held");
+      assert.equal(band(200, pressure(null, 5)), "held");
+      assert.equal(band(200, { kind: "cpu_busy", cpuPercent: null }), "held");
+      assert.equal(band(149, pressure(null, null)), "open");
+    });
+  });
+
+  describe("hasRoomForStart", () => {
+    it("lets one start through on a tiny host, then waits for its load to show", () => {
+      const room = (recentStartAgesMs: ReadonlyArray<number>) =>
+        HostLoad.hasRoomForStart({
+          sample: { logicalCpus: 1, load1: 0.5, congestion: pressure(40, 0) },
+          band: "open",
+          limits: { loadSlowPercent: 80, loadHoldPercent: 100 },
+          recentStartAgesMs,
+          ahead: 0,
+          waiting: false,
+        });
+      assert.isTrue(room([]));
+      assert.isFalse(room([0]));
+      assert.isTrue(room([60_000]));
+    });
+
+    it("keeps starts below the 250% ceiling when nothing is congested", () => {
+      const room = (percent: number) =>
+        HostLoad.hasRoomForStart({
+          sample: sample(percent, pressure(0, 0)),
+          band: "open",
+          limits: shared,
+          recentStartAgesMs: [0],
+          ahead: 0,
+          waiting: false,
+        });
+      assert.isTrue(room(230));
+      assert.isFalse(room(245));
+    });
+  });
+
+  describe("makeSampler", () => {
+    const cpu = (idle: number, user: number) => ({
+      times: { user, nice: 0, sys: 0, idle, irq: 0 },
+    });
+
+    it.effect("pairs Mac load with how busy the CPUs were since the last reading", () => {
+      let ticks = { idle: 0, user: 0 };
+      let cpuReads = 0;
+      return Effect.gen(function* () {
+        const read = yield* HostLoad.makeSampler("darwin");
+        assert.isDefined(read);
+        cpuReads = 0;
+
+        // The first reading has nothing to compare with, so it takes a second look.
+        const first = yield* read!.pipe(Effect.forkChild({ startImmediately: true }));
+        ticks = { idle: 75, user: 25 };
+        yield* TestClock.adjust("200 millis");
+        assert.deepEqual(yield* Fiber.join(first), {
+          logicalCpus: 2,
+          load1: 9.6,
+          congestion: { kind: "cpu_busy", cpuPercent: 25 },
+          memoryLevel: 2,
+        });
+        assert.equal(cpuReads, 2);
+
+        ticks = { idle: 85, user: 115 };
+        yield* TestClock.adjust("10 seconds");
+        const second = yield* read!;
+        assert.deepEqual(second?.congestion, { kind: "cpu_busy", cpuPercent: 90 });
+        assert.equal(cpuReads, 3);
+      }).pipe(
+        Effect.provide(NativeTelemetryClient.layerTest({ memoryPressureLevel: Effect.succeed(2) })),
+        Effect.provideService(HostSystemProbes, {
+          ...HostSystemProbes.defaultValue(),
+          loadavg: () => [9.6, 0, 0],
+          cpus: () => {
+            cpuReads += 1;
+            return [cpu(ticks.idle, ticks.user), cpu(ticks.idle, ticks.user)];
+          },
+        }),
+      );
+    });
+
+    it.effect("reads the agents' own pressure where that cgroup exists, else the host's", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = `${yield* fs.makeTempDirectoryScoped()}/cpu.pressure`;
+        const read = yield* HostLoad.makeSampler("linux", path);
+        assert.equal((yield* read!)?.congestion.kind, "pressure");
+        yield* fs.writeFileString(path, "some avg10=9.00 avg60=31.50 avg300=2.00 total=1\n");
+        assert.deepEqual((yield* read!)?.congestion, {
+          kind: "agents_pressure",
+          cpuPercent: 31.5,
+        });
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.effect("has no reading on Windows, which reports a zero load average", () =>
+      Effect.gen(function* () {
+        assert.isUndefined(yield* HostLoad.makeSampler("win32"));
+      }),
+    );
+  });
 });

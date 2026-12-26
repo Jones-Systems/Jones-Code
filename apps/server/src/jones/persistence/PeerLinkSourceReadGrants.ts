@@ -1,8 +1,9 @@
-import { AuthSessionId, ProjectId } from "@t3tools/contracts";
+import { AuthSessionId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   SourceReadGrant,
   type SetSourceReadGrantInput,
 } from "@t3tools/contracts/jones/workspaceInspection";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -45,10 +46,13 @@ export function makePeerLinkSourceReadGrants(sql: SqlClient.SqlClient) {
   // SessionStore calls this only for a signed peer claim. Corporate/ordinary
   // MCP client labels are caller-controlled and cannot identify a peer.
   const record = Effect.fn("PeerLinkSourceReadGrants.record")(function* (sessionId: AuthSessionId) {
-    if (!(yield* tableExists(table))) return;
-    const known = yield* sql`SELECT 1 FROM jones_peer_link_source_read_grants
-      WHERE session_id = ${sessionId}`;
-    if (known.length !== 0) return;
+    // Every authenticated peer request probes; only the first one per session writes.
+    const known = yield* Effect.gen(function* () {
+      if (!(yield* tableExists(table))) return null;
+      return yield* sql`SELECT 1 FROM jones_peer_link_source_read_grants
+        WHERE session_id = ${sessionId}`;
+    }).pipe(NodeSqliteClient.readOnly);
+    if (known === null || known.length !== 0) return;
     const now = DateTime.formatIso(yield* DateTime.now);
     yield* sql`INSERT INTO jones_peer_link_source_read_grants (session_id)
       SELECT s.session_id FROM auth_sessions s WHERE s.session_id = ${sessionId} AND ${peer(now)}

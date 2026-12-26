@@ -1,4 +1,4 @@
-import { CommandId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -52,13 +52,20 @@ export class IdleWorktreeAdmissionError extends Schema.TaggedError<IdleWorktreeA
   },
 ) {
   override get message(): string {
-    return this.reason === "preparing"
-      ? "The requested worktree is still being prepared. Retry this message after preparation completes."
-      : `Idle worktree preparation is ${this.reason}; preserve its checkout and unresolved admission hold.`;
+    switch (this.reason) {
+      case "preparing":
+        return "The requested worktree is still being prepared. Retry this message after preparation completes.";
+      case "unresolved":
+      case "identity_conflict":
+        return "Worktree setup did not finish. Start a new thread to continue.";
+      case "unavailable":
+      case "persistence":
+        return "Jones Code could not check worktree setup for this thread. Try again later.";
+    }
   }
 }
 
-const isIdleWorktreeAdmissionError = Schema.is(IdleWorktreeAdmissionError);
+export const isIdleWorktreeAdmissionError = Schema.is(IdleWorktreeAdmissionError);
 
 interface Row {
   readonly thread_id: string;
@@ -76,13 +83,33 @@ export const sameIdentity = (record: Identity, identity: Identity): boolean =>
   record.requestKey === identity.requestKey &&
   record.generation === identity.generation;
 
+// The event sink and message admission each construct a store over the same
+// server database. A record alone cannot prove that setup is still running.
+const livePreparations = new WeakMap<SqlClient.SqlClient, Map<string, number>>();
+
 export const makeIdleWorktreeAdmission = (sql: SqlClient.SqlClient) => {
   const present = makeJonesTablePresence(sql);
+  const live = livePreparations.get(sql) ?? new Map<string, number>();
+  livePreparations.set(sql, live);
+  const trackPreparation = (identity: Identity) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const key = identity.generation;
+        live.set(key, (live.get(key) ?? 0) + 1);
+        return key;
+      }),
+      (key) =>
+        Effect.sync(() => {
+          const remaining = (live.get(key) ?? 1) - 1;
+          if (remaining === 0) live.delete(key);
+          else live.set(key, remaining);
+        }),
+    );
   const persistence = (threadId: ThreadId) => (cause: unknown) =>
     isIdleWorktreeAdmissionError(cause)
       ? cause
       : new IdleWorktreeAdmissionError({ threadId, reason: "persistence", cause });
-  const read = Effect.fn("IdleWorktreeAdmission.read")(
+  const readRecorded = Effect.fn("IdleWorktreeAdmission.readRecorded")(
     function* (threadId: ThreadId) {
       if (!(yield* present("jones_idle_worktree_admission"))) return null;
       const rows = yield* sql<Row>`SELECT * FROM jones_idle_worktree_admission
@@ -106,7 +133,7 @@ export const makeIdleWorktreeAdmission = (sql: SqlClient.SqlClient) => {
   );
 
   const current = Effect.fn("IdleWorktreeAdmission.current")(function* (identity: Identity) {
-    const record = yield* read(identity.threadId);
+    const record = yield* readRecorded(identity.threadId);
     if (record === null || !sameIdentity(record, identity))
       return yield* new IdleWorktreeAdmissionError({
         threadId: identity.threadId,
@@ -146,7 +173,16 @@ export const makeIdleWorktreeAdmission = (sql: SqlClient.SqlClient) => {
   );
 
   return {
-    read,
+    read: (threadId: ThreadId) =>
+      readRecorded(threadId).pipe(
+        Effect.map((record) =>
+          record !== null && record.phase !== "ready" && !live.has(record.generation)
+            ? { ...record, phase: "unresolved" as const }
+            : record,
+        ),
+      ),
+    readRecorded,
+    trackPreparation,
     // The receipt, projection and hold share EventSink's transaction, before publication.
     accept: Effect.fn("IdleWorktreeAdmission.accept")(
       function* (input: {
@@ -218,7 +254,7 @@ export const makeIdleWorktreeAdmission = (sql: SqlClient.SqlClient) => {
         effect.pipe(sql.withTransaction, Effect.mapError(persistence(identity.threadId))),
     ),
     cleanupAllowed: (identity: Identity) =>
-      read(identity.threadId).pipe(
+      readRecorded(identity.threadId).pipe(
         Effect.map(
           (record) =>
             record !== null &&

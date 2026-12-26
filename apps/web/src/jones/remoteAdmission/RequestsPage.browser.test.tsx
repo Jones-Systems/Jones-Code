@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { EnvironmentRequests, RequestsPage } from "./RequestsPage";
 import { renderRequestsRouter } from "./requestsRouterTestHarness";
@@ -207,7 +207,7 @@ it("bounds collapsed previews, discloses the cap and leaves full payload availab
 });
 
 it.each([
-  [403, "Owner access is unavailable"],
+  [403, "Review requests on Older receiver in its app or signed-in browser."],
   [404, "unsupported on Older receiver"],
 ])(
   "keeps HTTP %s distinct from an empty inbox and recovers with Refresh",
@@ -227,12 +227,7 @@ it.each([
     expect(screen.container.textContent).not.toContain("No pending requests");
     expect(screen.container.textContent).not.toContain("Retrying automatically");
     expect(screen.container.textContent).not.toContain("synthetic private response");
-    if (status === 403) {
-      expect(screen.container.textContent).toContain(
-        "from Older receiver's own Jones Code app or signed-in browser",
-      );
-      expect(screen.container.textContent).toContain("Settings → Connections");
-    }
+    expect(screen.container.querySelector('[role="alert"]') === null).toBe(status === 403);
     request.mockResolvedValue(admissionSnapshot([]));
     const refresh = [...screen.container.querySelectorAll("button")].find(
       (button) => button.textContent === "Refresh",
@@ -258,7 +253,7 @@ it("keeps owner-only receivers out of unknown attention and restores counts afte
     );
     const attention = screen.container.querySelector("[data-attention]")!;
     expect(attention.textContent).toBe("");
-    expect(screen.container.textContent).toContain("owner access required");
+    expect(screen.container.textContent).toContain("Review requests on Owner receiver");
     const refresh = () =>
       [...screen.container.querySelectorAll("button")].find(
         (button) => button.textContent === "Refresh",

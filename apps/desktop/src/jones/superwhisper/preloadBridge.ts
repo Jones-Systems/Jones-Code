@@ -1,4 +1,7 @@
-import type { DesktopSuperwhisperBridge, SuperwhisperEvent } from "@t3tools/contracts";
+import type {
+  DesktopSuperwhisperBridge,
+  SuperwhisperEvent,
+} from "@t3tools/contracts/jones/superwhisper";
 
 // Keep preload runtime free of `effect` and `@t3tools/contracts` value imports so
 // Electron's sandboxed preload bundle stays lightweight and passes verify-preload-bundle.
@@ -10,6 +13,7 @@ const PRELOAD_SUPERWHISPER_CHANNELS = {
   listPendingDeliveries: "desktop:superwhisper:list-pending-deliveries",
   acknowledgeDelivery: "desktop:superwhisper:acknowledge-delivery",
   setRootOverride: "desktop:superwhisper:set-root-override",
+  detectRecording: "desktop:superwhisper:detect-recording",
   event: "desktop:superwhisper:event",
 } as const;
 
@@ -33,12 +37,17 @@ function isSuperwhisperTarget(value: unknown): boolean {
   if (value.kind === "draft") {
     return typeof value.draftId === "string" && value.draftId.trim().length > 0;
   }
-  if (value.kind === "thread") {
+  if (value.kind === "thread" || value.kind === "question") {
     return (
       typeof value.environmentId === "string" &&
       value.environmentId.trim().length > 0 &&
       typeof value.threadId === "string" &&
-      value.threadId.trim().length > 0
+      value.threadId.trim().length > 0 &&
+      (value.kind === "thread" ||
+        (typeof value.requestId === "string" &&
+          value.requestId.length > 0 &&
+          typeof value.questionId === "string" &&
+          value.questionId.length > 0))
     );
   }
   return false;
@@ -95,6 +104,7 @@ export function createSuperwhisperBridge(
     acknowledgeDelivery: (input) =>
       ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.acknowledgeDelivery, input),
     setRootOverride: (input) => ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.setRootOverride, input),
+    detectRecording: () => ipc.invoke(PRELOAD_SUPERWHISPER_CHANNELS.detectRecording),
     onEvent: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
         if (isSuperwhisperEvent(value)) listener(value);

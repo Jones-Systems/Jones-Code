@@ -1,15 +1,15 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { describe, expect, it } from "@effect/vitest";
 import {
-  AuthSessionId,
   AuthAccessWriteScope,
   AuthRequestsManageScope,
   AuthSettingsWriteScope,
   AuthAdministrativeScopes,
-  EnvironmentHttpApi,
   type AuthEnvironmentScope,
   type ServerAuthSessionMethod,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import { REMOTE_ADMISSION_REVIEW_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { REQUESTS_CLI_SUBJECT } from "@t3tools/contracts/jones/requestManagement";
 import * as Effect from "effect/Effect";

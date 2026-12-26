@@ -1,9 +1,8 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  ThreadId,
   SettlementProjectRemaining,
   SettlementOrigin as SettlementOriginSchema,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementOrigins";
 import * as Schema from "effect/Schema";
 
 export const BASELINE_DEBOUNCE_MS = 1_000;

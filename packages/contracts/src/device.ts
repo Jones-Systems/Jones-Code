@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { ThreadId, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
+import { DeviceBootWaitingError } from "./jones/deviceBootWaiting.ts";
 import { SettingsSecretValue } from "./settingsSecretValue.ts";
 
 export const DevicePlatform = Schema.Literals(["ios", "android"]);
@@ -73,7 +74,7 @@ export const EasDeviceHostConfig = Schema.Struct({
 export type EasDeviceHostConfig = typeof EasDeviceHostConfig.Type;
 
 /**
- * Alpha: devices leased from a Simlock gateway (https://incubator.callstack.com/simlock).
+ * Devices leased from a Simlock gateway (https://incubator.callstack.com/simlock).
  * T3 never installs Simlock; the gateway and its workers are the user's own.
  */
 export const SimlockDeviceHostConfig = Schema.Struct({
@@ -353,6 +354,8 @@ export const DeviceOpenInput = Schema.Struct({
   platform: DevicePlatform,
   /** Boot the simulator or emulator when it is not running. Defaults to true. */
   boot: Schema.optional(Schema.Boolean),
+  /** Jones: this client decodes `DeviceBootWaitingError`; older clients reject the unknown error. */
+  acceptsBootWaiting: Schema.optional(Schema.Boolean),
 });
 export type DeviceOpenInput = typeof DeviceOpenInput.Type;
 
@@ -633,6 +636,7 @@ export const DeviceError = Schema.Union([
   DevicePlatformUnavailableError,
   DeviceNotFoundError,
   DeviceBootError,
+  DeviceBootWaitingError,
   DeviceOperationError,
   DeviceActionUnavailableError,
 ]);
@@ -684,6 +688,45 @@ export const DeviceToolTargetInput = Schema.Struct({
 });
 export type DeviceToolTargetInput = typeof DeviceToolTargetInput.Type;
 
+export const DeviceToolOpenAppInput = Schema.Struct({
+  ...DeviceToolTargetInput.fields,
+  appId: Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,254}$/u)).annotate({
+    description: "Installed iOS bundle identifier or Android package name.",
+  }),
+  relaunch: Schema.optional(Schema.Boolean),
+});
+
+const DeviceToolRef = Schema.String.check(Schema.isPattern(/^@e\d{1,12}(?:-s\d{1,16})?$/u));
+
+export const DeviceToolPressInput = Schema.Struct({
+  ...DeviceToolTargetInput.fields,
+  ref: DeviceToolRef,
+});
+
+export const DeviceToolFillInput = Schema.Struct({
+  ...DeviceToolPressInput.fields,
+  text: Schema.String.check(Schema.isMaxLength(4096), Schema.isPattern(/^[^\0]*$/u)).annotate({
+    description: "Exact replacement text. The empty string clears the field.",
+  }),
+});
+
+export const DeviceToolScrollInput = Schema.Struct({
+  ...DeviceToolTargetInput.fields,
+  direction: Schema.Literals(["up", "down", "left", "right"]),
+});
+
+export const DeviceToolInteractionResult = Schema.Struct({
+  hostId: DeviceHostId,
+  deviceId: DeviceId,
+});
+
+export const DeviceToolSnapshotResult = Schema.Struct({
+  ...DeviceToolInteractionResult.fields,
+  text: Schema.String.check(Schema.isMaxLength(65_536)),
+  refs: Schema.Array(DeviceToolRef).check(Schema.isMaxLength(2_048)),
+  truncated: Schema.Boolean,
+});
+
 export const DeviceToolScreenshotResult = Schema.Struct({
   device: DeviceSummary,
   screenshot: Schema.Struct({
@@ -728,6 +771,7 @@ export const DeviceToolError = Schema.Union([
   DevicePlatformUnavailableError,
   DeviceNotFoundError,
   DeviceBootError,
+  DeviceBootWaitingError,
   DeviceOperationError,
   DeviceActionUnavailableError,
 ]);

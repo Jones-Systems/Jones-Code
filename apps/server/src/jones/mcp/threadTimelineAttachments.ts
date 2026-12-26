@@ -1,4 +1,5 @@
-import type { ChatAttachment, ThreadTimelineAttachment } from "@t3tools/contracts";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ThreadTimelineAttachment } from "@t3tools/contracts/jones/threadTimelineMetadata";
 
 function displayName({ id, name }: ChatAttachment): string {
   if (/^(?:[a-z][a-z\d+.-]*:\/\/|data:|blob:|file:|mailto:)/i.test(name)) return id;

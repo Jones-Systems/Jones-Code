@@ -1,5 +1,6 @@
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 import type { ComposerThreadItem } from "../composerThreadItems.ts";
 
@@ -63,7 +64,7 @@ function rankComposerThreadCandidates<
 
 export function matchJonesComposerThreadItems(
   input: JonesComposerThreadMatchInput,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): ComposerThreadItem[] {
   const referenceEnvironments = input.referenceEnvironments ?? input.linkedEnvironments;
   return rankComposerThreadCandidates(

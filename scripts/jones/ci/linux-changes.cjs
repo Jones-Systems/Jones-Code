@@ -54,22 +54,29 @@ const UNDECLARED_READS = {
   // Install rehearsal tests drive the desktop install coordinator, and server
   // tests import client-runtime state reducers and fixtures.
   t3: ["@t3tools/desktop", "@t3tools/client-runtime"],
-  // The Install status rehearsal browser command runs the server's fleet
-  // rehearsal and install closeout CLI, about half of the server's files.
-  "@t3tools/web": ["t3"],
   // The MCP tool-use, workflow-authoring and voice-cleanup graders import
-  // server, client-runtime and provider-testing sources.
-  "@t3tools/evals": ["t3", "@t3tools/client-runtime", "@t3tools/provider-testing"],
+  // server, client-runtime and provider-testing sources. The thread search
+  // eval runs each client's own palette ordering.
+  "@t3tools/evals": [
+    "t3",
+    "@t3tools/client-runtime",
+    "@t3tools/provider-testing",
+    "@t3tools/web",
+    "@t3tools/mobile",
+    "@t3tools/mobile-nitro",
+  ],
 };
 
 // Narrower reads, where a whole-workspace dependency would select far more.
 const UNDECLARED_PATH_READS = [
   // The mobile app config test checks the universal-link files web serves.
   [/^apps\/web\/public\/\.well-known\//, ["@t3tools/mobile"]],
-  // Desktop native helper and retention tests load these server sources and
-  // what they import.
+  // The web Vite config reads device tool versions for third-party notices.
+  [/^apps\/server\/src\/device\/deviceToolVersions\.json$/, ["@t3tools/web"]],
+  // Desktop native helper, retention and Electron archive tests load these
+  // server sources and what they import.
   [
-    /^apps\/server\/src\/(environment\/nativeStoreAuthority(Path|Persistence)|cloud\/serviceProtocol|jones\/updates\/migrationPlan|jones\/cloud\/(qualifiedRuntime|qualifiedStartup|stageStorage|runtimeStagingRetention)|jones\/persistence\/migrationHistory)\.ts$/,
+    /^apps\/server\/src\/(environment\/nativeStoreAuthority(Path|Persistence)|cloud\/serviceProtocol|jones\/updates\/(launcherOperation|migrationPlan|stagedSelection)|jones\/cloud\/(qualifiedRuntime|qualifiedStartup|runtimeBuildConsumers|runtimeStagingRetention|stageStorage)|jones\/persistence\/migrationHistory)\.ts$/,
     ["@t3tools/desktop"],
   ],
   // The server Vite config and server tests import these Jones scripts and fixtures.
@@ -77,11 +84,17 @@ const UNDECLARED_PATH_READS = [
     /^scripts\/jones\/(direct-producers|e2e\/codex-failover|performance|serverParallelism|updates)\//,
     ["t3"],
   ],
+  // A server test runs the mobile settlement undo against the real server service.
+  [/^apps\/mobile\/src\/jones\/settlementRestore\/(action|promisePorts\.testkit)\.ts$/, ["t3"]],
+  // The server's upstream pointer test reads the page a failed web start shows.
+  [/^apps\/web\/src\/lib\/bootError\.ts$/, ["t3"]],
   // Desktop update tests import the native update fixtures.
   [/^scripts\/jones\/updates\//, ["@t3tools/desktop"]],
   // The root Vite config, which the server and scripts test configs load, imports
   // the lint plugin's legacy mock allowlist.
   [/^oxlint-plugin-t3code\/legacy-mock-soup-allowlist\.json$/, ["t3", "@t3tools/scripts"]],
+  // The web Vite config imports this build plugin.
+  [/^scripts\/jones\/readable-function-names\.ts$/, ["@t3tools/web"]],
   // apps/web/scripts imports the local typecheck capacity helpers and the Mac
   // admission check they use.
   [/^scripts\/jones\/(tsrs\/|worktree-setup\/local-mac-admission\.ts$)/, ["@t3tools/web"]],
@@ -117,6 +130,9 @@ function select(files, packages) {
         outputs[key],
       ]),
     ),
+    // The four web shards already cover the install rehearsal when selected.
+    // Run just that browser test when only its server side is affected.
+    test_web_install_rehearsal: outputs.test_server && !outputs.test_web,
     ...Object.fromEntries(
       Object.entries(SPLIT_PACKAGES).map(([job, name]) => [job, selected.has(name)]),
     ),
@@ -171,6 +187,34 @@ function recoverCommits(run, revisions) {
   );
   if (missingCommits(run, revisions).length)
     throw new Error("Exact PR commits unavailable after fetch");
+}
+
+// CI tests GitHub's merge of the PR head into main, so that merge's own change decides
+// what can break. Its first parent can be older or newer than the event's base, and a
+// diff from the event's base counts everything main changed since the PR branched.
+function testedMerge(run, repository, pr) {
+  try {
+    const [merge, base, head, ...others] = run("git", [
+      "rev-list",
+      "--parents",
+      "--max-count=1",
+      "HEAD",
+    ])
+      .trim()
+      .split(" ");
+    const sha = /^[0-9a-f]{40}$/;
+    if (!sha.test(merge) || !sha.test(base) || head !== pr.head.sha || others.length) return null;
+    if (base !== pr.base.sha) {
+      // A merge left from an earlier PR base would hide that branch's changes to main.
+      const comparison = JSON.parse(
+        run("gh", ["api", `repos/${repository}/compare/${base}...${pr.base.ref}`]),
+      );
+      if (comparison.merge_base_commit?.sha !== base) return null;
+    }
+    return { base, merge };
+  } catch {
+    return null;
+  }
 }
 
 function changedPaths(eventName, event, run, githubRepository, githubRunAttempt) {
@@ -243,7 +287,9 @@ function changedPaths(eventName, event, run, githubRepository, githubRunAttempt)
     if (pr.head.repo?.full_name === repository) {
       pilotComparison = `repos/${repository}/compare/${pr.base.sha}...${pr.head.sha}`;
     }
-    const missing = missingCommits(run, [...new Set([pr.base.sha, pr.head.sha])]);
+    const tested = testedMerge(run, repository, pr);
+    const [from, to] = tested ? [tested.base, tested.merge] : [pr.base.sha, pr.head.sha];
+    const missing = missingCommits(run, [...new Set([from, to])]);
     if (missing.length) {
       const verifyRecoveryIdentity = (candidate) => {
         if (
@@ -260,18 +306,10 @@ function changedPaths(eventName, event, run, githubRepository, githubRunAttempt)
       metadata = readMetadata();
       verifyRecoveryIdentity(metadata);
     }
-    const paths = run("git", [
-      "diff",
-      "--no-renames",
-      "--name-only",
-      "-z",
-      pr.base.sha,
-      pr.head.sha,
-      "--",
-    ]);
+    const paths = run("git", ["diff", "--no-renames", "--name-only", "-z", from, to, "--"]);
     if (paths && !paths.endsWith("\0")) throw new Error("Incomplete changed-path output");
     const files = paths.split("\0").filter(Boolean);
-    // Distinct exact revisions always differ somewhere; no paths is no evidence.
+    // A PR whose change is already on main leaves an empty merge; no paths is no evidence.
     if (files.length === 0) throw new Error("Empty changed-path evidence");
     if (
       files.some(
@@ -285,7 +323,7 @@ function changedPaths(eventName, event, run, githubRepository, githubRunAttempt)
       serverCachePilot: pilotComparison !== undefined && files.includes(SERVER_CACHE_DRIVER),
       serverCacheEligible:
         pilotComparison !== undefined && metadata.head?.repo?.full_name === repository,
-      reason: `Exact PR diff ${pr.base.sha}..${pr.head.sha} (renames include both paths)`,
+      reason: `Exact ${tested ? "tested merge" : "PR"} diff ${from}..${to} (renames include both paths)`,
     };
   } catch (error) {
     return {
@@ -315,34 +353,38 @@ function pilotDriverChanged(run, comparison) {
   }
 }
 
+// Git uses the fresh checkout config and public HTTPS, independent of the API token.
+function runCommand(command, args, options) {
+  return execFileSync(command, args, {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    timeout: 15_000,
+    killSignal: "SIGKILL",
+    ...options,
+    env:
+      command === "git"
+        ? {
+            PATH: process.env.PATH,
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_TERMINAL_PROMPT: "0",
+            GIT_ASKPASS: "/bin/false",
+            GIT_NO_REPLACE_OBJECTS: "1",
+            GIT_ALLOW_PROTOCOL: "https",
+          }
+        : { ...process.env, GH_HOST: "github.com" },
+  });
+}
+
 function main() {
   let change = { files: null, reason: "Missing event evidence; full qualification" };
+  let event;
   try {
-    const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+    event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
     change = changedPaths(
       process.env.GITHUB_EVENT_NAME,
       event,
-      (command, args, options) =>
-        execFileSync(command, args, {
-          encoding: "utf8",
-          maxBuffer: 64 * 1024 * 1024,
-          timeout: 15_000,
-          killSignal: "SIGKILL",
-          ...options,
-          // Git uses the fresh checkout config and public HTTPS, independent of the API token.
-          env:
-            command === "git"
-              ? {
-                  PATH: process.env.PATH,
-                  GIT_CONFIG_NOSYSTEM: "1",
-                  GIT_CONFIG_GLOBAL: "/dev/null",
-                  GIT_TERMINAL_PROMPT: "0",
-                  GIT_ASKPASS: "/bin/false",
-                  GIT_NO_REPLACE_OBJECTS: "1",
-                  GIT_ALLOW_PROTOCOL: "https",
-                }
-              : { ...process.env, GH_HOST: "github.com" },
-        }),
+      runCommand,
       process.env.GITHUB_REPOSITORY,
       process.env.GITHUB_RUN_ATTEMPT,
     );
@@ -350,10 +392,26 @@ function main() {
     console.error(`Could not read event: ${error.message}`);
   }
   console.error(change.reason);
-  const outputs = select(change.files, readWorkspace());
-  outputs.server_cache_eligible = change.serverCacheEligible === true;
-  outputs.server_cache_pilot =
+  const selected = select(change.files, readWorkspace());
+  selected.server_cache_eligible = change.serverCacheEligible === true;
+  selected.server_cache_pilot =
     change.serverCachePilot === true && fs.existsSync(SERVER_CACHE_DRIVER);
+  // A canonical main push whose exact tree a same-repository pull request already qualified
+  // replays that qualification; everything else, and every doubt, keeps the selection above.
+  const { applyMainTreeReplay, evaluateMainTreeReplay } = require("./main-tree-replay.cjs");
+  const replay = event
+    ? evaluateMainTreeReplay({
+        env: process.env,
+        event,
+        run: runCommand,
+        requiresFullQualification,
+      })
+    : { replay: false, reason: "missing event evidence" };
+  const outputs = applyMainTreeReplay(selected, replay);
+  if (["push", "workflow_dispatch"].includes(process.env.GITHUB_EVENT_NAME)) {
+    console.error(`Main tree replay: ${replay.reason}`);
+    change.reason += `\n\nMain tree replay: ${replay.reason}`;
+  }
   const lines =
     Object.entries(outputs)
       .map(([key, value]) => `${key}=${value}`)

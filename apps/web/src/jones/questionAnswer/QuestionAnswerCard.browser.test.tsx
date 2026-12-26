@@ -1,12 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import { seedUserInputDraftAnswers } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  EnvironmentId,
-  RuntimeRequestId,
-  ThreadId,
-  type UserInputQuestion,
-} from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
 import { useState } from "react";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";

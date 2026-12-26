@@ -1,5 +1,7 @@
 import * as Workspace from "./NativeCreationWorkspaceTypes.ts";
-import { AuthSessionId, NativeCreationEffect, OrchestrationV2Command } from "@t3tools/contracts";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { NativeCreationEffect } from "@t3tools/contracts/nativeCreation";
+import { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

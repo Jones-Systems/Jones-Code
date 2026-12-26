@@ -193,7 +193,7 @@ export function AppearanceSettingsPanel() {
             ) : null
           }
           control={
-            <div className="flex w-full items-center gap-3 sm:w-52">
+            <div className="flex w-full items-center gap-3 @min-[32rem]/settings-row:w-52">
               <output
                 className="min-w-12 rounded-md bg-muted px-2 py-1 text-center font-mono text-xs font-medium tabular-nums text-foreground"
                 htmlFor="appearance-contrast"
@@ -239,7 +239,7 @@ export function AppearanceSettingsPanel() {
             ) : null
           }
           control={
-            <div className="flex w-full items-center gap-3 sm:w-52">
+            <div className="flex w-full items-center gap-3 @min-[32rem]/settings-row:w-52">
               <output
                 className="min-w-12 rounded-md bg-muted px-2 py-1 text-center font-mono text-xs font-medium tabular-nums text-foreground"
                 htmlFor="glass-opacity"
@@ -272,6 +272,28 @@ export function AppearanceSettingsPanel() {
         />
 
         <SettingsRow
+          {...searchableSetting("shared-panel-width")}
+          description={gt`Use one right panel width in every thread. When off, each thread keeps its own width.`}
+          resetAction={
+            settings.sharedPanelWidth !== DEFAULT_UNIFIED_SETTINGS.sharedPanelWidth ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset shared panel width to default`}
+                onClick={() =>
+                  updateSettings({ sharedPanelWidth: DEFAULT_UNIFIED_SETTINGS.sharedPanelWidth })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.sharedPanelWidth}
+              onCheckedChange={(checked) => updateSettings({ sharedPanelWidth: Boolean(checked) })}
+              aria-label={gt`Use the same right panel width in every thread`}
+            />
+          }
+        />
+
+        <SettingsRow
           {...searchableSetting("chat-width")}
           description={gt`Set how wide messages and the composer can grow on large screens.`}
           resetAction={
@@ -283,7 +305,7 @@ export function AppearanceSettingsPanel() {
             ) : null
           }
           control={
-            <div className="w-full sm:w-40">
+            <div className="w-full @min-[32rem]/settings-row:w-40">
               <Select
                 value={settings.chatWidth}
                 onValueChange={(value) => {
@@ -317,7 +339,7 @@ export function AppearanceSettingsPanel() {
             ) : null
           }
           control={
-            <div className="w-full sm:w-40">
+            <div className="w-full @min-[32rem]/settings-row:w-40">
               <Select
                 value={settings.htmlPreviewWidth}
                 onValueChange={(value) => {
@@ -359,7 +381,7 @@ export function AppearanceSettingsPanel() {
             ) : null
           }
           control={
-            <div className="w-full sm:w-40">
+            <div className="w-full @min-[32rem]/settings-row:w-40">
               <Select
                 value={settings.effortDisplay}
                 onValueChange={(value) => {
@@ -415,7 +437,7 @@ export function AppearanceSettingsPanel() {
             {...searchableSetting("panel-animations")}
             description={gt`Set how fast panels open and close.`}
             control={
-              <div className="grid w-full grid-cols-[5rem_minmax(0,1fr)] items-center gap-3 sm:w-auto sm:grid-cols-[7rem_13rem] sm:gap-4">
+              <div className="grid w-full min-w-0 items-center gap-3 @min-[32rem]/settings-row:w-52 @min-[38rem]/settings-row:w-auto @min-[38rem]/settings-row:grid-cols-[7rem_13rem]">
                 <PanelAnimationsPreview durationMs={settings.panelAnimationDurationMs} />
                 <div className="flex w-full items-center gap-3">
                   <output
@@ -489,7 +511,7 @@ export function AppearanceSettingsPanel() {
               >
                 <SelectTrigger
                   size="sm"
-                  className="w-full sm:w-40"
+                  className="w-full @min-[32rem]/settings-row:w-40"
                   aria-label={gt`Environment identification`}
                 >
                   <SelectValue>{environmentIdentificationLabel}</SelectValue>

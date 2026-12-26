@@ -1,10 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // A follower mints UUID v4 operation identifiers for its own stages, like the laptop does.
-import type {
-  JonesUpdateExactInput,
-  JonesUpdatePolicy,
-  JonesUpdateState,
-} from "@t3tools/contracts";
 import {
   FleetHostError,
   type FleetActivateInput,
@@ -20,8 +15,14 @@ import {
   type FleetPlanDirectiveFenceEvidence,
   type FleetReleasePlanDirectiveInput,
 } from "@t3tools/contracts/jones/fleet-updates";
+import type {
+  JonesUpdateExactInput,
+  JonesUpdatePolicy,
+  JonesUpdateState,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -1657,12 +1658,22 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
   const follow = gate
     .withPermits(1)(followOnce)
     .pipe(
-      Effect.catch((error) =>
-        Effect.sync(() => {
+      // Any cause: an interrupt inherited from shared work is one failed pass, not a shutdown.
+      Effect.catchCause((cause) => {
+        const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+        const reason =
+          error?.message ?? "The update check stopped unexpectedly. It will run again.";
+        return Effect.sync(() => {
           if (followerView !== undefined)
-            followerView = { ...followerView, state: "unavailable", reason: error.message };
-        }),
-      ),
+            followerView = { ...followerView, state: "unavailable", reason };
+        }).pipe(
+          Effect.andThen(
+            error === undefined
+              ? Effect.logWarning("fleet update follower pass failed", { cause })
+              : Effect.void,
+          ),
+        );
+      }),
     );
   return FleetUpdates.of({
     status,

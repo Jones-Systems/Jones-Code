@@ -1,4 +1,4 @@
-import { CommandId, MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { monitorDraftKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import { describe, expect, it } from "vite-plus/test";
 import { MonitorStore, emptyCounts, refOf } from "./store";

@@ -1,13 +1,14 @@
+import type { MessageId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { mobileDispatcherRequestPrefix } from "@t3tools/contracts/jones/dispatcher";
 import {
   isVoiceIngressChannel,
-  type MessageId,
   type MessageOrigin,
-  type OrchestrationV2Actor,
-  type OrchestrationV2CreationSource,
-  type OrchestrationV2LinkedSender,
-  type ScheduledTaskId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/ingressProvenance";
+import type {
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
+  OrchestrationV2LinkedSender,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import type { IngressProvenanceService } from "./IngressProvenanceService.ts";
@@ -17,16 +18,42 @@ const LINE_BREAKING = /[\p{Cc}\p{Zl}\p{Zp}]/gu;
 const MAX_LABEL_LENGTH = 64;
 const VCP_DIRECT_MESSAGE_PREFIX = "vcp-message-";
 const VCP_CONTINUATION_MARKER = "\n\n[voice-control-plane continuation]\n";
-const MOBILE_DISPATCHER_REQUEST_PREFIX =
-  "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: ";
 
-export type MessageOriginReader = Pick<IngressProvenanceService["Service"], "readMessageOrigin">;
+export type MessageOriginReader = Pick<IngressProvenanceService["Service"], "readMessageOrigin"> &
+  Partial<Pick<IngressProvenanceService["Service"], "readBoundDispatcherThreadId">>;
+
+/**
+ * Dispatchers may skip the general startup documents, so every safety and routing rule they need
+ * is here. It also overrides the routing rules that installed phone builds still send.
+ */
+export const DISPATCHER_ROUTING_NOTE = [
+  "[Jones Code Dispatcher routing: this thread is the bound Dispatcher. Route the owner's work; do not do it here. These rules override older rules in a client preamble. The client's request ID, answer heading and receipt format still apply.",
+  "- Startup: these rules are enough to route. You may skip the general startup documents (personal defaults, model startup, constitution, thread skill).",
+  "- Find: use t3_routing_index first, on this computer. Look at another computer only when local evidence is insufficient. Avoid broad thread listings. Verify the selected destination with at most one targeted t3_thread_read and pass its verified createdAt as expectedThreadCreatedAt when sending.",
+  "- Choose: Reuse the visible thread that owns the work with t3_thread_send. When no existing thread fits an independent job, launch a visible standalone thread with t3_thread_launch; the owner need not ask for one. When two threads could both be right, ask the owner with t3_request_user_response before sending.",
+  "- Send: include the owner's words verbatim. Use a stable clientRequestId and reconcile an unknown delivery before retrying. If the destination is unreachable, hold and report it. Preserve destination settings and Workstream membership, and follow the owner's Always Show instructions.",
+  "- Approvals: destructive, credential, release and deployment requests keep their normal approval.",
+  "- Stay light: Do not use awaitResult, keep campaign checklists here, wait for workers, or coordinate long-running work. Progress, results, design choices and councils belong in the destination thread. Give multi-thread campaigns a dedicated coordinator thread that owns delegation, dependencies, monitoring, and synthesis.",
+  "- Reply: answer quick questions directly. Send research to the thread doing the work and return its link. Honor no-action and test-only requests. After routing, return a short receipt with a destination link.]",
+].join("\n");
+
+/**
+ * Added after the routing note only when the owner message came through Jarvis, where a garbled
+ * transcript may be a misrecording. Typed messages, including phone requests, never get it.
+ */
+export const DISPATCHER_JARVIS_CHECK_NOTE =
+  "[Jones Code Dispatcher Jarvis check: this message is a voice transcript. If it is very garbled, unusually long, or full of chaotic or unrelated speech, it may be a misrecording. Do not route or act on it yet. Ask with t3_request_user_response, quoting a brief excerpt, with Send and Discard choices and neither recommended. Route it only after Send. Handle a clear transcript normally.]";
+
+/** The owner's defaults for phone requests. The phone preamble used to carry them. */
+export const DISPATCHER_MOBILE_DEFAULTS_NOTE =
+  "[Jones Code Dispatcher phone defaults: launch new threads in Gemini Mode, with the provider instance, model and options verified in the destination catalog. If no Gemini model is available there, hold and report it. Use a low-interruption posture between Standard and Goal Autonomy, and pass it in each new thread's launch message: handle routine and reversible choices autonomously, and ask the owner only for missing intent, a high-stakes preference or a real authority or safety boundary. Explicit owner instructions, Goal Autonomy or no responses mode take precedence.]";
 
 type MessageOriginPromptMessage = (
   | { readonly messageId: MessageId; readonly id?: unknown }
   | { readonly id: MessageId; readonly messageId?: undefined }
 ) & {
   readonly text: string;
+  readonly threadId?: ThreadId | undefined;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId | undefined;
@@ -49,9 +76,36 @@ function formatOriginMarker(channel: string, label: string): string {
   return `[Jones Code message origin: channel=${channel}, label=${encoded}]`;
 }
 
+/** A message the owner wrote, not one relayed from an agent, another thread or a schedule. */
+function isOwnerMessage(message: MessageOriginPromptMessage): boolean {
+  return (
+    message.createdBy === "user" &&
+    message.scheduledTaskId === undefined &&
+    message.senderThreadId === undefined &&
+    message.linkedSender === undefined
+  );
+}
+
+function isTypedMobileMessage(message: MessageOriginPromptMessage): boolean {
+  return (
+    message.creationSource === "mobile" || message.text.startsWith(mobileDispatcherRequestPrefix)
+  );
+}
+
 function isLegacyJarvisDirectMessage(message: MessageOriginPromptMessage): boolean {
   if (promptMessageId(message).startsWith(VCP_DIRECT_MESSAGE_PREFIX)) return true;
-  return message.text.includes(VCP_CONTINUATION_MARKER);
+  // A phone message can quote a transcript, so the marker alone does not make it one.
+  return !isTypedMobileMessage(message) && message.text.includes(VCP_CONTINUATION_MARKER);
+}
+
+/** Recorded provenance decides; the legacy Jarvis forms count only when none was recorded. */
+function isVoiceMessage(
+  message: MessageOriginPromptMessage,
+  origin: MessageOrigin | undefined,
+): boolean {
+  return origin !== undefined
+    ? isVoiceIngressChannel(origin.channel)
+    : isLegacyJarvisDirectMessage(message);
 }
 
 /**
@@ -65,14 +119,7 @@ export function formatMessageOriginNote(input: {
   readonly origin?: MessageOrigin | undefined;
 }): string | undefined {
   const { message, origin } = input;
-  if (
-    message.createdBy !== "user" ||
-    message.scheduledTaskId !== undefined ||
-    message.senderThreadId !== undefined ||
-    message.linkedSender !== undefined
-  ) {
-    return undefined;
-  }
+  if (!isOwnerMessage(message)) return undefined;
 
   if (origin !== undefined) {
     if (origin.channel === "interactive_ui") return undefined;
@@ -91,13 +138,38 @@ export function formatMessageOriginNote(input: {
   if (isLegacyJarvisDirectMessage(message)) {
     return formatOriginMarker("voice", "Jarvis");
   }
-  if (
-    message.creationSource === "mobile" ||
-    message.text.startsWith(MOBILE_DISPATCHER_REQUEST_PREFIX)
-  ) {
+  if (isTypedMobileMessage(message)) {
     return formatOriginMarker("mobile_ui", "Mobile");
   }
   return undefined;
+}
+
+/**
+ * The Dispatcher routing note for an owner message in the bound Dispatcher thread, with the
+ * misrecording check when it came through Jarvis or the phone defaults when it came from a phone.
+ * A phone preamble is as old as the installed build, so the server's rules must be present to win.
+ */
+function formatDispatcherRoutingNote(input: {
+  readonly message: MessageOriginPromptMessage;
+  readonly origin: MessageOrigin | undefined;
+  readonly dispatcherThreadId: ThreadId | null | undefined;
+}): string | undefined {
+  const { message, origin, dispatcherThreadId } = input;
+  if (
+    dispatcherThreadId === null ||
+    dispatcherThreadId === undefined ||
+    message.threadId !== dispatcherThreadId ||
+    !isOwnerMessage(message)
+  ) {
+    return undefined;
+  }
+  if (isVoiceMessage(message, origin))
+    return `${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_JARVIS_CHECK_NOTE}`;
+  const fromPhone =
+    origin !== undefined ? origin.channel === "mobile_ui" : isTypedMobileMessage(message);
+  return fromPhone
+    ? `${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_MOBILE_DEFAULTS_NOTE}`
+    : DISPATCHER_ROUTING_NOTE;
 }
 
 export function applyMessageOriginNote(note: string | undefined, text: string): string {
@@ -110,14 +182,27 @@ export const resolveMessageOriginNote = Effect.fn("IngressProvenance.resolveMess
     readonly message: MessageOriginPromptMessage;
     readonly ingressProvenance?: MessageOriginReader | undefined;
   }) {
-    const messageId = promptMessageId(input.message);
+    const { message, ingressProvenance } = input;
+    const messageId = promptMessageId(message);
     const origin =
-      input.ingressProvenance !== undefined
-        ? yield* input.ingressProvenance
+      ingressProvenance !== undefined
+        ? yield* ingressProvenance
             .readMessageOrigin(messageId)
             .pipe(Effect.orElseSucceed(() => undefined))
         : undefined;
-    return formatMessageOriginNote({ message: input.message, origin });
+    const dispatcherThreadId =
+      message.threadId !== undefined &&
+      isOwnerMessage(message) &&
+      ingressProvenance?.readBoundDispatcherThreadId !== undefined
+        ? yield* ingressProvenance.readBoundDispatcherThreadId.pipe(
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+    const notes = [
+      formatMessageOriginNote({ message, origin }),
+      formatDispatcherRoutingNote({ message, origin, dispatcherThreadId }),
+    ].filter((note): note is string => note !== undefined);
+    return notes.length === 0 ? undefined : notes.join("\n");
   },
 );
 

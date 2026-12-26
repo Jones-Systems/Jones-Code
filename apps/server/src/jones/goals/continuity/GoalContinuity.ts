@@ -1,6 +1,9 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Mint opaque receipt identities synchronously inside the SQL transaction.
 import * as NodeCrypto from "node:crypto";
-import * as C from "@t3tools/contracts";
+import * as BaseSchemasContract from "@t3tools/contracts/baseSchemas";
+import * as GoalContinuityContract from "@t3tools/contracts/jones/goalContinuity";
+import * as OrchestrationV2Contract from "@t3tools/contracts/orchestrationV2";
+import * as OrchestratorMcpContract from "@t3tools/contracts/orchestratorMcp";
 import type {
   ContinuityRequirement,
   GoalContinuityContext,
@@ -45,8 +48,8 @@ const callerBrand: unique symbol = Symbol("continuity caller");
 /** Minted per authenticated invocation; possession of serialized fields is insufficient. */
 export interface ContinuityCaller {
   readonly [callerBrand]: true;
-  readonly owner: C.ContinuityOwner;
-  readonly witness: C.ContinuityWitness | null;
+  readonly owner: GoalContinuityContract.ContinuityOwner;
+  readonly witness: GoalContinuityContract.ContinuityWitness | null;
   readonly actorNamespace: string;
   readonly actorId: string;
   readonly kind: "agent" | "owner";
@@ -54,30 +57,35 @@ export interface ContinuityCaller {
   readonly limits: Store.ContinuityCommitLimits;
   readonly revalidate: (
     write: boolean,
-    target?: C.ThreadId,
-  ) => Effect.Effect<void, C.GoalContinuityError>;
+    target?: BaseSchemasContract.ThreadId,
+  ) => Effect.Effect<void, GoalContinuityContract.GoalContinuityError>;
 }
 
 export class GoalContinuity extends Context.Service<
   GoalContinuity,
   {
     readonly authorize: (
-      threadId?: C.ThreadId,
+      threadId?: BaseSchemasContract.ThreadId,
     ) => Effect.Effect<
       ContinuityCaller,
-      C.GoalContinuityError,
+      GoalContinuityContract.GoalContinuityError,
       Invocation.McpInvocationContext | Threads.ThreadManagementService
     >;
     readonly execute: (
       caller: ContinuityCaller,
-      request: C.ContinuityRequest,
-    ) => Effect.Effect<C.ContinuityResult, C.GoalContinuityError>;
+      request: GoalContinuityContract.ContinuityRequest,
+    ) => Effect.Effect<
+      GoalContinuityContract.ContinuityResult,
+      GoalContinuityContract.GoalContinuityError
+    >;
     readonly requirementFor: (
-      environmentId: C.EnvironmentId,
-      threadId: C.ThreadId,
+      environmentId: BaseSchemasContract.EnvironmentId,
+      threadId: BaseSchemasContract.ThreadId,
       mode?: "probe",
-    ) => Effect.Effect<ContinuityRequirement, C.GoalContinuityError>;
-    readonly context: (capability: C.ContinuityRecoveryCapability) => GoalContinuityContext;
+    ) => Effect.Effect<ContinuityRequirement, GoalContinuityContract.GoalContinuityError>;
+    readonly context: (
+      capability: GoalContinuityContract.ContinuityRecoveryCapability,
+    ) => GoalContinuityContext;
     readonly recordRecoveryTransition: GoalContinuityContext["recordRecoveryTransition"];
     readonly prepareRecovery: GoalContinuityContext["prepareRecovery"];
     readonly beginDelivery: GoalContinuityContext["beginDelivery"];
@@ -87,7 +95,8 @@ export class GoalContinuity extends Context.Service<
   }
 >()("t3/jones/goals/continuity/GoalContinuity") {}
 
-const fail = (reason: C.ContinuityRefusalReason) => new C.GoalContinuityError({ reason });
+const fail = (reason: GoalContinuityContract.ContinuityRefusalReason) =>
+  new GoalContinuityContract.GoalContinuityError({ reason });
 const authError = () => fail("forbidden");
 const counter = (value: string) => {
   const next = incrementCounter(value);
@@ -100,18 +109,22 @@ const readonlyActions = new Set([
   "delivery_receipt",
   "discover_deliveries",
 ]);
-const capability: C.ContinuityRecoveryCapability = {
+const capability: GoalContinuityContract.ContinuityRecoveryCapability = {
   strongIdentity: true,
   turnStart: "fresh_context",
   compaction: "fresh_context_injection",
   strictPreResumptionBarrier: "unsupported",
 };
-const serialBoundary = (boundary: RecoveryBoundary): C.ContinuityRecoveryBoundary => ({
+const serialBoundary = (
+  boundary: RecoveryBoundary,
+): GoalContinuityContract.ContinuityRecoveryBoundary => ({
   witness: boundary.witness,
   producer: boundary.producer,
   point: boundary.point,
 });
-const ownerOf = (witness: C.ContinuityWitness): C.ContinuityOwner => ({
+const ownerOf = (
+  witness: GoalContinuityContract.ContinuityWitness,
+): GoalContinuityContract.ContinuityOwner => ({
   environmentId: witness.environmentId,
   threadId: witness.threadId,
   providerInstanceId: witness.providerInstanceId,
@@ -119,12 +132,14 @@ const ownerOf = (witness: C.ContinuityWitness): C.ContinuityOwner => ({
   driver: witness.driver,
   nativeThreadId: witness.nativeThreadId,
 });
-const expectedOf = (snapshot: C.ContinuitySnapshot): C.ExpectedContinuity => ({
+const expectedOf = (
+  snapshot: GoalContinuityContract.ContinuitySnapshot,
+): GoalContinuityContract.ExpectedContinuity => ({
   ...snapshotRef(snapshot),
   owner: snapshot.owner,
 });
 const rowKey = (
-  owner: Pick<C.ContinuityOwner, "environmentId" | "threadId">,
+  owner: Pick<GoalContinuityContract.ContinuityOwner, "environmentId" | "threadId">,
   kind: Store.ContinuityRowKey["kind"],
   key: string,
   namespace = "server",
@@ -144,7 +159,7 @@ const decode = <A>(schema: Schema.Codec<A, unknown>, row: Store.ContinuityStored
         : Effect.fail(fail("corrupt_snapshot")),
     ),
   );
-const fenceSchema = Schema.Struct({ revision: C.ContinuityCounter });
+const fenceSchema = Schema.Struct({ revision: GoalContinuityContract.ContinuityCounter });
 function immutableJson<A>(value: A): A {
   const copy: A = JSON.parse(canonicalJson(value));
   const freeze = (item: unknown): void => {
@@ -157,10 +172,17 @@ function immutableJson<A>(value: A): A {
   return copy;
 }
 
-const compiledIs1 = Schema.is(C.ContinuityRecoveryBoundary);
-const compiledIs2 = Schema.is(C.ContinuityRequest);
-const compiledIs3 = Schema.is(C.ContinuityRecoveryTransition);
-const compiledIs4 = Schema.is(C.ContinuityDeliveryEvidence);
+const compiledIs1 = Schema.is(GoalContinuityContract.ContinuityRecoveryBoundary);
+const compiledIs2 = Schema.is(GoalContinuityContract.ContinuityRequest);
+const compiledIs3 = Schema.is(GoalContinuityContract.ContinuityRecoveryTransition);
+const compiledIs4 = Schema.is(GoalContinuityContract.ContinuityDeliveryEvidence);
+
+/** A goal that ended cleanly asks nothing more of its thread. A detached one still needs its owner,
+ * and abandoning a goal keeps the effect it could not confirm. */
+const endedCleanly = ({ snapshot }: Store.ContinuityRecord) =>
+  (snapshot.status === "complete" || snapshot.status === "abandoned") &&
+  snapshot.attachment.state === "attached" &&
+  snapshot.unresolvedEffect === null;
 
 const make = Effect.gen(function* () {
   const store = yield* Store.GoalContinuityStore;
@@ -168,7 +190,7 @@ const make = Effect.gen(function* () {
   // These maps retain the actual captured producer, not a serialized authority token.
   const producers = new Map<string, RecoveryBoundary["producerOrigin"]>();
   const permits = new WeakMap<
-    C.ContinuityDispatchPermit,
+    GoalContinuityContract.ContinuityDispatchPermit,
     { readonly boundary: RecoveryBoundary; settled: boolean }
   >();
   const liveDeliveries = new Set<string>();
@@ -177,8 +199,8 @@ const make = Effect.gen(function* () {
     NodeCrypto.createHmac("sha256", cursorSecret).update(body).digest("hex");
   const cursorSchema = Schema.Struct({
     after: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-    targetDigest: C.ContinuityDigest,
-    fenceRevision: C.ContinuityCounter,
+    targetDigest: GoalContinuityContract.ContinuityDigest,
+    fenceRevision: GoalContinuityContract.ContinuityCounter,
   });
   const decodeCursor = Schema.decodeEffect(Schema.fromJsonString(cursorSchema));
 
@@ -210,11 +232,12 @@ const make = Effect.gen(function* () {
                 const open = yield* store.openDeliveries(scope.environmentId, threadId);
                 return open[0] === undefined
                   ? null
-                  : (yield* decode(C.ContinuityDeliveryReceipt, open[0])).identity.originalOwner;
+                  : (yield* decode(GoalContinuityContract.ContinuityDeliveryReceipt, open[0]))
+                      .identity.originalOwner;
               }),
             )
           : null;
-      let owner: C.ContinuityOwner;
+      let owner: GoalContinuityContract.ContinuityOwner;
       if (persisted !== null) owner = persisted;
       else {
         if (
@@ -233,7 +256,7 @@ const make = Effect.gen(function* () {
           nativeThreadId: provider.nativeThreadRef.nativeId,
         };
       }
-      let witness: C.ContinuityWitness | null = null;
+      let witness: GoalContinuityContract.ContinuityWitness | null = null;
       if (scope.thread !== undefined) {
         const run = records.runs.find((item) => item.id === initial.caller?.activeRunId);
         const attempt = records.attempts.find((item) => item.id === run?.activeAttemptId);
@@ -285,7 +308,7 @@ const make = Effect.gen(function* () {
         if (shell === null || shell.deletedAt !== null) return yield* fail("unavailable");
         if (write) {
           yield* assertTargetWithinLimits(current.limits, shell).pipe(Effect.mapError(authError));
-          yield* Effect.suspend<void, C.OrchestratorMcpFailure, never>(() =>
+          yield* Effect.suspend<void, OrchestratorMcpContract.OrchestratorMcpFailure, never>(() =>
             assertSameLink(current, shell),
           ).pipe(Effect.mapError(authError));
         }
@@ -309,7 +332,7 @@ const make = Effect.gen(function* () {
         revalidate,
         limits: Object.freeze({
           ...initial.limits,
-          ...(origin !== undefined && C.linkOriginIsFenced(origin)
+          ...(origin !== undefined && OrchestrationV2Contract.linkOriginIsFenced(origin)
             ? { linkSessionId: origin.sessionId }
             : {}),
         }),
@@ -322,13 +345,13 @@ const make = Effect.gen(function* () {
   );
 
   const fence = Effect.fn("GoalContinuity.fence")(function* (
-    owner: Pick<C.ContinuityOwner, "environmentId" | "threadId">,
+    owner: Pick<GoalContinuityContract.ContinuityOwner, "environmentId" | "threadId">,
   ) {
     const row = yield* store.row(rowKey(owner, "fence", "current"));
     return { row, revision: row === null ? "0" : (yield* decode(fenceSchema, row)).revision };
   });
   const advanceFence = Effect.fn("GoalContinuity.advanceFence")(function* (
-    owner: C.ContinuityOwner,
+    owner: GoalContinuityContract.ContinuityOwner,
   ) {
     const previous = yield* fence(owner);
     const revision = yield* counter(previous.revision);
@@ -336,12 +359,12 @@ const make = Effect.gen(function* () {
     return revision;
   });
   const delivery = Effect.fn("GoalContinuity.delivery")(function* (
-    owner: Pick<C.ContinuityOwner, "environmentId" | "threadId">,
+    owner: Pick<GoalContinuityContract.ContinuityOwner, "environmentId" | "threadId">,
     id: string,
   ) {
     const row = yield* store.row(rowKey(owner, "delivery", id));
     if (row === null) return null;
-    const receipt = yield* decode(C.ContinuityDeliveryReceipt, row);
+    const receipt = yield* decode(GoalContinuityContract.ContinuityDeliveryReceipt, row);
     if (
       receipt.identity.deliveryId !== id ||
       receipt.identity.originalOwner.environmentId !== owner.environmentId ||
@@ -351,14 +374,14 @@ const make = Effect.gen(function* () {
     return { row, receipt };
   });
   const gateFor = Effect.fn("GoalContinuity.gateFor")(function* (
-    owner: Pick<C.ContinuityOwner, "environmentId" | "threadId">,
+    owner: Pick<GoalContinuityContract.ContinuityOwner, "environmentId" | "threadId">,
     committingDispatch?: string,
   ) {
     const { revision } = yield* fence(owner);
     const rows = yield* store.openDeliveries(owner.environmentId, owner.threadId);
-    const receipts: C.ContinuityDeliveryReceipt[] = [];
+    const receipts: GoalContinuityContract.ContinuityDeliveryReceipt[] = [];
     for (const row of rows) {
-      const receipt = yield* decode(C.ContinuityDeliveryReceipt, row);
+      const receipt = yield* decode(GoalContinuityContract.ContinuityDeliveryReceipt, row);
       if (
         receipt.identity.originalOwner.environmentId !== owner.environmentId ||
         receipt.identity.originalOwner.threadId !== owner.threadId
@@ -390,12 +413,15 @@ const make = Effect.gen(function* () {
           ? "delivery_pending"
           : "recovery_required",
       deliveryIds: receipts.map((item) => item.identity.deliveryId).sort(),
-    } satisfies C.DeliveryGate;
+    } satisfies GoalContinuityContract.DeliveryGate;
   });
   const appendPhase = Effect.fn("GoalContinuity.appendPhase")(function* (
-    previous: { row: Store.ContinuityStoredRow; receipt: C.ContinuityDeliveryReceipt } | null,
-    receipt: C.ContinuityDeliveryReceipt,
-    event: C.ContinuityDeliveryPhaseEvent,
+    previous: {
+      row: Store.ContinuityStoredRow;
+      receipt: GoalContinuityContract.ContinuityDeliveryReceipt;
+    } | null,
+    receipt: GoalContinuityContract.ContinuityDeliveryReceipt,
+    event: GoalContinuityContract.ContinuityDeliveryPhaseEvent,
     open: boolean,
   ) {
     const next = {
@@ -450,12 +476,12 @@ const make = Effect.gen(function* () {
     producers.set(producer.producerId, producerOrigin);
   });
   const reconstructUnfinished = Effect.fn("GoalContinuity.reconstructUnfinished")(function* (
-    environmentId: C.EnvironmentId,
-    threadId: C.ThreadId,
+    environmentId: BaseSchemasContract.EnvironmentId,
+    threadId: BaseSchemasContract.ThreadId,
   ) {
     const candidates = yield* store.readOnly(store.openDeliveries(environmentId, threadId));
     for (const candidate of candidates) {
-      const observed = yield* decode(C.ContinuityDeliveryReceipt, candidate);
+      const observed = yield* decode(GoalContinuityContract.ContinuityDeliveryReceipt, candidate);
       if (observed.phase !== "dispatching" || liveDeliveries.has(observed.identity.deliveryId))
         continue;
       // Indexed, lazy reconstruction for the requested thread only. The phase
@@ -515,7 +541,7 @@ const make = Effect.gen(function* () {
         // History wins even when the current pointer is detached, replaced or absent.
         if (gate.outcome === "hold")
           return { outcome: "hold", reason: gate.reason, gate, current } as const;
-        if (record === null) return { outcome: "absent", gate } as const;
+        if (record === null || endedCleanly(record)) return { outcome: "absent", gate } as const;
         yield* store.validateBinding(record.snapshot.owner);
         if (record.snapshot.attachment.state === "detached")
           return { outcome: "hold", reason: "detached", gate, current } as const;
@@ -534,8 +560,8 @@ const make = Effect.gen(function* () {
 
   const discoverDeliveries = Effect.fn("GoalContinuity.discoverDeliveries")(function* (
     caller: ContinuityCaller,
-    snapshot: C.ContinuitySnapshot | null,
-    request: C.ContinuityDeliveryDiscoveryRequest,
+    snapshot: GoalContinuityContract.ContinuitySnapshot | null,
+    request: GoalContinuityContract.ContinuityDeliveryDiscoveryRequest,
   ) {
     if (snapshot === null) return refused("unavailable");
     if (
@@ -568,10 +594,10 @@ const make = Effect.gen(function* () {
       caller.owner.threadId,
       after,
     );
-    const deliveries: C.ContinuityDeliverySummary[] = [];
+    const deliveries: GoalContinuityContract.ContinuityDeliverySummary[] = [];
     for (const row of rows.slice(0, 4)) {
       if (row.payload === "") return refused("projection_too_large");
-      const receipt = yield* decode(C.ContinuityDeliveryReceipt, row);
+      const receipt = yield* decode(GoalContinuityContract.ContinuityDeliveryReceipt, row);
       const identity = receipt.identity;
       if (
         identity.deliveryId !== row.key ||
@@ -617,7 +643,7 @@ const make = Effect.gen(function* () {
             }),
           ).toString("base64url")
         : null;
-    const result: C.ContinuityDeliveryDiscoveryResult = {
+    const result: GoalContinuityContract.ContinuityDeliveryDiscoveryResult = {
       outcome: "deliveries",
       expected: request.expected,
       fenceRevision,
@@ -641,8 +667,8 @@ const make = Effect.gen(function* () {
           return yield* authError();
         yield* caller.revalidate(true, request.destination.threadId);
       }
-      let previousGeneration: C.ContinuityCounter | null = null;
-      let attemptedGeneration: C.ContinuityCounter | null = null;
+      let previousGeneration: GoalContinuityContract.ContinuityCounter | null = null;
+      let attemptedGeneration: GoalContinuityContract.ContinuityCounter | null = null;
       const operation = Effect.gen(function* () {
         // Recheck after transaction admission; these checks inspect server-owned
         // attachment/projection state and never issue a provider RPC.
@@ -689,21 +715,21 @@ const make = Effect.gen(function* () {
               previousGeneration: null,
               attemptedGeneration: null,
             } as const;
-          const receipt = yield* decode(C.ContinuityReceipt, prior);
+          const receipt = yield* decode(GoalContinuityContract.ContinuityReceipt, prior);
           return receipt.requestDigest !== request.requestDigest
             ? refused("request_key_conflict")
             : ({ outcome: "receipt", receipt, replayed: true } as const);
         }
         const requestDigest = continuityDigest(request);
         if (prior !== null) {
-          const receipt = yield* decode(C.ContinuityReceipt, prior);
+          const receipt = yield* decode(GoalContinuityContract.ContinuityReceipt, prior);
           return receipt.requestDigest === requestDigest
             ? ({ outcome: "receipt", receipt, replayed: true } as const)
             : refused("request_key_conflict");
         }
         // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
         const result = yield* Effect.gen(function* () {
-          let result: C.ContinuityMutationOutcome = refused("invalid_request");
+          let result: GoalContinuityContract.ContinuityMutationOutcome = refused("invalid_request");
           const gate = yield* gateFor(caller.owner);
           if (request.action === "reconcile_delivery") {
             if (caller.kind !== "owner") return yield* authError();
@@ -726,7 +752,7 @@ const make = Effect.gen(function* () {
               const fenceRevision = yield* advanceFence(original.identity.originalOwner);
               // This domain has no server-observed termination/pause-settlement proof
               // source. Owner assertions record a decision, never dispatch authority.
-              const disposition: C.ContinuityDeliveryDisposition = {
+              const disposition: GoalContinuityContract.ContinuityDeliveryDisposition = {
                 dispositionId: NodeCrypto.randomUUID(),
                 request,
                 actorNamespace: caller.actorNamespace,
@@ -768,7 +794,7 @@ const make = Effect.gen(function* () {
               result = refused("stale");
             else if (gate.outcome === "hold") result = refused(gate.reason);
             else if (request.initialization.type === "propose") {
-              const proposal: C.ContinuityProposal = {
+              const proposal: GoalContinuityContract.ContinuityProposal = {
                 proposalId: request.initialization.proposalId,
                 intentDigest: continuityDigest(request.intent),
                 intent: request.intent,
@@ -781,8 +807,9 @@ const make = Effect.gen(function* () {
               else if (
                 request.intent.initializationMode !== "confirm_first" ||
                 (existing !== null &&
-                  canonicalJson(yield* decode(C.ContinuityProposal, existing)) !==
-                    canonicalJson(proposal))
+                  canonicalJson(
+                    yield* decode(GoalContinuityContract.ContinuityProposal, existing),
+                  ) !== canonicalJson(proposal))
               )
                 result = refused("proposal_mismatch");
               else {
@@ -791,7 +818,10 @@ const make = Effect.gen(function* () {
               }
             } else {
               let confirmation:
-                | { proposal: C.ContinuityProposal; confirmation: C.ContinuityOwnerConfirmation }
+                | {
+                    proposal: GoalContinuityContract.ContinuityProposal;
+                    confirmation: GoalContinuityContract.ContinuityOwnerConfirmation;
+                  }
                 | undefined;
               if (request.initialization.type === "confirm") {
                 if (caller.kind !== "owner") return yield* authError();
@@ -799,8 +829,8 @@ const make = Effect.gen(function* () {
                   rowKey(caller.owner, "proposal", request.initialization.proposalId),
                 );
                 if (proposed === null) return refused("confirmation_required");
-                const proposal = yield* decode(C.ContinuityProposal, proposed);
-                const proof: C.ContinuityOwnerConfirmation = {
+                const proposal = yield* decode(GoalContinuityContract.ContinuityProposal, proposed);
+                const proof: GoalContinuityContract.ContinuityOwnerConfirmation = {
                   confirmationId: request.initialization.confirmationId,
                   proposalId: proposal.proposalId,
                   intentDigest: proposal.intentDigest,
@@ -816,8 +846,9 @@ const make = Effect.gen(function* () {
                 const old = yield* store.row(key);
                 if (
                   old !== null &&
-                  canonicalJson(yield* decode(C.ContinuityOwnerConfirmation, old)) !==
-                    canonicalJson(proof)
+                  canonicalJson(
+                    yield* decode(GoalContinuityContract.ContinuityOwnerConfirmation, old),
+                  ) !== canonicalJson(proof)
                 )
                   return refused("confirmation_mismatch");
                 if (old === null) yield* store.writeRow(key, null, proof);
@@ -884,7 +915,7 @@ const make = Effect.gen(function* () {
             ? result.snapshot.generation
             : (snapshot?.generation ?? null);
         if (result.outcome === "applied") yield* store.save(record, result.snapshot);
-        const receipt: C.ContinuityReceipt = {
+        const receipt: GoalContinuityContract.ContinuityReceipt = {
           clientRequestId: request.clientRequestId,
           requestDigest,
           environmentId: caller.owner.environmentId,
@@ -937,7 +968,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const owner = ownerOf(boundary.witness);
           const record = yield* store.current(owner.environmentId, owner.threadId);
-          if (record === null) {
+          if (record === null || endedCleanly(record)) {
             const gate = yield* gateFor(owner);
             return gate.outcome === "hold"
               ? refused(gate.reason)
@@ -1021,7 +1052,7 @@ const make = Effect.gen(function* () {
           )
             return refused("invalid_transition");
           const fenceRevision = yield* advanceFence(owner);
-          const identity: C.ContinuityDeliveryIdentity = {
+          const identity: GoalContinuityContract.ContinuityDeliveryIdentity = {
             deliveryId: id,
             originalOwner: owner,
             goalId: record.snapshot.intent.goalId,
@@ -1031,7 +1062,7 @@ const make = Effect.gen(function* () {
             witness: boundary.witness,
             producer: boundary.producer,
           };
-          const base: C.ContinuityDeliveryReceipt = {
+          const base: GoalContinuityContract.ContinuityDeliveryReceipt = {
             identity,
             deliveryRevision: "0",
             fenceRevision,
@@ -1081,7 +1112,7 @@ const make = Effect.gen(function* () {
         const owner = ownerOf(boundary.witness);
         const record = yield* store.current(owner.environmentId, owner.threadId);
         const gate = yield* gateFor(owner);
-        if (record === null)
+        if (record === null || endedCleanly(record))
           return gate.outcome === "hold"
             ? ({ outcome: "hold", reason: gate.reason } as const)
             : ({ outcome: "absent" } as const);
@@ -1151,7 +1182,7 @@ const make = Effect.gen(function* () {
             record === null
           )
             return refused("stale");
-          const preparation: C.ContinuityDeliveryPreparation = {
+          const preparation: GoalContinuityContract.ContinuityDeliveryPreparation = {
             target: expectedOf(record.snapshot),
             capsuleDigest: continuityDigest(fresh.text),
           };
@@ -1240,7 +1271,7 @@ const make = Effect.gen(function* () {
               return refused("stale");
             const deliveryRevision = yield* counter(found.receipt.deliveryRevision);
             const fenceRevision = yield* advanceFence(ticket.identity.originalOwner);
-            const permit = immutableJson<C.ContinuityDispatchPermit>({
+            const permit = immutableJson<GoalContinuityContract.ContinuityDispatchPermit>({
               ...ticket,
               type: "dispatch_permit",
               deliveryRevision,
@@ -1392,6 +1423,51 @@ const make = Effect.gen(function* () {
           : (requirement.current?.owner ?? null),
     };
   });
+  // Before this service can issue permits, retire receipts from the previous
+  // runtime that never reached the durable send boundary.
+  yield* store
+    .transaction(
+      Effect.gen(function* () {
+        for (const candidate of yield* store.undispatchedDeliveries) {
+          const found = yield* delivery(candidate, candidate.id);
+          if (
+            found === null ||
+            (found.receipt.phase !== "pending" && found.receipt.phase !== "prepared")
+          )
+            continue;
+          if (found.receipt.events.some((event) => event.permit !== null))
+            return yield* fail("corrupt_snapshot");
+          const owner = found.receipt.identity.originalOwner;
+          const deliveryRevision = yield* counter(found.receipt.deliveryRevision);
+          const fenceRevision = yield* advanceFence(owner);
+          const eventId = NodeCrypto.randomUUID();
+          yield* appendPhase(
+            found,
+            found.receipt,
+            {
+              eventId,
+              deliveryRevision,
+              fenceRevision,
+              phase: "not_sent",
+              transition: null,
+              permit: null,
+              evidence: {
+                outcome: "not_sent",
+                proof: { type: "dispatch_precluded", revocationRef: eventId },
+              },
+            },
+            false,
+          );
+        }
+      }),
+    )
+    .pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not clear unfinished goal recovery deliveries", {
+          reason: error.reason,
+        }),
+      ),
+    );
   return GoalContinuity.of({
     authorize,
     execute,

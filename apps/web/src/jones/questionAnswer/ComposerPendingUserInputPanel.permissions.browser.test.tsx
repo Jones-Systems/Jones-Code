@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { act, render, fakeTimers } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -60,6 +60,16 @@ it("blocks option selection on revocation and restores select-only behavior afte
     [...screen.container.querySelectorAll("button")].find((button) =>
       button.textContent?.includes("Incremental"),
     )!;
+  const bar = document.createElement("div");
+  bar.dataset.privateSignIn = "";
+  document.body.append(bar);
+  using _bar = { [Symbol.dispose]: () => bar.remove() };
+  await act(() => {
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  });
+  expect(onToggleOption).not.toHaveBeenCalled();
+  bar.hidden = true;
+
   // Cover the former auto-advance delay without draining unrelated recurring timers.
   const formerAutoAdvanceDelayMs = 200;
   await act(() => option().click());

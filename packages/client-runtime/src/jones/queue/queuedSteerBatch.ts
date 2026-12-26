@@ -1,13 +1,16 @@
-import { type CommandId, type ExecutionEnvironmentCapabilities } from "@t3tools/contracts";
+import type { CommandId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import {
   blocksQueuedSteerIntoRun,
   isQueuedSteerControlMessage,
   planQueuedSteerBatch,
 } from "@t3tools/shared/jones/queuedSteerBatch";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import type { ThreadStructure } from "../../state/models.ts";
 import { deriveThreadQueueWorkflowState, runStopRequested } from "../../state/threadWorkflows.ts";
+import { serverRejectedCommand } from "../deliveryEvidence.ts";
 import type { PromoteQueuedBatchInput } from "./commands.ts";
 
 export type QueuedSteerBatchCapability = ExecutionEnvironmentCapabilities["queuedSteerBatch"];
@@ -133,6 +136,8 @@ export function deriveQueuedSteerBatch(input: {
 
 export type QueuedSteerBatchView = NonNullable<ReturnType<typeof deriveQueuedSteerBatch>>;
 
+type DispatchResult = { readonly _tag: string; readonly cause?: Cause.Cause<unknown> };
+
 export function createQueuedSteerBatchSubmission(allocateId: () => CommandId) {
   let pending = false;
   let retry: PromoteQueuedBatchInput | null = null;
@@ -152,8 +157,8 @@ export function createQueuedSteerBatchSubmission(allocateId: () => CommandId) {
     },
     async submit(
       input: Omit<PromoteQueuedBatchInput, "commandId">,
-      dispatch: (command: PromoteQueuedBatchInput) => Promise<{ readonly _tag: string }>,
-    ): Promise<"success" | "failure" | "pending"> {
+      dispatch: (command: PromoteQueuedBatchInput) => Promise<DispatchResult>,
+    ): Promise<"success" | "failure" | "rejected" | "pending"> {
       if (pending) return "pending";
       const command = retry ?? { ...input, commandId: allocateId() };
       pending = true;
@@ -163,6 +168,11 @@ export function createQueuedSteerBatchSubmission(allocateId: () => CommandId) {
           accepted = command;
           retry = null;
           return "success";
+        }
+        if (result.cause && serverRejectedCommand(Cause.squash(result.cause), command.commandId)) {
+          // The same batch would be rejected again, so the next one is read from the queue.
+          retry = null;
+          return "rejected";
         }
         retry = command;
         return "failure";

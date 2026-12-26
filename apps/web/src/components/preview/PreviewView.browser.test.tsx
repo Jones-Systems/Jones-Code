@@ -1,12 +1,14 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BUILT_IN_BROWSER_PROFILES,
   DEFAULT_BROWSER_PROFILE_ID,
+} from "@t3tools/contracts/browserProfile";
+import {
   DEFAULT_PREVIEW_APPEARANCE,
   DEFAULT_PREVIEW_ZOOM_FACTOR,
-  EnvironmentId,
   FILL_PREVIEW_VIEWPORT,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
+import * as Cause from "effect/Cause";
 import { type ComponentProps } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -36,6 +38,9 @@ const mocks = vi.hoisted(() => ({
   loading: false,
   nativeServerTab: false,
   streamedServerTab: false,
+  privateSignIn: false,
+  tabId: "tab-1",
+  setPrivateSignIn: vi.fn(),
   serverEpoch: null as string | null,
   servers: [] as PreviewableServer[],
   recordingTabIds: new Set<string>(),
@@ -141,21 +146,58 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
             },
           }
         : {
-            "tab-1": {
+            [mocks.tabId]: {
               threadId: "thread-1",
-              tabId: "tab-1",
+              tabId: mocks.tabId,
               runtime: mocks.nativeServerTab || mocks.streamedServerTab ? "server" : "desktop",
               navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
               canGoBack: false,
               canGoForward: false,
               updatedAt: "2026-07-13T00:00:00.000Z",
+              ...(mocks.privateSignIn ? { privateSignIn: true } : {}),
             },
           },
   })) as never,
 }));
+vi.mock(import("~/connection/catalog"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  const actual = await original();
+  const catalogValueAtom = Atom.make({
+    isReady: true,
+    entries: new Map([[EnvironmentId.make("environment-1"), { target: { label: "WSL" } }]]),
+  });
+  return {
+    ...actual,
+    environmentCatalog: {
+      ...actual.environmentCatalog,
+      catalogValueAtom: catalogValueAtom as never,
+    },
+  };
+});
+// Jones: only a server that says so can make a tab private.
+vi.mock(import("~/state/server"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  const actual = await original();
+  const config = Atom.make({
+    environment: { platform: {}, capabilities: { previewPrivateSignIn: true } },
+  });
+  return {
+    ...actual,
+    serverEnvironment: { ...actual.serverEnvironment, configValueAtom: (() => config) as never },
+  };
+});
+vi.mock(import("~/state/use-atom-command"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAtomCommand: ((command: never, options: never) => {
+      const run = actual.useAtomCommand(command, options);
+      return options === "private sign-in" ? mocks.setPrivateSignIn : run;
+    }) as never,
+  };
+});
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironment: (() => ({ label: "WSL" })) as never,
   useEnvironmentHttpBaseUrl: () => "http://172.25.85.75:3773",
   usePrimaryEnvironmentId: () => null,
 }));
@@ -204,6 +246,10 @@ import { usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import { PreviewView } from "./PreviewView";
 import { ToastProvider } from "~/components/ui/toast";
 import { ComposerHandleContext } from "~/composerHandleContext";
+import {
+  shouldPasteToFocusComposer,
+  shouldTypeToFocusComposer,
+} from "../chat/composerFocusRedirect";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
 
 const TEST_THREAD_REF = {
@@ -216,7 +262,7 @@ function view(onSendAnnotation?: ComponentProps<typeof PreviewView>["onSendAnnot
   return (
     <PreviewView
       threadRef={TEST_THREAD_REF}
-      tabId="tab-1"
+      tabId={mocks.tabId}
       visible
       {...(onSendAnnotation ? { onSendAnnotation } : {})}
     />
@@ -238,6 +284,8 @@ function setup() {
   mocks.loading = false;
   mocks.nativeServerTab = false;
   mocks.streamedServerTab = false;
+  mocks.privateSignIn = false;
+  mocks.tabId = "tab-1";
   mocks.serverEpoch = null;
   mocks.servers = [];
   mocks.recordingTabIds = new Set();
@@ -278,7 +326,7 @@ describe("PreviewView", () => {
     setup();
     const artifact = savedCapture(capture.kind);
     const attachFilesToThread = vi.fn(async (_threadRef: unknown, _files: File[]) => true);
-    const attachmentLimitFor = vi.fn(() => ({ maxBytes: 1024 }));
+    const attachmentLimitFor = vi.fn(() => ({ maxBytes: 1024, indirectRoute: null }));
     await using _screen = await renderWithComposer({ attachFilesToThread, attachmentLimitFor });
     await userEvent.click(page.getByRole("button", { name: capture.capture }));
     await expect.element(page.getByText(capture.saved)).toBeVisible();
@@ -302,5 +350,128 @@ describe("PreviewView", () => {
       .element(page.getByText("Open the chat this capture came from and try again."))
       .toBeVisible();
     expect(mocks.readArtifact).toHaveBeenCalledOnce();
+  });
+
+  it("disables Float preview over chat on an idle server tab until a page loads", async () => {
+    setup();
+    mocks.idleServerTab = true;
+    await using screen = await render(view());
+    await expect
+      .element(page.getByRole("button", { name: "Float preview over chat" }))
+      .toBeDisabled();
+
+    mocks.idleServerTab = false;
+    mocks.streamedServerTab = true;
+    await screen.rerender(view());
+    await expect
+      .element(page.getByRole("button", { name: "Float preview over chat" }))
+      .toBeEnabled();
+  });
+
+  it("starts private sign-in from the menu and says so until the person ends it", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    mocks.setPrivateSignIn.mockResolvedValue({ _tag: "Success", value: undefined });
+    await using screen = await render(<ToastProvider timeout={0}>{view()}</ToastProvider>);
+    const end = page.getByRole("button", { name: "End private sign-in" });
+    await expect.element(end).not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("button", { name: "Preview menu" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Sign in privately" }));
+    const call = (active: boolean) => ({
+      environmentId: TEST_THREAD_REF.environmentId,
+      input: { threadId: TEST_THREAD_REF.threadId, tabId: "tab-1", private: active },
+    });
+    expect(mocks.setPrivateSignIn).toHaveBeenLastCalledWith(call(true));
+    // Only the server's word turns the bar on or off.
+    await expect.element(end).not.toBeInTheDocument();
+
+    mocks.privateSignIn = true;
+    await screen.rerender(<ToastProvider timeout={0}>{view()}</ToastProvider>);
+    await expect
+      .element(page.getByText("Agents can't see or use this tab until you end it."))
+      .toBeVisible();
+    mocks.setPrivateSignIn.mockResolvedValue({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("The connection dropped.")),
+    });
+    await userEvent.click(end);
+    expect(mocks.setPrivateSignIn).toHaveBeenLastCalledWith(call(false));
+    await expect.element(page.getByText("Private sign-in is still on")).toBeVisible();
+    await expect.element(end).toBeEnabled();
+  });
+
+  it("lets a second tab end private sign-in while the first is still ending", async () => {
+    setup();
+    mocks.streamedServerTab = mocks.privateSignIn = true;
+    const first = Promise.withResolvers<{ _tag: "Success"; value: undefined }>();
+    mocks.setPrivateSignIn
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ _tag: "Success", value: undefined });
+    await using screen = await render(view());
+    const end = page.getByRole("button", { name: "End private sign-in" });
+    await userEvent.click(end);
+    await expect.element(end).toBeDisabled();
+
+    mocks.tabId = "tab-2";
+    await screen.rerender(view());
+    await expect.element(end).toBeEnabled();
+    await userEvent.click(end);
+    expect(mocks.setPrivateSignIn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ tabId: "tab-2", private: false }),
+      }),
+    );
+    mocks.tabId = "tab-1";
+    await screen.rerender(view());
+    await expect.element(end).toBeDisabled();
+    first.resolve({ _tag: "Success", value: undefined });
+    await expect.element(end).toBeEnabled();
+  });
+
+  it("keeps stray typing and pastes out of the composer while a private sign-in shows", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    const taken: string[] = [];
+    using cleanup = new DisposableStack();
+    const stop = cleanup.adopt(new AbortController(), (controller) => controller.abort());
+    const options = { capture: true, signal: stop.signal };
+    window.addEventListener(
+      "keydown",
+      (event) => shouldTypeToFocusComposer(event) && taken.push(`key ${event.key}`),
+      options,
+    );
+    window.addEventListener(
+      "paste",
+      (event) => shouldPasteToFocusComposer(event) && taken.push("paste"),
+      options,
+    );
+    /** Presses a key and pastes with nothing focused, and returns what the composer would take. */
+    const takenByComposer = async () => {
+      taken.length = 0;
+      expect(document.activeElement).toBe(document.body);
+      await userEvent.keyboard("p");
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "made-up-password");
+      document.body.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true }));
+      return [...taken];
+    };
+    const thread = (hidden = false) => (
+      <div style={hidden ? { display: "none" } : undefined}>{view()}</div>
+    );
+    const end = page.getByRole("button", { name: "End private sign-in" });
+
+    await using screen = await render(thread());
+    expect(await takenByComposer()).toEqual(["key p", "paste"]);
+
+    mocks.privateSignIn = true;
+    await screen.rerender(thread());
+    await expect.element(end).toBeVisible();
+    expect(await takenByComposer()).toEqual([]);
+
+    // A thread kept in the background must not stop typing in the one on screen.
+    await screen.rerender(thread(true));
+    await expect.element(end).not.toBeInTheDocument();
+    expect(document.querySelector("[data-private-sign-in]")).not.toBeNull();
+    expect(await takenByComposer()).toEqual(["key p", "paste"]);
   });
 });

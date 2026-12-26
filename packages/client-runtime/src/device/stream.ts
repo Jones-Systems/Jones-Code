@@ -10,9 +10,16 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
 import { type DeviceHubAccess, withDeviceHubQuery } from "./hubAccess.ts";
-import type { DevicePlatform } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
+import type { DevicePlatform } from "@t3tools/contracts/device";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
+import { createDecoderRecovery, DECODER_OVERLOAD } from "../jones/device/decodeOverload.ts";
+import { createSimulatorPaste, type DevicePasteFailure } from "../jones/device/simulatorPaste.ts";
+import type {
+  StreamDiagnostics,
+  StreamReconnectReason,
+} from "../jones/device/streamDiagnostics.ts";
+import { createTouchMoves } from "../jones/device/touchMoves.ts";
 
 export type DeviceStreamStatus = "connecting" | "streaming" | "error";
 
@@ -165,8 +172,10 @@ const IOS_MSG_TOUCH = 0x03;
 const IOS_MSG_BUTTON = 0x04;
 const IOS_MSG_KEY = 0x06;
 const IOS_MSG_ORIENTATION = 0x07;
+const IOS_MSG_PASTE = 0x12;
 const IOS_TAG_SCREEN_CONFIG = 0x82;
 const IOS_TAG_INPUT_ADMITTED = 0x83;
+const IOS_TAG_PASTE_DONE = 0x92;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -323,14 +332,16 @@ export interface DeviceStreamClient {
   /** Normalized 0..1 coordinates in the displayed frame. */
   readonly sendTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
   readonly sendKey: (event: KeyboardEvent, phase: "down" | "up") => void;
-  /** Android only: iOS input is HID key codes, which cannot carry arbitrary text. */
-  readonly sendText: (text: string) => void;
+  /** Enters text into the focused field: typed on Android, pasted on iOS. Resolves null when done. */
+  readonly sendText: (text: string) => Promise<DevicePasteFailure | null>;
   readonly pressButton: (button: DeviceHardwareButton) => void;
   readonly rotate: () => void;
   readonly setOrientation: (orientation: DeviceScreenSize["orientation"]) => void;
   readonly controlDuo: (command: DuoCommand) => void;
   readonly setDuoPanels: (panels: DuoPanelSinks | null) => void;
   readonly sendRawTouch: (phase: "begin" | "move" | "end", x: number, y: number) => void;
+  /** Starts recording into `diagnostics`, or stops with null. Off unless set. */
+  readonly setDiagnostics: (diagnostics: StreamDiagnostics | null) => void;
 }
 
 const HID_USAGE_BY_CODE: Readonly<Record<string, number>> = {
@@ -415,7 +426,7 @@ export function createDeviceStreamClient(
   target: DeviceStreamTarget,
   output: HTMLCanvasElement | DeviceFrameSink,
   events: DeviceStreamEvents,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): DeviceStreamClient {
   const { access, platform, deviceId } = target;
   const sink = "present" in output ? output : createCanvasFrameSink(output);
@@ -461,8 +472,18 @@ export function createDeviceStreamClient(
   let rotationCursor: DeviceScreenSize["orientation"] | null = null;
   let pendingOrientation: { requestId: number } | null = null;
   let iceGatheringDeadlineMs = ICE_GATHERING_TIMEOUT_MS;
+  const decoderRecovery = createDecoderRecovery();
+  let diagnostics: StreamDiagnostics | null = null;
   let peer: { connection: RTCPeerConnection; sessionId: string; video: HTMLVideoElement } | null =
     null;
+  const touchMoves = createTouchMoves<Uint8Array<ArrayBuffer> | string>({
+    send: (payload) => write(payload),
+    backlogged: () => (socket?.bufferedAmount ?? 0) > 0,
+  });
+  const simulatorPaste = createSimulatorPaste({
+    encode: (body) => taggedJson(IOS_MSG_PASTE, body),
+    send: (message) => send(message),
+  });
   const duoControl = createDuoControl({
     send(request) {
       if (
@@ -514,7 +535,8 @@ export function createDeviceStreamClient(
     events.onStatus("error", detail);
   };
 
-  const connecting = (detail?: string) => {
+  /** Bounds the wait for the next painted frame. */
+  const awaitFrame = () => {
     if (stopped) return;
     firstFrame = false;
     if (frameTimer === null) {
@@ -526,6 +548,10 @@ export function createDeviceStreamClient(
         mjpegIfWebRtcStalls ? IOS_WEBRTC_TRIAL_TIMEOUT_MS : FIRST_FRAME_TIMEOUT_MS,
       );
     }
+  };
+
+  const connecting = (detail?: string) => {
+    awaitFrame();
     setStatus("connecting", detail);
   };
 
@@ -583,6 +609,7 @@ export function createDeviceStreamClient(
 
   const fallBackToMjpeg = () => {
     if (stopped || mjpeg) return;
+    diagnostics?.fellBack("to-mjpeg");
     mjpeg = true;
     controller?.abort();
     controller = null;
@@ -602,11 +629,14 @@ export function createDeviceStreamClient(
       fail(resolve(msg("Could not display the device stream. Reconnect to try again.")));
       return;
     }
+    diagnostics?.painted(width, height);
     frameReceived();
   };
 
   const closeDecoder = () => {
     decoderEpoch++;
+    // Closing a decoder discards the frames it had not decoded yet.
+    diagnostics?.dropped(videoDecoder?.decodeQueueSize ?? 0);
     try {
       videoDecoder?.close();
     } catch {}
@@ -614,13 +644,14 @@ export function createDeviceStreamClient(
     awaitingKeyframe = true;
   };
 
-  const recoverDecoder = () => {
+  const recoverDecoder = (reason: "decoder-error" | "decoder-overload" = "decoder-error") => {
     if (serveSimOnly) {
       // A new AVCC request starts a fresh capture with a keyframe; there is no MJPEG.
       closeDecoder();
       controller?.abort();
     } else if (platform === "ios") fallBackToMjpeg();
     else {
+      diagnostics?.reconnected(reason);
       closeDecoder();
       connecting(resolve(msg("Video decoder restarted.")));
       requestKeyframe();
@@ -674,19 +705,24 @@ export function createDeviceStreamClient(
   };
 
   const decode = (isKey: boolean, data: Uint8Array, pts?: number | null) => {
+    diagnostics?.received(data.byteLength, videoDecoder?.decodeQueueSize ?? 0);
     if (!videoDecoder || videoDecoder.state !== "configured") return;
     if (awaitingKeyframe) {
-      if (!isKey) return;
+      if (!isKey) {
+        diagnostics?.dropped(1);
+        return;
+      }
       awaitingKeyframe = false;
     }
     if (videoDecoder.decodeQueueSize > SOFT_DECODE_QUEUE) {
+      diagnostics?.dropped(1);
       if (!avcc) {
-        recoverDecoder();
+        recoverDecoder("decoder-overload");
         return;
       }
       // Native IDRs are spaced by frame count, so an idle simulator may take
       // minutes to produce one. A new AVCC subscription forces a fresh IDR.
-      controller?.abort();
+      controller?.abort(DECODER_OVERLOAD);
       closeDecoder();
       return;
     }
@@ -710,14 +746,18 @@ export function createDeviceStreamClient(
     }
   };
 
-  const scheduleRetry = (channel: "video" | "input", run: () => void) => {
+  const scheduleRetry = (
+    channel: "video" | "input",
+    run: () => void,
+    delayMs: number = RETRY_DELAY_MS,
+  ) => {
     if (stopped || retryTimers.has(channel)) return;
     retryTimers.set(
       channel,
       setTimeout(() => {
         retryTimers.delete(channel);
         run();
-      }, RETRY_DELAY_MS),
+      }, delayMs),
     );
   };
 
@@ -727,7 +767,8 @@ export function createDeviceStreamClient(
     events.onInputConnected(false);
   };
 
-  const readIosVideo = async () => {
+  /** `keepFrame` leaves the painted frame up: serve-sim's seed JPEG can be older than it. */
+  const readIosVideo = async (keepFrame = false) => {
     const lifecycle = generation;
     const feedGeneration = ++videoGeneration;
     const demuxer = new AvccDemuxer();
@@ -739,6 +780,7 @@ export function createDeviceStreamClient(
       videoGeneration === feedGeneration &&
       controller === videoController;
     let retryDetail: string | undefined;
+    let reconnectReason = "stream-ended" as StreamReconnectReason;
     let leaseEnd: string | undefined;
     try {
       const response = await fetch(httpUrl(videoPath), {
@@ -782,6 +824,7 @@ export function createDeviceStreamClient(
         const timer = setTimeout(() => {
           if (!isCurrent()) return;
           retryDetail = resolve(msg("Device stream stopped receiving video. Reconnecting…"));
+          reconnectReason = "stalled";
           videoController.abort();
         }, FIRST_FRAME_TIMEOUT_MS);
         videoReadTimer = timer;
@@ -799,6 +842,7 @@ export function createDeviceStreamClient(
           if (videoController.signal.aborted) break;
           switch (chunk.type) {
             case "seed":
+              if (keepFrame) break;
               void createImageBitmap(new Blob([chunk.payload as BlobPart], { type: "image/jpeg" }))
                 .then((bitmap) => {
                   try {
@@ -856,15 +900,26 @@ export function createDeviceStreamClient(
       }
     } catch (cause) {
       if (!isCurrent()) return;
-      retryDetail ??= videoController.signal.aborted
-        ? resolve(msg("Video decoder fell behind. Reconnecting…"))
-        : (cause as Error).message;
+      // Only a stall, an overload or a decoder error aborts the current request.
+      if (reconnectReason !== "stalled")
+        reconnectReason = videoController.signal.aborted ? "decoder-error" : "network";
+      retryDetail ??= (cause as Error).message;
     }
     if (isCurrent()) {
       if (leaseEnd !== undefined) return fail(leaseEnded(leaseEnd, resolve));
       controller = null;
+      const overloaded = videoController.signal.reason === DECODER_OVERLOAD;
+      diagnostics?.reconnected(overloaded ? "decoder-overload" : reconnectReason);
       videoController.abort();
       closeDecoder();
+      if (overloaded) {
+        // Only this decoder fell behind. Reporting a disconnect would blank the panel's status
+        // and make a direct route give up its tunnel.
+        const keep = keepFrame || firstFrame;
+        awaitFrame();
+        scheduleRetry("video", () => void readIosVideo(keep), decoderRecovery.nextDelayMs());
+        return;
+      }
       connecting(retryDetail);
       scheduleRetry("video", () => void readIosVideo());
     }
@@ -988,6 +1043,7 @@ export function createDeviceStreamClient(
     const retry = (detail: string) => {
       clearWatchdog();
       if (!isCurrent()) return;
+      diagnostics?.reconnected("webrtc");
       closePeer();
       connecting(detail);
       scheduleRetry("video", () => void readWebRtc(settings));
@@ -1137,6 +1193,7 @@ export function createDeviceStreamClient(
     const settings = (await probeWebRtc()) ?? (locked ? { transport: "webrtc" as const } : null);
     if (stopped || generation !== session) return;
     if (!settings) return fail(failure);
+    diagnostics?.fellBack("to-webrtc");
     if (mjpeg) {
       mjpeg = false;
       releaseImage?.();
@@ -1183,7 +1240,10 @@ export function createDeviceStreamClient(
         },
       );
     });
-    for (const panel of panelClients) panel.start();
+    for (const panel of panelClients) {
+      panel.setDiagnostics(diagnostics);
+      panel.start();
+    }
   };
 
   const connectIosInput = async () => {
@@ -1215,6 +1275,8 @@ export function createDeviceStreamClient(
         if (bytes[0] === 0x90) {
           const reply = decodeControlReply(payload);
           if (Option.isSome(reply)) duoControl.receive(reply.value);
+        } else if (bytes[0] === IOS_TAG_PASTE_DONE) {
+          simulatorPaste.receive(payload);
         } else if (bytes[0] === IOS_TAG_SCREEN_CONFIG) {
           const config = decodeScreenConfig(payload);
           if (Option.isSome(config)) {
@@ -1256,6 +1318,8 @@ export function createDeviceStreamClient(
     ws.onclose = (event) => {
       if (socket !== ws) return;
       socket = null;
+      touchMoves.discard();
+      simulatorPaste.disconnect();
       iosInputAdmitted = false;
       duoControl.clear();
       rotationCursor = null;
@@ -1336,6 +1400,7 @@ export function createDeviceStreamClient(
     ws.onclose = (event) => {
       if (socket !== ws) return;
       socket = null;
+      touchMoves.discard();
       closeDecoder();
       if (stopped) return;
       if (
@@ -1346,6 +1411,7 @@ export function createDeviceStreamClient(
         return handleUnauthorized();
       events.onInputConnected(false, event.reason || `closed ${event.code}`);
       if (!inputOnly) {
+        diagnostics?.reconnected("network");
         configuring = false;
         connecting(event.reason || undefined);
       }
@@ -1416,20 +1482,34 @@ export function createDeviceStreamClient(
     controller?.abort();
     controller = null;
     closePeer();
+    touchMoves.discard();
+    simulatorPaste.disconnect();
     const discarded = socket;
     socket = null;
     discarded?.close();
     closeDecoder();
   };
 
-  const send = (payload: Uint8Array<ArrayBuffer> | string) => {
+  const write = (payload: Uint8Array<ArrayBuffer> | string) => {
     if (
-      !stopped &&
-      (!avcc || (iosInputAdmitted && !iosInputUnavailable)) &&
-      socket?.readyState === WebSocket.OPEN
+      stopped ||
+      (avcc && (!iosInputAdmitted || iosInputUnavailable)) ||
+      socket?.readyState !== WebSocket.OPEN
     )
-      socket.send(payload);
+      return false;
+    socket.send(payload);
+    return true;
   };
+
+  const send = (payload: Uint8Array<ArrayBuffer> | string) => {
+    touchMoves.flush();
+    return write(payload);
+  };
+
+  const sendTouchPayload = (
+    phase: "begin" | "move" | "end",
+    payload: Uint8Array<ArrayBuffer> | string,
+  ) => (phase === "move" ? touchMoves.move(payload) : send(payload));
 
   const rawPoint = (x: number, y: number) => {
     // serve-sim streams the raw framebuffer; rotated devices need input
@@ -1447,13 +1527,26 @@ export function createDeviceStreamClient(
     }
   };
 
+  const currentTransport = () => {
+    if (stopped) return null;
+    if (mjpeg) return "mjpeg";
+    if (peer) return "webrtc";
+    return avcc ? "h264-http" : "h264-websocket";
+  };
+
   return {
     start,
     stop,
     setMjpegImage,
+    setDiagnostics(next) {
+      diagnostics = next;
+      if (!target.videoOnly) next?.attach(currentTransport);
+      for (const panel of panelClients) panel.setDiagnostics(next);
+    },
     controlDuo: duoControl.enqueue,
     sendRawTouch: (phase, x, y) => {
-      if (platform === "ios") send(taggedJson(IOS_MSG_TOUCH, { type: phase, x, y }));
+      if (platform === "ios")
+        sendTouchPayload(phase, taggedJson(IOS_MSG_TOUCH, { type: phase, x, y }));
     },
     setDuoPanels(panels) {
       if (platform !== "ios" || target.videoOnly || stopped || panelSinks === panels) return;
@@ -1482,11 +1575,11 @@ export function createDeviceStreamClient(
     },
     sendTouch: (phase, x, y) => {
       if (avcc) {
-        send(taggedJson(IOS_MSG_TOUCH, { type: phase, ...rawPoint(x, y) }));
+        sendTouchPayload(phase, taggedJson(IOS_MSG_TOUCH, { type: phase, ...rawPoint(x, y) }));
         return;
       }
       const action = phase === "begin" ? "down" : phase === "move" ? "move" : "up";
-      send(JSON.stringify({ type: "touch", action, x, y }));
+      sendTouchPayload(phase, JSON.stringify({ type: "touch", action, x, y }));
     },
     sendKey: (event, phase) => {
       if (avcc) {
@@ -1502,23 +1595,33 @@ export function createDeviceStreamClient(
         send(JSON.stringify({ type: "text", text: event.key }));
       }
     },
-    sendText: (text) => {
-      if (avcc) return;
+    sendText: async (text) => {
+      // Only expo-device-hub is known to answer the paste message; a Simlock lease may drop it.
+      if (serveSimOnly) return "unsupported";
+      if (avcc) return simulatorPaste.send(text);
+      const chunks: string[] = [];
       let chunk = "";
       let chunkBytes = 0;
-      let sentChunks = 0;
       for (const character of text) {
         const characterBytes = utf8ByteLength(character.codePointAt(0)!);
         if (chunkBytes + characterBytes > ANDROID_MAX_TEXT_BYTES) {
-          send(JSON.stringify({ type: "text", text: chunk }));
-          if (++sentChunks >= ANDROID_MAX_TEXT_CHUNKS) return;
+          chunks.push(chunk);
+          if (chunks.length >= ANDROID_MAX_TEXT_CHUNKS) return "too-long";
           chunk = "";
           chunkBytes = 0;
         }
         chunk += character;
         chunkBytes += characterBytes;
       }
-      if (chunk.length > 0) send(JSON.stringify({ type: "text", text: chunk }));
+      if (chunk.length > 0) chunks.push(chunk);
+      try {
+        for (const part of chunks) {
+          if (!send(JSON.stringify({ type: "text", text: part }))) return "disconnected";
+        }
+      } catch {
+        return "disconnected";
+      }
+      return null;
     },
     pressButton: (pressed) => {
       const now = Date.now();

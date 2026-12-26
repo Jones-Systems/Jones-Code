@@ -1,0 +1,8 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "remove-host-pressure-warnings",
+  "jonesOwnedPaths": ["apps/web/src/jones/navigation/hostPressureSuppression.browser.test.tsx"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

@@ -1,14 +1,12 @@
+import { RunId, type CommandId, type EventId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type CommandId,
-  type EventId,
-  type RunId,
-  type ThreadId,
   type OrchestrationV2DomainEvent,
   OrchestrationV2DomainEventJson,
   OrchestrationV2PrivateEvent,
-  QueueDispatchCommand,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { QueueDispatchCommand } from "@t3tools/contracts/queueDispatch";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { routineSpan } from "@t3tools/shared/routineSpan";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -20,6 +18,7 @@ import {
   RecordedRunJson,
   RecordedEventJson,
   RecordedStoredLifecycleEvent,
+  type RecordedRun,
 } from "../../orchestration-v2/RecordedTypes.ts";
 import {
   legacyBootstrapCreateCommandId,
@@ -29,6 +28,7 @@ import {
   makeJonesTablePresence,
   type JonesTablePresence,
 } from "../persistence/JonesTablePresence.ts";
+import { overlayThreadUpdatedAt } from "../orchestration/threadUpdatedAt.ts";
 import * as M from "./RecordedMetadata.ts";
 import * as S from "./StorageSchema.ts";
 
@@ -64,6 +64,17 @@ const MetadataRow = Schema.Struct({
 });
 type MetadataRow = typeof MetadataRow.Type;
 const decodeRow = Schema.decodeUnknownEffect(MetadataRow);
+interface PublicRunRow {
+  readonly run_id: string;
+  readonly thread_id: string;
+  readonly payload_json: string;
+}
+interface RunSidecarRow extends MetadataRow {
+  readonly run_id: string;
+  readonly thread_id: string;
+  readonly metadata_event_id: string;
+  readonly metadata_sequence: number;
+}
 const EventRow = Schema.Struct({
   sequence: Schema.Number,
   event_id: Schema.String,
@@ -79,6 +90,7 @@ const decodeEventRow = Schema.decodeUnknownEffect(EventRow);
 const decodeBinding = Schema.decodeEffect(S.CommandBinding, { onExcessProperty: "error" });
 const decodeThreadIdentity = Schema.decodeEffect(S.ThreadIdentity, { onExcessProperty: "error" });
 const decodeThreadMetadata = Schema.decodeEffect(S.ThreadMetadata, { onExcessProperty: "error" });
+const encodeRunIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(RunId)));
 const decodeRunIdentity = Schema.decodeEffect(S.RunIdentity, { onExcessProperty: "error" });
 const decodeRunMetadata = Schema.decodeEffect(S.RunMetadata, { onExcessProperty: "error" });
 const decodeEventMetadata = Schema.decodeEffect(S.EventMetadata, { onExcessProperty: "error" });
@@ -157,26 +169,37 @@ export const make = (
   const readPublicThread = Effect.fn("LegacyStorage.readPublicThread")(function* (
     threadId: ThreadId,
   ) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
     const [row] = yield* sql<{
       payload_json: string;
-    }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
+      updated_at: string;
+    }>`SELECT payload_json, updated_at FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
     if (row === undefined) return undefined;
-    const thread = yield* decodeThread(row.payload_json);
+    // Activity touches write only the column, so the payload's time can be stale.
+    const thread = overlayThreadUpdatedAt(yield* decodeThread(row.payload_json), row.updated_at);
     if (thread.id !== threadId) return yield* error("thread_row_identity_conflict");
     return thread;
   }, Effect.mapError(normalize));
-  const readPublicRun = Effect.fn("LegacyStorage.readPublicRun")(function* (runId: RunId) {
-    const [row] = yield* sql<{
-      thread_id: string;
-      payload_json: string;
-    }>`SELECT thread_id, payload_json FROM orchestration_v2_projection_runs WHERE run_id = ${runId}`;
+  const publicRunRows = (runIds: ReadonlyArray<RunId>) =>
+    sql<PublicRunRow>`SELECT run_id, thread_id, payload_json FROM orchestration_v2_projection_runs
+      WHERE run_id IN (SELECT value FROM json_each(${encodeRunIds(runIds)}))`;
+  const decodePublicRun = Effect.fnUntraced(function* (
+    runId: RunId,
+    row: PublicRunRow | undefined,
+  ) {
     if (row === undefined) return undefined;
     const run = yield* decodeRun(row.payload_json);
     if (run.id !== runId || run.threadId !== row.thread_id)
       return yield* error("run_row_identity_conflict");
     return run;
+  });
+  const readPublicRun = Effect.fn("LegacyStorage.readPublicRun")(function* (runId: RunId) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
+    const [row] = yield* publicRunRows([runId]);
+    return yield* decodePublicRun(runId, row);
   }, Effect.mapError(normalize));
   const threadSidecar = Effect.fn("LegacyStorage.threadSidecar")(function* (threadId: ThreadId) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
     if (!(yield* tables(names[0]!))) return undefined;
     const [raw] =
       yield* sql`SELECT identity_json,metadata_json,revision FROM jones_legacy_bootstrap_threads WHERE thread_id = ${threadId}`;
@@ -193,11 +216,17 @@ export const make = (
       return yield* error("corrupt_thread_metadata");
     return { identity, metadata, revision: row.revision };
   }, Effect.mapError(normalize));
-  const runSidecar = Effect.fn("LegacyStorage.runSidecar")(function* (runId: RunId) {
-    if (!(yield* tables(names[1]!))) return undefined;
-    const [raw] = yield* sql<
-      { thread_id: string; metadata_event_id: string; metadata_sequence: number } & MetadataRow
-    >`SELECT thread_id,metadata_event_id,metadata_sequence,identity_json,metadata_json,revision FROM jones_legacy_bootstrap_runs WHERE run_id = ${runId}`;
+  // Asked on every read, even while the table is empty, so a row committed later is seen by the
+  // next read without any invalidation.
+  const runSidecarRows = Effect.fnUntraced(function* (runIds: ReadonlyArray<RunId>) {
+    if (!(yield* tables(names[1]!))) return [];
+    return yield* sql<RunSidecarRow>`SELECT run_id,thread_id,metadata_event_id,metadata_sequence,identity_json,metadata_json,revision FROM jones_legacy_bootstrap_runs
+      WHERE run_id IN (SELECT value FROM json_each(${encodeRunIds(runIds)}))`;
+  });
+  const decodeRunSidecar = Effect.fnUntraced(function* (
+    runId: RunId,
+    raw: RunSidecarRow | undefined,
+  ) {
     if (raw === undefined) return undefined;
     const identity = yield* decodeRunIdentityJson(raw.identity_json);
     const metadata = yield* decodeRunMetadataJson(raw.metadata_json);
@@ -222,19 +251,29 @@ export const make = (
       metadataEventId: raw.metadata_event_id,
       metadataSequence: raw.metadata_sequence,
     };
+  });
+  const runSidecar = Effect.fn("LegacyStorage.runSidecar", { attributes: routineSpan })(function* (
+    runId: RunId,
+  ) {
+    const [raw] = yield* runSidecarRows([runId]);
+    return yield* decodeRunSidecar(runId, raw);
   }, Effect.mapError(normalize));
-  const readThread = Effect.fn("LegacyStorage.readThread")(function* (threadId: ThreadId) {
+  const readThread = Effect.fn("LegacyStorage.readThread", { attributes: routineSpan })(function* (
+    threadId: ThreadId,
+  ) {
     const thread = yield* readPublicThread(threadId);
     if (thread === undefined) return undefined;
     const retained = yield* threadSidecar(threadId);
     return { thread: yield* M.mergeThread(thread, retained), revision: retained?.revision ?? null };
   }, Effect.mapError(normalize));
-  const readRun = Effect.fn("LegacyStorage.readRun")(function* (runId: RunId) {
-    const run = yield* readPublicRun(runId);
-    if (run === undefined) return undefined;
-    const parent = yield* readThread(run.threadId);
+  const mergeRunWithParent = Effect.fnUntraced(function* (
+    run: RecordedRun,
+    parent: Effect.Success<ReturnType<typeof readThread>>,
+    raw: RunSidecarRow | undefined,
+  ) {
     if (parent === undefined) return undefined;
-    const retained = yield* runSidecar(runId);
+    if (parent.thread.id !== run.threadId) return yield* error("run_row_identity_conflict");
+    const retained = yield* decodeRunSidecar(run.id, raw);
     const merged = yield* M.mergeRun(run, retained);
     if (merged.legacyBootstrap !== undefined) {
       const { runId: _runId, ...expectedClaim } = merged.legacyBootstrap;
@@ -242,7 +281,42 @@ export const make = (
         return yield* error("run_claim_incarnation_conflict");
     }
     return { run: merged, revision: retained?.revision ?? null };
+  });
+  const readRun = Effect.fn("LegacyStorage.readRun")(function* (runId: RunId) {
+    yield* Effect.annotateCurrentSpan(routineSpan);
+    const run = yield* readPublicRun(runId);
+    if (run === undefined) return undefined;
+    const parent = yield* readThread(run.threadId);
+    const [raw] = yield* runSidecarRows([runId]);
+    return yield* mergeRunWithParent(run, parent, raw);
   }, Effect.mapError(normalize));
+  // An enclosing transaction already provides the snapshot and may contain uncommitted writes.
+  const readSnapshot = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    Effect.flatMap(Effect.serviceOption(sql.transactionService), (transaction) =>
+      Option.isSome(transaction) ? read : sql.withTransaction(read).pipe(NodeSqliteClient.readOnly),
+    );
+  const readThreadWithRuns = Effect.fn("LegacyStorage.readThreadWithRuns")(
+    function* (threadId: ThreadId, runIds: ReadonlyArray<RunId>) {
+      const parent = yield* readThread(threadId);
+      if (parent === undefined) return undefined;
+      if (runIds.length === 0) return { thread: parent.thread, runs: [] };
+      // One statement per table for the whole batch: a thread can have hundreds of runs.
+      const publicRows = new Map((yield* publicRunRows(runIds)).map((row) => [row.run_id, row]));
+      const sidecars = new Map((yield* runSidecarRows(runIds)).map((row) => [row.run_id, row]));
+      const runs = yield* Effect.forEach(runIds, (id) =>
+        decodePublicRun(id, publicRows.get(id)).pipe(
+          Effect.flatMap((run) =>
+            run === undefined
+              ? Effect.undefined
+              : mergeRunWithParent(run, parent, sidecars.get(id)),
+          ),
+        ),
+      );
+      return { thread: parent.thread, runs };
+    },
+    readSnapshot,
+    Effect.mapError(normalize),
+  );
   const actualEvent = Effect.fn("LegacyStorage.actualEvent")(function* (eventId: EventId) {
     const [raw] =
       yield* sql`SELECT sequence,event_id,command_id,stream_id,event_type,occurred_at,payload_json,metadata_json FROM orchestration_events
@@ -1362,13 +1436,8 @@ export const make = (
   return {
     available,
     forTransaction,
-    // An enclosing transaction already provides the snapshot and may contain uncommitted writes.
-    readSnapshot: <A, E, R>(read: Effect.Effect<A, E, R>) =>
-      Effect.flatMap(Effect.serviceOption(sql.transactionService), (transaction) =>
-        Option.isSome(transaction)
-          ? read
-          : sql.withTransaction(read).pipe(NodeSqliteClient.readOnly),
-      ),
+    readSnapshot,
+    readThreadWithRuns,
     readThread,
     readRun,
     readLifecycleByCommandId,

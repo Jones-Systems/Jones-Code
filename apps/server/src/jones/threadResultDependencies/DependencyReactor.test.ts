@@ -3,7 +3,10 @@
 import * as NodeFS from "node:fs";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { PeerLink } from "@t3tools/contracts/peerLink";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Queue from "effect/Queue";
@@ -11,10 +14,12 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Statement from "effect/sql/Statement";
 import { ServerActivation } from "../../serverActivation.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
 import { DependencyWakeCommit } from "./DependencyCommit.ts";
 import * as Changes from "./DependencyChanges.ts";
 import * as Reactor from "./DependencyReactor.ts";
@@ -22,14 +27,33 @@ import * as Watch from "./RequestWatch.ts";
 import { makeCommit } from "./Transactions.ts";
 import * as Fixture from "./testkit.ts";
 
+const DAY_MS = 24 * 60 * 60 * 1_000;
+const linkEnding = (expiresAt: number): PeerLink => ({
+  environmentId: EnvironmentId.make("peer"),
+  label: "Peer",
+  urls: ["https://peer.test"],
+  access: "full-access",
+  linkedAt: DateTime.makeUnsafe(0),
+  expiresAt: DateTime.makeUnsafe(expiresAt),
+  lastReachedAt: null,
+  lastError: null,
+});
+const storedLink = (current: () => PeerLink | undefined) =>
+  Layer.mock(PeerLinks.PeerLinks)({
+    get: () => Effect.sync(() => Option.fromUndefinedOr(current())),
+    currentGeneration: () =>
+      Effect.sync(() => Option.map(Option.fromUndefinedOr(current()), ({ label }) => label)),
+  });
+
 // Exercise the real follower, SQL facts and EventSink. The peer transport and
 // provider-launch boundary are ports; neither launches a process in this test.
 const ports = (
   f: Effect.Success<typeof Fixture.seed>,
   acquisition?: Orchestrator.OrchestratorV2Shape["acquireDomainEvents"],
+  link: () => PeerLink | undefined = () => undefined,
 ) => {
   let wakeOrdinal = 1;
-  return Layer.mock(Orchestrator.OrchestratorV2)({
+  const orchestrator = Layer.mock(Orchestrator.OrchestratorV2)({
     ...unusedCorePorts(),
     getThreadRecords: (threadId, fields, filter) =>
       f.projection
@@ -75,6 +99,7 @@ const ports = (
     restartContinuationPending: () => Effect.succeed(false),
     awaitRestartContinuation: () => Effect.void,
     delegatedTaskResultPending: () => Effect.succeed(false),
+    recoveredQuestionPending: () => Effect.succeed(false),
     finalizeDelegatedTask: () => Effect.void,
     dispatch: (command) =>
       Effect.gen(function* () {
@@ -127,6 +152,7 @@ const ports = (
         ),
       ),
   });
+  return Layer.merge(orchestrator, storedLink(link));
 };
 const prepare = (f: Effect.Success<typeof Fixture.seed>) =>
   f.sql.withTransaction(
@@ -349,7 +375,7 @@ it.effect(
         Effect.provide(
           Reactor.layer.pipe(
             Layer.provide(Watch.layer),
-            Layer.provide(ports(f)),
+            Layer.provide(ports(f, undefined, () => linkEnding(30 * DAY_MS))),
             Layer.provide(peer),
             Layer.provide(NodeCrypto.layer),
           ),
@@ -448,7 +474,7 @@ it.effect(
               Queue.offer(finalized, id).pipe(Effect.asVoid),
           };
         }),
-      ).pipe(Layer.provide(ports(f)));
+      ).pipe(Layer.provideMerge(ports(f)));
       yield* Effect.gen(function* () {
         const reactor = yield* Reactor.DependencyReactor;
         yield* reactor.start();
@@ -598,6 +624,146 @@ const answered = {
   result: "Done",
 } as never;
 
+it.effect.each([
+  { next: "linking again", state: "delivered", outcome: "fulfilled", text: "Done" },
+  { next: "forgetting the link", state: "delivered", outcome: "unknown", text: "may continue" },
+] as const)("an expired link keeps its wait until $next", ({ next, state, outcome, text }) =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    yield* prepare(f);
+    const messages = f.projection
+      .getThreadRecords(f.waiter.id, ["messages"])
+      .pipe(Effect.map((records) => records.messages));
+    let link: PeerLink | undefined = linkEnding(0);
+    let calls = 0;
+    // What a call over the stored link meets: PeerLinks refuses an expired or missing one here.
+    const peer = Layer.mock(Forwarding.PeerForwarding)({
+      call: () =>
+        Effect.gen(function* () {
+          calls++;
+          const now = yield* DateTime.now;
+          if (link !== undefined && DateTime.isGreaterThan(link.expiresAt, now)) return answered;
+          return yield* new OrchestratorMcpFailure(
+            link === undefined
+              ? { code: "invalid_request", message: "Not linked" }
+              : { code: "capability_denied", message: "The link to Peer expired." },
+          );
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const reactor = yield* Reactor.DependencyReactor;
+      yield* reactor.start();
+      yield* settle;
+      assert.equal((yield* f.store.get("recovered-remote"))?.observation, "unreachable");
+      for (let minute = 0; minute < 10; minute++) {
+        yield* TestClock.adjust("1 minute");
+        yield* settle;
+      }
+      // Paced like any unreachable computer, with the wait still owed and the agent not woken.
+      assert.isAtMost(calls, 16);
+      assert.equal((yield* f.store.get("recovered-remote"))?.state, "sending");
+      assert.equal((yield* f.store.duties(f.waiter.id)).outgoing, 1);
+      assert.isEmpty(yield* messages);
+
+      link = next === "linking again" ? linkEnding(30 * DAY_MS) : undefined;
+      yield* TestClock.adjust("1 minute");
+      yield* settle;
+      const dependency = yield* f.store.get("recovered-remote");
+      assert.equal(dependency?.state, state);
+      assert.equal(dependency?.outcome, outcome);
+      const delivered = yield* messages;
+      assert.lengthOf(delivered, 1);
+      assert.include(delivered[0]?.text, text);
+    }).pipe(
+      Effect.provide(
+        Reactor.layer.pipe(
+          Layer.provide(Watch.layer),
+          Layer.provide(ports(f, undefined, () => link)),
+          Layer.provide(peer),
+          Layer.provide(NodeCrypto.layer),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(Fixture.layer)),
+);
+
+it.effect.each([
+  { left: "5 minutes", ends: 5 * 60_000, state: "sending" },
+  { left: "over 5 minutes", ends: 5 * 60_000 + 1, state: "delivered" },
+] as const)(
+  "a refusal by the other computer with $left left on the link leaves the wait $state",
+  ({ ends, state }) =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      yield* prepare(f);
+      yield* Effect.gen(function* () {
+        const reactor = yield* Reactor.DependencyReactor;
+        yield* reactor.start();
+        yield* settle;
+        assert.equal((yield* f.store.get("recovered-remote"))?.state, state);
+      }).pipe(
+        Effect.provide(
+          Reactor.layer.pipe(
+            Layer.provide(Watch.layer),
+            Layer.provide(ports(f, undefined, () => linkEnding(ends))),
+            Layer.provide(
+              Layer.mock(Forwarding.PeerForwarding)({
+                call: () =>
+                  Effect.fail(
+                    new OrchestratorMcpFailure({
+                      code: "capability_denied",
+                      message: "The linked environment no longer accepts this link.",
+                    }),
+                  ),
+              }),
+            ),
+            Layer.provide(NodeCrypto.layer),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(Fixture.layer)),
+);
+
+it.effect.each([
+  ["renewed", linkEnding(60_000), linkEnding(30 * DAY_MS)],
+  ["replaced", linkEnding(30 * DAY_MS), { ...linkEnding(30 * DAY_MS), label: "Linked again" }],
+] as const)("a refusal of a link %s while it was on its way ends no wait", ([, before, after]) =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    yield* prepare(f);
+    let link: PeerLink = before;
+    const peer = Layer.mock(Forwarding.PeerForwarding)({
+      call: () =>
+        Effect.suspend(() => {
+          if (link === after) return Effect.succeed(answered);
+          link = after;
+          return Effect.fail(
+            new OrchestratorMcpFailure({ code: "capability_denied", message: "Link refused." }),
+          );
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const reactor = yield* Reactor.DependencyReactor;
+      yield* reactor.start();
+      yield* settle;
+      yield* TestClock.adjust("1 minute");
+      yield* settle;
+      const dependency = yield* f.store.get("recovered-remote");
+      assert.equal(dependency?.outcome, "fulfilled");
+      assert.equal(dependency?.result, "Done");
+    }).pipe(
+      Effect.provide(
+        Reactor.layer.pipe(
+          Layer.provide(Watch.layer),
+          Layer.provide(ports(f, undefined, () => link)),
+          Layer.provide(peer),
+          Layer.provide(NodeCrypto.layer),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(Fixture.layer)),
+);
+
 it.effect("paces a peer failure that carries no delay of its own with local backoff", () =>
   Effect.gen(function* () {
     const f = yield* Fixture.seed;
@@ -680,6 +846,87 @@ it.effect("a follower that fails unexpectedly retries instead of waiting for ano
       ),
     );
   }).pipe(Effect.provide(Fixture.layer)),
+);
+
+it.effect.each(["startup", "change"] as const)(
+  "an answered request wakes its waiter once after failed %s reads and no later event",
+  (trigger) =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      // Answered without a published change, so only the reactor's own retry can find it.
+      const answer = (request: Effect.Success<ReturnType<typeof f.send>>) =>
+        f.sql.withTransaction(
+          f.store.answer(
+            f.receiver.id,
+            request.requestId,
+            "fulfilled",
+            "Approved",
+            f.receiverRun.id,
+          ),
+        );
+      const messages = f.projection
+        .getThreadRecords(f.waiter.id, ["messages"])
+        .pipe(Effect.map((records) => records.messages));
+      let failing = true;
+      let failedReads = 0;
+      const failDependencyReads: Statement.Transformer = (statement, make) =>
+        Effect.sync(() => {
+          const query = statement.compile()[0];
+          const isDependencyRead =
+            /^SELECT d\.\*(?:, h\.state AS wake_hold_state)?\s+FROM jones_thread_result_dependencies d\b/.test(
+              query,
+            ) && query.includes("EXISTS (SELECT 1 FROM orchestration_v2_projection_threads");
+          if (!failing || !isDependencyRead) return statement;
+          failedReads++;
+          return make`SELECT * FROM unavailable_dependencies`;
+        });
+      yield* Effect.gen(function* () {
+        const reactor = yield* Reactor.DependencyReactor;
+        if (trigger === "startup") yield* answer(yield* f.send("saved"));
+        else failing = false;
+        yield* reactor
+          .start()
+          .pipe(Effect.provideService(Statement.CurrentTransformer, failDependencyReads));
+        yield* settle;
+        if (trigger === "change") {
+          failing = true;
+          yield* answer(yield* f.send("saved"));
+          yield* settle;
+        }
+        assert.equal(failedReads, 1);
+        yield* TestClock.adjust(1_000);
+        yield* settle;
+        assert.equal(failedReads, 2);
+        failing = false;
+        yield* TestClock.adjust(1_999);
+        yield* settle;
+        assert.isEmpty(yield* messages);
+        yield* TestClock.adjust(1);
+        yield* settle;
+        const dependency = yield* f.store.get("dependency:saved");
+        assert.equal(dependency?.state, "delivered");
+        assert.deepEqual(
+          (yield* messages).map((message) => message.id),
+          [dependency?.wakeMessageId],
+        );
+        yield* TestClock.adjust("10 minutes");
+        yield* settle;
+        assert.lengthOf(yield* messages, 1);
+      }).pipe(
+        Effect.provide(
+          Reactor.layer.pipe(
+            Layer.provide(Watch.layer),
+            Layer.provide(ports(f)),
+            Layer.provide(NodeCrypto.layer),
+            Layer.provide(
+              Layer.mock(Forwarding.PeerForwarding)({
+                call: () => Effect.die("A local request must not call a peer"),
+              }),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(Fixture.layer)),
 );
 
 it.effect("a domain-event subscriber that stops is reacquired after a delay", () =>

@@ -1,7 +1,9 @@
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as NativeSetup from "../terminal/NativeSetupControl.ts";
-import type { TerminalError, TerminalSessionSnapshot } from "@t3tools/contracts";
-import { linkOriginIsFenced, ProjectId, type ProjectScript, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { linkOriginIsFenced } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectScript } from "@t3tools/contracts/project";
+import type { TerminalError, TerminalSessionSnapshot } from "@t3tools/contracts/terminal";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import {
   projectScriptRuntimeEnv,
@@ -35,7 +37,7 @@ import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ProjectProduction from "../jones/workspaceRetirement/ProjectProduction.ts";
-import { cutGraphemes } from "./WorktreeSetupTracker.ts";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
   readonly status: "no-script";
@@ -264,7 +266,7 @@ function resolveCompletionShell(shell: string): CompletionShell | null {
   if (name === "cmd") return null;
   if (name === "fish") return "fish";
   if (name === "nu") return "nushell";
-  if (name === "pwsh" || name === "powershell") return "powershell";
+  if (name === "pwsh" || name === "pwsh-preview" || name === "powershell") return "powershell";
   return "posix";
 }
 
@@ -334,7 +336,11 @@ function wrapCommandForCompletion(
         // Parse the script at run time: a syntax error or a throw would otherwise drop the sentinel.
         // Only the script itself sees its `$?`: record it at the end of its last block, inside a named block's braces.
         // A native success leaves `$LASTEXITCODE` at 0 through a later cmdlet failure, so a zero code defers to `$?`.
-        "try { $__t3a = [scriptblock]::Create($__t3s).Ast; $__t3e = @($__t3a.EndBlock, $__t3a.ProcessBlock, $__t3a.BeginBlock) | Where-Object { $_ } | Select-Object -First 1; if ($__t3e) { $__t3s = $__t3s.Insert($__t3e.Extent.EndOffset - [int](-not $__t3e.Unnamed), [char]13 + '$global:__t3ok = $?' + [char]13) }; & ([scriptblock]::Create($__t3s)); $__t3c = if ($LASTEXITCODE) { $LASTEXITCODE } elseif ($false -eq $__t3ok) { 1 } else { 0 } } catch { $_ | Out-Host; $__t3c = 1 }",
+        // `exit` ends this shell, so a script with one that fits a Windows command line runs in a child.
+        "try { $__t3a = [scriptblock]::Create($__t3s).Ast; $__t3e = @($__t3a.EndBlock, $__t3a.ProcessBlock, $__t3a.BeginBlock) | Where-Object { $_ } | Select-Object -First 1; if ($__t3e) { $__t3s = $__t3s.Insert($__t3e.Extent.EndOffset - [int](-not $__t3e.Unnamed), [char]13 + '$global:__t3ok = $?' + [char]13) };\r" +
+          // On macOS the terminal holds a line over 1,023 bytes until the shell reads raw. PowerShell then
+          // waits for a cursor reply and garbles the line when no viewer sends one, so keep each line shorter.
+          "$__t3q = $__t3s -replace '[''\\u2018-\\u201b]', '$0$0'; if ($__t3q.Length -lt 10000 -and $__t3a.Find({ $args[0] -is [System.Management.Automation.Language.ExitStatementAst] }, $true)) { & (Get-Process -Id $PID).Path -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('$global:LASTEXITCODE = $null; try { & ([scriptblock]::Create(''' + $__t3q + ''')) } catch { $_ | Out-Host; exit 1 }; exit $(if ($LASTEXITCODE) { $LASTEXITCODE } elseif ($false -eq $global:__t3ok) { 1 } else { 0 })'))) } else { & ([scriptblock]::Create($__t3s)) }; $__t3c = if ($LASTEXITCODE) { $LASTEXITCODE } elseif ($false -eq $__t3ok) { 1 } else { 0 } } catch { $_ | Out-Host; $__t3c = 1 }",
         `Write-Host "${sentinel}$__t3c"`,
       ].join("; ");
     }
@@ -375,7 +381,10 @@ export const make = Effect.gen(function* () {
       readonly terminalId: string;
       readonly sentinel: string;
       readonly sentinelPattern: RegExp;
-      /** The shell echoes typed input; lines ending with these are the wrapper, not output. */
+      /**
+       * The shell echoes typed input after its prompt or indent; a line ending with one of these
+       * there is the wrapper. Output that only ends like a script line (`}`, `end`) is not.
+       */
       readonly echoedWrapperLines: () => ReadonlyArray<string>;
       readonly onOutputLine: ((line: string) => Effect.Effect<void>) | undefined;
     }) {
@@ -418,12 +427,17 @@ export const make = Effect.gen(function* () {
           if (
             cleaned.length === 0 ||
             cleaned.includes(input.sentinel) ||
-            input.echoedWrapperLines().some((echoed) => cleaned.endsWith(echoed)) ||
+            input
+              .echoedWrapperLines()
+              .some(
+                (echoed) =>
+                  cleaned.endsWith(echoed) && /(?:^|\s)$/.test(cleaned.slice(0, -echoed.length)),
+              ) ||
             input.onOutputLine === undefined
           ) {
             return Effect.void;
           }
-          return input.onOutputLine(cutGraphemes(cleaned, OUTPUT_LINE_MAX_LENGTH));
+          return input.onOutputLine(graphemePrefix(cleaned, OUTPUT_LINE_MAX_LENGTH));
         });
 
       const unsubscribe = yield* terminalManager.subscribe((event) => {
@@ -898,7 +912,7 @@ export const make = Effect.gen(function* () {
       onStartupPrompt: observed?.flushPartialLine ?? Effect.void,
     });
 
-    yield* open.pipe(
+    const opened = yield* open.pipe(
       Effect.mapError(
         (cause) =>
           new ProjectSetupScriptOperationError({
@@ -925,6 +939,12 @@ export const make = Effect.gen(function* () {
           : Effect.void,
       ),
     );
+    // A shell that exited can be replaced in the same terminal; closing names the one opened here.
+    const openedShell = {
+      threadId: input.threadId,
+      terminalId,
+      ...(opened.pid === null ? {} : { expectedPid: opened.pid }),
+    };
     let terminalExitedBeforeShellLookup = false;
     if (!owned) {
       const shell = yield* terminalManager.getShell({ threadId: input.threadId, terminalId }).pipe(
@@ -946,7 +966,7 @@ export const make = Effect.gen(function* () {
         const actual = resolveCompletionShell(shell);
         if (observe && completionToken !== null) {
           if (actual === null) {
-            yield* terminalManager.closeIdle({ threadId: input.threadId, terminalId });
+            yield* terminalManager.closeIdle(openedShell);
             return yield* new ProjectSetupScriptUnsupportedShellError({ shell });
           }
           selectedCompletionShell = actual;
@@ -1078,7 +1098,9 @@ export const make = Effect.gen(function* () {
       Effect.andThen(cleanupObservation),
     );
     const writeCompletion = Deferred.await(written).pipe(
-      Effect.onInterrupt(() => (owned ? cancelPendingWrite : Effect.void)),
+      Effect.onInterrupt(() =>
+        owned || input.canWriteCommand !== undefined ? cancelPendingWrite : Effect.void,
+      ),
     );
 
     const observedCompletion = observed?.completion.pipe(
@@ -1103,7 +1125,7 @@ export const make = Effect.gen(function* () {
           : legacy === undefined
             ? observeRequested && result.exitCode === 0
               ? trigger === "settle" && input.preferredTerminalId === undefined
-                ? terminalManager.close({ threadId: input.threadId, terminalId }).pipe(
+                ? terminalManager.close(openedShell).pipe(
                     Effect.catch((error) =>
                       Effect.logWarning("failed to close settle script terminal", {
                         ...errorContext,
@@ -1112,7 +1134,7 @@ export const make = Effect.gen(function* () {
                       }),
                     ),
                   )
-                : terminalManager.closeIdle({ threadId: input.threadId, terminalId })
+                : terminalManager.closeIdle(openedShell)
               : Effect.void
             : legacy.afterCompletion(result).pipe(
                 Effect.mapError(

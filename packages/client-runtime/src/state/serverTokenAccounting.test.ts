@@ -1,13 +1,13 @@
 import {
-  DEFAULT_SERVER_SETTINGS,
   AuthDiagnosticsReadScope,
   AuthOrchestrationReadScope,
   type AuthSessionState,
-  EnvironmentId,
-  type ServerConfig,
-  type TokenAccountingReadResult,
-  WS_METHODS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type { TokenAccountingReadResult } from "@t3tools/contracts/tokenAccounting";
 import { expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Cause from "effect/Cause";
@@ -18,7 +18,9 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -26,8 +28,10 @@ import {
   type PreparedConnection,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
+import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as EnvironmentServers from "./environmentServers.ts";
 import { EnvironmentCacheStore } from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -101,6 +105,10 @@ const makeHarness = Effect.fn("ServerTokenAccountingTest.makeHarness")(function*
     retryNow: Effect.void,
   });
   const environments = EnvironmentRegistry.EnvironmentRegistry.of({
+    // The environment stays registered, so its server lists are not cleared mid-test.
+    entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(
+      new Map([[target.environmentId, {} as ConnectionCatalogEntry]]),
+    ),
     run: (_environmentId, effect) =>
       Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     followStream: (_environmentId, stream) =>
@@ -111,6 +119,7 @@ const makeHarness = Effect.fn("ServerTokenAccountingTest.makeHarness")(function*
     saveShell: () => Effect.void,
     loadThread: () => Effect.succeedNone,
     saveThread: () => Effect.void,
+    saveThreadIfNewer: () => Effect.succeed(false),
     removeThread: () => Effect.void,
     loadServerConfig: () => Effect.succeedNone,
     saveServerConfig: () => Effect.void,
@@ -121,9 +130,13 @@ const makeHarness = Effect.fn("ServerTokenAccountingTest.makeHarness")(function*
     clear: () => Effect.void,
   });
   const runtime = Atom.runtime(
-    Layer.merge(
-      Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
-      Layer.succeed(EnvironmentCacheStore, cache),
+    EnvironmentServers.layer().pipe(
+      Layer.provideMerge(
+        Layer.merge(
+          Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
+          Layer.succeed(EnvironmentCacheStore, cache),
+        ),
+      ),
     ),
   );
   const atoms = createServerEnvironmentAtoms(runtime, {

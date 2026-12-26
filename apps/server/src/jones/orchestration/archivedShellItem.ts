@@ -2,7 +2,7 @@ import type {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2StoredEvent,
   OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 /** Archive materialization retains its committed sequence in the unified shell wire shape. */
 export function archivedShellStreamItemFromThreadShell(input: {

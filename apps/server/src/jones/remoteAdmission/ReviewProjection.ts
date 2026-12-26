@@ -1,18 +1,16 @@
 import {
   REMOTE_ADMISSION_DEFAULT_PAGE_SIZE,
   REMOTE_ADMISSION_MAX_PAGE_SIZE,
+  type RemoteAdmissionReviewCounts,
+  type RemoteAdmissionReviewItem,
+  type RemoteAdmissionReviewView,
+  type RemoteAdmissionGrant,
 } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as NodeBuffer from "node:buffer";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type {
-  RemoteAdmissionReviewCounts,
-  RemoteAdmissionReviewItem,
-  RemoteAdmissionReviewView,
-  RemoteAdmissionGrant,
-} from "@t3tools/contracts/jones/remoteAdmissionReview";
 import type { Grant } from "./ReceiverAccess.ts";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { ownerRequestPredicate } from "./peerBookkeeping.ts";
 import { inboxRequestPredicate, requestManagementTable } from "./RequestManagementStorage.ts";
@@ -76,12 +74,14 @@ export const makeReviewProjection = (sql: SqlClient.SqlClient) => {
     cursor?: string;
     limit?: number;
     now: string;
-    validLeaseIds: (grants: ReadonlyArray<Grant>) => Effect.Effect<ReadonlyArray<string>, SqlError>;
+    validLeaseIds: (
+      grants: ReadonlyArray<Grant>,
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
     projectItem: (id: string) => Effect.Effect<RemoteAdmissionReviewItem, ReviewHistoryUnavailable>;
     // Reads receiver-owned shell projections in this same transaction; never assumes liveness.
     liveDestinations: (
       ids: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<string>, SqlError>;
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
   }) {
     const snapshot = yield* revision();
     let cursor: Cursor | undefined;
@@ -251,7 +251,10 @@ export const makeReviewProjection = (sql: SqlClient.SqlClient) => {
     cursor?: string;
     limit?: number;
     now: string;
-    projectGrant: (row: Grant, now: string) => Effect.Effect<RemoteAdmissionGrant, SqlError>;
+    projectGrant: (
+      row: Grant,
+      now: string,
+    ) => Effect.Effect<RemoteAdmissionGrant, SqlError.SqlError>;
   }) {
     const snapshot = yield* revision();
     const cursor = input.cursor ? yield* decodeCursor(input.cursor) : undefined;

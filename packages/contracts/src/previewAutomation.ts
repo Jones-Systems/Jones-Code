@@ -1,5 +1,4 @@
-import { PreviewRecordingState } from "./jones/previewRecordingState.ts";
-import { Schema } from "effect";
+import * as Schema from "effect/Schema";
 
 import { EnvironmentId, NonBlankString, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
@@ -12,6 +11,7 @@ import {
 } from "./preview.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { BrowserProfileId } from "./browserProfile.ts";
+import { PreviewDownloadState } from "./jones/previewDownloads.ts";
 
 const BoundedUrl = Schema.String.check(Schema.isTrimmed())
   .check(Schema.isNonEmpty())
@@ -38,7 +38,7 @@ export const PREVIEW_AUTOMATION_V1_OPERATIONS = [
   "recordingStop",
 ] as const;
 
-export const PREVIEW_AUTOMATION_OPERATIONS = [
+const PREVIEW_AUTOMATION_OPERATIONS = [
   ...PREVIEW_AUTOMATION_V1_OPERATIONS,
   "resize",
   "setColorScheme",
@@ -52,11 +52,10 @@ export const PREVIEW_AUTOMATION_SERVER_OPERATIONS = [
   "hover",
   "select",
   "drag",
+  "privateSignIn",
+  "saveDownload",
 ] as const;
-export const PreviewAutomationOperation = Schema.Literals([
-  ...PREVIEW_AUTOMATION_SERVER_OPERATIONS,
-  "ping",
-]);
+export const PreviewAutomationOperation = Schema.Literals(PREVIEW_AUTOMATION_SERVER_OPERATIONS);
 export type PreviewAutomationOperation = typeof PreviewAutomationOperation.Type;
 
 const PreviewAutomationTabTargetFields = {
@@ -74,14 +73,6 @@ export const PreviewAutomationProfile = Schema.Struct({
   incognito: Schema.optional(Schema.Boolean),
 });
 export type PreviewAutomationProfile = typeof PreviewAutomationProfile.Type;
-export const PreviewAutomationRuntimeIdentity = Schema.Struct({
-  schemaVersion: Schema.Literal(1),
-  runtimeKind: Schema.Literal("electron"),
-  runtimeInstanceId: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
-  appVersion: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
-  buildCommit: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/))),
-});
-export type PreviewAutomationRuntimeIdentity = typeof PreviewAutomationRuntimeIdentity.Type;
 
 const VISIBLE_DESCRIPTION =
   "True while a client shows this tab: a streamed live view, or the desktop app's own browser panel.";
@@ -95,7 +86,6 @@ export const PreviewAutomationLoadError = Schema.Struct({
 export type PreviewAutomationLoadError = typeof PreviewAutomationLoadError.Type;
 
 export const PreviewAutomationStatus = Schema.Struct({
-  recording: Schema.optional(PreviewRecordingState),
   available: Schema.Boolean,
   visible: Schema.Boolean.annotate({ description: VISIBLE_DESCRIPTION }),
   /** Set when `visible` is false for an open tab, so an agent can tell the user where to find it. */
@@ -105,6 +95,8 @@ export const PreviewAutomationStatus = Schema.Struct({
   tabId: Schema.NullOr(PreviewTabId),
   url: Schema.NullOr(Schema.String),
   title: Schema.NullOr(Schema.String),
+  /** Jones: a person is signing in, so everything about the page is left out. */
+  privateSignIn: Schema.optional(Schema.Boolean),
   loading: Schema.Boolean,
   loadError: Schema.optional(PreviewAutomationLoadError),
   control: Schema.optional(
@@ -126,15 +118,6 @@ export const PreviewAutomationStatus = Schema.Struct({
   ),
   viewportSetting: Schema.optional(PreviewViewportSetting),
   viewport: Schema.optional(PreviewRenderedViewportSize),
-  selectedClient: Schema.optional(
-    Schema.Struct({
-      clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
-      connectionId: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
-      requestId: TrimmedNonEmptyString,
-      completedAt: Schema.String,
-      runtimeIdentity: Schema.NullOr(PreviewAutomationRuntimeIdentity),
-    }),
-  ),
   fileChooser: Schema.optional(
     Schema.NullOr(Schema.Struct({ multiple: Schema.Boolean, accept: Schema.String })),
   ),
@@ -142,10 +125,15 @@ export const PreviewAutomationStatus = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         fileName: Schema.String,
-        path: Schema.String,
-        sizeBytes: Schema.Number,
         url: Schema.String,
-        completedAt: Schema.String,
+        /** Jones: `id` and `state` are missing from older servers, whose downloads are all complete. */
+        id: Schema.optional(Schema.String),
+        state: Schema.optional(PreviewDownloadState),
+        error: Schema.optional(Schema.String),
+        /** Only a complete download has these. */
+        path: Schema.optional(Schema.String),
+        sizeBytes: Schema.optional(Schema.Number),
+        completedAt: Schema.optional(Schema.String),
       }),
     ),
   ),
@@ -155,6 +143,7 @@ export const PreviewAutomationStatus = Schema.Struct({
       Schema.Struct({
         tabId: PreviewTabId,
         url: Schema.NullOr(Schema.String),
+        privateSignIn: Schema.optional(Schema.Boolean),
         openerTabId: Schema.optional(PreviewTabId),
         owner: Schema.optional(PreviewAutomationTabOwner),
         ownedByCaller: Schema.optional(Schema.Boolean),
@@ -632,11 +621,6 @@ export const PreviewAutomationHost = Schema.Struct({
   ...PreviewAutomationHostIdentity.fields,
   /** Missing means the V1 operation set from before capability negotiation. */
   supportedOperations: Schema.optional(Schema.Array(PreviewAutomationOperation)),
-  runtimeIdentity: Schema.optional(PreviewAutomationRuntimeIdentity),
-  /** Additive flags keep registration readable by servers with older operation enums. */
-  supportsPing: Schema.optional(Schema.Boolean),
-  /** Snapshot orders previously received controlled actions in this connection generation. */
-  supportsSnapshotBarrier: Schema.optional(Schema.Boolean),
 });
 export type PreviewAutomationHost = typeof PreviewAutomationHost.Type;
 
@@ -693,7 +677,6 @@ export const PreviewAutomationResponse = Schema.Struct({
       _tag: TrimmedNonEmptyString,
       message: Schema.String,
       detail: Schema.optional(Schema.Unknown),
-      outcome: Schema.optional(Schema.Literals(["unknown", "reported", "not_started"])),
     }),
   ),
 });
@@ -741,7 +724,6 @@ const PreviewAutomationScopeErrorFields = {
 export const SERVER_BROWSER_AUTOMATION_CLIENT_ID = "server-browser";
 
 const PreviewAutomationRequestErrorFields = {
-  outcome: Schema.optional(Schema.Literals(["unknown", "reported", "not_started"])),
   ...PreviewAutomationScopeErrorFields,
   clientId: TrimmedNonEmptyString,
   connectionId: PreviewAutomationConnectionId,
@@ -772,7 +754,6 @@ export class PreviewAutomationNoAvailableHostError extends Schema.TaggedError<Pr
   "PreviewAutomationNoAvailableHostError",
   {
     ...PreviewAutomationScopeErrorFields,
-    reconnecting: Schema.optional(Schema.Boolean),
     clientId: Schema.optional(TrimmedNonEmptyString),
     connectionId: Schema.optional(PreviewAutomationConnectionId),
     requestId: Schema.optional(TrimmedNonEmptyString),
@@ -830,27 +811,17 @@ export class PreviewAutomationTimeoutError extends Schema.TaggedError<PreviewAut
   {
     ...PreviewAutomationRequestErrorFields,
     ...PreviewAutomationOptionalRemoteDiagnosticFields,
-    unreconciled: Schema.optional(Schema.Boolean),
     pendingStages: Schema.optional(PreviewAutomationTimeoutDetail.fields.pendingStages),
     reason: Schema.optional(Schema.String),
   },
 ) {
   override get message(): string {
-    if (this.unreconciled)
-      return "This browser tab has an earlier action with an unknown outcome. This action was not started. A snapshot reconciles only earlier click, type, press, scroll, or evaluate actions; other earlier actions require their exact late reply. Recording state in preview_status, when reported, and preview_recording_operation, if available, clear no fence.";
     const summary = `Preview automation ${this.operation} timed out after ${this.timeoutMs}ms.`;
     const stages = this.pendingStages?.length
       ? ` Waiting for: ${this.pendingStages.join(", ")}.`
       : "";
-    const detailed = `${summary}${stages}${this.reason === undefined ? "" : ` ${this.reason}`}`;
-    if (
-      this.outcome === "unknown" &&
-      (this.operation === "recordingStart" || this.operation === "recordingStop")
-    )
-      return `${detailed} A snapshot cannot reconcile this recording operation; the tab stays blocked until its exact late reply. Recording state in preview_status, when reported, and preview_recording_operation, if available, clear no fence.${this.tabId ? " Other tabs are allowed; open a new tab with reuseExistingTab: false." : ""}`;
-    return this.outcome === "unknown"
-      ? `${detailed} The action may have been applied; reconcile via preview_snapshot before repeating. A snapshot reconciles controlled page actions only; other actions require their late reply.`
-      : detailed;
+    const reason = this.reason === undefined ? "" : ` ${this.reason}`;
+    return `${summary}${stages}${reason}`;
   }
 }
 
@@ -863,6 +834,7 @@ export const PreviewAutomationControlReason = Schema.Literals([
   "interrupted",
   "dialogPending",
   "tabLimit",
+  "privateSignIn",
 ]);
 export type PreviewAutomationControlReason = typeof PreviewAutomationControlReason.Type;
 
@@ -876,11 +848,13 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
 ) {
   override get message(): string {
     if (this.reason === "agentMismatch")
-      return "This browser tab belongs to another agent session or a human. Open your own tab.";
+      return "Another agent session that is still running in this thread owns this browser tab. It frees up when that session ends. Until then you can read it with preview_snapshot, or open your own tab.";
     if (this.reason === "unclaimedTab")
       return "This tab has no agent owner. Ask the user to close it in the browser panel.";
     if (this.reason === "humanControl")
-      return "A human controls this browser tab. Wait until they release control.";
+      return "A person has control of this browser tab in the Browser panel. It frees up when they press Release control, or close or leave the tab. Then take a fresh preview_snapshot before acting.";
+    if (this.reason === "privateSignIn")
+      return "A person is signing in privately in this browser tab, so agents cannot see or use it. It frees up when they press End private sign-in in the Browser panel, or close the tab. Do not poll: end your turn and wait for them to say they are done. Then take a fresh preview_snapshot.";
     if (this.reason === "tabRequired")
       return "Multiple browser tabs belong to this session. Pass a tabId from preview_open or from the tabs listed by preview_status.";
     if (this.reason === "dialogPending")
@@ -889,7 +863,7 @@ export class PreviewAutomationControlInterruptedError extends Schema.TaggedError
       return "Too many server browser tabs are open. Close one with t3_preview_close, or reuse a tabId from preview_status tabs.";
     if (this.reason === "closed") return "This browser tab is closed. Call preview_open.";
     if (this.reason === "interrupted")
-      return "Browser control changed. Take a fresh snapshot before trying again.";
+      return "This browser tab changed hands since your last look, and nothing was done. Take a fresh preview_snapshot before trying again.";
     return `Preview automation ${this.operation} was interrupted on client ${this.clientId}.`;
   }
 }

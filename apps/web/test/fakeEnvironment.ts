@@ -1,31 +1,33 @@
 // An in-process environment for app render scenarios: a fetch stub for its HTTP API and a
 // session that answers the shell, thread and config subscriptions from fixtures. Other RPCs
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
+import type { AssetCreateUrlResult } from "@t3tools/contracts/assets";
+import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
-  AuthStandardClientScopes,
-  type AssetCreateUrlResult,
-  OrchestrationDispatchCommandError,
   EnvironmentId,
   EventId,
-  ExecutionEnvironmentDescriptor,
   MessageId,
   NodeId,
-  OrchestrationV2DispatchCommandError,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
-  ProviderInstanceId,
   RuntimeRequestId,
   RunId,
-  ServerConfig,
   ThreadId,
   TurnItemId,
-  WS_METHODS,
-  WsRpcGroup,
-  type VcsStatusStreamEvent,
-  type ModelSelection,
-  type OrchestrationProjectShell,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ExecutionEnvironmentDescriptor,
+  ORCHESTRATION_PROTOCOL_VERSION,
+} from "@t3tools/contracts/environment";
+import type { VcsStatusStreamEvent } from "@t3tools/contracts/git";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import {
+  OrchestrationV2DispatchCommandError,
+  ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadLaunchError,
   type OrchestrationV2ThreadLaunchInput,
   type OrchestrationV2ThreadLaunchResult,
@@ -37,10 +39,11 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
-  type TerminalMetadataStreamEvent,
-  type ResolvedKeybindingsConfig,
-  type ServerConfigStreamEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import { ServerConfig, type ServerConfigStreamEvent } from "@t3tools/contracts/server";
+import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
 import type {
   ConnectionAttemptError,
   ConnectionCatalogEntry,
@@ -57,7 +60,7 @@ import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { RpcSchema } from "effect/rpc";
+import * as RpcSchema from "effect/rpc/RpcSchema";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
@@ -83,6 +86,7 @@ const descriptor = {
     fileAttachments: { maxUploadBytes: 10_000_000 },
     serverResolvedCommandContext: true,
     worktreeDefaultBase: true,
+    threadStop: true,
   },
 };
 const auth = {
@@ -250,8 +254,10 @@ export interface FakeThread {
   readonly pinOrderKey?: OrchestrationV2ThreadShell["pinOrderKey"];
   readonly activeOrderKey?: OrchestrationV2ThreadShell["activeOrderKey"];
   readonly snoozedUntil?: OrchestrationV2ThreadShell["snoozedUntil"];
+  readonly latestUserAuthoredMessageAt?: OrchestrationV2ThreadShell["latestUserAuthoredMessageAt"];
   readonly lastSnoozeWakeAt?: OrchestrationV2ThreadShell["lastSnoozeWakeAt"];
   readonly handoff?: OrchestrationV2ThreadShell["handoff"];
+  readonly pendingRuntimeRequest?: OrchestrationV2ThreadShell["pendingRuntimeRequest"];
   readonly settled?: true;
   /** Makes this a side chat of that thread. */
   readonly sideChatOf?: ThreadId;
@@ -261,8 +267,12 @@ export interface FakeThread {
   readonly olderSettled?: true;
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
   readonly woke?: true;
+  /** Jones: null leaves the thread unread, so opening it records a visit. */
+  readonly lastVisitedAt?: null;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
+  /** Jones: archived on the server, which the shell and its detail show the same way. */
+  readonly archived?: true;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -358,6 +368,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     ...(thread.pinOrderKey === undefined ? {} : { pinOrderKey: thread.pinOrderKey }),
     ...(thread.activeOrderKey === undefined ? {} : { activeOrderKey: thread.activeOrderKey }),
     ...(thread.snoozedUntil === undefined ? {} : { snoozedUntil: thread.snoozedUntil }),
+    ...(thread.latestUserAuthoredMessageAt === undefined
+      ? {}
+      : { latestUserAuthoredMessageAt: thread.latestUserAuthoredMessageAt }),
     ...(thread.lastSnoozeWakeAt === undefined ? {} : { lastSnoozeWakeAt: thread.lastSnoozeWakeAt }),
     ...(thread.handoff === undefined ? {} : { handoff: thread.handoff }),
     id: thread.id,
@@ -387,7 +400,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeRunId: latest?.status === "running" ? latest.id : null,
     // Idle reads as waiting on the user, which shows a per-second duration in the sidebar.
     status: latest?.status ?? "idle",
-    pendingRuntimeRequest: null,
+    pendingRuntimeRequest: thread.pendingRuntimeRequest ?? null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
     hasActionableProposedPlan: false,
@@ -398,7 +411,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     archivedAt: null,
     settledOverride: settled ? "settled" : null,
     settledAt: settled ? AT : null,
-    lastVisitedAt: AT,
+    lastVisitedAt: thread.lastVisitedAt === undefined ? AT : thread.lastVisitedAt,
     deletedAt: null,
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
@@ -438,10 +451,10 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       creationSource: shell.creationSource,
       createdAt: shell.createdAt,
       updatedAt: AT,
-      archivedAt: null,
+      archivedAt: thread.archived ? AT : null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
-      lastVisitedAt: AT,
+      lastVisitedAt: shell.lastVisitedAt ?? null,
       deletedAt: thread.deleted ? AT : null,
     },
     runs: [...thread.runs],
@@ -494,7 +507,9 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     schemaVersion: 1,
     snapshotSequence: sequence,
     projects,
-    threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
+    threads: threads
+      .filter((thread) => !thread.olderSettled && !thread.deleted && !thread.archived)
+      .map(shellOf),
     archivedThreads: [],
   },
 });
@@ -555,6 +570,30 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (isSend && sendHandler)
           return sendHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
         if (!holdCommand(command)) {
+          // An accepted fork joins the shell as the server's thread event would. Scenarios add
+          // side chats themselves with addSideChat.
+          if (
+            acceptCommands &&
+            command.type === "thread.fork" &&
+            !command.sideChat &&
+            shellSubscribers.size > 0
+          ) {
+            const fork: FakeThread = {
+              id: command.targetThreadId,
+              title: command.title ?? "Fork",
+              runs: [],
+              items: [],
+            };
+            threads = [...threads, fork];
+            const event = {
+              kind: "thread.updated",
+              sequence: ++sequence,
+              location: "active",
+              thread: shellOf(fork),
+            } as const;
+            for (const queue of shellSubscribers) Effect.runSync(Queue.offer(queue, event));
+            return Effect.succeed({ sequence });
+          }
           if (!isSend) return Effect.succeed({ sequence: ++sequence });
           if (acceptCommands) return Effect.succeed({ sequence: sequence + 1 });
         }
@@ -658,12 +697,17 @@ type SecondaryFixture = {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly threads: readonly FakeThread[];
+  /** Its own agents; without them, those of the primary. */
+  readonly providers?: ReadonlyArray<unknown>;
+  /** Answers to RPCs that only this one gets. */
+  readonly client?: Readonly<Record<string, unknown>>;
 };
 let secondaryFixture: SecondaryFixture | undefined;
 
 function secondarySession(fixture: SecondaryFixture): EnvironmentConnectionLease["session"] {
   const config = {
     ...serverConfig(),
+    ...(fixture.providers ? { providers: makeServerConfig(fixture.providers).providers } : {}),
     environment: {
       ...serverConfig().environment,
       environmentId: fixture.environmentId,
@@ -677,6 +721,7 @@ function secondarySession(fixture: SecondaryFixture): EnvironmentConnectionLease
       subscribe([{ version: 1 as const, type: "snapshot" as const, config }]),
     client: {
       ...session.client,
+      ...fixture.client,
       [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
         subscribe<OrchestrationV2ShellStreamItem>([
           {
@@ -848,6 +893,14 @@ export async function refreshFakeServerConfig(): Promise<void> {
 }
 
 /** Answers the oldest unanswered command with the server's rejection. */
+/** Delivers a live event to the open thread's subscription, as the server streams one. */
+export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {
+  const subscriber = threadSubscribers.get(event.threadId);
+  if (subscriber === undefined) throw new Error(`No subscription to thread ${event.threadId}`);
+  sequence += 1;
+  Effect.runSync(Queue.offer(subscriber, { kind: "event", sequence, event }));
+}
+
 export async function rejectPendingCommand(message: string): Promise<void> {
   const pending = pendingDispatches.shift();
   if (!pending) throw new Error("No pending command");
@@ -1094,17 +1147,6 @@ export function deferFakeSends(): {
 export async function refreshFakeShell(): Promise<void> {
   sequence += 1;
   for (const queue of shellSubscribers) {
-    await Effect.runPromise(
-      Queue.offer(queue, {
-        kind: "snapshot",
-        snapshot: {
-          schemaVersion: 1,
-          snapshotSequence: sequence,
-          projects,
-          threads: threads.map(shellOf),
-          archivedThreads: [],
-        },
-      }),
-    );
+    await Effect.runPromise(Queue.offer(queue, shellSnapshot()));
   }
 }

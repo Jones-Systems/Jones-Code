@@ -1,7 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
 import { useWorktreeSetup } from "../../components/chat/useWorktreeSetup";
@@ -55,7 +57,8 @@ function FixtureContent({
       ? { id: routeThreadRef.threadId, worktreePath: snapshot.worktreePath }
       : undefined,
     threadRef: null,
-    serverProjection: null,
+    threadDetailRef: null,
+    runs: [],
     activityRun: null,
     localPreparing: false,
     sendQueuesBehindSetup: false,

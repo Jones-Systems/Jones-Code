@@ -5,8 +5,9 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { makeCodexAppServerSpawnCommand } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { makeCodexAppServerSpawnCommand } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import { layer } from "./processPlacementSpawner.ts";
 
 it.effect("retains the actual Codex scope cleanup without adding an outer scope", () => {

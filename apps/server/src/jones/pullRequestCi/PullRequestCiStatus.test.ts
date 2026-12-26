@@ -8,11 +8,9 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as TestClock from "effect/testing/TestClock";
-import {
-  SourceControlProviderKind,
-  type OrchestrationProjectShell,
-  type ProjectId,
-} from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as GitHubRest from "@t3tools/source-control-github/server/GitHubRest";
 import * as GitHubRequestPolicy from "@t3tools/source-control-github/server/GitHubRequestPolicy";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -73,29 +71,37 @@ function fixture(projects: ReadonlyArray<OrchestrationProjectShell>, supportsCi 
     const calls: { endpoint: string; credential: string | undefined }[] = [];
     const provider = yield* GitHubPullRequestProvider.make.pipe(
       Effect.provide(
-        Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
-          withVerifiedCredential: (request, use) =>
-            Effect.suspend(() =>
-              use({
-                accountId: "101",
-                viewer: "test-user",
-                credentialFingerprint: credential,
-              }).pipe(
-                Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
-                  host: request.host,
-                  token: Redacted.make("fixture-secret"),
+        Layer.merge(
+          Layer.mock(GitHubRequestPolicy.GitHubRequestPolicy)({
+            withRepositoryAccount: (_input, effect) => effect,
+            // The fixture's current credential, as the real policy reports its fingerprint.
+            credentialScope: () => Effect.sync(() => credential),
+          }),
+          Layer.mock(GitHubPullRequestApi.GitHubPullRequestApi)({
+            withVerifiedCredential: (request, use) =>
+              Effect.suspend(() =>
+                use({
+                  accountId: "101",
+                  viewer: "test-user",
                   credentialFingerprint: credential,
-                }),
-                Effect.provideService(SourceControlRateLimit.CredentialScope, credential),
+                }).pipe(
+                  Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+                    host: request.host,
+                    token: Redacted.make("fixture-secret"),
+                    credentialFingerprint: credential,
+                  }),
+                  Effect.provideService(SourceControlRateLimit.CredentialScope, credential),
+                ),
               ),
-            ),
-        }),
+          }),
+        ),
       ),
     );
     const ci = yield* GitHubPullRequestProvider.makeCiReader.pipe(
       Effect.provideService(GitHubRest.GitHubRest, {
         credential: () => Effect.die("CI reads must use the pinned credential"),
         appCredential: () => Effect.die("CI reads must use the pinned credential"),
+        withRepositoryAccount: (_input, effect) => effect,
         rest: (request) =>
           Effect.gen(function* () {
             const pinned = yield* GitHubRequestPolicy.PinnedGitHubCredential;

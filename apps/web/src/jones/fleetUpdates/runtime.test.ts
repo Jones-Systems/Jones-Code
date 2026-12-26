@@ -1,20 +1,31 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId } from "@t3tools/contracts";
-import type { ConnectionCatalogEntry, NetworkStatus } from "@t3tools/client-runtime/connection";
-import type { FleetHostRequest } from "@t3tools/client-runtime/jones/fleet-updates";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FleetDesktopState, FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
+import type {
+  ConnectionCatalogEntry,
+  NetworkStatus,
+  PreparedConnection,
+} from "@t3tools/client-runtime/connection";
+import type { FleetHostRequest } from "@t3tools/client-runtime/jones/fleet-updates";
+import type { RpcSession } from "@t3tools/client-runtime/rpc";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { fleetDisablements, fleetHost, reconcileFleetDisablement } from "./runtime";
 
 const harness = vi.hoisted(() => ({
   calls: [] as string[],
+  connected: false,
+  received: [] as Array<PreparedConnection | null | undefined>,
   respond: vi.fn<(request: FleetHostRequest) => Promise<FleetHostStatus>>(),
 }));
 const host = EnvironmentId.make("fleet-before-send-test");
 vi.mock("../../connection/runtime", async () => {
-  const { EnvironmentRegistry, PrimaryConnectionTarget } =
-    await import("@t3tools/client-runtime/connection");
+  const {
+    AVAILABLE_CONNECTION_STATE,
+    EnvironmentRegistry,
+    EnvironmentSupervisor,
+    PrimaryConnectionTarget,
+  } = await import("@t3tools/client-runtime/connection");
   const Effect = await import("effect/Effect");
   const Layer = await import("effect/Layer");
   const Option = await import("effect/Option");
@@ -36,7 +47,36 @@ vi.mock("../../connection/runtime", async () => {
         ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
       >(new Map([[entry.target.environmentId, entry]]));
       const networkStatus = yield* SubscriptionRef.make<NetworkStatus>("online");
-      return Layer.mock(EnvironmentRegistry.EnvironmentRegistry)({ entries, networkStatus });
+      const { target } = entry;
+      const state = yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE);
+      const session = yield* SubscriptionRef.make(Option.none<RpcSession>());
+      const connected = yield* SubscriptionRef.make(
+        Option.some<PreparedConnection>({
+          target,
+          environmentId: target.environmentId,
+          label: target.label,
+          httpBaseUrl: target.httpBaseUrl,
+          socketUrl: target.wsBaseUrl,
+          httpAuthorization: null,
+        }),
+      );
+      const disconnected = yield* SubscriptionRef.make(Option.none<PreparedConnection>());
+      return Layer.mock(EnvironmentRegistry.EnvironmentRegistry)({
+        entries,
+        networkStatus,
+        run: (environmentId, effect) =>
+          environmentId === target.environmentId
+            ? Effect.provide(
+                effect,
+                Layer.mock(EnvironmentSupervisor.EnvironmentSupervisor)({
+                  target,
+                  state,
+                  session,
+                  prepared: harness.connected ? connected : disconnected,
+                }),
+              )
+            : Effect.fail(new EnvironmentRegistry.EnvironmentNotRegisteredError({ environmentId })),
+      });
     }),
   );
   return { connectionAtomRuntime: Atom.runtime(registry) };
@@ -44,9 +84,14 @@ vi.mock("../../connection/runtime", async () => {
 vi.mock("@t3tools/client-runtime/jones/fleet-updates", async () => {
   const Effect = await import("effect/Effect");
   return {
-    requestFleetHost: (_entry: unknown, command: FleetHostRequest) =>
+    requestFleetHost: (
+      _entry: unknown,
+      command: FleetHostRequest,
+      options?: { readonly prepared?: PreparedConnection | null },
+    ) =>
       Effect.promise(async () => {
         harness.calls.push(command.action);
+        harness.received.push(options?.prepared);
         if ("beforeSend" in command && command.beforeSend !== undefined) {
           if (!(await command.beforeSend())) throw new Error("Local authority changed.");
         }
@@ -71,10 +116,28 @@ const hostStatus = (current: FleetHostStatus["enrollment"]): FleetHostStatus => 
 
 beforeEach(() => {
   harness.calls.length = 0;
+  harness.connected = false;
+  harness.received.length = 0;
   harness.respond.mockReset().mockResolvedValue(hostStatus(null));
   appAtomRegistry.set(fleetDisablements, new Map());
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("reads the current supervisor connection for each fleet command across disconnects", async () => {
+  harness.connected = true;
+  await fleetHost(host, { action: "status" });
+  await fleetHost(host, {
+    action: "enroll",
+    input: { expectedEnrollmentId: enrollment.enrollmentId, enrollment },
+  });
+  harness.connected = false;
+  await fleetHost(host, { action: "status" });
+  const live = expect.objectContaining({
+    environmentId: host,
+    httpBaseUrl: "https://fleet.example.test",
+  });
+  expect(harness.received).toEqual([live, live, null]);
+});
 
 function disablementFixture() {
   let desktop: FleetDesktopState = { schema: 1, enrollments: [enrollment], campaigns: [] };

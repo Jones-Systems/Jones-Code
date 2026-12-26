@@ -7,14 +7,16 @@ import {
   createPersonalWorkstreamsRpcTransport,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { RpcSession } from "@t3tools/client-runtime/rpc";
-import { sessionGrantsScope, type EnvironmentId } from "@t3tools/contracts";
+import { sessionGrantsScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PersonalWorkstreamsSnapshot } from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Crypto from "expo-crypto";
 import { personalMobileStorage } from "./personalStorage";
 import { connectionAtomRuntime } from "../../connection/runtime";

@@ -8,9 +8,9 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   historyResponseItems,
   renderHistory,
@@ -33,8 +33,9 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as CodexAdapterV2 from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as CodexAdapterV2Testkit from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CodexAdapterTestkit from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import {
   codexReplayPreamble,
   makeCodexReplayTranscript,
@@ -42,24 +43,24 @@ import {
   producerCompletion,
   withCodexSetup,
   withReplayRequestId,
-} from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import { withInlineContext } from "../../../orchestration-v2/ContextHandoffDelivery.ts";
 import * as EffectWorker from "../../../orchestration-v2/EffectWorker.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import { ProjectionStoreReadError } from "../../../orchestration-v2/ProjectionStore.ts";
-import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as Sqlite from "../../../persistence/Sqlite.ts";
 import { EVENT_LOG_PRUNED_THROUGH_PROJECTION } from "../../persistence/EventLogPruneBoundary.ts";
 import { CODEX_START_ACK_TIMEOUT_MS } from "./CodexLateStartRecovery.ts";
 
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 };
 const threadTitle = "Late context refusal";
-const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -134,7 +135,7 @@ describe("Codex inline handoff rejection recovery", () => {
               params: {
                 threadId: nativeThreadId,
                 excludeTurns: true,
-                ...CodexAdapterV2.codexThreadRuntimeParams({
+                ...CodexAdapter.codexThreadRuntimeParams({
                   threadId,
                   mcpSession: undefined,
                   modelSelection: CODEX_TEST_MODEL_SELECTION,
@@ -162,7 +163,7 @@ describe("Codex inline handoff rejection recovery", () => {
         ],
       });
       const sent = yield* Deferred.make<void>();
-      const sessionOpened = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2SessionRuntime>();
+      const sessionOpened = yield* Deferred.make<ProviderAdapter.ProviderAdapterSessionRuntime>();
       const effectiveTranscript = withCodexSetup(transcript, threadTitle);
       const driver = yield* CodexReplay.makeReplayDriver(effectiveTranscript, {
         beforeEmitInbound: (entry) =>
@@ -209,7 +210,7 @@ describe("Codex inline handoff rejection recovery", () => {
         const runtime = yield* Deferred.await(sessionOpened);
         yield* runtime.unloadThread!({ providerThread: stopped.providerThreads[0]! });
         yield* TestClock.adjust(0);
-        const completed = yield* orchestrator.streamDomainEvents.pipe(
+        const completed = yield* (yield* orchestrator.acquireDomainEvents).pipe(
           Stream.filter(
             (event) =>
               event.type === "run.updated" &&
@@ -240,7 +241,7 @@ describe("Codex inline handoff rejection recovery", () => {
         Effect.provide(
           ProviderReplayHarness.layerWithRegistryAndServices(
             { name: scenario, runtimePolicyOverride: { cwd } },
-            CodexAdapterV2Testkit.layer({
+            CodexAdapterTestkit.layer({
               transcript,
               driver,
               onSessionOpened: (runtime) =>
@@ -525,7 +526,7 @@ describe("Codex inline handoff rejection recovery", () => {
             params: {
               threadId: nativeThreadId,
               excludeTurns: true,
-              ...CodexAdapterV2.codexThreadRuntimeParams({
+              ...CodexAdapter.codexThreadRuntimeParams({
                 threadId,
                 mcpSession: undefined,
                 modelSelection: CODEX_TEST_MODEL_SELECTION,
@@ -733,7 +734,7 @@ describe("Codex inline handoff rejection recovery", () => {
       const allowWriter = yield* Deferred.make<void>();
       const possibleRestoreFinished = yield* Deferred.make<void>();
       const activityObserved = yield* Deferred.make<void>();
-      const sessionOpened = yield* Deferred.make<ProviderAdapter.ProviderAdapterV2SessionRuntime>();
+      const sessionOpened = yield* Deferred.make<ProviderAdapter.ProviderAdapterSessionRuntime>();
       const nativeStartReturned = yield* Deferred.make<void>();
       let parkStopCommit = false;
       let commitsUntilPark = 0;
@@ -983,6 +984,20 @@ describe("Codex inline handoff rejection recovery", () => {
           const beforeStop = yield* getProjection();
           assert.equal(beforeStop.runs[0]?.status, "running");
           assert.deepEqual(beforeStop.providerTurns, []);
+          // The frame observer fires when the terminal arrives, before the run stores it. Restoring
+          // the handoff is the last change the run stores for a dropped prompt.
+          const droppedPromptStored = startedCommitRace
+            ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
+                Stream.filter(
+                  (event) =>
+                    event.type === "context-handoff.updated" &&
+                    event.payload.id === handoffId &&
+                    event.payload.delivery === undefined,
+                ),
+                Stream.runHead,
+                Effect.forkChild({ startImmediately: true }),
+              )
+            : undefined;
           const stop = orchestrator.dispatch({
             type: "run.interrupt",
             commandId: CommandId.make("stop-before-native-ack"),
@@ -1029,6 +1044,7 @@ describe("Codex inline handoff rejection recovery", () => {
           }
           yield* Deferred.await(rejectionObserved);
           yield* Fiber.join(starting);
+          if (droppedPromptStored !== undefined) yield* Fiber.join(droppedPromptStored);
           assert.equal(interruptsSent, 1);
           if (queuedStop || startedCommitRace) yield* TestClock.adjust(0);
           if (terminalDuringStopLog)
@@ -1079,7 +1095,7 @@ describe("Codex inline handoff rejection recovery", () => {
           return;
         }
         if (boundQueuedStop) {
-          const published = yield* orchestrator.streamDomainEvents.pipe(
+          const published = yield* (yield* orchestrator.acquireDomainEvents).pipe(
             Stream.filter(
               (event) =>
                 event.type === "provider-turn.updated" &&
@@ -1133,7 +1149,7 @@ describe("Codex inline handoff rejection recovery", () => {
             assert.isAbove(failedStopReads, 0, "the queued Stop observer must miss a read");
           assert.equal(interruptsSent, 0);
 
-          const interrupted = yield* orchestrator.streamDomainEvents.pipe(
+          const interrupted = yield* (yield* orchestrator.acquireDomainEvents).pipe(
             Stream.filter(
               (event) =>
                 event.type === "run.updated" &&
@@ -1180,6 +1196,8 @@ describe("Codex inline handoff rejection recovery", () => {
             ORDER BY sequence DESC LIMIT 1`.pipe(Effect.map(([marker]) => marker!));
         const marker = yield* currentMarker;
         if (recovery.endsWith("newer identical marker")) {
+          // Delivery events leave the body out, so an identical marker does too.
+          const { history: _history, ...record } = pending;
           const [newer] = yield* sink.write({
             events: [
               {
@@ -1188,7 +1206,7 @@ describe("Codex inline handoff rejection recovery", () => {
                 threadId,
                 runId: run.id,
                 occurredAt: pending.updatedAt,
-                payload: pending,
+                payload: { ...record, summaryText: "", bodyOmitted: true },
               },
             ],
           });
@@ -1231,9 +1249,10 @@ describe("Codex inline handoff rejection recovery", () => {
               AND json_extract(NEW.payload_json, '$.nativeTurnRef.nativeId') = 'original-native-turn'
             BEGIN SELECT RAISE(ABORT, 'synthetic late delivery rollback'); END`;
         }
+        // A stream forked without its baseline can start after the delivery it waits for.
         const acceptedDelivery =
           (commitsInline || recordsLateReceipt) && !lostAfterCommit
-            ? yield* orchestrator.streamDomainEvents.pipe(
+            ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
                 Stream.filter((event) =>
                   commitsInline
                     ? event.type === "context-handoff.updated" &&
@@ -1250,7 +1269,7 @@ describe("Codex inline handoff rejection recovery", () => {
             : undefined;
         const initialCompletion =
           acceptsPrompt && !late
-            ? yield* orchestrator.streamDomainEvents.pipe(
+            ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
                 Stream.filter(
                   (event) =>
                     event.type === "run.updated" &&
@@ -1263,7 +1282,7 @@ describe("Codex inline handoff rejection recovery", () => {
             : undefined;
         const projectedQueuedTurn =
           queuedWithoutInput || queuedWithInput
-            ? yield* orchestrator.streamDomainEvents.pipe(
+            ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
                 Stream.filter(
                   (event) =>
                     event.type === "provider-turn.updated" &&
@@ -1476,7 +1495,7 @@ describe("Codex inline handoff rejection recovery", () => {
         }
         assert.equal((yield* getProjection()).contextHandoffs[0]?.delivery?.status, "injected");
 
-        const completed = yield* orchestrator.streamDomainEvents.pipe(
+        const completed = yield* (yield* orchestrator.acquireDomainEvents).pipe(
           Stream.filter(
             (event) =>
               event.type === "run.updated" &&
@@ -1516,7 +1535,7 @@ describe("Codex inline handoff rejection recovery", () => {
         Effect.provide(
           ProviderReplayHarness.layerWithRegistryAndServices(
             { name: scenario, runtimePolicyOverride: { cwd } },
-            CodexAdapterV2Testkit.layer({
+            CodexAdapterTestkit.layer({
               transcript,
               driver,
               ...(stopCommitRace
@@ -1647,7 +1666,7 @@ describe("Codex inline handoff rejection recovery", () => {
         assert.deepEqual(reopened.attempts, retained.attempts);
         assert.deepEqual(reopened.providerTurns, retained.providerTurns);
         const completed = commitsInline
-          ? yield* orchestrator.streamDomainEvents.pipe(
+          ? yield* (yield* orchestrator.acquireDomainEvents).pipe(
               Stream.filter(
                 (event) =>
                   event.type === "run.updated" &&
@@ -1692,7 +1711,7 @@ describe("Codex inline handoff rejection recovery", () => {
         Effect.provide(
           ProviderReplayHarness.layerWithRegistryAndServices(
             { name: restartTranscript.scenario, runtimePolicyOverride: { cwd } },
-            CodexAdapterV2Testkit.layer({ transcript: restartTranscript, driver: restartDriver }),
+            CodexAdapterTestkit.layer({ transcript: restartTranscript, driver: restartDriver }),
             { runEffectWorker: false, databaseLayer: database },
           ),
         ),

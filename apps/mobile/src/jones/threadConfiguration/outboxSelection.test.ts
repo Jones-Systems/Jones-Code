@@ -1,10 +1,6 @@
-import {
-  CommandId,
-  ImportedHistoryDelivery,
-  MessageId,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ImportedHistoryDelivery } from "@t3tools/contracts/jones/importedHistory";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 

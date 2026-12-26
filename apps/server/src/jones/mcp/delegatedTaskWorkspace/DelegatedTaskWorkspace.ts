@@ -1,12 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Canonicalizes worktree paths like t3_thread_launch's existing-worktree check without adding a FileSystem requirement to OrchestratorMcpService's layer.
 import * as NodeFSP from "node:fs/promises";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpDelegateTaskInput,
-  type ProjectId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
+import * as ConversationPolicy from "../../conversationWorkspace/ConversationPolicy.ts";
 import type * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import type * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 
@@ -96,6 +98,27 @@ export const resolveDelegatedTaskProject = Effect.fn("jones.delegatedTaskWorkspa
   },
 );
 
+/** Names the field to correct. The other refusals already say what is wrong with the project. */
+const worktreeRefusalHint = (
+  error: Effect.Error<ReturnType<DelegatedTaskWorkspaceInput["launches"]["checkWorktreeBase"]>>,
+  strategy: { readonly startFromOrigin?: boolean | undefined },
+) => {
+  switch (error._tag) {
+    case "ThreadLaunchBaseRefError":
+      return ` Pass a branch, tag, or commit that exists there${
+        strategy.startFromOrigin === true
+          ? "; the project has no origin remote to fetch it from."
+          : ", or set startFromOrigin:true if it exists only on origin."
+      }`;
+    case "ThreadLaunchBranchExistsError":
+      return " Pass a branch name that does not exist yet, or omit branch to get a generated name.";
+    case "ThreadLaunchBranchConflictError":
+      return ` Pass a branch name that does not nest under or contain "${error.conflictingBranch}", or omit branch to get a generated name.`;
+    default:
+      return "";
+  }
+};
+
 /**
  * Explicit workspaceStrategy defers launch until checkout preparation; delegated_task.request still owns
  * the subagent, lineage, completion wake, task_status and task_cancel.
@@ -127,14 +150,51 @@ export const resolveExplicitDelegatedTaskWorkspace = Effect.fn(
     .checkWorktreeBase({ projectId: project.id, workspaceStrategy: strategy })
     .pipe(
       Effect.mapError((error) =>
-        invalid(
-          `${error.message} No task was created. Pass a branch, tag, or commit that exists there${
-            strategy.startFromOrigin === true
-              ? "; the project has no origin remote to fetch it from."
-              : ", or set startFromOrigin:true if it exists only on origin."
-          }`,
-        ),
+        invalid(`${error.message} No task was created.${worktreeRefusalHint(error, strategy)}`),
       ),
     );
   return strategy;
+});
+
+export interface UnattachedDelegationInput {
+  readonly parentThreadId: ThreadId;
+  readonly strategy: OrchestratorMcpDelegateTaskInput["workspaceStrategy"];
+  /** Omitted for another environment, whose shared folders this server cannot check. */
+  readonly project?: DelegatedTaskWorkspaceInput["project"];
+  readonly git: DelegatedTaskWorkspaceInput["git"];
+}
+
+/**
+ * A conversation without a checkout may give a child an existing worktree only when that folder is
+ * the child's own: not a project's shared checkout, nor the one this conversation is attaching.
+ */
+export const assertUnattachedDelegation = Effect.fn(
+  "jones.delegatedTaskWorkspace.assertUnattached",
+)(function* (input: UnattachedDelegationInput): Effect.fn.Return<void, OrchestratorMcpFailure> {
+  const { parentThreadId, strategy } = input;
+  if (strategy?.type !== "existing_worktree") return;
+  const policy = yield* Effect.serviceOption(ConversationPolicy.ConversationPolicy);
+  if (Option.isNone(policy)) return;
+  const conversations = policy.value;
+  const attached = yield* conversations.assertAttached(parentThreadId).pipe(Effect.result);
+  if (attached._tag === "Success") return;
+  const refused = new OrchestratorMcpFailure({
+    code: "attach_required",
+    message:
+      "attach_required: without a checkout, a task can use only a linked worktree of this project that is not its main folder. Request a new worktree, or call t3_worktree_handoff first. No task was created.",
+  });
+  if (input.project === undefined) return yield* refused;
+  const { workspaceRoot } = yield* input.project;
+  const requested = yield* realPath(strategy.worktreePath);
+  if (requested === (yield* realPath(workspaceRoot))) return yield* refused;
+  const handoff = yield* conversations
+    .readHandoff(parentThreadId)
+    .pipe(Effect.mapError(() => refused));
+  if (handoff !== null && handoff.path !== null && requested === (yield* realPath(handoff.path)))
+    return yield* refused;
+  // Naming the path leaves out the repository's main checkout.
+  const linked = yield* input.git
+    .listWorktreePaths(workspaceRoot, { linkedPath: requested })
+    .pipe(Effect.mapError(() => refused));
+  if (linked.length === 0) return yield* refused;
 });

@@ -12,12 +12,14 @@ const GitHubAuthStatusAccountSchema = Schema.Struct({
 });
 
 const GitHubAuthStatusSchema = Schema.Struct({
-  hosts: Schema.Record(Schema.String, Schema.Array(GitHubAuthStatusAccountSchema)),
+  hosts: Schema.Record(Schema.String, Schema.Unknown),
 });
 
 const decodeGitHubAuthStatusJson = Schema.decodeUnknownOption(
   Schema.fromJsonString(GitHubAuthStatusSchema),
 );
+const decodeGitHubAuthStatusRows = Schema.decodeUnknownOption(Schema.Array(Schema.Unknown));
+const decodeGitHubAuthStatusAccount = Schema.decodeUnknownOption(GitHubAuthStatusAccountSchema);
 
 export interface GitHubAuthStatusAccount {
   readonly host: string;
@@ -29,7 +31,7 @@ export interface GitHubAuthStatusAccount {
 }
 
 export interface GitHubAuthStatus {
-  readonly parsed: boolean;
+  readonly completeness: "unparsed" | "incomplete" | "complete";
   readonly accounts: ReadonlyArray<GitHubAuthStatusAccount>;
 }
 
@@ -41,33 +43,43 @@ function nonEmptyString(value: string): string | null {
 }
 
 export function parseGitHubAuthStatus(text: string): GitHubAuthStatus {
-  return Option.match(decodeGitHubAuthStatusJson(text), {
-    onNone: () => ({ parsed: false, accounts: [] }),
-    onSome: (status) =>
-      ({
-        parsed: true,
-        accounts: Object.values(status.hosts).flatMap((accounts) =>
-          accounts.flatMap((account) => {
-            const host = nonEmptyString(account.host);
-            const login = nonEmptyString(account.login);
-            if (host === null || login === null) return [];
+  const status = decodeGitHubAuthStatusJson(text);
+  if (Option.isNone(status)) return { completeness: "unparsed", accounts: [] };
 
-            return [
-              {
-                host: host.toLowerCase(),
-                account: login,
-                authenticated: account.state === "success",
-                active: account.active,
-                error: account.error?.trim() || null,
-                environmentVariable: ENVIRONMENT_TOKEN_SOURCE.test(account.tokenSource ?? "")
-                  ? (account.tokenSource ?? null)
-                  : null,
-              },
-            ];
-          }),
-        ),
-      }) satisfies GitHubAuthStatus,
-  });
+  const accounts: GitHubAuthStatusAccount[] = [];
+  let completeness: "incomplete" | "complete" = "complete";
+  for (const rawRows of Object.values(status.value.hosts)) {
+    const rows = decodeGitHubAuthStatusRows(rawRows);
+    if (Option.isNone(rows)) {
+      completeness = "incomplete";
+      continue;
+    }
+    for (const row of rows.value) {
+      const decoded = decodeGitHubAuthStatusAccount(row);
+      if (Option.isNone(decoded)) {
+        completeness = "incomplete";
+        continue;
+      }
+      const account = decoded.value;
+      const host = nonEmptyString(account.host);
+      const login = nonEmptyString(account.login);
+      if (host === null || login === null) {
+        completeness = "incomplete";
+        continue;
+      }
+      accounts.push({
+        host: host.toLowerCase(),
+        account: login,
+        authenticated: account.state === "success",
+        active: account.active,
+        error: account.error?.trim() || null,
+        environmentVariable: ENVIRONMENT_TOKEN_SOURCE.test(account.tokenSource ?? "")
+          ? (account.tokenSource ?? null)
+          : null,
+      });
+    }
+  }
+  return { completeness, accounts };
 }
 
 export function findAuthenticatedGitHubAccount(

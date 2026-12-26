@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as NodeCrypto from "node:crypto";
 import { canonicalJonesCommand } from "@t3tools/client-runtime/jones/updates/action-journal";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   JonesInstallPlanRequest as RequestSchema,
   JonesInstallPlanTarget,
@@ -125,6 +125,8 @@ const LEASE_MS = 120_000;
 const PAUSED_GATE_MESSAGE =
   "Laptop verification is temporarily unavailable. Check the Laptop before continuing.";
 const AUTO_INSTALL_HOLD = "Automatic install paused. Review the Laptop and install manually.";
+const AUTO_INSTALL_SPACE_HOLD =
+  "Automatic install paused. The Laptop doesn't have enough free space for a full backup copy, and a clone backup isn't available. Free up space, then install manually.";
 function withoutLaptopOptions({
   autoInstall: _auto,
   autoInstallHold: _hold,
@@ -189,12 +191,12 @@ const sameCandidate = (
   target.sourceSha === candidate.sourceSha &&
   target.sourceTree === candidate.sourceTree;
 
-function holdAutoInstall(plan: JonesInstallPlan): JonesInstallPlan {
+function holdAutoInstall(plan: JonesInstallPlan, reason = AUTO_INSTALL_HOLD): JonesInstallPlan {
   const { autoInstall: _auto, ...laptop } = plan.laptop;
   return {
     ...plan,
     revision: plan.revision + 1,
-    laptop: { ...laptop, autoInstallHold: AUTO_INSTALL_HOLD },
+    laptop: { ...laptop, autoInstallHold: reason },
   };
 }
 const DEVICE_RECOVERY_HOLD = "An earlier plan still needs recovery on this device.";
@@ -454,6 +456,15 @@ const decodeExactRequest = Schema.decodeUnknownOption(RequestSchema, {
   onExcessProperty: "error",
 });
 
+type LaptopCopyCandidate = NonNullable<JonesInstallPlanLaptopOperation["expectedCopy"]>;
+
+export interface LaptopCopyRecovery {
+  readonly operationId: string;
+  readonly environmentId: EnvironmentId;
+  readonly target: JonesInstallPlan["target"];
+  readonly expected: LaptopCopyCandidate;
+}
+
 export function createInstallPlanCoordinator(options: {
   readonly store: InstallPlanStore;
   readonly controller: Pick<
@@ -472,7 +483,8 @@ export function createInstallPlanCoordinator(options: {
     | "stagedBuild"
     | "recoveryPreflight"
     | "validateRecoveryReview"
-  >;
+  > &
+    Partial<Pick<JonesDesktopUpdateController, "recoverAdmittedCopy" | "verifiedAdmittedCopy">>;
   readonly localEnvironmentId: () => EnvironmentId | undefined;
   readonly track: <A>(work: () => Promise<A>) => Promise<A>;
   readonly broadcast: (state: JonesInstallPlanState) => void;
@@ -837,10 +849,13 @@ export function createInstallPlanCoordinator(options: {
           (code) => code === "copy-admitted" || code === "copy-unconfirmed",
         );
         let code = copyAdmitted ? "copy-unconfirmed" : "preparation-unconfirmed";
-        if (staged && operation.step === "download") {
-          status = "completed";
-          code = "stage-confirmed";
-        } else if (staged && operation.step === "stop") {
+        const confirmed = copyAdmitted
+          ? staged &&
+            original.expectedCopy !== undefined &&
+            original.expectedCopy.handle === options.controller.stagedBuild?.handle &&
+            options.controller.verifiedAdmittedCopy?.(original.operationId) === true
+          : staged;
+        if (confirmed && (operation.step === "download" || operation.step === "stop")) {
           status = "completed";
           code = "stage-confirmed";
         } else if (
@@ -860,6 +875,12 @@ export function createInstallPlanCoordinator(options: {
         return {
           ...operation,
           ...(worker === undefined ? {} : { worker }),
+          ...(confirmed &&
+          copyAdmitted &&
+          operation.step === "download" &&
+          original.expectedCopy !== undefined
+            ? { createdStagedHandle: original.expectedCopy.handle }
+            : {}),
           result: { status, code, at: now() },
         };
       }),
@@ -1243,18 +1264,24 @@ export function createInstallPlanCoordinator(options: {
     if (
       disposed ||
       preflight.firstInstall !== false ||
-      preflight.policies.cloneOrCopy.admissible !== true ||
       !same(preflight.binding, binding) ||
       !(started <= measured && measured <= time && time < Date.parse(preflight.expiresAt))
     )
       return undefined;
+    // Same choice the manual review offers. A required clone never falls back to a copy.
+    const policy = preflight.policies.cloneOrCopy.admissible
+      ? ("clone-or-copy" as const)
+      : preflight.clone.status === "proved" && preflight.policies.cloneRequired.admissible
+        ? ("clone-required" as const)
+        : undefined;
+    if (policy === undefined) return { hold: AUTO_INSTALL_SPACE_HOLD };
     const review: JonesInstallPlanReview = {
       stagedHandle,
       targetSource: effect.target.sourceSha,
       expectedInstalledSource: binding.expectedInstalledSource,
       currentVersion: binding.currentVersion,
       reviewedAt: now(),
-      recovery: { policy: "clone-or-copy", preflightId: preflight.preflightId },
+      recovery: { policy, preflightId: preflight.preflightId },
     };
     return { proof, review };
   };
@@ -1273,7 +1300,7 @@ export function createInstallPlanCoordinator(options: {
       return;
     // Keep native diagnostics and filesystem details out of the shared plan.
     const reviewed = await reviewDownload(effect, state, stagedHandle).catch(() => undefined);
-    if (reviewed !== undefined && !disposed) {
+    if (reviewed?.review !== undefined && !disposed) {
       const result = await handleRequest(
         { type: "laptop", action: "install", planId: plan.planId, review: reviewed.review },
         reviewed.proof,
@@ -1287,7 +1314,7 @@ export function createInstallPlanCoordinator(options: {
           !archived &&
           current.laptop.autoInstall === true &&
           current.laptop.operations.at(-1)?.operationId === effect.operationId
-            ? holdAutoInstall(current)
+            ? holdAutoInstall(current, reviewed?.hold)
             : current,
       );
   };
@@ -3234,6 +3261,58 @@ export function createInstallPlanCoordinator(options: {
   };
   return {
     request: (req: JonesInstallPlanRequest) => handleRequest(req),
+    recoverInterruptedCopy: async (): Promise<void> => {
+      if (
+        disposed ||
+        options.controller.recoverAdmittedCopy === undefined ||
+        options.controller.busy !== null
+      )
+        return;
+      const copy = await options.store
+        .transact(async (snapshot) => {
+          const { document, readOnly } = snapshot;
+          const environment = options.localEnvironmentId();
+          const pending =
+            readOnly === undefined && environment !== undefined
+              ? retainedPlans(document).flatMap((plan) =>
+                  plan.laptop.environmentId === environment &&
+                  (plan === document.current ||
+                    (document.current === null && planHasLaptopRecoveryDuty(plan)))
+                    ? plan.laptop.operations
+                        .filter(
+                          (operation) =>
+                            operation.step === "download" &&
+                            localPending(operation) &&
+                            !active.has(operation.operationId) &&
+                            (operation.result?.code === "copy-admitted" ||
+                              operation.result?.code === "copy-unconfirmed"),
+                        )
+                        .map((operation) => ({ plan, operation }))
+                    : [],
+                )
+              : [];
+          const [candidate, other] = pending;
+          if (candidate === undefined || other !== undefined || environment === undefined)
+            return { ...snapshot, result: undefined };
+          const { worker, expectedCopy, operationId } = candidate.operation;
+          const result: LaptopCopyRecovery | undefined =
+            worker !== undefined &&
+            expectedCopy !== undefined &&
+            (options.workerAbsent ?? workerAbsent)(worker)
+              ? {
+                  operationId,
+                  environmentId: environment,
+                  target: candidate.plan.target,
+                  expected: expectedCopy,
+                }
+              : undefined;
+          return { ...snapshot, result };
+        })
+        .catch(() => undefined);
+      // Hashing and code-signature checks may take time. They never hold the plan journal lock.
+      if (copy !== undefined && !disposed && (await options.controller.recoverAdmittedCopy(copy)))
+        await handleRequest({ type: "read" });
+    },
     // A legacy installStaged/installPrepared caller can bypass the renderer plan.
     // The controller already owns this stage and has excluded competing installs.
     // Consume the same one-shot choice without manufacturing an install grant.
@@ -3286,7 +3365,10 @@ export function createInstallPlanCoordinator(options: {
     dispose: () => {
       disposed = true;
     },
-    recordLaptopAdmission: async (operationId: string): Promise<void> => {
+    recordLaptopAdmission: async (
+      operationId: string,
+      expectedCopy?: LaptopCopyCandidate,
+    ): Promise<void> => {
       await nativeChange(
         ownsLaptopOperation(operationId),
         (plan) => {
@@ -3305,6 +3387,7 @@ export function createInstallPlanCoordinator(options: {
                 entry === operation
                   ? {
                       ...entry,
+                      ...(expectedCopy === undefined ? {} : { expectedCopy }),
                       result: { status: "running", code: "copy-admitted", at: now() },
                     }
                   : entry,
@@ -3523,6 +3606,8 @@ export function createInstallPlanCoordinator(options: {
             (target) => target.targetSource === sourceSha && isPlanManagedDisposition(target),
           ),
       })),
+    /** Continuous from a Laptop download's reservation through its automatic install. */
+    laptopWorkActive: (): boolean => active.size > 0,
     backgroundSuppressed: async (sourceSha: string): Promise<boolean> =>
       transact(async (snapshot) => ({
         ...snapshot,

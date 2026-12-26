@@ -1,4 +1,6 @@
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+/* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { assert, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -71,6 +73,11 @@ interface Call {
   readonly origin: Parameters<PeerMcpClient.PeerMcpClient["Service"]["call"]>[0]["origin"];
 }
 
+const TIMESTAMP = "2026-07-01T00:00:00.000Z";
+
+const decodeAnswer = <S extends Schema.Decoder<unknown>>(schema: S, value: unknown) =>
+  Schema.decodeUnknownEffect(schema)(value).pipe(Effect.orDie);
+
 /** The other environment, played by the test: each tool answers from a list, in order. */
 const peer = (
   answers: Record<string, ReadonlyArray<unknown>>,
@@ -115,7 +122,7 @@ const peer = (
             assert.isDefined(answer, `Unexpected call to ${input.tool}`);
             return Effect.andThen(
               options.beforeAnswer?.(input.tool) ?? Effect.void,
-              isFailure(answer) ? Effect.fail(answer) : Effect.succeed(answer as never),
+              isFailure(answer) ? Effect.fail(answer) : decodeAnswer(input.success, answer),
             );
           }),
       }),
@@ -160,7 +167,88 @@ const input = {
   environment: "env-b",
   thread: undefined,
 };
-const run = (status: string) => ({ recentRuns: [{ runId: "turn-1", status }], items: [] });
+const project = (id: string, workspaceRoot: string) => ({
+  id,
+  title: id,
+  workspaceRoot,
+  defaultModelSelection: null,
+  scripts: [],
+  createdAt: TIMESTAMP,
+  updatedAt: TIMESTAMP,
+  deletedAt: null,
+});
+const launched = {
+  threadId: "thread-1",
+  projectId: "p-app",
+  modelSelection: { provider: "codex", instanceId: "codex", model: "gpt-5" },
+  runId: "turn-1",
+  status: "running",
+};
+const threadDetail = {
+  threadId: "thread-1",
+  projectId: "p-app",
+  title: "fix: write",
+  createdBy: "agent",
+  creationSource: "mcp",
+  status: "idle",
+  latestRunId: "turn-1",
+  activeRunId: null,
+  providerInstanceId: "codex",
+  model: "gpt-5",
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  linkedPullRequest: null,
+  titleRegeneration: null,
+  branch: null,
+  worktreePath: null,
+  parentThreadId: null,
+  relationshipToParent: null,
+  runCount: 1,
+  itemCount: 0,
+  pendingRequestCount: 0,
+  archived: false,
+  settled: false,
+  settledAt: null,
+  snoozed: false,
+  snoozedUntil: null,
+  createdAt: TIMESTAMP,
+  updatedAt: TIMESTAMP,
+};
+const threadRun = (runId: string, status: string, ordinal = 1) => ({
+  runId,
+  ordinal,
+  status,
+  providerInstanceId: "codex",
+  model: "gpt-5",
+  requestedAt: TIMESTAMP,
+  startedAt: TIMESTAMP,
+  completedAt: null,
+});
+const readPage = (overrides: {
+  readonly recentRuns?: ReadonlyArray<ReturnType<typeof threadRun>>;
+  readonly items?: ReadonlyArray<ReturnType<typeof assistant>>;
+  readonly nextPosition?: number | null;
+}) => ({
+  thread: threadDetail,
+  recentRuns: overrides.recentRuns ?? [],
+  items: overrides.items ?? [],
+  hasMore: false,
+  nextPosition:
+    overrides.nextPosition === undefined
+      ? (overrides.items?.at(-1)?.position ?? null)
+      : overrides.nextPosition,
+});
+const run = (status: string) => readPage({ recentRuns: [threadRun("turn-1", status)] });
+/** Jones: a reply page that may say where the earlier items start, for the backward reply read. */
+const page = (
+  items: ReadonlyArray<ReturnType<typeof assistant>>,
+  earlierPosition?: number | null,
+  hasMore = false,
+) => ({
+  ...readPage({ items }),
+  ...(earlierPosition === undefined ? {} : { earlierPosition }),
+  hasMore,
+});
 const waited = { threadId: "thread-1", runId: "turn-1", status: "idle" };
 const timeout = new OrchestratorMcpFailure({
   code: "orchestration_error",
@@ -188,7 +276,6 @@ const stopTurn = Effect.flatMap(WorkflowAgentLinks.make, (links) =>
 const launchInProject = Effect.flatMap(WorkflowAgentLinks.make, (links) =>
   links.start({ ...input, project: "p-app" }, "env-b", "workflow:launch", here),
 );
-const launched = { threadId: "thread-1", runId: "turn-1" };
 const readTurn = (quiet?: Duration.Duration) =>
   Effect.flatMap(WorkflowAgentLinks.make, (links) =>
     links.result(sentTurn, "env-b", { workflowRunId: input.origin.runId, quiet }),
@@ -196,24 +283,31 @@ const readTurn = (quiet?: Duration.Duration) =>
 const launchAndRead = (quiet?: Duration.Duration) =>
   Effect.andThen(launchInProject, readTurn(quiet));
 
-const assistant = (position: number, runId: string, text: string) => ({
-  type: "assistant_message",
-  itemId: `item-${position}`,
-  position,
-  runId,
-  text,
-  textTruncated: false,
-});
-const page = (
-  items: ReadonlyArray<ReturnType<typeof assistant>>,
-  earlierPosition?: number | null,
-  hasMore = false,
+const assistant = (
+  position: number,
+  runId: string,
+  text: string,
+  overrides: {
+    readonly itemId?: string;
+    readonly textTruncated?: boolean;
+    readonly nextTextOffset?: number | null;
+  } = {},
 ) => ({
-  recentRuns: [],
-  items,
-  earlierPosition,
-  hasMore,
-  nextPosition: items.at(-1)?.position ?? null,
+  position,
+  visibility: "local",
+  sourceThreadId: "thread-1",
+  itemId: overrides.itemId ?? `item-${position}`,
+  runId,
+  messageId: null,
+  createdBy: "agent",
+  creationSource: "provider",
+  type: "assistant_message",
+  status: "completed",
+  title: null,
+  text,
+  textTruncated: overrides.textTruncated ?? false,
+  ...(overrides.nextTextOffset === undefined ? {} : { nextTextOffset: overrides.nextTextOffset }),
+  updatedAt: TIMESTAMP,
 });
 const readReply = (...pages: ReadonlyArray<unknown>) => {
   const there = peer({
@@ -233,10 +327,10 @@ it.effect("starts a thread there by the project's folder, with the step's key as
   Effect.gen(function* () {
     const there = peer({
       t3_project_list: [
-        { projects: [{ id: "p-other", workspaceRoot: "/work/other" }], nextCursor: 1 },
-        { projects: [{ id: "p-app", workspaceRoot: "/work/app" }], nextCursor: null },
+        { projects: [project("p-other", "/work/other")], nextCursor: 1 },
+        { projects: [project("p-app", "/work/app")], nextCursor: null },
       ],
-      t3_thread_launch: [{ threadId: "thread-1", runId: "turn-1" }],
+      t3_thread_launch: [launched],
     });
     const options = {
       workspace: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
@@ -292,19 +386,24 @@ it.effect("starts a thread there by the project's folder, with the step's key as
 
 it.effect("registers a folder that is not a project there yet", () =>
   Effect.gen(function* () {
-    for (const [project, title] of [
+    for (const [projectPath, title] of [
       [input.project, "app"],
       ["/work/team\\api", "team\\api"],
       ["C:\\work\\app", "app"],
-    ]) {
+    ] as const) {
       const there = peer({
         t3_project_list: [{ projects: [], nextCursor: null }],
-        t3_project_create: [{ id: "p-new", workspaceRoot: project }],
-        t3_thread_launch: [{ threadId: "thread-1", runId: "turn-1" }],
+        t3_project_create: [project("p-new", projectPath)],
+        t3_thread_launch: [launched],
       });
       yield* Effect.provide(
         Effect.flatMap(WorkflowAgentLinks.make, (links) =>
-          links.start({ ...input, project }, "env-b", "workflow:k", EnvironmentId.make("env-a")),
+          links.start(
+            { ...input, project: projectPath },
+            "env-b",
+            "workflow:k",
+            EnvironmentId.make("env-a"),
+          ),
         ),
         there.layer,
       );
@@ -471,7 +570,7 @@ it.effect("holds an unconfirmed project registration even when the folder later 
       const there = peer({
         t3_project_list: [
           { projects: [], nextCursor: null },
-          { projects: [{ id: "p-new", workspaceRoot: "/work/app" }], nextCursor: null },
+          { projects: [project("p-new", "/work/app")], nextCursor: null },
         ],
         t3_project_create: [timeout],
       });
@@ -679,23 +778,18 @@ it.effect("waits in pieces, rides out a dropped route, and returns the output an
       ],
       t3_thread_read: [
         run("completed"),
-        {
-          recentRuns: [],
-          hasMore: false,
-          nextPosition: null,
+        readPage({
           items: [
-            { type: "assistant_message", runId: "turn-0", text: "earlier", textTruncated: false },
-            {
-              type: "assistant_message",
-              runId: "turn-1",
+            assistant(0, "turn-0", "earlier"),
+            assistant(1, "turn-1", "Done, ", {
               itemId: "item-9",
-              text: "Done, ",
               textTruncated: true,
               nextTextOffset: 6,
-            },
+            }),
           ],
-        },
-        { recentRuns: [], items: [{ text: "pushed.", textTruncated: false }] },
+          nextPosition: null,
+        }),
+        readPage({ items: [assistant(1, "turn-1", "pushed.", { itemId: "item-9" })] }),
       ],
     });
     const result = yield* launchAndRead().pipe(
@@ -794,30 +888,33 @@ it.effect(
 
 it.effect("a restarted turn there gives the result of the turn that continued it", () =>
   Effect.gen(function* () {
-    const there = peer({
-      t3_thread_launch: [launched],
-      t3_thread_wait: [
-        { ...waited, runId: "turn-2", status: "completed", timedOut: false, output: { pr: 7 } },
-      ],
-      t3_thread_read: [
-        {
-          recentRuns: [
-            { runId: "turn-2", status: "completed" },
-            { runId: "turn-1", status: "interrupted" },
-          ],
-          items: [],
-        },
-        page([assistant(3, "turn-2", "Done, pushed.")]),
-      ],
-    });
-    // The step's own journal proves the pairing, so the turn is read through the launch that made it.
-    const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
-    assert.deepStrictEqual(result, {
-      ending: "completed",
-      detail: "",
-      reply: "Done, pushed.",
-      output: { pr: 7 },
-    });
+    for (const newer of [0, 50]) {
+      const history = [
+        ...Array.from({ length: newer }, (_, index) =>
+          threadRun(`newer-${index}`, "completed", index + 3),
+        ),
+        threadRun("turn-2", "completed", 2),
+        threadRun("turn-1", "interrupted", 1),
+      ];
+      const there = peer({
+        t3_thread_launch: [launched],
+        t3_thread_wait: [
+          { ...waited, runId: "turn-2", status: "completed", timedOut: false, output: { pr: 7 } },
+        ],
+        t3_thread_read: [
+          readPage({ recentRuns: history.slice(0, 50) }),
+          readPage({ items: [assistant(3, "turn-2", "Done, pushed.")] }),
+        ],
+      });
+      // The step's own journal proves the pairing, so the turn is read through the launch that made it.
+      const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
+      assert.deepStrictEqual(result, {
+        ending: "completed",
+        detail: "",
+        reply: "Done, pushed.",
+        output: { pr: 7 },
+      });
+    }
   }),
 );
 
@@ -853,6 +950,31 @@ it.effect("a turn someone stopped there is stopped, and a refused link fails at 
   }),
 );
 
+it.effect("a turn that failed there reports the turn's error, not only its status", () =>
+  Effect.gen(function* () {
+    const failure = {
+      ...assistant(2, "turn-1", "Codex exited with code 1: connection reset"),
+      itemId: "item-error",
+      creationSource: "server",
+      type: "error",
+      status: "failed",
+    };
+    const page = readPage({ recentRuns: [threadRun("turn-1", "failed")], items: [failure] });
+    // Jones: a result needs the pairing its launch recorded.
+    const there = peer({
+      t3_thread_launch: [launched],
+      t3_thread_wait: [{ ...waited, timedOut: false }],
+      t3_thread_read: [page, page, page],
+    });
+    const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
+    assert.equal(result.ending, "failed");
+    assert.match(result.detail, /^failed: .*Codex exited with code 1: connection reset/);
+
+    // The error comes with the status read: ending the step costs no extra call.
+    assert.equal(there.calls.filter((call) => call.tool === "t3_thread_read").length, 1);
+  }),
+);
+
 it.effect("a turn that ended without its result is waited past until a later turn gives it", () =>
   Effect.gen(function* () {
     const there = peer({
@@ -867,8 +989,8 @@ it.effect("a turn that ended without its result is waited past until a later tur
       ],
       t3_thread_read: [
         run("completed"),
-        { recentRuns: [{ runId: "turn-2", status: "running" }], items: [] },
-        { recentRuns: [], hasMore: false, nextPosition: null, items: [] },
+        readPage({ recentRuns: [threadRun("turn-2", "running", 2)] }),
+        readPage({}),
       ],
     });
     const result = yield* launchAndRead(Duration.minutes(5)).pipe(
@@ -895,7 +1017,7 @@ it.effect("a thread that stays quiet gives the turn back without a result", () =
         run("completed"),
         // Nothing has run since the turn the step knows.
         run("completed"),
-        { recentRuns: [], hasMore: false, nextPosition: null, items: [] },
+        readPage({}),
       ],
     });
     const result = yield* launchAndRead(Duration.minutes(5)).pipe(

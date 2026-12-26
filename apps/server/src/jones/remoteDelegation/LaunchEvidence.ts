@@ -1,10 +1,6 @@
-import {
-  CommandId,
-  MessageId,
-  ThreadId,
-  type OrchestrationV2ThreadProjection,
-  type ProjectId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ThreadId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -16,7 +12,6 @@ import type {
 import type { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import type { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import type { RecordedStoredEvent } from "../../orchestration-v2/RecordedTypes.ts";
-import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import { readLaunchMessage, recordedLaunchClaim } from "../orchestration/deliveryEvidence.ts";
 
 export interface DelegatedLaunchOrigin {

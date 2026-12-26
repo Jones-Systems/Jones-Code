@@ -1,9 +1,5 @@
-/**
- * A signed asset URL names the session that minted it, and is served only while that session is
- * live by the rule that keeps its sockets open. Revoking a client or a peer, or letting its
- * session lapse, stops the URLs it holds at once instead of when they expire.
- */
-import { AuthSessionId } from "@t3tools/contracts";
+import { AuthFilesystemReadScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -13,10 +9,15 @@ import { REUSABLE_DEV_SESSION_PREFIX, resolveReusableDevAuth } from "../../auth/
 import * as SessionStore from "../../auth/SessionStore.ts";
 import * as ServerConfig from "../../config.ts";
 
-/** Signed into every asset claim. URLs minted before it existed carry none and run to expiry. */
+const AssetSessionGrant = Schema.Struct({
+  sessionId: AuthSessionId,
+  scope: Schema.Literals([AuthFilesystemReadScope, AuthOrchestrationReadScope]),
+});
+export type AssetSessionGrant = typeof AssetSessionGrant.Type;
+
+/** Older signed URLs have neither field and retain their original expiry. */
 export const assetGrantClaimFields = {
-  /** The session that minted the URL. */
-  sessionId: Schema.optionalKey(AuthSessionId),
+  sessionGrant: Schema.optionalKey(AssetSessionGrant),
 };
 
 export class AssetGrantRevokedError extends Schema.TaggedError<AssetGrantRevokedError>()(
@@ -24,37 +25,37 @@ export class AssetGrantRevokedError extends Schema.TaggedError<AssetGrantRevoked
   {},
 ) {
   override get message(): string {
-    return "The session that issued this asset URL is no longer active.";
+    return "The session that issued this asset URL no longer grants access.";
   }
 }
 
 export class AssetSessionGrants extends Context.Service<
   AssetSessionGrants,
   {
-    /** Fails when the session was revoked or has lapsed, or its state cannot be read. */
-    readonly requireLive: (sessionId: AuthSessionId) => Effect.Effect<void, AssetGrantRevokedError>;
+    /** Requires a live session that still grants the signed permission. */
+    readonly requireLive: (grant: AssetSessionGrant) => Effect.Effect<void, AssetGrantRevokedError>;
   }
 >()("t3/jones/assets/AssetSessionGrants") {}
 
 const make = Effect.gen(function* () {
   const sessions = yield* SessionStore.SessionStore;
   const devSessionId = resolveReusableDevAuth(yield* ServerConfig.ServerConfig)?.sessionId;
-  const isLive = (sessionId: AuthSessionId) =>
+  const isLive = ({ sessionId, scope }: AssetSessionGrant) =>
     // A rotated dev credential's row is never revoked; its socket tickets stop, so its URLs do too.
     sessionId.startsWith(REUSABLE_DEV_SESSION_PREFIX) && sessionId !== devSessionId
       ? Effect.succeed(false)
-      : sessions.watchInvalidation(sessionId).pipe(
+      : sessions.watchInvalidation(sessionId, undefined, scope).pipe(
           Effect.flatMap((watch) => (watch === null ? Effect.succeed(false) : watch.admit)),
           Effect.scoped,
         );
   const requireLive = Effect.fn("AssetSessionGrants.requireLive")(function* (
-    sessionId: AuthSessionId,
+    grant: AssetSessionGrant,
   ) {
     // A grant that cannot be confirmed is not served.
-    const live = yield* isLive(sessionId).pipe(
+    const live = yield* isLive(grant).pipe(
       Effect.catchTags({
-        SessionCredentialVerificationError: (cause) =>
-          Effect.logWarning("Could not confirm the session behind an asset URL.", { cause }).pipe(
+        SessionCredentialVerificationError: () =>
+          Effect.logWarning("Could not confirm the session behind an asset URL.").pipe(
             Effect.as(false),
           ),
       }),

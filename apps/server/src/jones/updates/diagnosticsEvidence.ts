@@ -3,14 +3,14 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 import {
-  JonesPreparationJobDiagnostic,
-  projectInstallDiagnostics,
-  safeInstallDiagnosticText,
-} from "@t3tools/contracts";
-import {
   JonesOperationId,
   type JonesOperationReceipt,
 } from "@t3tools/contracts/jones/jonesOperations";
+import {
+  JonesPreparationJobDiagnostic,
+  projectInstallDiagnostics,
+  safeInstallDiagnosticText,
+} from "@t3tools/contracts/jones/jonesUpdateDiagnostics";
 import { createOperationLedger } from "./operations/ledger.ts";
 import {
   decodePreparationRequest,

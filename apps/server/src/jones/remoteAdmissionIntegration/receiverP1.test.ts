@@ -1,5 +1,12 @@
 import { encodeJson } from "./json.ts";
 import { expect, it } from "@effect/vitest";
+import {
+  AuthAccessWriteScope,
+  AuthOrchestrationReadScope,
+  AuthStandardClientScopes,
+} from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -11,6 +18,7 @@ import {
   p1Scope,
   p1Services,
   receiverP1Layer,
+  receiverP1LayerWith,
   writeP1Creation,
 } from "./receiverP1.testkit.ts";
 const scratch = {
@@ -61,6 +69,61 @@ it.effect.each([false, true])(
         expect(sends).toBe(1);
       }
     }).pipe(Effect.provide(receiverP1Layer)),
+);
+
+it.effect.each([
+  { verdict: "risky", grantUnavailableReason: "risky_request" },
+  { verdict: "malicious", grantUnavailableReason: "malicious_request" },
+  { verdict: "failed", grantUnavailableReason: "screening_incomplete" },
+] as const)(
+  "review offers a $verdict request for this request only and refuses a duration clearly",
+  ({ verdict, grantUnavailableReason }) =>
+    Effect.gen(function* () {
+      const { intake, review, sql } = yield* p1Services;
+      let sends = 0;
+      intake.register("t3_thread_send", () => Effect.sync(() => ({ sends: ++sends })), target);
+      yield* intake
+        .invoke(
+          "t3_thread_send",
+          { clientRequestId: "send", threadId: "destination", message: "Synthetic message" },
+          p1Scope,
+        )
+        .pipe(Effect.asVoid, Effect.flip);
+      const held = (yield* intake.snapshot()).pending[0]!;
+      expect((yield* review.item(held.id, p1Owner)).extension).toMatchObject({
+        grantable: false,
+        grantUnavailableReason,
+      });
+      const decision = {
+        id: held.id,
+        bindingDigest: held.bindingDigest,
+        decision: "approve",
+      } as const;
+      // An older client can still send a duration.
+      expect(
+        yield* review
+          .decide({ ...decision, grant: { durationSeconds: 86400 } }, p1Owner)
+          .pipe(Effect.flip),
+      ).toMatchObject({
+        code: "conflict",
+        reason: "grant_ineligible",
+        message: expect.stringContaining("Approve this request only"),
+        current: { admission: { id: held.id, status: "held" }, grant: null },
+      });
+      expect(yield* sql`SELECT * FROM jones_remote_admission_grants`).toEqual([]);
+      expect(sends).toBe(0);
+      expect((yield* review.decide(decision, p1Owner)).grant).toBeNull();
+      yield* awaitDispatched(held.id);
+      expect(sends).toBe(1);
+    }).pipe(
+      Effect.provide(
+        receiverP1LayerWith(() =>
+          verdict === "failed"
+            ? Effect.fail("synthetic evaluator failure")
+            : Effect.succeed({ verdict: "hold", category: verdict, reason: "Synthetic finding" }),
+        ),
+      ),
+    ),
 );
 
 it.effect.each([false, true])(
@@ -237,6 +300,41 @@ it.effect(
     }).pipe(Effect.provide(receiverP1Layer)),
 );
 
+it.effect("approving a request whose target changed closes it and tells both sides why", () =>
+  Effect.gen(function* () {
+    const { sql, intake, protocol, review } = yield* p1Services;
+    let model = "first";
+    intake.register(
+      "t3_thread_launch",
+      () => Effect.die("an outdated launch must never dispatch"),
+      () => Effect.succeed({ model }),
+    );
+    yield* intake.invoke("t3_thread_launch", scratch, p1Scope).pipe(Effect.asVoid, Effect.flip);
+    const { id, bindingDigest } = (yield* intake.snapshot()).pending[0]!;
+    const before = (yield* protocol.status(p1Scope, {})).after;
+    model = "second";
+    expect(
+      yield* review
+        .decide(
+          { id, bindingDigest, decision: "approve", grant: { durationSeconds: 3600 } },
+          p1Owner,
+        )
+        .pipe(Effect.flip),
+    ).toMatchObject({
+      code: "conflict",
+      reason: "state_changed",
+      message: "The receiving target configuration changed. Submit a new request.",
+      current: { admission: { id, status: "denied" }, grant: null },
+    });
+    expect((yield* protocol.status(p1Scope, {})).after).not.toBe(before);
+    expect(
+      (yield* protocol.observe(p1Scope, { clientRequestId: scratch.clientRequestId })).result
+        ?.outcome,
+    ).toBe("refused");
+    expect(yield* sql`SELECT * FROM jones_remote_admission_grants`).toEqual([]);
+  }).pipe(Effect.provide(receiverP1Layer)),
+);
+
 it.effect.each(["deny", "withdraw"] as const)(
   "a held launch's %s projects a definite pre-dispatch refusal to both readers without inventing a receipt",
   (action) =>
@@ -332,3 +430,69 @@ it("a denial carrying a dispatch claim cannot be projected as no-effect refusal"
     stages: { creation: "unknown", initialMessage: "unconfirmed", providerProgress: "unknown" },
   });
 });
+
+const session = (
+  subject: string,
+  method: EnvironmentSessionPrincipalShape["method"] = "bearer-access-token",
+  scopes: ReadonlyArray<string> = AuthStandardClientScopes,
+) =>
+  ({
+    sessionId: AuthSessionId.make(subject),
+    subject,
+    method,
+    scopes: new Set(scopes),
+  }) as EnvironmentSessionPrincipalShape;
+
+it.effect("a paired app reads whether screening is on, and still cannot decide or change it", () =>
+  Effect.gen(function* () {
+    const { sql, intake, review } = yield* p1Services;
+    const paired = [
+      session("one-time-token"),
+      session("one-time-token", "dpop-access-token"),
+      session("cloud-connect", "dpop-access-token"),
+      // The link a headless server prints at startup.
+      session("administrative-bootstrap"),
+    ];
+    for (const principal of paired)
+      expect(yield* review.capabilities(principal)).toMatchObject({
+        principal: { canDecide: false },
+        screeningEnabled: true,
+      });
+    expect(yield* review.capabilities(p1Owner)).toMatchObject({
+      principal: { canDecide: true },
+      screeningEnabled: true,
+    });
+    yield* intake.updatePolicy({
+      enabled: false,
+      expectedRevision: (yield* intake.snapshot()).policy.revision,
+      modelSelection: null,
+    });
+    expect((yield* review.capabilities(paired[0]!)).screeningEnabled).toBe(false);
+    const refused = yield* review
+      .decide({ id: "any", bindingDigest: "a".repeat(64), decision: "approve" }, paired[0]!)
+      .pipe(Effect.flip);
+    expect(refused).toMatchObject({ code: "owner_required" });
+    // An unreadable policy is unreported, never "off", and discovery still answers.
+    yield* sql`UPDATE jones_remote_admission_policy SET policy_json='{}'`;
+    const unreadable = yield* review.capabilities(paired[0]!);
+    expect(unreadable.features.reviewV2).toBe(true);
+    expect(unreadable).not.toHaveProperty("screeningEnabled");
+  }).pipe(Effect.provide(receiverP1Layer)),
+);
+
+it.effect("agents, CLI tokens and narrow or unknown sessions learn nothing about screening", () =>
+  Effect.gen(function* () {
+    const { review } = yield* p1Services;
+    for (const principal of [
+      session("mcp-client"),
+      session("mcp-client", "browser-session-cookie"),
+      session("mcp-approval:full-access"),
+      session("cli-issued-session"),
+      session("voice-capture"),
+      session("brand-new-credential"),
+      session("one-time-token", "bearer-access-token", [AuthOrchestrationReadScope]),
+      session("administrative-bootstrap", "bearer-access-token", [AuthAccessWriteScope]),
+    ])
+      expect(yield* review.capabilities(principal)).not.toHaveProperty("screeningEnabled");
+  }).pipe(Effect.provide(receiverP1Layer)),
+);

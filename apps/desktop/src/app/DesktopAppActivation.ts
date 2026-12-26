@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Local socket ownership checks need lstat, an atomic rename, and a directory watch at the Node adapter boundary.
-import { pipe } from "effect/Function";
+import * as Function from "effect/Function";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -12,11 +12,15 @@ import {
   DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION,
   DesktopAppActivationRequest,
   type DesktopAppActivationResponse,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/desktopAppActivation";
 import {
   JonesInstallPlanCliRequest,
   type JonesInstallPlanCliResponse,
 } from "@t3tools/contracts/jones/installPlan";
+import {
+  JonesRendererProfileRequest,
+  type JonesRendererProfileResponse,
+} from "@t3tools/contracts/jones/rendererProfile";
 import {
   MACOS_SOCKET_RECLAIM_INTERVAL_MS,
   resolveDesktopAppControlAddress,
@@ -37,6 +41,7 @@ import { DESKTOP_APP_ACTIVATION_REQUEST_CHANNEL } from "../ipc/channels.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import { DesktopUpdates } from "../updates/DesktopUpdatesService.ts";
 import { dispatchInstallPlanCli, installPlanCliFailure } from "../jones/installPlan/cliControl.ts";
+import * as RendererProfiler from "../jones/rendererProfile/RendererProfiler.ts";
 import { DesktopAppActivationBroker } from "./DesktopAppActivationBroker.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
@@ -45,6 +50,7 @@ const MAX_REQUEST_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 15_000;
 const isDesktopAppActivationRequest = Schema.is(DesktopAppActivationRequest);
 const isInstallPlanCliRequest = Schema.is(JonesInstallPlanCliRequest);
+const isRendererProfileRequest = Schema.is(JonesRendererProfileRequest);
 
 export class DesktopAppActivationStartError extends Schema.TaggedError<DesktopAppActivationStartError>()(
   "DesktopAppActivationStartError",
@@ -125,6 +131,11 @@ export async function startDesktopAppControlServer(input: {
   readonly installPlan?: (
     request: JonesInstallPlanCliRequest,
   ) => Promise<JonesInstallPlanCliResponse>;
+  /** The signal aborts when the caller disconnects before its response. */
+  readonly rendererProfile?: (
+    request: JonesRendererProfileRequest,
+    signal: AbortSignal,
+  ) => Promise<JonesRendererProfileResponse>;
   readonly cancel: (requestId: string) => void;
   readonly onReclaimError: (error: unknown) => void;
 }): Promise<RunningControlServer> {
@@ -139,7 +150,12 @@ export async function startDesktopAppControlServer(input: {
 
     socket.setTimeout(5_000, () => socket.destroy());
 
-    const finish = (response: DesktopAppActivationResponse | JonesInstallPlanCliResponse) => {
+    const finish = (
+      response:
+        | DesktopAppActivationResponse
+        | JonesInstallPlanCliResponse
+        | JonesRendererProfileResponse,
+    ) => {
       responseSent = true;
       if (!socket.destroyed) socket.end(`${JSON.stringify(response)}\n`);
     };
@@ -180,8 +196,17 @@ export async function startDesktopAppControlServer(input: {
           );
         return;
       }
+      // Windows named pipes have no owner-only directory, so profiling stays off there.
+      if (input.directory !== null && input.rendererProfile && isRendererProfileRequest(parsed)) {
+        const disconnected = new AbortController();
+        socket.once("close", () => disconnected.abort());
+        void input
+          .rendererProfile(parsed, disconnected.signal)
+          .then(finish, () => socket.destroy());
+        return;
+      }
       if (!isDesktopAppActivationRequest(parsed)) {
-        pipe(
+        Function.pipe(
           requestIdFromUnknown(parsed),
           (requestId) => invalidResponse(requestId, "The desktop app request is invalid."),
           finish,
@@ -345,6 +370,7 @@ export const make = Effect.gen(function* () {
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const updater = yield* DesktopUpdates;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
+  const rendererProfiler = yield* RendererProfiler.RendererProfiler;
   const path = yield* Path.Path;
   const userId = yield* HostProcess.UserId;
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
@@ -397,6 +423,15 @@ export const make = Effect.gen(function* () {
                     ),
                 }
               : {}),
+            rendererProfile: (request, signal) =>
+              runPromise(
+                RendererProfiler.dispatchRendererProfile(
+                  rendererProfiler,
+                  desktopEnvironment.appVersion,
+                  request,
+                ),
+                { signal },
+              ),
             cancel: (requestId) => broker.cancel(requestId),
             onReclaimError: (cause) =>
               void runPromise(
@@ -453,4 +488,6 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(DesktopAppActivation, make);
+export const layer = Layer.effect(DesktopAppActivation, make).pipe(
+  Layer.provide(RendererProfiler.layer),
+);

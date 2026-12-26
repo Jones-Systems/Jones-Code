@@ -84,7 +84,7 @@ describe("Codex orchestration context", () => {
           "from `orchestrator_capabilities`, use `delegate_task` even for native-supported models. " +
           "Native subagents cannot reliably apply T3 model options. " +
           "Read the selected model's descriptors from `orchestrator_capabilities` and put settings in `target.options`, not only in the prompt. " +
-          'Claude commonly uses {"effort":"max","fastMode":true}; Codex uses {"reasoningEffort":"max","serviceTier":"priority"}. ' +
+          'Claude commonly uses {"effort":"max"}; Claude Auto refuses fastMode. Codex uses {"reasoningEffort":"max","serviceTier":"priority"}. ' +
           "Do not translate max to high or ignore unsupported settings: report a capability mismatch. " +
           "Options inherit only for the same provider instance and model; explicit entries override individual values, and [] or {} clears them. " +
           "Check the returned providerInstanceId, model, and options against the requested selection.",
@@ -140,10 +140,10 @@ describe("Jones browser developer instructions", () => {
   it("prefers attached product-native preview tools", () => {
     const instructions = buildCodexAdditionalContext(runtime, true).t3_code_tools!.value;
     for (const text of [
-      "Jones Code collaborative browser",
+      "## T3 Code browser",
       "preview_status",
       "preview_open",
-      "Do not switch to global browser skills",
+      "Switch browsers only if the tools are absent",
     ])
       NodeAssert.ok(instructions.includes(text));
   });

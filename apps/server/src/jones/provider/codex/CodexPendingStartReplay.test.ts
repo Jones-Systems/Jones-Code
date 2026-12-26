@@ -2,7 +2,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  CodexSettings,
   MessageId,
   NodeId,
   ProjectId,
@@ -10,7 +9,8 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -28,13 +28,16 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as CodexAdapterV2 from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CodexAdapter from "../../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   makeCodexReplayClientFactory,
   makeReplayServerConfig,
-} from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as ControlAdmission from "../../orchestration/ControlAdmission.ts";
 import { materializeCodexReplayAppIdentity } from "../../runtimeIdentity/CodexReplayIdentity.ts";
+import { sampleUsageFor } from "./CodexSampleUsage.testkit.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -51,8 +54,11 @@ const rootTurn = "pre-ack-turn";
 const successorTurn = "goal-successor-turn";
 const reconciledTurn = "reconciled-turn";
 const scenario = "pre-ack-item-reader";
-const modelSelection = { instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID, model: "gpt-5.4" };
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const modelSelection = {
+  instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
+  model: "gpt-5.4",
+};
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -246,7 +252,7 @@ const makeTranscript = (outcome: Outcome) =>
         outbound({
           id: 3,
           method: "thread/start",
-          params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+          params: { config: CodexAdapter.CODEX_THREAD_CONFIG },
         }),
         inbound({
           id: 3,
@@ -427,7 +433,10 @@ describe("Codex pre-ACK item reader progress", () => {
         exists: () => Effect.succeed(false),
       });
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
-      const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+      const serverConfig = yield* makeReplayServerConfig(scenario).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+      );
+      const adapter = yield* CodexAdapter.makeCodexAdapter({
         instanceId: modelSelection.instanceId,
         settings: yield* decodeCodexSettings({}),
         environment: {},
@@ -446,7 +455,8 @@ describe("Codex pre-ACK item reader progress", () => {
               ),
           },
         },
-        serverConfig: yield* makeReplayServerConfig(scenario).pipe(
+        serverConfig,
+        sampleUsage: yield* sampleUsageFor(serverConfig).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),
         ),
         clientFactory: {
@@ -516,9 +526,9 @@ describe("Codex pre-ACK item reader progress", () => {
         modelSelection,
         runtimePolicy,
       });
-      const events: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+      const events: Array<ProviderAdapter.ProviderAdapterEvent> = [];
       const reconciledTurnId = idAllocator.derive.providerTurn({
-        driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+        driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
         nativeTurnId: reconciledTurn,
       });
       yield* runtime.events.pipe(
@@ -545,7 +555,7 @@ describe("Codex pre-ACK item reader progress", () => {
         Effect.forkScoped,
       );
       const now = yield* DateTime.now;
-      const turnInput: ProviderAdapter.ProviderAdapterV2TurnInput = {
+      const turnInput: ProviderAdapter.ProviderAdapterTurnInput = {
         appThread: {
           createdBy: "user",
           creationSource: "web",
@@ -714,7 +724,7 @@ describe("Codex pre-ACK item reader progress", () => {
         assert.equal(
           terminal?.providerTurnId,
           idAllocator.derive.providerTurn({
-            driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+            driver: CodexAdapterSupport.CODEX_DRIVER_KIND,
             nativeTurnId: successorTurn,
           }),
         );
@@ -789,6 +799,7 @@ describe("Codex pre-ACK item reader progress", () => {
           layerIdAllocatorWithRandom,
           McpProviderSessions.layer,
           ControlAdmission.layer,
+          ServerSettings.layerTest(),
           layerNodeServicesWithCrypto,
         ),
       ),

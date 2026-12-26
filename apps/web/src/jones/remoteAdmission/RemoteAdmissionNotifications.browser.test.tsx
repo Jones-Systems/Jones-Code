@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from "react";
 import { act, render, stubGlobal } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { createAdmissionStore } from "./store";
 import { admissionFixture, admissionSnapshot, contextAdmissionFixture } from "./testFixtures";

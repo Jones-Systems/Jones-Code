@@ -1,8 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
+import { RunId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as DateTime from "effect/DateTime";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   act,
   useImperativeHandle,
@@ -12,13 +13,16 @@ import {
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
+import type { LayoutChangeEvent } from "react-native";
 import type ReanimatedSwipeable from "react-native-gesture-handler/ReanimatedSwipeable";
 import type { SharedValue } from "react-native-reanimated";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
+import { DismissibleOrchestratorNotice } from "../mobileOrchestrator/DismissibleOrchestratorNotice";
+import { OrchestratorSwipeRow } from "../mobileOrchestrator/OrchestratorSwipeRow";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
-import { readThread } from "./fixture";
+import { completedAt, readThread } from "./fixture";
 import { useThreadMarkUnread } from "./useThreadMarkUnread";
 
 const mocks = await vi.hoisted(async () => {
@@ -46,11 +50,23 @@ vi.mock("expo-haptics", () => ({
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Host }));
 vi.mock("../../components/ui/Menu", () => ({ Menu: Host }));
+vi.mock("../../components/ui/useControlTheme", () => ({ useControlTheme: () => ({ colors: {} }) }));
 vi.mock("../../features/settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({ lineHeight: 14 }),
 }));
 
-function Host({ children, style }: { children?: ReactNode; style?: { height?: number } }) {
+function Host({
+  children,
+  style,
+  onLayout,
+}: {
+  children?: ReactNode;
+  style?: { height?: number };
+  onLayout?: (event: LayoutChangeEvent) => void;
+}) {
+  useLayoutEffect(() => {
+    onLayout?.({ nativeEvent: { layout: { width: 390, height: 48 } } } as LayoutChangeEvent);
+  }, [onLayout]);
   return <div style={style?.height === 0 ? { height: 0 } : undefined}>{children}</div>;
 }
 
@@ -147,7 +163,7 @@ function setup() {
   const root = createRoot(host);
   const open = vi.fn();
   const settle = vi.fn();
-  const { promise, resolve } = Promise.withResolvers<void>();
+  const { promise, resolve } = Promise.withResolvers<{ readonly _tag: "Success" }>();
   mocks.command.mockReturnValue(promise);
   registry.set(mocks.shell, readThread);
   registry.set(
@@ -160,6 +176,7 @@ function setup() {
       thread,
       canOperate: eligible,
       preview: false,
+      onFailure: () => {},
     });
     return (
       <ThreadSwipeable
@@ -227,7 +244,7 @@ function setup() {
     settle,
     resolve,
     [Symbol.dispose]() {
-      resolve();
+      resolve({ _tag: "Success" });
       act(() => root.unmount());
       registry.dispose();
     },
@@ -263,8 +280,8 @@ it("marks unread once, closes in place, and preserves left settle and the row ta
 
   const unread = { ...readThread, lastVisitedAt: "2026-12-06T17:59:00.000Z" };
   row.updateLiveThread(unread);
-  row.resolve();
-  await Promise.resolve();
+  row.resolve({ _tag: "Success" });
+  await Promise.resolve({ _tag: "Success" });
   row.render(unread);
   expect(openButton.textContent).toBe("Unread thread");
   row.activate();
@@ -313,4 +330,60 @@ it("lets a short swipe reveal Unread and skips the leading action on rows withou
   act(() => row.button("Mark unread").click());
   expect(mocks.command).toHaveBeenCalledTimes(1);
   expect(row.panel()).toBe("closed");
+});
+
+it.each(["notice", "row"] as const)(
+  "dismisses an Orchestrator %s at a third of its width",
+  (kind) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const root = createRoot(document.createElement("div"));
+    const dismiss = vi.fn();
+    const finished = {
+      ...readThread,
+      source: {
+        ...readThread.source,
+        latestRunId: RunId.make("completed-run"),
+        latestRunCompletedAt: DateTime.makeUnsafe(completedAt),
+      },
+    };
+    act(() =>
+      root.render(
+        kind === "notice" ? (
+          <DismissibleOrchestratorNotice
+            noticeKey="notice"
+            title="Dispatcher failed"
+            dismissLabel="Dismiss failure"
+            onDismiss={dismiss}
+          >
+            {() => null}
+          </DismissibleOrchestratorNotice>
+        ) : (
+          <OrchestratorSwipeRow
+            queue="done"
+            thread={finished}
+            hidden={false}
+            width={390}
+            onToggleHidden={dismiss}
+          >
+            {() => null}
+          </OrchestratorSwipeRow>
+        ),
+      ),
+    );
+    act(() => void native.release(-129, 0, false));
+    act(() => void native.release(-130, 0, true));
+    expect(dismiss).not.toHaveBeenCalled();
+    act(() => void native.release(-130, 0, false));
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+  },
+);
+
+it("keeps the thread list's longer full swipe", () => {
+  using row = setup();
+  row.render();
+  row.release(-226);
+  expect(row.settle).not.toHaveBeenCalled();
+  row.release(-227);
+  expect(row.settle).toHaveBeenCalledTimes(1);
 });

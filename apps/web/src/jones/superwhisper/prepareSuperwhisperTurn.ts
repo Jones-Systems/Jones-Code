@@ -9,12 +9,12 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { threadSupportsProviderHandoff } from "@t3tools/client-runtime/state/thread-workflows";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthOrchestrationOperateScope,
   missingWorkspacePath,
   WORKSPACE_MISSING_ERROR_CODE,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
 import { createModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings, resolveSendEnvMode } from "@t3tools/shared/projectSettings";
@@ -36,19 +36,22 @@ import {
   snapshotComposerSend,
 } from "../../components/ChatView.logic";
 import { draftSendState, prepareTurnAttachments } from "../../components/chat/chatViewSend";
-import { fileAttachmentCapabilityBlockReason } from "../../components/chat/composerAttachmentFiles";
+import {
+  environmentFileUploadLimit,
+  fileAttachmentCapabilityBlockReason,
+} from "../../components/chat/composerAttachmentFiles";
 import { getComposerPromptInjectionState } from "../../components/chat/composerProviderState";
 import { countPreparingComposerImages } from "../../components/chat/preparingComposerImages";
 import { resolveComposerProviderModel } from "../../components/chat/useComposerProviderModel";
 import { threadHandoffSendBlockReason } from "../../components/chat/ThreadHandoffBanner";
 import { getClientSettings, mergeEnvironmentSettings } from "../../hooks/useSettings";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { startAttachmentUpload } from "../../lib/attachmentUploadQueue";
 import { threadHasStarted } from "../../lib/chatThreadActions";
 import {
   collectInlineContextIds,
   formatInlineContextReference,
-} from "../../lib/composerContextReferences";
+} from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { buildMessageContext, responseContextReference } from "../../lib/composerContextRecords";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { derivePhase } from "../../session-logic";
@@ -56,7 +59,7 @@ import { readProject, readThreadShell } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
 import { offersLinkedEnvironmentsAtom, peerLinkEnvironment } from "../../state/peerLinks";
 import { environmentPresentations } from "../../state/presentation";
-import { ensureEnvironmentScope } from "../../state/session";
+import { ensureEnvironmentScope, readPreparedConnection } from "../../state/session";
 import { environmentShell } from "../../state/shell";
 import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
@@ -74,7 +77,7 @@ import {
   requiredComposerProvider,
 } from "../threadConfiguration/composerSelection";
 import { canRouteAccountForSelection } from "../accountRouting/composerAccountRouting";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 async function prepareWorkspace(
   session: DraftSessionState,
@@ -454,7 +457,7 @@ export async function prepareSuperwhisperTurn(args: {
     environmentId,
     attachmentUploadsCapabilityKnown: true,
     supportsAttachmentUploads: true,
-    maxFileAttachmentBytes: config.environment.capabilities.fileAttachments?.maxUploadBytes ?? null,
+    ...environmentFileUploadLimit(config, readPreparedConnection(environmentId)),
   });
   if (fileBlock) throw new Error(fileBlock);
   for (const image of snapshot.attachments)

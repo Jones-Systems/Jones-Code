@@ -4,16 +4,13 @@ import { forwardedRequestId } from "../mcp/callerKeyNamespace.ts";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { DELEGATED_LAUNCH_CANCELLATION_VERSION } from "./LaunchCancellation.ts";
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  OrchestratorMcpFailure,
-  RunId,
-  ThreadId,
-  type OrchestrationV2Subagent,
-} from "@t3tools/contracts";
+import { CommandId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -57,6 +54,7 @@ const makeFixture = Effect.gen(function* () {
   let probes = 0;
   let observations = 0;
   let blockProbe = false;
+  let holdRecovery = false;
   let blockReservationIndex = false;
   const reservationVisible = yield* Deferred.make<void>();
   const releaseReservation = yield* Deferred.make<void>();
@@ -75,6 +73,9 @@ const makeFixture = Effect.gen(function* () {
   let shellOnly = false;
   let shellCancellation: "closed" | "unknown" | undefined;
   let blockLaunch = false;
+  let settledAt: DateTime.Utc | null = null;
+  let receipt: "absent" | "other" | undefined;
+  let lookups = 0;
   let withdrawals = 0;
   const withdrew = yield* Deferred.make<void>();
   const keys: Array<string | undefined> = [];
@@ -154,7 +155,10 @@ const makeFixture = Effect.gen(function* () {
           return { sequence: 2, storedEvents: [] } as never;
         }),
       getThreadRecords: () =>
-        Effect.succeed({ subagents: task === undefined ? [] : [task] } as never),
+        Effect.succeed({
+          thread: { settledAt },
+          subagents: task === undefined ? [] : [task],
+        } as never),
       getCommandReceipt: () => Effect.succeedNone,
     }),
     Layer.mock(Links.PeerLinks)({
@@ -251,12 +255,20 @@ const makeFixture = Effect.gen(function* () {
               yield* Deferred.succeed(lookupEntered, undefined);
               yield* Deferred.await(releaseLookup);
             }
-            if (shellCancellation !== undefined)
+            lookups++;
+            if (shellCancellation !== undefined || receipt === "absent")
               return {
                 state: "created",
                 projectId: result.projectId,
                 threadId: result.threadId,
                 runId: null,
+              } as never;
+            if (receipt === "other")
+              return {
+                state: "created",
+                projectId: result.projectId,
+                threadId: ThreadId.make("remote:another-request"),
+                runId: RunId.make("remote:another-run"),
               } as never;
             return {
               state: remoteExecutions > 0 ? "created" : "unknown",
@@ -302,6 +314,7 @@ const makeFixture = Effect.gen(function* () {
             task?.status,
           );
           launches++;
+          if (holdRecovery) blockProbe = true;
           keys.push((input as { clientRequestId?: string }).clientRequestId);
           namespaces.push(scope.requestNamespace);
           activeLaunches++;
@@ -382,6 +395,13 @@ const makeFixture = Effect.gen(function* () {
     shellOnly: () => {
       shellOnly = true;
     },
+    receipt: (value: typeof receipt) => {
+      receipt = value;
+    },
+    getLookups: () => lookups,
+    settleParent: () => {
+      settledAt = DateTime.makeUnsafe("2026-10-22T00:00:00.000Z");
+    },
     shellCancellation: (state: NonNullable<typeof shellCancellation>) => {
       shellCancellation = state;
     },
@@ -402,6 +422,14 @@ const makeFixture = Effect.gen(function* () {
     probeRelease,
     blockProbe: () => {
       blockProbe = true;
+    },
+    /**
+     * A submit whose launch is held or unacknowledged starts recovery, which retries at once and
+     * races the test's next step. This stops every attempt after the first launch at its probe,
+     * before it can launch, until the test completes `probeRelease`.
+     */
+    holdRecovery: () => {
+      holdRecovery = true;
     },
     getObservations: () => observations,
     getCounts: () => ({
@@ -439,6 +467,9 @@ const makeFixture = Effect.gen(function* () {
     },
     probeFailure: (value: OrchestratorMcpFailure | undefined) => {
       probeFailure = value;
+    },
+    acknowledge: () => {
+      lostAcknowledgement = false;
     },
     lostAcknowledgement: () => {
       lostAcknowledgement = true;
@@ -779,8 +810,55 @@ it.effect("withdraws held admission through the same connection before any provi
   }).pipe(Effect.provide(layer)),
 );
 
+/** Steps the clock until the quick attempts are spent; the next one is then minutes away. */
+const spendQuickAttempts = Effect.fn("test.spendQuickAttempts")(function* (
+  count: () => number,
+  target: number,
+) {
+  for (let step = 0; count() < target && step < 120; step++) yield* TestClock.adjust("5 seconds");
+  assert.equal(count(), target);
+  yield* TestClock.adjust("2 minutes");
+  assert.equal(count(), target);
+});
+/** A day of attempts at the capped five-minute delay. */
+const assertSlowDay = (attempts: number) => {
+  assert.isAtLeast(attempts, 287);
+  assert.isAtMost(attempts, 289);
+};
+
+it.effect.each([6, 30, 600] as const)(
+  "a launch whose answer was lost is bound once its machine returns after %s minutes",
+  (minutes) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      fixture.lostAcknowledgement();
+      const active = yield* fixture.create();
+      yield* active.lifecycle.submit(commandId, { task: "Inspect fixture" }, envelope);
+      fixture.probeFailure(
+        new OrchestratorMcpFailure({ code: "orchestration_error", message: "Synthetic outage" }),
+      );
+      yield* TestClock.adjust(Duration.minutes(minutes));
+      assert.equal(fixture.getTask().remoteChild, undefined);
+      assert.equal(fixture.getTask().status, "waiting");
+      assert.equal(fixture.getCounts().notices, 1);
+
+      fixture.probeFailure(undefined);
+      fixture.acknowledge();
+      yield* TestClock.adjust("5 minutes");
+      assert.equal(fixture.getTask().remoteChild?.runId, "remote:run");
+      assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
+      assert.equal(fixture.getCounts().remoteExecutions, 1);
+      assert.equal(fixture.getCounts().notices, 1);
+      assert.deepEqual(new Set(fixture.keys), new Set([envelope.launch.clientRequestId]));
+      const settled = fixture.getCounts();
+      yield* TestClock.adjust("1 day");
+      assert.deepEqual(fixture.getCounts(), settled);
+      yield* active.close;
+    }).pipe(Effect.provide(layer)),
+);
+
 it.effect.each(["submit", "startup", "replay", "cancellation"] as const)(
-  "%s activation stops after eight failed recovery attempts, excluding synchronous submit",
+  "%s activation slows down after eight failed recovery attempts, excluding synchronous submit",
   (entry) =>
     Effect.gen(function* () {
       const fixture = yield* makeFixture;
@@ -815,10 +893,8 @@ it.effect.each(["submit", "startup", "replay", "cancellation"] as const)(
         entry === "cancellation" ? fixture.getObservations() : fixture.getCounts().launches;
       const initialCalls = count();
       yield* activate();
-      yield* TestClock.adjust("1 hour");
+      yield* spendQuickAttempts(count, initialCalls + (entry === "submit" ? 9 : 8));
       if (entry !== "cancellation") yield* Deferred.await(fixture.parked);
-      const attempts = entry === "submit" ? 9 : 8;
-      assert.equal(count() - initialCalls, attempts);
       const pending = yield* fixture.store.get(commandId);
       assert.equal(pending?.status, "pending");
       assert.equal(pending?.launchStarted, true);
@@ -831,15 +907,15 @@ it.effect.each(["submit", "startup", "replay", "cancellation"] as const)(
       assert.equal(fixture.getTask().result === null, entry !== "cancellation");
       if (entry === "cancellation") assert.equal(fixture.getTask().status, "cancelled");
       else assert.match(fixture.getTask().progress ?? "", /reconciliation.*on hold/i);
-      const stopped = fixture.getCounts();
+      const spent = count();
       yield* TestClock.adjust("1 day");
-      assert.deepEqual(fixture.getCounts(), stopped);
+      assertSlowDay(count() - spent);
 
-      // A deliberate activation gets a fresh bounded window, retaining identity
+      // A deliberate activation gets a fresh window of quick attempts, retaining identity
       // and the one durable reconciliation notice across both windows.
+      const reopened = count();
       yield* activate();
-      yield* TestClock.adjust("1 hour");
-      assert.equal(count() - initialCalls, attempts * 2);
+      yield* spendQuickAttempts(count, reopened + 8);
       assert.equal(
         fixture.getNotices().filter(([id]) => id.endsWith(":reconciliation-notice")).length,
         entry === "cancellation" ? 0 : 1,
@@ -955,9 +1031,8 @@ it.effect.each(["lost acknowledgement", "lost persistence", "dispatching"] as co
         );
       const active = yield* fixture.create();
       yield* active.lifecycle.submit(commandId, { task: "Inspect fixture" }, envelope);
-      yield* TestClock.adjust("1 hour");
+      yield* spendQuickAttempts(() => fixture.getCounts().launches, 9);
       yield* Deferred.await(fixture.parked);
-      assert.equal(fixture.getCounts().launches, 9);
       assert.equal(fixture.getCounts().remoteExecutions, unknown === "dispatching" ? 0 : 1);
       assert.equal(fixture.getTask().result, null);
       assert.equal(fixture.getTask().status, "waiting");
@@ -966,9 +1041,11 @@ it.effect.each(["lost acknowledgement", "lost persistence", "dispatching"] as co
       assert.equal(pending?.launchStarted, true);
       assert.equal(pending?.launched, null);
       if (unknown === "dispatching") assert.equal(pending?.admission?.status, "dispatching");
-      const stopped = fixture.getCounts();
       yield* TestClock.adjust("1 day");
-      assert.deepEqual(fixture.getCounts(), stopped);
+      assertSlowDay(fixture.getCounts().launches - 9);
+      assert.equal(fixture.getCounts().remoteExecutions, unknown === "dispatching" ? 0 : 1);
+      assert.equal(fixture.getCounts().notices, 1);
+      assert.equal(fixture.getTask().result, null);
       assert.deepEqual(new Set(fixture.keys), new Set([envelope.launch.clientRequestId]));
       yield* active.close;
     }).pipe(Effect.provide(layer)),
@@ -1070,14 +1147,20 @@ it.effect("healthy approval holds do not reset failures already spent in the act
     assert.equal(fixture.getTask().progress, "Awaiting owner approval in Destination.");
     const launches = fixture.getCounts().launches;
     fixture.launchFailure(transient, 1);
-    yield* TestClock.adjust("10 minutes");
+    yield* TestClock.adjust("5 minutes");
     yield* Deferred.await(fixture.parked);
     assert.equal(fixture.getCounts().launches, launches + 1);
     assert.equal(fixture.getTask().result, null);
     assert.equal((yield* fixture.store.get(commandId))?.admission?.status, "held");
-    const stopped = fixture.getCounts();
+    const notices = fixture.getCounts().notices;
     yield* TestClock.adjust("1 day");
-    assert.deepEqual(fixture.getCounts(), stopped);
+    assertSlowDay(fixture.getCounts().launches - launches - 1);
+    assert.equal(fixture.getCounts().notices, notices);
+    // An approval that comes after the budget is spent still binds the original task.
+    fixture.held(false);
+    yield* TestClock.adjust("5 minutes");
+    assert.equal(fixture.getTask().remoteChild?.runId, "remote:run");
+    assert.equal(fixture.getCounts().remoteExecutions, 1);
     yield* active.close;
   }).pipe(Effect.provide(layer)),
 );
@@ -1088,25 +1171,28 @@ it.effect.each(["dispatching", "denied"] as const)(
     Effect.gen(function* () {
       const fixture = yield* makeFixture;
       fixture.held(true);
+      fixture.holdRecovery();
       const first = yield* fixture.create();
       yield* first.lifecycle.submit(commandId, { task: "Inspect fixture" }, envelope);
+      yield* Deferred.await(fixture.probeEntered);
       yield* first.close;
+      yield* Deferred.succeed(fixture.probeRelease, undefined);
       fixture.held(false);
       fixture.dispatchRacedCancel(status);
       const active = yield* fixture.create();
       yield* active.lifecycle.cancelPending(fixture.getTask(), cancelId, "Withdraw");
-      yield* TestClock.adjust("1 hour");
+      if (status === "dispatching") yield* spendQuickAttempts(fixture.getObservations, 8);
+      else yield* TestClock.adjust("1 hour");
       assert.equal(fixture.getTask().status, "cancelled");
       assert.equal(fixture.getCounts().remoteExecutions, 0);
       const intent = yield* fixture.store.get(commandId);
       assert.equal(intent?.status, status === "denied" ? "stopped" : "pending");
       if (status === "dispatching") {
-        assert.equal(fixture.getObservations(), 8);
         assert.equal(fixture.getTask().remoteChild, undefined);
         assert.equal(intent?.admission?.status, "held");
-        const stopped = fixture.getCounts();
         yield* TestClock.adjust("1 day");
-        assert.deepEqual(fixture.getCounts(), stopped);
+        assertSlowDay(fixture.getObservations() - 8);
+        assert.equal(fixture.getCounts().remoteExecutions, 0);
       } else assert.equal(fixture.getCounts().launches, 1);
       yield* active.close;
     }).pipe(Effect.provide(layer)),
@@ -1242,8 +1328,13 @@ it.effect("binds an already recorded remote run after its original link has been
     const fixture = yield* makeFixture;
     const first = yield* fixture.create();
     fixture.lostAcknowledgement();
+    fixture.holdRecovery();
     yield* first.lifecycle.submit(commandId, {}, envelope);
+    yield* Deferred.await(fixture.probeEntered);
     yield* first.close;
+    // Later attempts pass the probe again, so a relaunch would be counted.
+    yield* Deferred.succeed(fixture.probeRelease, undefined);
+    assert.equal(fixture.getCounts().launches, 1);
     const threadId = ThreadId.make("original:thread");
     const runId = RunId.make("original:run");
     yield* fixture.store.launched(commandId, {
@@ -1264,9 +1355,10 @@ it.effect("binds an already recorded remote run after its original link has been
       runId,
       title: envelope.launch.title,
     });
-    assert.equal(fixture.getCounts().launches, 1);
-    assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
     yield* after.close;
+    assert.equal(fixture.getCounts().launches, 1);
+    assert.equal(fixture.getCounts().remoteExecutions, 1);
+    assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
   }).pipe(Effect.provide(layer)),
 );
 
@@ -1376,6 +1468,45 @@ it.effect.each(["closed", "closed offline", "unresolved"] as const)(
     }).pipe(Effect.provide(layer)),
 );
 
+it.effect.each([
+  ["absent", "active"],
+  ["other", "active"],
+  ["absent", "settled"],
+] as const)(
+  "a launch with its receipt %s stays open however long it takes, then binds its own (%s parent)",
+  ([receipt, parent]) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      fixture.shellOnly();
+      fixture.receipt(receipt);
+      if (parent === "settled") fixture.settleParent();
+      const active = yield* fixture.create();
+      yield* active.lifecycle.submit(commandId, {}, envelope);
+      yield* TestClock.adjust("1 day");
+      const before = fixture.getLookups();
+      yield* TestClock.adjust("1 day");
+      // Still asking, but slowly, and time alone never ends the task.
+      assertSlowDay(fixture.getLookups() - before);
+      assert.equal(fixture.getTask().status, "waiting");
+      assert.equal(fixture.getTask().result, null);
+      assert.isUndefined(fixture.getTask().remoteChild);
+      assert.equal((yield* fixture.store.get(commandId))?.status, "pending");
+      // A settled parent is not reopened to be told about the wait.
+      assert.equal(fixture.getCounts().notices, parent === "settled" ? 0 : 1);
+
+      fixture.receipt(undefined);
+      yield* TestClock.adjust("10 minutes");
+      yield* Deferred.await(fixture.bound);
+      assert.equal(fixture.getTask().remoteChild?.runId, RunId.make("remote:run"));
+      assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
+      assert.equal(fixture.getCounts().launches, 1);
+      const bound = fixture.getLookups();
+      yield* TestClock.adjust("1 day");
+      assert.equal(fixture.getLookups(), bound);
+      yield* active.close;
+    }).pipe(Effect.provide(layer)),
+);
+
 it.effect("a link replaced during shell-only lookup leaves the exact run unbound", () =>
   Effect.gen(function* () {
     const fixture = yield* makeFixture;
@@ -1465,6 +1596,7 @@ it.effect(
     Effect.gen(function* () {
       const fixture = yield* makeFixture;
       fixture.held(true);
+      fixture.holdRecovery();
       const scope: McpThreadInvocationScope = {
         ...envelope.scope,
         capabilities: new Set(["orchestration"]),
@@ -1486,8 +1618,10 @@ it.effect(
       yield* lifecycle.submit(commandId, {}, exactEnvelope);
       assert.equal((yield* fixture.store.get(commandId))?.admission?.firstExactHold, true);
       // The owner denies the hold. The poll that will report it waits on the wire.
+      yield* Deferred.await(fixture.probeEntered);
       fixture.denied();
       fixture.blockLaunch();
+      yield* Deferred.succeed(fixture.probeRelease, undefined);
       yield* TestClock.adjust("1 second");
       assert.equal(fixture.getCounts().launches, 2);
       yield* lifecycle.cancelPending(fixture.getTask(), cancelId, "Owner cancelled");

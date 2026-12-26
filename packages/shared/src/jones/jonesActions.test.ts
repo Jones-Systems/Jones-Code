@@ -1267,7 +1267,7 @@ describe("Jones Actions check observations", () => {
             if (stage === "producer-list" && producerList(endpoint))
               return { workflow_runs: [{ ...f.run, conclusion: "failure" }] };
             if (stage === "producer-detail" && endpoint === `${ROOT}/actions/runs/101`)
-              return { ...f.run, conclusion: "cancelled" };
+              return { ...f.run, conclusion: "startup_failure" };
             if (stage === "ci-list" && ciList(endpoint))
               return { workflow_runs: [{ ...f.ci, conclusion: "timed_out" }] };
             return f.transport.api(endpoint);
@@ -1285,13 +1285,72 @@ describe("Jones Actions check observations", () => {
             stage === "ci-list"
               ? "timed_out"
               : stage === "producer-detail"
-                ? "cancelled"
+                ? "startup_failure"
                 : "failure",
           sourceAssurance: stage === "ci-list" ? "ancestry-proved" : "listed-main-only",
         },
       });
     },
   );
+
+  it.each(["producer-list", "producer-detail", "ci-list"] as const)(
+    "keeps a cancellation at %s ineligible and separate from failures",
+    async (stage) => {
+      const { observation } = await observeAndProject(
+        () =>
+          scenario({}, (endpoint, f) => {
+            if (stage === "producer-list" && producerList(endpoint))
+              return { workflow_runs: [{ ...f.run, conclusion: "cancelled" }] };
+            if (stage === "producer-detail" && endpoint === `${ROOT}/actions/runs/101`)
+              return { ...f.run, conclusion: "cancelled" };
+            if (stage === "ci-list" && ciList(endpoint))
+              return { workflow_runs: [{ ...f.ci, conclusion: "cancelled" }] };
+            return f.transport.api(endpoint);
+          }),
+        unavailable,
+      );
+      expect(observation.kind).toBe("no-eligible-package-in-window");
+      expect(observation.failedQualification).toEqual({ count: 0 });
+      expect(observation.cancelledQualification).toEqual({
+        count: 1,
+        first: {
+          stage,
+          sourceSha: CURRENT,
+          runId: stage === "ci-list" ? 99 : 101,
+          conclusion: "cancelled",
+          sourceAssurance: stage === "ci-list" ? "ancestry-proved" : "listed-main-only",
+        },
+      });
+      expect(classifyJonesActionsCheck(observation)).toMatchObject({
+        cancelledQualificationCount: 1,
+        failedQualificationCount: 0,
+        pendingCount: 0,
+      });
+    },
+  );
+
+  it("preserves a real failure among cancelled runs", async () => {
+    const { observation } = await observeAndProject(
+      () =>
+        scenario({}, (endpoint, f) =>
+          ciList(endpoint)
+            ? {
+                workflow_runs: [
+                  { ...f.ci, id: 100, conclusion: "cancelled" },
+                  { ...f.ci, conclusion: "failure" },
+                ],
+              }
+            : f.transport.api(endpoint),
+        ),
+      unavailable,
+    );
+    expect(classifyJonesActionsCheck(observation)).toMatchObject({
+      kind: "qualification-failed",
+      failedQualificationCount: 1,
+      cancelledQualificationCount: 1,
+    });
+    expect(observation.failedQualification.first?.runId).toBe(99);
+  });
 
   it.each([null, "unrecognized-secret-status"])(
     "keeps completed CI conclusion %s unknown",
@@ -2244,6 +2303,46 @@ describe("Jones Actions ancestry memo", () => {
     for (let round = 0; round < 2; round++)
       expect((await check(unparsable.client)).state).toBe("blocked");
     expect(compareOf(unparsable.calls)).toHaveLength(2);
+  });
+
+  it("reads no run whose source the installed build already contains", async () => {
+    const older = ["1", "2", "3"].map((digit) => digit.repeat(40));
+    const f = fixture({ run: { status: "in_progress", conclusion: null } });
+    const built = [OLD, ...older].map((head_sha, index) => ({
+      ...f.run,
+      id: 100 - index,
+      head_sha,
+      status: "completed",
+      conclusion: "success",
+    }));
+    const calls: string[] = [];
+    const client = new JonesActionsClient({
+      now: () => NOW,
+      transport: {
+        ...f.transport,
+        async api(endpoint) {
+          calls.push(endpoint);
+          if (endpoint.includes("/actions/workflows/artifact-cli-linux.yml/runs?"))
+            return { workflow_runs: [f.run, ...built] };
+          const listed = built.find((run) => endpoint === `${ROOT}/actions/runs/${run.id}`);
+          if (listed !== undefined) return listed;
+          const sha = older.find((head) => endpoint.includes(`/compare/${OLD}...${head}?`));
+          if (sha === undefined) return f.transport.api(endpoint);
+          return {
+            status: "behind",
+            base_commit: { sha: OLD },
+            merge_base_commit: { sha },
+            ahead_by: 0,
+            behind_by: 1,
+          };
+        },
+      },
+    });
+    // Main is ahead and its build is unfinished, so every scheduled check walks the older builds.
+    for (let round = 0; round < 2; round++)
+      expect(await check(client)).toMatchObject({ state: "building" });
+    expect(compareOf(calls)).toHaveLength(1 + older.length);
+    expect(calls.filter((call) => call.startsWith(`${ROOT}/actions/runs/`))).toEqual([]);
   });
 
   it("bounds the memo and evicts the oldest exact pair first", async () => {

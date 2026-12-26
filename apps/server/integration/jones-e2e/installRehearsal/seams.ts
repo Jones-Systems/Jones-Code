@@ -4,12 +4,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  EnvironmentId,
-  ProjectId,
-  type DesktopUpdateStatusReport,
-  type JonesUpdateState,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import type { DesktopUpdateStatusReport } from "@t3tools/contracts/resourceTelemetry";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -159,7 +156,9 @@ export async function activeThreadContinuation(
         let bytes = 0;
         for (const name of await NodeFSP.readdir(root))
           bytes += (await NodeFSP.stat(NodePath.join(root, name))).size;
-        check(bytes <= 4 * 1024 * 1024, `The WAL database grew to ${bytes} bytes.`);
+        // A fresh fully migrated database sits a little above 4 MiB; the margin catches a
+        // continuation pass that rewrites or duplicates rows, not new schema pages.
+        check(bytes <= 4.5 * 1024 * 1024, `The WAL database grew to ${bytes} bytes.`);
         sample(bytes);
         return bytes;
       },

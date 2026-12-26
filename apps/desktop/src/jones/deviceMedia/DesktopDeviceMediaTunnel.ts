@@ -2,7 +2,7 @@ import {
   DesktopDeviceMediaTunnelInputSchema,
   type DesktopDeviceMediaTunnel as DeviceMediaTunnel,
   type DesktopDeviceMediaTunnelInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/deviceMedia";
 import * as NetService from "@t3tools/shared/Net";
 import { baseSshArgs, resolveSshCommand } from "@t3tools/ssh/command";
 import * as Context from "effect/Context";
@@ -15,7 +15,8 @@ import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DesktopShutdown from "../../app/DesktopShutdown.ts";
 
@@ -27,6 +28,44 @@ export class DesktopDeviceMediaTunnelError extends Schema.TaggedError<DesktopDev
 export interface DeviceMediaRendererLifetime {
   readonly isDisposed: () => boolean;
   readonly subscribe: (dispose: () => void) => () => void;
+}
+
+type RendererStopped = "destroyed" | "render-process-gone";
+type RendererNavigation = (
+  event: Electron.Event,
+  url: string,
+  isInPlace: boolean,
+  isMainFrame: boolean,
+) => void;
+
+export function rendererLifetime(renderer: {
+  isDestroyed(): boolean;
+  once(event: RendererStopped, stop: () => void): void;
+  on(event: "did-start-navigation", navigate: RendererNavigation): void;
+  removeListener(event: RendererStopped, stop: () => void): void;
+  removeListener(event: "did-start-navigation", navigate: RendererNavigation): void;
+}): DeviceMediaRendererLifetime {
+  let disposed = false;
+  return {
+    isDisposed: () => disposed || renderer.isDestroyed(),
+    subscribe: (dispose) => {
+      const stop = () => {
+        disposed = true;
+        dispose();
+      };
+      const navigate: RendererNavigation = (_event, _url, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) stop();
+      };
+      renderer.once("destroyed", stop);
+      renderer.once("render-process-gone", stop);
+      renderer.on("did-start-navigation", navigate);
+      return () => {
+        renderer.removeListener("destroyed", stop);
+        renderer.removeListener("render-process-gone", stop);
+        renderer.removeListener("did-start-navigation", navigate);
+      };
+    },
+  };
 }
 
 export class DesktopDeviceMediaTunnel extends Context.Service<

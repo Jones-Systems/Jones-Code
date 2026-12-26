@@ -1,8 +1,16 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
-import { describe, expect, it } from "vite-plus/test";
-import { createInstallStatusStore } from "./panelUi";
+import * as Atom from "effect/reactivity/Atom";
+import { describe, expect, it, vi } from "vite-plus/test";
+import * as fleet from "../fleetUpdates/runtime";
+import { jonesUpdates } from "../updates/jonesUpdates";
+import { startInstallPlanController } from "./InstallPlanController";
+import { startInstallStatusPoller } from "./InstallStatusPoller";
+import { createInstallStatusStore, type InstallStatusDevice } from "./panelUi";
+import { productionInstallPlanServices } from "./production";
+import type { InstallPlanServices } from "./services";
 
 const plan = startPlan({
   planId: "11111111-1111-4111-8111-111111111111",
@@ -28,6 +36,220 @@ const state = (
   laptop: { observedAt: "2026-10-27T04:00:00Z", activationBlocked: false },
   view: { complete: false },
 });
+
+describe("device enrollment read ordering", () => {
+  const mini = EnvironmentId.make("mini");
+  const pending: InstallStatusDevice = {
+    environmentId: mini,
+    label: "Mini",
+    canOperate: true,
+    observation: { freshness: "fresh", heardAt: 1, state: null },
+    fleetStatusState: "pending",
+  };
+  const status: FleetHostStatus = {
+    environmentId: mini,
+    operationProtocol: 1,
+    enrollment: null,
+    update: null,
+    operation: null,
+  };
+  const ready: InstallStatusDevice = {
+    ...pending,
+    fleetStatus: status,
+    fleetStatusState: "ready",
+    lastObservedAt: "2026-10-27T04:02:00Z",
+  };
+  const laptop = EnvironmentId.make("laptop");
+  const bridge: InstallPlanServices["bridge"] = {
+    getUpdateState: async () => ({
+      enabled: true,
+      status: "available",
+      channel: "latest",
+      currentVersion: "1.1.0",
+      hostArch: "arm64",
+      appArch: "arm64",
+      runningUnderArm64Translation: false,
+      availableVersion: "1.2.0",
+      downloadedVersion: null,
+      releaseNotes: [],
+      omittedReleaseCount: 0,
+      downloadPercent: null,
+      checkedAt: null,
+      message: null,
+      errorContext: null,
+      canRetry: false,
+    }),
+    onUpdateState: () => () => {},
+    installPlan: async () => ({
+      state: { ...state(null), laptop: { ...state(null).laptop, environmentId: laptop } },
+    }),
+  };
+
+  it("keeps enrollment through an older read and a pending sync while accepting stream changes", () => {
+    const store = createInstallStatusStore();
+    store.update({ devices: [ready] });
+    const observation = { ...pending.observation, heardAt: 2 };
+    store.update({
+      devices: [
+        { ...ready, observation, fleetStatus: null, lastObservedAt: "2026-10-27T04:01:00Z" },
+      ],
+    });
+    expect(store.get().devices).toEqual([{ ...ready, observation }]);
+    store.update({ devices: [{ ...pending, canOperate: false }] });
+    expect(store.get().devices).toEqual([{ ...ready, observation, canOperate: false }]);
+  });
+
+  it("clears enrollment on a newer failure or a non-fresh stream", () => {
+    const store = createInstallStatusStore();
+    const failed: InstallStatusDevice = {
+      ...pending,
+      fleetStatusState: "failed",
+      lastObservedAt: "2026-10-27T04:03:00Z",
+    };
+    store.update({ devices: [ready] });
+    store.update({ devices: [failed] });
+    expect(store.get().devices).toEqual([failed]);
+    store.update({ devices: [ready] });
+    expect(store.get().devices).toEqual([failed]);
+    const stale: InstallStatusDevice = {
+      ...pending,
+      observation: { freshness: "stale", state: null },
+    };
+    store.update({ devices: [{ ...ready, lastObservedAt: "2026-10-27T04:04:00Z" }] });
+    store.update({ devices: [stale] });
+    expect(store.get().devices).toEqual([stale]);
+  });
+
+  it("publishes Mini while VPS is pending and never probes Laptop through the fleet", async () => {
+    const store = createInstallStatusStore();
+    const vps = EnvironmentId.make("vps");
+    const slow = Promise.withResolvers<InstallStatusDevice>();
+    const observe = vi.fn<InstallPlanServices["observe"]>(async (id) =>
+      id === vps ? slow.promise : ready,
+    );
+    const services = {
+      ...productionInstallPlanServices(bridge, () => []),
+      devices: () => [
+        { ...pending, environmentId: laptop, label: "Laptop" },
+        { ...pending, environmentId: vps, label: "VPS" },
+        pending,
+      ],
+      observe,
+    };
+    const controller = startInstallPlanController(services, store);
+    try {
+      await expect.poll(() => store.get().devices[2]).toEqual(ready);
+      expect(store.get().devices[1]?.fleetStatusState).toBe("pending");
+      expect(observe.mock.calls.map(([id]) => id)).toEqual([vps, mini]);
+      const refreshed = { ...ready, fleetStatus: null, lastObservedAt: "2026-10-27T04:03:00Z" };
+      store.update({
+        devices: store.get().devices.map((d) => (d.environmentId === mini ? refreshed : d)),
+      });
+      slow.resolve({ ...pending, environmentId: vps, label: "VPS", fleetStatusState: "failed" });
+      await expect.poll(() => store.get().devices[1]?.fleetStatusState).toBe("failed");
+      expect(store.get().devices[2]).toEqual(refreshed);
+    } finally {
+      controller.close();
+    }
+  });
+
+  it("ignores late successes, late failures and aborted reads in the production cache", async () => {
+    using _observation = vi
+      .spyOn(jonesUpdates, "observation")
+      .mockReturnValue(Atom.make(() => pending.observation));
+    using host = vi.spyOn(fleet, "fleetHost");
+    const services = productionInstallPlanServices(bridge, () => [
+      { environmentId: mini, label: "Mini", displayLabel: "Mini", serverConfig: null },
+    ]);
+    const slow = Promise.withResolvers<FleetHostStatus>();
+    const failed = Promise.withResolvers<FleetHostStatus>();
+    const cancelled = Promise.withResolvers<FleetHostStatus>();
+    host
+      .mockReturnValueOnce(slow.promise)
+      .mockReturnValueOnce(failed.promise)
+      .mockResolvedValueOnce(status)
+      .mockReturnValueOnce(cancelled.promise);
+    const earlier = services.observe(mini);
+    const failure = services.observe(mini);
+    const latest = await services.observe(mini);
+    expect(latest.fleetStatus).toEqual(status);
+    slow.resolve({ ...status, planDirectiveProtocol: 1 });
+    failed.reject(new Error("Earlier host request failed"));
+    expect(await earlier).toEqual(latest);
+    expect(await failure).toEqual(latest);
+    expect(services.devices()).toEqual([latest]);
+
+    const store = createInstallStatusStore();
+    const timers: Array<() => void> = [];
+    const observe = vi.fn(services.observe);
+    store.update({
+      native: (await bridge.installPlan!({ type: "read" })).state,
+      devices: [latest],
+    });
+    const polling = startInstallStatusPoller(
+      {
+        ...services,
+        devices: () => [...services.devices(), { ...pending, environmentId: laptop }],
+        observe,
+      },
+      { store, poller: { setTimer: (run) => timers.push(run), clearTimer: () => {} } },
+    );
+    try {
+      expect(polling.poller.health(laptop)).toBeUndefined();
+      timers.shift()!(); // Begin Mini's tick.
+      timers.shift()!(); // Expire its deadline before the host replies.
+      cancelled.reject(new Error("Delayed failure"));
+      await expect(observe.mock.results[0]!.value).rejects.toMatchObject({ name: "AbortError" });
+      expect(services.devices()).toEqual([latest]);
+      expect(store.get().devices).toEqual([latest]);
+    } finally {
+      polling.close();
+    }
+  });
+});
+
+describe("join check history", () => {
+  it("keeps one blocker for each current device and restarts its clock when the code changes", () => {
+    const firstSeenAt = "2026-10-27T04:00:00.000Z";
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse(firstSeenAt));
+    try {
+      const store = createInstallStatusStore();
+      const id = EnvironmentId.make("mini");
+      const device: InstallStatusDevice = {
+        environmentId: id,
+        label: "Mini",
+        canOperate: false,
+        observation: { freshness: "loading", state: null },
+      };
+      const record = () => store.get().joinCheckHistory[id];
+      store.update({ devices: [device] });
+      const first = record();
+      expect(first).toMatchObject({ code: "status_loading", firstSeenAt });
+      store.update({ devices: [device] });
+      expect(record()).toBe(first);
+
+      const next = Date.parse(firstSeenAt) + 1000;
+      clock.mockReturnValue(next);
+      store.update({ devices: [device] });
+      expect(record()).toMatchObject({
+        firstSeenAt,
+        lastSeenAt: new Date(next).toISOString(),
+      });
+      const stale = { ...device, observation: { freshness: "stale" as const, state: null } };
+      store.update({ devices: [stale] });
+      expect(record()).toMatchObject({
+        code: "status_stale",
+        firstSeenAt: new Date(next).toISOString(),
+        lastSeenAt: new Date(next).toISOString(),
+      });
+      store.update({ devices: [] });
+      expect(store.get().joinCheckHistory).toEqual({});
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
 describe("renderer read ordering", () => {
   it("keeps newer membership when an earlier native read replies after an Edit event", () => {
     const store = createInstallStatusStore();

@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from "vite-plus/test";
-import { AtomRegistry } from "effect/reactivity";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import * as Stream from "effect/Stream";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   comparePersonalWorkstreams,
+  WorkstreamsPersonalError,
   type AcknowledgeRoutedPersonalWorkstreamResult,
   type PersonalWorkstream,
   type PersonalWorkstreamOperationResult,
@@ -24,6 +26,11 @@ import {
   type PersonalPutResult,
   type PersonalAssignResult,
 } from "./controller.ts";
+import { createPersonalWorkstreamsRpcTransport } from "./transport.ts";
+import type { WsRpcProtocolClient } from "../../../rpc/protocol.ts";
+afterEach(() => {
+  vi.useRealTimers();
+});
 const env = (s: string) => s as EnvironmentId;
 const thread = { environmentId: env("a"), id: "thread" as ThreadId };
 const definition = (patch: Partial<PersonalWorkstream> = {}): PersonalWorkstream => ({
@@ -112,6 +119,7 @@ function harness(
   });
   return {
     controller,
+    registry,
     frames,
     puts,
     read: () => registry.get(controller.state),
@@ -793,6 +801,40 @@ describe("laptop-authoritative personal Workstreams", () => {
 });
 
 describe("personal Workstreams controller", () => {
+  it("confirms a description clear on a capable server before repairing a legacy replica", async () => {
+    const h = harness();
+    try {
+      h.controller.setEnvironments([connection("a"), connection("b")]);
+      h.frames[0]!.emit(snapshot("a"));
+      expect(
+        await h.controller.create({ name: "Routing", description: "A description" }),
+      ).toMatchObject({
+        ok: false,
+        failure: { reason: "update_required" },
+      });
+      h.frames[1]!.emit({ ...snapshot("b"), supportsDescriptions: true });
+      expect(
+        await h.controller.create({ name: "Routing", description: "  A description  " }),
+      ).toMatchObject({
+        ok: true,
+        value: { description: "A description" },
+      });
+      await flush();
+      expect(h.puts[0]?.w.description).toBe("A description");
+      expect(h.puts[1]?.w).not.toHaveProperty("description");
+      expect(await h.controller.setDescription?.("new-group", "  ")).toMatchObject({
+        ok: true,
+        value: { description: null },
+      });
+      await flush();
+      expect(h.puts[2]?.w.description).toBeNull();
+      expect(h.puts[3]?.w).not.toHaveProperty("description");
+      expect(h.read().workstreams[0]?.description).toBeNull();
+    } finally {
+      h.close();
+    }
+  });
+
   it("confirms icon-aware creation before replicating a compatible definition to older servers", async () => {
     const h = harness();
     try {
@@ -1241,6 +1283,58 @@ describe("bridged clients", () => {
     h.frames[0]!.error(new Error("subscription failed"));
     h.frames[0]!.emit(healed);
     expect(h.read().environments[0]?.status).toBe("sync_failed");
+    h.close();
+  });
+
+  it("opens a failed subscription again until its environment is replaced", () => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.registry.mount(h.controller.state);
+    const status = () => h.read().environments[0]?.status;
+    h.controller.setEnvironments([connection("a")]);
+    h.frames[0]!.emit(snapshot("a"));
+    h.frames[0]!.error(new Error("one read failed"));
+    expect(status()).toBe("sync_failed");
+    vi.advanceTimersByTime(1_000);
+    expect(h.frames).toHaveLength(2);
+    expect(status()).toBe("sync_failed");
+    h.frames[1]!.emit(snapshot("a", [definition()], 1));
+    expect(status()).toBe("ready");
+    expect(h.read().workstreams.map(({ id }) => id)).toEqual(["group"]);
+
+    h.frames[1]!.error(new Error("failed again"));
+    h.controller.setEnvironments([connection("a", { generation: 2 })]);
+    vi.advanceTimersByTime(60_000);
+    expect(h.frames.map(({ c }) => c.generation)).toEqual([1, 1, 2]);
+    h.frames[2]!.error(new Error("failed on the new session"));
+    h.close();
+    vi.advanceTimersByTime(60_000);
+    expect(h.frames).toHaveLength(3);
+  });
+
+  it.each(["fails", "ends"])("follows the server again after its stream %s", async (first) => {
+    vi.useFakeTimers();
+    let opened = 0;
+    const { subscribe } = createPersonalWorkstreamsRpcTransport(
+      () =>
+        ({
+          "workstreamsPersonal.subscribe": () => {
+            opened += 1;
+            if (opened > 1)
+              return Stream.concat(Stream.make(snapshot("a", [definition()], 1)), Stream.never);
+            return first === "ends"
+              ? Stream.empty
+              : Stream.fail(new WorkstreamsPersonalError({ code: "storage_unavailable" }));
+          },
+        }) as unknown as WsRpcProtocolClient,
+    );
+    const h = harness({ subscribe });
+    h.registry.mount(h.controller.state);
+    h.controller.setEnvironments([connection("a")]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.read().environments[0]?.status).toBe("ready");
+    expect(h.read().workstreams.map(({ id }) => id)).toEqual(["group"]);
+    expect(opened).toBe(2);
     h.close();
   });
 

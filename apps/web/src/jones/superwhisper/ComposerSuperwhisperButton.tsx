@@ -1,5 +1,8 @@
 import { useRouter } from "@tanstack/react-router";
-import type { SuperwhisperArmState, SuperwhisperTarget } from "@t3tools/contracts";
+import type {
+  SuperwhisperArmState,
+  SuperwhisperTarget,
+} from "@t3tools/contracts/jones/superwhisper";
 import { msg, useMessages } from "gt-react";
 import { AudioLinesIcon } from "lucide-react";
 import { useId, type PointerEvent } from "react";
@@ -24,7 +27,7 @@ function captureLabel(
     case "bound":
       return resolve(msg("Superwhisper is recording. Click to cancel."));
     case "stabilizing":
-      return resolve(msg("Superwhisper is post-processing. Click to cancel."));
+      return resolve(msg("Waiting for the full transcript. Click to not send it."));
     case "delivering":
       return resolve(msg("Sending Superwhisper recording"));
     case "cancelling":
@@ -38,15 +41,23 @@ export function ComposerSuperwhisperButton({
   target,
   compact = false,
   disabled = false,
+  onlyDuringCapture = false,
 }: {
   target: SuperwhisperTarget;
   compact?: boolean;
   disabled?: boolean;
+  /** Shows a capture's progress where there is no room for the idle button. */
+  onlyDuringCapture?: boolean;
 }) {
   const supported = useSuperwhisperSupported();
   if (!supported) return null;
   return (
-    <SupportedComposerSuperwhisperButton target={target} compact={compact} disabled={disabled} />
+    <SupportedComposerSuperwhisperButton
+      target={target}
+      compact={compact}
+      disabled={disabled}
+      onlyDuringCapture={onlyDuringCapture}
+    />
   );
 }
 
@@ -54,18 +65,21 @@ function SupportedComposerSuperwhisperButton({
   target,
   compact,
   disabled,
+  onlyDuringCapture,
 }: {
   target: SuperwhisperTarget;
   compact: boolean;
   disabled: boolean;
+  onlyDuringCapture: boolean;
 }) {
   const router = useRouter();
   const { arm, pending } = useSuperwhisperCaptureForTarget(target);
   const resolve = useMessages();
   const reasonId = useId();
 
-  const sending = arm?.state === "delivering";
-  const cancelling = !sending && (pending === "cancel-requested" || pending === "cancelling");
+  const cancelling =
+    arm?.state !== "delivering" && (pending === "cancel-requested" || pending === "cancelling");
+  const finishing = arm?.state === "delivering";
   const starting = !arm && pending === "starting";
   const status = cancelling
     ? resolve(msg("Cancelling…"))
@@ -77,12 +91,13 @@ function SupportedComposerSuperwhisperButton({
     resolve,
   );
   const reason =
-    sending || cancelling
+    finishing || cancelling
       ? label
       : disabled && !status
         ? resolve(msg("Superwhisper needs a composer ready for a new message."))
         : null;
 
+  if (onlyDuringCapture && !status) return null;
   return (
     <SharedTooltipTrigger
       label={reason ?? label}

@@ -1,14 +1,21 @@
+import { AuthSettingsWriteScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
+  AccountRoutingControlError,
   AccountRoutingPhase,
   AccountRoutingPreview,
   AccountRoutingStatus,
   AutoRoutingFamily,
   type AccountRoutingUpdateInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { connectOwnerRpc, isOwnerServerNotRunning } from "./ownerRpc.ts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 import { projectLocationFlags } from "../../cli/config.ts";
 import {
   ThreadUsageError,
@@ -17,6 +24,8 @@ import {
   resolveProject,
   withThreadTools,
 } from "../../cli/thread.ts";
+
+const isRoutingError = Schema.is(AccountRoutingControlError);
 
 const familyFlags = {
   ...projectLocationFlags,
@@ -194,9 +203,89 @@ const preview = Command.make("preview", {
   ),
 );
 
-export const routingCommand = Command.make("routing").pipe(
-  Command.withDescription(
-    "Read, preview and update the running server's account routing policies.",
-  ),
-  Command.withSubcommands([status, burn, phases, exclude, off, rearm, preview]),
-);
+const ownerFlags = {
+  ...updateFlags,
+  family: Argument.Literals("family", ["claudeAgent"]),
+  accountKey: Argument.String("account-key"),
+};
+
+export const makeRoutingCommand = (connect: typeof connectOwnerRpc) => {
+  const write = Effect.fn("cli.routing.ownerUpdate")(
+    function* (
+      flags: {
+        readonly baseDir: Option.Option<string>;
+        readonly expectedRevision: number;
+        readonly accountKey: string;
+      },
+      attestation?: {
+        readonly project: string;
+        readonly model: string;
+        readonly expiresAt: string;
+      },
+    ) {
+      const { client } = yield* connect(flags, [AuthSettingsWriteScope, AuthProvidersManageScope], {
+        subject: "jones-routing-cli",
+        label: "Jones Code account routing CLI",
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ThreadUsageError({
+              detail: isOwnerServerNotRunning(cause)
+                ? cause.detail
+                : "Could not open the owner routing session.",
+            }),
+        ),
+      );
+      const { accountKey, expectedRevision } = flags;
+      const status = yield* client[WS_METHODS.serverUpdateAccountRoutingPolicy]({
+        family: "claudeAgent",
+        expectedRevision,
+        ...(attestation
+          ? {
+              context: { projectId: ProjectId.make(attestation.project), model: attestation.model },
+              action: { type: "attest" as const, accountKey, expiresAt: attestation.expiresAt },
+            }
+          : { action: { type: "revokeAttestation" as const, accountKey } }),
+      }).pipe(
+        Effect.timeout("55 seconds"),
+        Effect.mapError(
+          (cause) =>
+            new ThreadUsageError({
+              detail: isRoutingError(cause)
+                ? cause.message
+                : "Routing update unconfirmed. Read routing status before retrying.",
+            }),
+        ),
+      );
+      yield* printJson(status);
+    },
+    Effect.scoped,
+    reportThreadErrors,
+  );
+  const attest = Command.make("attest", {
+    ...ownerFlags,
+    project: Flag.String("project").pipe(
+      Flag.withDescription("Project ID from the preview context."),
+    ),
+    model: Flag.String("model"),
+    expiresAt: Flag.String("expires-at").pipe(
+      Flag.withDescription("ISO expiry with timezone, up to 30 days."),
+    ),
+  }).pipe(
+    Command.withDescription(
+      "Save an extra usage attestation for older clients. Claude Auto does not need or use it.",
+    ),
+    Command.withHandler((flags) => write(flags, flags)),
+  );
+  const revoke = Command.make("revoke-attestation", ownerFlags).pipe(
+    Command.withDescription("Revoke a saved Claude billing attestation."),
+    Command.withHandler((flags) => write(flags)),
+  );
+  return Command.make("routing").pipe(
+    Command.withDescription(
+      "Read, preview and update the running server's account routing policies.",
+    ),
+    Command.withSubcommands([status, burn, phases, exclude, off, rearm, preview, attest, revoke]),
+  );
+};
+export const routingCommand = makeRoutingCommand(connectOwnerRpc);

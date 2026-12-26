@@ -3,6 +3,7 @@
   "feature": "jones-popout-threads",
   "jonesOwnedPaths": ["apps/web/src/jones/popoutThreads/"],
   "hookPaths": [
+    "apps/web/src/components/chat/ChatTerminalDrawers.tsx",
     "apps/web/src/components/chat/ThreadDetailsCard.tsx",
     "apps/web/src/components/chat/useChatShortcuts.ts",
     "apps/web/src/lib/sideChatPane.ts"
@@ -19,7 +20,15 @@
     },
     {
       "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/popoutThreads/gutterThreadTraversal.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/popoutThreads/popoutThreadMenu.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ChatTerminalDrawers.tsx",
+      "to": "apps/web/src/jones/popoutThreads/gutterTerminals.ts"
     }
   ]
 }

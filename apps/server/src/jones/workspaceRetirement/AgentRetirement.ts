@@ -3,10 +3,10 @@ import {
   NodeId,
   RuntimeRequestId,
   TurnItemId,
-  type OrchestrationV2ConversationMessage,
   type RunId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts/orchestrationV2";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -20,6 +20,7 @@ import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import { makeClassifyManagedWorktreePath } from "../../worktreesDirectory.ts";
 import * as Agent from "./AgentProposal.ts";
+import { threadOwesCheckout } from "./CheckoutOwed.ts";
 import { canonical, dependsOnCheckout, inside, sha256 } from "./Filesystem.ts";
 import { binding } from "./OutputAttestation.ts";
 import * as OwnerAction from "./OwnerAction.ts";
@@ -133,15 +134,15 @@ export const make = Effect.gen(function* () {
     let origin: Origin;
     if (live) {
       origin = live.origin;
-      // A message-mode response either steers the proposing run or starts one
-      // server-authored turn named for this exact answered request.
+      // A message-mode response either steers the proposing run or starts one turn named for this
+      // exact answered request, from the owner's client or, as older answers were saved, the server.
       if (
         !(yield* originMatches(callerId, origin)) ||
         (run.id === origin.runId
           ? prompt.id !== origin.messageId ||
             run.rootNodeId !== origin.rootNodeId ||
             prompt.creationSource !== origin.source
-          : prompt.creationSource !== "server" ||
+          : !["server", "web", "mobile"].includes(prompt.creationSource) ||
             prompt.id !== "async-answer:" + Agent.identify(scope, input).requestId)
       )
         return yield* hold("caller_unavailable");
@@ -175,6 +176,8 @@ export const make = Effect.gen(function* () {
       thread.pendingBackgroundTasks?.length ||
       thread.runningSubagentCount ||
       thread.blockedOnThreadWait ||
+      // An owner answer, pull request watch wake or pin still needs this checkout.
+      threadOwesCheckout(thread) ||
       !["idle", "completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
         thread.status,
       ) ||

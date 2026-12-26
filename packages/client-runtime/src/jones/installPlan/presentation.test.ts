@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesInstallPlan,
   JonesInstallPlanHostOperation,
@@ -9,13 +9,13 @@ import type {
   JonesOperationReceipt,
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import { startPlan } from "./model.ts";
 import {
   installPlanPresentation,
   recoveryPreflightPresentation,
   type InstallPlanDeviceObservation,
 } from "./presentation.ts";
-import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 
 const now = "2026-10-27T05:00:00Z",
   source = "a".repeat(40),

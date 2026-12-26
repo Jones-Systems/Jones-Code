@@ -1,4 +1,4 @@
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { resolveComposerProviderSelection as resolveUpstream } from "../../components/ChatView.logic";
 export function resolveComposerProviderSelection(
   input: Parameters<typeof resolveUpstream>[0] & {

@@ -2,8 +2,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { execFileSync } = require("node:child_process");
+const { SCHEMA_V2, executionModeFor, fileTimingsFromReport } = require("./test-receipt.cjs");
 
-function receipt(report, context) {
+// `workspaceRoot` and `freshProducedAt` come from the caller; the rest of the context is recorded as given.
+function receipt(report, { workspaceRoot, freshProducedAt, ...context }) {
   if (context.outcome === "success" && !report)
     throw new Error("Passing tests must produce a case report");
   const parsed = report ? JSON.parse(report) : null;
@@ -62,15 +64,21 @@ function receipt(report, context) {
       if (parsed[counter] !== actual)
         throw new Error(`Reported ${counter} does not match ${actual} collected cases`);
   }
-  return {
-    schema: "jones.ci-test-receipt/v1",
+  // The receipt is written once and never refreshed, so freshProducedAt is when this evidence was
+  // produced, not when anything later read or reused it.
+  return Object.freeze({
+    schema: SCHEMA_V2,
     ...context,
     reportSha256: report ? createHash("sha256").update(report).digest("hex") : null,
     totalTests: parsed?.numTotalTests ?? null,
     passedTests: parsed?.numPassedTests ?? null,
     failedTests: parsed?.numFailedTests ?? null,
     pendingTests: parsed?.numPendingTests ?? null,
-  };
+    // Only a test_server receipt has a mode. Timing is null unless every file can be named.
+    executionMode: executionModeFor(context.job, context.command),
+    freshProducedAt: freshProducedAt ?? new Date().toISOString(),
+    fileTimings: parsed ? fileTimingsFromReport(parsed, workspaceRoot ?? process.cwd()) : null,
+  });
 }
 
 function main() {
@@ -103,8 +111,9 @@ function main() {
     weightsSourceRun: process.env.JONES_SERVER_SHARD_WEIGHTS_SOURCE_RUN_ID ?? null,
     weightsDigest: process.env.JONES_SERVER_SHARD_WEIGHTS_DIGEST ?? null,
   };
-  const result = receipt(report, context);
-  fs.writeFileSync(receiptPath, JSON.stringify(result, null, 2) + "\n");
+  const result = receipt(report, { ...context, workspaceRoot: process.env.GITHUB_WORKSPACE });
+  // Exclusive creation keeps a receipt, and its freshProducedAt, from being rewritten in place.
+  fs.writeFileSync(receiptPath, JSON.stringify(result, null, 2) + "\n", { flag: "wx" });
   console.log(JSON.stringify(result));
 }
 

@@ -4,37 +4,19 @@ import {
   createPersonalWorkstreamsRpcTransport,
   type PersonalConnection,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { PersonalWorkstreamsSnapshot } from "@t3tools/contracts/jones/workstreamsPersonal";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  PersonalWorkstreamsSnapshot,
+  type PersonalWorkstreamAssignment,
+} from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as Schema from "effect/Schema";
-import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import type { PersonalWorkstreamAssignment } from "@t3tools/contracts/jones/workstreamsPersonal";
+import * as Atom from "effect/reactivity/Atom";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+import { keepWorkInProfile } from "../jones/sidebarProfiles/workstreamMembership";
+import { writerOrigin } from "../jones/workstreams/writerIdentity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
 const clients = new Map<string, { generation: string | number; client: WsRpcProtocolClient }>();
-const randomUUID = () =>
-  Effect.runSync(
-    Effect.provide(
-      SecureRandom.SecureRandom.pipe(Effect.flatMap((random) => random.uuidV4())),
-      SecureRandom.layerWebCrypto,
-    ),
-  );
-function writerOrigin() {
-  const key = "jones.personal-workstreams.origin.v1";
-  try {
-    const saved = localStorage.getItem(key);
-    if (saved && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(saved))
-      return saved;
-    const value = randomUUID();
-    localStorage.setItem(key, value);
-    return value;
-  } catch {
-    return randomUUID();
-  }
-}
 const decodeCacheSnapshot = Schema.decodeUnknownSync(PersonalWorkstreamsSnapshot);
 const cacheKey = (id: string) => `jones.personal-workstreams.snapshot.v1:${id}`;
 type LiveAssignments = ReadonlyMap<ThreadId, PersonalWorkstreamAssignment>;
@@ -52,7 +34,7 @@ const rpcTransport = createPersonalWorkstreamsRpcTransport((connection) => {
   // oxlint-disable-next-line t3code/no-rpc-permission-bypass -- Resolver boundary for C1 transport; C1 gates every write by the captured ordinary operate permission.
   return entry?.generation === connection.generation ? entry.client : undefined;
 });
-export const personalWorkstreamsController = createPersonalWorkstreamsController({
+const workstreamsController = createPersonalWorkstreamsController({
   registry: appAtomRegistry,
   origin: writerOrigin(),
   transport: {
@@ -103,6 +85,8 @@ export const personalWorkstreamsController = createPersonalWorkstreamsController
     },
   },
 });
+/** Adds sidebar-profile membership to the plain controller. */
+export const personalWorkstreamsController = keepWorkInProfile(workstreamsController);
 export function bindPersonalWorkstreams(
   connections: readonly PersonalConnection[],
   resolveClient: (connection: PersonalConnection) => WsRpcProtocolClient | undefined,

@@ -6,7 +6,8 @@ import {
 // oxlint-disable effecttsgo/node-builtin-import -- physical ownership needs lstat, which does not follow symlinks.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import { ProjectId, type ProjectScript } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectScript } from "@t3tools/contracts/project";
 import { resolveProjectScripts, setupProjectScript } from "@t3tools/shared/projectScripts";
 import {
   resolveProjectSettings,

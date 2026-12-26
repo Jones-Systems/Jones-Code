@@ -1,11 +1,17 @@
 import { describe, assert, it } from "@effect/vitest";
-import { CommandId, ProviderSessionId, ThreadPullRequestLink } from "@t3tools/contracts";
+import {
+  CommandId,
+  ProviderSessionId,
+  CheckpointScopeId,
+  RunAttemptId,
+  RunId,
+} from "@t3tools/contracts/baseSchemas";
+import { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Fixture from "../threadResultDependencies/testkit.ts";
 import { terminalDisposition } from "./SelfSettlement.ts";
-import { CheckpointScopeId, RunAttemptId, RunId } from "@t3tools/contracts/baseSchemas";
 import { canSettleWaitingRun, type WaitingRunStopEvidence } from "./WaitingRunSettlement.ts";
 
 const decodePullRequestLink = Schema.decodeEffect(ThreadPullRequestLink);

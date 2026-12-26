@@ -16,10 +16,12 @@ import * as NodeSqlite from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import Migration from "../persistence/Migrations/139_JonesConversationWorkspace.ts";
+import WorktreeLookupIndex from "../../persistence/Migrations/142_ThreadWorktreeLookupIndex.ts";
+import { describeBackgroundBlocker } from "./backgroundBlocker.ts";
 import * as Policy from "./ConversationPolicy.ts";
 
 const git = (cwd: string, ...args: string[]) =>
@@ -42,6 +44,30 @@ const git = (cwd: string, ...args: string[]) =>
       env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     },
   ).trim();
+
+it.effect("lists registered checkouts from the worktree index without scanning threads", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE orchestration_v2_projection_threads(
+      thread_id TEXT PRIMARY KEY, project_id TEXT, archived_at TEXT, deleted_at TEXT, payload_json TEXT)`;
+    yield* WorktreeLookupIndex;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES
+      ('live', 'p', NULL, NULL, '{"worktreePath":"/w/live"}'),
+      ('shared', 'p', NULL, NULL, '{"worktreePath":"/w/live"}'),
+      ('archived', 'p', '2026-01-01', NULL, '{"worktreePath":"/w/archived"}'),
+      ('deleted', 'p', NULL, '2026-01-01', '{"worktreePath":"/w/deleted"}'),
+      ('null-path', 'p', NULL, NULL, '{"worktreePath":null}'),
+      ('no-path', 'p', NULL, NULL, '{}')`;
+    const rows = yield* sql.unsafe<{ root: string }>(Policy.registeredCheckoutsQuery);
+    assert.deepEqual(rows.map((row) => row.root).toSorted(), ["/w/archived", "/w/live"]);
+    const plan = yield* sql.unsafe<{ detail: string }>(
+      `EXPLAIN QUERY PLAN ${Policy.registeredCheckoutsQuery}`,
+    );
+    const details = plan.map((row) => row.detail).join("\n");
+    assert.include(details, "orchestration_v2_projection_threads_worktree_lookup_idx");
+    assert.notInclude(details, "TEMP B-TREE");
+  }).pipe(Effect.provide(NodeSqlite.layer({ filename: ":memory:" }))),
+);
 
 it.effect(
   "records launch, immutable turn commits, shared delegation, replay/unknown phases and exact directory obligations",
@@ -118,6 +144,14 @@ it.effect(
             ),
           );
           assert.lengthOf(yield* sql`SELECT thread_id FROM jones_conversation_bindings`, 0);
+          const reservedCheckout = JSON.stringify({
+            worktreePath: NodePath.join(stateRoot, "registered"),
+          });
+          yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES('registered',${reservedCheckout},NULL)`;
+          const reserved = yield* service.preflight(input).pipe(Effect.flip);
+          assert.equal(reserved.placementRule, "reserved_root_registered");
+          yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at='2026-01-01' WHERE thread_id='registered'`;
+          yield* service.preflight(input);
           yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES('conversation','{"id":"conversation","projectId":"project"}',NULL),('delegate','{"id":"delegate","projectId":"project"}',NULL)`;
           yield* sql`CREATE TRIGGER fixture_binding_failure BEFORE INSERT ON jones_conversation_bindings
             BEGIN SELECT RAISE(ABORT, 'fixture refuses conversation binding'); END`;
@@ -161,6 +195,18 @@ it.effect(
             "second instructions\n",
           );
           assert.isTrue(yield* service.acceptsCwd(input.threadId, binding.path));
+          // Simulate a macOS APFS reboot assigning a new st_dev while inode
+          // and path remain intact.
+          const staleDeviceBinding = {
+            ...(yield* service.lookup(input.threadId))!,
+            device: `${BigInt(binding.device) + 4n}`,
+          };
+          yield* sql`UPDATE jones_conversation_bindings SET binding=${JSON.stringify(staleDeviceBinding)} WHERE thread_id=${input.threadId}`;
+          const afterReboot = yield* service.startTurn(input.threadId, "turn:after-reboot");
+          assert.isNotNull(afterReboot);
+          assert.equal(afterReboot!.binding.path, binding.path);
+          assert.isTrue(yield* service.acceptsCwd(input.threadId, binding.path));
+          yield* revalidateRuntimeUseConversation(yield* service.lookup(input.threadId));
           const runtimeScope = { ...input, worktreePath: null, cwd: binding.path };
           const runtimeTarget = yield* readRuntimeUseTarget(runtimeScope);
           assert.equal(runtimeTarget.path, binding.path);
@@ -243,3 +289,69 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+type BlockerInput = Parameters<typeof describeBackgroundBlocker>[0];
+const privateText = "PRIVATE prompt or command";
+
+const describeBlocker = (input: {
+  readonly tasks?: ReadonlyArray<object>;
+  readonly subagents?: ReadonlyArray<object>;
+  readonly turnItems?: ReadonlyArray<object>;
+}) =>
+  describeBackgroundBlocker({
+    session: { id: "session:1", providerInstanceId: "claudeAgent" },
+    providerThreads: [
+      { id: "owner", providerSessionId: "session:1", pendingBackgroundTasks: input.tasks ?? [] },
+      {
+        id: "other",
+        providerSessionId: "session:2",
+        pendingBackgroundTasks: [{ taskId: "elsewhere", kind: "command" }],
+      },
+    ],
+    subagents: input.subagents ?? [],
+    turnItems: input.turnItems ?? [],
+  } as unknown as BlockerInput);
+
+const nativeSubagent = {
+  origin: "provider_native",
+  providerThreadId: "owner",
+  prompt: privateText,
+};
+
+it("names the tasks and native subagents that hold the session", () => {
+  assert.equal(
+    describeBlocker({
+      tasks: [{ taskId: "b12", kind: "command", description: privateText }],
+      subagents: [
+        { ...nativeSubagent, id: "node:1", nativeTaskRef: { nativeId: "agent-7" } },
+        { ...nativeSubagent, id: "node:2", nativeTaskRef: null, origin: "app_owned" },
+        { ...nativeSubagent, id: "node:3", nativeTaskRef: null, providerThreadId: "other" },
+      ],
+    }),
+    "Blocked by session session:1 (claudeAgent): command b12, subagent agent-7.",
+  );
+});
+
+it("falls back to a running command, then to the session alone", () => {
+  assert.equal(
+    describeBlocker({
+      turnItems: [
+        { id: "item:1", providerThreadId: "owner", input: privateText },
+        { id: "item:2", providerThreadId: "other", input: privateText },
+      ],
+    }),
+    "Blocked by session session:1 (claudeAgent): command item:1.",
+  );
+  assert.equal(
+    describeBlocker({}),
+    "Blocked by session session:1 (claudeAgent). It lists no task, so it may hold a scheduled wakeup or a result it has not delivered.",
+  );
+});
+
+it("bounds the list and hides an ID that is not a plain identifier", () => {
+  const tasks = ["a", "b", privateText, "d", "e"].map((taskId) => ({ taskId, kind: "monitor" }));
+  assert.equal(
+    describeBlocker({ tasks }),
+    "Blocked by session session:1 (claudeAgent): monitor a, monitor b, an unnamed monitor and 2 more.",
+  );
+});

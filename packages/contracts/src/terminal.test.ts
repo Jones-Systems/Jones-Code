@@ -8,8 +8,13 @@ import {
   skipTerminalSnapshotContinuation,
   TERMINAL_WRITE_MAX_LENGTH,
   TerminalWriteInput,
+  TerminalAttachInput,
+  TerminalOpenInput,
   terminalSequenceStateAfter,
 } from "./terminal.ts";
+
+const decodeTerminalOpenInput = Schema.decodeSync(TerminalOpenInput);
+const decodeTerminalAttachInput = Schema.decodeSync(TerminalAttachInput);
 
 describe("terminal snapshot replay after a clipped CSI", () => {
   it("keeps line breaks the terminal executed inside the CSI", () => {
@@ -95,5 +100,20 @@ describe("chunkTerminalWrite", () => {
       5,
     ]);
     expect(chunks.join("")).toHaveLength(TERMINAL_WRITE_MAX_LENGTH * 2 + 5);
+  });
+});
+
+describe("terminal path edge whitespace", () => {
+  it("keeps edge spaces in open and attach cwd and worktreePath", () => {
+    const input = {
+      threadId: "thread-1",
+      terminalId: "term-1",
+      cwd: "/tmp/wt ",
+      worktreePath: "/tmp/wt ",
+    };
+    for (const decoded of [decodeTerminalOpenInput(input), decodeTerminalAttachInput(input)]) {
+      expect(decoded.cwd).toBe("/tmp/wt ");
+      expect(decoded.worktreePath).toBe("/tmp/wt ");
+    }
   });
 });

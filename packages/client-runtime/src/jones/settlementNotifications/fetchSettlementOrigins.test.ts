@@ -1,12 +1,11 @@
 import { unusedAuthorization } from "../connection/unusedAuthorization.ts";
 import { expect, it } from "@effect/vitest";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
-  ThreadId,
   SETTLEMENT_ORIGINS_CAPABILITY,
-  type ServerConfig,
   type SettlementOriginQuery,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementOrigins";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";

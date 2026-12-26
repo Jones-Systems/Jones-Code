@@ -1,13 +1,12 @@
 import * as EffectOutbox from "./EffectOutbox.ts";
 import { awaitThreadCreationCleanup } from "./ThreadDeletion.ts";
-import {
-  CommandId,
-  EventId,
-  GitCommandError,
-  QueueDispatchCommand,
-  type OrchestrationV2LegacyPreflightBinding,
-  type OrchestrationV2PrivateEvent,
-} from "@t3tools/contracts";
+import { CommandId, EventId } from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import type {
+  OrchestrationV2LegacyPreflightBinding,
+  OrchestrationV2PrivateEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { QueueDispatchCommand } from "@t3tools/contracts/queueDispatch";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

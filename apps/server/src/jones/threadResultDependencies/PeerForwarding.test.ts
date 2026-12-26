@@ -2,12 +2,10 @@
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import {
-  EnvironmentId,
-  OrchestratorMcpFailure,
-  type ThreadResultRequest,
-  type RemoteAdmissionEnvelope,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionEnvelope } from "@t3tools/contracts/jones/remoteAdmission";
+import type { ThreadResultRequest } from "@t3tools/contracts/jones/threadResultDependency";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
@@ -24,7 +22,11 @@ import * as Exit from "effect/Exit";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
 import { admissionOperation, threadSendIdentity } from "./RemoteRequestProtocol.ts";
 
-type Seen = { tool: string; arguments: Record<string, unknown> };
+type Seen = {
+  tool: string;
+  arguments: Record<string, unknown>;
+  reuseForSession?: true;
+};
 const threadPorts = Layer.unwrap(
   Effect.gen(function* () {
     const projections = yield* Projection.ProjectionStoreV2;
@@ -64,7 +66,13 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "re
       Layer.mock(Peers.PeerMcpClient)({
         call: (input) =>
           Effect.suspend(() => {
-            seen.push({ tool: input.tool, arguments: input.arguments });
+            seen.push({
+              tool: input.tool,
+              arguments: input.arguments,
+              ...(input.reuseForSession === undefined
+                ? {}
+                : { reuseForSession: input.reuseForSession }),
+            });
             if (input.tool === "t3_thread_read")
               return Effect.succeed({
                 thread: { title: "Linked receiver" },
@@ -284,6 +292,11 @@ it.effect(
       assert.equal(dependency.requestId, "remote-request");
       assert.equal(dependency.result, "Early explicit answer");
       assert.equal(result.dependency?.dependencyId, dependency.dependencyId);
+      assert.equal(
+        seen.find((call) => call.tool === "orchestrator_capabilities")?.reuseForSession,
+        true,
+      );
+      assert.isUndefined(seen.find((call) => call.tool === "t3_thread_read")?.reuseForSession);
     }).pipe(Effect.provide(withPeer(seen, "answered")));
   },
 );

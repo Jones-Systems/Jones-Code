@@ -9,8 +9,9 @@ import {
   personalThreadKey,
   type PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { ChevronDownIcon, ChevronUpIcon, FolderCodeIcon, XIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { useLayoutEffect, useState } from "react";
@@ -21,10 +22,12 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useProject, useThreadShell } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
-import { environmentThreadShells } from "../../state/threads";
+import { environmentThreadShells, threadFamilies } from "../../state/threads";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { useThreadTitleDrag } from "../threadTitleDrag/threadTitleDrag";
 import { requestWorkstreamSidebarFocus } from "../workstreams/workstreamSidebarFocus";
 
 const interactiveSelector =
@@ -357,6 +360,10 @@ function SettlementRow({
   const projectId = shell?.projectId ?? fallbackProjectId;
   const project = useProject(projectId ? scopeProjectRef(entry.environmentId, projectId) : null);
   const title = entry.title || "Untitled thread";
+  // Threads settled long ago are not loaded, and every drop reads the thread's row.
+  const startDrag = useThreadTitleDrag(threadRef, title, () =>
+    threadFamilies.mount(appAtomRegistry, entry.environmentId, entry.threadId),
+  );
   const hasNotes = Boolean(entry.projectRemaining?.length);
 
   return (
@@ -401,6 +408,7 @@ function SettlementRow({
           type="button"
           data-slot="settlement-title"
           className="min-w-0 text-left wrap-anywhere underline underline-offset-2 hover:text-foreground"
+          onPointerDown={entry.threadGone ? undefined : startDrag}
           onClick={(event) => {
             event.stopPropagation();
             onOpen();

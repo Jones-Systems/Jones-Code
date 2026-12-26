@@ -4,15 +4,13 @@ import "~/index.css";
 import { page, userEvent } from "vite-plus/test/browser";
 import { StrictMode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type ScopedThreadRef,
-  type OrchestrationV2ThreadLinkMetadata,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type {
+  OrchestrationV2ThreadLinkMetadata,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   personalThreadKey,
   type PersonalWorkstreamView,
@@ -25,7 +23,8 @@ import {
   type SettlementArrival,
   type SettlementOriginDetails,
 } from "@t3tools/client-runtime/jones/settlement-notifications";
-import { Atom, AsyncResult } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -53,6 +52,7 @@ const state = vi.hoisted(() => ({
   lookupMetadata: vi.fn(),
   environmentIds: [] as EnvironmentId[],
   shellAtom: null as Atom.Atom<EnvironmentShellState> | null,
+  shellAtoms: new Map<EnvironmentId, Atom.Atom<EnvironmentShellState>>(),
   familyAtom: null as Atom.Atom<FamilyResult> | null,
   resolveOrigins:
     vi.fn<
@@ -70,7 +70,11 @@ vi.mock(import("../../state/shell"), async (original) => {
   const actual = await original();
   return {
     ...actual,
-    environmentShell: { ...actual.environmentShell, stateValueAtom: () => state.shellAtom! },
+    environmentShell: {
+      ...actual.environmentShell,
+      stateValueAtom: (environmentId: EnvironmentId) =>
+        state.shellAtoms.get(environmentId) ?? state.shellAtom!,
+    },
   };
 });
 vi.mock(import("../../state/threads"), async (original) => {
@@ -331,6 +335,7 @@ async function setupTest(): Promise<AsyncDisposable> {
     state.threadMetadata = {};
     state.environmentIds = [];
     state.shellAtom = null;
+    state.shellAtoms.clear();
     state.familyAtom = Atom.make(AsyncResult.initial());
     state.resolveOrigins.mockReset();
     const store = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
@@ -371,6 +376,143 @@ describe("persistent settlement notification", () => {
     });
     expect(state.controller!.getSnapshot().visible[0]?.threadGone).toBe(true);
     expect(state.controller!.getSnapshot().visible).toHaveLength(1);
+  });
+
+  it("drains cross-environment shell updates triggered synchronously during controller.observe", async () => {
+    await using _fixture = await setupTest();
+    storage.clear();
+    const envA = EnvironmentId.make("env-a");
+    const envB = EnvironmentId.make("env-b");
+    const store = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
+    await store.saveInbox(inbox([entry("thread-a", envA), entry("thread-b", envB)]));
+    state.controller = createSettlementNotificationController({ store });
+    state.environmentIds = [envA, envB];
+    const shellAtomA = Atom.make(shell(1, [thread("thread-a", 100, { title: "Thread thread-a" })]));
+    const shellAtomB = Atom.make(shell(1, [thread("thread-b", 100, { title: "Thread thread-b" })]));
+    state.shellAtoms.set(envA, shellAtomA);
+    state.shellAtoms.set(envB, shellAtomB);
+
+    let triggered = false;
+    const unsubscribe = state.controller.subscribe(() => {
+      if (triggered) return;
+      if (
+        state
+          .controller!.getSnapshot()
+          .visible.some((row) => row.threadId === "thread-a" && row.title === "Updated A")
+      ) {
+        triggered = true;
+        registry.set(shellAtomB, shell(2, [thread("thread-b", 100, { title: "Updated B" })]));
+      }
+    });
+
+    try {
+      await render();
+      await act(async () => {
+        await state.controller!.flush();
+      });
+      await act(async () => {
+        registry.set(shellAtomA, shell(2, [thread("thread-a", 100, { title: "Updated A" })]));
+      });
+      await act(async () => {
+        await state.controller!.flush();
+      });
+      expect(triggered).toBe(true);
+      expect(
+        state.controller
+          .getSnapshot()
+          .visible.map((row) => [row.threadId, row.title])
+          .sort(([left], [right]) => left!.localeCompare(right!)),
+      ).toEqual([
+        ["thread-a", "Updated A"],
+        ["thread-b", "Updated B"],
+      ]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("hides and dismisses omitted subagent notices from familyAtom without re-entrancy errors in live and cached shells", async () => {
+    await using _fixture = await setupTest();
+    const parent = thread("parent", 200);
+    const omittedChild = thread("omitted-child", 300, {
+      lineage: {
+        rootThreadId: parent.id,
+        parentThreadId: parent.id,
+        relationshipToParent: "subagent",
+      },
+    });
+    const savedEntry = {
+      ...entry(omittedChild.id, env),
+      title: omittedChild.title,
+    };
+
+    // 1. Live shell: familyAtom resolves after hydration -> dismisses cleanly with zero listener errors.
+    storage.clear();
+    const liveStore = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
+    await liveStore.saveInbox(inbox([savedEntry]));
+    const liveLog = vi.fn();
+    state.controller = createSettlementNotificationController({ store: liveStore, log: liveLog });
+    state.environmentIds = [env];
+    state.shellAtom = Atom.make(shell(2, [parent]));
+    const liveFamilyAtom = Atom.make<FamilyResult>(AsyncResult.initial());
+    state.familyAtom = liveFamilyAtom;
+    await render();
+    await act(async () => {
+      await state.controller!.flush();
+    });
+    expect(state.controller.getSnapshot().visible.map((row) => row.threadId)).toEqual([
+      omittedChild.id,
+    ]);
+    await act(async () => {
+      registry.set(
+        liveFamilyAtom,
+        AsyncResult.success({ snapshotSequence: 2, threads: [omittedChild] }),
+      );
+      await state.controller!.flush();
+    });
+    expect(state.controller.getSnapshot().visible).toEqual([]);
+    expect(JSON.parse((await liveStore.loadInbox())!).acknowledged).toEqual([savedEntry.id]);
+    expect(liveLog).not.toHaveBeenCalled();
+
+    // 2. Cached shell: familyAtom hides omitted child without acknowledging or looping, then acknowledges on live.
+    await act(async () => root.unmount());
+    mounted = false;
+    storage.clear();
+    const cachedStore = createLocalStorageSettlementStore(
+      () => storage,
+      events as unknown as Window,
+    );
+    await cachedStore.saveInbox(inbox([savedEntry]));
+    const cachedLog = vi.fn();
+    state.controller = createSettlementNotificationController({
+      store: cachedStore,
+      log: cachedLog,
+    });
+    const cachedShell: EnvironmentShellState = { ...shell(2, [parent]), status: "cached" };
+    const cachedShellAtom = Atom.make(cachedShell);
+    state.shellAtom = cachedShellAtom;
+    state.familyAtom = Atom.make<FamilyResult>(
+      AsyncResult.success({ snapshotSequence: 2, threads: [omittedChild] }),
+    );
+    root = await renderTest(null, { container });
+    await render();
+    await act(async () => {
+      await state.controller!.flush();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(state.controller.getSnapshot().visible).toEqual([]);
+    expect(JSON.parse((await cachedStore.loadInbox())!).acknowledged).toEqual([]);
+    expect(cachedLog).not.toHaveBeenCalled();
+
+    // Transitioning cached -> live retains the family subscription and acknowledges the omitted child.
+    await act(async () => {
+      registry.set(cachedShellAtom, { ...cachedShell, status: "live" });
+      await state.controller!.flush();
+    });
+    expect(state.controller.getSnapshot().visible).toEqual([]);
+    expect(JSON.parse((await cachedStore.loadInbox())!).acknowledged).toEqual([savedEntry.id]);
+    expect(cachedLog).not.toHaveBeenCalled();
   });
 
   it("hides cached children before hydration without acknowledging them when the parent is dismissed", async () => {
@@ -746,6 +888,53 @@ describe("persistent settlement notification", () => {
     expect(row().textContent).not.toContain("First task");
     expect(button("Show remaining work for Thread a").getAttribute("aria-expanded")).toBe("false");
     expect(document.body.textContent).toContain("Second task");
+  });
+
+  it("minimizes on an outside press without acknowledging, and keeps row choices", async () => {
+    await using _fixture = await setupTest();
+    storage.clear();
+    await publish([
+      { ...entry("a"), projectRemaining: ["First task"] },
+      { ...entry("b"), projectRemaining: ["Second task"] },
+      entry("c"),
+    ]);
+    await render();
+    const outside = document.createElement("button");
+    outside.style.cssText = "position:fixed;left:8px;bottom:8px;width:120px;height:60px;";
+    container.append(outside);
+    const expanded = () => document.querySelector('[data-slot="toast-expandable-panel"]') !== null;
+    const visible = () => state.controller!.getSnapshot().visible.map((row) => row.threadId);
+    const openFromTitle = () => {
+      const card = notices()[0]!.closest("[data-position]")!;
+      const title = toastTitles("3 threads settled")[0]!;
+      const position = {
+        x: title.offsetLeft + 10,
+        y: title.offsetTop + title.offsetHeight / 2,
+      };
+      return userEvent.click(card, { position });
+    };
+
+    await openFromTitle();
+    await page.getByRole("button", { name: "Hide remaining work for Thread a" }).click();
+    await page.getByRole("button", { name: "Clear Thread c from settled threads" }).click();
+    await page.getByRole("button", { name: "Thread b", exact: true }).click();
+    expect(state.navigate).toHaveBeenCalledTimes(1);
+    expect(expanded()).toBe(true);
+
+    await userEvent.click(outside);
+    await expect.poll(expanded).toBe(false);
+    expect(notices()).toHaveLength(1);
+    expect(visible()).toEqual(["b", "a"]);
+
+    await publish([entry("d")]);
+    expect(expanded(), "an arrival leaves it minimized").toBe(false);
+    await openFromTitle();
+    await expect.poll(expanded).toBe(true);
+    expect(button("Show remaining work for Thread a")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("First task");
+    expect(document.body.textContent).toContain("Second task");
+    await publish([entry("e")]);
+    expect(expanded(), "an arrival leaves it open").toBe(true);
   });
 
   it("resolves project icons from thread shells and one metadata batch, and focuses saved Workstreams", async () => {

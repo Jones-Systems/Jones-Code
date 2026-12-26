@@ -1,19 +1,18 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, it } from "@effect/vitest";
 import {
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Switch from "../../orchestration-v2/ProviderSwitchService.ts";
@@ -30,9 +29,9 @@ function fixture(driverName: "codex" | "opencode", shared: boolean, worktreePath
   const selection = { instanceId, model: "current-model" };
   const now = DateTime.makeUnsafe("2026-10-29T00:00:00.000Z");
   const capabilities = {
-    ...CodexProviderCapabilitiesV2,
+    ...CodexProviderCapabilities,
     sessions: {
-      ...CodexProviderCapabilitiesV2.sessions,
+      ...CodexProviderCapabilities.sessions,
       supportsMultipleProviderThreadsPerSession: shared,
     },
   };

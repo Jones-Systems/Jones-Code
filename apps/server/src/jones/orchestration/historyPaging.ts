@@ -3,12 +3,14 @@ import {
   NodeId,
   RunId,
   TurnItemId,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  type OrchestrationV2UserMessageInputIntent,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ProjectedTurnItem,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+  OrchestrationV2UserMessageInputIntent,
+} from "@t3tools/contracts/orchestrationV2";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -68,7 +70,8 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
   const parsed = yield* Effect.try(() => decodeThreadHistoryCursor(cursor)).pipe(Effect.option);
   if (Option.isNone(parsed)) return null;
   const decoded = parsed.value;
-  if (decoded.st !== String(threadId)) return null;
+  // An inclusive cursor also returns its anchor row, which only the upstream pager reads.
+  if (decoded.st !== String(threadId) || decoded.inclusive === true) return null;
   const sql = yield* SqlClient.SqlClient;
   const columns = sql`turn_item_id, ordinal, run_id, node_id, type,
       CASE WHEN type = 'user_message' THEN json_extract(payload_json, '$.inputIntent') END AS input_intent,

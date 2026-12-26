@@ -1,4 +1,4 @@
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 
 function pendingControlRequests(
   projection: Pick<OrchestrationV2ThreadProjection, "runtimeRequests">,

@@ -2,14 +2,16 @@ import {
   CommandId,
   NodeId,
   ThreadId,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendResult,
-  type OrchestrationV2ServerCommand,
   type EnvironmentId,
   type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendResult,
   REMOTE_FOLLOW_UP_RECEIPT_VERSION,
   OrchestratorMcpThreadSendReceiptLookupResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -26,6 +28,7 @@ import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/De
 import * as Store from "./IntentStore.ts";
 import { runtimeModeRank, interactionModeRank } from "../../mcp/delegatedTaskModes.ts";
 import { CancelRemoteAdmissionTool } from "../remoteAdmissionIntegration/tools.ts";
+import { noEffectFailures } from "../threadResultDependencies/AdmissionObservation.ts";
 
 /** Supplied by the authoritative command owner. The callback owns the SAME
  * parent command lock and SQLite transaction as dispatch, which must not reacquire
@@ -80,6 +83,57 @@ const withoutRemoteTask = ({
   ...steered
 }: OrchestratorMcpThreadSendResult): OrchestratorMcpThreadSendResult => steered;
 
+const OLD_RECEIPT_INTERVAL_MS = 60 * 60_000;
+const OLD_RECEIPT_AGE_MS = 72 * OLD_RECEIPT_INTERVAL_MS;
+const MAX_OLD_PROBES_PER_SWEEP = 4;
+
+// The existing serial sweep earns one lookup per unresolved row per hour.
+// Keep only fractional credit after an outage, never a backlog of missed probes.
+const makeOldReceiptSchedule = () => {
+  let lastSweep: number | undefined;
+  let credit = 0;
+  let cursor: Pick<Store.FollowUpIntent, "createdAt" | "commandId"> | undefined;
+  return (rows: readonly Store.FollowUpIntent[], now: number, startup: boolean) => {
+    const oldest = rows[0];
+    if (oldest === undefined) {
+      lastSweep = undefined;
+      credit = 0;
+      cursor = undefined;
+      return [];
+    }
+    const since = Date.parse(oldest.createdAt) + OLD_RECEIPT_AGE_MS;
+    const elapsed = Math.max(0, now - Math.max(since, lastSweep ?? since));
+    lastSweep = now;
+    credit += Math.min(elapsed, OLD_RECEIPT_INTERVAL_MS) * rows.length;
+    const count = startup
+      ? 1
+      : Math.min(MAX_OLD_PROBES_PER_SWEEP, Math.floor(credit / OLD_RECEIPT_INTERVAL_MS));
+    credit = startup ? 0 : credit % OLD_RECEIPT_INTERVAL_MS;
+
+    if (count === 0) return [];
+
+    // Walk backwards through the store's (created_at, command_id) order. New
+    // arrivals at the tail cannot keep us from wrapping, even as rows resolve.
+    const previous = cursor;
+    let index =
+      previous === undefined
+        ? Math.floor(((now % OLD_RECEIPT_INTERVAL_MS) * rows.length) / OLD_RECEIPT_INTERVAL_MS)
+        : rows.findLastIndex(
+            (row) =>
+              row.createdAt < previous.createdAt ||
+              (row.createdAt === previous.createdAt && row.commandId < previous.commandId),
+          );
+    const due: Store.FollowUpIntent[] = [];
+    for (let i = 0; i < count; i++) {
+      if (index < 0) index = rows.length - 1;
+      const row = rows[index--]!;
+      due.push(row);
+      cursor = { createdAt: row.createdAt, commandId: row.commandId };
+    }
+    return due;
+  };
+};
+
 export const make = Effect.gen(function* () {
   const store = yield* Store.makeFollowUps;
   const sql = yield* SqlClient.SqlClient;
@@ -96,19 +150,24 @@ export const make = Effect.gen(function* () {
       Effect.map(({ subagents }) => subagents.find((task) => task.id === intent.taskId)),
       Effect.mapError(pending),
     );
+  // Using a link renews it in place. A removed or replaced one never comes back: nothing more
+  // can be sent through it, and the receipts of what was sent went with it.
+  const linkGone = (intent: Store.FollowUpIntent) =>
+    links.currentGeneration(intent.envelope.environmentId).pipe(
+      Effect.map(
+        (generation) => Option.getOrUndefined(generation) !== intent.envelope.linkGeneration,
+      ),
+      Effect.mapError(pending),
+    );
   const originalLink = Effect.fn("RemoteFollowUp.originalLink")(function* (
     intent: Store.FollowUpIntent,
   ) {
-    const generation = yield* links
-      .currentGeneration(intent.envelope.environmentId)
-      .pipe(Effect.mapError(pending));
-    if (Option.isNone(generation) || generation.value !== intent.envelope.linkGeneration)
-      return yield* pending();
+    if (yield* linkGone(intent)) return yield* pending();
   });
   const finishReservation = Effect.fn("RemoteFollowUp.finishReservation")(function* (
     intent: Store.FollowUpIntent,
     reason: string,
-    status: "cancelled" | "interrupted" = "cancelled",
+    status: "cancelled" | "interrupted" | "failed" = "cancelled",
   ) {
     const port = yield* owner();
     const task = yield* taskFor(intent);
@@ -141,13 +200,18 @@ export const make = Effect.gen(function* () {
             );
           return withoutRemoteTask(sent);
         }
-        if (sent.runId === current.envelope.previousRemoteRunId) return yield* pending();
+        // An in-place restart keeps the run's id, so the task it replaced still names that run.
+        // Each owns its own attempt there: the receipt tells their answers apart.
+        const inPlace = sent.delivery === "restarted" && sent.status !== "queued";
+        if (!inPlace && sent.runId === current.envelope.previousRemoteRunId)
+          return yield* pending();
         if (current.status !== "recorded") {
           if (current.status !== "pending") return yield* pending();
           const { subagents } = yield* threads
             .getThreadRecords(current.envelope.request.parentThreadId, ["subagents"])
             .pipe(Effect.mapError(pending));
           if (
+            !inPlace &&
             subagents.some(
               (task) =>
                 task.id !== current.taskId &&
@@ -168,6 +232,7 @@ export const make = Effect.gen(function* () {
               label: current.envelope.label,
               runId: sent.runId,
             },
+            ...(sent.status === "queued" ? { queued: true } : {}),
           });
           // Core bind preserves a cancelled task's result and establishes stop debt.
           yield* store.finish(current.commandId, "recorded");
@@ -183,7 +248,22 @@ export const make = Effect.gen(function* () {
         "This follow-up reservation was released or stopped; the original key cannot send again.",
       );
     if (!intent.launchStarted) return yield* pending();
-    yield* originalLink(intent);
+    if (yield* linkGone(intent)) {
+      const { label, send, request } = intent.envelope;
+      const unconfirmed = `The link to ${label} was removed or replaced before it confirmed this follow-up, so whether it arrived there is unconfirmed. It was not sent again. Read thread ${String(send.arguments.threadId)} there to check.`;
+      const port = yield* owner();
+      const ended = yield* port.inParentTransaction(
+        request.parentThreadId,
+        Effect.gen(function* () {
+          const current = yield* store.get(intent.commandId);
+          // The reply can still have been saved, or the task ended, a moment ago.
+          if (current?.status !== "pending" || current.launched !== null) return false;
+          yield* finishReservation(current, unconfirmed, "failed");
+          return true;
+        }),
+      );
+      return yield* ended ? denied(unconfirmed) : pending();
+    }
     const capture = intent.envelope.send;
     const capabilities = yield* peers.call({
       environmentId: intent.envelope.environmentId,
@@ -423,7 +503,10 @@ export const make = Effect.gen(function* () {
         );
         if (outstanding !== undefined) return yield* pending();
         const parent = yield* threads
-          .getThreadRecords(scope.thread!.threadId, ["runs", "subagents"])
+          .getThreadRecords(scope.thread!.threadId, ["runs", "subagents"], {
+            runStatuses: Threads.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          })
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         const siblings = parent.subagents.filter(isThere);
@@ -491,7 +574,11 @@ export const make = Effect.gen(function* () {
           },
         };
         yield* store.prepare(commandId, request, envelope);
-        const recorded = yield* port.dispatch(envelope.request, envelope.scope);
+        // Pending until the bind knows whether the run there started or queued.
+        const recorded = yield* port.dispatch(
+          { ...envelope.request, queued: true },
+          envelope.scope,
+        );
         const event = recorded.storedEvents.find(
           ({ event }) => event.type === "subagent.updated",
         )?.event;
@@ -559,7 +646,10 @@ export const make = Effect.gen(function* () {
           return false;
         }
         const parent = yield* threads
-          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"])
+          .getThreadRecords(current.envelope.request.parentThreadId, ["runs"], {
+            runStatuses: Threads.ACTIVE_RUN_STATUSES,
+            includeLatestExecutedRun: true,
+          })
           .pipe(Effect.mapError(pending));
         const run = followUpOwnerRun(parent.runs);
         if (
@@ -595,7 +685,18 @@ export const make = Effect.gen(function* () {
     const sent = yield* network(intent.envelope.send, intent.envelope.linkGeneration).pipe(
       Effect.tapError(
         Effect.fnUntraced(function* (error) {
-          if (error.remoteAdmission === undefined) return;
+          if (error.remoteAdmission === undefined) {
+            if (noEffectFailures.has(error.code))
+              yield* port.inParentTransaction(
+                intent.envelope.request.parentThreadId,
+                Effect.gen(function* () {
+                  const current = yield* store.get(intent.commandId);
+                  if (current?.status === "pending" && current.launched === null)
+                    yield* finishReservation(current, error.message);
+                }),
+              );
+            return;
+          }
           yield* port.inParentTransaction(
             intent.envelope.request.parentThreadId,
             store.admission(intent.commandId, error.remoteAdmission),
@@ -635,9 +736,9 @@ export const make = Effect.gen(function* () {
     if (
       (yield* taskFor(intent))?.result != null &&
       intent.admission != null &&
-      intent.launched === null
+      intent.launched === null &&
+      !(yield* linkGone(intent))
     ) {
-      yield* originalLink(intent);
       const capture = intent.envelope.send;
       const withdrawn = yield* peers
         .call({
@@ -681,6 +782,37 @@ export const make = Effect.gen(function* () {
     const intent = yield* store.byTask(taskId);
     if (intent?.status === "pending") yield* recoverOne(intent);
   });
+  const oldReceiptsDue = makeOldReceiptSchedule();
+  const recoveryBatch = Effect.fn("RemoteFollowUp.recoveryBatch")(function* (olderThanMs?: number) {
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const prompt: Store.FollowUpIntent[] = [];
+    const old: Store.FollowUpIntent[] = [];
+    for (const row of yield* store.pending) {
+      const age = now - Date.parse(row.createdAt);
+      if (olderThanMs !== undefined) {
+        if (row.taskId === null || age < olderThanMs) continue;
+        // An unsent reservation waits for its own call, unless its link can never carry it.
+        if (
+          !row.launchStarted &&
+          row.launched === null &&
+          !(yield* linkGone(row).pipe(Effect.orElseSucceed(() => false)))
+        )
+          continue;
+      }
+      if (row.launchStarted && row.launched === null && age >= OLD_RECEIPT_AGE_MS) {
+        // A held admission may still need immediate withdrawal after Stop.
+        if (
+          row.admission == null ||
+          (yield* taskFor(row).pipe(Effect.orElseSucceed(() => undefined)))?.result == null
+        ) {
+          old.push(row);
+          continue;
+        }
+      }
+      prompt.push(row);
+    }
+    return prompt.concat(oldReceiptsDue(old, now, olderThanMs === undefined));
+  });
   return {
     byTask: store.byTask,
     prepare,
@@ -704,11 +836,8 @@ export const make = Effect.gen(function* () {
     reconcileUncertain: Effect.fn("RemoteFollowUp.reconcileUncertain")(function* (
       olderThanMs: number,
     ) {
-      const now = DateTime.toEpochMillis(yield* DateTime.now);
       const bound: Array<{ readonly parentThreadId: ThreadId; readonly taskId: NodeId }> = [];
-      for (const row of yield* store.pending) {
-        if ((!row.launchStarted && row.launched === null) || row.taskId === null) continue;
-        if (now - Date.parse(row.createdAt) < olderThanMs) continue;
+      for (const row of yield* recoveryBatch(olderThanMs)) {
         const recovered = yield* recoverOne(row).pipe(Effect.orElseSucceed(() => undefined));
         if (recovered?.taskId !== undefined)
           bound.push({
@@ -740,7 +869,7 @@ export const make = Effect.gen(function* () {
       yield* resumeStopped(taskId).pipe(Effect.ignore);
       return true;
     }),
-    start: store.pending.pipe(
+    start: recoveryBatch().pipe(
       Effect.flatMap((rows) =>
         Effect.forEach(
           rows,

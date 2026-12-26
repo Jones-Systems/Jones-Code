@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases written with service mocks before this rule;
    migrate them to Story or real in-memory layers before adding cases. */
 import * as ThreadMetadataReads from "../../../jones/orchestration/threadMetadataReads.ts";
+import * as SettlementOrigins from "../../../jones/settlementOrigins/SettlementOrigins.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
@@ -9,7 +10,6 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   RunId,
@@ -17,11 +17,15 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ServerCommand,
-  type ThreadConfigurationEvidence,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ThreadConfigurationEvidence } from "@t3tools/contracts/jones/threadSelfConfiguration";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -31,7 +35,7 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { emptyProjection } from "../../../orchestration-v2/ProjectionStore.ts";
-import { v2PullRequestThread } from "../../../orchestration-v2/testkit/pullRequestFixtures.ts";
+import { v2PullRequestThread } from "../../../../testkit/PullRequestFixtures.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as ThreadHandlers from "./handlers.ts";
 import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";
@@ -358,6 +362,7 @@ it.effect(
 
 const makeControlToolkit = (
   configuration?: ThreadSelfConfiguration.ThreadSelfConfiguration["Service"],
+  providers: ReadonlyArray<ServerProvider> = [],
 ) =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:controls");
@@ -401,12 +406,13 @@ const makeControlToolkit = (
     };
     const commands: OrchestrationV2ServerCommand[] = [];
     const settlements: Array<
-      Parameters<ThreadManagement.ThreadManagementService["Service"]["settleThread"]>[0]
+      Parameters<ThreadManagement.ThreadManagementService["Service"]["closeThread"]>[0]
     > = [];
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
+      Layer.mock(SettlementOrigins.SettlementOrigins)({}),
       Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({}),
-      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
       Layer.mock(ThreadSearch.ThreadSearch)({}),
       Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
       configuration === undefined
@@ -426,7 +432,7 @@ const makeControlToolkit = (
             commands.push(command);
             return { sequence: commands.length, storedEvents: [] };
           }),
-        settleThread: (input) =>
+        closeThread: (input) =>
           Effect.sync(() => {
             settlements.push(input);
             return input.byOwnAgent ? { settlesWhenTurnEnds: true as const } : { sequence: 10 };
@@ -558,6 +564,50 @@ it.effect(
     }),
 );
 
+it.effect("configuring another thread saves true and false text as booleans", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("codex");
+    const env = yield* makeControlToolkit(undefined, [
+      {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: "test",
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-15T00:00:00.000Z",
+        models: [
+          {
+            slug: "gpt-5",
+            name: "GPT-5",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [{ id: "fastMode", label: "Fast", type: "boolean" }],
+            },
+          },
+        ],
+        slashCommands: [],
+        skills: [],
+      },
+    ]);
+    const peerId = ThreadId.make("thread:controls-peer");
+    const result = yield* env.invoke("t3_thread_configure", {
+      threadId: peerId,
+      modelSelection: { instanceId, model: "gpt-5", options: [{ id: "fastMode", value: "true" }] },
+    });
+    expect(result.isFailure).toBe(false);
+    expect(env.commands).toEqual([
+      {
+        type: "thread.model-selection.set",
+        commandId: expect.any(String),
+        threadId: peerId,
+        modelSelection: { instanceId, model: "gpt-5", options: [{ id: "fastMode", value: true }] },
+      },
+    ]);
+  }),
+);
+
 it.effect(
   "configuration without the evidence service reads legacy fields without inventing execution evidence",
   () =>
@@ -586,6 +636,7 @@ it.effect("settlement forwards the authenticated self caller only for its own ag
     expect(own.encodedResult).toEqual(own.result);
     expect(env.settlements).toEqual([
       {
+        action: "settle",
         threadId: env.threadId,
         commandId: expect.any(String),
         byOwnAgent: true,
@@ -599,6 +650,7 @@ it.effect("settlement forwards the authenticated self caller only for its own ag
     const peer = yield* env.invoke("t3_thread_organize", { action: "settle", threadId: peerId });
     expect(peer.result).toEqual({ sequence: 10 });
     expect(env.settlements[1]).toEqual({
+      action: "settle",
       threadId: peerId,
       commandId: expect.any(String),
       byOwnAgent: false,
@@ -614,6 +666,7 @@ it.effect("settlement forwards the authenticated self caller only for its own ag
     );
     expect(client.result).toEqual({ sequence: 10 });
     expect(env.settlements[2]).toEqual({
+      action: "settle",
       threadId: env.threadId,
       commandId: expect.any(String),
       byOwnAgent: false,

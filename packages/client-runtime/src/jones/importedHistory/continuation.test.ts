@@ -6,8 +6,8 @@ import {
   EnvironmentId,
   MessageId,
   AuthSessionId,
-  type ImportedHistoryOutcome,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ImportedHistoryOutcome } from "@t3tools/contracts/jones/importedHistory";
 import {
   importedHistoryContinuationEligible,
   importedHistoryReasonText,

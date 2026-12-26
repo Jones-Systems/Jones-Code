@@ -1,8 +1,10 @@
-import { HtmlPreviewColor, WS_METHODS, type ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { HtmlPreviewColor } from "@t3tools/contracts/preview";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { HtmlRenderTheme } from "@t3tools/shared/htmlRender";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
@@ -90,6 +92,11 @@ export function createPreviewEnvironmentAtoms<R, E>(
       tag: WS_METHODS.previewClose,
       scheduler: lifecycleScheduler,
       concurrency: lifecycleConcurrency,
+    }),
+    // Unserialized: a slow open in the thread must not hold up a person who ends private sign-in.
+    setPrivateSignIn: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:set-private-sign-in",
+      tag: "preview.setPrivateSignIn",
     }),
     clearProfile: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:clear-profile",

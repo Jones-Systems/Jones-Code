@@ -1,17 +1,19 @@
-import { acknowledgesVoiceReviewAction } from "@t3tools/contracts";
 import type {
-  VoiceReviewAction,
-  VoiceReviewDraft,
-  VoiceReviewMutationPayload,
-  VoiceReviewMutationResult,
-  VoiceReviewSendOptions,
-  VoiceReviewSendReviewedPayload,
-  VoiceReviewSendReviewedResult,
   ThreadRegistryAssociationPayload,
   ThreadRegistryMutationReceipt,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/threadRegistry";
+import {
+  acknowledgesVoiceReviewAction,
+  type VoiceReviewAction,
+  type VoiceReviewDraft,
+  type VoiceReviewMutationPayload,
+  type VoiceReviewMutationResult,
+  type VoiceReviewSendOptions,
+  type VoiceReviewSendReviewedPayload,
+  type VoiceReviewSendReviewedResult,
+} from "@t3tools/contracts/voiceReview";
 import { msg } from "gt-react";
-import { m } from "../../i18n/messages";
+import { m } from "../../jones/i18n/messages";
 
 export interface RegistryCorrectionTransport {
   correctAssociation(

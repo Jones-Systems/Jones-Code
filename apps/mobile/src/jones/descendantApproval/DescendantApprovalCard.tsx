@@ -3,12 +3,12 @@ import {
   FULL_ACCESS_OVERRIDE_QUESTION,
   fullAccessOverrideExplanation,
 } from "@t3tools/client-runtime/state/thread-requests";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   ProviderApprovalDecision,
   ProviderApprovalOption,
-  RuntimeRequestId,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
 import { ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -61,6 +61,7 @@ export function DescendantApprovalCard({
       >
         {view.kind === "actionable" ? (
           <PendingApprovalCard
+            environmentId={selected.ref.environmentId}
             canOperateThread
             approval={view.approval}
             respondingApprovalId={state.responding ? view.approval.requestId : null}

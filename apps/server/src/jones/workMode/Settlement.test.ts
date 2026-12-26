@@ -2,13 +2,15 @@
 import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScripts.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { describe, expect, it } from "@effect/vitest";
+import { RunId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   DEFAULT_SERVER_SETTINGS,
-  RunId,
-  type OrchestrationV2Command,
-  type OrchestrationV2ThreadProjection,
   type ServerSettings as ContractServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { WORK_MODE_SENTINEL } from "@t3tools/shared/jones/workMode";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -22,7 +24,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as GitManager from "../../git/GitManager.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -175,6 +177,7 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
       resolve: () => Effect.succeed(null),
     }),
     Layer.mock(PullRequestService.PullRequestService)({
+      pollsChecks: () => false,
       subscribeMerges: PubSub.subscribe(merges).pipe(Effect.map(Stream.fromSubscription)),
     }),
     Layer.succeed(
@@ -185,6 +188,7 @@ const makeHarness = Effect.fn("makeWorkModeSettlementHarness")(function* (option
         getSettings: Ref.get(settings),
         updateSettings: () => Effect.die("Unexpected settings update"),
         updateProviderInstance: () => Effect.die("Unexpected provider mutation"),
+        updateProjectSettingsOverrides: () => Effect.die("Unexpected project overrides"),
         withSettingsSnapshot: (use) => Ref.get(settings).pipe(Effect.flatMap(use)),
         updateProjectMcpServer: () => Effect.die("The settle fixture does not update MCP servers"),
         streamChanges: Stream.fromPubSub(settingsChanges),

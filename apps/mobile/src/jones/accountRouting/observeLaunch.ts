@@ -3,8 +3,8 @@ import {
   withOrchestrationProtocolHeader,
 } from "@t3tools/client-runtime/state/environmentHttpAuth";
 import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
-import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 
 import { acceptedAutoLaunchSequence } from "./outbox";

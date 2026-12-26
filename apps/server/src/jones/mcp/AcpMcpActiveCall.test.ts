@@ -7,7 +7,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import {
   ACP_MCP_PROTOCOL_CALL_TIMEOUT,
   ACP_MCP_TOOL_CALL_TIMEOUT,

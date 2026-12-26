@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ServerSelfUpdateError } from "@t3tools/contracts";
 import type { JonesUpdatePolicy } from "@t3tools/contracts/jones/jonesUpdates";
+import { ServerSelfUpdateError } from "@t3tools/contracts/server";
 import {
   AUTOMATIC_ACTIVATION_SPACING_MS,
   AutomaticActivationWithdrawn,
@@ -78,6 +78,16 @@ describe("automatic activation decision", () => {
       reason:
         "Waiting for provider requests in flight (1), provider installations in progress (2) to finish.",
     });
+  });
+
+  it("waits for a repository being cloned, whatever kind of work older clients know", () => {
+    expect(automaticActivationDecision({ ...quiet, work: { ...idle, activeClones: 1 } })).toEqual(
+      expect.objectContaining({
+        ready: false,
+        blockers: [{ kind: "process-effect", count: 1 }],
+        reason: "Waiting for repositories being cloned (1) to finish.",
+      }),
+    );
   });
 
   it("holds for running work but not for restart-survivable questions or held queues", () => {

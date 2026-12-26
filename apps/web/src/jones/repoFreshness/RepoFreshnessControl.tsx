@@ -1,8 +1,5 @@
-import {
-  AuthOrchestrationReadScope,
-  AuthSourceControlWriteScope,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { RepoFreshnessStatus } from "@t3tools/contracts/jones/repoFreshness";
 import {
   createRepoFreshnessAtoms,

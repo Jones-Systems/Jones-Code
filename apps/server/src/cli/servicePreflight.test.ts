@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import { beforeEach, vi } from "vite-plus/test";
 
 import { servicePreflightCommand } from "./servicePreflight.ts";
@@ -32,7 +32,10 @@ vi.mock("../jones/updates/migrationPlan.ts", () => ({
 vi.mock("../jones/updates/trialStartup.ts", () => ({
   readJonesStartupGateProtocol: candidate.readJonesStartupGateProtocol,
 }));
-vi.mock("../jones/cloud/qualifiedRuntime.ts", () => ({ QUALIFIED_RECOVERY_PROTOCOL: 1 }));
+vi.mock("../jones/cloud/qualifiedRuntime.ts", () => ({
+  QUALIFIED_RECOVERY_PROTOCOL: 1,
+  qualifiedRuntimeSelectionPath: () => "/candidate-fixture/selection.json",
+}));
 vi.mock("../cloud/servicePreflight.ts", () => ({
   runServicePreflight: candidate.runServicePreflight,
 }));

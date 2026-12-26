@@ -9,29 +9,37 @@ import {
   CommandId,
   EventId,
   MessageId,
+  ProviderSessionId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSessionId,
-  ThreadId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Config from "../../config.ts";
 import * as Access from "../../mcp/McpToolAccess.ts";
 import * as Http from "../../mcp/McpHttpServer.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as Mcp from "../../mcp/OrchestratorMcpService.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import { ClaudeProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
 import * as Legacy from "../../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -41,12 +49,12 @@ import * as Registry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Launch from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadSearch from "../../orchestration-v2/ThreadSearch.ts";
-import * as Harness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Harness from "../../../testkit/ProviderReplayHarness.ts";
 import * as Database from "../../persistence/Sqlite.ts";
 import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as Remote from "../../peer/RemoteDelegation.ts";
-import * as HandoffTestkit from "../../peer/handoff/ThreadHandoff.testkit.ts";
+import * as HandoffTestkit from "./handoffUnused.testkit.ts";
 import * as Projects from "../../project/ProjectService.ts";
 import * as Providers from "../../provider/ProviderRegistry.ts";
 import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -58,7 +66,26 @@ import * as ContinuityRuntime from "../goals/continuity/RuntimeIntegration.ts";
 import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as Personal from "../workstreams/personal/service.ts";
+import * as SettlementOrigins from "../settlementOrigins/SettlementOrigins.ts";
 import * as SettlementRestore from "../settlementRestore/SettlementRestore.ts";
+import * as GitManager from "../../git/GitManager.ts";
+import * as HtmlRender from "../../htmlRender/HtmlRender.ts";
+import * as Issues from "../../issue/IssueService.ts";
+import * as HtmlHandlers from "../../mcp/toolkits/html/handlers.ts";
+import { HtmlRenderToolkit } from "../../mcp/toolkits/html/tools.ts";
+import * as IssuesHandlers from "../../mcp/toolkits/issues/handlers.ts";
+import { IssuesToolkit } from "../../mcp/toolkits/issues/tools.ts";
+import * as PullRequestsHandlers from "../../mcp/toolkits/pullRequests/handlers.ts";
+import { PullRequestsToolkit } from "../../mcp/toolkits/pullRequests/tools.ts";
+import * as PullRequestSync from "../../orchestration-v2/PullRequestSyncReactor.ts";
+import * as ThreadIssues from "../../orchestration-v2/ThreadIssueService.ts";
+import * as ReviewGuides from "../../pullRequest/PullRequestReviewGuideService.ts";
+import * as PullRequests from "../../pullRequest/PullRequestService.ts";
+import * as PullRequestWatches from "../../pullRequest/PullRequestWatchService.ts";
+import * as WorkspaceFolders from "../../workspace/WorkspaceFolders.ts";
+import * as UserResponse from "./userResponseRequest/UserResponseRequestMcpService.ts";
+import { handlers as userResponseHandlers } from "./userResponseRequest/handlers.ts";
+import { UserResponseRequestToolkit } from "./userResponseRequest/tools.ts";
 import { SettlementRestoreHandlersLive } from "./settlementRestore/handlers.ts";
 import { SettlementRestoreToolkit } from "./settlementRestore/tools.ts";
 import { fixture } from "../taskContinuation/testkit.ts";
@@ -174,6 +201,8 @@ const scenario = <E>(
     catalog: Ref.Ref<ReadonlyArray<ServerProvider>>;
   }) => Effect.Effect<void, E, Services>,
   options?: {
+    /** Also given to the orchestrator, which checks an existing worktree again. */
+    readonly git?: Layer.Layer<Git.GitVcsDriver>;
     readonly isMcpCallerAttached?: Parameters<typeof Harness.layerWithRegistry>[2] extends infer O
       ? O extends { readonly isMcpCallerAttached?: infer F }
         ? F
@@ -193,19 +222,25 @@ const scenario = <E>(
         directory: cacheRoot,
         prefix: "jones-mcp-conversation-",
       });
-      const config = { ...baseConfig, stateDir: yield* fs.realPath(conversationState) };
+      const stateDir = yield* fs.realPath(conversationState);
+      // The environment ID is linked from a temporary file in stateDir, so it lives beside it.
+      const config = {
+        ...baseConfig,
+        stateDir,
+        environmentIdPath: path.join(stateDir, "environment-id"),
+      };
       const registry = Registry.layerFromAdapters([
         {
           instanceId,
           driver: ProviderDriverKind.make("codex"),
-          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
           planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
           openSession: () => Effect.die("Admission tests never open a provider process."),
         },
         {
           instanceId: f.provider.providerInstanceId,
           driver: f.provider.driver,
-          getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+          getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
           planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
           openSession: () => Effect.die("Status tests never open a provider process."),
         },
@@ -254,7 +289,7 @@ const scenario = <E>(
             ? {}
             : { isMcpCallerAttached: options.isMcpCallerAttached }),
         },
-      );
+      ).pipe(options?.git === undefined ? Function.identity : Layer.provide(options.git));
       const threads = Threads.layer.pipe(
         Layer.provideMerge(runtime),
         Layer.provide(settings),
@@ -286,9 +321,10 @@ const scenario = <E>(
         }),
         Layer.mock(Launch.ThreadLaunchService)({
           checkWorktreeBase: () => Effect.void,
+          childWorktreeRepositories: () => Effect.undefined,
           prepareRun: () => Effect.void,
         }),
-        Layer.mock(Git.GitVcsDriver)({}),
+        options?.git ?? Layer.mock(Git.GitVcsDriver)({}),
         Layer.mock(Projects.ProjectService)({
           workspaceScanDirectory: (path) => Effect.succeed(path),
           getById: (id) =>
@@ -506,6 +542,255 @@ it.effect(
         }).pipe(Effect.provide(server));
       }),
     ),
+);
+
+it.effect(
+  "an unattached conversation can ask, show, message and link, but not share the project folder",
+  () => {
+    // The repository's main checkout first, as Git lists them.
+    const registered: Array<string> = [];
+    const git = Layer.mock(Git.GitVcsDriver)({
+      listWorktreePaths: (_root, filter) =>
+        Effect.succeed(
+          typeof filter === "object"
+            ? registered.slice(1).filter((worktree) => worktree === filter.linkedPath)
+            : registered,
+        ),
+    });
+    return scenario(
+      ({ cwd }) =>
+        Effect.gen(function* () {
+          yield* startParent(null);
+          const callerId = scope.thread!.threadId;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threads = yield* Threads.ThreadManagementService;
+          const policy = yield* Conversation.ConversationPolicy;
+          const fs = yield* FileSystem.FileSystem;
+          yield* policy.allocate({
+            threadId: callerId,
+            projectId: f.parent.thread.projectId,
+            projectRoot: cwd,
+          });
+          const peerId = ThreadId.make("composition:message-target");
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${peerId}`),
+            createdBy: "user",
+            creationSource: "web",
+            threadId: peerId,
+            projectId: f.parent.thread.projectId,
+            title: "Peer",
+            modelSelection: f.parent.thread.modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+          });
+
+          const main = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+          const linked = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+          const attaching = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+          registered.push(main, linked, attaching, cwd);
+
+          const reached = yield* Ref.make<ReadonlyArray<string>>([]);
+          const reach = <A>(tool: string, result: A) =>
+            Ref.update(reached, (calls) => [...calls, tool]).pipe(Effect.as(result));
+          const issue = {
+            projectId: f.parent.thread.projectId,
+            tracker: IssueTrackerKind.make("github"),
+            host: "github.com",
+            scope: "synthetic/repo",
+            key: "7",
+          };
+          const projects = yield* Projects.ProjectService;
+          const dependencies = yield* Effect.context<Services>();
+          // Fresh and provided to the calls too, or they would reuse the scenario's own service.
+          const service = Layer.fresh(Mcp.layer).pipe(
+            Layer.provide(
+              Layer.mock(Secrets.SecretRequests)({
+                savePasted: () => reach("request_secret", "/synthetic/secret"),
+              }),
+            ),
+          );
+          const server = Layer.mergeAll(
+            Http.layerOrchestratorToolkit.pipe(
+              Layer.provide(service),
+              Layer.provide(HandoffTestkit.layerUnused),
+              Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+              Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+              Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+            ),
+            Http.layerMessageToolkit,
+            Http.toolkitRegistration(UserResponseRequestToolkit, userResponseHandlers).pipe(
+              Layer.provide(
+                Layer.mock(UserResponse.UserResponseRequestMcpService)({
+                  request: () =>
+                    reach("t3_request_user_response", {
+                      requestId: RuntimeRequestId.make("composition:ask"),
+                      status: "pending" as const,
+                      created: true,
+                    }),
+                }),
+              ),
+            ),
+            Http.toolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender).pipe(
+              Layer.provide(
+                Layer.mock(HtmlRender.HtmlRender)({
+                  publish: ({ title, height }) =>
+                    reach("html_render", { attachmentId: "composition-page", title, height }),
+                }),
+              ),
+            ),
+            Http.toolkitRegistration(PullRequestsToolkit, PullRequestsHandlers.layer).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.mock(ReviewGuides.PullRequestReviewGuideService)({}),
+                  Layer.mock(PullRequests.PullRequestService)({
+                    pollsChecks: () => false,
+                    addressedProject: (projectId) =>
+                      projects.getById(projectId).pipe(Effect.map(Option.getOrThrow), Effect.orDie),
+                  }),
+                  Layer.mock(PullRequestSync.PullRequestSyncReactor)({
+                    requestSync: () => Effect.void,
+                  }),
+                  Layer.mock(GitManager.GitManager)({}),
+                  Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
+                  Layer.mock(PullRequestWatches.PullRequestWatchService)({
+                    setWatching: ({ watching }) =>
+                      reach(watching ? "watch_pull_request" : "unwatch_pull_request", {
+                        host: "github.com",
+                        repository: "synthetic/repo",
+                        number: 7,
+                        url: "https://github.com/synthetic/repo/pull/7",
+                        watching,
+                        wasWatching: !watching,
+                      }),
+                  }),
+                ),
+              ),
+            ),
+            Http.toolkitRegistration(IssuesToolkit, IssuesHandlers.layer).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.mock(Issues.IssueService)({
+                    resolveUrl: () => Effect.succeed({ ...issue, writable: true }),
+                    linkMetadata: () =>
+                      Effect.succeed({
+                        displayKey: "#7",
+                        title: "Synthetic issue",
+                        url: "https://github.com/synthetic/repo/issues/7",
+                      }),
+                  }),
+                  Layer.mock(ThreadIssues.ThreadIssueService)({
+                    link: () => reach("link_issue", { alreadyLinked: false }),
+                  }),
+                ),
+              ),
+            ),
+          ).pipe(
+            Layer.provideMerge(Http.layerInProcessMcpServer),
+            Layer.provide(Layer.succeedContext(dependencies)),
+          );
+          const caller: Invocation.McpInvocationScope = {
+            ...scope,
+            capabilities: new Set(["orchestration", "pull-requests", "issues"]),
+          };
+          const pullRequest = { url: "https://github.com/synthetic/repo/pull/7" };
+
+          yield* Effect.gen(function* () {
+            const invoke = (name: string, args: Record<string, unknown>) =>
+              callJson(name, caller, args);
+            const allowed: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+              [
+                "t3_request_user_response",
+                { instruction: "Pick a color.", clientRequestId: "composition:ask" },
+              ],
+              [
+                "request_secret",
+                { label: "Token", reason: "Synthetic.", value: "synthetic", delivery: "file" },
+              ],
+              ["html_render", { html: "<!doctype html><p>Hi</p>", title: "Page", height: 200 }],
+              ["send_to_user", { message: "Hello." }],
+              ["link_pull_request", pullRequest],
+              ["watch_pull_request", pullRequest],
+              ["unwatch_pull_request", pullRequest],
+              ["link_issue", { url: "https://github.com/synthetic/repo/issues/7" }],
+              ["t3_thread_send", { threadId: peerId, message: "Hello, peer.", mode: "queue" }],
+            ];
+            for (const [name, args] of allowed) {
+              const result = yield* invoke(name, args);
+              assert.isUndefined(result.code, `${name} returned ${JSON.stringify(result)}`);
+            }
+            assert.deepEqual(yield* Ref.get(reached), [
+              "t3_request_user_response",
+              "request_secret",
+              "html_render",
+              "watch_pull_request",
+              "unwatch_pull_request",
+              "link_issue",
+            ]);
+            assert.lengthOf(
+              (yield* threads.getThreadProjection(callerId)).thread.pullRequests ?? [],
+              1,
+            );
+            const delivered = (yield* threads.getThreadProjection(peerId)).messages;
+            assert.lengthOf(delivered, 1);
+            assert.match(delivered[0]!.text, /Hello, peer\.$/);
+
+            // A child that would work in a folder this conversation shares still needs attachment.
+            const handoff = yield* policy.reserveHandoff({
+              threadId: callerId,
+              requestId: "composition:attach",
+              request: "{}",
+              commit: "synthetic",
+              baseRef: "main",
+              startedFromOrigin: false,
+            });
+            yield* policy.updateHandoff(handoff, { phase: "checkout_created", path: attaching });
+            const existing = (worktreePath: string) => ({
+              workspaceStrategy: { type: "existing_worktree" as const, worktreePath },
+            });
+            for (const shared of [
+              {},
+              { isolation: "shared" },
+              existing(cwd),
+              existing(main),
+              existing(attaching),
+              // This server cannot tell which folders are shared in another environment.
+              { ...existing(linked), target: { environmentId: "linked-synthetic" } },
+            ]) {
+              const refused = yield* invoke("delegate_task", {
+                task: "Read the source.",
+                mode: "async",
+                ...shared,
+              });
+              assert.equal(refused.code, "attach_required", JSON.stringify([shared, refused]));
+            }
+            assert.equal(
+              (yield* invoke("create_threads", { threads: [{ prompt: "Share my folder." }] })).code,
+              "attach_required",
+            );
+            assert.isEmpty((yield* threads.getThreadProjection(callerId)).subagents);
+
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`INSERT INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at)
+            VALUES(${f.parent.thread.projectId},'Delegation fixture',${cwd},'[]','2026-11-12T00:00:00Z','2026-11-12T00:00:00Z')`;
+            const child = yield* invoke("delegate_task", {
+              task: "Read the source.",
+              mode: "async",
+              clientRequestId: "composition:existing",
+              ...existing(linked),
+            });
+            assert.isString(child.taskId, JSON.stringify(child));
+            const childId = yield* decodeThreadId(child.childThreadId);
+            const childRun = (yield* threads.getThreadProjection(childId)).runs[0];
+            assert.deepEqual(childRun?.workspacePreparation, existing(linked).workspaceStrategy);
+            assert.equal((yield* policy.lookup(callerId))?.state, "conversation");
+          }).pipe(Effect.provide(Layer.merge(server, service)));
+        }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      { git },
+    );
+  },
 );
 
 it.effect("task_status exposes captured attempt provenance after the provider row changes", () =>
@@ -832,6 +1117,108 @@ it.effect(
 );
 
 it.effect(
+  "an owner-selected agent settle resolves as the owner's own, and every other agent settle does not",
+  () =>
+    scenario(
+      ({ cwd }) =>
+        Effect.gen(function* () {
+          yield* startParent(cwd);
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threads = yield* Threads.ThreadManagementService;
+          const origins = yield* SettlementOrigins.SettlementOrigins.pipe(
+            Effect.provide(SettlementOrigins.layer),
+          );
+          const createPeer = Effect.fnUntraced(function* (name: string) {
+            const threadId = ThreadId.make(`composition:owner-selected:${name}`);
+            yield* orchestrator.dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`create:${threadId}`),
+              createdBy: "user",
+              creationSource: "web",
+              threadId,
+              projectId: f.parent.thread.projectId,
+              title: name,
+              modelSelection: f.parent.thread.modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: cwd,
+            });
+            return threadId;
+          });
+          const originOf = Effect.fnUntraced(function* (threadId: ThreadId) {
+            const { settledAt } = (yield* threads.getThreadProjection(threadId)).thread;
+            assert.isNotNull(settledAt);
+            const { items } = yield* origins.resolve({
+              items: [{ threadId, settledAtMs: DateTime.toEpochMillis(settledAt!) }],
+            });
+            return items[0]?.origin;
+          });
+          const organize = (args: Record<string, unknown>) =>
+            callJson("t3_thread_organize", scope, args);
+          const server = Http.layerThreadToolkit.pipe(
+            Layer.provideMerge(Http.layerInProcessMcpServer),
+            Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
+            Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+          );
+
+          yield* Effect.gen(function* () {
+            const chosen = yield* createPeer("chosen");
+            assert.isNumber(
+              (yield* organize({ threadId: chosen, action: "settle", ownerSelected: true }))
+                .sequence,
+            );
+            assert.equal(yield* originOf(chosen), "client");
+
+            for (const [name, flag] of [
+              ["ordinary", {}],
+              ["declined", { ownerSelected: false }],
+            ] as const) {
+              const threadId = yield* createPeer(name);
+              yield* organize({ threadId, action: "settle", ...flag });
+              assert.equal(yield* originOf(threadId), "other");
+            }
+
+            // A rejected settle leaves the thread's next settlement unmarked.
+            const rejected = yield* createPeer("rejected");
+            yield* organize({ threadId: rejected, action: "archive" });
+            const refusal = yield* organize({
+              threadId: rejected,
+              action: "settle",
+              ownerSelected: true,
+            });
+            assert.isString(refusal.code);
+            yield* organize({ threadId: rejected, action: "unarchive" });
+            yield* organize({ threadId: rejected, action: "settle" });
+            assert.equal(yield* originOf(rejected), "other");
+
+            const callerId = scope.thread!.threadId;
+            for (const target of [{}, { threadId: callerId }]) {
+              const self = yield* organize({ ...target, action: "settle", ownerSelected: true });
+              assert.equal(self.code, "invalid_request");
+              assert.include(String(self.message), "calling thread");
+            }
+            const caller = (yield* threads.getThreadProjection(callerId)).thread;
+            assert.isNull(caller.selfSettlement ?? null);
+            assert.isNull(caller.settledAt);
+
+            const other = yield* createPeer("wrong-action");
+            for (const action of ["pin", "archive", "snooze"]) {
+              const wrong = yield* organize({ threadId: other, action, ownerSelected: true });
+              assert.equal(wrong.code, "invalid_request");
+              assert.include(String(wrong.message), "only to action settle");
+            }
+            const untouched = (yield* threads.getThreadProjection(other)).thread;
+            assert.isNull(untouched.pinnedAt ?? null);
+            assert.isNull(untouched.archivedAt);
+            assert.isNull(untouched.snoozedUntil ?? null);
+          }).pipe(Effect.provide(server));
+        }),
+      { isMcpCallerAttached: () => Effect.succeed(true) },
+    ),
+);
+
+it.effect(
   "registered t3_thread_organize, t3_thread_settle, and t3_thread_settlement_restore succeed for unattached conversation workspaces",
   () =>
     scenario(
@@ -909,7 +1296,7 @@ it.effect(
                       status: "running",
                       cwd: binding.path,
                       model: f.parent.thread.modelSelection.model,
-                      capabilities: CodexProviderCapabilitiesV2,
+                      capabilities: CodexProviderCapabilities,
                       createdAt: now,
                       updatedAt: now,
                       lastError: null,

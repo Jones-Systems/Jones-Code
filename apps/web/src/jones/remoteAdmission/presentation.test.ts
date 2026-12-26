@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import {
   admissionCategory,
   admissionTarget,

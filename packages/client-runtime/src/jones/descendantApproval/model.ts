@@ -2,16 +2,16 @@ import {
   AuthOrchestrationOperateScope,
   sessionGrantsScope,
   type AuthSessionState,
-  type EnvironmentId,
-  type RuntimeRequestId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
-import { Atom, type AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { EnvironmentPresentation } from "../../connection/presentation.ts";
 import type { EnvironmentThreadShell } from "../../state/models.ts";
 import type { EnvironmentShellState } from "../../state/shell.ts";
-import type { EnvironmentThreadStatus } from "../../state/threadState.ts";
+import type { EnvironmentThreadStatus, ThreadSyncError } from "../../state/threadState.ts";
 import type { PendingThreadRequests, ThreadPendingApproval } from "../../state/threadRequests.ts";
 
 export const DESCENDANT_APPROVAL_MESSAGES = {
@@ -65,7 +65,7 @@ export interface DescendantApprovalSources {
   ) => Atom.Atom<Pick<EnvironmentShellState, "status" | "error">>;
   readonly sessionStateAtom: (environmentId: EnvironmentId) => Atom.Atom<AuthSessionState | null>;
   readonly threadStatusAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadStatus>;
-  readonly threadErrorAtom: (ref: ScopedThreadRef) => Atom.Atom<string | null>;
+  readonly threadErrorAtom: (ref: ScopedThreadRef) => Atom.Atom<string | ThreadSyncError | null>;
   readonly pendingRequestsAtom: (
     ref: ScopedThreadRef,
   ) => Atom.Atom<Pick<PendingThreadRequests, "approvals"> | null>;

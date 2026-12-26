@@ -1,4 +1,5 @@
-import { TextGenerationError, type ModelSelection } from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as Effect from "effect/Effect";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 

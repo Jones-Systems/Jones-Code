@@ -1,10 +1,9 @@
+import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
-  type ChatAttachment,
-  type CommandId,
-  type ThreadId,
   WorktreeMcpHandoffResult,
   WorktreeMcpSetupScriptStatus,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/worktreeMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -142,6 +141,14 @@ export class ConversationWorkspaceError extends Schema.TaggedError<ConversationW
   }
 }
 const isConversationWorkspaceError = Schema.is(ConversationWorkspaceError);
+const worktreePath =
+  "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END";
+// Runs twice per launch on the only write connection. Repeating the exact
+// expression of orchestration_v2_projection_threads_worktree_lookup_idx answers
+// it from that index; any other form parses every thread's payload.
+export const registeredCheckoutsQuery = `SELECT DISTINCT ${worktreePath} AS root
+  FROM orchestration_v2_projection_threads
+  WHERE deleted_at IS NULL AND ${worktreePath} IS NOT NULL`;
 const decodeBindingOwner = Schema.decodeEffect(
   Schema.fromJsonString(Schema.Struct({ id: Schema.String, projectId: Schema.String })),
 );
@@ -198,13 +205,14 @@ export class HandoffBlocked extends Schema.TaggedError<
 >()("HandoffBlocked", {
   threadId: Schema.String,
   reason: Schema.Literals(["busy", "unavailable"]),
+  blocker: Schema.String,
 }) {
   override get message(): string {
     const reason =
       this.reason === "busy"
         ? "The provider reports running background work."
         : "The provider could not confirm whether background work has finished.";
-    return `Checkout preserved. Cannot attach thread ${this.threadId}. ${reason} Retry t3_worktree_handoff with the same clientRequestId and inputs once the session is idle.`;
+    return `Checkout preserved. Cannot attach thread ${this.threadId}. ${reason} ${this.blocker} Retry t3_worktree_handoff with the same clientRequestId and inputs once the session is idle.`;
   }
 }
 
@@ -348,9 +356,7 @@ const make = Effect.gen(function* () {
     const projectRoots = yield* sql<{
       root: string;
     }>`SELECT workspace_root AS root FROM projection_projects WHERE deleted_at IS NULL`;
-    const checkoutRoots = yield* sql<{
-      root: string | null;
-    }>`SELECT DISTINCT json_extract(payload_json, '$.worktreePath') AS root FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL`;
+    const checkoutRoots = yield* sql.unsafe<{ root: string }>(registeredCheckoutsQuery);
     const settings =
       settingsService._tag === "Some"
         ? yield* settingsService.value.getSettings
@@ -363,7 +369,7 @@ const make = Effect.gen(function* () {
     ];
     const registered = [
       ...projectRoots.map((row) => row.root),
-      ...checkoutRoots.flatMap((row) => (row.root === null ? [] : [row.root])),
+      ...checkoutRoots.map((row) => row.root),
     ];
     return { snapshot, excluded, registered };
   });

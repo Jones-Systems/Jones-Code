@@ -2,13 +2,13 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   ORCHESTRATION_V2_WS_METHODS,
-  ProviderDriverKind,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useEffect } from "react";
 // oxlint-disable-next-line t3code/require-disposable-render -- Boot subscriptions can hold async act open; _rootCleanup owns this synchronous mount and unmount.
 import { createRoot } from "react-dom/client";
@@ -253,7 +253,6 @@ it.each(explicitCases)(
         activePendingUserInput: null,
         localCheckoutBranchMismatch: null,
         gitStatusQuery: { refresh: vi.fn() },
-        nowMinute: "2026-11-02T20:00",
         composerRef,
         composerDraftTarget: target,
         sendInFlightRef: { current: false },

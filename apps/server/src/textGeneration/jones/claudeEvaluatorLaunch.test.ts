@@ -3,8 +3,8 @@ import { classifyClaudeEvaluatorLaunchArgs } from "./claudeEvaluatorLaunch.ts";
 
 describe("Claude evaluator launch arguments", () => {
   it("removes configured task tools, permissions, prompts, model overrides and UX flags", () => {
-    const launch = classifyClaudeEvaluatorLaunchArgs(
-      [
+    const launch = classifyClaudeEvaluatorLaunchArgs({
+      launchArgs: [
         "--chrome --no-chrome",
         '--mcp-config "first config.json" second.json --plugin-dir first second',
         "--agents '{\"reviewer\":{}}' --add-dir first second",
@@ -21,20 +21,23 @@ describe("Claude evaluator launch arguments", () => {
         "--model other-model --fallback-model another-model",
         "--setting-sources user,project,local",
       ].join(" "),
-    );
+    });
     expect(launch).toEqual({ qualified: true, args: ["--setting-sources", "user,project,local"] });
   });
 
   it.each(["", "--debug --chrome", "-p -d -v", "--tools='' --model=other"])(
     "qualifies an empty policy after stripping %j",
     (args) => {
-      expect(classifyClaudeEvaluatorLaunchArgs(args)).toEqual({ qualified: true, args: [] });
+      expect(classifyClaudeEvaluatorLaunchArgs({ launchArgs: args })).toEqual({
+        qualified: true,
+        args: [],
+      });
     },
   );
 
   it.each(["user", "project,local", ""])("preserves valid setting sources %j", (value) => {
     for (const args of [`--setting-sources=${value}`, `--setting-sources '${value}'`]) {
-      expect(classifyClaudeEvaluatorLaunchArgs(args)).toEqual({
+      expect(classifyClaudeEvaluatorLaunchArgs({ launchArgs: args })).toEqual({
         qualified: true,
         args: ["--setting-sources", value],
       });
@@ -57,7 +60,7 @@ describe("Claude evaluator launch arguments", () => {
     ["--agents", "--agents"],
     ["--tools", "--tools --chrome"],
   ])("fails closed on %s without exposing its value (%#)", (flag, args) => {
-    const launch = classifyClaudeEvaluatorLaunchArgs(args);
+    const launch = classifyClaudeEvaluatorLaunchArgs({ launchArgs: args });
     expect(launch.qualified).toBe(false);
     if (!launch.qualified) {
       expect(launch.detail).toContain(flag);
@@ -73,7 +76,7 @@ describe("Claude evaluator launch arguments", () => {
     '--setting-sources "user',
     "--setting-sources 'user",
   ])("fails closed on positional or malformed syntax %j", (args) => {
-    const launch = classifyClaudeEvaluatorLaunchArgs(args);
+    const launch = classifyClaudeEvaluatorLaunchArgs({ launchArgs: args });
     expect(launch.qualified).toBe(false);
     if (!launch.qualified) expect(launch.detail).not.toContain("private-");
   });

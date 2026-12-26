@@ -1,6 +1,6 @@
-import { OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 
 const decodeProjection = Schema.decodeUnknownSync(
   Schema.toCodecJson(OrchestrationV2ThreadProjection),
@@ -61,7 +61,7 @@ export function workModeFixture(): OrchestrationV2ThreadProjection {
         status: "ready",
         cwd: "/work-mode-fixture",
         model: "test-model",
-        capabilities: CodexProviderCapabilitiesV2,
+        capabilities: CodexProviderCapabilities,
         createdAt: at,
         updatedAt: at,
         lastError: null,

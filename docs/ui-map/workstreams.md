@@ -7,25 +7,31 @@ Completed and Abandoned groups appear under **Closed Workstreams**. The closed g
 In the shared web and desktop sidebar, drafts appear directly beneath the
 **Workstreams** header, followed by **Unassigned** and the named groups. Hiding
 named groups keeps drafts and Unassigned visible. Thread navigation shortcuts
-follow the displayed order.
+for previous and next thread follow the displayed order. The left color bar also
+toggles a named Workstream when the bar is visible and its toggle is enabled in
+**Settings → Jones Code → Appearance**. In the same page, **Thread environment
+badges** controls the icon, name, and fill for each environment.
 
-| Journey                                           | Surface                                                               | Coverage                                                              |
-| ------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Create, rename, lifecycle, reorder, delete        | Sidebar group menu; mobile group controls                             | Personal browser and mobile presentation/control tests                |
-| Reorder across the visible sidebar                | Drag a named Workstream header toward the top or bottom edge          | Browser test for edge scrolling and dropping on a revealed group      |
-| Change a Workstream color                         | Sidebar group menu; mobile group controls                             | Web browser tests for mouse, keyboard, and color readback             |
-| Start a thread in a Workstream                    | Right-click a named group or focus its header and press Shift+F10     | Group menu activation and draft seeding tests                         |
-| Set, change or clear a name icon                  | Inline toolbar form and **Change icon** submenu on web and desktop    | Ordered selection, wrapped titles and sync tests                      |
-| Assign, unassign, create and assign               | Thread picker, sidebar drag, mobile thread menu                       | Personal browser tests and shared controller command tests            |
-| Move a pinned thread                              | Drag a card or chat title into the sidebar                            | Card and external drop tests, including a concurrent unpin            |
-| Find a thread drop target                         | Collapsed tint; expanded ring and insertion gap                       | Drag browser tests, including the pinned external bridge              |
-| Open group options and choose status filters      | Header context menu and visible status filter controls                | Header geometry, menu hit-testing and status-filter browser tests     |
-| Expand, collapse, hide and filter all Workstreams | Sidebar Workstreams row above the named groups                        | Bulk-controls, status-filter and header browser tests                 |
-| Tune sidebar appearance                           | Settings → Jones Code → Appearance, plus the sidebar appearance panel | Appearance model, card, header, launcher and settings browser tests   |
-| Inspect roster totals                             | Bottom-right non-settled total; attention pills retain snooze rules   | Roster unit tests and filter/window/collapse browser coverage         |
-| Inspect connection availability                   | Jones Code settings; ordinary per-environment rows                    | Personal settings browser tests and mobile presentation tests         |
-| Observe changes on another client                 | Subscription to the thread’s environment                              | Shared controller tests; isolated two-client verification             |
-| Synchronize definitions between environments      | Writable client connected to both copies                              | Shared controller convergence tests; isolated two-server verification |
+| Journey                                                         | Surface                                                                    | Coverage                                                              |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Create, rename, lifecycle, reorder, delete                      | Sidebar group menu; mobile group controls                                  | Personal browser and mobile presentation/control tests                |
+| Reorder across the visible sidebar                              | Drag a named Workstream header toward the top or bottom edge               | Browser test for edge scrolling and dropping on a revealed group      |
+| Change a Workstream color                                       | Sidebar group menu; mobile group controls                                  | Web browser tests for mouse, keyboard, and color readback             |
+| Start a thread in a Workstream                                  | Right-click a named group or focus its header and press Shift+F10          | Group menu activation and draft seeding tests                         |
+| Set, change or clear a name icon                                | Inline toolbar form and **Change icon** submenu on web and desktop         | Ordered selection, wrapped titles and sync tests                      |
+| Assign, unassign, create and assign                             | Thread picker, sidebar drag, mobile thread menu                            | Personal browser tests and shared controller command tests            |
+| Move a pinned thread                                            | Drag a card or chat title into the sidebar                                 | Card and external drop tests, including a concurrent unpin            |
+| Pin a thread by dropping it                                     | Drag an unpinned card or chat title above or between a Workstream's pins   | Placement browser tests; below the last pin it joins unpinned         |
+| Restore a settled thread into a Workstream                      | Drag its title from the settled notification or chat header onto a group   | Placement and gutter browser tests, including a failed step           |
+| Find a thread drop target                                       | Collapsed tint; expanded ring and insertion gap                            | Drag browser tests, including the pinned external bridge              |
+| Open group options and choose status filters                    | Header context menu and visible status filter controls                     | Header geometry, menu hit-testing and status-filter browser tests     |
+| Expand, collapse, hide and filter all Workstreams               | Sidebar Workstreams row above the named groups                             | Bulk-controls, status-filter and header browser tests                 |
+| Tune sidebar appearance                                         | Settings → Jones Code → Appearance, plus the sidebar appearance panel      | Appearance model, card, header, launcher and settings browser tests   |
+| Switch, create and edit [profiles](../user/sidebar-profiles.md) | Circles above environment pills; item menus; New Workstream form; composer | Profile app browser tests and shared controller tests                 |
+| Inspect roster totals                                           | Bottom-right non-settled total; attention pills retain snooze rules        | Roster unit tests and filter/window/collapse browser coverage         |
+| Inspect connection availability                                 | Jones Code settings; ordinary per-environment rows                         | Personal settings browser tests and mobile presentation tests         |
+| Observe changes on another client                               | Subscription to the thread’s environment                                   | Shared controller tests; isolated two-client verification             |
+| Synchronize definitions between environments                    | Writable client connected to both copies                                   | Shared controller convergence tests; isolated two-server verification |
 
 Focused source coverage lives in [personalNative.browser.test.tsx](../../apps/web/src/jones/workstreams/personalNative.browser.test.tsx), [personalBulkControls.browser.test.tsx](../../apps/web/src/jones/workstreams/personalBulkControls.browser.test.tsx), [personalSettings.browser.test.tsx](../../apps/web/src/jones/workstreams/personalSettings.browser.test.tsx), [personalNotifications.test.ts](../../apps/web/src/jones/workstreams/personalNotifications.test.ts), [mobile controls](../../apps/mobile/src/features/workstreams/Controls.operations.test.tsx), [mobile presentation](../../apps/mobile/src/features/workstreams/personalPresentation.test.ts) and the shared controller’s adjacent tests. Source tests do not attest an installed client or a live cross-environment result.
 

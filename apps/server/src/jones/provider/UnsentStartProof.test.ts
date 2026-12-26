@@ -1,12 +1,9 @@
 import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  RunAttemptId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2Run,
-  type OrchestrationV2RunAttempt,
-} from "@t3tools/contracts";
+import { CommandId, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { makeUnreleasedStartProof, makeUnsentStartProof } from "./UnsentStartProof.ts";

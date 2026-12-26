@@ -58,6 +58,15 @@ it("rejects unknown and enabled OnlyLoadAppFromAsar fuse layouts", () => {
   expect(() => readPickerFuses(Buffer.alloc(100))).toThrow("Missing");
   expect(() => readPickerFuses(Buffer.concat([binary, binary]))).toThrow("ambiguous");
 });
+// The pins mean that version's app search order was reviewed; review it again before moving them.
+it("pins the picker to the Electron version the desktop app ships", async () => {
+  const read = (path: string) => NodeFSP.readFile(new URL(path, import.meta.url), "utf8");
+  const { electron } = JSON.parse(await read("../../../apps/desktop/package.json")).dependencies;
+  expect(await read("./packaged-picker-smoke.ts")).toContain(`electronVersion === "${electron}"`);
+  expect(await read("./packaged-picker-driver.mjs")).toContain(
+    `process.versions.electron !== "${electron}"`,
+  );
+});
 it("refuses unstable copied bundle paths without native execution", () => {
   requirePickerCopyPath("/private/var/folders/runner/picker/Applications/Jones.app");
   for (const value of [

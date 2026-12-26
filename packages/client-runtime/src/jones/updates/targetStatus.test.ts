@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import { jonesCheckOutcome, jonesTargetStatus } from "./targetStatus.ts";
 
@@ -176,6 +176,31 @@ it("removes both install paths only for already-running staged builds", () => {
     expect(status.actions.reasons).toContain(
       "The downloaded build is already running on this host. Nothing to install.",
     );
+  }
+});
+
+it("explains cancelled runs without hiding a newer check failure", () => {
+  const checkedAt = "2026-01-10T15:00:00Z";
+  for (const cancelledQualificationCount of [1, 39]) {
+    const observed = {
+      ...state,
+      checkClassification: {
+        checkedAt,
+        kind: "no-eligible-package-in-window" as const,
+        cancelledQualificationCount,
+      },
+    };
+    expect(jonesCheckOutcome(observed)?.text).toContain(
+      cancelledQualificationCount === 1
+        ? "1 qualification check was cancelled."
+        : "39 qualification checks were cancelled.",
+    );
+    expect(
+      jonesCheckOutcome({
+        ...observed,
+        lastCheck: { at: "2026-01-10T15:05:00Z", outcome: "failed", reason: "unavailable" },
+      })?.text,
+    ).not.toContain("cancelled");
   }
 });
 

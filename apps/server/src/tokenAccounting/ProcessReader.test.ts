@@ -5,7 +5,7 @@ import {
   TOKEN_ACCOUNTING_PROJECTION_SCHEMA,
   TOKEN_ACCOUNTING_REPORT_SCHEMA,
   type TokenAccountingReport,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/tokenAccounting";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";

@@ -2,7 +2,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
-  CodexSettings,
   MessageId,
   NodeId,
   ProjectId,
@@ -10,16 +9,19 @@ import {
   RunAttemptId,
   RunId,
   ThreadId,
-  type ModelSelection,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as CodexReplay from "effect-codex-app-server/replay";
-import type { ServerNotification__CodexErrorInfo } from "effect-codex-app-server/schema";
+import type { V2CodexErrorInfo } from "effect-codex-app-server/schema";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -30,27 +32,30 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 
 import packageJson from "../../../package.json" with { type: "json" };
-import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   makeCodexReplayClientFactory,
   makeReplayServerConfig,
-} from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+} from "../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import { migrationManifest, runMigrations } from "../../persistence/Migrations.ts";
 import migration from "../persistence/Migrations/129_JonesCodexFailover.ts";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
 import { materializeCodexReplayAppIdentity } from "../runtimeIdentity/CodexReplayIdentity.ts";
 import { codexCapacityRetryPolicy } from "../provider/codex/CodexCapacityContinuation.ts";
 import * as Evidence from "./CodexFailoverEvidence.ts";
+import { sampleUsageFor } from "../provider/codex/CodexSampleUsage.testkit.ts";
+import * as ServerSettings from "../../serverSettings.ts";
 
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 const CODEX_TEST_MODEL_SELECTION = {
-  instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
   model: "gpt-5.4",
 } satisfies ModelSelection;
-const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const CODEX_TEST_RUNTIME_POLICY = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: "/workspace",
@@ -67,7 +72,7 @@ function makeCodexTestAppThread(input: {
     id: input.threadId,
     projectId: ProjectId.make(`project-${input.threadId}`),
     title: "Codex continuation test",
-    providerInstanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+    providerInstanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
     modelSelection: CODEX_TEST_MODEL_SELECTION,
     runtimeMode: "full-access",
     interactionMode: "default",
@@ -96,7 +101,7 @@ function makeCodexTestTurnInput(input: {
   readonly now: DateTime.Utc;
   readonly attemptId: RunAttemptId;
   readonly text: string;
-}): ProviderAdapter.ProviderAdapterV2TurnInput {
+}): ProviderAdapter.ProviderAdapterTurnInput {
   return {
     appThread: makeCodexTestAppThread(input),
     threadId: input.threadId,
@@ -191,7 +196,7 @@ function codexReplayPreamble(input: {
       frame: {
         id: 3,
         method: "thread/start",
-        params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+        params: { config: CodexAdapter.CODEX_THREAD_CONFIG },
       },
     },
     {
@@ -315,10 +320,10 @@ function makeCodexReplayTranscript(input: {
 
 interface Scenario {
   readonly name: string;
-  readonly notification?: ServerNotification__CodexErrorInfo;
+  readonly notification?: V2CodexErrorInfo;
   readonly willRetry?: boolean;
   readonly replacementNotification?: boolean;
-  readonly completion?: ServerNotification__CodexErrorInfo;
+  readonly completion?: V2CodexErrorInfo;
   readonly replacementMessage?: boolean;
   readonly child?: boolean;
   readonly localFailure?: boolean;
@@ -333,7 +338,7 @@ const message = "Provider stopped this request.";
 const notification = (
   turnId: string,
   errorMessage: string,
-  info: ServerNotification__CodexErrorInfo | undefined,
+  info: V2CodexErrorInfo | undefined,
   willRetry = false,
 ): CodexReplay.CodexAppServerReplayEntry => ({
   type: "emit_inbound",
@@ -354,7 +359,7 @@ const notification = (
 const completion = (
   turnId: string,
   errorMessage: string,
-  info: ServerNotification__CodexErrorInfo | undefined,
+  info: V2CodexErrorInfo | undefined,
   status: "failed" | "completed" | "interrupted" = "failed",
 ): CodexReplay.CodexAppServerReplayEntry => ({
   type: "emit_inbound",
@@ -385,8 +390,8 @@ const openHarness = Effect.fn("CodexFailoverEvidence.adapter.openHarness")(funct
   );
   const transcript = makeCodexReplayTranscript({ scenario: "failover-evidence", entries });
   const recorded: Array<Evidence.CodexFailoverEvidenceInput> = [];
-  const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
-    instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+  const adapter = yield* CodexAdapter.makeCodexAdapter({
+    instanceId: CodexAdapterSupport.CODEX_DEFAULT_INSTANCE_ID,
     settings: DEFAULT_CODEX_SETTINGS,
     environment: {},
     clientFactory: makeCodexReplayClientFactory({ transcript }),
@@ -394,6 +399,7 @@ const openHarness = Effect.fn("CodexFailoverEvidence.adapter.openHarness")(funct
     fileSystem,
     idAllocator: yield* IdAllocator.IdAllocatorV2,
     serverConfig,
+    sampleUsage: yield* sampleUsageFor(serverConfig),
     ...(absentService
       ? {}
       : {
@@ -433,7 +439,7 @@ const openHarness = Effect.fn("CodexFailoverEvidence.adapter.openHarness")(funct
     VALUES (${turnInput.attemptId}, ${threadId}, ${turnInput.runId}, 1, ${turnInput.rootNodeId}, 'codex',
       ${providerThread.providerInstanceId}, ${providerThread.id}, 'running', '{}')`;
   const terminal = yield* Deferred.make<{
-    readonly event: Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>;
+    readonly event: Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>;
     readonly rows: ReadonlyArray<Record<string, unknown>>;
   }>();
   const retryReady = yield* Queue.unbounded<void>();
@@ -471,6 +477,7 @@ const dependencies = Layer.mergeAll(
   McpProviderSessions.layer,
   NodeServices.layer,
   ControlAdmission.layer,
+  ServerSettings.layerTest(),
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );
 const scenarios: ReadonlyArray<Scenario> = [
@@ -711,7 +718,7 @@ it.effect("the recorder blocks contrary HTTP info even when passed capacityExhau
         yield* recorder.record({
           ...harness.recorded[0]!,
           capacityExhausted: true,
-          rawErrorInfo: { [variant]: { httpStatusCode } } as ServerNotification__CodexErrorInfo,
+          rawErrorInfo: { [variant]: { httpStatusCode } } as V2CodexErrorInfo,
         });
       }
     }

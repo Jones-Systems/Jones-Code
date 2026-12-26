@@ -1,12 +1,9 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- a deterministic command identity also serves synchronous receipt lookup.
 import * as NodeCrypto from "node:crypto";
 
-import {
-  DispatcherSlotError,
-  DispatcherSlotState,
-  type OrchestrationV2DomainEvent,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DispatcherSlotError, DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { stableStringify } from "@t3tools/shared/relaySigning";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -31,11 +28,28 @@ export interface RotationCommitInput {
   readonly commandId: string;
   readonly request: DispatcherRequest;
   readonly expectedRevision: number;
+  readonly automaticPrecondition?: (
+    created: Extract<OrchestrationV2DomainEvent, { type: "thread.created" }>["payload"],
+  ) => Effect.Effect<boolean, DispatcherSlotError>;
+  /** Writes that must land with the new binding. */
+  readonly onCommit?: (
+    created: Extract<OrchestrationV2DomainEvent, { type: "thread.created" }>["payload"],
+    slotRevision: number,
+  ) => Effect.Effect<void, DispatcherSlotError>;
 }
 export const RotationCommit = Context.Reference<RotationCommitInput | undefined>(
   "t3/jones/dispatcher/slotStore/RotationCommit",
   { defaultValue: () => undefined },
 );
+
+/** Checks and records around a replacement, both run on the accepting writer. */
+export type GuardedReplacement = Required<
+  Pick<RotationCommitInput, "automaticPrecondition" | "onCommit">
+>;
+
+const isDispatcherSlotError = Schema.is(DispatcherSlotError);
+export const storageError = (cause: unknown) =>
+  isDispatcherSlotError(cause) ? cause : new DispatcherSlotError({ code: "storage_unavailable" });
 
 const ResultJson = Schema.fromJsonString(DispatcherSlotState);
 const decodeResult = Schema.decodeEffect(ResultJson);
@@ -128,6 +142,9 @@ export const commitRotation = Effect.fn("DispatcherSlotStore.commitRotation")(fu
   const slot = yield* readSlot();
   if (slot.revision !== input.expectedRevision)
     return yield* new DispatcherSlotError({ code: "revision_conflict" });
+  if (input.automaticPrecondition && !(yield* input.automaticPrecondition(created.payload)))
+    return yield* new DispatcherSlotError({ code: "thread_ineligible" });
+  const threadTitle = created.payload.title.trim();
   yield* writeSlot(input.request, {
     ...nextSlot(
       slot,
@@ -135,10 +152,12 @@ export const commitRotation = Effect.fn("DispatcherSlotStore.commitRotation")(fu
         threadId: created.threadId,
         threadCreatedAt: DateTime.formatIso(created.payload.createdAt),
         projectId: created.payload.projectId,
+        ...(threadTitle.length > 0 ? { threadTitle } : {}),
       },
       DateTime.formatIso(created.occurredAt),
     ),
     status: "ready",
     modelSummary: dispatcherModelSummary(created.payload.modelSelection),
   });
+  if (input.onCommit) yield* input.onCommit(created.payload, slot.revision + 1);
 });

@@ -1,9 +1,11 @@
+import type {
+  ProviderRuntimeEvidenceCapture,
+  RuntimeIdentityAttestation,
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import {
   type OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
-  type ProviderRuntimeEvidenceCapture,
-  type RuntimeIdentityAttestation,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

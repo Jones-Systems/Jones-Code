@@ -1,12 +1,12 @@
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DestructiveGuardHoldDecision,
   DestructiveGuardHoldItem,
   DestructiveGuardHoldOrigin,
   type DestructiveGuardHold,
   type DestructiveGuardHoldStatus,
-  EnvironmentId,
-  INGRESS_TRANSCRIPT_EXCERPT_MAX_LENGTH,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
+import { INGRESS_TRANSCRIPT_EXCERPT_MAX_LENGTH } from "@t3tools/contracts/jones/ingressProvenance";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";

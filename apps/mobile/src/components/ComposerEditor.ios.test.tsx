@@ -8,7 +8,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
-import { MessageId } from "@t3tools/contracts";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -311,7 +311,9 @@ it("does not flush past a paste whose event has not reached JS", async () => {
   native.pasteEventCount = paste.eventCount;
   const caretMove = pend("Before pasted");
 
-  await act(async () => screen.editor.current!.flushPendingInput());
+  await act(async () => {
+    expect(await screen.editor.current!.flushPendingInput()).toBe(false);
+  });
   expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("Before");
 
   await act(async () => native.deliver!(paste));
@@ -359,4 +361,33 @@ it("keeps the staged text until commit and drops stale Android events", async ()
   expect(native.text).toBe("");
   await act(async () => emit("next"));
   expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("next");
+});
+
+it("holds submission when a native paste has not reached the draft", async () => {
+  await using screen = await renderFlushableComposer();
+  await act(async () => emit("draft"));
+  native.pasteEventCount = pend("draft").eventCount;
+  await act(async () => {
+    expect(await screen.editor.current!.flushPendingInput()).toBe(false);
+  });
+  await act(async () => emit("draft with context"));
+  await act(async () => {
+    expect(await screen.editor.current!.flushPendingInput()).toBe(true);
+  });
+  expect(getComposerDraftSnapshot(DRAFT_KEY).text).toBe("draft with context");
+  await act(async () => clearComposerDraftContent(DRAFT_KEY));
+});
+
+it("retains a sent draft's reset generation while its composer is off screen", async () => {
+  let generation: number;
+  {
+    await using _screen = await renderFlushableComposer();
+    await act(async () => clearComposerDraftContent(DRAFT_KEY));
+    generation = native.resetGeneration;
+    expect(generation).toBeGreaterThan(0);
+  }
+  await using _screen = await renderFlushableComposer();
+  expect(native.resetGeneration).toBe(generation);
+  await act(async () => clearComposerDraftContent(DRAFT_KEY));
+  expect(native.resetGeneration).toBeGreaterThan(generation);
 });

@@ -1,5 +1,5 @@
 /**
- * SOURCE candidate: prepared Node 26.12.1; explicit --live --operator /absolute/private/operator-bindings.json.
+ * SOURCE candidate: prepared Node 26.15.1; explicit --live --operator /absolute/private/operator-bindings.json.
  * Requires qualified exported source, fresh admission, native consent and a unique 0700 root containing only provider-home.
  * Preparation owns account access; driver reads no credentials/native profile content; fleet nativeBinding history/cache stays externally owned (only public launcher/release/executable bytes verified).
  * Record actual host; laptop evidence cannot qualify Mini. Mini approval: V3 403a9344c2f86b3a822505b115778b9e311536ec.
@@ -1305,7 +1305,7 @@ async function qualify(v) {
 
   try {
     if (
-      process.versions.node !== "26.12.1" ||
+      process.versions.node !== "26.15.1" ||
       NodeProcess.platform !== "darwin" ||
       NodeProcess.arch !== "arm64"
     )

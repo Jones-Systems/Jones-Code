@@ -124,9 +124,16 @@ export function useInlineRightPanelWorkspaceInset(
 
     const measure = () => {
       const rect = host.getBoundingClientRect();
-      // Collapsed panels (width: 0px still has a 1px border-l, so check clientWidth), display:none
-      // ancestors, or panels flush with the left edge (no sibling main panel) contribute no inset.
-      if (host.clientWidth <= 0 || rect.height <= 0 || rect.left <= 0) {
+      // Collapsed panels, display:none ancestors, or panels flush with the left edge (no sibling
+      // main panel) contribute no inset. A collapsed panel is 0px wide but keeps its 1px border-l,
+      // so subtract the borders from the box already measured: the panel's own sizing avoids
+      // clientWidth reads, and under half a pixel matches clientWidth's rounding to 0.
+      const style = window.getComputedStyle(host);
+      const innerWidth =
+        rect.width -
+        (Number.parseFloat(style.borderLeftWidth) || 0) -
+        (Number.parseFloat(style.borderRightWidth) || 0);
+      if (innerWidth < 0.5 || rect.height <= 0 || rect.left <= 0) {
         setMainWorkspaceInsetsByKey(owner, null);
         return;
       }

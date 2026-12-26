@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Exact disposable Git fixtures exercise qualification and preservation without live application state.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import * as NodeModule from "node:module";
@@ -10,7 +11,7 @@ import * as NodeChildProcess from "node:child_process";
 import { incarnation } from "./OutputAttestation.ts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, UnknownError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import { command, completeConsumers } from "./Conformance.testkit.ts";
 import { nativePlatform } from "./Filesystem.ts";
 import { layer } from "./Receipts.ts";
@@ -26,12 +27,9 @@ async function fixture(
   run: (f: { repo: string; worktree: string; input: QualificationInput }) => Promise<void>,
   backend: "files" | "reftable" = "files",
 ) {
-  const parent = NodePath.resolve(
-    import.meta.dirname,
-    "../../../../../node_modules/.cache/jones/qualification-tests",
+  const base = await NodeFSP.realpath(
+    await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-qualification-tests-")),
   );
-  await NodeFSP.mkdir(parent, { recursive: true });
-  const base = await NodeFSP.mkdtemp(NodePath.join(parent, "case-"));
   try {
     const repo = NodePath.join(base, "repo"),
       worktree = NodePath.join(base, "checkout");
@@ -87,7 +85,7 @@ async function retireAndVerify(
         Effect.tryPromise({
           try: async () =>
             db.prepare(parts.join("?")).all(...(values as (string | number | null)[])),
-          catch: (cause) => new SqlError({ reason: new UnknownError({ cause }) }),
+          catch: (cause) => new SqlError.SqlError({ reason: new SqlError.UnknownError({ cause }) }),
         }),
       {
         withTransaction: <A, E, R>(body: Effect.Effect<A, E, R>) =>
@@ -278,10 +276,27 @@ export const qualificationCases: Record<string, () => Promise<void>> = {
             .map((tip) => `${original} ${tip} Fixture <fixture@example.invalid> 1 +0000\tfixture\n`)
             .join(""),
         );
-        const candidate = await qualify(input);
-        NodeAssert.equal(candidate.outcome, "hold");
-        NodeAssert.ok(candidate.reasons.includes("orphan_commits_bound"));
-        NodeAssert.equal(candidate.preservationTips?.length, 51);
+        const batch = NodeTest.mock.method(
+          NodeModule.createRequire(import.meta.url)(
+            "node:child_process",
+          ) as typeof import("node:child_process"),
+          "execFile",
+        );
+        NodeModule.syncBuiltinESMExports();
+        try {
+          const candidate = await qualify(input);
+          NodeAssert.equal(candidate.outcome, "hold");
+          NodeAssert.ok(candidate.reasons.includes("orphan_commits_bound"));
+          NodeAssert.equal(candidate.preservationTips?.length, 51);
+          const walks = batch.mock.calls.filter(
+            ({ arguments: [, args] }) =>
+              Array.isArray(args) && (args.includes("--contains") || args.includes("name-rev")),
+          );
+          NodeAssert.equal(walks.length, 2);
+        } finally {
+          batch.mock.restore();
+          NodeModule.syncBuiltinESMExports();
+        }
       }),
   "candidate reflog-only orphan survives branch switch and changes the proposal fingerprint": () =>
     fixture(async ({ worktree, input }) => {
@@ -331,6 +346,76 @@ export const qualificationCases: Record<string, () => Promise<void>> = {
       NodeAssert.equal(proposal.outcome, "retirable");
       NodeAssert.deepEqual([...proposal.preservationTips!].sort(), [orphan, head].sort());
       await retireAndVerify(repo, worktree, input, [orphan, head]);
+    }),
+  "commits only a turn checkpoint still names receive recovery refs": () =>
+    fixture(async ({ repo, worktree, input }) => {
+      const heads: string[] = [];
+      // A checkpoint is a commit whose first parent is HEAD. Its ref goes with the thread.
+      const checkpoint = async (turn: number) => {
+        const commit = await command(worktree, [
+          "commit-tree",
+          "HEAD^{tree}",
+          "-p",
+          "HEAD",
+          "-m",
+          "checkpoint",
+        ]);
+        await command(worktree, [
+          "update-ref",
+          `refs/t3/orchestration-v2/checkpoints/c2NvcGU/${turn}`,
+          commit,
+        ]);
+        heads.push(await command(worktree, ["rev-parse", "HEAD"]));
+      };
+      await command(worktree, ["commit", "--allow-empty", "-m", "rewritten away"]);
+      await checkpoint(1);
+      await command(worktree, ["reset", "--hard", "HEAD~1"]);
+      await command(worktree, ["checkout", "--detach"]);
+      await command(worktree, ["commit", "--allow-empty", "-m", "detached work"]);
+      await checkpoint(2);
+      const proposal = await qualify(input);
+      NodeAssert.equal(proposal.level, "branch-retained");
+      await retireAndVerify(repo, worktree, input, heads);
+    }),
+  "a repository inside a tracked folder holds the checkout": () =>
+    fixture(async ({ worktree, input }) => {
+      const nested = NodePath.join(worktree, "src");
+      await NodeFSP.mkdir(nested);
+      await NodeFSP.writeFile(NodePath.join(nested, "file"), "tracked\n");
+      await command(worktree, ["add", "."]);
+      await command(worktree, ["commit", "-m", "tracked folder"]);
+      await command(nested, ["init", "-b", "inner"]);
+      await command(nested, ["commit", "--allow-empty", "-m", "only copy"]);
+      // Git status of the checkout names nothing here.
+      NodeAssert.equal(await command(worktree, ["status", "--porcelain", "-uall"]), "");
+      const held = await qualify(input);
+      NodeAssert.equal(held.outcome, "hold", JSON.stringify(held));
+      NodeAssert.ok(held.reasons.includes("nested_repository"));
+    }),
+  "a tracked directory replaced by a file stays eligible for preservation": () =>
+    fixture(async ({ worktree, input }) => {
+      const folder = NodePath.join(worktree, "src");
+      await NodeFSP.mkdir(folder);
+      await NodeFSP.writeFile(NodePath.join(folder, "tracked"), "original\n");
+      await command(worktree, ["add", "."]);
+      await command(worktree, ["commit", "-m", "tracked folder"]);
+      await NodeFSP.rm(folder, { recursive: true });
+      await NodeFSP.writeFile(folder, "replacement\n");
+      const result = await qualify(input);
+      NodeAssert.equal(result.recoverability?.verdict, "retirable_after_preserve");
+      NodeAssert.deepEqual(result.preservePlan?.selected, ["src"]);
+    }),
+  "qualification holds when one of several candidate reflog commits is missing": () =>
+    fixture(async ({ worktree, input }) => {
+      const head = await command(worktree, ["rev-parse", "HEAD"]);
+      const orphan = await command(worktree, ["commit-tree", "HEAD^{tree}", "-m", "orphan"]);
+      const missing = "a".repeat(head.length);
+      await NodeFSP.appendFile(
+        NodePath.join(input.expected.git_dir, "logs/HEAD"),
+        `${missing} ${orphan} Fixture <fixture@example.invalid> 1 +0000\tfixture\n`,
+      );
+      const result = await qualify(input);
+      NodeAssert.equal(result.outcome, "unknown");
     }),
   "candidate reflog injected read failures retain bounded sanitized diagnostics": () =>
     fixture(async ({ input }) => {
@@ -489,6 +574,17 @@ export const recoverabilityCases: Record<string, () => Promise<void>> = {
       NodeAssert.deepEqual(renamed.preservePlan?.selected, ["renamed"]);
       NodeAssert.deepEqual(renamed.preservePlan?.deletions, ["tracked"]);
       NodeAssert.equal(renamed.recoverability?.verdict, "retirable_after_preserve");
+    }),
+  "a staged version that the working file no longer holds is not preservable": () =>
+    fixture(async ({ worktree, input }) => {
+      const path = NodePath.join(worktree, "tracked");
+      await NodeFSP.writeFile(path, "staged only\n");
+      await command(worktree, ["add", "tracked"]);
+      await NodeFSP.writeFile(path, "later edit\n");
+      const edited = await qualify(input);
+      NodeAssert.equal(edited.recoverability?.verdict, "held", JSON.stringify(edited));
+      await NodeFSP.unlink(path);
+      NodeAssert.equal((await qualify(input)).recoverability?.verdict, "held");
     }),
   "untracked files are preservable, and an unreadable sensitive file is excluded without being opened":
     () =>

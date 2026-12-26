@@ -18,7 +18,10 @@ import type { SidebarThreadSummary } from "../../types";
 import type { ThreadStatusFilter } from "../threadStatusFilter/model";
 import { useThreadStatusSelection } from "../threadStatusFilter/useThreadStatusFilter";
 
-export type PersonalStatusFilter = ThreadStatusFilter | "hide-input" | "hide-done";
+type GroupStatusFilter = Exclude<ThreadStatusFilter, "recent">;
+
+/** A filter a Workstream can hold. Recent replaces the whole sidebar, so no group stores it. */
+export type PersonalStatusFilter = GroupStatusFilter | "hide-input" | "hide-done";
 
 /**
  * A stored choice carries a revision so the shared "Workstreams" pill and each
@@ -128,6 +131,26 @@ export function setSharedPersonalStatusFilter(
   );
 }
 
+/** Switches the sidebar to its Recent view from a Workstream pill's triple-click. */
+export interface PersonalRecentAction {
+  /** Reads the stored choice before a click sequence changes it; call the result to put it back. */
+  readonly capture: () => () => void;
+  readonly show: () => void;
+}
+
+/** `id: null` captures the choice shared by every named group. */
+export function personalRecentAction(id: string | null, show: () => void): PersonalRecentAction {
+  return {
+    capture: () => {
+      const choice = id === null ? readSharedPersonalStatusChoice() : readPersonalStatusChoice(id);
+      const key = id === null ? personalSharedStatusFilterKey : personalStatusFilterKey(id);
+      // The exact revision comes back too, so groups keep their own newer choices.
+      return () => writeLocalStorageValue(key, choice, null, StoredChoiceSchema);
+    },
+    show,
+  };
+}
+
 type FilterUpdate =
   | PersonalStatusFilter
   | null
@@ -182,7 +205,7 @@ function usePersonalStatusFilters(state: PersonalWorkstreamsState) {
   );
 }
 
-type LocalStatusSelections<T> = Readonly<Record<ThreadStatusFilter, readonly T[]>>;
+type LocalStatusSelections<T> = Readonly<Record<GroupStatusFilter, readonly T[]>>;
 
 export function selectPersonalStatusThreads<T extends PersonalThreadRef>(
   scopedThreads: readonly T[],
@@ -212,6 +235,8 @@ export function selectPersonalStatusThreads<T extends PersonalThreadRef>(
   });
 }
 
+const NO_PERSONAL_THREADS: readonly SidebarThreadSummary[] = [];
+
 export function usePersonalStatusSelection(
   scopedThreads: readonly SidebarThreadSummary[],
   controllerState: PersonalWorkstreamsState,
@@ -220,24 +245,37 @@ export function usePersonalStatusSelection(
   activeThreadKey: string | null = null,
 ): readonly SidebarThreadSummary[] {
   const filters = usePersonalStatusFilters(controllerState);
-  const { workstreamIdByThreadKey } = groupPersonalThreads(controllerState, scopedThreads);
+  let hasAnyActiveFilter = false;
+  for (const filter of filters.values()) {
+    if (filter !== null) {
+      hasAnyActiveFilter = true;
+      break;
+    }
+  }
+  const workstreamIdByThreadKey = hasAnyActiveFilter
+    ? groupPersonalThreads(controllerState, scopedThreads).workstreamIdByThreadKey
+    : null;
   const filterFor = (thread: SidebarThreadSummary) => {
-    const id = workstreamIdByThreadKey.get(personalThreadKey(thread));
+    const id = workstreamIdByThreadKey?.get(personalThreadKey(thread));
     return id === undefined ? null : (filters.get(id) ?? null);
   };
-  const candidates = (filter: PersonalStatusFilter, inverse?: PersonalStatusFilter) =>
-    scopedThreads.filter((thread) => {
+  const candidates = (filter: PersonalStatusFilter, inverse?: PersonalStatusFilter) => {
+    if (!hasAnyActiveFilter) return NO_PERSONAL_THREADS;
+    return scopedThreads.filter((thread) => {
       const selected = filterFor(thread);
       return selected === filter || (inverse !== undefined && selected === inverse);
     });
-  const retainedKey = (filter: PersonalStatusFilter) =>
-    scopedThreads.some(
+  };
+  const retainedKey = (filter: PersonalStatusFilter) => {
+    if (!hasAnyActiveFilter || activeThreadKey === null) return null;
+    return scopedThreads.some(
       (thread) =>
         scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)) === activeThreadKey &&
         filterFor(thread) === filter,
     )
       ? activeThreadKey
       : null;
+  };
   // Scope each fixed hook to its consumers so changing a local filter resets route retention.
   const all = useThreadStatusSelection(candidates("all"), "all", "current", now).threads;
   const working = useThreadStatusSelection(
@@ -267,6 +305,7 @@ export function usePersonalStatusSelection(
     now,
   ).threads;
   const pinned = useThreadStatusSelection(candidates("pinned"), "pinned", "current", now).threads;
+  if (!hasAnyActiveFilter) return globalVisibleThreads;
   return selectPersonalStatusThreads(
     scopedThreads,
     controllerState,

@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { EnvironmentId, type VoiceReviewDraft } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { VoiceReviewDraft } from "@t3tools/contracts/voiceReview";
 import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
 import type { PersonalEnvironmentState } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -1066,5 +1067,48 @@ describe("Pending inline composition", () => {
     await expect
       .element(screen.getByText("2 prompts could not be read and are not shown."))
       .toBeVisible();
+  });
+
+  it("runs no 1s interval while hidden on Queued yet withdraws captured text promptly at expiry", async () => {
+    using _fixture = setupVoiceFixture();
+    using _timers = fakeTimers();
+    const secret = "Expiring secret while viewing Queued";
+    const expiring = {
+      ...draft,
+      text: secret,
+      expires_at: new Date(Date.parse(draft.server_now) + 5_000).toISOString(),
+    };
+    voice.list
+      .mockResolvedValueOnce({ drafts: [expiring] })
+      .mockRejectedValue(new Error("offline"));
+    const intervalSpy = vi.spyOn(window, "setInterval");
+    try {
+      const renderPane = (pane: "pending" | "queued") => (
+        <EnvironmentVoiceReview
+          environmentId={environmentId}
+          pane={pane}
+          linkedKey={`voice:${expiring.id}`}
+        />
+      );
+      await using screen = await render(renderPane("queued"), { router: false });
+      const oneSecondIntervals = () =>
+        intervalSpy.mock.calls.filter(([, delay]) => delay === 1000).length;
+      expect(oneSecondIntervals()).toBe(0);
+      expect(screen.container.textContent).toContain(secret);
+
+      // Even while hidden on Queued, the exact retention deadline timer withdraws the secret.
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(oneSecondIntervals()).toBe(0);
+      expect(screen.container.textContent).not.toContain(secret);
+      for (const field of screen.container.querySelectorAll("textarea")) {
+        expect(field.value).not.toContain(secret);
+      }
+
+      // Switching to Pending with an active held countdown starts the leaf 1s ticker; switching back stops it.
+      await act(() => screen.rerender(renderPane("pending")));
+      expect(oneSecondIntervals()).toBe(1);
+    } finally {
+      intervalSpy.mockRestore();
+    }
   });
 });

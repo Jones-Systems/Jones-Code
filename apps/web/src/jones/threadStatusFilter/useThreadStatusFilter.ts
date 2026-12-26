@@ -1,10 +1,12 @@
 import * as Schema from "effect/Schema";
 import { useClientSettings } from "../../hooks/useSettings";
-import { useNowSecond } from "../../hooks/useNowSecond";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { minuteTick, secondTick } from "@t3tools/client-runtime/clock";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadLastVisitedAt } from "../../components/Sidebar.logic";
+import { useOwnerWindow } from "../../lib/ownerWindow";
+import { visibleClock } from "../../lib/visibleClock";
 import type { SidebarThreadSummary } from "../../types";
 import { useUiStateStore } from "../../uiStateStore";
 import {
@@ -24,6 +26,7 @@ const ThreadStatusFilterSchema = Schema.Literals([
   "done",
   "hide-working",
   "pinned",
+  "recent",
 ]);
 const decodeThreadStatusFilter = Schema.decodeUnknownSync(
   Schema.fromJsonString(ThreadStatusFilterSchema),
@@ -87,7 +90,8 @@ export function useThreadStatusFilter(
   };
   const cycleStatusFilter = () => setStatusFilter(nextThreadStatusFilter);
   const hideWorkingThreads = () => setStatusFilter("hide-working");
-  const filterPinnedThreads = () => setStatusFilter("pinned");
+  const showRecentThreads = () => setStatusFilter("recent");
+  const showAllThreads = () => setStatusFilter("all");
   const selection = useThreadStatusSelection(
     scopedThreads,
     statusFilter,
@@ -99,9 +103,51 @@ export function useThreadStatusFilter(
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
-    filterPinnedThreads,
+    showRecentThreads,
+    showAllThreads,
     ...selection,
   };
+}
+
+const noopSubscribe = () => () => {};
+const zeroSnapshot = () => 0;
+const emptyMinuteSnapshot = () => "";
+
+function useNowMinuteWhen(enabled: boolean): string | null {
+  const value = useSyncExternalStore(
+    enabled ? minuteTick.subscribe : noopSubscribe,
+    enabled ? minuteTick.getSnapshot : emptyMinuteSnapshot,
+    enabled ? minuteTick.getSnapshot : emptyMinuteSnapshot,
+  );
+  return enabled ? value : null;
+}
+
+/** When the last of these threads woke. Checked every second, but renders only for a new wake. */
+function useLastSnoozeWake(threads: ReadonlyArray<SidebarThreadSummary>): number {
+  const ownerWindow = useOwnerWindow();
+  const wakeTimes: number[] = [];
+  for (const thread of threads) {
+    if (thread.snoozedUntil == null) continue;
+    const wakeAt = Date.parse(thread.snoozedUntil);
+    if (!Number.isNaN(wakeAt)) wakeTimes.push(wakeAt);
+  }
+  const clock = wakeTimes.length > 0 ? visibleClock(secondTick, ownerWindow) : null;
+  const getSnapshot =
+    clock === null
+      ? zeroSnapshot
+      : () => {
+          const now = clock.getSnapshot();
+          let last = 0;
+          for (const wakeAt of wakeTimes) {
+            if (wakeAt <= now && wakeAt > last) last = wakeAt;
+          }
+          return last;
+        };
+  return useSyncExternalStore(
+    clock === null ? noopSubscribe : clock.subscribe,
+    getSnapshot,
+    getSnapshot,
+  );
 }
 
 export function useThreadStatusSelection(
@@ -125,7 +171,9 @@ export function useThreadStatusSelection(
     threadActivityWindowAmount: amount,
     threadActivityWindowUnit: unit,
   };
-  const currentTimeMs = useNowSecond();
+  const nowMinute = useNowMinuteWhen(scopedThreads.length > 0);
+  const nowMinuteMs = nowMinute === null ? 0 : Date.parse(`${nowMinute}:00.000Z`);
+  const currentTimeMs = Math.max(nowMinuteMs, useLastSnoozeWake(scopedThreads));
   const suppliedNow = Date.parse(now ?? "");
   const observedNowMs = suppliedNow > currentTimeMs ? suppliedNow : currentTimeMs;
   const windowIdentity = `${activityWindow.threadActivityWindowEnabled}:${activityWindow.threadActivityWindowAmount}:${activityWindow.threadActivityWindowUnit}`;
@@ -165,7 +213,8 @@ export function useThreadStatusSelection(
       thread.settledOverride !== "settled" &&
       !effectiveSnoozed(thread, { now: observedNow });
     const result = selectThreadStatus(topLevelThreads, statusFilter, classify, isPinned);
-    if (statusFilter === "all") return { ...result, threads: scopedThreads };
+    if (statusFilter === "all" || statusFilter === "recent")
+      return { ...result, threads: scopedThreads };
     return statusFilter === "hide-working"
       ? {
           counts: result.counts,

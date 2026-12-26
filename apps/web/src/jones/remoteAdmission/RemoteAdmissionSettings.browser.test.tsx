@@ -2,14 +2,14 @@
 import { act, render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
-import {
-  EnvironmentId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ModelSelection,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import * as Atom from "effect/reactivity/Atom";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import type { ReviewClient } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
+import { installReviewClient } from "./reviewRuntime";
 import { admissionSnapshot } from "./testFixtures";
 import { RemoteAdmissionSettings } from "./RemoteAdmissionSettings";
 import { TooltipProvider } from "../../components/ui/tooltip";
@@ -19,7 +19,7 @@ const request = vi.hoisted(() => vi.fn());
 vi.mock("./runtime", () => ({ remoteAdmissionRequest: request }));
 vi.mock("../../state/environments", () => ({
   useEnvironmentProviders: () => new Map([[environmentId, providers]]),
-  useEnvironment: () => ({ label: "Synthetic receiver", connection: { phase: "connected" } }),
+  useEnvironment: () => ({ label: "Synthetic receiver", connection: { phase: connectionPhase } }),
   useEnvironmentIds: () => [],
   useEnvironments: () => ({ environments: [], isReady: true }),
 }));
@@ -27,6 +27,11 @@ vi.mock("./useEvaluatorProviders", () => ({
   useEvaluatorProviders: () => (providerDataKnown ? providers : null),
 }));
 vi.mock("../../components/settings/settingsLayout", () => import("./settingsLayoutTestStub"));
+// Only this fixture plays the computer the app runs on; the rest are other receivers.
+vi.mock("../../state/primaryEnvironment", async (original) => ({
+  ...(await original<typeof import("../../state/primaryEnvironment")>()),
+  localEnvironmentIdAtom: Atom.make("settings-this-computer"),
+}));
 vi.mock("../../state/server", () => ({ EMPTY_SERVER_PROVIDERS: [] }));
 vi.mock("../../hooks/useSettings", () => ({
   useEnvironmentSettings: () => ({
@@ -91,6 +96,7 @@ vi.mock("../../components/chat/TraitsPicker", () => ({
 
 const instanceId = ProviderInstanceId.make("synthetic-codex");
 let environmentId: EnvironmentId;
+let connectionPhase: "connected" | "reconnecting";
 let providerDataKnown: boolean;
 let providers: readonly ServerProvider[];
 const provider: ServerProvider = {
@@ -120,6 +126,7 @@ const selection: ModelSelection = {
 };
 function setup(name: string) {
   environmentId = EnvironmentId.make(name);
+  connectionPhase = "connected";
   providerDataKnown = true;
   const { supportsRemoteRequestEvaluation: _supports, ...olderProvider } = provider;
   providers = [
@@ -168,6 +175,8 @@ const button = (container: HTMLElement, text: string) =>
   [...container.querySelectorAll("button")].find(
     (entry) => entry.textContent === text || entry.getAttribute("aria-label") === text,
   )!;
+const badge = (container: HTMLElement) =>
+  container.querySelector('[data-slot="badge"]')?.textContent;
 const saveButton = (container: HTMLElement) =>
   [...container.querySelectorAll("button")].find((entry) => entry.textContent === "Save model");
 const effort = (container: HTMLElement) =>
@@ -182,7 +191,7 @@ const mediumSelection: ModelSelection = {
 
 it("saves the complete exact Codex account selection and keeps request articles and decisions out of Settings", async () => {
   using _fixture = setup("settings-exact");
-  await using screen = await render(<RemoteAdmissionSettings environmentId={environmentId} />);
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
   expect(screen.container.textContent).toContain(
     "Screens incoming tasks on Synthetic receiver before they start",
   );
@@ -215,7 +224,7 @@ it("offers Save for an unsaved default selection", async () => {
     ...fixture.snapshot,
     policy: { ...fixture.snapshot.policy, enabled: false, modelSelection: null },
   });
-  await using screen = await render(<RemoteAdmissionSettings environmentId={environmentId} />);
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
   await act(async () => button(screen.container, "Save model").click());
   expect(request).toHaveBeenCalledWith(environmentId, {
     action: "policy",
@@ -239,7 +248,7 @@ it("shows a saved unavailable selection without replacing it or permitting Save"
       },
     },
   });
-  await using screen = await render(<RemoteAdmissionSettings environmentId={environmentId} />);
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
   expect(screen.container.textContent).toContain("retired-model (Unavailable)");
   expect(screen.container.textContent).toContain("missing-account / retired-model is unavailable");
   expect(saveButton(screen.container)).toBeUndefined();
@@ -252,7 +261,7 @@ it("shows a saved unavailable selection without replacing it or permitting Save"
 
 it("keeps a safe load error and unsaved effort, disables writes, then recovers without hidden or overlapping polls", async () => {
   using fixture = setup("settings-recovery");
-  await using screen = await render(<RemoteAdmissionSettings environmentId={environmentId} />);
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
   await act(async () => effort(screen.container).click());
   fixture.visibility.mockReturnValue("hidden");
   await fixture.poll();
@@ -293,37 +302,28 @@ it("keeps a safe load error and unsaved effort, disables writes, then recovers w
   });
 });
 
-it.each([
-  [403, "Owner access is unavailable"],
-  [404, "unsupported on Synthetic receiver"],
-])(
-  "pauses polling after HTTP %s and recovers only after explicit Refresh",
-  async (status, message) => {
+it.each([403, 404])(
+  "pauses polling after HTTP %s, claims neither On nor Off, and recovers only after explicit Refresh",
+  async (status) => {
     using fixture = setup(`settings-terminal-${status}`);
-    providers = [];
     request.mockRejectedValue({
       _tag: "RemoteEnvironmentAuthUndeclaredStatusError",
       status,
       message: "private synthetic-detail",
     });
-    await using screen = await render(<RemoteAdmissionSettings environmentId={environmentId} />);
-    expect(screen.container.textContent).toContain(message);
-    expect(screen.container.textContent).toContain("Unknown");
-    expect(screen.container.textContent).not.toContain("No supported providers");
+    await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
+    expect(screen.container.textContent).toContain(
+      "Synthetic receiver didn't report its screening status. Update it or check there.",
+    );
+    expect(badge(screen.container)).toBe("Unavailable");
+    expect(screen.container.textContent).not.toContain("Unknown");
     expect(screen.container.textContent).not.toContain("synthetic-detail");
-    expect(screen.container.textContent).not.toContain("Retrying automatically");
+    expect(screen.container.textContent).toContain("To change screening for another computer");
     expect(screen.container.querySelector('[aria-label="Evaluate remote requests"]')).toBeNull();
     expect(screen.container.querySelector('[aria-label="Evaluator model"]')).toBeNull();
-    if (status === 403) {
-      expect(screen.container.textContent).toContain(
-        "from Synthetic receiver's own Jones Code app or signed-in browser",
-      );
-      expect(screen.container.textContent).toContain("Settings → Connections");
-    }
     await fixture.poll();
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     expect(request).toHaveBeenCalledTimes(1);
-    providers = [provider];
     request.mockResolvedValue({
       ...fixture.snapshot,
       policy: { ...fixture.snapshot.policy, enabled: false },
@@ -334,6 +334,7 @@ it.each([
     )!;
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(screen.container.querySelector('[role="alert"]')).toBeNull();
+    expect(screen.container.textContent).not.toContain("To change screening for another computer");
     expect(saveButton(screen.container)).toBeUndefined();
     await act(async () => toggle.click());
     expect(request).toHaveBeenCalledWith(environmentId, {
@@ -347,6 +348,64 @@ it.each([
   },
 );
 
+it("shows another computer's reported screening without asking for its owner settings", async () => {
+  using _fixture = setup("settings-managed");
+  const managed = environmentId;
+  const linked = EnvironmentId.make("settings-linked");
+  const capabilities = vi.fn<ReviewClient["capabilities"]>();
+  const reports = (screening?: "on" | "off") =>
+    capabilities.mockResolvedValue({
+      canDecide: false,
+      features: new Set(["reviewV2"]),
+      ...(screening ? { screening } : {}),
+    });
+  const refused = async () => {
+    throw new Error("Owner-only read");
+  };
+  reports("off");
+  installReviewClient(linked, {
+    capabilities,
+    page: refused,
+    lookup: refused,
+    lookupAccess: refused,
+    mutate: refused,
+    head: refused,
+    changes: refused,
+  });
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[linked, managed]} />);
+  const refresh = () => act(async () => button(screen.container, "Refresh").click());
+  await vi.waitFor(() => expect(badge(screen.container)).toBe("Off"));
+  expect(screen.container.textContent).toContain("Incoming requests are not screened.");
+  // One section, with the computer this session manages above the one it can only read.
+  expect(screen.container.querySelectorAll("section")).toHaveLength(1);
+  const rows = [...screen.container.querySelectorAll('[data-slot="settings-row"]')];
+  expect(rows.at(-1)!.textContent).toContain("Off");
+  expect(rows[0]!.querySelector('[aria-label="Evaluate remote requests"]')).not.toBeNull();
+  expect(request.mock.calls.some(([id]) => id === linked)).toBe(false);
+
+  reports("on");
+  await refresh();
+  expect(badge(screen.container)).toBe("On");
+  // A failed read must not leave the old On on screen.
+  capabilities.mockRejectedValueOnce(new Error("private synthetic-secret"));
+  await refresh();
+  expect(badge(screen.container)).toBe("Unavailable");
+  expect(screen.container.textContent).toContain("Couldn't check screening");
+  expect(screen.container.textContent).not.toContain("synthetic-secret");
+  // An older receiver answers without a status, which is not Off.
+  reports();
+  await refresh();
+  expect(badge(screen.container)).toBe("Unavailable");
+  expect(screen.container.textContent).toContain("didn't report its screening status");
+
+  reports("on");
+  await refresh();
+  connectionPhase = "reconnecting";
+  await screen.rerender(<RemoteAdmissionSettings environmentIds={[linked]} />);
+  expect(badge(screen.container)).toBe("Offline");
+  expect(request.mock.calls.some(([id]) => id === linked)).toBe(false);
+});
+
 it("keeps provider absence unknown until a current provider source succeeds", async () => {
   using fixture = setup("settings-provider-source");
   providerDataKnown = false;
@@ -355,7 +414,7 @@ it("keeps provider absence unknown until a current provider source succeeds", as
     policy: { ...fixture.snapshot.policy, enabled: false, modelSelection: null },
   };
   request.mockResolvedValue(emptyPolicy);
-  await using screen = await render(<RemoteAdmissionSettings environmentId={environmentId} />);
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
   expect(screen.container.textContent).toContain("Provider availability is unknown");
   expect(screen.container.textContent).not.toContain("No supported providers");
   expect(saveButton(screen.container)).toBeUndefined();
@@ -368,7 +427,7 @@ it("keeps provider absence unknown until a current provider source succeeds", as
 
 it("shows retained policy as last known and blocks settings during a current read", async () => {
   using fixture = setup("settings-last-known");
-  await using screen = await render(<RemoteAdmissionSettings environmentId={environmentId} />);
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
   await act(async () => effort(screen.container).click());
   let resolve!: (value: typeof fixture.snapshot) => void;
   request.mockImplementationOnce(
@@ -387,12 +446,12 @@ it("shows retained policy as last known and blocks settings during a current rea
   expect(button(screen.container, "Save model").getAttribute("aria-disabled")).toBe("false");
 });
 
-it("explains unavailable owner controls on hover and focus and guards keyboard activation", async () => {
-  using _fixture = setup("settings-owner-help");
+it("keeps this computer's controls when they cannot load, explained on hover and focus and guarded", async () => {
+  using _fixture = setup("settings-this-computer");
   request.mockRejectedValue({ _tag: "RemoteEnvironmentAuthFetchError", message: "private detail" });
   await using screen = await render(
     <TooltipProvider delay={0}>
-      <RemoteAdmissionSettings environmentId={environmentId} />
+      <RemoteAdmissionSettings environmentIds={[environmentId]} />
     </TooltipProvider>,
   );
   const control = screen.container.querySelector<HTMLElement>(
@@ -421,7 +480,7 @@ it("explains missing remote evaluation support without inferring an integration 
     ...fixture.snapshot,
     policy: { ...fixture.snapshot.policy, enabled: false, modelSelection: null },
   });
-  await using screen = await render(<RemoteAdmissionSettings environmentId={environmentId} />);
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
   const disclosure = button(screen.container, "1 provider unavailable for remote evaluation");
   await act(async () => disclosure.click());
   expect(screen.container.textContent).toContain(
@@ -517,7 +576,7 @@ it("lists only rejected instances with their first snapshot-supported reason onc
     })),
   ];
   providerDataKnown = false;
-  await using screen = await render(<RemoteAdmissionSettings environmentId={environmentId} />);
+  await using screen = await render(<RemoteAdmissionSettings environmentIds={[environmentId]} />);
   const list = () =>
     screen.container.querySelector(
       '[aria-label="Provider instances unavailable for remote evaluation"]',
