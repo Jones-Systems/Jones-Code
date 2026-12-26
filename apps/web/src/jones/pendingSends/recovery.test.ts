@@ -12,7 +12,16 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { clearSubmittedComposer } from "../../components/chat/composerSendRecovery";
-import { createPendingComposerRecovery } from "./composerRecovery";
+import {
+  COMPOSER_CONTEXT_CLIPBOARD_MIME,
+  decodeComposerContextFragment,
+} from "@t3tools/shared/composerContextClipboard";
+import { createPendingComposerRecovery, notifyFailedSendKeptDraft } from "./composerRecovery";
+import { toastManager } from "../../components/ui/toast";
+import {
+  copiedComposerAttachmentFile,
+  rememberCopiedComposerAttachments,
+} from "~/lib/copiedComposerAttachments";
 import { createPendingSendStore } from "./store";
 import { sendPendingTurn } from "./send";
 
@@ -237,4 +246,98 @@ describe("web receipt recovery through send and draft stores", () => {
       store.dismiss(key);
     },
   );
+
+  it("notifies kept draft with rich Copy message payload for text+image and no copy action for image-only", async () => {
+    const added: Array<Parameters<typeof toastManager.add>[0]> = [];
+    const addSpy = vi.spyOn(toastManager, "add").mockImplementation((options) => {
+      added.push(options);
+      return "toast-id";
+    });
+    const written: Array<Record<string, Blob>> = [];
+    const writeSpy = vi.fn(async (items: ReadonlyArray<ClipboardItem>) => {
+      for (const item of items) {
+        const entry: Record<string, Blob> = {};
+        for (const type of item.types) entry[type] = await item.getType(type);
+        written.push(entry);
+      }
+    });
+    const writeTextSpy = vi.fn(async () => undefined);
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("navigator", { clipboard: { write: writeSpy, writeText: writeTextSpy } });
+    class FakeClipboardItem {
+      readonly types: ReadonlyArray<string>;
+      readonly #data: Record<string, Blob>;
+      constructor(data: Record<string, Blob>) {
+        this.#data = data;
+        this.types = Object.keys(data);
+      }
+      async getType(type: string) {
+        return this.#data[type]!;
+      }
+    }
+    vi.stubGlobal("ClipboardItem", FakeClipboardItem);
+    const m = ((value: string) => value) as unknown as Parameters<
+      typeof notifyFailedSendKeptDraft
+    >[0]["m"];
+    const file = new File(["png"], "shot.png", { type: "image/png" });
+    const image = {
+      type: "image" as const,
+      id: "shot-1",
+      name: file.name,
+      mimeType: file.type,
+      sizeBytes: file.size,
+      file,
+      previewUrl: URL.createObjectURL(file),
+    };
+    onTestFinished(() => {
+      addSpy.mockRestore();
+      rememberCopiedComposerAttachments(target.environmentId, new Map());
+      URL.revokeObjectURL(image.previewUrl);
+      vi.unstubAllGlobals();
+    });
+
+    notifyFailedSendKeptDraft({
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      draftText: "",
+      outgoingMessageContext: undefined,
+      attachments: [image],
+      m,
+    });
+    expect(added[0]).toMatchObject({
+      type: "error",
+      title: "Message not sent",
+      description: "Your new draft was kept.",
+      timeout: 0,
+    });
+    expect(added[0]?.actionProps).toBeUndefined();
+
+    notifyFailedSendKeptDraft({
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      draftText: "Describe this",
+      outgoingMessageContext: undefined,
+      attachments: [image],
+      m,
+    });
+    expect(added[1]).toMatchObject({
+      type: "error",
+      title: "Message not sent",
+      description: "Your new draft was kept. Copy the failed message to send it again.",
+      timeout: 0,
+      actionProps: { children: "Copy message" },
+    });
+    (added[1]?.actionProps as { onClick?: () => void } | undefined)?.onClick?.();
+    await vi.waitFor(() => expect(written).toHaveLength(1));
+    const plain = await written[0]!["text/plain"]!.text();
+    expect(plain).toContain("Describe this");
+    const rawFragment = await written[0]![COMPOSER_CONTEXT_CLIPBOARD_MIME]!.text();
+    const fragment = decodeComposerContextFragment(rawFragment);
+    expect(fragment?.records).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "image", label: "shot.png", attachmentId: "shot-1" }),
+      ]),
+    );
+    expect(copiedComposerAttachmentFile(target.environmentId, "shot-1")).toBe(file);
+  });
 });

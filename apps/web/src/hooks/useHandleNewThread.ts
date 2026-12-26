@@ -21,6 +21,7 @@ import {
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { hasPendingKeys } from "../components/chat/pendingKeys";
+import { countPreparingComposerImages } from "../components/chat/preparingComposerImages";
 import { newDraftId, newThreadId } from "../lib/utils";
 import {
   deriveLogicalProjectKeyFromSettings,
@@ -142,7 +143,9 @@ export function createNewThreadHandler(router: AnyRouter) {
       setPrompt,
     } = useComposerDraftStore.getState();
     const hasContent = (id: DraftId) =>
-      hasPendingKeys(id) || composerDraftHasUserContent(getComposerDraft(id));
+      hasPendingKeys(id) ||
+      countPreparingComposerImages(id) > 0 ||
+      composerDraftHasUserContent(getComposerDraft(id));
     const seedDraft = (draftId: DraftId) => {
       if (options?.workstreamId !== undefined) {
         setNewThreadWorkstream(draftId, options.workstreamId);

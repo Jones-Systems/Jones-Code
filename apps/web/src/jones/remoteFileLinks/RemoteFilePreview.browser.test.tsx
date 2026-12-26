@@ -79,7 +79,6 @@ function ChatWithFileDialog() {
         <OpenReference />
         <FilePreviewDialogHost
           threadRef={origin}
-          panelOnThreadPage={false}
           workspaceRoot={undefined}
           projectName={null}
           projectId={undefined}

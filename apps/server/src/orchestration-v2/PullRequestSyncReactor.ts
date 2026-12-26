@@ -595,11 +595,15 @@ export const make = Effect.gen(function* () {
   const flagStaleSiblings = (
     { key, projectId, stackKey, stack: fetched }: ReadStack,
     groups: ReadonlyMap<string, ReadonlyArray<LinkEntry>>,
+    groupsByProjectStack: ReadonlyMap<string, ReadonlySet<string>>,
     stacksReadThisSweep?: ReadonlyMap<string, ThreadPullRequestStack | null>,
   ) => {
-    for (const [siblingKey, siblingEntries] of groups) {
+    const siblingKeys = groupsByProjectStack.get(`${projectId}\0${stackKey}`);
+    if (siblingKeys === undefined) return;
+    for (const siblingKey of siblingKeys) {
       if (siblingKey === key) continue;
-      if (siblingEntries[0]!.thread.projectId !== projectId) continue;
+      const siblingEntries = groups.get(siblingKey);
+      if (siblingEntries === undefined) continue;
       const readThisSweep = stacksReadThisSweep?.get(siblingKey);
       const stale = siblingEntries.some(({ link }) => {
         const stack = readThisSweep === undefined ? link.stack : readThisSweep;
@@ -628,6 +632,16 @@ export const make = Effect.gen(function* () {
     const nowIso = DateTime.formatIso(now);
 
     const groups = new Map<string, Array<LinkEntry>>();
+    const groupsByProjectStack = new Map<string, Set<string>>();
+    const indexStackGroup = (projectId: string, stackKey: string, groupKey: string) => {
+      const composite = `${projectId}\0${stackKey}`;
+      let members = groupsByProjectStack.get(composite);
+      if (members === undefined) {
+        members = new Set();
+        groupsByProjectStack.set(composite, members);
+      }
+      members.add(groupKey);
+    };
     for (const thread of threads) {
       for (const link of visibleThreadPullRequests(thread.pullRequests ?? [])) {
         const pullRequestKey = threadPullRequestKeyOf(link);
@@ -638,6 +652,9 @@ export const make = Effect.gen(function* () {
         const entries = groups.get(key) ?? [];
         entries.push({ thread, link });
         groups.set(key, entries);
+        if (link.stack !== null) {
+          indexStackGroup(thread.projectId, nativeStackKeyOf(link, link.stack), key);
+        }
       }
     }
 
@@ -660,7 +677,9 @@ export const make = Effect.gen(function* () {
     for (const key of missing) if (isGone(key)) missing.delete(key);
     for (const key of requested.keys()) if (isGone(key)) requested.delete(key);
     if (lookup === undefined) {
-      for (const read of stacksToCompare.values()) flagStaleSiblings(read, groups);
+      for (const read of stacksToCompare.values()) {
+        flagStaleSiblings(read, groups, groupsByProjectStack);
+      }
       stacksToCompare.clear();
     }
 
@@ -820,7 +839,8 @@ export const make = Effect.gen(function* () {
             stackKey: nativeStackKeyOf(first.link, fetched),
             stack: fetched,
           };
-          flagStaleSiblings(read, groups, stacksReadThisSweep);
+          indexStackGroup(read.projectId, read.stackKey, key);
+          flagStaleSiblings(read, groups, groupsByProjectStack, stacksReadThisSweep);
           if (lookup !== undefined)
             stacksToCompare.set(`${read.projectId}\0${read.stackKey}`, read);
         }

@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import { CommandId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -6,9 +7,20 @@ import * as Exit from "effect/Exit";
 import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 
-import { jonesMigrationEntries } from "./JonesMigrations.ts";
+import {
+  jonesMigrationEntries,
+  runMigrations as runAllJonesMigrations,
+} from "./JonesMigrations.ts";
 import { runJonesMigrations } from "./JonesMigrationGuard.ts";
+import { insertTestEvent, pruneEventLogLikeUpstream } from "./prunedEventLog.testkit.ts";
+import { readPreparedCheckout } from "../orchestration/PreparedCheckout.ts";
+import {
+  immediateDelegatedStartBirth,
+  preparedStartBirth,
+} from "../provider/PreparedStartBirth.ts";
+import { readChildrenBornAfterStop } from "../provider/RecoveryStartParentStop.ts";
 import { migrationManifest, runMigrations } from "../../persistence/Migrations.ts";
 import Jones001 from "./Migrations/001_JonesWorktreeOwnershipLeases.ts";
 import Jones002 from "./Migrations/002_JonesProjectionThreadRuntimeIdentity.ts";
@@ -1064,4 +1076,525 @@ it.effect("late guarded Jones failure suppresses FINISHED after the upstream tra
       [{ name: "NativeCreationExecution" }],
     );
   }).pipe(Effect.provide(memory)),
+);
+
+const insertAcceptedReceipt = Effect.fn("migration185.insertAcceptedReceipt")(function* (input: {
+  readonly commandId: string;
+  readonly aggregateId: string;
+  readonly commandType: string;
+  readonly resultSequence: number;
+  readonly acceptedAt?: string;
+}) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO orchestration_command_receipts (
+      command_id, aggregate_kind, aggregate_id, command_type, accepted_at,
+      result_sequence, status, error
+    ) VALUES (
+      ${input.commandId}, 'thread', ${input.aggregateId}, ${input.commandType},
+      ${input.acceptedAt ?? "2026-11-01T00:00:00.000Z"}, ${input.resultSequence}, 'accepted', NULL
+    )
+  `;
+});
+
+const explainPlan = Effect.fn("migration185.explainPlan")(function* (query: Statement.Fragment) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly detail: string }>`EXPLAIN QUERY PLAN ${query}`;
+  return rows.map((row) => row.detail);
+});
+
+it.effect(
+  "upgrades a populated pre-185 database, keeps bounded query plans, and preserves checkout custody across pruning",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+
+      // 1. Build a populated pre-185 Jones database (upstream through 181 + Jones migrations).
+      yield* runMigrations({ toMigrationInclusive: 181 });
+      yield* runAllJonesMigrations();
+
+      const pre185Indexes = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'orchestration_events'
+      `;
+      assert.isTrue(
+        pre185Indexes.some(({ name }) => name === "idx_orch_events_stream_sequence"),
+        "pre-185 schema must still contain idx_orch_events_stream_sequence",
+      );
+
+      // Thread A: materialized + renamed checkout, followed by an ordinary thread metadata edit.
+      const matThread = ThreadId.make("thread:pre185-mat");
+      const matRun = RunId.make("run:pre185-mat");
+      yield* insertTestEvent({
+        sequence: 10,
+        eventId: "evt:mat:create",
+        streamId: matThread,
+        type: "run.created",
+        commandId: "cmd:mat",
+        payload: { id: matRun, status: "preparing" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:mat",
+        aggregateId: matThread,
+        commandType: "thread.create",
+        resultSequence: 10,
+      });
+      yield* insertTestEvent({
+        sequence: 11,
+        eventId: "evt:mat:ws",
+        streamId: matThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:mat:workspace",
+        payload: { worktreePath: "/wt/pre185/mat", branch: "t3/initial-mat" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:mat:workspace",
+        aggregateId: matThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 11,
+      });
+      yield* insertTestEvent({
+        sequence: 12,
+        eventId: "evt:mat:rename",
+        streamId: matThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:mat:branch-rename",
+        payload: { worktreePath: "/wt/pre185/mat", branch: "feature/mat-renamed" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:mat:branch-rename",
+        aggregateId: matThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 12,
+      });
+      // Ordinary metadata update must never confer checkout custody.
+      yield* insertTestEvent({
+        sequence: 13,
+        eventId: "evt:mat:ordinary-edit",
+        streamId: matThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:mat:ordinary-edit",
+        payload: { worktreePath: "/wt/hijacked", branch: "ordinary/hijack" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:mat:ordinary-edit",
+        aggregateId: matThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 13,
+      });
+
+      // Thread B: launch with :initial-message suffix + materialized + renamed checkout.
+      const initThread = ThreadId.make("thread:pre185-init");
+      const initRun = RunId.make("run:pre185-init");
+      yield* insertTestEvent({
+        sequence: 20,
+        eventId: "evt:init:dispatch",
+        streamId: initThread,
+        type: "run.created",
+        commandId: "cmd:init:initial-message",
+        payload: { id: initRun, status: "preparing" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:init:initial-message",
+        aggregateId: initThread,
+        commandType: "message.dispatch",
+        resultSequence: 20,
+      });
+      yield* insertTestEvent({
+        sequence: 21,
+        eventId: "evt:init:ws",
+        streamId: initThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:init:workspace",
+        payload: { worktreePath: "/wt/pre185/init", branch: "t3/init-raw" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:init:workspace",
+        aggregateId: initThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 21,
+      });
+      yield* insertTestEvent({
+        sequence: 22,
+        eventId: "evt:init:rename",
+        streamId: initThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:init:branch-rename",
+        payload: { worktreePath: "/wt/pre185/init", branch: "feature/init-renamed" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:init:branch-rename",
+        aggregateId: initThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 22,
+      });
+
+      // Thread C: cancelled workspace must never prove custody.
+      const cancelThread = ThreadId.make("thread:pre185-cancel");
+      const cancelRun = RunId.make("run:pre185-cancel");
+      yield* insertTestEvent({
+        sequence: 30,
+        eventId: "evt:cancel:create",
+        streamId: cancelThread,
+        type: "run.created",
+        commandId: "cmd:cancel",
+        payload: { id: cancelRun, status: "preparing" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:cancel",
+        aggregateId: cancelThread,
+        commandType: "thread.create",
+        resultSequence: 30,
+      });
+      yield* insertTestEvent({
+        sequence: 31,
+        eventId: "evt:cancel:ws",
+        streamId: cancelThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:cancel:workspace",
+        payload: { worktreePath: "/wt/pre185/cancelled", branch: "t3/cancelled" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:cancel:workspace",
+        aggregateId: cancelThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 31,
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:cancel:cancel-workspace",
+        aggregateId: cancelThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 32,
+      });
+
+      // Thread D: newer checkout above the future prune watermark, plus a prepared-run.retry.
+      const keptThread = ThreadId.make("thread:pre185-kept");
+      const keptRun = RunId.make("run:pre185-kept");
+      yield* insertTestEvent({
+        sequence: 100,
+        eventId: "evt:kept:create",
+        streamId: keptThread,
+        type: "run.created",
+        commandId: "cmd:kept-1",
+        payload: { id: keptRun, status: "preparing" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:kept-1",
+        aggregateId: keptThread,
+        commandType: "thread.create",
+        resultSequence: 100,
+      });
+      yield* insertTestEvent({
+        sequence: 101,
+        eventId: "evt:kept:ws-1",
+        streamId: keptThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:kept-1:workspace",
+        payload: { worktreePath: "/wt/pre185/kept-1", branch: "t3/kept-1" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:kept-1:workspace",
+        aggregateId: keptThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 101,
+      });
+      yield* insertTestEvent({
+        sequence: 102,
+        eventId: "evt:kept:rename-1",
+        streamId: keptThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:kept-1:branch-rename",
+        payload: { worktreePath: "/wt/pre185/kept-1", branch: "feature/kept-1-renamed" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:kept-1:branch-rename",
+        aggregateId: keptThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 102,
+      });
+
+      // Populate rows for parent Stop -> delegated child birth after Stop.
+      const parentThread = ThreadId.make("thread:pre185-parent");
+      const childThread = ThreadId.make("thread:pre185-child");
+      const stopCmd = CommandId.make("cmd:parent-stop");
+      yield* insertTestEvent({
+        sequence: 110,
+        eventId: "evt:parent:stop",
+        streamId: parentThread,
+        type: "thread.metadata-updated",
+        commandId: stopCmd,
+        payload: { id: parentThread },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: stopCmd,
+        aggregateId: parentThread,
+        commandType: "thread.stop",
+        resultSequence: 110,
+      });
+      yield* insertTestEvent({
+        sequence: 111,
+        eventId: "evt:child:born-after-stop",
+        streamId: childThread,
+        type: "thread.created",
+        commandId: "cmd:child-delegated",
+        payload: {
+          id: childThread,
+          lineage: { parentThreadId: parentThread, relationshipToParent: "subagent" },
+        },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:child-delegated",
+        aggregateId: parentThread,
+        commandType: "delegated_task.request",
+        resultSequence: 111,
+      });
+
+      // 2. Upgrade through upstream 182–186 and re-verify Jones ledger separation.
+      const applied = yield* runMigrations();
+      assert.deepEqual(
+        applied.map(([id]) => id),
+        [182, 183, 184, 185, 186],
+      );
+
+      const upstreamLedger = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM effect_sql_migrations
+        WHERE migration_id BETWEEN 182 AND 186 ORDER BY migration_id
+      `;
+      const jonesLedger = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+        SELECT migration_id, name FROM jones_sql_migrations
+        WHERE migration_id BETWEEN 182 AND 186 ORDER BY migration_id
+      `;
+      assert.deepEqual(
+        upstreamLedger.map((row) => row.migration_id),
+        [182, 183, 184, 185, 186],
+      );
+      assert.deepEqual(
+        jonesLedger.map((row) => row.migration_id),
+        [182, 183, 184, 185, 186],
+      );
+      for (const row of upstreamLedger) {
+        const jonesRow = jonesLedger.find(
+          (candidate) => candidate.migration_id === row.migration_id,
+        );
+        assert.notEqual(jonesRow?.name, row.name);
+      }
+
+      const post185Indexes = yield* sql<{
+        readonly name: string;
+        readonly sql: string | null;
+      }>`
+        SELECT name, sql FROM sqlite_master
+        WHERE type = 'index' AND tbl_name = 'orchestration_events'
+      `;
+      assert.isFalse(
+        post185Indexes.some(({ name }) => name === "idx_orch_events_stream_sequence"),
+        "migration 185 must drop idx_orch_events_stream_sequence",
+      );
+      assert.isTrue(
+        post185Indexes.some(
+          ({ name }) => name === "idx_orchestration_events_agent_stream_sequence",
+        ),
+        "idx_orchestration_events_agent_stream_sequence must remain present",
+      );
+      const commandIdIndex = post185Indexes.find(
+        ({ name }) => name === "idx_orch_events_command_id",
+      );
+      assert.isDefined(commandIdIndex);
+      assert.include(commandIdIndex!.sql ?? "", "WHERE command_id IS NOT NULL");
+
+      // 3. Verify query plans on the post-186 database for every forced INDEXED BY reader.
+      const preparedCheckoutPlan = yield* explainPlan(sql`
+        WITH preparations AS (
+          SELECT e.sequence, CASE WHEN a.command_type='message.dispatch' AND substr(e.command_id,-16)=':initial-message'
+            THEN substr(e.command_id,1,length(e.command_id)-16) ELSE e.command_id END AS owner
+          FROM orchestration_events AS e INDEXED BY idx_orchestration_events_agent_stream_sequence
+          JOIN orchestration_command_receipts a ON a.command_id=e.command_id
+          WHERE e.aggregate_kind='thread' AND e.stream_id=${matThread} AND e.application_event_version=2
+            AND a.aggregate_kind='thread' AND a.status='accepted'
+            AND ((e.event_type='run.created' AND a.command_type IN ('message.dispatch','thread.create','delegated_task.request'))
+              OR (e.event_type='run.updated' AND a.command_type='prepared-run.retry'))
+            AND json_extract(e.payload_json,'$.id')=${matRun}
+            AND json_extract(e.payload_json,'$.status')='preparing'
+        )
+        SELECT sequence, owner FROM preparations
+      `);
+      assert.isTrue(
+        preparedCheckoutPlan.some((detail) =>
+          detail.includes("idx_orchestration_events_agent_stream_sequence"),
+        ),
+        `PreparedCheckout plan must use idx_orchestration_events_agent_stream_sequence: ${preparedCheckoutPlan.join(" | ")}`,
+      );
+      assert.isFalse(
+        preparedCheckoutPlan.some((detail) => detail.includes("SCAN orchestration_events")),
+      );
+
+      // Verify PreparedStartCheckout's LEFT JOIN against partial idx_orch_events_command_id.
+      const preparedStartCheckoutPlan = yield* explainPlan(sql`
+        SELECT witness.release_command_id AS command_id, release.command_type, witness.release_event_id, witness.witness_json,
+          json_extract(scope.payload_json, '$.cwd') AS cwd
+        FROM jones_prepared_start_checkouts AS witness
+        JOIN orchestration_command_receipts AS release ON release.command_id = witness.release_command_id
+        JOIN orchestration_events AS start ON start.event_id = witness.release_event_id
+          AND start.command_id = release.command_id AND start.stream_id = ${matThread}
+          AND start.aggregate_kind = 'thread' AND start.application_event_version = 2
+          AND start.sequence <= release.result_sequence
+          AND json_extract(start.payload_json, '$.id') = witness.run_id
+          AND json_extract(start.payload_json, '$.status') = 'starting'
+        LEFT JOIN orchestration_events AS scope INDEXED BY idx_orch_events_command_id
+          ON release.command_type IN ('prepared-run.release', 'delegated_task.request')
+          AND scope.command_id = release.command_id AND scope.stream_id = ${matThread}
+          AND scope.aggregate_kind = 'thread' AND scope.application_event_version = 2
+          AND scope.event_type = 'checkpoint-scope.created'
+          AND json_extract(scope.payload_json, '$.runId') = witness.run_id
+        JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id =
+          'effect:' || release.command_id || ':provider-turn.start:' || witness.run_id
+        WHERE witness.run_id = ${matRun} AND release.aggregate_kind = 'thread'
+      `);
+      assert.isTrue(
+        preparedStartCheckoutPlan.some(
+          (detail) => detail.includes("scope") && detail.includes("idx_orch_events_command_id"),
+        ),
+        `PreparedStartCheckout LEFT JOIN must use partial idx_orch_events_command_id: ${preparedStartCheckoutPlan.join(" | ")}`,
+      );
+      assert.isFalse(
+        preparedStartCheckoutPlan.some((detail) => detail.includes("SCAN orchestration_events")),
+      );
+
+      // Verify PreparedStartBirth and RecoveryStartParentStop queries execute cleanly post-185.
+      assert.deepEqual(
+        yield* immediateDelegatedStartBirth(sql, {
+          threadId: sql`${childThread}`,
+          runId: sql`${matRun}`,
+          commandId: sql`${"cmd:child-delegated"}`,
+        }),
+        [],
+      );
+      assert.deepEqual(
+        yield* preparedStartBirth(sql, {
+          threadId: sql`${matThread}`,
+          runId: sql`${matRun}`,
+          releaseCommandId: sql`${"cmd:mat:release"}`,
+        }),
+        [],
+      );
+      assert.deepEqual(yield* readChildrenBornAfterStop(sql, parentThread, parentThread, stopCmd), [
+        { child_id: childThread },
+      ]);
+      const childrenAfterStopPlan = yield* explainPlan(sql`
+        SELECT birth.stream_id AS child_id
+        FROM orchestration_command_receipts AS stopped
+        JOIN orchestration_command_receipts AS admitted
+          ON admitted.aggregate_id = ${parentThread}
+            AND admitted.rowid > stopped.rowid AND admitted.result_sequence > stopped.result_sequence
+        JOIN orchestration_events AS birth INDEXED BY idx_orch_events_command_id
+          ON birth.command_id = admitted.command_id AND birth.sequence > stopped.result_sequence
+            AND birth.sequence <= admitted.result_sequence
+        WHERE stopped.command_id = ${stopCmd}
+          AND stopped.aggregate_kind = 'thread' AND stopped.aggregate_id = ${parentThread}
+          AND stopped.status = 'accepted' AND stopped.error IS NULL
+          AND stopped.command_type IN ('thread.stop', 'run.interrupt')
+          AND admitted.aggregate_kind = 'thread'
+          AND admitted.status = 'accepted' AND admitted.error IS NULL
+          AND birth.aggregate_kind = 'thread' AND birth.application_event_version = 2
+          AND birth.event_type = 'thread.created'
+      `);
+      assert.isTrue(
+        childrenAfterStopPlan.some((detail) => detail.includes("idx_orch_events_command_id")),
+        `readChildrenBornAfterStop must use partial idx_orch_events_command_id: ${childrenAfterStopPlan.join(" | ")}`,
+      );
+
+      // 4. Verify checkout custody predicates post-185 before pruning.
+      assert.deepEqual(yield* readPreparedCheckout(sql, matThread, matRun), {
+        worktreePath: "/wt/pre185/mat",
+        branch: "feature/mat-renamed",
+      });
+      assert.deepEqual(yield* readPreparedCheckout(sql, initThread, initRun), {
+        worktreePath: "/wt/pre185/init",
+        branch: "feature/init-renamed",
+      });
+      assert.isUndefined(yield* readPreparedCheckout(sql, cancelThread, cancelRun));
+      assert.deepEqual(yield* readPreparedCheckout(sql, keptThread, keptRun), {
+        worktreePath: "/wt/pre185/kept-1",
+        branch: "feature/kept-1-renamed",
+      });
+
+      // 5. Prune older events through sequence 50, then retry a materialized & renamed checkout.
+      const pruned = yield* pruneEventLogLikeUpstream(50);
+      assert.include(pruned, 10);
+      assert.include(pruned, 11);
+      assert.include(pruned, 12);
+
+      // Pruned materialization/rename events fail closed; ordinary edit at seq 13 never grants custody.
+      assert.isUndefined(yield* readPreparedCheckout(sql, matThread, matRun));
+      assert.isUndefined(yield* readPreparedCheckout(sql, initThread, initRun));
+
+      // Retained checkout above prune boundary still proves custody.
+      assert.deepEqual(yield* readPreparedCheckout(sql, keptThread, keptRun), {
+        worktreePath: "/wt/pre185/kept-1",
+        branch: "feature/kept-1-renamed",
+      });
+
+      // Retry materialization + branch rename supersedes the earlier checkout with original receipt custody.
+      yield* insertTestEvent({
+        sequence: 120,
+        eventId: "evt:kept:retry",
+        streamId: keptThread,
+        type: "run.updated",
+        commandId: "cmd:kept-retry",
+        payload: { id: keptRun, status: "preparing" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:kept-retry",
+        aggregateId: keptThread,
+        commandType: "prepared-run.retry",
+        resultSequence: 120,
+      });
+      yield* insertTestEvent({
+        sequence: 121,
+        eventId: "evt:kept:retry-ws",
+        streamId: keptThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:kept-retry:workspace",
+        payload: { worktreePath: "/wt/post185/kept-retry", branch: "t3/kept-retry" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:kept-retry:workspace",
+        aggregateId: keptThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 121,
+      });
+      yield* insertTestEvent({
+        sequence: 122,
+        eventId: "evt:kept:retry-rename",
+        streamId: keptThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:kept-retry:branch-rename",
+        payload: { worktreePath: "/wt/post185/kept-retry", branch: "feature/kept-retry-renamed" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:kept-retry:branch-rename",
+        aggregateId: keptThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 122,
+      });
+      // Another unrelated edit after the retry must still be ignored.
+      yield* insertTestEvent({
+        sequence: 123,
+        eventId: "evt:kept:ordinary-edit",
+        streamId: keptThread,
+        type: "thread.metadata-updated",
+        commandId: "cmd:kept-ordinary-edit",
+        payload: { worktreePath: "/wt/hijacked-retry", branch: "ordinary/hijack-retry" },
+      });
+      yield* insertAcceptedReceipt({
+        commandId: "cmd:kept-ordinary-edit",
+        aggregateId: keptThread,
+        commandType: "thread.metadata.update",
+        resultSequence: 123,
+      });
+
+      assert.deepEqual(yield* readPreparedCheckout(sql, keptThread, keptRun), {
+        worktreePath: "/wt/post185/kept-retry",
+        branch: "feature/kept-retry-renamed",
+      });
+    }).pipe(Effect.provide(memory)),
 );

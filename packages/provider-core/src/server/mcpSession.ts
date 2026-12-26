@@ -71,7 +71,7 @@ export interface McpProviderSessionConfig {
   readonly browserToolsAvailable: boolean;
   readonly capabilities?: ReadonlySet<string>;
   readonly agentDeviceEnvironment?: Readonly<Record<string, string>>;
-  /** True while app-owned work, such as a delegated task or watched CI, owes this thread a wake. */
+  /** True while app-owned work, such as a delegated task or a watched PR/CI check, owes this thread a wake. */
   readonly hasPendingWake?: Effect.Effect<boolean>;
   /** Recheck gateway routes before deciding whether a live process can serve this turn. */
   readonly refreshGatewayTools?: (

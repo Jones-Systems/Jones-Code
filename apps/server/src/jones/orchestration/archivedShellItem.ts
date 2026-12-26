@@ -29,6 +29,7 @@ export function archivedShellStreamItemFromThreadShell(input: {
       location: "archive",
       sequence: input.stored.sequence,
       threadId: input.stored.event.threadId,
+      ...(input.stored.event.type === "thread.deleted" ? { deleted: true as const } : {}),
     };
   }
   return null;

@@ -36,7 +36,9 @@ import {
 import { NodeId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
+  canStopNativeSubagent,
   isProviderNativeSubagentThread,
+  type OrchestrationV2DelegatedFrom,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
@@ -45,7 +47,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowRightIcon,
   BotIcon,
@@ -66,7 +68,7 @@ import type { MessageResolver } from "~/i18n/messages";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
-import { useLinkedThreadOpener } from "../../state/linkedThreadView";
+import { readLinkedThreadOpen, useLinkedThreadOpener } from "../../state/linkedThreadView";
 import {
   useProjects,
   useQuietThreadProjection,
@@ -75,10 +77,12 @@ import {
   useReopenedRemoteTasks,
   useHiddenThreadKeys,
   useAnyEnvironmentHiding,
+  useSubagentChildShellsComplete,
   useThreadHasSubagents,
 } from "../../state/entities";
 import {
   useEnvironmentConnected,
+  useEnvironmentLabel,
   useEnvironmentProvidersIgnoringCheckedAt,
 } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
@@ -87,7 +91,7 @@ import {
   deriveProviderInstanceEntries,
 } from "../../providerInstances";
 import { threadEnvironment } from "../../state/threads";
-import { orchestrationEnvironment } from "../../state/orchestration";
+import { orchestrationEnvironment, threadTitlesRead } from "../../state/orchestration";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
 import { AgentElapsed } from "./AgentElapsed";
@@ -425,6 +429,114 @@ function RemoteSubagentRow(props: {
   );
 }
 
+/**
+ * The thread on a linked environment whose agent delegated this one. It opens
+ * there when this client is connected to that environment, else read-only.
+ */
+function DelegatedFromRow(props: {
+  readonly childRef: ScopedThreadRef;
+  readonly delegatedFrom: OrchestrationV2DelegatedFrom;
+  readonly fallbackLabel: string | undefined;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const router = useRouter();
+  const { delegatedFrom } = props;
+  const environmentLabel = useEnvironmentLabel(delegatedFrom.environmentId);
+  const parentRef = scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
+  // The title it had at delegation, until this client sees the parent itself.
+  const parentTitle = useQuietThreadShellSelector(parentRef, selectShellTitle);
+  const readParent = useAtomCommand(threadTitlesRead);
+  const [opening, setOpening] = useState(false);
+  const label = environmentLabel ?? props.fallbackLabel;
+  const title = parentTitle ?? delegatedFrom.title;
+  const opener = useLinkedThreadOpener(props.childRef, { ...parentRef, label: label ?? "" }, title);
+  // The parent may have been deleted there since delegation, and the shell can't
+  // tell a deleted parent from one this client never loaded, so ask its environment.
+  const openParent = async () => {
+    if (opening) return;
+    setOpening(true);
+    const location = router.latestLocation;
+    const result = await readParent({
+      environmentId: delegatedFrom.environmentId,
+      input: { threadIds: [delegatedFrom.threadId] },
+    });
+    setOpening(false);
+    // The read can outlast the user's stay on this thread; a late answer must not pull them back.
+    if (router.latestLocation !== location) return;
+    if (result._tag === "Failure") {
+      toastManager.add({ type: "error", title: gt`Could not open the parent thread` });
+      return;
+    }
+    // Deleted and unknown threads are absent from the titles.
+    if (result.value[delegatedFrom.threadId] === undefined) {
+      toastManager.add({ type: "info", title: gt`The parent thread was deleted` });
+      return;
+    }
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(parentRef),
+    });
+  };
+  // Being delegated here took no link from here, so without one this client has to connect there.
+  const openUnconnected = async () => {
+    const location = router.latestLocation;
+    const open = await readLinkedThreadOpen(props.childRef.environmentId, parentRef.environmentId);
+    if (router.latestLocation !== location) return;
+    if (open === "linked") opener?.open("main");
+    else {
+      void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(parentRef) });
+    }
+  };
+  return (
+    <li className="group relative flex h-8 items-center rounded-lg">
+      <Tooltip>
+        <TooltipTrigger
+          delay={200}
+          render={
+            <ThreadDetailsControl
+              size="sm"
+              variant="ghost"
+              part="row"
+              onClick={() => {
+                if (opener?.mode === "linked") void openUnconnected();
+                else void openParent();
+              }}
+            />
+          }
+        >
+          <ThreadRelationshipIcon fallbackIcon={CornerLeftUpIcon} status={null} />
+          <span className="min-w-0 flex-1">
+            <span
+              className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
+              dir={textDirection(title)}
+            >
+              {title}
+            </span>
+          </span>
+          {label ? (
+            <span className="max-w-1/2 shrink-0 truncate text-2xs text-muted-foreground">
+              <T>
+                on <Var>{label}</Var>
+              </T>
+            </span>
+          ) : null}
+        </TooltipTrigger>
+        <TooltipPopup side="left">
+          <LineageTooltipContent
+            title={title}
+            hint={
+              label
+                ? gt`Open parent agent on ${{ label }}`
+                : gt`Open parent agent on a linked environment`
+            }
+          />
+        </TooltipPopup>
+      </Tooltip>
+    </li>
+  );
+}
+
 function NativeThreadRelationshipsPanel(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -439,6 +551,7 @@ function NativeThreadRelationshipsPanel(props: {
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const relationshipShells = useThreadRelationshipShells(ref);
   const threadHasSubagents = useThreadHasSubagents(ref);
+  const childShellsComplete = useSubagentChildShellsComplete(ref);
   const hiddenKeys = useHiddenThreadKeys();
   const hidingAnywhere = useAnyEnvironmentHiding();
   const allProjects = useProjects();
@@ -578,11 +691,21 @@ function NativeThreadRelationshipsPanel(props: {
         : { ...row, edge: { ...row.edge, status: workflowGroup.workflow.status } };
     });
   const canMerge = mergeTargetThreadId !== null && latestMergeBackRun !== null;
+  // The parent keeps a record of an agent whose thread is gone; the title lookup below tells a
+  // deleted thread from one archived since the archived snapshot was read.
+  const isAgentWithoutThread = ({ threadId, edge }: ThreadRelationshipWalkRow) =>
+    childShellsComplete &&
+    edge.kind === "subagent" &&
+    !isParentThreadRelationship(edge, props.threadId) &&
+    isFinishedAgentStatus(edge.status) &&
+    graph.nodes.get(threadId)?.missing === true;
   const unlistedThreadIds = relationshipRows
     .filter(
-      ({ threadId, edge }) =>
-        !relationshipShells.some((thread) => thread.id === threadId) &&
-        (edge.kind !== "subagent" || !subagentsByThreadId.get(threadId)?.title),
+      (row) =>
+        !relationshipShells.some((thread) => thread.id === row.threadId) &&
+        (row.edge.kind !== "subagent" ||
+          isAgentWithoutThread(row) ||
+          !subagentsByThreadId.get(row.threadId)?.title),
     )
     .map(({ threadId }) => threadId);
   const threadTitles = useEnvironmentQuery(
@@ -595,16 +718,18 @@ function NativeThreadRelationshipsPanel(props: {
   );
   const resolvedThreadTitles = threadTitles.data ?? {};
   // Transfers can outlive their endpoints, so wait for the lookup before rendering a transfer-only row.
-  const visibleRelationships = relationshipRows.filter(
-    ({ threadId, edge }) =>
-      edge.kind === "subagent" ||
+  const visibleRelationships = relationshipRows.filter((row) => {
+    const { threadId, edge } = row;
+    return (
+      (edge.kind === "subagent" && !isAgentWithoutThread(row)) ||
       !unlistedThreadIds.includes(threadId) ||
       Object.hasOwn(resolvedThreadTitles, threadId) ||
       ((!threadTitles.isSuccess || threadTitles.isPending) &&
         (edge.kind !== "transfer" ||
           graph.nodes.get(threadId)?.missing !== true ||
-          threadTitles.error !== null)),
-  );
+          threadTitles.error !== null))
+    );
+  });
   const canDetach = projection ? canDetachThreadProviderSession(projection) : false;
 
   const {
@@ -690,6 +815,8 @@ function NativeThreadRelationshipsPanel(props: {
     remoteActive.filter(({ remote }) => remote.status === "running").length;
 
   const hasProjectionSubagents = partitionProjectionSubagents(projection).eligible.length > 0;
+  // A linked environment's agent may have delegated this thread from there.
+  const delegatedFrom = currentThread?.delegatedFrom;
 
   const lineageVisible =
     props.showLineage &&
@@ -700,6 +827,8 @@ function NativeThreadRelationshipsPanel(props: {
       remoteActive.length > 0 ||
       remotePrevious.length > 0 ||
       hasProjectionSubagents ||
+      threadHasSubagents ||
+      delegatedFrom !== undefined ||
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
   const sideChatsVisible = props.showSideChats && sideChats.length > 0;
@@ -853,11 +982,7 @@ function NativeThreadRelationshipsPanel(props: {
     const canStop =
       agent &&
       (agent.origin === "app_owned" ||
-        (agent.origin === "provider_native" &&
-          agent.driver === "claudeAgent" &&
-          agent.runId != null &&
-          agent.nativeTaskRef?.strength === "strong" &&
-          agent.nativeTaskRef.nativeId !== null &&
+        (canStopNativeSubagent(agent) &&
           ["pending", "running", "waiting"].includes(agent.nativeStatus))) &&
       agent.startedAt &&
       ["pending", "running", "waiting"].includes(agent.status);
@@ -1162,6 +1287,15 @@ function NativeThreadRelationshipsPanel(props: {
             ) : null
           }
         >
+          {delegatedFrom === undefined ? null : (
+            <ThreadLineageRowList hiddenCount={0} onShowMore={() => {}}>
+              <DelegatedFromRow
+                childRef={ref}
+                delegatedFrom={delegatedFrom}
+                fallbackLabel={currentThread?.linkOrigin?.label}
+              />
+            </ThreadLineageRowList>
+          )}
           {groups.map((group) => (
             <ThreadLineageGroup
               key={`${threadScopeKey}:${group.id}`}

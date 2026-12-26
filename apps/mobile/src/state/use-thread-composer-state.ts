@@ -1144,6 +1144,10 @@ export function useThreadComposerState(input: {
         // A toggle made while this send was in flight belongs to the next message.
         if (keptFullHistory) setKeepFullHistory(threadKey, false);
         consumeSubmittedComposerModelPick(threadKey, draft.modelSelection);
+        // The outbox now holds the message; a kill before the debounced save would bring the draft back.
+        void flushComposerDrafts().catch((error) => {
+          console.warn("[composer-drafts] failed to persist a sent draft", error);
+        });
         scheduleUnusedComposerAttachmentCleanup(attachments);
       },
       (error: unknown) => {

@@ -157,6 +157,8 @@ export interface ThreadAttentionInput {
   readonly latestRun: ThreadRunSummary | null;
   readonly runtime: ThreadRuntimeSummary | null;
   readonly lastVisitedAt?: string | null | undefined;
+  readonly latestRunQuiet?: boolean | undefined;
+  readonly lastResultAt?: string | null | undefined;
   readonly pendingBackgroundTasks?:
     | OrchestrationV2ThreadShell["pendingBackgroundTasks"]
     | undefined;
@@ -185,12 +187,22 @@ export function shellAttentionInput(
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
     pendingBackgroundTasks: thread.pendingBackgroundTasks,
     lastVisitedAt: thread.lastVisitedAt == null ? thread.lastVisitedAt : iso(thread.lastVisitedAt),
+    ...(thread.latestRunQuiet === undefined ? {} : { latestRunQuiet: thread.latestRunQuiet }),
+    ...(thread.lastResultAt === undefined
+      ? {}
+      : {
+          lastResultAt: thread.lastResultAt === null ? null : iso(thread.lastResultAt),
+        }),
   };
 }
 
 export function hasUnseenCompletion(thread: ThreadAttentionInput): boolean {
-  if (!thread.latestRun?.completedAt) return false;
-  const completedAt = Date.parse(thread.latestRun.completedAt);
+  const completedAt =
+    thread.latestRunQuiet === true
+      ? thread.lastResultAt
+        ? Date.parse(thread.lastResultAt)
+        : NaN
+      : Date.parse(thread.latestRun?.completedAt ?? "");
   if (Number.isNaN(completedAt)) return false;
   if (!thread.lastVisitedAt) return false;
 

@@ -48,7 +48,7 @@ import { WorkstreamContextChip } from "./WorkstreamContextChip";
 import { useWorkstreamSidebarReveal } from "./workstreamSidebarFocus";
 import { openCommandPalette } from "../../commandPaletteBus";
 import { useCommandPaletteStore } from "../../commandPaletteStore";
-import { CommandPalette } from "../../components/CommandPalette";
+import { CommandPalette } from "../../components/CommandPaletteHost";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../../hooks/useLocalStorage";
 import { appAtomRegistry } from "../../rpc/atomRegistry";

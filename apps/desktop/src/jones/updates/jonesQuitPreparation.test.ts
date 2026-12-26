@@ -14,15 +14,25 @@ import { prepareAndStopAllPoolInstances } from "../../app/DesktopApp.ts";
 import { prepareLocalBackendsForQuit } from "./jonesQuitPreparation.ts";
 
 // The primary backend reuses the desktop's local session; others derive a credential through `Mac`.
-const layerTest = (instances: Parameters<typeof DesktopBackendPool.layerTest>[0]) =>
-  Layer.mergeAll(
+const layerTest = (instances: Parameters<typeof DesktopBackendPool.layerTest>[0]) => {
+  let cachedToken: string | null = "fixture-local-session";
+  const getBearerToken = Effect.sync(() => {
+    cachedToken ??= "fixture-local-session";
+    return cachedToken;
+  });
+  return Layer.mergeAll(
     DesktopBackendPool.layerTest(instances),
     NodeCrypto.layerMac,
     Layer.succeed(DesktopLocalEnvironmentAuth.DesktopLocalEnvironmentAuth, {
-      getBearerToken: Effect.succeed("fixture-local-session"),
-      getCurrentBearerToken: Effect.succeed("fixture-local-session"),
+      getBearerToken,
+      forgetBearerToken: (token) =>
+        Effect.sync(() => {
+          if (cachedToken === token) cachedToken = null;
+        }),
+      getCurrentBearerToken: getBearerToken,
     }),
   );
+};
 
 function makeInstance(input: {
   readonly id: string;

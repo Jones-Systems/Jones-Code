@@ -42,9 +42,10 @@ The host answered but couldn't complete the request. A full disk on the host is 
 
 The host's T3 Connect address failed DNS, TLS, connection, or timed out.
 
-1. Make sure the host is awake and online.
-2. On the host, run `t3 connect status`.
-3. If the check fails only on the host, check the host's DNS, VPN, or proxy.
+1. Confirm the host is online and run `t3 connect status`.
+2. If only the host fails, check DNS/VPN/proxy (stale DNS caches clear in ~30 minutes).
+3. If the address is missing from public DNS, wait: the host asks T3 Connect to publish it again after 5 minutes, and it can take 30 more to appear everywhere.
+4. If the address no longer points to this host, re-link it: toggle **T3 Connect** off and on in **Settings → Sharing & access**, or run `t3 connect link` and restart the server.
 
 ## This device can't reach T3 Connect
 

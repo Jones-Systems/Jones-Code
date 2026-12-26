@@ -1,3 +1,4 @@
+import { localVitestWorkers } from "../../scripts/jones/ci/local-vitest-workers.ts";
 import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import packageJson from "./package.json" with { type: "json" };
@@ -258,6 +259,7 @@ export default defineConfig(({ mode }) => {
       alias: [{ find: /^gt-react-native$/, replacement: "gt-react-native/testing" }],
     },
     test: {
+      ...localVitestWorkers(),
       hookTimeout: 60_000,
       testTimeout: 60_000,
       sequence: {

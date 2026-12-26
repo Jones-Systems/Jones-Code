@@ -73,6 +73,10 @@ interface ComposerSelectionInput {
   readonly scheduleComposerFocus: () => void;
 }
 
+export function rememberedModelOptions(instanceId: ProviderInstanceId, model: string) {
+  return useComposerDraftStore.getState().stickyOptionsByModelByProvider[instanceId]?.[model];
+}
+
 /**
  * The composer's choices for the next turn: provider and model, runtime mode,
  * and where a new thread runs (local or a new worktree, from the remote's tip or not).
@@ -236,11 +240,10 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     }
     // Resolve remembered traits first; a shortcut supplies its explicit effort
     // before the complete model selection is persisted.
-    const store = useComposerDraftStore.getState();
     const currentInstance = pickerDraft?.activeProvider ?? activeThread.modelSelection.instanceId;
     const currentSelection =
       pickerDraft?.modelSelectionByProvider?.[currentInstance] ?? activeThread.modelSelection;
-    const rememberedOptions = store.stickyOptionsByModelByProvider[instanceId]?.[resolvedModel];
+    const rememberedOptions = rememberedModelOptions(instanceId, resolvedModel);
     const selection = { instanceId, model: resolvedModel };
     const storedSelection = activeThread.modelSelection;
     const returnsToStoredModel =

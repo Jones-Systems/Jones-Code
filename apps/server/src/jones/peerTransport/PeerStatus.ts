@@ -33,7 +33,11 @@ interface Routes {
 }
 
 export const make = Effect.fn("PeerStatus.make")(function* (
-  answersAs: (url: string, id: EnvironmentId) => Effect.Effect<Option.Option<Answer>>,
+  answersAs: (
+    url: string,
+    id: EnvironmentId,
+    retryDelay?: Duration.Duration,
+  ) => Effect.Effect<Option.Option<Answer>>,
   onReachable: (id: EnvironmentId) => Effect.Effect<void>,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -65,10 +69,14 @@ export const make = Effect.fn("PeerStatus.make")(function* (
   };
 
   // The preference changes only the order. Every candidate still passes origin and identity checks.
-  const probe = Effect.fn("PeerStatus.probe")(function* (id: EnvironmentId, state: Routes) {
+  const probe = Effect.fn("PeerStatus.probe")(function* (
+    id: EnvironmentId,
+    state: Routes,
+    retryDelay?: Duration.Duration,
+  ) {
     if (state.urls.length === 0) return Option.none<Answer & { url: string }>();
     const check = (url: string) =>
-      answersAs(url, id).pipe(
+      answersAs(url, id, retryDelay).pipe(
         Effect.flatMap(Effect.fromOption),
         Effect.map((answer) => ({ ...answer, url })),
       );
@@ -98,7 +106,11 @@ export const make = Effect.fn("PeerStatus.make")(function* (
   });
 
   // Only a successful listing may skip a probe. Read metadata from the current row on every hit.
-  const list = Effect.fn("PeerStatus.list")(function* (link: PeerLink, generation: string) {
+  const list = Effect.fn("PeerStatus.list")(function* (
+    link: PeerLink,
+    generation: string,
+    retryDelay?: Duration.Duration,
+  ) {
     const state = routesFor(link, generation);
     const now = yield* Clock.currentTimeMillis;
     if (
@@ -110,7 +122,7 @@ export const make = Effect.fn("PeerStatus.make")(function* (
     return yield* listings.run(
       state.key,
       Effect.gen(function* () {
-        const result = yield* probe(link.environmentId, state).pipe(
+        const result = yield* probe(link.environmentId, state, retryDelay).pipe(
           Effect.timeoutOption(listingBudget),
         );
         const answer = Option.flatten(result);

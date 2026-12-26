@@ -236,6 +236,9 @@ const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
 const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+  Layer.provideMerge(
+    ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-pr-test-" }),
+  ),
   Layer.provide(
     Layer.mergeAll(
       Layer.mock(ProjectService.ProjectService)({}),
@@ -780,7 +783,7 @@ it.effect(
       expect(linkTool?.tool.annotations?.openWorldHint).toBe(false);
       expect(linkTool?.tool.description).toContain("Link a PR to this thread");
       // It no longer promises settle-on-merge, which does not hold while auto-settle is off.
-      expect(linkTool?.tool.description).toContain("T3 shows its status");
+      expect(linkTool?.tool.description).toContain("Needs url or number");
       expect(linkTool?.tool.description).not.toContain("settles the thread on merge");
 
       const denied = yield* server
@@ -2012,6 +2015,15 @@ it.effect("tool_search for pull_request finds the tools that create and merge on
     expect(found.notice).toContain("6 omitted");
   }),
 );
+
+// regression: #64624 Qwen Code's own tool_search answers for T3's and only finds listed tools.
+it("lists t3_submit_output to a proxying client before any search", () => {
+  const exposure = McpToolExposure.make(
+    () => [],
+    () => Effect.void,
+  );
+  expect(exposure.isListed("session", "t3_submit_output", "deferred-proxy")).toBe(true);
+});
 
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
   Effect.scoped(

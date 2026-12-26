@@ -103,6 +103,14 @@ The two thread-only tools `t3_list_destructive_batch_approvals` and
 Regenerated on 2026-12-26 EST in write mode while merging `main` at
 `553ad1b5c4`. `t3_thread_settle` gained `answer`. Only its line changed.
 
+Regenerated on 2026-12-26 EST in write mode while merging upstream T3 Code
+`d36eb1d8eb6` into `d0b28d13ebb`. All 197 tools are preserved (no tool added or
+dropped). Seven tools changed input schema digests to match upstream's
+`ba148309d809..d36eb1d8eb6` diff: `pull_request_read`, `pull_request_update`,
+`read_pull_request_guide`, `watch_pull_request`, and `unwatch_pull_request`
+(branch-PR default `number` and read cursor updates), `t3_thread_import` (`pin`
+placement field), and `t3_worktree_handoff` (removed `continuationPrompt`).
+
 ## Verification
 
 `vp test run apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts`

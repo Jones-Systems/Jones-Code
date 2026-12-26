@@ -152,7 +152,7 @@ const refusal = (trial: object, version = preview) => {
     databasePath: "/missing/statev2.sqlite",
     launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
     version,
-    trial: { updateCommand: "t3 update --yes", cacheBytes: 0, platform: "darwin", ...trial },
+    trial: { updateCommand: "t3 update --yes", cacheBytes: 0, ...trial },
   });
   return result.status === "blocked" ? result.reason : result.status;
 };
@@ -191,6 +191,7 @@ it.each([
 
 it("keeps upstream's steps for its own builds, and accepts a launcher that is new enough", () => {
   const upstream = refusal({ runningLauncherVersion: oldLauncher }, "0.1.17-nightly.20261224.1");
-  expect(upstream).toContain("launchctl bootout gui/$(id -u)/com.t3tools.t3code.service");
+  expect(upstream).toContain("Update manually on the server; nothing was changed.");
+  expect(upstream).toContain("update-refused-old-service-launcher");
   expect(refusal({ runningLauncherVersion: preview })).toBe("ready");
 });

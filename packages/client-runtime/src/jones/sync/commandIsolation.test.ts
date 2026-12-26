@@ -123,6 +123,7 @@ describe("stop observation isolation evidence", () => {
                   loadEarlier: () => Effect.die("unused"),
                   reconcilePendingWork: () => Effect.void,
                   saveLatestPage: () => Effect.void,
+                  forget: () => Effect.void,
                 }),
               ),
             ),

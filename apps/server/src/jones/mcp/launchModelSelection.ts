@@ -17,6 +17,7 @@ import {
 import {
   modelCatalogSwitchedByOptions,
   requireAdvertisedModel,
+  savedModelOptions,
   validateModelOptions,
   withWorkspaceModels,
 } from "../../mcp/OrchestratorMcpService.ts";
@@ -40,6 +41,7 @@ const validateProviderSelection = Effect.fn("mcp.validateProviderSelection")(fun
   caller: Caller,
   provider: ServerProvider | undefined,
   selection: ModelSelection,
+  savedOptionsSettings?: Parameters<typeof savedModelOptions>[0],
 ) {
   yield* refuseAgentModePick(optionAuthority(caller, provider, selection));
   if (provider === undefined) return selection;
@@ -52,6 +54,12 @@ const validateProviderSelection = Effect.fn("mcp.validateProviderSelection")(fun
   if (optionCatalogModel === undefined) {
     yield* requireAdvertisedModel(provider, selection.model);
   }
+  // A task delegated over a link takes this environment's saved options, as a local one does.
+  const savedOptions =
+    selection.options === undefined && savedOptionsSettings !== undefined
+      ? savedModelOptions(savedOptionsSettings, provider, selection.model)
+      : undefined;
+  if (savedOptions !== undefined) return { ...selection, options: savedOptions };
   const options = yield* validateModelOptions(
     provider,
     selection.model,
@@ -67,6 +75,7 @@ export const validateLaunchModel = Effect.fn("mcp.validateLaunchModel")(function
   caller: Caller,
   requestedSelection: ModelSelection,
   cwd: string | undefined,
+  savedOptionsSettings?: Parameters<typeof savedModelOptions>[0],
 ) {
   const { instanceId } = requestedSelection;
   const registry = yield* ProviderRegistry.ProviderRegistry;
@@ -75,13 +84,14 @@ export const validateLaunchModel = Effect.fn("mcp.validateLaunchModel")(function
       caller,
       withWorkspaceModels(providers, cwd).find((candidate) => candidate.instanceId === instanceId),
       requestedSelection,
+      savedOptionsSettings,
     );
   const checked = validateSelection(yield* registry.getProviders);
   return yield* cwd === undefined
     ? checked
     : checked.pipe(
         Effect.catchIf(
-          (error) => error.code === "model_unavailable",
+          (error) => error.code === "model_unavailable" || error.code === "invalid_request",
           () =>
             Project.ProjectService.pipe(
               Effect.flatMap((projects) => projects.workspaceScanDirectory(cwd)),

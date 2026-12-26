@@ -4,7 +4,10 @@ import { Pressable, View, type ViewStyle } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useControlTheme } from "../../components/ui/useControlTheme";
-import { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
+import {
+  ThreadSwipeable,
+  type ThreadSwipeAccessibility,
+} from "../../features/home/thread-swipe-actions";
 import { DISMISS_SWIPE_FRACTION } from "./dismissSwipe";
 
 const noop = () => {};
@@ -16,7 +19,10 @@ export function DismissibleOrchestratorNotice(props: {
   readonly onDismiss: () => void;
   readonly card?: boolean;
   readonly accentRail?: ViewStyle | undefined;
-  readonly children: (closeSwipe: () => void) => ReactNode;
+  readonly children: (
+    closeSwipe: () => void,
+    swipeAccessibility?: ThreadSwipeAccessibility,
+  ) => ReactNode;
 }) {
   const gt = useGT();
   const { colors } = useControlTheme();
@@ -39,8 +45,9 @@ export function DismissibleOrchestratorNotice(props: {
           onPress: props.onDismiss,
         }}
       >
-        {(closeSwipe) => (
+        {(closeSwipe, swipeAccessibility) => (
           <View
+            {...swipeAccessibility}
             style={props.accentRail}
             className={
               props.card
@@ -48,7 +55,7 @@ export function DismissibleOrchestratorNotice(props: {
                 : "flex-row items-center pl-3"
             }
           >
-            {props.children(closeSwipe)}
+            {props.children(closeSwipe, swipeAccessibility)}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={props.dismissLabel}

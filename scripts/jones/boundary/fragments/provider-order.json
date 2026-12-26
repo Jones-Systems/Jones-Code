@@ -2,6 +2,11 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "provider-order",
   "jonesOwnedPaths": [
+    "apps/web/src/jones/settings/AddProviderInstanceDialog.logic.ts",
+    "apps/web/src/jones/settings/AddProviderInstanceDialog.test.ts",
+    "apps/web/src/jones/settings/AddProviderInstanceWizard.tsx",
+    "apps/web/src/jones/settings/AddProviderInstanceWizardSteps.tsx",
+    "apps/web/src/jones/settings/ProviderInstanceCard.tsx",
     "apps/web/src/jones/settings/providerOrder.ts",
     "apps/web/src/jones/settings/providerOrder.test.ts",
     "apps/web/src/jones/settings/SortableProviderRows.tsx",
@@ -9,11 +14,20 @@
     "apps/web/src/jones/settings/providerReorderKeyboard.ts"
   ],
   "hookPaths": [
+    "apps/web/src/components/settings/AddProviderInstanceDialog.tsx",
     "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
     "apps/web/src/components/AppRouteModal.tsx"
   ],
   "tombstones": ["apps/web/src/jones/settings/ProviderOrderControls.tsx"],
   "allowedImports": [
+    {
+      "from": "apps/web/src/components/settings/AddProviderInstanceDialog.tsx",
+      "to": "apps/web/src/jones/settings/AddProviderInstanceWizard.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
+      "to": "apps/web/src/jones/settings/ProviderInstanceCard.tsx"
+    },
     {
       "from": "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
       "to": "apps/web/src/jones/settings/SortableProviderRows.tsx"

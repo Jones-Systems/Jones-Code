@@ -89,6 +89,7 @@ import { buildCodexTurnStartParams } from "../../orchestration-v2/Adapters/Codex
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
+import * as AgentPullRequestEnds from "../../orchestration-v2/AgentPullRequestEnds.ts";
 import * as PullRequestWatchReactor from "../../orchestration-v2/PullRequestWatchReactor.ts";
 import * as PullRequestService from "../../pullRequest/PullRequestService.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
@@ -230,6 +231,7 @@ const queuePreflightObserver = Layer.effectDiscard(
 ).pipe(Layer.provide(ProjectionStore.layer));
 
 const TestLayer = Layer.mergeAll(
+  AgentPullRequestEnds.layer,
   RuntimeLayer.layer,
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,
@@ -1419,7 +1421,7 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
               modelSelectionExplicit: false,
               attachments: [],
               deliveryIntent: "steer",
-              dispatchMode: { type: "start_immediately" },
+              dispatchMode: { type: "steer_active", targetRunId: f.run.id },
             })
             .pipe(withOwnerSelectionIngress),
         );
@@ -1434,6 +1436,32 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
             (run) => run.status === "queued",
           ),
         );
+        // A user composer steer in the same Stop window queues behind the stopping run
+        // without marking itself tool-boundary eligible or steering the stopping run.
+        const composerCommandId = CommandId.make(`${prefix}-composer-send`);
+        const composerMessageId = MessageId.make(`${prefix}-composer-follow-up`);
+        yield* f.orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: composerCommandId,
+            threadId: f.threadId,
+            messageId: composerMessageId,
+            createdBy: "user",
+            creationSource: "web",
+            text: "Queue behind Stop",
+            modelSelection: saved,
+            modelSelectionExplicit: false,
+            attachments: [],
+            deliveryIntent: "steer",
+            dispatchMode: { type: "start_immediately" },
+          })
+          .pipe(withOwnerSelectionIngress);
+        const queued = (yield* f.orchestrator.getThreadProjection(f.threadId)).runs.find(
+          (run) => run.userMessageId === composerMessageId,
+        );
+        assert.isDefined(queued);
+        assert.equal(queued.status, "queued");
+        assert.isUndefined(queued.queuedToolBoundaryEligible);
       }),
   );
   it.effect.each(["healthy", "explicit", "pending"] as const)(

@@ -45,11 +45,13 @@ import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Hex from "effect/encoding/Hex";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
@@ -494,6 +496,7 @@ const make = Effect.gen(function* () {
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
   const onWindows = yield* HostProcess.isWindows;
+  const removalScope = yield* Effect.scope;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const approvals = yield* LayoutCommandApprovals.LayoutCommandApprovals;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
@@ -1611,9 +1614,44 @@ const make = Effect.gen(function* () {
           detail: layoutRefusedDetail(layout.refusal),
         });
       const listFailed = fail("create", "Could not list branches");
-      const names = yield* branchNames(
-        taskPlan.repositories.map((repository) => repository.path),
-      ).pipe(Effect.mapError(listFailed));
+      const optional = new Set(taskPlan.optionalRepositories ?? []);
+      const leftOut: Array<{ name: string; path: string; detail: string }> = [];
+      let firstUnlisted: TaskFolderError | undefined;
+      const listings = yield* Effect.forEach(
+        taskPlan.repositories,
+        (repository) => {
+          const listing = git
+            .listLocalBranchNames(repository.path)
+            .pipe(Effect.mapError(fail("create", `Could not list branches in ${repository.name}`)));
+          // A folder holding only a bare repository and its worktrees passes for one until Git runs.
+          // A layout command checks out every repository itself, so it can leave none out.
+          return optional.has(repository.path) && !taskPlan.laysOutFolder
+            ? Effect.result(listing)
+            : Effect.map(listing, Result.succeed);
+        },
+        { concurrency: REPOSITORY_CONCURRENCY },
+      );
+      const repositories: ProjectTrackedFolder[] = [];
+      const names: ReadonlyArray<string>[] = [];
+      for (const [index, listing] of listings.entries()) {
+        const repository = taskPlan.repositories[index]!;
+        if (Result.isSuccess(listing)) {
+          repositories.push(repository);
+          names.push(listing.success);
+          continue;
+        }
+        const detail = failureDetail(listing.failure);
+        leftOut.push({ name: repository.name, path: repository.path, detail });
+        firstUnlisted ??= listing.failure;
+      }
+      if (!taskPlan.projectIsRepository && repositories.length === 0 && firstUnlisted !== undefined)
+        return yield* firstUnlisted;
+      for (const { path: repository, detail } of leftOut) {
+        yield* Effect.logWarning("Left a found repository out of a task folder", {
+          repository,
+          detail,
+        });
+      }
       const projectNames = taskPlan.projectIsRepository
         ? yield* git.listLocalBranchNames(taskPlan.projectRoot).pipe(Effect.mapError(listFailed))
         : [];
@@ -1652,7 +1690,7 @@ const make = Effect.gen(function* () {
       ];
       // A layout command may check out a branch that was already there; a rollback leaves it.
       const hadBranch = new Set<string>();
-      for (const [index, repository] of taskPlan.repositories.entries()) {
+      for (const [index, repository] of repositories.entries()) {
         if (names[index]!.includes(branch)) hadBranch.add(repository.path);
       }
       if (projectNames.includes(branch)) hadBranch.add(taskPlan.projectRoot);
@@ -1763,14 +1801,12 @@ const make = Effect.gen(function* () {
           yield* linkFolder(taskPlan.projectRoot, empty.projectPath, taskPlan.trackedRepositories);
         }
         let finished = 0;
-        const optional = new Set(taskPlan.optionalRepositories ?? []);
-        const leftOut: Array<{ name: string; path: string; detail: string }> = [];
         let firstLeftOutCause: Cause.Cause<TaskFolderError> | undefined;
         // A repository inside another waits for the one that holds it.
         const levels = Map.groupBy(
-          taskPlan.repositories,
+          repositories,
           (repository) =>
-            taskPlan.repositories.filter(
+            repositories.filter(
               (other) =>
                 other.path !== repository.path && isWithinRoot(path, repository.path, other.path),
             ).length,
@@ -1814,7 +1850,7 @@ const make = Effect.gen(function* () {
                       input.onRepository?.({
                         name: repository.name,
                         done: finished,
-                        total: taskPlan.repositories.length,
+                        total: repositories.length,
                       }) ?? Effect.void
                     );
                   }),
@@ -2281,47 +2317,52 @@ const make = Effect.gen(function* () {
     "TaskFolders.removeForProjectFolder",
   )(function* (input, projectCommands, ownerThreadId) {
     const target = path.resolve(input.cwd, input.path);
-    yield* assertNoProjectInside(target);
-    if (yield* removeIfTaskFolder({ path: target, force: input.force === true, projectCommands }))
-      return;
-    yield* withWorkspaceLease(
-      target,
-      Effect.gen(function* () {
-        const block = yield* removalBlocked(target, ownerThreadId);
-        if (block !== null)
-          return yield* new TaskFolderError({ operation: "remove", detail: block });
-        const real = yield* canonicalLocation(target).pipe(
-          Effect.mapError(fail("remove", "Could not verify the removal target")),
-        );
-        for (const folder of yield* store.list) {
-          const folderRoot = yield* canonicalLocation(folder.root).pipe(
-            Effect.mapError(fail("remove", "Could not verify the task folder root")),
+    // A client that disconnects interrupts its request. The removal goes on with its lease, and
+    // only a stopping server cuts it short.
+    const removal = yield* Effect.gen(function* () {
+      yield* assertNoProjectInside(target);
+      if (yield* removeIfTaskFolder({ path: target, force: input.force === true, projectCommands }))
+        return;
+      yield* withWorkspaceLease(
+        target,
+        Effect.gen(function* () {
+          const block = yield* removalBlocked(target, ownerThreadId);
+          if (block !== null)
+            return yield* new TaskFolderError({ operation: "remove", detail: block });
+          const real = yield* canonicalLocation(target).pipe(
+            Effect.mapError(fail("remove", "Could not verify the removal target")),
           );
-          if (isWithinRoot(path, folderRoot, real) || isWithinRoot(path, real, folderRoot))
+          for (const folder of yield* store.list) {
+            const folderRoot = yield* canonicalLocation(folder.root).pipe(
+              Effect.mapError(fail("remove", "Could not verify the task folder root")),
+            );
+            if (isWithinRoot(path, folderRoot, real) || isWithinRoot(path, real, folderRoot))
+              return yield* new TaskFolderError({
+                operation: "remove",
+                detail: "This checkout overlaps a recorded task folder.",
+              });
+          }
+          const repositoryPath = yield* git.repositoryRoot(input.cwd);
+          if (repositoryPath === null)
             return yield* new TaskFolderError({
               operation: "remove",
-              detail: "This checkout overlaps a recorded task folder.",
+              detail: "The removal request has no Git repository.",
             });
-        }
-        const repositoryPath = yield* git.repositoryRoot(input.cwd);
-        if (repositoryPath === null)
-          return yield* new TaskFolderError({
-            operation: "remove",
-            detail: "The removal request has no Git repository.",
-          });
-        const checkout = { repositoryPath, worktreePath: target };
-        const reason = yield* checkoutRemovalReason(checkout);
-        if (reason !== null)
-          return yield* new TaskFolderError({ operation: "remove", detail: reason });
-        yield* removeCheckout(checkout);
-      }).pipe(
-        Effect.mapError((cause) =>
-          isTaskFolderError(cause) || isGitCommandError(cause)
-            ? cause
-            : fail("remove", "Could not verify the checkout")(cause),
+          const checkout = { repositoryPath, worktreePath: target };
+          const reason = yield* checkoutRemovalReason(checkout);
+          if (reason !== null)
+            return yield* new TaskFolderError({ operation: "remove", detail: reason });
+          yield* removeCheckout(checkout);
+        }).pipe(
+          Effect.mapError((cause) =>
+            isTaskFolderError(cause) || isGitCommandError(cause)
+              ? cause
+              : fail("remove", "Could not verify the checkout")(cause),
+          ),
         ),
-      ),
-    );
+      );
+    }).pipe(Effect.forkIn(removalScope));
+    return yield* Fiber.join(removal);
   });
 
   /** Upstream entry point; Jones resolves it through the exact-target manual removal. */

@@ -3,7 +3,10 @@ import { useGT } from "gt-react-native";
 import type { ReactNode } from "react";
 
 import { useControlTheme } from "../../components/ui/useControlTheme";
-import { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
+import {
+  ThreadSwipeable,
+  type ThreadSwipeAccessibility,
+} from "../../features/home/thread-swipe-actions";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { DISMISS_SWIPE_FRACTION } from "./dismissSwipe";
 import { orchestratorHideFor } from "./hiddenItems";
@@ -17,7 +20,10 @@ export function OrchestratorSwipeRow(props: {
   readonly hidden: boolean;
   readonly width: number;
   readonly onToggleHidden: () => void;
-  readonly children: (close: () => void) => ReactNode;
+  readonly children: (
+    close: () => void,
+    swipeAccessibility?: ThreadSwipeAccessibility,
+  ) => ReactNode;
 }) {
   const gt = useGT();
   const { colors } = useControlTheme();

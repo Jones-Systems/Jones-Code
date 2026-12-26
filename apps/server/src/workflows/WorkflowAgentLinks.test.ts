@@ -22,6 +22,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import WorkflowAgentJournalMigration from "../jones/persistence/Migrations/167_JonesWorkflowAgentJournal.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
+import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { settleTurn } from "./workflowAgent.ts";
@@ -39,6 +40,7 @@ const migratedJournal = (filename: string, prepared = true) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* WorkflowsMigration;
+      yield* WorkflowStepMessageMigration;
       yield* WorkflowAgentJournalMigration;
       const sql = yield* SqlClient.SqlClient;
       for (const runId of ["run-1", "legacy-run"]) {

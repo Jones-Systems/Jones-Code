@@ -14,6 +14,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -62,6 +64,7 @@ import {
   discoverClaudeSkills,
   readClaudeLaunchArgSettings,
   readClaudeSettingsEnv,
+  SkillOverrides,
 } from "./Drivers/ClaudeSkills.ts";
 import type { ProviderWorkspaceSnapshot } from "@t3tools/provider-core/server/driver";
 import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
@@ -554,18 +557,18 @@ const CLAUDE_LAUNCH_ARG_AUTH_ENV = [
   "ANTHROPIC_BASE_URL",
 ] as const;
 
-// Claude Code drops the whole --settings layer, disableAllHooks included, over any other value.
+// Claude Code drops the whole --settings layer, disableAllHooks included, over any value these
+// two decoders reject.
 const ProbeEnabledPlugins = Schema.Record(
   Schema.String,
   Schema.Union([Schema.Boolean, Schema.Array(Schema.String)]),
 );
 const decodeProbeEnabledPlugins = Schema.decodeUnknownOption(ProbeEnabledPlugins);
+const decodeProbeSkillOverrides = Schema.decodeUnknownOption(SkillOverrides);
 
 /**
- * What the probe takes from the --settings launch argument or configured settings file, which chat
- * applies: plugin switches, and the API key, token, and endpoint of inline settings or an absolute
- * or `~/` file. Nothing else is taken: hooks, helpers, and PATH-like env could run code or change
- * what the probe launches. Auth in a project-relative file is not machine-wide.
+ * Probe subset of --settings / configured settings file: plugin switches, skill overrides, and
+ * inline / absolute / `~/` auth env. Hooks, helpers, PATH-like env, and relative auth are excluded.
  */
 const readClaudeLaunchArgProbeSettings = Effect.fn("readClaudeLaunchArgProbeSettings")(function* (
   claudeSettings: ClaudeSettings,
@@ -574,13 +577,15 @@ const readClaudeLaunchArgProbeSettings = Effect.fn("readClaudeLaunchArgProbeSett
   {
     readonly authEnv: Record<string, string>;
     readonly enabledPlugins: typeof ProbeEnabledPlugins.Type | undefined;
+    readonly skillOverrides: typeof SkillOverrides.Type | undefined;
   },
   never,
   FileSystem.FileSystem | Path.Path
 > {
   const path = yield* Path.Path;
   const override = resolveClaudeLaunchOptions(claudeSettings).settingsOverride;
-  if (override === undefined) return { authEnv: {}, enabledPlugins: undefined };
+  if (override === undefined)
+    return { authEnv: {}, enabledPlugins: undefined, skillOverrides: undefined };
   const { kind, value } = override;
   const machineWide =
     kind === "inline" ||
@@ -600,6 +605,7 @@ const readClaudeLaunchArgProbeSettings = Effect.fn("readClaudeLaunchArgProbeSett
       }),
     ),
     enabledPlugins: Option.getOrUndefined(decodeProbeEnabledPlugins(settings?.enabledPlugins)),
+    skillOverrides: Option.getOrUndefined(decodeProbeSkillOverrides(settings?.skillOverrides)),
   };
 });
 
@@ -609,6 +615,7 @@ const encodeClaudeProbeSettingsFile = Schema.encodeEffect(
       disableAllHooks: Schema.Boolean,
       env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
       enabledPlugins: Schema.optionalKey(ProbeEnabledPlugins),
+      skillOverrides: Schema.optionalKey(SkillOverrides),
     }),
   ),
 );
@@ -638,10 +645,14 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
         cause: "Managed MCP cannot be suppressed by this probe.",
       });
     }
-    const { authEnv: launchAuthEnv, enabledPlugins: launchPlugins } =
-      yield* readClaudeLaunchArgProbeSettings(claudeSettings, cwd);
-    // The routing probe loads no plugins.
+    const {
+      authEnv: launchAuthEnv,
+      enabledPlugins: launchPlugins,
+      skillOverrides: launchSkillOverrides,
+    } = yield* readClaudeLaunchArgProbeSettings(claudeSettings, cwd);
+    // The routing probe loads no plugins or skill overrides.
     const enabledPlugins = autoRouting ? undefined : launchPlugins;
+    const skillOverrides = autoRouting ? undefined : launchSkillOverrides;
     const hasLaunchAuth = Object.keys(launchAuthEnv).length > 0;
     const executablePath = yield* resolveClaudeSdkExecutablePath(
       claudeSettings.binaryPath,
@@ -658,7 +669,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
         : 0;
     // A private file keeps launch credentials off argv and at --settings precedence, as in chat.
     let settingsFile: string | undefined;
-    if (hasLaunchAuth || enabledPlugins !== undefined) {
+    if (hasLaunchAuth || enabledPlugins !== undefined || skillOverrides !== undefined) {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       settingsFile = path.join(
@@ -675,6 +686,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
               ? { env: launchAuthEnv }
               : {}),
           ...(enabledPlugins === undefined ? {} : { enabledPlugins }),
+          ...(skillOverrides === undefined ? {} : { skillOverrides }),
         }),
         { mode: 0o600 },
       );
@@ -849,6 +861,11 @@ export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnaps
   };
 });
 
+const missingClaudeBinary = "Error: claude native binary not installed.";
+
+const isExecFormatError = (cause: unknown) =>
+  Predicate.hasProperty(cause, "code") && cause.code === "ENOEXEC";
+
 export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(function* <
   E = never,
 >(
@@ -908,13 +925,27 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     Effect.timeoutOption(
       resolveProviderProbeTimeoutMs("claude", CLAUDE_VERSION_CHECK_TIMEOUT_MS, resolvedEnvironment),
     ),
+    // Node can throw ENOEXEC synchronously before the launcher produces any stderr.
+    Effect.catchDefect((cause) =>
+      isExecFormatError(cause)
+        ? Effect.fail(
+            PlatformError.systemError({
+              _tag: "BadResource",
+              module: "ChildProcess",
+              method: "spawn",
+              cause,
+            }),
+          )
+        : Effect.die(cause),
+    ),
     Effect.result,
   );
 
   if (Result.isFailure(versionProbe)) {
     const error = versionProbe.failure;
+    const invalidLauncher = error._tag === "PlatformError" && isExecFormatError(error.reason.cause);
     yield* Effect.logWarning("Claude Agent CLI health check failed.", {
-      errorTag: error._tag,
+      errorTag: invalidLauncher ? "ENOEXEC" : error._tag,
     });
     return buildServerProvider({
       presentation: CLAUDE_PRESENTATION,
@@ -928,7 +959,9 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         auth: { status: "unknown" },
         message: isCommandMissingCause(error)
           ? "Claude Agent CLI (`claude`) was not found on PATH."
-          : "Failed to execute Claude Agent CLI health check.",
+          : invalidLauncher
+            ? "Claude Agent CLI could not start (ENOEXEC). Check the executable path or reinstall Claude Code for this platform."
+            : "Failed to execute Claude Agent CLI health check.",
       },
     });
   }
@@ -952,8 +985,11 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   const version = versionProbe.success.value;
   const parsedVersion = parseCliVersionResult(version);
   if (version.code !== 0) {
+    // Wrapper output can contain secrets. Recognize the npm stub without copying its text.
+    const missingBinary = version.stderr.split(/\r?\n/, 1)[0] === missingClaudeBinary;
     yield* Effect.logWarning("Claude Agent CLI version probe exited with a non-zero status.", {
       exitCode: version.code,
+      missingBinary,
       stdoutLength: version.stdout.length,
       stderrLength: version.stderr.length,
     });
@@ -967,7 +1003,9 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         version: parsedVersion,
         status: "error",
         auth: { status: "unknown" },
-        message: "Claude Agent CLI is installed but failed to run.",
+        message: missingBinary
+          ? `${missingClaudeBinary} Reinstall Claude Code with optional dependencies and install scripts enabled.`
+          : "Claude Agent CLI is installed but failed to run.",
       },
     });
   }
@@ -1078,7 +1116,10 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
 
   // A proxy's ANTHROPIC_AUTH_TOKEN reads as an API key; the endpoint is what the token is for.
   const authMetadata =
-    apiProviderAuthMetadata(capabilities.apiProvider) ??
+    // A gateway is the custom endpoint itself, unlike a cloud deployment.
+    (customApiEndpoint && capabilities.apiProvider === "gateway"
+      ? undefined
+      : apiProviderAuthMetadata(capabilities.apiProvider)) ??
     (customApiEndpoint
       ? { type: "customEndpoint", label: "Custom API endpoint", ...(endpoint ? { endpoint } : {}) }
       : undefined) ??
