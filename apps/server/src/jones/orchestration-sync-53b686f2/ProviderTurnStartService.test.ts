@@ -5,6 +5,7 @@
    migrate them to Story before adding cases. */
 import { WriterRetirementPendingError } from "../providerRetirement/admissionWait.ts";
 import { WriterRetirementError } from "../providerRetirement/RetirementLedger.ts";
+import { registerRetirementLeaseTests } from "../providerRetirement/retirementLease.testkit.ts";
 import { RuntimeUseError } from "../cleanup/RuntimeUseProtocol.ts";
 import * as StartRefusals from "../startRefusal/Store.ts";
 import * as RestartPreparation from "../orchestration/RestartPreparation.ts";
@@ -2436,6 +2437,7 @@ function makeLocalCommandHarness(
 
 registerReaderAdmissionStartTests(makeLocalCommandHarness);
 registerPreSessionFailureTests(makeLocalCommandHarness);
+registerRetirementLeaseTests(makeLocalCommandHarness);
 
 effectIt.effect.each(["retire-then-start", "changed-attempt", "changed-selection"] as const)(
   "restart-required session composition retains retirement before open: %s",

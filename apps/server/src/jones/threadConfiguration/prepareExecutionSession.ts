@@ -1,7 +1,10 @@
 import * as Clock from "effect/Clock";
 import {
   awaitRetirementForAdmission,
+  isWriterRetirementPending,
+  makeRetirementAdmission,
   RETIREMENT_ADMISSION_BUDGET_MS,
+  WriterRetirementPendingError,
 } from "../providerRetirement/admissionWait.ts";
 import { EventId, ProviderSessionId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
@@ -19,7 +22,11 @@ import * as Schema from "effect/Schema";
 import * as Switch from "../../orchestration-v2/ProviderSwitchService.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as Sink from "../../orchestration-v2/EventSink.ts";
-import { runtimeBinding } from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  runtimeBinding,
+  type ProviderAdapterError,
+  type RuntimeRetirementReceipt,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import { executionProjection } from "./executionSelection.ts";
 
 export class ExecutionSessionRevalidationError extends Schema.TaggedError<ExecutionSessionRevalidationError>()(
@@ -91,11 +98,18 @@ const isExecutionSessionRevalidationUnavailable = Schema.is(
   ExecutionSessionRevalidationUnavailableError,
 );
 
+// Lets a proof that already arrived finish its cleanup before the wait counts as pending.
+const ARRIVED_PROOF_GRACE = "1 second";
+
 const awaitWriterRetirement = Effect.fn("jones.prepareExecutionSession.awaitWriterRetirement")(
-  function* (
+  function* <E>(
     sessions: Sessions.ProviderSessionManagerV2["Service"],
     runId: RunId,
     writer: OrchestrationV2ProviderThread,
+    awaitRetirement: (
+      key: string,
+      operation: Effect.Effect<void, WriterRetirementPendingError | ProviderAdapterError>,
+    ) => Effect.Effect<void, E>,
   ) {
     const generation = writer.runtimeIdentity?.runtimeGeneration;
     const expected = generation === undefined ? undefined : runtimeBinding(writer, generation);
@@ -146,8 +160,30 @@ const awaitWriterRetirement = Effect.fn("jones.prepareExecutionSession.awaitWrit
         runId,
         cause: "Detachment did not retain the original writer retirement.",
       });
-    const receipt = yield* proof.awaitRetired;
-    if (!Schema.toEquivalence(ProviderRuntimeBinding)(receipt.binding, expected))
+    let receipt: RuntimeRetirementReceipt | undefined;
+    // Interrupting this observer leaves the retained proof in place for the next start.
+    const awaitCompletion = proof.awaitRetired.pipe(
+      Effect.map((arrived) => {
+        receipt = arrived;
+      }),
+    );
+    yield* awaitRetirement(
+      `writer:${writer.id}`,
+      awaitCompletion.pipe(
+        Effect.timeoutOrElse({
+          duration: ARRIVED_PROOF_GRACE,
+          orElse: () =>
+            new WriterRetirementPendingError({
+              providerSessionId: expected.providerSessionId,
+              awaitCompletion,
+            }),
+        }),
+      ),
+    );
+    if (
+      receipt === undefined ||
+      !Schema.toEquivalence(ProviderRuntimeBinding)(receipt.binding, expected)
+    )
       return yield* new ExecutionSessionRevalidationError({
         runId,
         cause: "Retirement receipt belongs to another provider writer.",
@@ -155,7 +191,11 @@ const awaitWriterRetirement = Effect.fn("jones.prepareExecutionSession.awaitWrit
   },
 );
 
-/** Runs only at normal start; retirement and its durable binding removal precede replacement. */
+/**
+ * Runs only at normal start; retirement and its durable binding removal precede replacement.
+ * With `leaveToWait`, a wait that is still pending fails with WriterRetirementPendingError. The
+ * caller then waits without its workspace lease and prepares again with the same `retirement`.
+ */
 export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession")(function* (
   run: OrchestrationV2Run,
   provider: OrchestrationV2ProviderThread,
@@ -168,6 +208,8 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     ExecutionSessionRevalidationError | ExecutionSessionRevalidationUnavailableError
   > = Effect.void,
   previousWorktreePath?: string,
+  retirement = makeRetirementAdmission(),
+  leaveToWait = false,
 ) {
   const transitions = yield* Switch.ProviderSwitchServiceV2;
   const sessions = yield* Sessions.ProviderSessionManagerV2;
@@ -186,7 +228,24 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
       runId: run.id,
       cause: "Run has no active attempt.",
     });
-  const deadline = (yield* Clock.currentTimeMillis) + RETIREMENT_ADMISSION_BUDGET_MS;
+  const deadline = (retirement.deadline ??=
+    (yield* Clock.currentTimeMillis) + RETIREMENT_ADMISSION_BUDGET_MS);
+  const awaitRetirement = Effect.fnUntraced(function* <E>(
+    key: string,
+    operation: Effect.Effect<void, E>,
+  ) {
+    const result = yield* Effect.result(operation);
+    if (
+      leaveToWait &&
+      result._tag === "Failure" &&
+      isWriterRetirementPending(result.failure) &&
+      !retirement.passed.has(key)
+    ) {
+      retirement.passed.add(key);
+      return yield* result.failure;
+    }
+    yield* awaitRetirementForAdmission(Effect.fromResult(result), deadline, revalidateReplacement);
+  });
   const events: Array<OrchestrationV2DomainEvent> = [];
   const previousWorkspaceSession =
     previousWorktreePath === undefined
@@ -211,7 +270,10 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
       });
     // Detaching ends background work in the provider process. A handoff runs in its own session,
     // so a busy one stays up; the queue holds a busy restart before it reaches admission.
+    const detachKey = `detach:${providerSessionId}`;
+    const detached = retirement.passed.has(detachKey);
     if (
+      !detached &&
       (providerSessionId === previousWorkspaceSession?.id ||
         plan.transition.type !== "restart_and_resume") &&
       (yield* sessionHasBackgroundWork(sessions, retired, projection.providerThreads))
@@ -220,19 +282,21 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
         return yield* new WorkspaceRecoveryProviderBusyError({ runId: run.id });
       continue;
     }
-    yield* awaitRetirementForAdmission(
-      sessions.detach({
-        providerSessionId,
-        threadId: run.threadId,
-        detail:
-          providerSessionId === previousWorkspaceSession?.id
-            ? "Checkout recovered at a different workspace."
-            : "Selection changed at normal run admission.",
-        requireWriterRetirement: true,
-      }),
-      deadline,
-      revalidateReplacement,
-    );
+    if (!detached) {
+      yield* awaitRetirement(
+        detachKey,
+        sessions.detach({
+          providerSessionId,
+          threadId: run.threadId,
+          detail:
+            providerSessionId === previousWorkspaceSession?.id
+              ? "Checkout recovered at a different workspace."
+              : "Selection changed at normal run admission.",
+          requireWriterRetirement: true,
+        }),
+      );
+      retirement.passed.add(detachKey);
+    }
     const writers = projection.providerThreads.filter(
       (candidate) =>
         candidate.providerSessionId === providerSessionId && candidate.appThreadId === run.threadId,
@@ -242,7 +306,8 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
         runId: run.id,
         cause: "The original provider writer retirement proof is unavailable.",
       });
-    for (const writer of writers) yield* awaitWriterRetirement(sessions, run.id, writer);
+    for (const writer of writers)
+      yield* awaitWriterRetirement(sessions, run.id, writer, awaitRetirement);
     const occurredAt = yield* DateTime.now;
     events.push({
       id: EventId.make(
@@ -264,13 +329,12 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
       },
     });
   }
-  yield* awaitRetirementForAdmission(
+  yield* awaitRetirement(
+    "thread",
     sessions.awaitThreadRetirement?.({
       threadId: run.threadId,
       instanceId: run.modelSelection.instanceId,
     }) ?? Effect.void,
-    deadline,
-    revalidateReplacement,
   );
   // Immediate admission marks the first run's reservation active before the provider opens it.
   const activeReservation =
@@ -322,7 +386,7 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
     identityBinding !== undefined &&
     Schema.toEquivalence(ProviderRuntimeBinding)(stoppedBinding, identityBinding) &&
     (yield* sink.hasStoppedRuntime?.(stoppedBinding) ?? Effect.succeed(false));
-  if (retiredWriter) yield* awaitWriterRetirement(sessions, run.id, provider);
+  if (retiredWriter) yield* awaitWriterRetirement(sessions, run.id, provider, awaitRetirement);
   if (
     plan.transition.type === "restart_and_resume" &&
     events.length === 0 &&
@@ -359,7 +423,8 @@ export const prepareExecutionSession = Effect.fn("jones.prepareExecutionSession"
           startsNewConversation: true,
         }) ?? Effect.succeed(false)
       ));
-    if (!alreadyDetached) yield* awaitWriterRetirement(sessions, run.id, priorWriter);
+    if (!alreadyDetached)
+      yield* awaitWriterRetirement(sessions, run.id, priorWriter, awaitRetirement);
   }
   const revalidation = yield* Effect.result(revalidateReplacement);
   if (revalidation._tag === "Failure") {

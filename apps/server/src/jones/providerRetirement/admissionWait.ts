@@ -1,4 +1,5 @@
 import { ProviderSessionId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderAdapterError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -10,8 +11,9 @@ export class WriterRetirementPendingError extends Schema.TaggedError<WriterRetir
   {
     providerSessionId: ProviderSessionId,
     // In-process continuation of the captured record; never another retirement dispatch.
-    awaitCompletion: Schema.declare((value): value is Effect.Effect<void, WriterRetirementError> =>
-      Effect.isEffect(value),
+    awaitCompletion: Schema.declare(
+      (value): value is Effect.Effect<void, WriterRetirementError | ProviderAdapterError> =>
+        Effect.isEffect(value),
     ),
   },
 ) {
@@ -29,7 +31,7 @@ export class WriterRetirementWaitExpiredError extends Schema.TaggedError<WriterR
   }
 }
 export const isWriterRetirementWaitExpired = Schema.is(WriterRetirementWaitExpiredError);
-const isPending = Schema.is(WriterRetirementPendingError);
+export const isWriterRetirementPending = Schema.is(WriterRetirementPendingError);
 
 // A caller deadline does not fail the retained worker or discard its exact proof observer.
 export const awaitWriterRetirement = Effect.fn("jones.awaitWriterRetirement")(function* (
@@ -73,6 +75,19 @@ export const awaitWriterRetirements = Effect.fn("jones.awaitWriterRetirements")(
 
 // One budget spans all retirement barriers in this admission, including their initial waits.
 export const RETIREMENT_ADMISSION_BUDGET_MS = 110_000;
+
+/** One start's retirement progress, kept when the start leaves its workspace lease to wait. */
+export interface RetirementAdmission {
+  /** Set by the first preparation, so starting again never buys a second budget. */
+  deadline: number | undefined;
+  /** Waits this start already finished or left its lease for; each leaves at most once. */
+  readonly passed: Set<string>;
+}
+export const makeRetirementAdmission = (): RetirementAdmission => ({
+  deadline: undefined,
+  passed: new Set(),
+});
+
 export const awaitRetirementForAdmission = Effect.fn("jones.awaitRetirementForAdmission")(
   function* <E, R, E2, R2>(
     operation: Effect.Effect<void, E, R>,
@@ -81,7 +96,7 @@ export const awaitRetirementForAdmission = Effect.fn("jones.awaitRetirementForAd
   ) {
     const result = yield* Effect.result(operation);
     if (result._tag === "Success") return;
-    if (!isPending(result.failure)) return yield* Effect.fail(result.failure);
+    if (!isWriterRetirementPending(result.failure)) return yield* Effect.fail(result.failure);
     const pending = result.failure;
     const remaining = Math.max(0, deadline - (yield* Clock.currentTimeMillis));
     // Run cancellation/currentness must remain responsive even when native closure takes minutes.

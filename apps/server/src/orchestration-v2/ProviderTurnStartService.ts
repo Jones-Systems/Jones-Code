@@ -31,7 +31,13 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import { isWriterRetirementWaitExpired } from "../jones/providerRetirement/admissionWait.ts";
+import {
+  awaitRetirementForAdmission,
+  isWriterRetirementPending,
+  isWriterRetirementWaitExpired,
+  makeRetirementAdmission,
+  type RetirementAdmission,
+} from "../jones/providerRetirement/admissionWait.ts";
 import { withStartFailureDiagnostic } from "../jones/provider/startFailureDiagnostics.ts";
 import * as CodexAuto from "../jones/accountRouting/codexPrePromptFailover.ts";
 import { retryPrePromptStartRefusalOnce } from "../jones/provider/prePromptStartRetry.ts";
@@ -1315,6 +1321,7 @@ export const layer: Layer.Layer<
       admissionValid: Effect.Effect<boolean> | undefined,
       sharedPaths: ReadonlySet<string> | undefined,
       onRebound: (replacement: CodexAuto.Replacement) => void,
+      retirement: RetirementAdmission,
     ) {
       const { runId, threadId } = input;
       // Reassigned only after checkout recreation rebinds this thread's workspace.
@@ -2910,18 +2917,25 @@ export const layer: Layer.Layer<
         handoffs = handoffs.map((handoff) =>
           handoff.id === authoredHandoff.id ? authoredHandoff : handoff,
         );
-      const preparation = yield* prepareExecutionSession(
+      const revalidatePreparation = revalidateReplacement.pipe(
+        Effect.andThen(
+          capturedAdmission.revalidate.pipe(
+            Effect.mapError((cause) => new ExecutionSessionRevalidationError({ runId, cause })),
+          ),
+        ),
+      );
+      const preparing = prepareExecutionSession(
         run,
         providerThread,
         projection,
-        revalidateReplacement.pipe(
-          Effect.andThen(
-            capturedAdmission.revalidate.pipe(
-              Effect.mapError((cause) => new ExecutionSessionRevalidationError({ runId, cause })),
-            ),
-          ),
-        ),
+        revalidatePreparation,
         recoverySourcePath,
+        retirement,
+        // Jones: these starts lease every project folder, so a wait on this thread's own old
+        // session would hold up every other thread that works there.
+        projection.thread.worktreePath === null &&
+          recoverySourcePath === undefined &&
+          input.nativeCreationGuard === undefined,
       ).pipe(
         Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, providerSessions),
         Effect.provideService(EventSink.EventSinkV2, eventSink),
@@ -2930,23 +2944,19 @@ export const layer: Layer.Layer<
           selectionTransitions.value,
         ),
         guardClaim,
-        Effect.result,
       );
-      if (preparation._tag === "Failure") {
+      const refusePreparation = Effect.fn("ProviderTurnStartService.refusePreparation")(function* (
+        failure: Effect.Error<typeof preparing>,
+      ) {
         // Pending proof has its own admission budget, outside ordinary startup retries.
-        const failure = preparation.failure;
-        const retirement = isWriterRetirementWaitExpired(failure)
+        const cause = isWriterRetirementWaitExpired(failure)
           ? failure
           : "cause" in failure
             ? failure.cause
             : undefined;
-        const expired = isWriterRetirementWaitExpired(retirement) ? retirement : undefined;
-        if (
-          expired === undefined &&
-          input.willRetry === true &&
-          !terminalStartFailure(preparation.failure)
-        )
-          return yield* preparation.failure;
+        const expired = isWriterRetirementWaitExpired(cause) ? cause : undefined;
+        if (expired === undefined && input.willRetry === true && !terminalStartFailure(failure))
+          return yield* failure;
         yield* settleStartFailure({
           signal: "provider-writer-retirement-failure",
           title:
@@ -2956,10 +2966,35 @@ export const layer: Layer.Layer<
           ...(expired !== undefined || failure._tag === "WorkspaceRecoveryProviderBusyError"
             ? { message: expired?.message ?? failure.message }
             : {}),
-          error: preparation.failure,
+          error: failure,
         });
-        return;
+      });
+      const preparation = yield* Effect.result(preparing);
+      if (preparation._tag === "Failure") {
+        const pending = preparation.failure;
+        if (!isWriterRetirementPending(pending)) {
+          yield* refusePreparation(pending);
+          return;
+        }
+        // No provider work has started, so nothing here needs the project folders while it waits.
+        return {
+          retirementWait: awaitRetirementForAdmission(
+            Effect.fail(pending),
+            retirement.deadline ?? 0,
+            revalidatePreparation,
+          ).pipe(
+            Effect.andThen(revalidatePreparation),
+            guardClaim,
+            Effect.matchEffect({
+              onFailure: (failure) => Effect.as(refusePreparation(failure), undefined),
+              // The start that takes the lease again stays pinned to the attempt that waited.
+              onSuccess: () => Effect.succeed({ expectedAttemptId: attempt.id }),
+            }),
+          ),
+        };
       }
+      retirement.deadline = undefined;
+      retirement.passed.clear();
       if (preparation.success.providerSessionId !== providerThread.providerSessionId) {
         // Capture again only after the helper's guarded durable replacement. The
         // same worker claim and original accepted receipt must still authorize it.
@@ -6149,6 +6184,7 @@ export const layer: Layer.Layer<
         const captureStartingRun = (run: OrchestrationV2Run) => {
           startingRun = run;
         };
+        const retirement = makeRetirementAdmission();
         yield* Effect.gen(function* () {
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
@@ -6216,6 +6252,7 @@ export const layer: Layer.Layer<
                       admission?.valid,
                       shared?.paths,
                       onRebound,
+                      retirement,
                     );
                   const restartSettled = () =>
                     Effect.suspend(() => {
@@ -6245,7 +6282,9 @@ export const layer: Layer.Layer<
                 while (
                   providerTurn === RETRY_ADMISSION ||
                   (providerTurn &&
-                    ("retryCheckout" in providerTurn || "worktreeSetup" in providerTurn))
+                    ("retryCheckout" in providerTurn ||
+                      "worktreeSetup" in providerTurn ||
+                      "retirementWait" in providerTurn))
                 ) {
                   if (providerTurn === RETRY_ADMISSION) {
                     if (!admission) return;
@@ -6260,9 +6299,9 @@ export const layer: Layer.Layer<
                     // resolve grants again under the new leases in case a folder was removed.
                     policyPaths = retry.policyPaths;
                   } else {
-                    const setup = yield* providerTurn.worktreeSetup;
-                    if (!setup) return;
-                    startInput = { ...input, expectedAttemptId: setup.expectedAttemptId };
+                    const ready = yield* providerTurn.retirementWait ?? providerTurn.worktreeSetup;
+                    if (!ready) return;
+                    startInput = { ...input, expectedAttemptId: ready.expectedAttemptId };
                   }
                   providerTurn = yield* leased;
                 }
