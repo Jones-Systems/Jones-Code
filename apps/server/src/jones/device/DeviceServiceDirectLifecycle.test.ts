@@ -8,6 +8,7 @@ import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Net from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -276,9 +277,47 @@ describe("DeviceService.open failure cleanup", () => {
     Effect.gen(function* () {
       const f = yield* fixture();
       yield* f.failSetup(f.service.open(f.input));
-      expect((yield* f.service.state).sessions).toHaveLength(1);
+      const [viewer] = (yield* f.service.state).sessions;
       yield* f.failSetup();
-      expect((yield* f.service.state).sessions).toHaveLength(1);
+      expect((yield* f.service.state).sessions[0]).toBe(viewer);
+      expect(f.released).toEqual([]);
+    }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect.each([
+    { leased: false, firstFailsFirst: true },
+    { leased: false, firstFailsFirst: false },
+    { leased: true, firstFailsFirst: true },
+    { leased: true, firstFailsFirst: false },
+  ])(
+    "rolls back two overlapping failed opens (leased $leased, first fails first $firstFailsFirst)",
+    ({ leased, firstFailsFirst }) =>
+      Effect.gen(function* () {
+        const f = yield* fixture(leased);
+        const first = yield* Scope.make();
+        const second = yield* Scope.make();
+        const opened = yield* f.service.open(f.input, { failureScope: first });
+        yield* f.service.open({ ...f.input, deviceId: opened.deviceId }, { failureScope: second });
+        const failed = Exit.fail("launcher failed");
+        yield* Scope.close(firstFailsFirst ? first : second, failed);
+        expect((yield* f.service.state).sessions).toHaveLength(1);
+        yield* Scope.close(firstFailsFirst ? second : first, failed);
+        expect((yield* f.service.state).sessions).toEqual([]);
+        expect(f.stopped).toEqual(leased ? ["lease"] : []);
+        expect(f.released).toEqual(leased ? [] : ["phone"]);
+      }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect("restores an overlapping open that committed before its replacement failed", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const first = yield* Scope.make();
+      const second = yield* Scope.make();
+      const viewer = yield* f.service.open(f.input, { failureScope: first });
+      yield* f.service.open(f.input, { failureScope: second });
+      yield* Scope.close(first, Exit.void);
+      yield* Scope.close(second, Exit.fail("launcher failed"));
+      expect((yield* f.service.state).sessions[0]).toBe(viewer);
       expect(f.released).toEqual([]);
     }).pipe(Effect.provide(enabled)),
   );

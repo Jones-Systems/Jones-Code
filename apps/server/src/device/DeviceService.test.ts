@@ -1251,6 +1251,31 @@ describe("Android close with shutdown", () => {
       expect((yield* service.state).sessions).toEqual([]);
     }),
   );
+
+  it.effect("rejects an AVD open during direct power-off and allows a later reboot", () =>
+    Effect.gen(function* () {
+      const { service, connection, shutdownRequested } = yield* openEmulator();
+      const input = {
+        threadId: ThreadId.make("reopen-android"),
+        deviceId: "Pixel_API_35",
+        platform: "android" as const,
+      };
+      connection.shutdownDelay = "1 second";
+      const poweringOff = yield* service
+        .shutdown({ ...input, deviceId: "emulator-5554" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(shutdownRequested);
+      const overlapping = yield* Effect.exit(service.open(input));
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(poweringOff);
+      expect(Exit.isFailure(overlapping)).toBe(true);
+      expect((yield* service.state).sessions).toEqual([]);
+
+      const reopened = yield* service.open(input);
+      expect(reopened.deviceId).toBe("emulator-5554");
+      expect((yield* service.state).sessions).toEqual([reopened]);
+    }),
+  );
 });
 
 it.effect.each([LOCAL_DEVICE_HOST_ID])(

@@ -70,6 +70,8 @@ const fakePool = (
     let leases = 0;
     let renewStatus = 200;
     let statusCode = 200;
+    let failClose = false;
+    let deleteStatus = 202;
     const http = HttpClient.make((request) =>
       Effect.sync(() => {
         const url = new URL(request.url);
@@ -81,7 +83,8 @@ const fakePool = (
         if (url.pathname === "/v1/catalog") return json(CATALOG);
         if (url.pathname === "/v1/status") return json(options.status ?? {}, statusCode);
         if (url.pathname.endsWith("/renew")) return json({}, renewStatus);
-        if (request.method === "DELETE") return json({}, 202);
+        if (request.method === "DELETE")
+          return HttpClientResponse.fromWeb(request, new Response(null, { status: deleteStatus }));
         return json({}, 404);
       }),
     );
@@ -103,19 +106,25 @@ const fakePool = (
               parent = path.dirname(parent);
             }
           }
+          const failure =
+            command === "open"
+              ? options.failOpen
+              : command === "close" && failClose
+                ? { error: { message: "Could not close the agent session." } }
+                : undefined;
+          if (failure) {
+            return {
+              stdout: JSON.stringify(failure),
+              stderr: "",
+              code: ChildProcessSpawner.ExitCode(1),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            };
+          }
           if (command === "open") {
-            if (options.failOpen) {
-              return {
-                stdout: JSON.stringify(options.failOpen),
-                stderr: "",
-                code: ChildProcessSpawner.ExitCode(1),
-                timedOut: false,
-                stdoutTruncated: false,
-                stderrTruncated: false,
-                stdoutInvalidUtf8: false,
-                stderrInvalidUtf8: false,
-              };
-            }
             const dir = path.join(stateDir, "remote-connections");
             yield* fs.makeDirectory(dir, { recursive: true });
             yield* fs.writeFileString(
@@ -147,6 +156,10 @@ const fakePool = (
       },
       setStatusCode: (next: number) => {
         statusCode = next;
+      },
+      setReleaseResponses: (agentCloseFails: boolean, httpStatus: number) => {
+        failClose = agentCloseFails;
+        deleteStatus = httpStatus;
       },
     };
   });
@@ -533,6 +546,69 @@ describe("Simlock device host", () => {
       expect(pool.ran("close")).toHaveLength(1);
       yield* Deferred.await(ended);
     }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect.each([
+    { entry: "close", retryStatus: 204 },
+    { entry: "shutdown", retryStatus: 404 },
+  ] as const)(
+    "keeps an unconfirmed lease on $entry and retires its sessions after HTTP $retryStatus",
+    ({ entry, retryStatus }) =>
+      Effect.gen(function* () {
+        const pool = yield* fakePool();
+        const scope = yield* Scope.fork(yield* Scope.Scope);
+        const host = yield* makeHost(pool, config({ maxLeases: 1 }), scope);
+        const service = yield* DeviceService.makeWithHosts(new Map([[host.id, host]]));
+        const target = {
+          threadId: ThreadId.make("lease-owner"),
+          hostId: host.id,
+          deviceId: DeviceId.make("simlock:ios:iPhone 17 Pro"),
+          platform: "ios" as const,
+        };
+        const owner = yield* service.open(target);
+        const viewer = yield* service.open({
+          ...target,
+          threadId: ThreadId.make("lease-viewer"),
+          deviceId: owner.deviceId,
+        });
+        const shutdown = () =>
+          entry === "close"
+            ? service.close({ ...target, deviceId: owner.deviceId, shutdown: true })
+            : service.shutdown({ ...target, deviceId: owner.deviceId });
+        pool.setReleaseResponses(true, 503);
+        expect(yield* Effect.flip(shutdown())).toMatchObject({
+          _tag: "DeviceOperationError",
+          operation: "shutdown",
+        });
+        const held = yield* service.list;
+        expect(held.sessions).toEqual([owner, viewer]);
+        expect(held.devices.find(({ id }) => id === owner.deviceId)?.booted).toBe(true);
+        expect(yield* Effect.flip(service.open(target))).toMatchObject({
+          reason: expect.stringContaining("limited to 1 device"),
+        });
+        yield* TestClock.adjust("4 minutes");
+        expect(pool.requests).not.toContain(`POST /v1/leases/${owner.deviceId}/renew`);
+
+        pool.setReleaseResponses(true, retryStatus);
+        yield* shutdown();
+        expect(pool.ran("close")).toHaveLength(2);
+        expect(pool.requests.filter((method) => method.startsWith("DELETE "))).toEqual([
+          `DELETE /v1/leases/${owner.deviceId}`,
+          `DELETE /v1/leases/${owner.deviceId}`,
+        ]);
+        expect((yield* service.state).sessions).toEqual([]);
+        expect((yield* service.state).devices.some(({ id }) => id === owner.deviceId)).toBe(false);
+        expect((yield* service.open(target)).deviceId).toBe("lease-2");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            layer,
+            NodeCrypto.layer,
+            ServerSettings.layerTest({ enableDeviceSupport: true }),
+          ),
+        ),
+      ),
   );
 
   it.effect("finds a lease by the pool model it was opened as, unless two leases share it", () =>

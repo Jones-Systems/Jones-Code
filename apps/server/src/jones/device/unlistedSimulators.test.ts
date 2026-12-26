@@ -278,7 +278,19 @@ exec(source)
 const FAKE_XCRUN = `${SHARED}
 const [, action, udid] = process.argv.slice(2);
 const set = (state) => save("simulators", load("simulators").map((entry) => entry.udid === udid ? { ...entry, state } : entry));
-if (action === "list") console.log(JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": load("simulators") } }));
+if (action === "list") {
+  let listed = load("simulators");
+  if (has("external-boot-listing-gap") && fs.readFileSync(at("events"), "utf8").includes("withdrawn\n")) {
+    const failed = load("failed-listings") ?? 0;
+    if (failed < 2) {
+      save("failed-listings", failed + 1);
+      log("listing unavailable");
+      process.exit(1);
+    }
+    listed = listed.map((entry) => entry.state === "Booting" ? { ...entry, state: "Booted" } : entry);
+  }
+  console.log(JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-27-0": listed } }));
+}
 else if (load("simulators").find((entry) => entry.udid === udid).state === "Shutdown") {
   log("boot"); set("Booting");
   if (!has("stuck")) setTimeout(() => { set("Booted"); log("booted"); }, 300);
@@ -536,6 +548,26 @@ describe("starting an iOS simulator on a Mac with a build queue", () => {
       expect(yield* operations.boot(phone)).toBe(PHONE);
       expect(mac.events()).toEqual([]);
       expect(requests).toEqual([ATTACH]);
+    }).pipe(Effect.scoped, Effect.provide(live)),
+  );
+
+  it.live("follows another caller's boot through a listing gap after withdrawing its ticket", () =>
+    Effect.gen(function* () {
+      const mac = yield* makeMac();
+      const { operations, requests } = yield* makeOperations(mac, { bootedByMs: 12_000 });
+      const opening = yield* operations.boot(phone).pipe(Effect.forkChild);
+      yield* mac.until("queued");
+      mac.mark("external-boot-listing-gap");
+      mac.simulators("Booting");
+      expect(yield* Fiber.join(opening)).toBe(PHONE);
+      expect(mac.events()).toEqual([
+        "queued",
+        "withdrawn",
+        "listing unavailable",
+        "listing unavailable",
+      ]);
+      expect(requests).toEqual([ATTACH]);
+      expect(mac.inLine()).toBe(0);
     }).pipe(Effect.scoped, Effect.provide(live)),
   );
 
