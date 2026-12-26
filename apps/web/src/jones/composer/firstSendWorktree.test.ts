@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  resolveFirstSendWorktreePreparation,
-  resolveWorktreePrewarmOnEdit,
-} from "./firstSendWorktree";
+import { resolveFirstSendWorktreePreparation } from "./firstSendWorktree";
 
 const draft = {
   isFirstMessage: true,
@@ -126,37 +123,5 @@ describe("first-send Git freshness", () => {
         isFirstMessage: false,
       }),
     ).toBeUndefined();
-  });
-
-  it("only allows prewarming on edit when first-send resolution chooses a single-repo base branch", () => {
-    const base = {
-      isLocalDraftThread: true,
-      sendEnvMode: "worktree" as const,
-      worktreePath: null,
-      projectCwd: "/repo",
-      projectIsGitRepo: true,
-      tracksGitRepositories: false,
-      baseBranch: "main",
-      startFromOrigin: false,
-      verifiedDefault: false,
-    };
-    expect(resolveWorktreePrewarmOnEdit(base)).toEqual({
-      refName: "main",
-      startFromOrigin: false,
-    });
-    expect(resolveWorktreePrewarmOnEdit({ ...base, startFromOrigin: true })).toEqual({
-      refName: "main",
-      startFromOrigin: true,
-    });
-    expect(resolveWorktreePrewarmOnEdit({ ...base, verifiedDefault: true })).toBeNull();
-    expect(resolveWorktreePrewarmOnEdit({ ...base, tracksGitRepositories: true })).toBeNull();
-    expect(
-      resolveWorktreePrewarmOnEdit({ ...base, repositories: [{ path: "/repo/api" }] }),
-    ).toBeNull();
-    expect(resolveWorktreePrewarmOnEdit({ ...base, hasCustomLayout: true })).toBeNull();
-    expect(resolveWorktreePrewarmOnEdit({ ...base, projectIsGitRepo: false })).toBeNull();
-    expect(resolveWorktreePrewarmOnEdit({ ...base, baseBranch: null })).toBeNull();
-    expect(resolveWorktreePrewarmOnEdit({ ...base, worktreePath: "/repo/.wt" })).toBeNull();
-    expect(resolveWorktreePrewarmOnEdit({ ...base, sendEnvMode: "local" })).toBeNull();
   });
 });

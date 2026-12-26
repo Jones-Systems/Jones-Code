@@ -145,7 +145,6 @@ import {
 } from "./chat/threadSubagentsPanel.logic";
 import { subagentRequest } from "@t3tools/shared/jones/threadAttention";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
-import { createWorktreeWhileTyping } from "@t3tools/client-runtime/state/vcs";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -223,10 +222,7 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useAtomValue } from "@effect/atom-react";
-import {
-  resolveWorktreePrewarmOnEdit,
-  usesVerifiedDefault,
-} from "../jones/composer/firstSendWorktree";
+import { usesVerifiedDefault } from "../jones/composer/firstSendWorktree";
 import {
   type CSSProperties,
   type MouseEvent as ReactMouseEvent,
@@ -2890,29 +2886,6 @@ export default function ChatView(props: ChatViewProps) {
       ? (draftThread?.worktreeRepositories ?? rememberedWorktreeRepositories)
       : undefined,
   }).strategyRepositories;
-  const prepareWorktreeOnEdit = useStableCallback(() => {
-    const prewarm = resolveWorktreePrewarmOnEdit({
-      isLocalDraftThread,
-      sendEnvMode,
-      worktreePath: activeWorktreePath,
-      projectCwd: activeProject?.workspaceRoot,
-      projectIsGitRepo: isGitRepo,
-      tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
-      repositories: worktreeRepositories,
-      baseBranch: activeThreadBranch,
-      startFromOrigin,
-      verifiedDefault,
-    });
-    if (!prewarm) return;
-    createWorktreeWhileTyping(
-      appAtomRegistry,
-      vcsEnvironment,
-      serverConfig,
-      activeProject,
-      prewarm.refName,
-      prewarm.startFromOrigin,
-    );
-  });
   const localCheckoutBranchMismatch = isServerThread
     ? resolveLocalCheckoutBranchMismatch({
         effectiveEnvMode: envMode,
@@ -4784,7 +4757,6 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
-                                onPromptEdit={prepareWorktreeOnEdit}
                                 canOperateThread={canOperateThread}
                                 composerLeadingControl={
                                   mainServerThread !== null ? (

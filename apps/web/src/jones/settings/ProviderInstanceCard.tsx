@@ -992,7 +992,7 @@ export function ProviderInstanceCard({
           {setupContent}
           {!readOnly && programActions.length > 0 ? (
             <SettingsRow
-              title={gt`Runtime`}
+              title={gt`Installation`}
               control={
                 <div className="flex flex-wrap items-center gap-2">
                   {programActions.map(({ label, destructive, disabled, run }) => (

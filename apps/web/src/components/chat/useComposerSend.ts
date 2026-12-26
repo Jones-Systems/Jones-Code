@@ -2005,8 +2005,7 @@ export function useComposerSend(input: ComposerSendInput) {
           useComposerDraftStore.getState().getComposerDraft(recoveryTarget()),
         )
       ) {
-        pendingSends.dismiss(entry.key);
-        notifyFailedSendKeptDraft({
+        const canDismiss = notifyFailedSendKeptDraft({
           environmentId,
           threadId: threadIdForSend,
           draftText: sendSnapshot.draftText,
@@ -2014,6 +2013,7 @@ export function useComposerSend(input: ComposerSendInput) {
           attachments: composerAttachmentsSnapshot,
           m,
         });
+        if (canDismiss) pendingSends.dismiss(entry.key);
       }
       if (
         isLocalDraftThread &&

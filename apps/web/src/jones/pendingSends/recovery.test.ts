@@ -296,7 +296,7 @@ describe("web receipt recovery through send and draft stores", () => {
       vi.unstubAllGlobals();
     });
 
-    notifyFailedSendKeptDraft({
+    const imageOnlyDismissable = notifyFailedSendKeptDraft({
       environmentId: target.environmentId,
       threadId: target.threadId,
       draftText: "",
@@ -304,6 +304,7 @@ describe("web receipt recovery through send and draft stores", () => {
       attachments: [image],
       m,
     });
+    expect(imageOnlyDismissable).toBe(false);
     expect(added[0]).toMatchObject({
       type: "error",
       title: "Message not sent",
@@ -312,7 +313,7 @@ describe("web receipt recovery through send and draft stores", () => {
     });
     expect(added[0]?.actionProps).toBeUndefined();
 
-    notifyFailedSendKeptDraft({
+    const textWithImageDismissable = notifyFailedSendKeptDraft({
       environmentId: target.environmentId,
       threadId: target.threadId,
       draftText: "Describe this",
@@ -320,6 +321,7 @@ describe("web receipt recovery through send and draft stores", () => {
       attachments: [image],
       m,
     });
+    expect(textWithImageDismissable).toBe(true);
     expect(added[1]).toMatchObject({
       type: "error",
       title: "Message not sent",
@@ -339,5 +341,48 @@ describe("web receipt recovery through send and draft stores", () => {
       ]),
     );
     expect(copiedComposerAttachmentFile(target.environmentId, "shot-1")).toBe(file);
+
+    const uncopyableFile = {
+      type: "file" as const,
+      id: "unbacked-file-1",
+      name: "notes.pdf",
+      mimeType: "application/pdf",
+      sizeBytes: 12,
+      file: null,
+    };
+    const uncopyableDismissable = notifyFailedSendKeptDraft({
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      draftText: "See attached",
+      outgoingMessageContext: undefined,
+      attachments: [uncopyableFile],
+      m,
+    });
+    expect(uncopyableDismissable).toBe(false);
+    expect(added[2]).toMatchObject({
+      type: "error",
+      title: "Message not sent",
+      description: "Your new draft was kept.",
+      timeout: 0,
+    });
+    expect(added[2]?.actionProps).toBeUndefined();
+
+    const uncertainDismissable = notifyFailedSendKeptDraft({
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      draftText: "Describe this",
+      outgoingMessageContext: undefined,
+      attachments: [image],
+      m,
+      uncertain: true,
+    });
+    expect(uncertainDismissable).toBe(false);
+    expect(added[3]).toMatchObject({
+      type: "warning",
+      title: "Message may not have been sent",
+      description: "Your new draft was kept.",
+      timeout: 0,
+    });
+    expect(added[3]?.actionProps).toBeUndefined();
   });
 });

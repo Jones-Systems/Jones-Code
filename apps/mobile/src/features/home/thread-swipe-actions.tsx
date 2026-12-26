@@ -563,44 +563,48 @@ export function ThreadSwipeable(props: ThreadSwipeableProps) {
     props.compactActions === true ||
     (measuredRowHeight > 0 && measuredRowHeight < fullActionsHeight);
   const { secondaryAction, threadTitle } = props;
-  /* oxlint-disable react/refs -- The refs are read only when a screen reader runs an action. */
-  const swipeAccessibility = useMemo<ThreadSwipeAccessibility>(() => {
-    const secondary = resolveSecondaryAction({
-      close,
-      onDelete,
-      secondaryAction,
-      threadTitle,
-      resolve: m,
-    });
-    return {
+  const secondaryAccessibilityLabel =
+    secondaryAction === null
+      ? null
+      : secondaryAction === undefined
+        ? m(msg`Delete ${{ title: threadTitle }}`)
+        : secondaryAction.accessibilityLabel;
+  const handleAccessibilityAction = useCallback<ThreadSwipeAccessibility["onAccessibilityAction"]>(
+    ({ nativeEvent }) => {
+      // A row on its way out ignores touches, but not screen readers.
+      if (dismissalRef.current) return;
+      if (nativeEvent.actionName === "swipeLeading" && leadingEnabled) commitLeadingAction();
+      if (nativeEvent.actionName === "swipePrimary") commitPrimaryAction();
+      if (nativeEvent.actionName === "swipeSecondary") {
+        if (secondaryAction === null) return;
+        close();
+        if (secondaryAction === undefined) onDelete();
+        else secondaryAction.onPress();
+      }
+    },
+    [close, commitLeadingAction, commitPrimaryAction, leadingEnabled, onDelete, secondaryAction],
+  );
+  const swipeAccessibility = useMemo<ThreadSwipeAccessibility>(
+    () => ({
       accessibilityActions: [
         ...(leadingEnabled && leadingAction
           ? [{ name: "swipeLeading", label: leadingAction.accessibilityLabel }]
           : []),
         { name: "swipePrimary", label: primaryAction.accessibilityLabel },
-        ...(secondary ? [{ name: "swipeSecondary", label: secondary.accessibilityLabel }] : []),
+        ...(secondaryAccessibilityLabel !== null
+          ? [{ name: "swipeSecondary", label: secondaryAccessibilityLabel }]
+          : []),
       ],
-      onAccessibilityAction: ({ nativeEvent }) => {
-        // A row on its way out ignores touches, but not screen readers.
-        if (dismissalRef.current) return;
-        if (nativeEvent.actionName === "swipeLeading" && leadingEnabled) commitLeadingAction();
-        if (nativeEvent.actionName === "swipePrimary") commitPrimaryAction();
-        if (nativeEvent.actionName === "swipeSecondary") secondary?.onPress();
-      },
-    };
-  }, [
-    close,
-    commitLeadingAction,
-    commitPrimaryAction,
-    leadingAction,
-    leadingEnabled,
-    m,
-    onDelete,
-    primaryAction.accessibilityLabel,
-    secondaryAction,
-    threadTitle,
-  ]);
-  /* oxlint-enable react/refs */
+      onAccessibilityAction: handleAccessibilityAction,
+    }),
+    [
+      handleAccessibilityAction,
+      leadingAction,
+      leadingEnabled,
+      primaryAction.accessibilityLabel,
+      secondaryAccessibilityLabel,
+    ],
+  );
   const actionSlotStyle = useMemo(
     () => ({ width: actionsWidth, height: "100%" as const }),
     [actionsWidth],

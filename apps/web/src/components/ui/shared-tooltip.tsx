@@ -51,6 +51,8 @@ interface SharedTooltipContent {
   readonly className?: string;
   /** Its text is there to be copied: a press in the popup or a selection keeps it open. */
   readonly selectable?: boolean;
+  /** The popup contains interactive links or buttons that must remain in the accessibility tree. */
+  readonly interactive?: boolean;
 }
 
 interface SharedTooltipState extends SharedTooltipContent {
@@ -411,6 +413,7 @@ export function SharedTooltipProvider({ children }: { children: ReactNode }) {
             collisionAvoidance={state.collisionAvoidance}
             variant={state.variant ?? "default"}
             instantPosition={state.instant}
+            interactive={state.interactive ?? false}
             className={cn("pointer-events-auto", state.className)}
             onMouseEnter={() => api.holdOpen()}
             onMouseLeave={(event) => {
@@ -578,6 +581,7 @@ export function SharedTooltipTrigger({
   variant,
   className,
   selectable = false,
+  interactive = false,
   disabled,
 }: {
   render: ReactElement;
@@ -591,6 +595,7 @@ export function SharedTooltipTrigger({
   variant?: SharedTooltipContent["variant"];
   className?: SharedTooltipContent["className"];
   selectable?: boolean;
+  interactive?: boolean;
   disabled?: boolean | undefined;
 }) {
   const inactive = disabled ?? renderedDisabled(render);
@@ -602,6 +607,7 @@ export function SharedTooltipTrigger({
       collisionAvoidance,
       holdPositionOnExit,
       selectable,
+      interactive,
       ...(align ? { align } : {}),
       ...(sideOffset === undefined ? {} : { sideOffset }),
       ...(variant ? { variant } : {}),
@@ -616,6 +622,7 @@ export function SharedTooltipTrigger({
       <TooltipPopup
         side={side}
         collisionAvoidance={collisionAvoidance}
+        interactive={interactive}
         {...(align ? { align } : {})}
         {...(sideOffset === undefined ? {} : { sideOffset })}
         {...(variant ? { variant } : {})}

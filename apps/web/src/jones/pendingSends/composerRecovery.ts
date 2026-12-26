@@ -69,6 +69,12 @@ export function createPendingComposerRecovery(
   };
 }
 
+/**
+ * Notifies the user that a send did not replace their newer draft.
+ * Returns true only when the Copy action can fully restore the failed message
+ * (non-uncertain failure, text present, and every attachment copyable), so the
+ * caller may safely dismiss the pending send retry entry.
+ */
 export function notifyFailedSendKeptDraft(input: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
@@ -79,9 +85,21 @@ export function notifyFailedSendKeptDraft(input: {
   readonly attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>;
   readonly m: M;
   readonly uncertain?: boolean;
-}) {
+}): boolean {
   const { environmentId, threadId, draftText, outgoingMessageContext, attachments, m, uncertain } =
     input;
+  if (uncertain) {
+    toastManager.add(
+      stackedThreadToast({
+        type: "warning",
+        title: m(msg("Message may not have been sent")),
+        description: m(msg("Your new draft was kept.")),
+        timeout: 0,
+        data: { hideCopyButton: true },
+      }),
+    );
+    return false;
+  }
   const hasText = draftText.trim().length > 0;
   const inlineContextIds = new Set(collectInlineContextIds(draftText));
   const failedRecords: ComposerContextRecord[] = [];
@@ -97,9 +115,13 @@ export function notifyFailedSendKeptDraft(input: {
   }
   const failedFiles = new Map<string, File>();
   const standaloneReferences: string[] = [];
+  let allAttachmentsCopyable = true;
   for (const attachment of attachments) {
     const record = copyableAttachmentContextRecord(attachment, readAttachmentUpload(attachment.id));
-    if (!record) continue;
+    if (!record) {
+      allAttachmentsCopyable = false;
+      continue;
+    }
     failedRecords.push(record);
     if (attachment.file) failedFiles.set(record.attachmentId, attachment.file);
     if (!inlineContextIds.has(record.contextId) && !screenshotContextIds.has(record.contextId)) {
@@ -112,6 +134,7 @@ export function notifyFailedSendKeptDraft(input: {
       );
     }
   }
+  const canRestoreByCopy = hasText && allAttachmentsCopyable;
   // Attachments sent beside the text get a chip, so the copy carries every one of them.
   const failedText =
     standaloneReferences.length === 0
@@ -127,14 +150,14 @@ export function notifyFailedSendKeptDraft(input: {
         });
   toastManager.add(
     stackedThreadToast({
-      type: uncertain ? "warning" : "error",
-      title: uncertain ? m(msg("Message may not have been sent")) : m(msg("Message not sent")),
-      description: hasText
+      type: "error",
+      title: m(msg("Message not sent")),
+      description: canRestoreByCopy
         ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
         : m(msg("Your new draft was kept.")),
       timeout: 0,
       data: { hideCopyButton: true },
-      ...(hasText
+      ...(canRestoreByCopy
         ? {
             actionProps: {
               children: m(msg("Copy message")),
@@ -173,4 +196,5 @@ export function notifyFailedSendKeptDraft(input: {
         : {}),
     }),
   );
+  return canRestoreByCopy;
 }

@@ -634,8 +634,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }
       assert.notProperty(planned.dependencies, "effect");
       assert.equal(
-        input.workspace.patchedDependencies?.["effect@4.2.0"],
-        "patches/effect@4.2.0.patch",
+        input.workspace.patchedDependencies?.["effect@4.2.2"],
+        "patches/effect@4.2.2.patch",
       );
       assert.match(
         input.lockfile,

@@ -1884,6 +1884,7 @@ export function MachinesSlide({ report, vp }: SlideProps) {
             .
           </T>
         ) : story === "place" ? (
+          // Intentionally names T3 Code: the Wrapped percentile benchmark cohort is T3 Code users.
           <T>
             You outspent{" "}
             <Key>
@@ -2024,6 +2025,7 @@ export function MachinesSlide({ report, vp }: SlideProps) {
           {spend.topPercent === undefined ? null : (
             <>
               {" "}
+              {/* Intentionally names T3 Code: the Wrapped benchmark cohort is T3 Code users. */}
               <T>The ranking only compares what people spent in T3 Code.</T>
             </>
           )}
@@ -2950,6 +2952,7 @@ export function RankingSlide({ report, vp }: SlideProps) {
       </svg>
       <div style={{ display: "flex", justifyContent: "space-between", marginTop: 12, gap: 16 }}>
         <Label vp={vp}>
+          {/* Intentionally names T3 Code: the Wrapped benchmark cohort is T3 Code users. */}
           <T>Everyone in T3 Code</T>
         </Label>
         <ComparedDays report={report} vp={vp} />

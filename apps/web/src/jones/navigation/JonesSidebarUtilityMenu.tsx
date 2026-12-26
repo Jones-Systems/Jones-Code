@@ -56,7 +56,7 @@ const destinations = [
     path: "/wrapped",
     label: msg("Wrapped 2026"),
     icon: GiftIcon,
-    description: msg("Your year in Jones Code"),
+    description: msg("Your year in Jones Code."),
   },
   {
     path: "/work-queue",

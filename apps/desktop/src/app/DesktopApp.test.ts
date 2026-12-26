@@ -33,12 +33,6 @@ vi.mock("../backend/DesktopBackendRecoveryProcess.ts", () => ({
   make: () => ({ recover: async () => undefined }),
 }));
 vi.mock("./DesktopStartupRecovery.ts", () => ({ listen: Effect.void }));
-vi.mock("../backend/DesktopBackendRecoveryProcess.ts", () => ({
-  make: () => ({ recover: () => Promise.resolve() }),
-}));
-vi.mock("../backend/DesktopHomeOwner.ts", () => ({
-  awaitHomeAvailable: () => Effect.succeed(true),
-}));
 
 import * as DesktopApp from "./DesktopApp.ts";
 import * as DesktopAppActivation from "./DesktopAppActivation.ts";
@@ -492,27 +486,41 @@ it.effect.each(["Turn off and open", "Quit"])(
       lock.exec("BEGIN EXCLUSIVE;");
 
       const events: string[] = [];
-      const ready = yield* Deferred.make<void>();
+      const ownerRead = yield* Deferred.make<void>();
+      let dialogAnswered = false;
       const app = yield* runStubbedDesktop({
         localEnvironmentEnabled: true,
         answerDialog: ({ buttons = [] }) => {
+          dialogAnswered = true;
           assert.include(buttons, choice);
           return buttons.indexOf(choice);
         },
         environment: { platform: "win32", isPackaged: false, path, baseDir, stateDir },
-        fileSystem: Layer.succeed(FileSystem.FileSystem, fs),
+        fileSystem: Layer.succeed(FileSystem.FileSystem, {
+          ...fs,
+          readFileString: (filePath, encoding) =>
+            fs
+              .readFileString(filePath, encoding)
+              .pipe(
+                Effect.tap(() =>
+                  filePath.endsWith("server-runtime.json")
+                    ? Deferred.succeed(ownerRead, undefined)
+                    : Effect.void,
+                ),
+              ),
+        }),
         record: (event) =>
-          Effect.suspend(() => {
+          Effect.sync(() => {
             events.push(event);
-            return event === "ready" ? Deferred.succeed(ready, undefined) : Effect.void;
           }),
         windowStarted: yield* Deferred.make<void>(),
         registerLinuxUrlHandler: Effect.void,
       });
-      yield* Deferred.await(ready);
-      yield* TestClock.adjust("1 minute");
+      yield* Deferred.await(ownerRead);
+      yield* TestClock.adjust("2 minutes");
       yield* (yield* DesktopShutdown.DesktopShutdown).request;
       yield* Fiber.join(app);
+      assert.isTrue(dialogAnswered, "expected the service-owned home dialog to be shown");
 
       assert.notInclude(events, "backend");
       assert.equal(events.includes("window"), choice === "Turn off and open");
