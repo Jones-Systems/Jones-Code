@@ -1562,12 +1562,16 @@ export function createScriptedInstallPlan(input: {
     const id = FIXTURE_HOSTS.find((host) => host.label === "Test")!.environmentId;
     const state = hosts.get(id);
     if (state?.phase !== "downloading") throw new Error("Start the showcase download first.");
+    const reportedAt = now();
     hosts.set(id, {
       ...state,
       capability: { ...state.capability, downloadProgress: 1 },
       downloadProgress,
+      ...(state.progress === undefined
+        ? {}
+        : { progress: { ...state.progress, reportedAt: new Date(reportedAt).toISOString() } }),
     });
-    reachability.set(id, { heardAt: now(), freshness: "fresh" });
+    reachability.set(id, { heardAt: reportedAt, freshness: "fresh" });
     notify();
   };
 

@@ -2963,6 +2963,7 @@
     "packages/shared/src/jones/desktopNativeOwner.ts": "jones-owned",
     "packages/shared/src/jones/documentMarkdownAst.test.ts": "jones-owned",
     "packages/shared/src/jones/documentMarkdownAst.ts": "jones-owned",
+    "packages/shared/src/jones/downloadProgressText.ts": "jones-owned",
     "packages/shared/src/jones/jonesActions.test.ts": "jones-owned",
     "packages/shared/src/jones/jonesActions.ts": "jones-owned",
     "packages/shared/src/jones/packaging/pnpmProjectLockfile.ts": "jones-owned",
@@ -4720,6 +4721,14 @@
     "scripts/jones/boundary/fragments/experimental-typecheck.json"
   ],
   "allowedImports": [
+    {
+      "from": "apps/desktop/src/app/DesktopStartupRecovery.ts",
+      "to": "packages/shared/src/jones/downloadProgressText.ts"
+    },
+    {
+      "from": "apps/web/src/lib/bootError.ts",
+      "to": "packages/shared/src/jones/downloadProgressText.ts"
+    },
     {
       "from": "packages/contracts/src/orchestratorMcp.ts",
       "to": "packages/contracts/src/jones/destructiveGuardHold.ts"

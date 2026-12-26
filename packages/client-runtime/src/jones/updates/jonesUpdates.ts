@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- Offer expiry is a client refusal only; the server requalifies before native retirement.
 import { jonesBuildLabels } from "@t3tools/shared/jones/buildTime";
-import { formatBytes } from "@t3tools/shared/formatBytes";
+import { jonesDownloadProgressParts } from "@t3tools/shared/jones/downloadProgressText";
 import { mSource, msg, type M } from "gt-i18n";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -502,17 +502,16 @@ export function jonesDownloadProgressText(
   state: JonesUpdateState | null | undefined,
   resolve: M = mSource,
 ) {
-  const progress = state?.downloadProgress;
-  if (state?.phase !== "downloading" || state.capability.downloadProgress !== 1 || !progress)
-    return undefined;
-  const received = formatBytes(progress.receivedBytes);
+  const parts = jonesDownloadProgressParts(state);
+  if (!parts) return undefined;
+  const { received, total, rate, stalled } = parts;
   const amount =
-    progress.totalBytes === undefined
+    total === undefined
       ? resolve(msg`${{ received }} received`)
-      : resolve(msg`${{ received }} of ${{ total: formatBytes(progress.totalBytes) }}`);
-  return progress.stalled
+      : resolve(msg`${{ received }} of ${{ total }}`);
+  return stalled
     ? resolve(msg`${{ amount }} · No data for 30+ seconds`)
-    : resolve(msg`${{ amount }}, ${{ rate: formatBytes(progress.bytesPerSecond) }}/s`);
+    : resolve(msg`${{ amount }}, ${{ rate }}/s`);
 }
 
 export function jonesUpdatePresentation(state: JonesUpdateState, resolve: M = mSource) {

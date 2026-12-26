@@ -37,6 +37,32 @@ it("does not offer a downgrade after a startup failure", () => {
   ).toEqual({ _tag: "Releases" });
 });
 
+it("includes the idle warning in the startup recovery download offer", () => {
+  const state = updateState({
+    status: "downloading",
+    availableVersion: "0.1.4",
+    downloadPercent: 53,
+    jones: {
+      source: "jones-actions",
+      channel: "jones-main",
+      phase: "downloading",
+      capability: { check: true, download: true, install: false, downloadProgress: 1 },
+      downloadProgress: {
+        receivedBytes: 142 * 1024 ** 2,
+        totalBytes: 269 * 1024 ** 2,
+        bytesPerSecond: 0,
+        stalled: true,
+      },
+    },
+  });
+  expect(resolveStartupRecoveryOffer(state, "generic")).toEqual({
+    _tag: "Downloading",
+    version: "0.1.4",
+    percent: 53,
+    transfer: "142 MB of 269 MB · No data for 30+ seconds",
+  });
+});
+
 it.effect.each([false, true])("shows a refusal after a crash (started: %s)", (started) =>
   Effect.scoped(
     Effect.gen(function* () {

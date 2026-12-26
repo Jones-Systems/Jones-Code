@@ -1,4 +1,5 @@
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import { jonesDownloadProgressSourceText } from "@t3tools/shared/jones/downloadProgressText";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -33,7 +34,12 @@ const { logInfo, logWarning } = DesktopObservability.makeComponentLogger(
 export type StartupRecoveryOffer =
   | { readonly _tag: "Checking" }
   | { readonly _tag: "Update"; readonly version: string }
-  | { readonly _tag: "Downloading"; readonly version: string; readonly percent: number | null }
+  | {
+      readonly _tag: "Downloading";
+      readonly version: string;
+      readonly percent: number | null;
+      readonly transfer?: string;
+    }
   | { readonly _tag: "Releases" }
   | { readonly _tag: "ManagedPolicy" };
 
@@ -57,10 +63,12 @@ export function resolveStartupRecoveryOffer(
     update.availableVersion !== null &&
     isRecoveryUpdate(update, update.availableVersion)
   ) {
+    const transfer = jonesDownloadProgressSourceText(update.jones);
     return {
       _tag: "Downloading",
       version: update.availableVersion,
       percent: update.downloadPercent,
+      ...(transfer === undefined ? {} : { transfer }),
     };
   }
   const updateVersion =
@@ -88,16 +96,20 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
         text: m(msg`Version ${{ version: offer.version }} is available. It can contain a fix.`),
         action: actionLink("update", m(msg`Update to ${{ version: offer.version }}`), true),
       };
-    case "Downloading":
+    case "Downloading": {
+      const downloading = m(msg`Downloading ${{ version: offer.version }}.`);
       return {
         text:
-          offer.percent === null
-            ? m(msg`Downloading ${{ version: offer.version }}.`)
-            : m(
-                msg`Downloading ${{ version: offer.version }} (${{ percent: String(Math.floor(offer.percent / 10) * 10) }}%).`,
-              ),
+          offer.transfer !== undefined
+            ? `${downloading} ${offer.transfer}`
+            : offer.percent === null
+              ? downloading
+              : m(
+                  msg`Downloading ${{ version: offer.version }} (${{ percent: String(Math.floor(offer.percent / 10) * 10) }}%).`,
+                ),
         action: "",
       };
+    }
     // Jones: no upstream releases link; the offer copies Jones install help instead.
     case "Releases":
       return {

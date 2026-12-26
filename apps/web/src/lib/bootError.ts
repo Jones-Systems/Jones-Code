@@ -1,4 +1,5 @@
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
+import { jonesDownloadProgressSourceText } from "@t3tools/shared/jones/downloadProgressText";
 
 // Jones: `npx t3` would run upstream's npm package; the Jones CLI keeps the `t3` command name.
 const FALLBACK_TRIAGE_COMMAND = "t3 triage";
@@ -50,8 +51,11 @@ function updateActionFor(state: DesktopUpdateState | null | undefined) {
   switch (state?.status) {
     case "available":
       return { kind: "download" } as const;
-    case "downloading":
-      return { kind: "downloading", percent: Math.round(state.downloadPercent ?? 0) } as const;
+    case "downloading": {
+      const transfer = jonesDownloadProgressSourceText(state.jones);
+      const progress = transfer ?? `${Math.round(state.downloadPercent ?? 0)}%`;
+      return { kind: "downloading", progress } as const;
+    }
     case "downloaded":
       return { kind: "install" } as const;
     default:
@@ -223,7 +227,7 @@ function mountUpdateButton(
     button.setAttribute("aria-disabled", String(action?.kind === "downloading"));
     if (action?.kind === "download") button.textContent = "Download update";
     if (action?.kind === "downloading")
-      button.textContent = `Downloading update (${action.percent}%)`;
+      button.textContent = `Downloading update (${action.progress})`;
     if (action?.kind === "install") button.textContent = "Restart to update";
     const failure = !action
       ? ""

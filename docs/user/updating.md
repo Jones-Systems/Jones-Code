@@ -69,8 +69,9 @@ Download keeps its step timings after Install begins when the machine's server
 keeps progress history; an older server shows only a summary.
 
 While a supported updater downloads a build, it shows how much has arrived and
-the current transfer speed. A pause of 30 seconds shows a warning. The download
-can resume on its own. After two minutes without data, retry the download.
+the current transfer speed, including when you download from startup recovery.
+A pause of 30 seconds shows a warning. The download can resume on its own. After
+two minutes without data, retry the download.
 
 Use **Edit** to change your selection. You can leave Edit with **Cancel** or
 open a device to see its recovery actions. A device with work in progress or
@@ -181,7 +182,8 @@ so a machine whose clock differs from yours still shows the right time. Machines
 running an older server show their previous status text instead.
 
 A reachable machine whose current step has not moved for 3 minutes shows **No
-progress for 3m**. A machine is expected to go quiet while it restarts, so a
+progress for 3m**. When live download bytes are available, that step uses the
+30-second no-data warning. A machine is expected to go quiet while it restarts, so a
 restarting row shows no warning for 10 minutes, then **No word since restart**
 with the time since the restart began. A fresh exact match shows **Updated · running the selected source**, even if this
 plan’s earlier attempt did not finish. Its attempt details remain available.
