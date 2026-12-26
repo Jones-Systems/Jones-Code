@@ -5697,10 +5697,115 @@ it.effect("implicit open navigates the selected Work tab even when Default is pr
       expect(opened.tabId).toBe(work.tabId);
       expect(contexts[0]!.page.goto).toHaveBeenCalledWith(url, expect.anything());
       expect(contexts[1]!.page.goto).not.toHaveBeenCalled();
+      const mismatch = yield* agent("open", { profileId: "default", show: false }).pipe(
+        Effect.flip,
+      );
+      expect(mismatch.message).toMatch(/profile mismatch/i);
+      const explicit = invokeAs(scope, PreviewTabId.make(preferred.tabId!));
+      expect(yield* explicit("open", { profileId: "default", show: false })).toMatchObject({
+        tabId: preferred.tabId,
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("implicit open claims the selected unclaimed tab and refuses a foreign selection", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const other = yield* manager.open({ threadId, runtime: "server" });
+      const selected = invokeAs(scope, PreviewTabId.make(other.tabId));
+      yield* selected("snapshot");
+      expect(yield* selected("selectTab")).toMatchObject({ control: { owner: "unclaimed" } });
+      const url = "https://example.test/selected";
+      expect(yield* invokeAs(scope)("open", { url, show: false })).toMatchObject({
+        tabId: other.tabId,
+        control: { ownedByCaller: true },
+      });
+      expect(contexts[0]!.page.goto).not.toHaveBeenCalled();
+      expect(contexts[1]!.page.goto).toHaveBeenCalledWith(url, expect.anything());
+
+      const foreign = asSession("other-agent");
+      yield* invokeAs(foreign)("open", { show: false });
+      yield* invokeAs(foreign, tabId)("selectTab");
       expect(
-        (yield* agent<PreviewAutomationStatus>("open", { profileId: "default", show: false }))
-          .tabId,
-      ).toBe(preferred.tabId);
+        yield* invokeAs(foreign)("open", { url, show: false }).pipe(Effect.flip),
+      ).toMatchObject({ reason: "agentMismatch" });
+      expect(contexts[0]!.page.goto).not.toHaveBeenCalled();
+      expect(contexts[2]!.page.goto).not.toHaveBeenCalled();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("recording stop never falls back from a selected tab or crosses agent ownership", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const first = invokeAs(scope, tabId);
+      yield* first("recordingStart");
+      const manager = yield* Manager.PreviewManager;
+      const other = yield* manager.open({ threadId, runtime: "server" });
+      const otherId = PreviewTabId.make(other.tabId);
+      yield* invokeAs(scope, otherId)("snapshot");
+      yield* invokeAs(scope, otherId)("selectTab");
+      const stop = invokeAs(scope)("recordingStop");
+      expect(yield* stop.pipe(Effect.flip)).toMatchObject({
+        cause: { _tag: "PreviewAutomationRecordingNotActiveError" },
+      });
+      const second = invokeAs(asSession("other-agent"), otherId);
+      yield* second("recordingStart");
+      expect(yield* stop.pipe(Effect.flip)).toMatchObject({ reason: "agentMismatch" });
+      expect(yield* invokeAs(scope, otherId)("recordingStop").pipe(Effect.flip)).toMatchObject({
+        reason: "agentMismatch",
+      });
+      expect(yield* first("recordingStop")).toMatchObject({ tabId });
+      expect(yield* second("recordingStop")).toMatchObject({ tabId: otherId });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a tracked navigation before its first request blocks settlement past release", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const agent = invokeAs(scope, tabId);
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      const navigation = Promise.withResolvers<void>();
+      initialNavigation = () => navigation.promise;
+      yield* viewer.input({ type: "navigate", url: "https://example.test/next" });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+      const release = viewer.enqueueInput!({ type: "releaseControl" });
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(5200));
+      yield* Effect.promise(() => release);
+      expect(yield* agent("status")).toMatchObject({
+        loading: false,
+        control: { handoffOutcome: "still-loading" },
+      });
+      const snapshot = yield* agent("snapshot");
+      const checking = Promise.withResolvers<void>();
+      contexts[0]!.page.locator.mockReturnValue({
+        count: async () => {
+          checking.resolve();
+          return 1;
+        },
+      });
+      const waiting = yield* agent("waitFor", { settled: true, selector: "body" }).pipe(
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() => checking.promise);
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(200));
+      const beforeCommit = waiting.pollUnsafe();
+      navigation.resolve();
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(200));
+      yield* Fiber.join(waiting);
+      expect(snapshot).toMatchObject({ qualifiesForAction: false });
+      expect(beforeCommit).toBeUndefined();
+      expect(yield* agent("evaluate").pipe(Effect.flip)).toMatchObject({ reason: "interrupted" });
+      expect(yield* agent("snapshot")).toMatchObject({ qualifiesForAction: true });
+      expect(yield* agent("evaluate")).toBe("evaluated");
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -6019,6 +6124,38 @@ it.effect.each([
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("a late hover during the private sign-in drain cannot invalidate accepted text", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId, browser } = yield* ready;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      const send = contexts[0]!.sessions.at(-1)!.send;
+      const original = send.getMockImplementation()!;
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      send.mockImplementation(async (name, params) => {
+        if (name === "Input.insertText") {
+          started.resolve();
+          await finish.promise;
+        }
+        return original(name, params);
+      });
+      const enqueue = viewer.enqueueInput!;
+      const text = enqueue({ type: "text", text: "test", seq: 1 });
+      yield* Effect.promise(() => started.promise);
+      const end = enqueue({ type: "endPrivateSignIn", seq: 2 });
+      yield* viewer.input({ type: "mouse", action: "move", button: "none", buttons: 0, seq: 3 });
+      finish.resolve();
+      yield* Effect.promise(() => Promise.all([text, end]));
+      expect(send).not.toHaveBeenCalledWith("Input.dispatchMouseEvent", expect.anything());
+      expect((yield* sessionOf(tabId))?.privateSignIn).toBeUndefined();
+      expect(yield* invokeAs(scope, tabId)("snapshot")).toMatchObject({ qualifiesForAction: true });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a missing private input frame blocks legacy release even after disconnect", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -6240,6 +6377,56 @@ it("disconnect without input has no hold, expiry invalidates even observations t
     vi.useRealTimers();
   }
 });
+
+it.effect.each(["dialog", "close"] as const)(
+  "a pending dialog permits %s after the disconnect hold expires without qualifying the page",
+  (operation) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const agent = invokeAs(scope, tabId);
+        const connection = yield* Scope.fork(yield* Effect.scope);
+        const viewer = yield* browser
+          .attachViewer(viewerInput(tabId, true))
+          .pipe(Scope.provide(connection));
+        yield* viewer.input({ type: "takeControl" });
+        yield* viewer.input({ type: "text", text: "submit" });
+        const dismiss = vi.fn(async () => {});
+        contexts[0]!.page.emit("dialog", {
+          type: () => "confirm",
+          message: () => "Continue?",
+          defaultValue: () => "",
+          dismiss,
+        });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        yield* Scope.close(connection, Exit.void);
+        expect(yield* agent(operation, { accept: false }).pipe(Effect.flip)).toMatchObject({
+          reason: "humanControl",
+        });
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(30_000));
+        expect(yield* agent("status")).toMatchObject({
+          control: { phase: "idle", handoffOutcome: "unknown", qualifyingSnapshotRequired: true },
+          dialog: { message: "Continue?" },
+        });
+        expect(yield* agent("snapshot").pipe(Effect.flip)).toMatchObject({
+          reason: "dialogPending",
+        });
+        if (operation === "close") {
+          yield* agent("close");
+          expect(yield* sessionOf(tabId)).toBeUndefined();
+        } else {
+          expect(yield* agent("dialog", { accept: false })).toMatchObject({ dialog: null });
+          expect(dismiss).toHaveBeenCalledOnce();
+          expect(yield* agent("evaluate").pipe(Effect.flip)).toMatchObject({
+            reason: "interrupted",
+          });
+          yield* agent("snapshot");
+          expect(yield* agent("evaluate")).toBe("evaluated");
+        }
+      }),
+    ).pipe(Effect.provide(layer)),
+);
 
 it("waits for a delayed submission, bounds a stalled navigation and reports lost mutations", async () => {
   vi.useFakeTimers();

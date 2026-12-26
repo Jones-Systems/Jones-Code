@@ -65,11 +65,11 @@ export class SessionControl {
   }
 
   /**
-   * Jones: passes the tab from an agent session that ended to the next one. Work the old session
+   * Jones: claims an unowned tab or passes it on from a session that ended. Work the old session
    * still has queued then fails its ownership check. A person's control always wins.
    */
-  inherit(from: string, to: string) {
-    if (this.closed || this.owner !== null || this.agent_ !== from) return false;
+  inherit(from: string | null, to: string) {
+    if (this.closed || this.owner !== null || this.held || this.agent_ !== from) return false;
     this.agent_ = to;
     return true;
   }
@@ -121,6 +121,10 @@ export class SessionControl {
       this.handoff.delete(settled);
     });
     this.handoff.add(settled);
+  }
+
+  get hasPendingViewerNavigation() {
+    return this.handoff.size > 0;
   }
 
   assertOpen() {
@@ -203,6 +207,10 @@ export class SessionControl {
     });
   }
 
+  acceptsInput(viewerId: string) {
+    return !this.closed && this.owner === viewerId && this.releasingViewer === null;
+  }
+
   human<A>(viewerId: string, run: () => Promise<A>) {
     // Admission only. Earlier work must still pass its queued ownership check.
     if (this.releasingViewer !== null) return Promise.reject<A>(new BrowserControlInterrupted());
@@ -220,8 +228,7 @@ export class SessionControl {
     run: (input: A) => Promise<void>,
     merge: (waiting: A, next: A) => A = (_waiting, next) => next,
   ): Promise<void> {
-    if (this.closed || this.owner !== viewerId || this.releasingViewer !== null)
-      return this.human(viewerId, () => run(input));
+    if (!this.acceptsInput(viewerId)) return this.human(viewerId, () => run(input));
     const latest = this.latestHuman;
     if (latest?.entry.viewerId === viewerId && latest.entry.key === key) {
       latest.entry.input = merge(latest.entry.input as A, input);
@@ -290,7 +297,7 @@ export class SessionControl {
         // A reconnect cannot prove what an earlier submission did.
         if (this.outcome !== "unknown")
           this.outcome =
-            this.handoff.size > 0 && outcome !== "unknown"
+            this.hasPendingViewerNavigation && outcome !== "unknown"
               ? "still-loading"
               : (outcome ?? "settled");
         this.releasingViewer = null;

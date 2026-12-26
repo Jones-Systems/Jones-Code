@@ -596,6 +596,7 @@ const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new 
 const tabSettled = (tab: ServerTab) =>
   tab.control.controller === null &&
   !tab.control.held &&
+  !tab.control.hasPendingViewerNavigation &&
   !tab.loading &&
   tab.submission.pendingMutationCount === 0;
 
@@ -2283,15 +2284,20 @@ const make = Effect.gen(function* () {
     [...tabs.values()].filter((tab) => tab.control.agentId === agentSessionId).length +
       openingReservations().filter((pending) => pending.agentId === agentSessionId).length >=
     AGENT_TAB_LIMIT;
-  const atTabLimit = (agentSessionId: string) =>
-    serverAtTabLimit() || agentAtTabLimit(agentSessionId);
-
-  const assertTabCapacity = (agentSessionId: string) => {
-    if (atTabLimit(agentSessionId))
+  const assertTabCapacity = (agentSessionId: string, creating = true) => {
+    if ((creating && serverAtTabLimit()) || agentAtTabLimit(agentSessionId))
       throw new BrowserControlInterrupted({
         message: `Too many server browser tabs are open (${AGENT_TAB_LIMIT} per agent session, ${SERVER_TAB_LIMIT} per server). Close one with t3_preview_close or reuse one from preview_status tabs.`,
         reason: "tabLimit",
       });
+  };
+
+  // Only claim inside the tab's agent queue, after permission and deadline checks.
+  const claimUnownedTab = (tab: ServerTab, agentSessionId: string) => {
+    if (tab.control.agentId !== null) return;
+    assertTabCapacity(agentSessionId, false);
+    if (!tab.control.inherit(null, agentSessionId)) throw new BrowserControlInterrupted();
+    broadcastControl(tab);
   };
 
   const hasActiveViewer = (tab: ServerTab) => tab.viewers.values().some((viewer) => !viewer.paused);
@@ -3286,7 +3292,10 @@ const make = Effect.gen(function* () {
         reason: "humanControl",
       });
     // Closing loses the page, so an inherited tab closes only when the agent names it.
-    if (request.operation !== "close" || request.tabIdExplicit)
+    if (
+      request.operation !== "recordingStop" &&
+      (request.operation !== "close" || request.tabIdExplicit)
+    )
       await runPromise(handoff.claim(tab.control, request.agentSessionId));
     if (!tab.control.agentMayAct(request.agentSessionId))
       throw new BrowserControlInterrupted({
@@ -3320,13 +3329,14 @@ const make = Effect.gen(function* () {
     deadlineMs: number,
   ): Promise<unknown> => {
     const input = request.input;
+    const targeted = request.tabIdExplicit || request.tabIdSelected;
     // Before anything looks a named tab up, which would open its page again if it had none.
     if (
       request.tabId !== undefined &&
       request.operation !== "status" &&
       !(
         request.operation === "open" &&
-        (!request.tabIdExplicit || (input as PreviewAutomationOpenInput).reuseExistingTab === false)
+        (!targeted || (input as PreviewAutomationOpenInput).reuseExistingTab === false)
       )
     )
       privacy.assertAgentMayUse(tabKey(request.threadId, request.tabId));
@@ -3369,39 +3379,35 @@ const make = Effect.gen(function* () {
         const url = open.url === undefined ? undefined : normalizePreviewUrl(open.url);
         const reuse = open.reuseExistingTab ?? true;
         const profileId = resolveOpenProfile(open.profileId);
-        const matches = [...tabs.values()].filter(
-          (tab) =>
-            tab.threadId === request.threadId &&
-            tab.control.agentId === request.agentSessionId &&
-            (open.profileId === undefined || tab.profileId === profileId) &&
-            tab.control.isOpen,
-        );
-        const selected =
-          request.tabIdSelected && matches.find((tab) => tab.tabId === request.tabId);
-        if (reuse && !request.tabIdExplicit && !selected && matches.length > 1)
+        // A deliberate pick must survive ownership and profile checks or fail on that exact tab.
+        const matches =
+          reuse && !targeted
+            ? [...tabs.values()].filter(
+                (tab) =>
+                  tab.threadId === request.threadId &&
+                  tab.control.agentId === request.agentSessionId &&
+                  (open.profileId === undefined || tab.profileId === profileId) &&
+                  tab.control.isOpen,
+              )
+            : [];
+        if (matches.length > 1)
           throw new BrowserControlInterrupted({
             message: "Multiple tabs are open. Pass tabId or reuseExistingTab=false.",
             reason: "tabRequired",
           });
 
-        const found = !reuse
-          ? undefined
-          : request.tabIdExplicit && request.tabId !== undefined
+        const existing =
+          reuse && targeted && request.tabId !== undefined
             ? await runPromise(lookupForAutomation(request.threadId, request.tabId))
-            : selected || matches[0];
-        if (
-          found &&
-          request.tabIdExplicit &&
-          open.profileId !== undefined &&
-          found.profileId !== profileId
-        ) {
+            : matches[0];
+        if (existing && open.profileId !== undefined && existing.profileId !== profileId) {
           throw new ServerBrowserPage.ServerBrowserOperationError({
             tag: "PreviewAutomationExecutionError",
             message:
               "Browser profile mismatch. Choose a matching tab or use reuseExistingTab=false.",
           });
         }
-        if (reuse && request.tabIdExplicit && !found) {
+        if (reuse && targeted && !existing) {
           const { sessions } = await runPromise(
             manager.list({ threadId: ThreadId.make(request.threadId) }),
           );
@@ -3415,11 +3421,6 @@ const make = Effect.gen(function* () {
               : "The requested server preview tab does not exist.",
           });
         }
-        // Reusing another session's tab requires explicit tabId; reading it grants no implicit takeover.
-        const existing =
-          found && (request.tabIdExplicit || found.control.agentId === request.agentSessionId)
-            ? found
-            : undefined;
         if (existing) {
           privacy.assertAgentMayUse(tabKey(existing.threadId, existing.tabId));
           await runPromise(handoff.claim(existing.control, request.agentSessionId));
@@ -3460,6 +3461,7 @@ const make = Effect.gen(function* () {
                 reason: "dialogPending",
               });
             if (existing) {
+              claimUnownedTab(tab, request.agentSessionId!);
               if (url) await navigate(tab, url, "load", navigationTimeout);
             } else {
               // A failed open returns no tabId; a leftover hidden tab would block later reuse.
@@ -3520,49 +3522,13 @@ const make = Effect.gen(function* () {
           deadlineMs,
         );
       }
-      case "recordingStop": {
-        if (
-          !request.tabIdExplicit &&
-          !request.tabIdSelected &&
-          [...tabs.values()].filter(
-            (candidate) =>
-              candidate.threadId === request.threadId &&
-              candidate.control.agentId === request.agentSessionId,
-          ).length > 1
-        )
-          throw new BrowserControlInterrupted({
-            message:
-              "Multiple tabs belong to this agent session. Pass a tabId from preview_open or preview_status tabs.",
-            reason: "tabRequired",
-          });
-        const recordings = [...tabs.values()].filter(
-          (candidate) =>
-            candidate.threadId === request.threadId &&
-            candidate.control.agentMayAct(request.agentSessionId ?? "") &&
-            (candidate.recording || candidate.recordingStart),
-        );
-        const targetTabId =
-          request.tabId ?? latestThreadTab(request.threadId, request.agentSessionId)?.tabId;
-        const tab =
-          recordings.find((candidate) => candidate.tabId === targetTabId) ??
-          (!request.tabIdExplicit && recordings.length === 1 ? recordings[0] : undefined);
-        if (!tab) {
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: "PreviewAutomationRecordingNotActiveError",
-            message: "No recording is active for this thread.",
-          });
-        }
-        // A stop cannot act twice (a retry finds no recording);
-        // dropping a late one would leave capture running.
-        return tab.control.agent(request.agentSessionId ?? "", () => stopRecording(tab));
-      }
     }
     const tab = await requireTab(request);
-    if (
-      tab.control.handoffStatus.handoffOutcome === "unknown" &&
-      !READ_OPERATIONS.has(request.operation)
-    )
-      handoff.assertSeen(tab.control, request.agentSessionId!);
+    const agentSessionId = request.agentSessionId!;
+    // A stop cannot act twice (a retry finds no recording);
+    // dropping a late one would leave capture running.
+    if (request.operation === "recordingStop")
+      return tab.control.agent(agentSessionId, () => stopRecording(tab));
     // Closing must unblock an action waiting on a dialog, without queueing behind it.
     if (request.operation === "close") {
       if (tab.control.agentId === null)
@@ -3596,9 +3562,10 @@ const make = Effect.gen(function* () {
       await resolveDialog(tab, { accept, promptText, authChallengeId });
       return statusWithTitle(tab, request.agentSessionId);
     }
-    const agentSessionId = request.agentSessionId!;
     // Not queued: a page that waits for HTTP sign-in is one a person is needed for.
     if (request.operation === "privateSignIn") {
+      if (tab.control.handoffStatus.handoffOutcome === "unknown")
+        handoff.assertSeen(tab.control, agentSessionId);
       await privacy.start(tabKey(tab.threadId, tab.tabId));
       await runPromise(
         manager.requestReveal({ threadId: tab.threadId, tabId: tab.tabId, force: true }),
@@ -3891,6 +3858,7 @@ const make = Effect.gen(function* () {
         );
       }
       case "recordingStart": {
+        claimUnownedTab(tab, request.agentSessionId!);
         const recording = await startRecording(tab);
         return { tabId: tab.tabId, recording: true, startedAt: recording.startedAt };
       }
@@ -4716,14 +4684,16 @@ const make = Effect.gen(function* () {
       const message = asRecord(raw);
       if (!message) return;
       const key = tabKey(tab.threadId, tab.tabId);
-      const controlling = tab.control.controller === viewer.id;
+      // Capture admission before the first await. An accepted dispatch can fail during Release.
+      const accepting = tab.control.acceptsInput(viewer.id);
+      let admitted = false;
       const ending = message.type === "releaseControl" || message.type === "endPrivateSignIn";
       try {
         if (message.seq !== undefined) {
           const before = viewer.sequence.dropped;
           if (typeof message.seq !== "number" || !viewer.sequence.received(message.seq))
             throw new BrowserControlInterrupted();
-          if (controlling && viewer.sequence.dropped > before) {
+          if (accepting && viewer.sequence.dropped > before) {
             tab.droppedInputs += viewer.sequence.dropped - before;
             privacy.inputDropped(key);
           }
@@ -4747,6 +4717,7 @@ const make = Effect.gen(function* () {
           tab.control.controller === viewer.id &&
           typeof message.accept === "boolean"
         ) {
+          admitted = true;
           tab.submission.dispatched();
           await resolveDialog(tab, {
             accept: message.accept,
@@ -4757,7 +4728,8 @@ const make = Effect.gen(function* () {
             ...(typeof message.username === "string" ? { username: message.username } : {}),
             ...(typeof message.password === "string" ? { password: message.password } : {}),
           });
-        } else {
+        } else if (accepting) {
+          admitted = true;
           const dispatch = async (input: Record<string, unknown>) => {
             await dispatchViewerInput(tab, session, viewer, input);
           };
@@ -4795,7 +4767,7 @@ const make = Effect.gen(function* () {
         }
       } catch {
         // A failed release (for example a key-up) is itself retryable. Failed input is not.
-        if (controlling && !ending) privacy.inputDropped(key);
+        if (admitted) privacy.inputDropped(key);
         viewer.sequence.dropped++;
         if (tab.control.controller === viewer.id) tab.droppedInputs++;
         broadcastControl(tab);
