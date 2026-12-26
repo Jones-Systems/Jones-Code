@@ -1,4 +1,3 @@
-import { AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentPreviewOpenUrl } from "@t3tools/contracts/environmentHttp";
 import type { BrowserLinkTarget } from "@t3tools/contracts/settings";
@@ -8,33 +7,28 @@ import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as References from "effect/References";
 import * as Schema from "effect/Schema";
+import * as Flag from "effect/cli/Flag";
+import { jsonFlag } from "./thread.ts";
+import {
+  strictOpen,
+  openInThread,
+  inspectBrowser,
+  printOpen,
+} from "../jones/browserCli/strictOpen.ts";
 import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
-import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
-import * as ServerConfig from "../config.ts";
 import * as ExternalLauncher from "../process/externalLauncher.ts";
 import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
 import * as PreviewBrowserHost from "../preview/PreviewBrowserHost.ts";
 import { resolveBaseDir } from "../os-jank.ts";
-import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
-import {
-  authLocationFlags,
-  baseDirFlag,
-  type CliAuthLocationFlags,
-  resolveCliAuthConfig,
-} from "./config.ts";
+import { authLocationFlags, baseDirFlag } from "./config.ts";
 import { resolveRootCliCommand } from "./invocation.ts";
-import { serverClient } from "./runningServer.ts";
-import { ThreadServerNotRunningError } from "./thread.ts";
 
 export class BrowserSetupStepError extends Schema.TaggedError<BrowserSetupStepError>()(
   "BrowserSetupStepError",
@@ -303,13 +297,10 @@ const browserSetupCommand = Command.make("setup", { baseDir: baseDirFlag }).pipe
 );
 
 const isPreviewOpenUrl = Schema.is(EnvironmentPreviewOpenUrl);
-// Past this the server may still open the page, so the fallback can show it twice.
-const OPEN_IN_THREAD_TIMEOUT = "30 seconds";
 
 /**
- * Opens `url` in the browser of the thread whose terminal runs this command. A page T3's browser
- * can't take, a server that answers `"system"`, or a failure to reach it goes to this host's
- * browser. No path can confirm a page is shown, so it always prints the URL and succeeds.
+ * @deprecated Legacy helper for callers that explicitly want best-effort host fallback.
+ * The browser command uses strictOpen so that a thread never takes this path.
  */
 export const openBrowserUrl = Effect.fn("cli.browser.open")(function* <E1, R1, E2, R2>(input: {
   readonly url: string;
@@ -343,60 +334,63 @@ export const openBrowserUrl = Effect.fn("cli.browser.open")(function* <E1, R1, E
   );
 });
 
-const openInThread = Effect.fn("cli.browser.openInThread")(function* (
-  flags: CliAuthLocationFlags,
-  threadId: ThreadId,
-  url: string,
-) {
-  const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel, {
-    quietLogs: true,
-    prepareDirectories: false,
-  });
-  // Checked before the auth layer starts: that layer creates state, and no server means no state to use.
-  const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath).pipe(
-    Effect.provideService(References.MinimumLogLevel, "Error"),
-  );
-  if (Option.isNone(runtimeState)) {
-    return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
-  }
-  return yield* Effect.gen(function* () {
-    const client = yield* serverClient(runtimeState.value.origin, [AuthPreviewOperateScope]);
-    const { target } = yield* client.preview.open({ headers: {}, payload: { threadId, url } });
-    return target;
-  }).pipe(
-    Effect.timeout(OPEN_IN_THREAD_TIMEOUT),
-    Effect.scoped,
-    Effect.provideService(References.MinimumLogLevel, "Error"),
-    Effect.provide(
-      EnvironmentAuth.layerRuntime.pipe(
-        Layer.provide(ServerConfig.layer(config)),
-        Layer.provide(Layer.succeed(References.MinimumLogLevel, "Error")),
-      ),
-    ),
-  );
-});
-
+const threadFlag = Flag.String("thread").pipe(Flag.optional);
 const browserOpenCommand = Command.make("open", {
   ...authLocationFlags,
+  thread: threadFlag,
+  profile: Flag.String("profile").pipe(Flag.optional),
+  strict: Flag.Boolean("strict").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Require a thread browser even outside a thread terminal."),
+  ),
+  system: Flag.Boolean("system").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Open directly in this host's browser."),
+  ),
+  json: jsonFlag,
   url: Argument.String("url").pipe(Argument.withDescription("The page to open.")),
 }).pipe(
   Command.withDescription(
-    "Open a URL in the browser of the thread whose terminal runs this, or else in this host's browser.",
+    "Open a URL in the thread browser. Only --system uses the host browser inside a thread.",
   ),
-  Command.withHandler(({ url, ...flags }) =>
+  Command.withHandler(({ url, thread, profile, strict, system, json, ...flags }) =>
     Effect.gen(function* () {
       const launcher = yield* ExternalLauncher.ExternalLauncher;
-      yield* openBrowserUrl({
+      const result = yield* strictOpen({
         url,
-        openInThread: (threadId, target) => openInThread(flags, threadId, target),
+        thread: Option.getOrUndefined(thread),
+        profile: Option.getOrUndefined(profile),
+        strict,
+        system,
+        openInThread: (payload) => openInThread(flags, payload),
         openOnHost: launcher.launchBrowser,
       });
+      yield* printOpen(result, json);
     }).pipe(Effect.provide(ExternalLauncher.layer)),
   ),
 );
 
+const readCommand = <N extends "tabs" | "status">(name: N) =>
+  Command.make(name, {
+    ...authLocationFlags,
+    thread: threadFlag,
+    json: jsonFlag,
+  }).pipe(
+    Command.withHandler(({ thread, json, ...flags }) =>
+      inspectBrowser(name, flags, json, Option.getOrUndefined(thread)),
+    ),
+  );
+const profilesCommand = Command.make("profiles", { ...authLocationFlags, json: jsonFlag }).pipe(
+  Command.withHandler(({ json, ...flags }) => inspectBrowser("profiles", flags, json)),
+);
+
 export const browserCommand = Command.make("browser").pipe(
-  Command.withDescription("Open pages in T3's browser and set it up on this host."),
-  Command.withSubcommands([browserSetupCommand, browserOpenCommand]),
+  Command.withDescription("Open pages, inspect browser tabs and profiles, or set up the browser."),
+  Command.withSubcommands([
+    browserSetupCommand,
+    browserOpenCommand,
+    readCommand("status"),
+    readCommand("tabs"),
+    profilesCommand,
+  ]),
 );

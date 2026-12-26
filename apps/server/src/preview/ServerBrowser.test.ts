@@ -4625,7 +4625,33 @@ it.effect.each(["releases control", "closes the viewer"] as const)(
         );
 
         if (how === "releases control") yield* viewer.input({ type: "releaseControl" });
-        else yield* Scope.close(viewerScope, Exit.void);
+        else {
+          yield* Scope.close(viewerScope, Exit.void);
+          const held = yield* agent<PreviewAutomationStatus>("status");
+          expect(held.control).toMatchObject({
+            owner: "human",
+            phase: "disconnect-hold",
+            handoffOutcome: "unknown",
+          });
+          expect(held.control?.holdRemainingMs).toBeGreaterThan(0);
+          expect(yield* agent("evaluate").pipe(Effect.flip)).toMatchObject({
+            reason: "humanControl",
+          });
+          expect(yield* agent("snapshot")).toMatchObject({
+            phase: "disconnect-hold",
+            qualifiesForAction: false,
+          });
+          const reattached = yield* browser.attachViewer(viewerInput(tabId, true));
+          expect((yield* agent<PreviewAutomationStatus>("status")).control).toMatchObject({
+            owner: "human",
+            phase: "idle",
+          });
+          yield* reattached.input({ type: "releaseControl" });
+          expect((yield* agent<PreviewAutomationStatus>("status")).control).toMatchObject({
+            handoffOutcome: "unknown",
+            qualifyingSnapshotRequired: true,
+          });
+        }
 
         const unseen = yield* agent("evaluate").pipe(Effect.flip);
         expect(unseen).toMatchObject({ reason: "interrupted" });
@@ -5090,7 +5116,10 @@ it.effect("work an agent had running or queued gives nothing away once a tab is 
       yield* Effect.yieldNow;
       yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
       finish.resolve();
-      expect(yield* Fiber.join(running)).toMatchObject({ reason: "privateSignIn" });
+      const interrupted = yield* Fiber.join(running);
+      expect(interrupted).toMatchObject({ reason: "privateSignInInterrupted" });
+      expect(interrupted.message).toContain("effect is unknown");
+      expect(interrupted.message).not.toContain("hunter2");
       expect(yield* Fiber.join(queued)).toMatchObject({ reason: "privateSignIn" });
       expect(page.goto).not.toHaveBeenCalled();
     }),
@@ -5636,6 +5665,239 @@ it.effect.each([
       // A later report follows any the download still sent.
       page.emit("request", { ...request, url: () => "http://localhost:5173/next" });
       expect(JSON.stringify(yield* loading)).not.toContain("statement.pdf");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+// Jones: handoff integration uses this file's fake Playwright page and stream sessions.
+it.effect(
+  "a profile mismatch fails closed, selection routes later actions and a missing status still lists live tabs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { tabId } = yield* ready;
+        const agent = invokeAs(scope);
+        const first = invokeAs(scope, tabId);
+        const mismatch = yield* first("open", {
+          profileId: "default",
+          url: "https://example.test/",
+        }).pipe(Effect.flip);
+        expect(mismatch.message).toMatch(/profile mismatch/i);
+        expect(contexts[0]!.page.goto).not.toHaveBeenCalled();
+        const second = yield* agent<PreviewAutomationStatus>("open", {
+          profileId: "default",
+          show: false,
+        });
+        expect(second.tabId).not.toBe(tabId);
+        expect(second.profileId).toBe("default");
+        expect(
+          (yield* agent<PreviewAutomationStatus>("open", { profileId: "default", show: false }))
+            .tabId,
+        ).toBe(second.tabId);
+        expect((yield* first<PreviewAutomationStatus>("selectTab")).tabId).toBe(tabId);
+        expect(yield* agent("evaluate")).toBe("evaluated");
+        contexts[1]!.page.commit("https://user:password@example.test/path?token=test#fragment");
+        const missing = yield* invokeAs(
+          scope,
+          PreviewTabId.make("missing"),
+        )<PreviewAutomationStatus>("status");
+        expect(missing.tabId).toBeNull();
+        expect(missing.tabs?.map((tab) => tab.tabId)).toEqual([tabId, second.tabId]);
+        expect(missing.tabs?.[1]).toMatchObject({
+          url: "https://example.test/path",
+          profileId: "default",
+          profileName: expect.any(String),
+          engine: { kind: "built-in" },
+        });
+        expect((yield* agent<PreviewAutomationStatus>("status")).tabId).toBe(tabId);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "queued keystrokes reach the page before release, restore fill size and require a non-diagnostic observation",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const agent = invokeAs(scope, tabId);
+        const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+        yield* viewer.input({ type: "takeControl" });
+        yield* viewer.input({ type: "resize", width: 920, height: 640 });
+        expect((yield* agent<PreviewAutomationStatus>("status")).baseViewport).toEqual({
+          width: 920,
+          height: 640,
+        });
+        const enqueue = viewer.enqueueInput!;
+        yield* Effect.promise(() =>
+          Promise.all([
+            enqueue({ type: "key", action: "down", key: "Enter", code: "Enter", seq: 1 }),
+            enqueue({ type: "releaseControl", seq: 2 }),
+          ]),
+        );
+        const sent = contexts[0]!.sessions
+          .at(-1)!
+          .send.mock.calls.filter(([name]) => name === "Input.dispatchKeyEvent");
+        expect(sent.map(([, input]) => input)).toMatchObject([
+          { type: "rawKeyDown" },
+          { type: "keyUp" },
+        ]);
+        const status = yield* agent<PreviewAutomationStatus>("status");
+        expect(status).toMatchObject({
+          baseViewport: { width: 1280, height: 800 },
+          zoomFactor: 1,
+          control: { phase: "idle", handoffOutcome: "settled" },
+        });
+        emitTraffic(contexts[0]!.page, "ok")();
+        expect(
+          yield* agent("snapshot", { diagnosticsOnly: true, failedNetworkOnly: true }),
+        ).toMatchObject({
+          qualifiesForAction: false,
+          networkEntries: [],
+          visibleText: "",
+          observationGeneration: { control: status.control?.generation },
+        });
+        expect(yield* agent("evaluate").pipe(Effect.flip)).toMatchObject({ reason: "interrupted" });
+        expect(yield* agent("snapshot")).toMatchObject({ qualifiesForAction: true });
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a popup inherits zoom and viewport, and outlives its isolated opener", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const first = invokeAs(scope, tabId);
+      yield* first("resize", { width: 900, height: 600 });
+      yield* manager.adjust({ threadId, tabId, zoomFactor: 2 });
+      const events = yield* manager.subscribeEvents;
+      const opener = contexts[0]!;
+      yield* Effect.promise(() =>
+        vi.waitFor(async () =>
+          expect(opener.sessions[0]!.send).toHaveBeenCalledWith(
+            "Emulation.setDeviceMetricsOverride",
+            expect.objectContaining({ width: 450 }),
+          ),
+        ),
+      );
+      opener.page.emit("popup", makeContext().page);
+      const popup = yield* nextPopup(events, false);
+      const child = invokeAs(scope, PreviewTabId.make(popup.tabId));
+      expect(yield* child<PreviewAutomationStatus>("status")).toMatchObject({
+        zoomFactor: 2,
+        baseViewport: { width: 900, height: 600 },
+        viewport: { width: 450, height: 300 },
+      });
+      yield* first("waitFor", { popup: true, settled: true });
+      yield* first("close");
+      expect(opener.close).not.toHaveBeenCalled();
+      expect(yield* child("evaluate")).toBe("evaluated");
+      yield* child("close");
+      yield* Effect.promise(() => opener.closing.promise);
+      expect(opener.close).toHaveBeenCalledOnce();
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "reload refuses a human-controlled tab, recovers the crashed URL and subsequently reloads",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const url = "https://example.test/recovery";
+        const { tabId, browser } = yield* openAt(url);
+        const manager = yield* Manager.PreviewManager;
+        const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+        yield* viewer.input({ type: "takeControl" });
+        const reload = manager.adjust({ threadId, tabId, reload: true });
+        expect(yield* reload.pipe(Effect.flip)).toMatchObject({
+          _tag: "PreviewControlRequiredError",
+        });
+        yield* viewer.input({ type: "releaseControl" });
+        yield* Effect.promise(() => contexts[0]!.page.emitAsync("crash"));
+        yield* reload;
+        expect(contexts[1]!.page.goto).toHaveBeenCalledWith(url, expect.anything());
+        expect(contexts[1]!.page.reload).not.toHaveBeenCalled();
+        yield* reload;
+        expect(contexts[1]!.page.reload).toHaveBeenCalledOnce();
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("end waits for the final socket input and a failed key-up keeps sign-in private", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId, browser } = yield* ready;
+      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+      yield* viewer.input({ type: "takeControl" });
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      const end = browser.setPrivateSignIn({ threadId, tabId, private: false, afterSeq: 1 });
+      const pending = yield* end.pipe(Effect.flip, Effect.forkScoped);
+      yield* Effect.yieldNow;
+      expect((yield* sessionOf(tabId))?.privateSignIn).toBe(true);
+      const send = contexts[0]!.sessions.at(-1)!.send;
+      const implementation = send.getMockImplementation()!;
+      send.mockImplementation(async (name, input) => {
+        if (name === "Input.dispatchKeyEvent" && (input as { type: string }).type === "keyUp")
+          throw new Error("failed to release");
+        return implementation(name, input);
+      });
+      yield* viewer.input({ type: "key", action: "down", key: "Enter", seq: 1 });
+      expect(yield* Fiber.join(pending)).toMatchObject({ _tag: "PreviewControlRequiredError" });
+      expect((yield* sessionOf(tabId))?.privateSignIn).toBe(true);
+      send.mockImplementation(implementation);
+      yield* viewer.input({ type: "endPrivateSignIn", seq: 2 });
+      expect((yield* sessionOf(tabId))?.privateSignIn).not.toBe(true);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("the CLI receives profile and engine identity without page data", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* ServerBrowser.ServerBrowser;
+      const runtime = (yield* Manager.PreviewManager).runtime!()!;
+      const receipt = yield* runtime.open({
+        threadId,
+        url: "https://example.test/?token=private",
+        profileId: "default",
+      });
+      expect(receipt).toMatchObject({
+        threadId,
+        target: "app",
+        runtime: "server",
+        tabId: expect.any(String),
+        engineLabel: expect.any(String),
+        profileId: "default",
+      });
+      const status = runtime.status(threadId);
+      expect(status.tabs).toMatchObject([
+        { tabId: receipt.tabId, profileName: receipt.profileName },
+      ]);
+      expect(JSON.stringify(status)).not.toContain("token");
+      expect(runtime.status().tabs).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("snapshot preserves a page creation error for a surviving session", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const session = yield* manager.open({ threadId, runtime: "server", automationOwner: "idle" });
+      pageSetupFailure = new Error("Cannot create a browser page");
+      const error = yield* invokeAs(
+        scope,
+        PreviewTabId.make(session.tabId),
+      )("snapshot").pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "PreviewAutomationExecutionError" });
+      expect(error.message).toContain("Cannot create a browser page");
+      pageSetupFailure = null;
+      expect(yield* invokeAs(scope, PreviewTabId.make(session.tabId))("snapshot")).toMatchObject({
+        visibleText: "delete",
+      });
     }),
   ).pipe(Effect.provide(layer)),
 );

@@ -1571,12 +1571,26 @@ export const evaluate = async (
   return value;
 };
 
-export const waitFor = async (page: Page, input: PreviewAutomationWaitForInput) => {
+export const waitFor = async (
+  page: Page,
+  input: PreviewAutomationWaitForInput,
+  tabReady?: () => boolean,
+) => {
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const locator = targetLocator(page, input);
   const { text, urlIncludes } = input;
   const checks: Array<() => Promise<boolean>> = [];
-  if (locator !== null) checks.push(async () => (await locator.count()) > 0);
+  if (tabReady) checks.push(async () => tabReady());
+  if (locator !== null) {
+    const matches =
+      input.state === "visible" || input.state === "hidden"
+        ? locator.filter({ visible: true })
+        : locator;
+    checks.push(async () => {
+      const count = await matches.count();
+      return input.state === "hidden" ? count === 0 : count > 0;
+    });
+  }
   if (text !== undefined) {
     // A navigation can destroy the context mid-check; that counts as not yet.
     checks.push(() =>

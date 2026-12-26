@@ -83,6 +83,11 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     isPrivate,
     assertAgentMayUse,
     watch,
+    currentSignIn: (tabKey: string) => {
+      const family = familyOf(tabKey);
+      const starts = family.starts;
+      return () => family.private && family.starts === starts && families.get(tabKey) === family;
+    },
 
     /** Runs an agent's work, unless the tab is private or becomes private before it is done. */
     guard: async <A>(tabKey: string, run: () => Promise<A>): Promise<A> => {
@@ -95,8 +100,10 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
         },
       );
       if (wasPrivate()) {
-        assertAgentMayUse(tabKey);
-        throw new BrowserControlInterrupted();
+        throw new BrowserControlInterrupted({
+          reason: "privateSignInInterrupted",
+          message: "Private sign-in interrupted work already in progress. Its effect is unknown.",
+        });
       }
       // An error can quote the page too, so it comes out only after the check.
       return outcome();
@@ -140,20 +147,18 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       if (!family?.private) return family?.ending?.done ?? Promise.resolve();
       const { starts, ending } = family;
       if (ending?.starts === starts) return ending.done;
-      const done = Promise.resolve()
-        .then(async () => {
-          // A release from an earlier sign-in may still be draining viewer input.
-          if (ending) await ending.done;
-          if (family.starts !== starts) return;
-          await Promise.all(openTabs(family).map(host.releaseViewer));
-          if (family.starts !== starts) return;
-          family.private = false;
-          changedHands(family);
-          await publish(family);
-        })
-        .finally(() => {
-          if (family.ending?.done === done) delete family.ending;
-        });
+      const done = (async () => {
+        // A release from an earlier sign-in may still be draining viewer input.
+        if (ending) await ending.done;
+        if (family.starts !== starts) return;
+        await Promise.all(openTabs(family).map(host.releaseViewer));
+        if (family.starts !== starts) return;
+        family.private = false;
+        changedHands(family);
+        await publish(family);
+      })().finally(() => {
+        if (family.ending?.done === done) delete family.ending;
+      });
       family.ending = { starts, done };
       return done;
     },

@@ -1,0 +1,65 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "browser-handoff-resilience",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/browserCli/strictOpen.test.ts",
+    "apps/server/src/jones/browserCli/strictOpen.ts",
+    "apps/server/src/jones/previewHandoff/DisconnectHold.ts",
+    "apps/server/src/jones/previewHandoff/Handoff.test.ts",
+    "apps/server/src/jones/previewHandoff/SubmissionSettle.ts"
+  ],
+  "hookPaths": [
+    "apps/server/src/cli/browser.ts",
+    "apps/server/src/preview/ServerBrowserPage.ts",
+    "apps/server/src/preview/ServerBrowserStream.ts",
+    "apps/server/src/preview/ThreadBrowser.ts",
+    "apps/server/src/preview/http.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/cli/browser.ts",
+      "to": "apps/server/src/jones/browserCli/strictOpen.ts"
+    },
+    {
+      "from": "apps/server/src/preview/Manager.ts",
+      "to": "packages/contracts/src/jones/browserHandoff.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "apps/server/src/jones/previewHandoff/SubmissionSettle.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "packages/contracts/src/jones/browserHandoff.ts"
+    },
+    {
+      "from": "apps/server/src/preview/SessionControl.ts",
+      "to": "apps/server/src/jones/previewHandoff/DisconnectHold.ts"
+    },
+    {
+      "from": "apps/server/src/preview/SessionControl.ts",
+      "to": "apps/server/src/jones/previewHandoff/SubmissionSettle.ts"
+    },
+    {
+      "from": "apps/server/src/preview/SessionControl.ts",
+      "to": "packages/contracts/src/jones/browserHandoff.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ThreadBrowser.ts",
+      "to": "packages/contracts/src/jones/browserHandoff.ts"
+    },
+    {
+      "from": "packages/contracts/src/environmentHttp.ts",
+      "to": "packages/contracts/src/jones/browserHandoff.ts"
+    },
+    {
+      "from": "packages/contracts/src/preview.ts",
+      "to": "packages/contracts/src/jones/browserHandoff.ts"
+    },
+    {
+      "from": "packages/contracts/src/previewAutomation.ts",
+      "to": "packages/contracts/src/jones/browserHandoff.ts"
+    }
+  ]
+}
