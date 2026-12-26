@@ -3800,7 +3800,7 @@
     {
       "id": "device-open-cleanup",
       "tests": [
-        "apps/server/src/jones/device/deviceOpen.test.ts",
+        "apps/server/src/jones/device/DeviceServiceDirectLifecycle.test.ts",
         "apps/server/src/mcp/McpDeviceToolkit.test.ts"
       ],
       "scope": "Roll back a new device claim or a freshly allocated lease if opening the device or preparing its agent launcher fails. DeviceService owns the lifecycle lock and identity checks. The device_open handler extends that lifetime through launcher setup."
