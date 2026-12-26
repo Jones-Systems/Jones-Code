@@ -28,6 +28,7 @@ import {
   sha256,
   serverEnvironmentDigest,
   shardEvidence,
+  storeManifestBytes,
   storeRequestBody,
   verifyAudit,
   workerUserAgent,
@@ -470,6 +471,68 @@ NodeTest.test("one refused fetch is repeated instead of losing the shard's reuse
   NodeAssert.deepEqual(worker.requests[1].body, worker.requests[0].body);
 });
 
+NodeTest.test("a truncated stream and a busy retry can recover on the third fetch", async () => {
+  const value = Buffer.from("verified");
+  const replies = [
+    new Response(exact(value).subarray(0, -1)),
+    new Response(null, { status: 503 }),
+    new Response(exact(value)),
+  ];
+  const delays = [];
+  const actual = await fetchManifestBytes({
+    endpoint: "https://worker.invalid",
+    token,
+    identity: producer,
+    expectedSha256: sha256(value),
+    fetchImpl: async () => replies.shift(),
+    sleep: async (ms) => delays.push(ms),
+    retryDelayMs: 42,
+  });
+  NodeAssert.deepEqual(actual, value);
+  NodeAssert.deepEqual(delays, [42, 42]);
+});
+
+NodeTest.test("store retries reuse identical bytes and stop on any permanent refusal", async () => {
+  for (const failure of [503, 429, "TimeoutError", "TypeError"]) {
+    const attempts = [];
+    const delays = [];
+    const options = {
+      endpoint: "https://worker.invalid",
+      oidcToken: "aaaa.bbbb.cccc",
+      identity: producer,
+      value: Buffer.from("unchanged"),
+      sleep: async (ms) => delays.push(ms),
+      fetchImpl: async (url, { body, headers, redirect }) => {
+        attempts.push({ url, body: Buffer.from(body), headers: { ...headers }, redirect });
+        if (attempts.length === 3) return new Response();
+        if (typeof failure === "number") return new Response(null, { status: failure });
+        throw Object.assign(new Error("network"), { name: failure });
+      },
+    };
+    await storeManifestBytes(options);
+    NodeAssert.equal(attempts.length, 3);
+    NodeAssert.deepEqual(attempts[1], attempts[0]);
+    NodeAssert.deepEqual(attempts[2], attempts[0]);
+    NodeAssert.equal(delays.length, 2);
+    NodeAssert.ok(delays.every((ms) => ms >= 5000 && ms <= 10000));
+  }
+  for (const status of [400, 401, 403, 404, 409, 413]) {
+    let requests = 0;
+    await NodeAssert.rejects(
+      storeManifestBytes({
+        endpoint: "https://worker.invalid",
+        oidcToken: "aaaa.bbbb.cccc",
+        identity: producer,
+        value: Buffer.from("unchanged"),
+        sleep: async () => {},
+        fetchImpl: async () => new Response(null, { status: ++requests === 1 ? 503 : status }),
+      }),
+      CacheFallback,
+    );
+    NodeAssert.equal(requests, 2);
+  }
+});
+
 NodeTest.test("every Worker failure is a structured fallback, never an exception", async (t) => {
   const cases = [
     ["rate-limited", (_request, r) => send(r, 429, "Too many requests")],
@@ -505,8 +568,10 @@ NodeTest.test("every Worker failure is a structured fallback, never an exception
       (error) => error instanceof CacheFallback && error.reason === reason,
       reason,
     );
-    // Only a busy or failing Worker is asked again, and only once.
-    NodeAssert.equal(worker.requests.length, reason.startsWith("server-error-") ? 2 : 1, reason);
+    const retry =
+      reason.startsWith("server-error-") ||
+      ["rate-limited", "timeout", "malformed-cbor"].includes(reason);
+    NodeAssert.equal(worker.requests.length, retry ? 3 : 1, reason);
   }
   // A closed port is a network error, not a crash.
   await NodeAssert.rejects(
@@ -516,6 +581,7 @@ NodeTest.test("every Worker failure is a structured fallback, never an exception
       identity: producer,
       expectedSha256: sha256("x"),
       timeoutMs: 300,
+      sleep: async () => {},
     }),
     (error) => error instanceof CacheFallback && error.reason === "network-error",
   );
@@ -581,6 +647,36 @@ NodeTest.test(
         !calls.includes(`/repos/${canonicalRepository}/actions/runs/${rejected}/artifacts`),
       );
     NodeAssert.ok(calls.every((path) => !path.endsWith("/jobs")));
+  },
+);
+
+NodeTest.test(
+  "marker-less main replays consume lookback but no published candidates",
+  async (t) => {
+    const runs = [505, 504, 503, 502, 501, 500].map((id) => mainRun({ id }));
+    const github = await githubStub(t, {
+      runs,
+      artifacts: {
+        504: [marker(commit, "1", sha256("expired"), { expired: true })],
+        503: [marker(baseCommit)],
+        502: [marker(commit)],
+        501: [marker(commit)],
+      },
+    });
+    const resolve = (lookback) =>
+      resolveProducer({
+        api: github.url,
+        repository: canonicalRepository,
+        token,
+        baseSha: baseCommit,
+        candidates: 1,
+        lookback,
+      });
+    await NodeAssert.rejects(resolve(3), { reason: "no-canonical-producer" });
+    const found = await resolve(6);
+    NodeAssert.equal(found.run, "502");
+    NodeAssert.equal(github.requests.filter(({ url }) => url.includes("/502/artifacts")).length, 1);
+    NodeAssert.ok(!github.requests.some(({ url }) => url.includes("/501/artifacts")));
   },
 );
 
@@ -937,9 +1033,92 @@ NodeTest.test("a shard with no hit still runs everything fresh in r2 mode", asyn
   });
   NodeAssert.equal(plan.mode, "r2");
   NodeAssert.equal(plan.reason, "no-hits");
+  NodeAssert.equal(plan.detail, null, "a legacy manifest cannot distinguish the cause");
   NodeAssert.deepEqual(plan.freshFiles, planned);
   NodeAssert.deepEqual(plan.cachedFiles, []);
 });
+
+NodeTest.test("a shared digest explains zero hits without replacing file verification", () => {
+  const sharedDigest = sha256("shared");
+  const built = buildManifest({
+    producer,
+    runtime,
+    shardCount: 8,
+    sharedDigest,
+    entries: new Map([[planned[0], fileEntry()]]),
+  });
+  const prepared = {
+    producer: { ...producer, manifestSha256: built.sha256 },
+    value: built.bytes.toString("base64"),
+  };
+  for (const [digest, detail] of [
+    [sharedDigest, "all-files-changed"],
+    [sha256("updated"), "shared-inputs-changed"],
+  ]) {
+    const plan = planPreparedShard({
+      files: planned,
+      shard: "1/8",
+      env: {},
+      inputs: { ...stubInputs(), shared: () => ({ digest }) },
+      runtime,
+      prepared,
+    });
+    NodeAssert.equal(plan.reason, "no-hits");
+    NodeAssert.equal(plan.detail, detail);
+    NodeAssert.deepEqual(plan.freshFiles, planned);
+    NodeAssert.equal(plan.audit, null);
+  }
+  for (const invalid of [null, "bad", [sharedDigest]]) {
+    const bytes = Buffer.from(
+      JSON.stringify({ ...JSON.parse(built.bytes), sharedDigest: invalid }),
+    );
+    NodeAssert.throws(() => parseManifest(bytes, producer, runtime), {
+      reason: "manifest-invalid",
+      detail: "sharedDigest",
+    });
+  }
+});
+
+NodeTest.test(
+  "preparation reports the failed stage without leaking network diagnostics",
+  async (t) => {
+    const setup = await planning(t, { manifestFiles: everyFile() });
+    const env = prEnvironment(setup.directory, setup.urls);
+    const prepare = (worker) =>
+      prepareManifest({
+        env,
+        runtime,
+        allowLoopbackHttp: true,
+        sleep: async () => {},
+        fetchImpl: (url, options) =>
+          url.startsWith(setup.urls.worker) ? worker() : fetch(url, options),
+      });
+    const decode = await prepare(() => new Response(exact(setup.built.bytes).subarray(0, -1)));
+    NodeAssert.deepEqual(decode, {
+      stage: "decode",
+      reason: "malformed-cbor",
+      detail: "truncated",
+    });
+    const plan = planPreparedShard({ files: planned, env, prepared: decode });
+    NodeAssert.equal(plan.stage, "decode");
+    NodeAssert.equal(plan.detail, "truncated");
+    const integrity = await prepare(() => new Response(exact(Buffer.from("wrong"))));
+    NodeAssert.deepEqual(integrity, {
+      stage: "integrity",
+      reason: "sha256-mismatch",
+      detail: "1 candidates",
+    });
+    let calls = 0;
+    const network = await prepare(() => {
+      calls++;
+      throw new TypeError(token, { cause: { code: token } });
+    });
+    NodeAssert.equal(calls, 3);
+    NodeAssert.equal(network.stage, "fetch");
+    NodeAssert.equal(network.reason, "network-error");
+    NodeAssert.ok(!JSON.stringify(network).includes(token));
+  },
+);
 
 NodeTest.test(
   "integrity failures fall back to a full fresh shard with a structured reason",
@@ -1275,7 +1454,7 @@ NodeTest.test(
     await publish(env, {
       root: directory,
       expectedShards: 2,
-      inputs: publisherInputs,
+      inputs: { ...publisherInputs, shared: () => ({ digest: sha256("setup") }) },
       runtime,
       allowLoopbackHttp: true,
     });
@@ -1305,6 +1484,7 @@ NodeTest.test(
       failed: 0,
     });
     NodeAssert.deepEqual(manifest.producer, producer);
+    NodeAssert.equal(manifest.sharedDigest, sha256("setup"));
     NodeAssert.equal(manifest.shardCount, 2);
     const output = Object.fromEntries(
       NodeFS.readFileSync(env.GITHUB_OUTPUT, "utf8")
@@ -1347,7 +1527,14 @@ NodeTest.test(
       inputs: publisherInputs,
       runtime,
       allowLoopbackHttp: true,
+      sleep: async () => {},
     });
+    NodeAssert.equal(service.requests.filter(({ url }) => url.endsWith("/store")).length, 3);
+    NodeAssert.equal(service.requests.filter(({ url }) => url.startsWith("/oidc")).length, 1);
+    NodeAssert.match(
+      NodeFS.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"),
+      /store.*server-error-503/,
+    );
     NodeAssert.match(NodeFS.readFileSync(env.GITHUB_OUTPUT, "utf8"), /^published=false$/m);
     NodeAssert.doesNotMatch(NodeFS.readFileSync(env.GITHUB_OUTPUT, "utf8"), /marker_name/);
 
@@ -1361,6 +1548,21 @@ NodeTest.test(
       runtime,
       allowLoopbackHttp: true,
     });
+    NodeAssert.match(NodeFS.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"), /oidc.*missing-oidc/);
+    await publish(
+      { ...env, ACTIONS_ID_TOKEN_REQUEST_URL: "invalid " + token },
+      {
+        root: directory,
+        expectedShards: 2,
+        inputs: publisherInputs,
+        runtime,
+        allowLoopbackHttp: true,
+      },
+    );
+    const summary = NodeFS.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8");
+    NodeAssert.match(summary, /oidc.*malformed-oidc/);
+    NodeAssert.ok(!summary.includes(token));
+    NodeAssert.equal(service.requests.length, 4);
 
     for (const change of [
       { GITHUB_EVENT_NAME: "pull_request" },

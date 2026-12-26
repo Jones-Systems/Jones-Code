@@ -165,7 +165,13 @@ async function environment(t, { manifest, worker, ancestors, artifacts } = {}) {
 
 async function run(setup, double, extra = {}, options = {}) {
   const env = hostedEnvironment(setup.directory, setup.urls, extra);
-  const prepared = await prepareManifest({ env, runtime, allowLoopbackHttp: true, timeoutMs: 400 });
+  const prepared = await prepareManifest({
+    env,
+    runtime,
+    allowLoopbackHttp: true,
+    timeoutMs: 400,
+    sleep: async () => {},
+  });
   return runHostedShard({
     env,
     prepared,
@@ -463,6 +469,54 @@ NodeTest.test("a matching audit passes and an incomplete fresh report is rejecte
   );
 });
 
+NodeTest.test(
+  "only an intentional main baseline suppresses the missing-manifest notice",
+  async (t) => {
+    const lines = captureOutput(t);
+    for (const [event, prepared, reason] of [
+      ["push", undefined, "main-fresh-baseline"],
+      ["push", { value: "unexpected" }, "unexpected-manifest"],
+      ["pull_request", undefined, "missing-manifest"],
+      [
+        "pull_request",
+        { reason: "malformed-cbor", stage: "decode", detail: "truncated" },
+        "malformed-cbor",
+      ],
+    ]) {
+      const directory = scratch(t);
+      const env = hostedEnvironment(
+        directory,
+        { github: "https://github.invalid", worker: "https://worker.invalid" },
+        {
+          GITHUB_EVENT_NAME: event,
+          GITHUB_REF: "refs/heads/main",
+        },
+      );
+      lines.length = 0;
+      const double = spawnDouble(directory);
+      const { evidence } = await runHostedShard({
+        env,
+        prepared,
+        root: directory,
+        shard,
+        planned,
+        spawn: double.spawn,
+      });
+      assertOneFullFreshInvocation(double, { directory }, reason);
+      NodeAssert.equal(
+        lines.some((line) => line.startsWith("::notice")),
+        reason !== "main-fresh-baseline",
+      );
+      NodeAssert.ok(NodeFS.readFileSync(env.GITHUB_STEP_SUMMARY, "utf8").includes(reason));
+      if (prepared?.stage) {
+        NodeAssert.equal(evidence.r2.detail, "truncated");
+        NodeAssert.equal(evidence.r2.stage, "decode");
+        NodeAssert.ok(lines.some((line) => line.includes('"stage":"decode"')));
+      }
+    }
+  },
+);
+
 NodeTest.test("every cache failure runs the whole shard fresh in one invocation", async (t) => {
   const scenarios = [
     ["rate-limited", { worker: (_request, response) => send(response, 429, "slow down") }],
@@ -653,7 +707,12 @@ async function realVitest(t) {
     };
     const result = await runHostedShard({
       env,
-      prepared: await prepareManifest({ env, runtime, allowLoopbackHttp: true }),
+      prepared: await prepareManifest({
+        env,
+        runtime,
+        allowLoopbackHttp: true,
+        sleep: async () => {},
+      }),
       root: directory,
       shard: "1/1",
       planned: files,
