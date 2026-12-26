@@ -159,23 +159,21 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
       "src/compileCache.ts",
       "src/serverCompileCache.ts",
       "src/main.ts",
-      "src/jones/updates/jonesColdBackendCustody.ts",
     ];
     const sources = [
       ...entries.filter((entry) => entry !== "src/main.ts"),
       "src/app/DesktopUserDataOverride.ts",
-      "src/jones/previewCompanion/CompanionProduct.ts",
       "src/jones/updates/jonesNativeStartup.ts",
       "src/jones/updates/jonesNativeHelperSource.ts",
       "src/jones/updates/jonesSigningSource.ts",
       "src/jones/updates/jonesPairedStateSource.ts",
-      "src/jones/updates/jonesColdDarwinLayout.ts",
     ];
     await NodeFSP.mkdir(NodePath.join(directory, "scripts/lib"), { recursive: true });
-    await NodeFSP.copyFile(
-      new URL("../../../scripts/lib/server-compile-cache.ts", import.meta.url),
-      NodePath.join(directory, "scripts/lib/server-compile-cache.ts"),
-    );
+    for (const helper of ["server-compile-cache.ts", "compile-cache.ts"])
+      await NodeFSP.copyFile(
+        new URL(`../../../scripts/lib/${helper}`, import.meta.url),
+        NodePath.join(directory, "scripts/lib", helper),
+      );
     const sharedPackageDirectory = NodePath.join(directory, "node_modules/@t3tools/shared");
     const electronPackageDirectory = NodePath.join(directory, "node_modules/electron");
     await Promise.all([
@@ -186,10 +184,6 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
       NodeFSP.mkdir(electronPackageDirectory, { recursive: true }),
     ]);
     await Promise.all([
-      NodeFSP.copyFile(
-        new URL("../../../packages/shared/src/jones/previewCompanionProduct.ts", import.meta.url),
-        NodePath.join(sharedPackageDirectory, "previewCompanionProduct.ts"),
-      ),
       NodeFSP.copyFile(
         new URL("../../../packages/shared/src/jones/nativeWriterFence.ts", import.meta.url),
         NodePath.join(sharedPackageDirectory, "nativeWriterFence.ts"),
@@ -204,7 +198,6 @@ it("loads the emitted packaged boot entry and backend cache preload", async () =
           name: "@t3tools/shared",
           type: "module",
           exports: {
-            "./jones/previewCompanionProduct": "./previewCompanionProduct.ts",
             "./jones/nativeWriterFence": "./nativeWriterFence.ts",
             "./jones/desktopNativeOwner": "./desktopNativeOwner.ts",
           },
@@ -244,10 +237,7 @@ module.exports = { app: {
     await NodeFSP.writeFile(
       NodePath.join(directory, "src/main.ts"),
       `
-import { resolveJonesColdBackendPermit, startJonesColdBackend } from "./jones/updates/jonesColdBackendCustody.ts";
 export { currentJonesDesktopOwner } from "./jones/updates/jonesNativeStartup.ts";
-export const resolvePermit = resolveJonesColdBackendPermit;
-export const startBackend = startJonesColdBackend;
 `,
     );
     assert.ok(Array.isArray(desktopConfig.pack));
@@ -264,8 +254,9 @@ export const startBackend = startJonesColdBackend;
           {
             name: "owned-server-cache-fixture-layout",
             resolveId(id) {
-              if (id === "../../../scripts/lib/server-compile-cache.ts")
-                return NodePath.join(directory, "scripts/lib/server-compile-cache.ts");
+              const helper =
+                /^\.\.\/\.\.\/\.\.\/scripts\/lib\/((?:server-)?compile-cache\.ts)$/.exec(id);
+              if (helper) return NodePath.join(directory, "scripts/lib", helper[1]);
             },
           },
         ],
@@ -298,38 +289,8 @@ export const startBackend = startJonesColdBackend;
     assert.equal(serverCacheChunks.length, 1);
     assert.deepEqual(
       [...emittedSources.keys()].filter((name) => !runtimeChunks.includes(name)).sort(),
-      [
-        "boot.cjs",
-        "compileCache.cjs",
-        "jones-cold-backend-custody.cjs",
-        "main.cjs",
-        serverCacheChunks[0],
-        "serverCompileCache.cjs",
-      ],
+      ["boot.cjs", "compileCache.cjs", "main.cjs", serverCacheChunks[0], "serverCompileCache.cjs"],
     );
-    const custodyArtifact = emittedSources.get("jones-cold-backend-custody.cjs");
-    assert.match(custodyArtifact, /["']ffi-rs["']/);
-    assert.notMatch(custodyArtifact, /ffi-rs\.darwin-arm64\.node/);
-    const custodyDigest = NodeCrypto.createHash("sha256").update(custodyArtifact).digest("hex");
-    assert.deepEqual(
-      [...emittedSources]
-        .filter(([, source]) =>
-          source.includes("Cold custody binding or lifetime requires reconciliation."),
-        )
-        .map(([name]) => name),
-      ["jones-cold-backend-custody.cjs"],
-    );
-    for (const name of ["boot.cjs", "main.cjs"]) {
-      assert.match(
-        emittedSources.get(name),
-        /require\(["']\.\/jones-cold-backend-custody\.cjs["']\)/,
-      );
-      assert.ok(
-        !emittedSources
-          .get(name)
-          .includes("Cold custody binding or lifetime requires reconciliation."),
-      );
-    }
     for (const [name, source] of emittedSources) {
       assert.notMatch(
         source,
@@ -342,28 +303,19 @@ export const startBackend = startJonesColdBackend;
       /\brequire\s*\(\s*["']electron["']\s*\)/,
       "boot.cjs must retain Electron as a runtime dependency",
     );
-    const runBoot = (
-      override,
-      metadata = { name: "t3code" },
-      admissionFailure,
-      coldEnv = {},
-      globals = {},
-    ) => {
+    const runBoot = (override, metadata = { name: "t3code" }, admissionFailure, globals = {}) => {
       const operations = [];
       const env = {
         T3CODE_DESKTOP_USER_DATA_DIR: override,
         T3CODE_HOME: "/ordinary/state",
-        ...coldEnv,
       };
       const modules = new Map();
-      const loadedDigests = [];
       const load = (name) => {
         if (modules.has(name)) return modules.get(name).exports;
         const module = { exports: {} };
         modules.set(name, module);
         const source = emittedSources.get(name);
         assert.ok(source, `Missing packaged bootstrap dependency: ${name}`);
-        loadedDigests.push([name, NodeCrypto.createHash("sha256").update(source).digest("hex")]);
         NodeVM.runInNewContext(source, {
           ...globals,
           module,
@@ -416,17 +368,7 @@ export const startBackend = startJonesColdBackend;
               operations.push("startup");
               return load("main.cjs");
             }
-            if (
-              [
-                "node:child_process",
-                "node:util",
-                "node:process",
-                "node:stream",
-                "node:timers",
-                "node:perf_hooks",
-                "node:os",
-              ].includes(specifier)
-            )
+            if (["node:child_process", "node:util"].includes(specifier))
               return NodeModule.createRequire(import.meta.url)(specifier);
             return load(NodePath.posix.basename(specifier));
           },
@@ -436,10 +378,8 @@ export const startBackend = startJonesColdBackend;
       return {
         operations,
         env,
-        loadedDigests,
         load: () => load("boot.cjs"),
         main: () => load("main.cjs"),
-        custody: () => load("jones-cold-backend-custody.cjs"),
       };
     };
     const isolated = runBoot(" /isolated/other/../profile ");
@@ -454,48 +394,15 @@ export const startBackend = startJonesColdBackend;
     const defaults = runBoot(undefined);
     defaults.load();
     assert.deepEqual(defaults.operations, ["cache", "startup"]);
-    assert.equal(defaults.main().resolvePermit, defaults.custody().resolveJonesColdBackendPermit);
-    assert.equal(defaults.main().startBackend, defaults.custody().startJonesColdBackend);
-    assert.deepEqual(Object.keys(defaults.custody()).sort(), [
-      "holdJonesColdStartup",
-      "resolveJonesColdBackendPermit",
-      "startJonesColdBackend",
-    ]);
-    assert.deepEqual(
-      defaults.loadedDigests.filter(([name]) => name === "jones-cold-backend-custody.cjs"),
-      [["jones-cold-backend-custody.cjs", custodyDigest]],
-    );
-    assert.equal(defaults.main().resolvePermit(), undefined);
     // Boot admits the desktop owner in its own bundled copy; main's copy must read the same
     // process-global slot rather than a module-local value the bundler can fold away.
     assert.equal(defaults.main().currentJonesDesktopOwner(), undefined);
     const bootAdmittedOwner = () => "boot-admitted-owner";
-    const owned = runBoot(
-      undefined,
-      undefined,
-      undefined,
-      {},
-      {
-        [Symbol.for("jones.desktop-owner-resolver.v1")]: bootAdmittedOwner,
-      },
-    );
+    const owned = runBoot(undefined, undefined, undefined, {
+      [Symbol.for("jones.desktop-owner-resolver.v1")]: bootAdmittedOwner,
+    });
     owned.load();
     assert.equal(owned.main().currentJonesDesktopOwner(), bootAdmittedOwner);
-    assert.throws(() =>
-      defaults.custody().holdJonesColdStartup({ T3CODE_JONES_COLD_CHANNEL_FD: "8" }),
-    );
-    assert.throws(() => defaults.main().resolvePermit());
-    const cold = runBoot("/must-not-open", undefined, undefined, {
-      T3CODE_JONES_COLD_CHANNEL_FD: "8",
-    });
-    cold.load();
-    assert.equal(cold.operations.length, 3);
-    assert.ok(cold.operations[0].dialog.title);
-    assert.match(cold.operations[0].dialog.content, /ownership-unknown/);
-    assert.match(cold.operations[0].dialog.content, /docs\/user\/updating.md#if-an-update-fails/);
-    assert.match(cold.operations[1], /^stderr:Jones Code refused native startup: /);
-    assert.equal(cold.operations[2], "exit:1");
-    assert.throws(() => cold.main().resolvePermit());
     const refused = runBoot(undefined, undefined, "native failure\n" + "x".repeat(2000));
     refused.load();
     assert.equal(refused.operations.length, 3);
@@ -512,29 +419,6 @@ export const startBackend = startJonesColdBackend;
     const invalid = runBoot("relative/profile");
     assert.throws(invalid.load, /must be an absolute path/);
     assert.deepEqual(invalid.operations, []);
-    const companion = runBoot("/ordinary/profile", {
-      name: "jones-preview-companion",
-      jonesDesktopProduct: "preview-companion",
-    });
-    companion.load();
-    assert.deepEqual(companion.operations, [
-      "mkdir:/fixture/appData/Jones Preview Companion",
-      "mkdir:/fixture/appData/Jones Preview Companion/Session",
-      "mkdir:/fixture/home/.jones-preview-companion",
-      "userData:/fixture/appData/Jones Preview Companion",
-      "sessionData:/fixture/appData/Jones Preview Companion/Session",
-      "cache",
-      "startup",
-    ]);
-    assert.equal(companion.env.T3CODE_HOME, "/fixture/home/.jones-preview-companion");
-    assert.equal(companion.env.JONES_PREVIEW_COMPANION_PRODUCT, "true");
-    assert.equal(
-      companion.env.T3CODE_DESKTOP_USER_DATA_DIR,
-      "/fixture/appData/Jones Preview Companion",
-    );
-    const missingMarker = runBoot(undefined, { name: "jones-preview-companion" });
-    assert.throws(missingMarker.load, /Invalid preview companion product marker/);
-    assert.deepEqual(missingMarker.operations, []);
     const fixture = `console.log(require('node:module').getCompileCacheDir() ? 'cached' : 'uncached');`;
     await NodeFSP.writeFile(NodePath.join(outputDirectory, "main.cjs"), fixture);
     await NodeFSP.writeFile(
@@ -557,8 +441,6 @@ export const startBackend = startJonesColdBackend;
             T3CODE_HOME: NodePath.join(directory, "synthetic-state"),
             T3CODE_DESKTOP_USER_DATA_DIR: undefined,
             T3CODE_JONES_TRIAL_DESCRIPTOR: undefined,
-            T3CODE_JONES_COLD_CHANNEL_FD: undefined,
-            T3CODE_JONES_COLD_TRIAL_DESCRIPTOR: undefined,
             APPIMAGE: "",
             NODE_COMPILE_CACHE: undefined,
             NODE_DISABLE_COMPILE_CACHE: disabled ? "1" : undefined,

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -82,11 +82,6 @@ export function HardwareKeyboardCommandProvider() {
     const commands = new Set<HardwareKeyboardCommand>(getRegisteredHardwareKeyboardCommands());
     commands.add("commandPalette");
     commands.add("newTask");
-    if (activeRoute.name !== "Chats" && activeRoute.name !== "Thread") {
-      for (const cmd of commands) {
-        if (cmd.startsWith("thread.jump.")) commands.delete(cmd);
-      }
-    }
     if (canGoBackInActiveStack()) commands.add("back");
     if (canToggleActiveSidebar()) commands.add("toggleSidebar");
     if (canToggleActiveInspector()) commands.add("toggleInspector");

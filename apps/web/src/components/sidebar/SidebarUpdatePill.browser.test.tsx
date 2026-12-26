@@ -1,13 +1,19 @@
-import { EnvironmentId, type DesktopUpdateState } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
 import { startPlan } from "@t3tools/client-runtime/jones/install-plan";
+import { getMessages } from "gt-react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render, stubGlobal } from "../../../test/render";
+import { JonesSidebarUtilityMenu } from "../../jones/navigation/JonesSidebarUtilityMenu";
 import { installStatusStore, type InstallStatusDevice } from "../../jones/installStatus/panelUi";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
+import { SidebarProvider } from "../ui/sidebar";
+import { ToastProvider } from "../ui/toast";
 import { SidebarUpdatePill } from "./SidebarUpdatePill";
 import type { UpdateEverythingRow } from "./updateEverything.logic";
 
@@ -43,6 +49,11 @@ vi.mock("../../env", async (importOriginal) => ({
   get isElectron() {
     return mocks.isElectron;
   },
+}));
+vi.mock("../../state/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/environments")>()),
+  usePullRequestsSupported: () => true,
+  useIssuesSupported: () => true,
 }));
 vi.mock("./useUpdateEverything", async () => {
   const { useSyncExternalStore } = await import("react");
@@ -231,6 +242,27 @@ describe("SidebarUpdatePill update everything", () => {
         await expect.element(automatic).toBeVisible();
       };
       await open.click();
+      await expectAllOn();
+      const { fleetStatus: _fleet, ...deviceWithoutEnrollment } = device;
+      await act(() =>
+        installStatusStore.update({
+          devices: [{ ...deviceWithoutEnrollment, fleetStatusState: "failed" }],
+        }),
+      );
+      await expect.element(includeMini).not.toBeInTheDocument();
+      await page.getByRole("button", { name: "1 skipped" }).click();
+      await expect
+        .element(
+          page.getByText(
+            "Device is online, but couldn't read its update enrollment status. Choose Refresh now.",
+            { exact: true },
+          ),
+        )
+        .toBeVisible();
+      await expect
+        .element(page.getByText("Waiting for verified update access"))
+        .not.toBeInTheDocument();
+      await act(() => installStatusStore.update({ devices: [device] }));
       // Every eligible machine starts with auto-install on; Laptop timing lives on its own details.
       await expectAllOn();
       await expect.element(warning).toBeVisible();
@@ -448,6 +480,78 @@ describe("SidebarUpdatePill manual update", () => {
       expect(openExternal).not.toHaveBeenCalled();
     } finally {
       writeText.mockRestore();
+    }
+  });
+});
+
+describe("SidebarUpdatePill install", () => {
+  it("moves the release notes into the install dialog when a screen reader opens it", async () => {
+    using _bridge = stubGlobal("desktopBridge", { getLocalEnvironmentBootstraps: () => [] });
+    setup({
+      ...nightlyUpdate([
+        { version: "0.0.50-nightly.2", items: ["Faster sidebar scrolling."], totalItems: 1 },
+      ]),
+      status: "downloaded",
+      downloadedVersion: "0.0.50-nightly.2",
+    });
+    await using screen = await render(
+      <>
+        <SidebarUpdatePill />
+        <ConfirmDialogHost />
+      </>,
+    );
+    // Already loaded in the running app, where the dialog takes focus right after the press.
+    await getMessages();
+    await userEvent.tab();
+    await expect.element(page.getByText("Faster sidebar scrolling.")).toBeVisible();
+
+    // Screen readers turn Enter into a whole pointer press. Base UI ignores focus moves until its
+    // 0 ms pointerdown timer fires, and in the app the dialog takes focus before that.
+    const setTimeout = window.setTimeout;
+    using _timers = vi
+      .spyOn(window, "setTimeout")
+      .mockImplementation(((run: () => void, ms?: number) =>
+        setTimeout(run, ms || 250)) as typeof window.setTimeout);
+    const button = screen.getByRole("button", { name: /restart and install/ }).element();
+    button.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+    button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, detail: 1 }));
+    button.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, detail: 1 }));
+    button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+
+    await expect.element(page.getByRole("button", { name: "Confirm" })).toHaveFocus();
+    const notes = page.getByText("Faster sidebar scrolling.");
+    await expect
+      .element(
+        page
+          .getByRole("region", { name: "Update release notes" })
+          .getByText("Faster sidebar scrolling."),
+      )
+      .toBeVisible();
+    await expect.element(notes).toHaveLength(1);
+  });
+});
+
+describe("sidebar footer buttons at the narrowest sidebar", () => {
+  it.each([
+    ["one update button", "up-to-date"],
+    ["the manual update notice and Update everything", "manual"],
+  ] as const)("keeps every button inside with %s", async (_, status) => {
+    await page.viewport(1280, 800);
+    setup({ ...nightlyUpdate([]), status }, { hasUpdates: true });
+    await using screen = await render(
+      <ToastProvider>
+        <SidebarProvider>
+          <div data-testid="footer" style={{ width: 192 }}>
+            <JonesSidebarUtilityMenu />
+          </div>
+        </SidebarProvider>
+      </ToastProvider>,
+    );
+    await expect.element(screen.getByRole("button", { name: "Update everything" })).toBeVisible();
+    const footer = screen.getByTestId("footer").element();
+    const { right } = footer.getBoundingClientRect();
+    for (const button of footer.querySelectorAll("button")) {
+      expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(right);
     }
   });
 });

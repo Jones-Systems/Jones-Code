@@ -1,6 +1,6 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
-import { Toolkit } from "effect/ai";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as RemoteAdmissionIntake from "./RemoteAdmissionIntake.ts";

@@ -1,4 +1,5 @@
 import { registerDesktopUpdateIpc } from "../jones/updates/updateIpcRegistration.ts";
+import { copyFile, removeStaleCopies } from "./methods/copyFile.ts";
 import * as Effect from "effect/Effect";
 
 import { receiveProviderAuthCallback, cancelProviderAuthCallback } from "./methods/providerAuth.ts";
@@ -8,7 +9,6 @@ import {
   appleSpeechTranscribe,
 } from "./methods/appleSpeech.ts";
 import * as DesktopIpc from "./DesktopIpc.ts";
-import * as CompanionIpc from "../jones/previewCompanion/ipcMethods.ts";
 import { openDeviceMediaTunnel, closeDeviceMediaTunnel } from "../jones/deviceMedia/ipcMethods.ts";
 import { installSuperwhisperIpcHandlers } from "../jones/superwhisper/index.ts";
 import { installJarvisStatusIpcHandlers } from "../jones/jarvis/index.ts";
@@ -50,7 +50,6 @@ import {
   restoreBundledFrontend,
   chooseCustomFrontend,
   getDatabaseMigrationProgress,
-  getPreviewAutomationRuntimeIdentity,
   getLocalEnvironmentBootstraps,
   getLocalEnvironmentBearerToken,
   installRelayTelemetryEnabled,
@@ -60,6 +59,7 @@ import {
   getWindowFullscreenState,
   openExternal,
   readMedia,
+  takeWslImagePaste,
   writeClipboardPng,
   restartAudioService,
   openSystemSettings,
@@ -109,7 +109,6 @@ import { startFileDrag } from "./methods/fileDrag.ts";
 
 export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
-  yield* CompanionIpc.install;
   yield* installNotificationBadge();
   yield* PreviewIpc.installPreviewEventForwarding();
 
@@ -124,7 +123,6 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(restoreBundledFrontend);
   yield* ipc.handle(chooseCustomFrontend);
   yield* ipc.handle(getDatabaseMigrationProgress);
-  yield* ipc.handle(getPreviewAutomationRuntimeIdentity);
   yield* installRelayTelemetryEnabled();
   yield* ipc.handleSync(getSystemLocale);
   yield* ipc.handleSync(getPreferredSystemLanguages);
@@ -137,6 +135,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(getLocalEnvironmentBearerToken);
 
   yield* ipc.handle(startFileDrag);
+  yield* ipc.handle(copyFile);
+  yield* removeStaleCopies.pipe(Effect.forkScoped);
   yield* ipc.handle(restartAudioService);
   yield* ipc.handle(getClientSettings);
   yield* ipc.handle(setClientSettings);
@@ -191,6 +191,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(showContextMenu);
   yield* ipc.handle(openExternal);
   yield* ipc.handle(readMedia);
+  yield* ipc.handle(takeWslImagePaste);
   yield* ipc.handle(writeClipboardPng);
   yield* ipc.handle(receiveProviderAuthCallback);
   yield* ipc.handle(cancelProviderAuthCallback);

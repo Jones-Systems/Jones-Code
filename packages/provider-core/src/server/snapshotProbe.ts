@@ -1,9 +1,9 @@
+import type { CustomModelSetting, ModelCapabilities } from "@t3tools/contracts/model";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { QualifiedQuota } from "@t3tools/contracts/providerQueue";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import type {
-  QualifiedQuota,
-  CustomModelSetting,
-  ProviderDriverKind,
-  ModelCapabilities,
-  RuntimeMode,
   ServerProvider,
   ServerProviderAuth,
   ServerProviderSkill,
@@ -11,8 +11,7 @@ import type {
   ServerProviderModel,
   ServerProviderUpdateRequiredModel,
   ServerProviderState,
-  ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";

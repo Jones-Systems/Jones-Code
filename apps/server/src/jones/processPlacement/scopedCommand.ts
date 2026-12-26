@@ -3,7 +3,7 @@ import {
   type AgentScopeCommand,
   type AgentScopeShape,
 } from "@t3tools/shared/AgentScope";
-import type { ChildProcess } from "effect/process";
+import type * as ChildProcess from "effect/process/ChildProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import { ProcessPlacementError } from "./processPlacement.ts";

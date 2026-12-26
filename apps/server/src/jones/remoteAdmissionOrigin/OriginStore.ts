@@ -1,14 +1,12 @@
-import {
-  ClientLaunchSuccess,
-  OrchestratorMcpFailure,
-  ProviderInteractionMode,
-  RuntimeMode,
-  ThreadId,
-} from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ClientLaunchSuccess } from "@t3tools/contracts/jones/clientLaunch";
+import { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
-import { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { noEffectFailures } from "../threadResultDependencies/AdmissionObservation.ts";
 import type { OriginWakeCommit } from "../threadResultDependencies/DependencyCommit.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 
@@ -27,6 +25,14 @@ const DefiniteRefusalCode = Schema.Literals([
   "remote_admission_denied",
 ]);
 export const isDefiniteLaunchRefusal = Schema.is(DefiniteRefusalCode);
+
+export function launchRefusalCode(error: OrchestratorMcpFailure) {
+  if (isDefiniteLaunchRefusal(error.code)) return error.code;
+  // Keep saved inline replies readable by builds that only know the original codes.
+  if (error.remoteAdmission === undefined && noEffectFailures.has(error.code))
+    return "invalid_request";
+  return undefined;
+}
 const InlineReply = Schema.Union([
   Schema.Struct({
     version: Schema.Literal(1),
@@ -55,6 +61,7 @@ const OriginIntentRecord = Schema.Struct({
   registered: Schema.Boolean,
   acknowledged: Schema.Boolean,
   legacyWire: Schema.optionalKey(Schema.Boolean),
+  notifyOnCompletion: Schema.optionalKey(Schema.Boolean),
   inlineReply: Schema.optionalKey(InlineReply),
   lastObserved: Schema.optionalKey(AdmissionObservation),
   // Missing limits are retained for pre-existing observations; present limits
@@ -222,7 +229,7 @@ export function makeOriginStore(sql: SqlClient.SqlClient) {
     if (row.state !== "intent" && row.state !== "pending") return;
     const updated = yield* intentWithAdmission(row, admission);
     yield* sql`UPDATE jones_remote_origin_observations
-      SET state = 'pending', intent_json = ${encodeIntent({ ...updated, phase })}, updated_at = ${now},
+      SET state = 'pending', intent_json = ${encodeIntent({ ...updated, phase: updated.phase === "held" ? "held" : phase })}, updated_at = ${now},
         admission_id = COALESCE(admission_id, ${admission?.id ?? null})
       WHERE observation_key = ${key} AND state IN ('intent','pending')`;
   });
@@ -237,7 +244,7 @@ export function makeOriginStore(sql: SqlClient.SqlClient) {
     if (row.admission_id === admission.id && intent(row).lastObserved?.status === admission.status)
       return;
     yield* sql`UPDATE jones_remote_origin_observations
-      SET intent_json = ${encodeIntent(updated)}, updated_at = ${now},
+      SET intent_json = ${encodeIntent(admission.status === "held" ? { ...updated, phase: "held" } : updated)}, updated_at = ${now},
         admission_id = COALESCE(admission_id, ${admission.id})
       WHERE observation_key = ${key}`;
   });

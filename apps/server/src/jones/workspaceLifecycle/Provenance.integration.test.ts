@@ -8,13 +8,12 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
-  type VcsStatusResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -29,13 +28,13 @@ import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as WorktreeMcp from "../../mcp/WorktreeMcpService.ts";
 import * as WorktreeHandlers from "../../mcp/toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "../../mcp/toolkits/worktree/tools.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { layerNoTaskFolders } from "../orchestration/ProviderTurnStart.testkit.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as ProjectSetup from "../../project/ProjectSetupScriptRunner.ts";
@@ -51,7 +50,7 @@ const registry = ProviderAdapterRegistry.layerFromAdapters([
   {
     instanceId,
     driver: ProviderDriverKind.make("codex"),
-    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("Provenance tests never start a provider"),
   },
@@ -450,11 +449,15 @@ it.effect(
             ),
           );
           yield* p.capture({ threadId: rootThreadId, reason: "reference", createdBy: "agent" });
-          yield* service.handoff(scope, {
-            branch: "handoff",
-            startFromOrigin: false,
-            runSetupScript: false,
-          });
+          yield* service.handoff(
+            scope,
+            {
+              branch: "handoff",
+              startFromOrigin: false,
+              runSetupScript: false,
+            },
+            null,
+          );
           yield* p.capture({ threadId: rootThreadId, reason: "handoff", createdBy: "agent" });
           const handed = yield* p.lookup({ threadId: rootThreadId });
           expect(handed).toHaveLength(2);

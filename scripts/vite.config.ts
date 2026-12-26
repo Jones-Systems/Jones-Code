@@ -12,7 +12,6 @@ const sharedFiles = [
   "jones/packaging/cliArchiveLockfile.test.ts",
   "jones/packaging/linuxRuntimeLibraries.test.ts",
   "jones/platforms/supportedTargets.test.ts",
-  "jones/preview-companion/packageVariant.test.ts",
   "jones/server-shard-weights/aggregate.test.ts",
   "jones/server-shard-weights/envelope.test.ts",
   "jones/signing/profile.test.ts",

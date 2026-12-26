@@ -15,7 +15,6 @@ import {
   EnvironmentId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -23,10 +22,13 @@ import {
   RunId,
   MessageId,
   ThreadId,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2ProviderTurn,
-  type ProviderOptionSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderTurn,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { OpenCodeSettings } from "../../settings.ts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -59,7 +61,7 @@ import {
   openCodeChildPermissionRules,
   openCodePermissionRules,
   makeOpenCodeProtocolLogger,
-  makeOpenCodeAdapterV2,
+  makeOpenCodeAdapter,
   OPENCODE_PROVIDER,
 } from "../adapter.ts";
 
@@ -123,10 +125,10 @@ const layerSession = Layer.merge(
 ).pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 function runtimePolicy(
-  runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
-  override: Partial<ProviderAdapter.ProviderAdapterV2RuntimePolicy> = {},
-): ProviderAdapter.ProviderAdapterV2RuntimePolicy {
-  return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  runtimeMode: ProviderAdapter.ProviderAdapterRuntimePolicy["runtimeMode"],
+  override: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy> = {},
+): ProviderAdapter.ProviderAdapterRuntimePolicy {
+  return ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode,
     interactionMode: "default",
     cwd: null,
@@ -187,7 +189,7 @@ function providerTurn(input: {
 
 // Turns reach orchestration only as `provider_turn.updated` events, so tests read them there.
 function trackProviderTurns(
-  runtime: Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "events">,
+  runtime: Pick<ProviderAdapter.ProviderAdapterSessionRuntime, "events">,
 ) {
   const turns = new Map<string, OrchestrationV2ProviderTurn>();
   const events = runtime.events.pipe(
@@ -229,10 +231,10 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     readonly model?: string;
     readonly exitCode?: Effect.Effect<number>;
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
-    readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
-    readonly attachments?: ProviderAdapter.ProviderAdapterV2TurnInput["message"]["attachments"];
+    readonly interactionMode?: ProviderAdapter.ProviderAdapterRuntimePolicy["interactionMode"];
+    readonly attachments?: ProviderAdapter.ProviderAdapterTurnInput["message"]["attachments"];
     readonly nativeEventLogger?: ProviderEventLoggers.EventNdjsonLogger;
-    readonly revalidateStartAdmission?: ProviderAdapter.ProviderAdapterV2TurnInput["revalidateStartAdmission"];
+    readonly revalidateStartAdmission?: ProviderAdapter.ProviderAdapterTurnInput["revalidateStartAdmission"];
   } = {},
 ) {
   const instanceId = ProviderInstanceId.make(`opencode-${suffix}`);
@@ -246,7 +248,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
     cwd: "/workspace",
     interactionMode: turnSettings.interactionMode ?? "default",
   });
-  const adapter = yield* makeOpenCodeAdapterV2({
+  const adapter = yield* makeOpenCodeAdapter({
     instanceId,
     settings: OPEN_CODE_TEST_SETTINGS,
     environment: {},
@@ -262,7 +264,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
           external: turnSettings.exitCode === undefined,
           exitCode: turnSettings.exitCode ?? null,
         }),
-      createOpenCodeSdkClient: () => client,
+      createOpenCodeSdkClient: () => Effect.succeed(client),
     } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
     Effect.provideService(ProviderHost.ProviderHost, {
       paths: { cwd: "/workspace" },
@@ -287,7 +289,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
   const startTurn = (
     text = "hello",
     startProviderThread: OrchestrationV2ProviderThread = providerThread,
-    turnPolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy = policy,
+    turnPolicy: ProviderAdapter.ProviderAdapterRuntimePolicy = policy,
     resume = false,
     turnKey = suffix,
     continuation?: { model?: string },
@@ -350,7 +352,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
   };
 });
 
-describe("OpenCodeAdapterV2", () => {
+describe("OpenCodeAdapter", () => {
   it.effect.each(["prompt", "compact"] as const)(
     "rechecks recovered checkout after outgoing %s diagnostics",
     (operation) =>
@@ -3814,7 +3816,7 @@ describe("OpenCodeAdapterV2", () => {
         },
         mcp: { add: async () => ({ data: true }) },
       };
-      const adapter = yield* makeOpenCodeAdapterV2({
+      const adapter = yield* makeOpenCodeAdapter({
         instanceId: ProviderInstanceId.make("opencode-test"),
         settings: OPEN_CODE_TEST_SETTINGS,
         environment: {},
@@ -3822,7 +3824,7 @@ describe("OpenCodeAdapterV2", () => {
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
           connectToOpenCodeServer: () =>
             Effect.succeed({ url: "http://test.invalid", external: true }),
-          createOpenCodeSdkClient: () => client,
+          createOpenCodeSdkClient: () => Effect.succeed(client),
         } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
         Effect.provideService(ProviderHost.ProviderHost, {
           paths: { cwd: "/workspace" },
@@ -4255,7 +4257,7 @@ describe("OpenCodeAdapterV2", () => {
         },
         mcp: { add: async () => ({ data: true }) },
       };
-      const adapter = yield* makeOpenCodeAdapterV2({
+      const adapter = yield* makeOpenCodeAdapter({
         instanceId: ProviderInstanceId.make("opencode-initial-stop-test"),
         settings: OPEN_CODE_TEST_SETTINGS,
         environment: {},
@@ -4263,7 +4265,7 @@ describe("OpenCodeAdapterV2", () => {
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
           connectToOpenCodeServer: () =>
             Effect.succeed({ url: "http://test.invalid", external: true }),
-          createOpenCodeSdkClient: () => client,
+          createOpenCodeSdkClient: () => Effect.succeed(client),
         } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
         Effect.provideService(ProviderHost.ProviderHost, {
           paths: { cwd: "/workspace" },
@@ -4590,6 +4592,254 @@ describe("OpenCodeAdapterV2", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  // The SDK reopens a dropped event stream by itself, and OpenCode never repeats missed events.
+  const reconnectHarness = Effect.fn("reconnectHarness")(function* (
+    suffix: string,
+    turnSettings: Parameters<typeof makeOpenCodeRuntimeHarness>[4] = {},
+  ) {
+    const nativeEvents = asyncEventStream();
+    let sse: { onSseEvent?: () => void; onSseError?: () => void } = {};
+    const server = {
+      promptId: "",
+      status: "busy" as "busy" | "idle",
+      readsFail: false,
+      messages: [] as Array<{ info: object; parts: ReadonlyArray<object> }>,
+      permissions: [] as Array<object>,
+    };
+    const read = async <A>(data: () => A) => {
+      if (server.readsFail) throw new Error("connection refused");
+      return { data: data() };
+    };
+    const harness = yield* makeOpenCodeRuntimeHarness(
+      suffix,
+      "root",
+      {
+        event: {
+          subscribe: async (_input: unknown, options: typeof sse) => {
+            sse = options;
+            return { stream: nativeEvents.stream };
+          },
+        },
+        session: {
+          create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+          promptAsync: async (input: { messageID: string }) => {
+            server.promptId = input.messageID;
+            return { data: true };
+          },
+          status: () =>
+            read(() => (server.status === "idle" ? {} : { root: { type: server.status } })),
+          messages: () => read(() => server.messages),
+          abort: async () => ({ data: true }),
+          children: async () => ({ data: [] }),
+        },
+        permission: { list: () => read(() => server.permissions) },
+        question: { list: () => read(() => []) },
+      },
+      {},
+      turnSettings,
+    );
+    const push = (type: string, properties: object = {}) =>
+      Effect.promise(() => {
+        sse.onSseEvent?.();
+        return nativeEvents.push({ type, properties: { sessionID: "root", ...properties } });
+      });
+    const assistant = (id: string, time: object, rest: object = {}) => ({
+      id,
+      sessionID: "root",
+      role: "assistant",
+      parentID: server.promptId,
+      time,
+      ...rest,
+    });
+    const textPart = (id: string, messageID: string, text: string, end?: number) => ({
+      id,
+      sessionID: "root",
+      messageID,
+      type: "text",
+      text,
+      time: { start: 2, ...(end === undefined ? {} : { end }) },
+    });
+    yield* harness.startTurn();
+    const received: Array<ProviderAdapter.ProviderAdapterEvent> = [];
+    const sessionEnd = yield* harness.events.pipe(
+      Stream.runForEach((event) => Effect.sync(() => received.push(event))),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const user = { info: { id: server.promptId, role: "user", time: { created: 1 } }, parts: [] };
+    yield* push("server.connected");
+    yield* push("message.updated", { info: user.info });
+    yield* push("session.status", { status: { type: "busy" } });
+    yield* push("message.updated", { info: assistant("answer", { created: 2 }) });
+    yield* push("message.part.updated", { part: textPart("answer-text", "answer", "Hel") });
+    return {
+      harness,
+      server,
+      push,
+      assistant,
+      textPart,
+      user,
+      loseStream: Effect.sync(() => sse.onSseError?.()),
+      // T3 replaces a session only once its events end.
+      sessionEnded: Effect.yieldNow.pipe(Effect.map(() => sessionEnd.pollUnsafe() !== undefined)),
+      requests: Effect.yieldNow.pipe(
+        Effect.map(() =>
+          received.flatMap((event) =>
+            event.type === "runtime_request.updated" ? [event.runtimeRequest.status] : [],
+          ),
+        ),
+      ),
+      terminal: Effect.yieldNow.pipe(
+        Effect.map(() => received.find((event) => event.type === "turn.terminal")),
+      ),
+      texts: Effect.yieldNow.pipe(
+        Effect.map(() => {
+          const texts = new Map<string, string>();
+          for (const event of received) {
+            if (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message")
+              texts.set(event.turnItem.id, `${event.turnItem.status}: ${event.turnItem.text}`);
+          }
+          return [...texts.values()];
+        }),
+      ),
+    };
+  });
+
+  it.effect("finishes a turn that ended while the event stream was reconnecting", () =>
+    Effect.gen(function* () {
+      const test = yield* reconnectHarness("reconnect-finished");
+      test.server.status = "idle";
+      test.server.messages = [
+        test.user,
+        {
+          info: test.assistant("answer", { created: 2, completed: 4 }, { finish: "tool-calls" }),
+          parts: [test.textPart("answer-text", "answer", "Hello", 4)],
+        },
+        {
+          info: test.assistant("last", { created: 5, completed: 6 }, { finish: "stop" }),
+          parts: [test.textPart("last-text", "last", "All done", 6)],
+        },
+      ];
+      yield* test.push("server.connected");
+
+      assert.equal((yield* test.terminal)?.status, "completed");
+      assert.deepEqual(yield* test.texts, ["completed: Hello", "completed: All done"]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps a working turn running across a reconnect and shows what it missed", () =>
+    Effect.gen(function* () {
+      const test = yield* reconnectHarness("reconnect-busy");
+      const permission = {
+        id: "per_gap",
+        sessionID: "root",
+        permission: "bash",
+        patterns: ["ls"],
+        metadata: {},
+        always: [],
+      };
+      test.server.permissions = [permission];
+      test.server.messages = [
+        test.user,
+        {
+          info: test.assistant("answer", { created: 2, completed: 4 }, { finish: "tool-calls" }),
+          parts: [test.textPart("answer-text", "answer", "Hello", 4)],
+        },
+        {
+          info: test.assistant("last", { created: 5 }),
+          // Saved empty until the part ends, whatever has streamed.
+          parts: [test.textPart("last-text", "last", "")],
+        },
+      ];
+      yield* test.push("server.connected");
+      assert.isUndefined(yield* test.terminal);
+      assert.deepEqual(yield* test.texts, ["completed: Hello"]);
+      assert.deepEqual(yield* test.requests, ["pending"]);
+
+      // Answered while the stream was down again, so no reply event ever comes.
+      test.server.permissions = [];
+      yield* test.push("server.connected");
+      assert.deepEqual(yield* test.requests, ["pending", "resolved"]);
+
+      yield* test.push("message.part.updated", {
+        part: test.textPart("last-text", "last", "All done", 6),
+      });
+      yield* test.push("session.status", { status: { type: "idle" } });
+      assert.equal((yield* test.terminal)?.status, "completed");
+      assert.deepEqual(yield* test.texts, ["completed: Hello", "completed: All done"]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("fails a turn OpenCode dropped when its server restarted, and keeps its text", () =>
+    Effect.gen(function* () {
+      const test = yield* reconnectHarness("reconnect-restarted");
+      test.server.status = "idle";
+      test.server.messages = [
+        test.user,
+        {
+          info: test.assistant("answer", { created: 2 }),
+          parts: [test.textPart("answer-text", "answer", "")],
+        },
+      ];
+      yield* test.push("server.connected");
+
+      const terminal = yield* test.terminal;
+      assert.equal(terminal?.status, "failed");
+      assert.include(terminal?.failure?.message, "stopped before finishing this turn");
+      assert.deepEqual(yield* test.texts, ["completed: Hel"]);
+      assert.isFalse(yield* test.sessionEnded, "the server still answers, so the session stays");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("ends the session when it cannot read what a reconnect missed", () =>
+    Effect.gen(function* () {
+      const test = yield* reconnectHarness("reconnect-unreadable");
+      test.server.readsFail = true;
+      const reconnected = yield* test.push("server.connected").pipe(Effect.forkScoped);
+      yield* TestClock.adjust("5 seconds");
+      yield* Fiber.join(reconnected);
+
+      assert.equal((yield* test.terminal)?.status, "failed");
+      assert.isTrue(yield* test.sessionEnded);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("ends the turn and the session once a lost server stays away", () =>
+    Effect.gen(function* () {
+      const test = yield* reconnectHarness("reconnect-never");
+      yield* test.loseStream;
+      yield* TestClock.adjust("30 seconds");
+      yield* test.push("server.heartbeat");
+      yield* TestClock.adjust("5 minutes");
+      assert.isUndefined(yield* test.terminal, "a server that came back keeps its turn");
+
+      yield* test.loseStream;
+      yield* TestClock.adjust("59 seconds");
+      yield* test.loseStream;
+      assert.isUndefined(yield* test.terminal);
+      yield* TestClock.adjust("1 second");
+      const terminal = yield* test.terminal;
+      assert.equal(terminal?.status, "failed");
+      assert.equal(terminal?.failure?.message, "Lost the connection to the OpenCode server.");
+      assert.deepEqual(yield* test.texts, ["completed: Hel"]);
+      assert.isTrue(yield* test.sessionEnded);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("ends the session when the OpenCode server it started exits", () =>
+    Effect.gen(function* () {
+      const nativeExit = yield* Deferred.make<number>();
+      const test = yield* reconnectHarness("owned-exit-ends", {
+        exitCode: Deferred.await(nativeExit),
+      });
+      // The SDK keeps retrying the dead port, so the event stream itself never ends.
+      yield* Deferred.succeed(nativeExit, 1);
+      yield* TestClock.adjust(0);
+
+      assert.include((yield* test.terminal)?.failure?.message, "OpenCode server exited");
+      assert.isTrue(yield* test.sessionEnded);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it("releases admission when an assistant completes under a provider-assigned message id", () => {
     const admission = {
       admissionPending: true,
@@ -4682,14 +4932,14 @@ describe("OpenCodeAdapterV2", () => {
             external: true,
           }),
         runOpenCodeCommand: unused("runOpenCodeCommand"),
-        createOpenCodeSdkClient: () => fakeClient,
+        createOpenCodeSdkClient: () => Effect.succeed(fakeClient),
         loadOpenCodeInventory: unused("loadOpenCodeInventory"),
         loadOpenCodeSkills: unused("loadOpenCodeSkills"),
       };
       const instanceId = ProviderInstanceId.make("opencode");
       const threadId = ThreadId.make("thread-opencode-adopt");
       const modelSelection = { instanceId, model: "default" };
-      const adapter = yield* makeOpenCodeAdapterV2({
+      const adapter = yield* makeOpenCodeAdapter({
         instanceId,
         settings: OPENCODE_TEST_SETTINGS,
         environment: {},
@@ -5123,7 +5373,7 @@ it.live.each([true, false])("opens an authenticated OpenCode session (external=%
       Layer.provideMerge(NodeServices.layer),
     );
     const instanceId = ProviderInstanceId.make("opencode-auth");
-    const adapter = yield* makeOpenCodeAdapterV2({
+    const adapter = yield* makeOpenCodeAdapter({
       instanceId,
       settings: yield* decodeOpenCodeSettings({
         serverUrl: external ? url : "",
@@ -5225,12 +5475,12 @@ it.effect(
               isCurrent: Effect.succeed(true),
             },
           }),
-        createOpenCodeSdkClient: () => client,
+        createOpenCodeSdkClient: () => Effect.succeed(client),
         runOpenCodeCommand: unused,
         loadOpenCodeInventory: unused,
         loadOpenCodeSkills: unused,
       };
-      const adapter = yield* makeOpenCodeAdapterV2({
+      const adapter = yield* makeOpenCodeAdapter({
         instanceId,
         authority,
         settings: OPEN_CODE_TEST_SETTINGS,

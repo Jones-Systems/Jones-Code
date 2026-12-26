@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { WORKTREE_PUBLISH_VERSION } from "@t3tools/contracts/jones/worktreePublish";
 import { T, useGT } from "gt-react";
 import { useEffect, useRef } from "react";
@@ -63,8 +64,11 @@ function EnvironmentWorktreePublishNotifications({
           const pending = next.pendingCount;
           if (pending > 0 && pending !== lastPendingCountRef.current) {
             closeToast();
-            toastIdRef.current = toastManager.add({
+            const toastId = toastManager.add({
               timeout: 0,
+              onClose: () => {
+                if (toastIdRef.current === toastId) toastIdRef.current = null;
+              },
               type: "info",
               title:
                 pending === 1
@@ -84,6 +88,7 @@ function EnvironmentWorktreePublishNotifications({
                 </span>
               ),
             });
+            toastIdRef.current = toastId;
           } else if (pending === 0) {
             closeToast();
           }
@@ -98,6 +103,8 @@ function EnvironmentWorktreePublishNotifications({
     void run();
     return () => {
       controller.abort();
+      // An alert that a lost connection takes down returns with it; a dismissed one does not.
+      if (toastIdRef.current !== null) lastPendingCountRef.current = 0;
       closeToast();
     };
   }, [enabled, environmentId, gt, label]);

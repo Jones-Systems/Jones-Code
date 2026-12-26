@@ -5,21 +5,22 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2ProviderCapabilities,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ProviderSession,
-  type OrchestrationV2ProviderThread,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   ProviderTurnId,
   type RunId,
   ThreadId,
   EventId,
   ProviderSessionId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ProviderCapabilities,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ProviderSession,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -30,12 +31,12 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -58,18 +59,18 @@ const modelSwitches = (projection: OrchestrationV2ThreadProjection) =>
   projection.turnItems.flatMap((item) =>
     item.type === "user_message" && item.modelSwitch !== undefined ? [item.modelSwitch] : [],
   );
-const pooledCapabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilitiesV2;
+const pooledCapabilities: OrchestrationV2ProviderCapabilities = CodexProviderCapabilities;
 const exclusiveCapabilities: OrchestrationV2ProviderCapabilities = {
-  ...CodexProviderCapabilitiesV2,
+  ...CodexProviderCapabilities,
   sessions: {
-    ...CodexProviderCapabilitiesV2.sessions,
+    ...CodexProviderCapabilities.sessions,
     supportsMultipleProviderThreadsPerSession: false,
     supportsModelSwitchInSession: false,
   },
 };
 
 interface ActiveTurn {
-  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurnId: ProviderTurnId;
 }
 
@@ -92,7 +93,7 @@ function makeRestartAdapter(
   state: Ref.Ref<RestartAdapterState>,
   sessionCapabilities: OrchestrationV2ProviderCapabilities = pooledCapabilities,
   providerInstanceId = initialSelection.instanceId,
-): ProviderAdapter.ProviderAdapterV2["Service"] {
+): ProviderAdapter.ProviderAdapter["Service"] {
   return {
     instanceId: providerInstanceId,
     driver,
@@ -132,7 +133,7 @@ function makeRestartAdapter(
           });
         }
 
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const now = yield* DateTime.now;
         const providerSession: OrchestrationV2ProviderSession = {
           id: sessionInput.providerSessionId,
@@ -680,7 +681,7 @@ it.live.each(accountSwitchModes)(
                   }),
               })),
             ),
-        } satisfies ProviderAdapter.ProviderAdapterV2["Service"];
+        } satisfies ProviderAdapter.ProviderAdapter["Service"];
       });
       const layerRegistry = Layer.succeed(ProviderAdapterRegistry.ProviderAdapterRegistryV2, {
         get: (instanceId) =>

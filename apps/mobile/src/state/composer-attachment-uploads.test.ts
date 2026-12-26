@@ -1,6 +1,7 @@
-import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 
 type UploadOptions = {
@@ -15,6 +16,7 @@ const native = vi.hoisted(() => ({
   deleted: [] as string[],
   fault: null as DraftFault,
   canOperate: true,
+  threads: {} as Record<string, object> | "failed",
   nextId: 0,
   nextUuid: 0,
   remove: Symbol("remove"),
@@ -113,24 +115,52 @@ vi.mock("./projects", () => ({ environmentProjects: {} }));
 vi.mock("./workspace", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
-    workspaceConnections: { environmentsAtom: Atom.make([{ environmentId: "environment-1" }]) },
+    workspaceConnections: {
+      environmentsAtom: Atom.make([
+        { environmentId: "environment-1", connectionState: "connected" },
+      ]),
+    },
   };
 });
 vi.mock("./server", async () => {
   const { Atom } = await import("effect/reactivity");
-  return { serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) } };
+  return {
+    serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) },
+    environmentServerConfigsAtom: Atom.make(() => new Map([["environment-1", config]])),
+  };
 });
 vi.mock("./git", () => ({ gitEnvironment: {} }));
-vi.mock("./threads", () => ({ threadEnvironment: {} }));
-vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
+vi.mock("./threads", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    threadEnvironment: {},
+    environmentThreadShells: { threadShellAtom: () => Atom.make(null) },
+  };
+});
+vi.mock("./orchestration", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  const Cause = await import("effect/Cause");
+  return {
+    orchestrationEnvironment: {
+      threadLinkMetadata: () =>
+        Atom.make(() =>
+          native.threads === "failed"
+            ? AsyncResult.failure(Cause.fail("offline"))
+            : AsyncResult.success(native.threads),
+        ),
+    },
+  };
+});
 vi.mock("./use-atom-command", () => ({ useAtomCommand: () => async () => undefined }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
   const Option = await import("effect/Option");
   return {
     readEnvironmentScope: () => native.canOperate,
+    sessionHasScope: () => native.canOperate,
     useEnvironmentsWithScope: () => new Set(["environment-1"]),
     environmentSession: {
+      sessionStateAtom: Atom.family(() => Atom.make(null)),
       preparedConnectionValueAtom: Atom.family(() =>
         Atom.make(Option.some({ httpBaseUrl: "https://environment.example/" })),
       ),
@@ -199,7 +229,7 @@ import {
   composerAttachmentUploadKey,
 } from "../lib/composerAttachmentUploadQueue";
 import type { DraftComposerAttachment } from "../lib/composerImages";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { appAtomRegistry } from "./atom-registry";
 import {
   composerAttachmentUploadRequests,
@@ -208,6 +238,7 @@ import {
   createComposerAttachmentUploadWorker,
 } from "./composer-attachment-uploads";
 import {
+  confirmThreadOutboxMessageQueued,
   enqueueThreadOutboxMessage,
   flattenQueuedThreadMessages,
   flushThreadOutbox,
@@ -232,17 +263,23 @@ const image: DraftComposerAttachment = {
 };
 let disposeWorker: (() => void) | undefined;
 
-const requestsAtom = Atom.make((get) =>
-  composerAttachmentUploadRequests({
+const connectedAtom = Atom.make(true).pipe(Atom.keepAlive);
+const requestsAtom = Atom.make((get) => {
+  const connected = new Set(get(connectedAtom) ? [environmentId] : []);
+  const disconnected = new Set(get(connectedAtom) ? [] : [environmentId]);
+  const requests = composerAttachmentUploadRequests({
     drafts: get(drafts.composerDraftUploadSourcesAtom),
     queuedMessagesByThreadKey: get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
     editingQueuedMessageIds: {},
     knownEnvironmentIds: [environmentId],
-    connectedEnvironmentIds: new Set([environmentId]),
-    operableEnvironmentIds: new Set([environmentId]),
+    connectedEnvironmentIds: connected,
+    disconnectedEnvironmentIds: disconnected,
+    operableEnvironmentIds: connected,
+    draftThreadTakesFiles: () => true,
     serverConfigs: new Map([[environmentId, config]]),
-  }),
-);
+  });
+  return { requests, disconnected };
+});
 
 function worker() {
   const { queue, dispose } = createComposerAttachmentUploadWorker(requestsAtom);
@@ -280,6 +317,8 @@ beforeEach(async () => {
   native.deleted.length = 0;
   native.fault = null;
   native.canOperate = true;
+  native.threads = {};
+  appAtomRegistry.set(connectedAtom, true);
   native.nextId = 0;
   native.nextUuid = 0;
   native.files.set(draftsUri, Buffer.from('{"schemaVersion":1,"drafts":{}}'));
@@ -371,7 +410,7 @@ it.effect("uploads again at send time when the server swept a finished upload", 
   }),
 );
 
-it("keeps an upload running when its message is sent mid-upload and records it on the message", async () => {
+it("keeps an upload running when its message is sent and the socket drops mid-upload", async () => {
   const transferStarted = Promise.withResolvers<void>();
   const finishTransfer = Promise.withResolvers<{ status: number }>();
   native.transfer.mockImplementationOnce(async (uri, url) => {
@@ -385,6 +424,7 @@ it("keeps an upload running when its message is sent mid-upload and records it o
   // Send enqueues the message, then clears the draft that owned the upload.
   await enqueueThreadOutboxMessage(queuedMessage());
   drafts.clearComposerDraftContent(draftKey, { deferAttachmentCleanup: true });
+  appAtomRegistry.set(connectedAtom, false);
   finishTransfer.resolve({ status: 204 });
   await queue.settled();
 
@@ -395,6 +435,36 @@ it("keeps an upload running when its message is sent mid-upload and records it o
   );
   expect(queued?.attachments[0]?.uploadedAttachmentId).toBe("pending-1");
 });
+
+it.effect("sends each photo once when a later one finishes before the first", () =>
+  Effect.gen(function* () {
+    const finish = [1, 2].map(() => Promise.withResolvers<{ status: number }>());
+    for (const { promise } of finish) native.transfer.mockReturnValueOnce(promise);
+    appAtomRegistry.set(drafts.composerDraftsAtom, {
+      [draftKey]: { text: "Look at these", attachments: [image, { ...image, id: "image-2" }] },
+    });
+    const queue = worker();
+    const message = queuedMessage();
+    yield* Effect.promise(() => enqueueThreadOutboxMessage(message));
+    drafts.clearComposerDraftContent(draftKey, { deferAttachmentCleanup: true });
+    const send = yield* Effect.forkChild(prepareQueuedMessageAttachments(message), {
+      startImmediately: true,
+    });
+    // The send asks the same first, so it waits for its photos once this answers.
+    yield* Effect.promise(() => confirmThreadOutboxMessageQueued(message));
+    const secondRecorded = Promise.withResolvers<void>();
+    appAtomRegistry.subscribe(threadOutboxManager.queuedMessagesByThreadKeyAtom, (messages) => {
+      const [queued] = flattenQueuedThreadMessages(messages);
+      if (queued?.attachments[1]?.uploadedAttachmentId) secondRecorded.resolve();
+    });
+    finish[1]!.resolve({ status: 204 });
+    yield* Effect.promise(() => secondRecorded.promise);
+    finish[0]!.resolve({ status: 204 });
+    yield* Fiber.join(send);
+    yield* Effect.promise(() => queue.settled());
+    expect(native.transfer).toHaveBeenCalledTimes(2);
+  }),
+);
 
 it.each(["http", "permission"] as const)(
   "keeps a real %s upload failure blocking Send",
@@ -423,10 +493,24 @@ it("uploads draft attachments for threads whose ids contain colons", () => {
     editingQueuedMessageIds: {},
     knownEnvironmentIds: [environmentId],
     connectedEnvironmentIds: new Set([environmentId]),
+    disconnectedEnvironmentIds: new Set(),
     operableEnvironmentIds: new Set([environmentId]),
     serverConfigs: new Map([[environmentId, config]]),
   });
   expect(requests.map((request) => [request.attachment.id, request.environmentId])).toEqual(
     keys.map((key) => [key, environmentId]),
   );
+});
+
+it.each([
+  ["a deleted thread", {}, 0],
+  ["an archived thread", { "thread-1": {} }, 1],
+  ["a thread its computer could not look up", "failed" as const, 1],
+])("uploads the draft files of %s as often as they can be sent", async (_, threads, uploads) => {
+  native.threads = threads;
+  const { queue, dispose } = createComposerAttachmentUploadWorker();
+  disposeWorker = dispose;
+  await queue.settled();
+  expect(native.transfer).toHaveBeenCalledTimes(uploads);
+  expect(drafts.getComposerDraftSnapshot(draftKey).attachments).toHaveLength(1);
 });

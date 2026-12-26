@@ -1,9 +1,9 @@
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_READ_ALOUD_SETTINGS,
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/readAloud";
 import * as Option from "effect/Option";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -214,6 +214,43 @@ it("finishes an OpenRouter sign-in with a pasted code", async () => {
     },
     // OpenRouter asks for a pasted code only when it can't return to an https or localhost server.
     "http://192.0.2.1",
+  );
+});
+
+it("finishes an OpenRouter sign-in that is still being saved on return", async () => {
+  chooseAudioDestination({ kind: "environment", environmentId: id });
+  const answers = ["pending", "pending", "signed-in"];
+  using _tab = vi
+    .spyOn(window, "open")
+    .mockReturnValue({ document: document.implementation.createHTMLDocument() } as Window);
+  await withVoicePanel(
+    (url) => {
+      if (url.pathname === "/api/voice/cloud/keys")
+        return Promise.resolve(Response.json({ openai: false, xai: false, openrouter: false }));
+      if (url.pathname === "/api/voice/cloud/openrouter/sign-in")
+        return Promise.resolve(
+          Response.json({ authorizationUrl: "https://openrouter.ai/auth", state: "test-state" }),
+        );
+      return Promise.resolve(
+        url.pathname === "/api/voice/cloud/openrouter/sign-in/status"
+          ? Response.json({ status: answers.shift() })
+          : new Response(null, { status: 404 }),
+      );
+    },
+    async (screen) => {
+      const destination = screen.getByRole("combobox", { name: "Transcribe with" });
+      await destination.click();
+      await page.getByRole("option", { name: "OpenRouter via Laptop" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("button", { name: "Sign in with OpenRouter" }).click();
+      await expect.element(dialog.getByRole("button", { name: "Sign in again" })).toBeVisible();
+      // The person comes back once and stays.
+      window.dispatchEvent(new Event("focus"));
+      await expect.element(dialog, { timeout: 10_000 }).not.toBeInTheDocument();
+      expect(answers).toEqual([]);
+      await expect.element(destination).toHaveTextContent("OpenRouter via Laptop");
+    },
+    "http://localhost",
   );
 });
 

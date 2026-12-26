@@ -2,7 +2,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
-import { DEFAULT_SERVER_SETTINGS, ServerSettingsError, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS, ServerSettingsError } from "@t3tools/contracts/settings";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -174,6 +175,7 @@ const retireFixture = (
                 branch: "synthetic",
                 updatedAt: DateTime.nowUnsafe(),
               } as never),
+            getThreadShell: () => Effect.succeed(null),
           }),
           Layer.succeed(TargetObservation, async () => ({ status: presence })),
         ),

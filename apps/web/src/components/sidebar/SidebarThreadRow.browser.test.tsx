@@ -18,7 +18,7 @@ vi.mock("@dnd-kit/sortable", async (original) => ({
 }));
 vi.mock("../../state/entities", async (original) => ({
   ...(await original<typeof import("../../state/entities")>()),
-  useThreadShell: () => state.live,
+  useQuietThreadShell: () => state.live,
 }));
 
 function rowProps(
@@ -37,7 +37,7 @@ function rowProps(
     dropVerb: null,
     dragOverPinned: false,
     sweepAction: null,
-    snoozeWakeLabelText: null,
+    snoozedUntil: null,
     wokeAt: null,
     isActive: false,
     isRouteThread: false,

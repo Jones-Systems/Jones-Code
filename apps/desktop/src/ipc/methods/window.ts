@@ -1,22 +1,19 @@
+import { EDITORS, EditorId, REMOTE_CAPABLE_EDITOR_IDS } from "@t3tools/contracts/editor";
 import {
   ContextMenuItemSchema,
   ContextMenuSource,
   DesktopAppBrandingSchema,
-  DatabaseMigrationProgress,
   DesktopEnvironmentBootstrapSchema,
   DesktopMediaReadSchema,
   DesktopThemeSchema,
-  EDITORS,
-  EditorId,
   PickedThemeFileSchema,
   PickFolderOptionsSchema,
-  PreviewAutomationRuntimeIdentity,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
-  REMOTE_CAPABLE_EDITOR_IDS,
   SystemSettingsPaneSchema,
   type DesktopEnvironmentBootstrap,
   type PickedThemeFile,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
+import { DatabaseMigrationProgress } from "@t3tools/contracts/server";
 import { PROJECT_FAVICON_EXTENSIONS } from "@t3tools/shared/projectFavicon";
 import { resolveEditorCommand } from "@t3tools/shared/editor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -29,7 +26,6 @@ import * as Schema from "effect/Schema";
 import * as Ref from "effect/Ref";
 import * as DesktopState from "../../app/DesktopState.ts";
 
-import * as DesktopAppIdentity from "../../app/DesktopAppIdentity.ts";
 import * as DesktopBackendConfiguration from "../../backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendManager from "../../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
@@ -50,6 +46,7 @@ import * as ElectronMenu from "../../electron/ElectronMenu.ts";
 import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronTheme from "../../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
+import * as WslImagePaste from "../../window/WslImagePaste.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
@@ -130,16 +127,6 @@ export const getAppBranding = DesktopIpc.makeSyncIpcMethod({
   handler: Effect.fn("desktop.ipc.window.getAppBranding")(function* () {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     return environment.branding;
-  }),
-});
-
-export const getPreviewAutomationRuntimeIdentity = DesktopIpc.makeIpcMethod({
-  channel: IpcChannels.GET_PREVIEW_AUTOMATION_RUNTIME_IDENTITY_CHANNEL,
-  payload: Schema.Undefined,
-  result: PreviewAutomationRuntimeIdentity,
-  handler: Effect.fn("desktop.ipc.window.getPreviewAutomationRuntimeIdentity")(function* () {
-    const identity = yield* DesktopAppIdentity.DesktopAppIdentity;
-    return yield* identity.previewAutomationRuntimeIdentity;
   }),
 });
 
@@ -296,10 +283,9 @@ const windowsPathToWsl = Effect.fn("desktop.ipc.window.windowsPathToWsl")(functi
   const linuxUncPath = wslUncPathToLinuxPath(windowsPath);
   if (linuxUncPath !== null) return Option.some(linuxUncPath);
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
-  return yield* wslEnvironment.windowsToWslPath(
-    extractDistroFromUncPath(windowsPath) ?? distro,
-    windowsPath,
-  );
+  return yield* wslEnvironment
+    .windowsToWslPath(extractDistroFromUncPath(windowsPath) ?? distro, windowsPath)
+    .pipe(Effect.orElseSucceed(() => Option.none<string>()));
 });
 
 // WSL-only mode runs the WSL backend as the primary instance, so a wsl:* target may not be pooled.
@@ -346,6 +332,10 @@ export const pickFolder = DesktopIpc.makeIpcMethod({
       targetId.startsWith(DesktopWslBackend.WSL_INSTANCE_ID_PREFIX);
     // Match the orchestrator's persisted distro fallback for wsl:default.
     const wslDistro = useWsl ? (wslDistroFromTarget ?? settings.wslDistro) : null;
+    // The target can outlive WSL itself; without WSL the lookups below run its install stub.
+    if (useWsl && !(yield* wslEnvironment.recheckAvailability)) {
+      return null;
+    }
     const defaultPath = useWsl
       ? Option.fromNullishOr(
           resolveWslPickFolderDefaultPath(
@@ -543,6 +533,18 @@ export const readMedia = DesktopIpc.makeIpcMethod({
       },
       catch: (cause) => new MediaReadError({ message: "Could not read media.", cause }),
     }).pipe(Effect.orElseSucceed(() => null));
+  }),
+});
+
+export const takeWslImagePaste = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.TAKE_WSL_IMAGE_PASTE_CHANNEL,
+  payload: Schema.Void,
+  result: Schema.NullOr(Schema.Uint8Array),
+  handler: Effect.fn("desktop.ipc.window.takeWslImagePaste")(function* () {
+    const focused = Electron.webContents.getFocusedWebContents();
+    if (!focused) return null;
+    const png = yield* Effect.promise(() => WslImagePaste.takeWslImagePaste(focused));
+    return focused === Electron.webContents.getFocusedWebContents() ? png : null;
   }),
 });
 

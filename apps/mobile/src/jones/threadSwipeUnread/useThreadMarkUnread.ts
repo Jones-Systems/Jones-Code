@@ -1,5 +1,5 @@
 import { RegistryContext } from "@effect/atom-react";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef } from "react";
 
@@ -13,6 +13,7 @@ export function useThreadMarkUnread(input: {
   readonly thread: EnvironmentThreadShell;
   readonly canOperate: boolean;
   readonly preview: boolean;
+  readonly onFailure: (error: unknown) => void;
 }) {
   const registry = useContext(RegistryContext);
   const { environmentId, id: threadId } = input.thread;
@@ -26,6 +27,7 @@ export function useThreadMarkUnread(input: {
     };
   }, [input.preview, target]);
 
+  const { onFailure } = input;
   const commit = useCallback(
     () =>
       commitMarkUnread({
@@ -43,9 +45,11 @@ export function useThreadMarkUnread(input: {
             threadEnvironment.markUnread,
             { environmentId: ref.environmentId, input: { threadId: ref.threadId } },
             { reportFailure: false },
-          ),
+          ).then((result) => {
+            if (result._tag === "Failure") onFailure(squashAtomCommandFailure(result));
+          }),
       }),
-    [registry, target],
+    [onFailure, registry, target],
   );
   return {
     available: !input.preview && canMarkThreadUnread(input.thread, input.canOperate),

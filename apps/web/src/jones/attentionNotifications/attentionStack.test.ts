@@ -2,18 +2,21 @@ import { guardHoldBatchView } from "@t3tools/client-runtime/jones/attention-noti
 import {
   EnvironmentId,
   ProjectId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
-  type AttentionInboxItem,
-  type DestructiveGuardHold,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { AttentionInboxItem } from "@t3tools/contracts/jones/attentionInbox";
+import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 import { describe, expect, it } from "vite-plus/test";
 
+import { formatAskedAt } from "./askedAt";
 import {
   attentionKeysOf,
   deriveAttentionEntries,
   deriveInboxEntries,
   deriveInputEntries,
+  inboxIsAwaited,
   orderAttentionEntries,
   selectAttentionEntry,
   visibleAttentionEntries,
@@ -312,6 +315,21 @@ function inboxHold(id: string, revision = 1, env = envId): AttentionInboxItem {
   };
 }
 
+function startFailure(id: string, createdAt = "2026-12-06T10:00:00.000Z"): AttentionInboxItem {
+  return {
+    environmentId: envId,
+    kind: "start_failure",
+    itemId: `run-${id}`,
+    threadId: ThreadId.make(`thread-${id}`),
+    threadTitle: `Server title ${id}`,
+    projectId: project,
+    createdAt,
+    runId: RunId.make(`run-${id}`),
+    delivery: "not_sent",
+    reason: "Codex is not signed in.",
+  };
+}
+
 const envId = env;
 
 function context(overrides: Partial<InboxEntryContext> = {}): InboxEntryContext {
@@ -390,6 +408,42 @@ describe("deriveInboxEntries", () => {
     expect(entry?.kind === "destructive" ? entry.hold?.revision : null).toBe(4);
   });
 
+  it("lists an answer that did not start until it is dismissed, away from its own open thread", () => {
+    const entries = deriveInboxEntries([startFailure("a")], context());
+    expect(entries).toMatchObject([
+      {
+        kind: "start_failure",
+        key: "env-1:run-a",
+        requestId: "run-a",
+        threadId: "thread-a",
+        title: "Server title a",
+        waitingSince: "2026-12-06T10:00:00.000Z",
+        delivery: "not_sent",
+        reason: "Codex is not signed in.",
+      },
+    ]);
+    const visible = (dismissed: ReadonlyArray<string>, openThread: string | null) =>
+      visibleAttentionEntries({
+        entries,
+        dismissedKeys: new Set(dismissed),
+        activeThread: openThread === null ? null : { environmentId: "env-1", threadId: openThread },
+        leaseOf: () => undefined,
+        surface: "dock",
+      });
+    expect(visible([], "another")).toEqual(entries);
+    expect(visible([], "thread-a")).toEqual([]);
+    expect(visible(["env-1:run-a"], null)).toEqual([]);
+  });
+
+  it("leaves out an answer that did not start while its thread is snoozed or archived", () => {
+    for (const state of [{ snoozed: true }, { archived: true }]) {
+      const thread = { title: "T", projectId: project, archived: false, snoozed: false, ...state };
+      expect(deriveInboxEntries([startFailure("a")], context({ threadOf: () => thread }))).toEqual(
+        [],
+      );
+    }
+  });
+
   it("leaves tool approvals and secret requests to their own surfaces", () => {
     const approval = {
       ...inboxQuestion("a1", "2026-12-06T09:00:00.000Z"),
@@ -438,6 +492,26 @@ describe("deriveAttentionEntries", () => {
     expect(threadIds(entries)).toEqual(["a"]);
   });
 
+  it("orders an answer that did not start among the questions by how long it has waited", () => {
+    const entries = orderAttentionEntries(
+      deriveInboxEntries(
+        [
+          inboxQuestion("late", "2026-12-06T11:00:00.000Z"),
+          startFailure("a"),
+          inboxQuestion("early", "2026-12-06T09:00:00.000Z"),
+          inboxHold("h1"),
+        ],
+        context(),
+      ),
+    );
+    expect(entries.map((entry) => entry.key)).toEqual([
+      "env-1:h1",
+      "env-1:early",
+      "env-1:run-a",
+      "env-1:late",
+    ]);
+  });
+
   it("orders guard holds first alongside the questions of every environment", () => {
     const entries = orderAttentionEntries(
       deriveAttentionEntries({
@@ -460,5 +534,50 @@ describe("deriveAttentionEntries", () => {
       ["input", "env-2:old"],
       ["input", "env-1:q1"],
     ]);
+  });
+});
+
+describe("inboxIsAwaited", () => {
+  const environment = { connected: true, offersInbox: true, hasInbox: false };
+
+  it("waits for a missing inbox until the server is known not to offer one", () => {
+    expect(inboxIsAwaited(environment)).toBe(true);
+    expect(inboxIsAwaited({ ...environment, offersInbox: undefined })).toBe(true);
+    expect(inboxIsAwaited({ ...environment, connected: false })).toBe(true);
+    expect(inboxIsAwaited({ ...environment, connected: false, offersInbox: false })).toBe(true);
+    expect(inboxIsAwaited({ ...environment, hasInbox: true })).toBe(false);
+    expect(inboxIsAwaited({ ...environment, offersInbox: false })).toBe(false);
+  });
+});
+
+describe("formatAskedAt", () => {
+  // Local wall-clock times, so the calendar day is the reader's in any host zone.
+  const at = (...parts: [number, number, number, number, number]) => new Date(...parts);
+  const now = at(2026, 11, 25, 9, 30).getTime();
+  const asked = (date: Date, format: "12-hour" | "24-hour" = "12-hour") =>
+    formatAskedAt(date.toISOString(), format, now).replaceAll("\u202f", " ");
+
+  it("shows only the time for the whole of the current local day", () => {
+    expect(asked(at(2026, 11, 25, 0, 1))).toBe("12:01 AM");
+    expect(asked(at(2026, 11, 25, 23, 59))).toBe("11:59 PM");
+  });
+
+  it("adds the date on any other day, yesterday included", () => {
+    expect(asked(at(2026, 11, 24, 23, 59))).toBe("Dec 24, 11:59 PM");
+    expect(asked(at(2026, 11, 11, 15, 42))).toBe("Dec 11, 3:42 PM");
+  });
+
+  it("adds the year only when it is not the current one", () => {
+    expect(asked(at(2026, 0, 1, 15, 42))).toBe("Jan 1, 3:42 PM");
+    expect(asked(at(2025, 11, 25, 15, 42))).toBe("Dec 25, 2025, 3:42 PM");
+  });
+
+  it("follows the 24-hour setting with and without a date", () => {
+    expect(asked(at(2026, 11, 25, 15, 42), "24-hour")).toBe("15:42");
+    expect(asked(at(2026, 11, 11, 15, 42), "24-hour")).toBe("Dec 11, 15:42");
+  });
+
+  it("is empty when the timestamp cannot be read", () => {
+    expect(formatAskedAt("not a date", "locale", now)).toBe("");
   });
 });

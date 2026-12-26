@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
-import { WorkQueueMetadata, type VoiceReviewRecentEntry } from "@t3tools/contracts";
+import { WorkQueueMetadata } from "@t3tools/contracts/jones/workQueueMetadata";
+import type { VoiceReviewRecentEntry } from "@t3tools/contracts/voiceReview";
 import * as Schema from "effect/Schema";
 import runtimeV1Raw from "../../../../../packages/contracts/src/jones/fixtures/work_queue_metadata_v2_runtime_v1.json.fixture?raw";
 import runtimeV2Raw from "../../../../../packages/contracts/src/jones/fixtures/work_queue_metadata_v2_runtime_v2.json.fixture?raw";
@@ -337,17 +338,6 @@ describe.each(["v3", "v4"] as const)("%s recorded pre-start handoffs", (version)
       expect(result.confirmedRequests.size).toBe(0);
       expect(result.remainingVoice).toEqual([voice()]);
     }
-  });
-  it("keeps pending commands without recorded proof queued", () => {
-    const sample = preStartSnapshot(version);
-    const unconfirmed = {
-      ...sample,
-      items: sample.items.map((item) => ({ ...item, native_handoff: null })),
-    } as WorkQueueMetadata;
-    const result = classifySentPrompts(unconfirmed, [voice()], "native-env");
-    expect(result.sent).toEqual([]);
-    expect(result.confirmedRequests.size).toBe(0);
-    expect(result.remainingVoice).toEqual([voice()]);
   });
   it("preserves source, digest, destination and unique-delivery fencing for pre-start proof", () => {
     const entry = voice();

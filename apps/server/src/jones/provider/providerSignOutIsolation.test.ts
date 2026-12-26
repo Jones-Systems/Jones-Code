@@ -1,16 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSessionId,
-  ProviderSetupError,
-  ThreadId,
-  type OrchestrationV2ProviderSession,
-  type ProviderAuthState,
-} from "@t3tools/contracts";
-import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
+import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderSession } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderSetupError, type ProviderAuthState } from "@t3tools/contracts/providerSetup";
+import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import * as Cause from "effect/Cause";
@@ -52,9 +47,9 @@ const makeInstance = (instanceId: ProviderInstanceId, auth: Controller): Provide
   enabled: true,
   displayName: undefined,
   continuationIdentity: { driverKind, continuationKey: instanceId },
-  get snapshot(): never {
-    throw new Error("Credential changes do not need provider snapshots");
-  },
+  snapshot: {
+    getSnapshot: Effect.succeed({ auth: { status: "unknown" } }),
+  } as unknown as ProviderInstance["snapshot"],
   get orchestrationAdapter(): never {
     throw new Error("No provider adapter is required");
   },
@@ -73,26 +68,32 @@ function makeService(
 ) {
   const instances = controllers.map(([instanceId, auth]) => makeInstance(instanceId, auth));
   const lookup = (id: ProviderInstanceId) => instances.find(({ instanceId }) => instanceId === id);
-  const service = ProviderAuthService.makeProviderAuthService.pipe(
+  const service = ProviderAuthService.ProviderAuthService.pipe(
     Effect.provide(
-      Layer.mergeAll(
-        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-          getCatalogSource: lookup,
-          getInstance: (instanceId) => Effect.succeed(lookup(instanceId)),
-          listInstances: Effect.succeed(instances),
-        }),
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getRecoveryThreadIds: () => Effect.succeed(session?.record ? [threadId] : []),
-          getThreadRecords: () =>
-            Effect.succeed({ providerSessions: session?.record ? [session.record] : [] } as never),
-        }),
-        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)(
-          session
-            ? {
-                ...(session.release === undefined ? {} : { release: session.release }),
-                closeInstance: session.closeInstance,
-              }
-            : { closeInstance: () => Effect.void },
+      ProviderAuthService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              getCatalogSource: lookup,
+              getInstance: (instanceId) => Effect.succeed(lookup(instanceId)),
+              listInstances: Effect.succeed(instances),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getRecoveryThreadIds: () => Effect.succeed(session?.record ? [threadId] : []),
+              getThreadRecords: () =>
+                Effect.succeed({
+                  providerSessions: session?.record ? [session.record] : [],
+                } as never),
+            }),
+            Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)(
+              session
+                ? {
+                    ...(session.release === undefined ? {} : { release: session.release }),
+                    closeInstance: session.closeInstance,
+                  }
+                : { closeInstance: () => Effect.void },
+            ),
+          ),
         ),
       ),
     ),
@@ -280,7 +281,7 @@ it.effect("sign-out waits past the session manager's 30-second close budget", ()
         status: "ready",
         cwd: "/workspace",
         model: null,
-        capabilities: AcpProviderCapabilitiesV2,
+        capabilities: AcpProviderCapabilities,
         createdAt: now,
         updatedAt: now,
         lastError: null,

@@ -1,4 +1,4 @@
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { jonesTargetStatus } from "@t3tools/client-runtime/jones/updates/target-status";
 
 export function classifiedCheckFeedback(

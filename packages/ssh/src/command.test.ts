@@ -8,7 +8,8 @@ import * as Result from "effect/Result";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { parseSshResolveOutput, remoteStateKey, runSshCommand } from "./command.ts";
 import { SshCommandError } from "./errors.ts";
@@ -126,6 +127,38 @@ describe("ssh command", () => {
         assert.equal(result.failure.stdout, '{"credential":"[redacted]"}\n');
       }
     }).pipe(Effect.provide(layerProcess));
+  });
+
+  it.effect("redacts a device hub token from failed output, even one cut off mid-value", () => {
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.succeed(
+        makeFailedProcess({
+          stdout: '{"hubToken":"hub-secret","token":"daemon"}{"hubToken":"hub-se',
+        }),
+      ),
+    );
+    return Effect.gen(function* () {
+      const failure = yield* runSshCommand({
+        alias: "devbox",
+        hostname: "devbox.example.com",
+        username: null,
+        port: null,
+      }).pipe(Effect.flip);
+      assert.instanceOf(failure, SshCommandError);
+      assert.equal(
+        failure.stdout,
+        '{"hubToken":"[redacted]","token":"[redacted]"}{"hubToken":"[redacted]',
+      );
+      assert.notInclude(failure.message, "hub-se");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        ),
+      ),
+    );
   });
 
   it.effect("keeps redacted output the command emitted before timing out", () => {

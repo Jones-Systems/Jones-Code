@@ -2,14 +2,18 @@ import {
   CommandId,
   MessageId,
   type NodeId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2Subagent,
-  RemoteBlockingQuestions,
-  RemoteTaskObservation,
   RuntimeRequestId,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  RemoteBlockingQuestions,
+  RemoteTaskObservation,
+} from "@t3tools/contracts/jones/remoteTaskObservation";
+import type {
+  OrchestrationV2ServerCommand,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -330,8 +334,19 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
               text,
               notification: {
                 source: { kind: "delegated_task", taskIds: [taskId] },
+                // As upstream's notice does: the wake belongs to the run that owns the task.
+                ...(task.runId === null ? {} : { sourceRunId: task.runId }),
                 outcome: "updated",
                 summary,
+                threads: [
+                  {
+                    environmentId: observation.environmentId,
+                    threadId: observation.threadId,
+                    ...(task.remoteChild?.title === undefined
+                      ? {}
+                      : { title: task.remoteChild.title }),
+                  },
+                ],
               },
               attachments: [],
               dispatchMode: { type: "queue_after_active" },
@@ -360,6 +375,7 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
       FROM jones_remote_task_observations ORDER BY parent_thread_id, task_id`;
     // One read per parent, however many of its tasks have rows.
     const tasksOf = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>();
+    let firstFailure: OrchestratorMcpFailure | undefined;
     for (const row of rows) {
       if (row.signal_pending !== 1 && row.owed !== 1) {
         if (!tasksOf.has(row.parent_thread_id))
@@ -390,8 +406,15 @@ export const make = Effect.fn("RemoteTaskObservation.make")(function* <E>(
           continue;
         }
       }
-      yield* reconcileRemoteTaskQuestions(row.parent_thread_id, row.task_id);
+      yield* reconcileRemoteTaskQuestions(row.parent_thread_id, row.task_id).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            firstFailure ??= error;
+          }),
+        ),
+      );
     }
+    if (firstFailure !== undefined) return yield* firstFailure;
   }).pipe(Effect.mapError(failed));
   return {
     observeRemoteTask,

@@ -1,10 +1,13 @@
 import * as Schema from "effect/Schema";
+import type {
+  WorkspaceRetirementAction,
+  WorkspaceRetirementKeptFor,
+} from "@t3tools/contracts/jones/workspaceRetirement";
 import {
   ServerSettingsError,
-  type WorkspaceRetirementAction,
   type StorageCleanupReport,
   type StorageCleanupReportEntry,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -16,6 +19,7 @@ import * as Projects from "../../orchestration-v2/ProjectStore.ts";
 import * as Settings from "../../serverSettings.ts";
 import { beforeCleanup } from "../workspaceLifecycle/NativeBoundary.ts";
 import { withOperation } from "../workspaceLifecycle/NativeOperation.ts";
+import { readBindings, threadsNeedingCheckout } from "./CheckoutNeed.ts";
 import { RetirementError } from "./Receipts.ts";
 import { TargetObservation, presenceOutcome } from "./TargetPresence.ts";
 import { evaluate } from "./Runtime.ts";
@@ -50,6 +54,7 @@ const heldEntry = (input: {
   readonly threadTitle: string | null;
   readonly bytes: number | null;
   readonly summary: string;
+  readonly keptFor?: ReadonlyArray<WorkspaceRetirementKeptFor>;
 }) =>
   ({
     kind: "worktree",
@@ -79,8 +84,16 @@ const heldEntry = (input: {
         },
       ],
       outputObligations: [],
+      ...(input.keptFor ? { keptFor: input.keptFor } : {}),
     },
   }) satisfies StorageCleanupReportEntry;
+
+const THREAD_NEEDS_CHECKOUT = "thread_needs_checkout";
+
+const keepSummary = (keptFor: ReadonlyArray<WorkspaceRetirementKeptFor>) => {
+  const text = [...new Set(keptFor.map(({ reason }) => reason))].join(", ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
 
 export const make = Effect.gen(function* () {
   const context = yield* Effect.context<
@@ -154,6 +167,9 @@ export const make = Effect.gen(function* () {
       )
         return yield* refused("binding_changed");
       const serverSettings = yield* settings.getSettings;
+      // Proposals share one listing of every thread's path; a Retire reads it afresh at each check.
+      const readFresh = readBindings(projections);
+      const bindings = input.action === "propose" ? yield* Effect.cached(readFresh) : readFresh;
       let evaluated = 0;
       for (const item of selected) {
         let threadTitle: string | null = null;
@@ -200,6 +216,37 @@ export const make = Effect.gen(function* () {
               retirement: presenceOutcome(item.worktreePath, presence),
             } satisfies StorageCleanupReportEntry;
           }
+          // An agent's exact retirement has its own, stricter check. A checkout that is already gone
+          // has nothing left to keep.
+          const needing =
+            options?.exact || presence.status !== "present"
+              ? Effect.succeed([])
+              : threadsNeedingCheckout(projections, item.worktreePath, bindings);
+          const kept = (
+            keptFor: ReadonlyArray<WorkspaceRetirementKeptFor> | undefined,
+            summary: string,
+          ) =>
+            heldEntry({
+              reason: keptFor ? THREAD_NEEDS_CHECKOUT : "checkout_need_unavailable",
+              nextAction: keptFor
+                ? "Finish what the named thread is waiting for or unpin it, then propose again."
+                : "Restore the thread list, then repeat the proposal.",
+              outcome: "kept",
+              path: item.worktreePath,
+              projectPath,
+              threadId: item.threadId,
+              threadTitle,
+              bytes: null,
+              summary,
+              ...(keptFor ? { keptFor } : {}),
+            });
+          const needed = yield* needing.pipe(Effect.result);
+          if (needed._tag === "Failure")
+            return kept(
+              undefined,
+              "Could not check whether a thread still needs this checkout, so it was kept.",
+            );
+          if (needed.success.length > 0) return kept(needed.success, keepSummary(needed.success));
           if (evaluated >= 200) {
             omitted++;
             return null;
@@ -213,7 +260,14 @@ export const make = Effect.gen(function* () {
             bytes = yield* options
               .measure(item.worktreePath)
               .pipe(Effect.orElseSucceed(() => null));
+          let neededSince: ReadonlyArray<WorkspaceRetirementKeptFor> = [];
           const revalidate = Effect.gen(function* () {
+            neededSince = yield* needing;
+            if (neededSince.length > 0)
+              return yield* new RetirementError({
+                target: item.worktreePath,
+                reason: THREAD_NEEDS_CHECKOUT,
+              });
             const fresh = yield* projections.getThread(item.threadId);
             if (
               (options?.exact &&
@@ -325,7 +379,7 @@ export const make = Effect.gen(function* () {
                   ? "failed"
                   : "kept",
             reason:
-              result.reasons.join(", ") ||
+              (neededSince.length > 0 ? keepSummary(neededSince) : result.reasons.join(", ")) ||
               (input.action === "propose"
                 ? "Retirement proposed; confirmation is required."
                 : result.state),
@@ -335,7 +389,8 @@ export const make = Effect.gen(function* () {
             threadTitle: thread.title,
             bytes,
             files: null,
-            retirement: result.outcome,
+            retirement:
+              neededSince.length > 0 ? { ...result.outcome, keptFor: neededSince } : result.outcome,
           } satisfies StorageCleanupReportEntry;
         }).pipe(
           Effect.orElseSucceed(() =>

@@ -1,4 +1,4 @@
-import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createImportedHistoryCommands } from "@t3tools/client-runtime/jones/imported-history/commands";
 import { createEnvironmentCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";

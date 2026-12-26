@@ -17,11 +17,11 @@ export function ThreadTitleBrightnessSlider({
       </label>
       <input
         id={id}
-        className="w-full cursor-pointer"
+        className="w-full cursor-pointer accent-primary"
         type="range"
         min={THREAD_TITLE_BRIGHTNESS_BOOST.min}
         max={THREAD_TITLE_BRIGHTNESS_BOOST.max}
-        step={5}
+        step={1}
         aria-label="Sidebar thread title brightness"
         value={value}
         aria-valuetext={

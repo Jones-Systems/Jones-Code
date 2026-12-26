@@ -1,5 +1,5 @@
 import { useEnvironments } from "../../state/environments";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/models";
 import { useThreadShell } from "../../state/entities";

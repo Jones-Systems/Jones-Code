@@ -1,18 +1,8 @@
+import { AssetCreateUrlInput } from "@t3tools/contracts/assets";
 import {
-  CLIENT_GUARDED_RPC_SCOPES,
-  type DeviceListInput,
-  clientRpcRequiredScopes,
-  containsSecretReference,
   authScopeRequiredResponse,
-  AssetCreateUrlInput,
   AuthAccessReadScope,
   AuthAccessWriteScope,
-  ServerSettingsPatch,
-  ProviderInstanceMutation,
-  requiredScopesForServerSettingsPatch,
-  requiredScopesForProjectMutation,
-  ProjectMutation,
-  SecretRequestAnswerInput,
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
   AuthEnvironmentMaintainScope,
@@ -25,16 +15,31 @@ import {
   AuthRelayReadScope,
   AuthRelayWriteScope,
   AuthTerminalOperateScope,
+  AuthTerminalReadScope,
+  EnvironmentAuthorizationError,
+  type AuthEnvironmentScope,
+} from "@t3tools/contracts/auth";
+import {
+  CLIENT_GUARDED_RPC_SCOPES,
+  clientRpcRequiredScopes,
+} from "@t3tools/contracts/clientRpcPermissions";
+import type { DeviceListInput } from "@t3tools/contracts/device";
+import { AccountRoutingUpdateInput } from "@t3tools/contracts/jones/accountRouting";
+import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadLaunchInput,
-  AuthTerminalReadScope,
-  type AuthEnvironmentScope,
-  EnvironmentAuthorizationError,
-  RpcScopeAuthorization,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProjectMutation } from "@t3tools/contracts/project";
+import { ProviderInstanceMutation } from "@t3tools/contracts/providerInstance";
+import { RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import { SecretRequestAnswerInput, SecretStorePastedInput } from "@t3tools/contracts/secretRequest";
+import {
+  ServerSettingsPatch,
+  requiredScopesForServerSettingsPatch,
+  requiredScopesForProjectMutation,
+} from "@t3tools/contracts/settings";
+import { containsSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
@@ -45,6 +50,9 @@ type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 export const RPC_REQUIRED_SCOPES = {
   ...CLIENT_GUARDED_RPC_SCOPES,
+  "preview.setPrivateSignIn": AuthPreviewOperateScope,
+  "sidebarProfiles.subscribe": AuthOrchestrationReadScope,
+  "sidebarProfiles.put": AuthOrchestrationOperateScope,
   "workstreamsPersonal.subscribe": AuthOrchestrationReadScope,
   "workstreamsPersonal.members": AuthOrchestrationReadScope,
   "workstreamsPersonal.put": AuthOrchestrationOperateScope,
@@ -122,6 +130,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetStorageCleanupReport]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetDatabaseStorage]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetHostStartAdmission]: AuthOrchestrationReadScope,
+  [WS_METHODS.serverGetInstallCopies]: AuthOrchestrationReadScope,
   [WS_METHODS.serverGetSettings]: AuthOrchestrationReadScope,
   [WS_METHODS.toolsList]: AuthOrchestrationReadScope,
   // Other agents' configs can name private URLs and commands; only someone who manages agents sees them.
@@ -165,13 +174,16 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverRefreshUsageRates]: AuthDiagnosticsReadScope,
   [WS_METHODS.serverSignalProcess]: AuthEnvironmentMaintainScope,
   [WS_METHODS.serverReportClientActivity]: AuthOrchestrationReadScope,
+  [WS_METHODS.serverReportClientError]: AuthOrchestrationReadScope,
   [WS_METHODS.scheduledTasksSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.homeWidgetsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsAbout]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGetDefinition]: AuthFilesystemReadScope,
   [WS_METHODS.secretsAnswerRequest]: AuthOrchestrationOperateScope,
+  [WS_METHODS.secretsStorePasted]: AuthOrchestrationOperateScope,
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
   // Delivery logs hold request bodies, so they need the same scope as the URL.
   [WS_METHODS.scheduledTasksListWebhookDeliveries]: AuthOrchestrationOperateScope,
@@ -201,6 +213,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.pullRequestsPreview]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsChecks]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsActivity]: AuthOrchestrationReadScope,
+  [WS_METHODS.pullRequestsArtifacts]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsReviewGuide]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsThreadComments]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsDiffFileContents]: AuthOrchestrationReadScope,
@@ -213,6 +226,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.pullRequestsReviewerCandidates]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsLabelCandidates]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlLookupRepository]: AuthOrchestrationReadScope,
+  [WS_METHODS.sourceControlPublishHost]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlAppAccess]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlStarred]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeProjectClones]: AuthOrchestrationReadScope,
@@ -326,9 +340,11 @@ const requiredScopesForSettingsUpdate = (payload: unknown) => {
     : [...new Set([...scopes, AuthProvidersManageScope])];
 };
 
+const decodeRoutingUpdate = Schema.decodeUnknownSync(Schema.toType(AccountRoutingUpdateInput));
 const decodeProjectMutation = Schema.decodeUnknownSync(ProjectMutation);
 const decodeAssetCreateUrlInput = Schema.decodeUnknownSync(AssetCreateUrlInput);
 const decodeSecretRequestAnswer = Schema.decodeUnknownSync(SecretRequestAnswerInput);
+const decodeSecretStorePasted = Schema.decodeUnknownSync(SecretStorePastedInput);
 
 /**
  * A queued edit that omits `attachments` keeps the queued ones, which a payload cannot show;
@@ -375,6 +391,12 @@ const requiredScopesForRpcCall = (
     ];
   }
   if (method === WS_METHODS.serverUpdateSettings) return requiredScopesForSettingsUpdate(payload);
+  if (method === WS_METHODS.serverUpdateAccountRoutingPolicy) {
+    const { action } = decodeRoutingUpdate(payload);
+    return action.type === "attest" || action.type === "revokeAttestation"
+      ? [AuthSettingsWriteScope, AuthProvidersManageScope]
+      : [AuthSettingsWriteScope];
+  }
   // These send the credential they are given to a URL the caller names, as a saved setting would.
   if (
     (method === WS_METHODS.deviceSimlockIdentity ||
@@ -390,6 +412,9 @@ const requiredScopesForRpcCall = (
     method === WS_METHODS.secretsAnswerRequest &&
     decodeSecretRequestAnswer(payload).answer.type === "reference"
   ) {
+    return [AuthOrchestrationOperateScope, AuthProvidersManageScope];
+  }
+  if (method === WS_METHODS.secretsStorePasted && "reference" in decodeSecretStorePasted(payload)) {
     return [AuthOrchestrationOperateScope, AuthProvidersManageScope];
   }
   if (method === WS_METHODS.projectsMutate) {

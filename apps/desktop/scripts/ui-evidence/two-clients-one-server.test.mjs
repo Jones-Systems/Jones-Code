@@ -9,12 +9,11 @@ import {
   assertStandardScopes,
   pairNodeClient,
 } from "./support/node-client.mjs";
+import { MOVED_ROW_QUIET_MS, readSavedSnapshot, waitForRowToSettle } from "./support/native-ui.mjs";
 import twoClientsOneServer, {
-  MOVED_ROW_QUIET_MS,
   assertProjection,
   metadataBytes,
   targetRowSelector,
-  waitForRowToSettle,
 } from "./scenarios/two-clients-one-server.mjs";
 import { loadScenario } from "./scenario-api.mjs";
 import { stageRun } from "./sandbox.mjs";
@@ -490,10 +489,11 @@ NodeTest.test("staged scenario resolves support when the loader adds its hash qu
   options.scenario = NodeURL.fileURLToPath(
     new URL("./scenarios/two-clients-one-server.mjs", import.meta.url),
   );
-  await NodeFSP.copyFile(
-    new URL("./support/node-client.mjs", import.meta.url),
-    NodePath.join(options.support, "node-client.mjs"),
-  );
+  for (const name of ["node-client.mjs", "native-ui.mjs"])
+    await NodeFSP.copyFile(
+      new URL(`./support/${name}`, import.meta.url),
+      NodePath.join(options.support, name),
+    );
   try {
     const stage = await stageRun(options);
     const loaded = await loadScenario(NodePath.join(stage, "harness/scenario.mjs"));
@@ -541,3 +541,24 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test("a saved read waits for the server and records how long that took", async () => {
+  const clock = fakeClock();
+  const reads = [{ title: "old" }, { title: "old" }, { title: "new" }];
+  const saved = await readSavedSnapshot(
+    async () => reads.shift(),
+    ({ title }) => title === "new",
+    { ...clock, intervalMs: 50 },
+  );
+  NodeAssert.deepEqual(saved, { snapshot: { title: "new" }, waitedMs: 100 });
+});
+
+NodeTest.test("a save that never lands returns the unsaved state to the assertion", async () => {
+  const clock = fakeClock();
+  const lost = await readSavedSnapshot(
+    async () => ({ title: "old" }),
+    ({ title }) => title === "new",
+    { ...clock, timeoutMs: 5000 },
+  );
+  NodeAssert.deepEqual(lost, { snapshot: { title: "old" }, waitedMs: 5000 });
+});

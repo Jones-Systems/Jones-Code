@@ -1,4 +1,5 @@
-import { ServerSelfUpdateError, type ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ServerSelfUpdateError } from "@t3tools/contracts/server";
 import type { ServerSelfUpdate, QualifiedStageVerifier } from "../../cloud/selfUpdate.ts";
 import type { StagedQualifiedRuntime } from "../cloud/qualifiedRuntime.ts";
 import * as ServerConfig from "../../config.ts";

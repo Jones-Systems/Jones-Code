@@ -1,4 +1,5 @@
-import { ScheduledTaskId, type ScheduledTask } from "@t3tools/contracts";
+import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as Data from "effect/Data";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -95,7 +96,8 @@ export const makePendingWebhookRuns = Effect.gen(function* () {
     );
 
   /**
-   * Recover unsettled deliveries in arrival order; run settles outcomes and skips paused, replaced or retargeted tasks.
+   * Recover each task's unsettled deliveries in arrival order; run settles outcomes and skips paused, replaced or retargeted tasks.
+   * A run has no time limit, so no task waits for another's.
    * Delivery-derived command ids prevent redispatch when a pre-stop dispatch already landed.
    * Unreadable records fail this pass and are retried on the next tick.
    */
@@ -120,9 +122,9 @@ export const makePendingWebhookRuns = Effect.gen(function* () {
         deliveries: rows.length,
       });
     }
-    for (const row of rows) {
+    const recoverRow = (row: PendingWebhookRunRow) => {
       owned.add(row.delivery_id);
-      yield* Effect.gen(function* () {
+      return Effect.gen(function* () {
         const task = yield* input.findTask(ScheduledTaskId.make(row.task_id));
         // Deleting a task removes its delivery log, so there is nothing to run or mark.
         if (task === null) {
@@ -156,7 +158,12 @@ export const makePendingWebhookRuns = Effect.gen(function* () {
           ),
         ),
       );
-    }
+    };
+    yield* Effect.forEach(
+      Map.groupBy(rows, (row) => row.task_id).values(),
+      (taskRows) => Effect.forEach(taskRows, recoverRow, { discard: true }),
+      { concurrency: "unbounded", discard: true },
+    );
   });
 
   return { record, settle, recover };

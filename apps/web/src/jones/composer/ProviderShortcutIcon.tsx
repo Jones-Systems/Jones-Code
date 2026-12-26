@@ -14,7 +14,7 @@ export function ProviderShortcutIcon({
       driverKind={entry.driverKind}
       displayName={entry.displayName}
       accentColor={entry.accentColor}
-      labelColor={providerShortcutLabelColor(entry.snapshot.usageLimits)}
+      labelColor={providerShortcutLabelColor(entry.driverKind, entry.snapshot.usageLimits)}
     />
   );
 }

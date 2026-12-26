@@ -19,7 +19,7 @@ const [Prefix, Ws, Threads, Events] = await Promise.all([
   app("orchestration-v2/ThreadManagementService"),
   app("persistence/OrchestrationEventStore"),
 ]);
-const Contracts = await import("@t3tools/contracts");
+const Contracts = await import("@t3tools/contracts/orchestrationV2");
 const thread = Schema.decodeUnknownSync(Contracts.OrchestrationV2AppThreadJson)({
   id: "synthetic-thread",
   projectId: "synthetic-project",

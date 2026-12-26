@@ -1,17 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  CommandId,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type OrchestrationV2ShellSnapshot,
-} from "@t3tools/contracts";
+import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 
 import type { SettleThreadInput } from "../operations/commands.ts";
 import {
@@ -19,8 +15,8 @@ import {
   ThreadTriageOutboxStore,
 } from "../platform/threadTriageOutboxStore.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
-import type { EnvironmentShellStatus } from "./shell.ts";
-import { createThreadTriageOutbox } from "./threadTriageOutbox.ts";
+import { EMPTY_SHELL_STATE, EnvironmentShells } from "./environmentShells.ts";
+import { isReplayableTriage, makeThreadTriageOutbox } from "./threadTriageOutbox.ts";
 
 const environmentId = EnvironmentId.make("remote");
 const threadId = ThreadId.make("thread");
@@ -72,19 +68,26 @@ const snapshot: OrchestrationV2ShellSnapshot = {
 describe("offline Settle", () => {
   it.effect("queues only a settle that needs neither an exact receipt nor a guard", () =>
     Effect.gen(function* () {
-      const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (registry) =>
-        Effect.sync(() => registry.dispose()),
-      );
       let stored: string | null = null;
       const store = makeThreadTriageOutboxStore((next) =>
         Effect.sync(() => {
           stored = next(stored) ?? stored;
         }),
       );
-      const snapshotAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(snapshot);
-      const statusAtom = Atom.make<EnvironmentShellStatus>("cached");
-      const outbox = createThreadTriageOutbox({
-        runtime: Atom.runtime(
+      const outbox = yield* makeThreadTriageOutbox({
+        shells: EnvironmentShells.of({
+          changes: () =>
+            Stream.make({
+              ...EMPTY_SHELL_STATE,
+              snapshot: Option.some(snapshot),
+              status: "cached" as const,
+            }),
+        }),
+        runInLane: (_thread, effect) => effect,
+        send: () => Effect.die("Offline changes cannot be replayed"),
+        readFamily: () => Effect.die("No trimmed shell"),
+      }).pipe(
+        Effect.provide(
           Layer.merge(
             Layer.succeed(
               SecureRandom.SecureRandom,
@@ -93,35 +96,63 @@ describe("offline Settle", () => {
             Layer.succeed(ThreadTriageOutboxStore, store),
           ),
         ),
-        sourceSnapshotAtom: () => snapshotAtom,
-        shellStatusAtom: () => statusAtom,
-        apply: (thread) => ({ ...thread, settledOverride: "settled" }),
-        send: () => Effect.die("Offline changes cannot be replayed"),
-        readFamily: { label: "test:read-family", run: () => Effect.die("No trimmed shell") },
-      });
+      );
       const unavailable = new EnvironmentRpcUnavailableError({
         environmentId,
         message: "Test environment is offline.",
       });
-      const settle = outbox.queueWhenOffline<SettleThreadInput, EnvironmentRpcUnavailableError>(
-        { label: "test:settle", run: () => Effect.fail(unavailable) },
-        () => ({ type: "settle" }),
-      );
+      const thread = { environmentId, threadId };
+      const action = { type: "settle" } as const;
+      const settle = (input: SettleThreadInput) =>
+        outbox.queueWhenOffline(
+          thread,
+          action,
+          Effect.fail(unavailable),
+          isReplayableTriage(action, input),
+        );
       const exact = { threadId, commandId: CommandId.make("exact-settle") };
       const guard = {
         policy: "preserve_pending_work",
         expectedUpdatedAt: "2026-09-12T10:00:00.000Z",
       } as const;
       for (const input of [exact, { threadId, guard }]) {
-        expect(yield* Effect.flip(settle.run(registry, { environmentId, input }))).toBe(
-          unavailable,
-        );
+        expect(yield* Effect.flip(settle(input))).toBe(unavailable);
       }
       expect(yield* store.update((entries) => entries)).toEqual([]);
-      yield* settle.run(registry, { environmentId, input: { threadId } });
+      yield* settle({ threadId });
       expect(yield* store.update((entries) => entries)).toMatchObject([
         { threadId, action: { type: "settle" } },
       ]);
+    }),
+  );
+
+  it.effect("keeps the other queued changes when one cannot be read", () =>
+    Effect.gen(function* () {
+      const queued = (id: string, action: { readonly type: string }) => ({
+        environmentId,
+        threadId: id,
+        commandId: `command-${id}`,
+        action,
+        queuedAt: "2026-09-12T10:00:00.000Z",
+        seen: "[]",
+      });
+      let stored: string | null = JSON.stringify({
+        entries: [
+          queued("first", { type: "settle" }),
+          queued("newer-client", { type: "an action this client does not know" }),
+          queued("last", { type: "settle" }),
+        ],
+      });
+      const store = makeThreadTriageOutboxStore((next) =>
+        Effect.sync(() => {
+          stored = next(stored) ?? stored;
+        }),
+      );
+      const ids = (entries: ReadonlyArray<{ readonly threadId: string }>) =>
+        entries.map((entry) => entry.threadId);
+      expect(ids(yield* store.update((entries) => entries))).toEqual(["first", "last"]);
+      yield* store.update((entries) => entries.slice(1));
+      expect(ids(yield* store.update((entries) => entries))).toEqual(["last"]);
     }),
   );
 });

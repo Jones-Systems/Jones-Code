@@ -5,7 +5,7 @@ import {
 } from "../../jones/updates/clientUpdateBanner";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
@@ -17,6 +17,7 @@ import {
 import { WifiOffIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { environmentCatalog } from "../../connection/catalog";
+import { retryClerkLoad } from "../clerk/clerkLoadFailure";
 import { ConnectionDiagnosisHeadline } from "../settings/ConnectionDiagnosisDetails";
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 import {
@@ -40,7 +41,6 @@ import {
   supportsDesktopAppUpdate,
 } from "../../versionSkew";
 import { useGT, useMessages, msg, T } from "gt-react";
-import { m } from "~/i18n/messages";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 export type EnvironmentUnavailableState = {
@@ -108,8 +108,8 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: m(msg("Could not reconnect environment")),
-          description: thrownErrorMessage(error, m) ?? m(msg("Failed to reconnect.")),
+          title: messages(msg("Could not reconnect environment")),
+          description: thrownErrorMessage(error, messages) ?? messages(msg("Failed to reconnect.")),
         }),
       );
     }
@@ -137,8 +137,9 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: m(msg("Could not disconnect server")),
-            description: thrownErrorMessage(error, m) ?? m(msg("Failed to disconnect.")),
+            title: messages(msg("Could not disconnect server")),
+            description:
+              thrownErrorMessage(error, messages) ?? messages(msg("Failed to disconnect.")),
           }),
         );
       }
@@ -208,6 +209,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       (unavailableConnection.phase === "connecting" ||
         unavailableConnection.phase === "reconnecting");
     const awaitingApproval = unavailableConnection?.awaitingApproval === true;
+    const signInMissing = unavailableConnection?.signInMissing === true;
     const suppressUnavailableBanner =
       environmentReconnecting &&
       !awaitingApproval &&
@@ -224,11 +226,15 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
         icon: <WifiOffIcon />,
         title: awaitingApproval
           ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is waiting to approve this device`
-          : environmentReconnecting
-            ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is reconnecting`
-            : gt`${{ environment: activeEnvironmentUnavailableState.label }} is offline`,
+          : signInMissing
+            ? gt`T3 Connect sign-in did not load`
+            : environmentReconnecting
+              ? gt`${{ environment: activeEnvironmentUnavailableState.label }} is reconnecting`
+              : gt`${{ environment: activeEnvironmentUnavailableState.label }} is offline`,
         description: awaitingApproval ? (
           (unavailableConnection.error ?? undefined)
+        ) : signInMissing ? (
+          gt`Reload to reconnect ${{ environment: activeEnvironmentUnavailableState.label }}.`
         ) : activeEnvironment ? (
           <ConnectionDiagnosisHeadline environment={activeEnvironment} />
         ) : undefined,
@@ -240,14 +246,16 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
             <Button
               size="xs"
               variant="ghost"
-              disabled={unavailableConnection.phase === "connecting"}
+              disabled={!signInMissing && unavailableConnection.phase === "connecting"}
               onClick={() =>
-                void handleReconnectActiveEnvironmentStable(
-                  activeEnvironmentUnavailableState.environmentId,
-                )
+                signInMissing
+                  ? retryClerkLoad()
+                  : void handleReconnectActiveEnvironmentStable(
+                      activeEnvironmentUnavailableState.environmentId,
+                    )
               }
             >
-              {environmentReconnecting ? gt`Retry now` : gt`Reconnect`}
+              {signInMissing ? gt`Reload` : environmentReconnecting ? gt`Retry now` : gt`Reconnect`}
             </Button>
           </>
         ),

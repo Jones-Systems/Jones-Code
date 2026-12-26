@@ -1,4 +1,8 @@
-import type { ModelSelection, ProjectId, ServerProvider, ServerSettings } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import { planUsageWindows } from "@t3tools/shared/usageLimits";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -7,6 +11,7 @@ import {
   codexFailoverSelections,
   type CodexFailoverCandidate,
 } from "../provider/codex/CodexFailoverSelection.ts";
+import { accountIdentityDigest } from "../accountRouting/accountBinding.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 
 export type CodexFailoverMetadata = Pick<
@@ -41,7 +46,7 @@ function selectionsAdmitted<E, R>(input: CodexFailoverAdmissionInput<E, R>): boo
     provider?.driver !== "codex" ||
     provider.auth.status === "unauthenticated" ||
     provider.availability === "unavailable" ||
-    provider.usageLimits?.windows.some(
+    planUsageWindows(provider.driver, provider.usageLimits?.windows ?? []).some(
       (window) =>
         window.usedPercent >= 100 &&
         window.resetsAt !== undefined &&
@@ -73,7 +78,18 @@ export const selectCodexFailoverTarget = Effect.fn("CodexFailover.selectTarget")
 ) {
   const source = input.metadata.find((row) => row.instanceId === input.savedSelection.instanceId);
   if (source === undefined) return null;
+  // CodexProvider obtains workspaceId from the native rate-limits accountId.
+  // Never group accounts by display label, email or shared history directory.
+  const identities = new Map(
+    input.providers.flatMap((provider) => {
+      const account = provider.auth.workspaceId?.trim();
+      return provider.driver === "codex" && provider.auth.status === "authenticated" && account
+        ? [[provider.instanceId, accountIdentityDigest("codex", account)] as const]
+        : [];
+    }),
+  );
   const candidates = input.metadata.map((row) => ({
+    accountDigest: identities.get(row.instanceId),
     ...row,
     enabled:
       row.enabled &&

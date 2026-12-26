@@ -1,6 +1,6 @@
 // Agent steps in a linked environment: the same three operations, as that environment's T3 tools.
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   type OrchestratorMcpFailure,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadReadResult,
@@ -8,8 +8,7 @@ import {
   OrchestratorMcpThreadSendReceiptLookupResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import {
   fileBasename,
   isWindowsDrivePath,
@@ -26,7 +25,11 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { LinkedMessageOrigin } from "../jones/peerTransport/LinkedMessageOrigin.ts";
-import { canonicalJson } from "../jones/remoteDelegation/shared.ts";
+import {
+  canonicalJson,
+  incompleteLinkedProjects,
+  scanLinkedProjects,
+} from "../jones/remoteDelegation/shared.ts";
 import * as WorkflowAgentJournal from "../jones/workflowAgents/Journal.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -245,21 +248,21 @@ export const make = Effect.gen(function* () {
 
   const listed = Effect.fn("WorkflowAgentLinks.listed")(function* (route: Route, path: string) {
     const target = normalizeProjectPathForComparison(path);
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const page: typeof ProjectToolkit.tools.t3_project_list.successSchema.Type = yield* read(
-        route,
-        "t3_project_list",
-        ProjectToolkit.tools.t3_project_list.successSchema,
-        { cursor, limit: 100 },
-      );
-      const found = page.projects.find(
-        (project) => normalizeProjectPathForComparison(project.workspaceRoot) === target,
-      );
-      if (found !== undefined) return found.id;
-      cursor = page.nextCursor;
-    }
-    return undefined;
+    const matches = yield* scanLinkedProjects(
+      (cursor) =>
+        read(route, "t3_project_list", ProjectToolkit.tools.t3_project_list.successSchema, {
+          cursor,
+          limit: 100,
+        }),
+      (project) =>
+        normalizeProjectPathForComparison(project.workspaceRoot) === target
+          ? project.id
+          : undefined,
+      true,
+    );
+    if (matches === undefined)
+      return yield* new WorkflowAgentError({ reason: incompleteLinkedProjects });
+    return matches[0];
   });
 
   const registerProject = Effect.fn("WorkflowAgentLinks.registerProject")(function* (
@@ -557,9 +560,11 @@ export const make = Effect.gen(function* () {
       if (waited.timedOut) continue;
       // The wait follows restart continuations, so the run it names may be a later one.
       const turnId = waited.runId ?? turn.turnId;
+      // The newest activity carries a turn's error, so a failed turn needs no second read.
       const page = yield* read(route, "t3_thread_read", OrchestratorMcpThreadReadResult, {
         threadId: turn.threadId,
-        limit: 1,
+        view: "activity",
+        limit: 10,
         runLimit: 50,
       });
       // The read lists only the newest runs; an older turn's status is the one the wait gave.
@@ -582,7 +587,14 @@ export const make = Effect.gen(function* () {
         status === "cancelled" ||
         status === "rolled_back"
       ) {
-        return { ending: status === "failed" ? "failed" : "stopped", detail: status, reply: "" };
+        const error = page.items.findLast(
+          (item) => item.type === "error" && item.runId === turnId,
+        )?.text;
+        return {
+          ending: status === "failed" ? "failed" : "stopped",
+          detail: error ? `${status}: ${error}` : status,
+          reply: "",
+        };
       }
       // The wait answered for a turn that has not ended. Asking again at once would spin.
       yield* Effect.sleep("5 seconds");

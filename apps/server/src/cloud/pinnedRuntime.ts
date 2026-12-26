@@ -1,5 +1,6 @@
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -10,7 +11,10 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
-import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import {
   CLI_RELEASE_CHECKSUMS_FILE,
@@ -36,6 +40,7 @@ import {
 } from "../jones/hostService/releasePolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import {
+  compareExactServiceVersions,
   isExactServiceVersion,
   parseServiceState,
   SERVICE_LAUNCHER_CONTEXT_ENV,
@@ -177,6 +182,8 @@ const isTransientDownloadFailure = (
   if (error._tag === "TimeoutError") return true;
   // Body bytes are read raw, so a DecodeError is a body that failed after the host answered.
   if (error.reason._tag === "DecodeError") return true;
+  // DNS and connection failures carry no response, and often clear within seconds.
+  if (error.reason._tag === "TransportError") return true;
   const status = error.response?.status;
   return status !== undefined && (status >= 500 || status === 429 || status === 408);
 };
@@ -631,6 +638,16 @@ const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(
     if (input.requirePublishedRelease === true) yield* input.requirePublished;
     input.onProgress?.({ stage: "cached" });
     yield* input.validate(paths);
+    // A cached runtime can be older than the prune grace period. Renew it under the install
+    // lock so a queued prune cannot remove it before the launcher records the handoff.
+    const now = DateTime.toDateUtc(yield* DateTime.now);
+    yield* fs
+      .utimes(paths.sentinelPath, now, now)
+      .pipe(
+        Effect.mapError(
+          (cause) => new PinnedRuntimeInstallError({ step: "reserving the cached runtime", cause }),
+        ),
+      );
     return paths;
   }
   yield* input.requireInstall;
@@ -1079,8 +1096,18 @@ export function isVersionExecutable(
   candidate: string,
 ): boolean {
   const relative = path.relative(versionsDir, path.resolve(candidate));
-  // On another Windows drive, relative() returns the absolute path, like `D:\t3.exe`.
-  return !path.isAbsolute(relative) && /^(?!\.\.)[^\\/]+[\\/]t3(?:\.exe)?$/i.test(relative);
+  // On another Windows drive, relative() returns the absolute path, like `D:\t3.exe`. Split on
+  // the host separator only: on POSIX a backslash is part of a filename.
+  const [version, executable, ...rest] = relative.split(path.sep);
+  return (
+    !path.isAbsolute(relative) &&
+    rest.length === 0 &&
+    !!version &&
+    !version.startsWith("..") &&
+    !version.includes("\\") &&
+    executable !== undefined &&
+    /^t3(?:\.exe)?$/i.test(executable)
+  );
 }
 
 /** The executable a `t3.cmd` shim written by the install script or `t3 update` runs. */
@@ -1330,6 +1357,7 @@ const runningExecutables = Effect.fn("cloud.pinned_runtime.running_executables")
 const selectUnusedRuntimes = Effect.fn("cloud.pinned_runtime.select_unused")(function* (input: {
   readonly baseDir: string;
   readonly keep: ReadonlyArray<string>;
+  readonly preserveUpdateFor?: string;
   readonly references: ReadonlyArray<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;
@@ -1346,6 +1374,8 @@ const selectUnusedRuntimes = Effect.fn("cloud.pinned_runtime.select_unused")(fun
   const settledBefore =
     (yield* Clock.currentTimeMillis) - Duration.toMillis(PINNED_RUNTIME_PRUNE_GRACE);
   const completed: Array<string> = [];
+  // A staged update has no launcher record until the user requests installation.
+  let newest = input.preserveUpdateFor;
   for (const version of entries) {
     if (version.startsWith(PINNED_RUNTIME_STAGING_PREFIX)) {
       // A crashed or interrupted install leaves its staging directory behind.
@@ -1370,15 +1400,22 @@ const selectUnusedRuntimes = Effect.fn("cloud.pinned_runtime.select_unused")(fun
       !isLink &&
       Option.isSome(sentinel) &&
       sentinel.value.trim() === version &&
-      completedAt !== undefined &&
-      completedAt < settledBefore
+      completedAt !== undefined
     ) {
-      completed.push(version);
+      if (completedAt < settledBefore) completed.push(version);
+      if (
+        newest !== undefined &&
+        cliReleaseChannelOf(version) === cliReleaseChannelOf(newest) &&
+        compareExactServiceVersions(version, newest) > 0
+      ) {
+        newest = version;
+      }
     }
   }
   if (completed.length === 0) return pruned;
 
   const keep = new Set(input.keep);
+  if (newest !== undefined) keep.add(newest);
   const stateText = yield* fs
     .readFileString(path.join(input.baseDir, PINNED_RUNTIME_DIR, SERVICE_STATE_FILE))
     .pipe(
@@ -1505,6 +1542,7 @@ const hasJonesRuntimeState = Effect.fn("cloud.pinned_runtime.has_jones_state")(f
 export const prunePinnedRuntimes = Effect.fn("cloud.pinned_runtime.prune")(function* (input: {
   readonly baseDir: string;
   readonly keep: ReadonlyArray<string>;
+  readonly preserveUpdateFor?: string;
   readonly references?: ReadonlyArray<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;

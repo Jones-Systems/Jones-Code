@@ -1,7 +1,7 @@
-import { ProviderRuntimeBinding } from "@t3tools/contracts";
+import { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import type {
   CapturedRuntimeRetirement,
-  ProviderAdapterV2Error,
+  ProviderAdapterError,
   RuntimeRetirementReceipt,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
@@ -21,7 +21,7 @@ export function makeProviderRecoveryRetirements() {
   return {
     retain: (
       binding: ProviderRuntimeBinding,
-      cleanup: Effect.Effect<void, ProviderAdapterV2Error>,
+      cleanup: Effect.Effect<void, ProviderAdapterError>,
     ): CapturedRuntimeRetirement => {
       const existing = find(binding);
       if (existing !== undefined) return existing.handle;

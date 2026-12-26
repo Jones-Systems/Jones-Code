@@ -20,17 +20,13 @@ import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
 } from "@t3tools/shared/composerContextClipboard";
 import { threadContextRecord, threadContextReference } from "../../lib/composerContextRecords";
-import { formatInlineContextReference } from "../../lib/composerContextReferences";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   NO_QUESTION_ATTACHMENT_CAPABILITIES,
   type QuestionAnswerAttachmentCapabilities,
 } from "./questionAnswerCard";
-import {
-  EnvironmentId,
-  RuntimeRequestId,
-  ThreadId,
-  type UserInputQuestion,
-} from "@t3tools/contracts";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
 import { useEffect, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";

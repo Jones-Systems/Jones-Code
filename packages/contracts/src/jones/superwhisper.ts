@@ -9,6 +9,7 @@ export const DESKTOP_SUPERWHISPER_CHANNELS = {
   listPendingDeliveries: "desktop:superwhisper:list-pending-deliveries",
   acknowledgeDelivery: "desktop:superwhisper:acknowledge-delivery",
   setRootOverride: "desktop:superwhisper:set-root-override",
+  detectRecording: "desktop:superwhisper:detect-recording",
   event: "desktop:superwhisper:event",
 } as const;
 
@@ -20,6 +21,9 @@ export type SuperwhisperDeliveryId = typeof SuperwhisperDeliveryIdSchema.Type;
 
 export const SuperwhisperModeProfileSchema = Schema.Literals(["auto", "formatted", "raw"]);
 export type SuperwhisperModeProfile = typeof SuperwhisperModeProfileSchema.Type;
+
+// Some providers use the whole question text as its id, so these are compared exactly, never trimmed.
+const RequestScopedId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 
 export const SuperwhisperTargetSchema = Schema.Union([
   Schema.Struct({
@@ -34,13 +38,38 @@ export const SuperwhisperTargetSchema = Schema.Union([
     threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
     label: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
   }),
+  // Send this kind only to a desktop that reports `questionTargets`; an older one rejects it.
+  Schema.Struct({
+    kind: Schema.Literal("question"),
+    environmentId: EnvironmentId,
+    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    requestId: RequestScopedId,
+    /** The question the capture started on. Later ones are the client's marks. */
+    questionId: RequestScopedId,
+    label: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
+  }),
 ]);
 export type SuperwhisperTarget = typeof SuperwhisperTargetSchema.Type;
+export type SuperwhisperQuestionTarget = Extract<SuperwhisperTarget, { kind: "question" }>;
 
+/** One capture per key. A question capture belongs to its whole request, not to one question. */
 export function getSuperwhisperTargetKey(target: SuperwhisperTarget): string {
-  return target.kind === "draft"
-    ? `draft:${target.draftId}`
-    : `thread:${target.environmentId}:${target.threadId}`;
+  switch (target.kind) {
+    case "draft":
+      return `draft:${target.draftId}`;
+    case "thread":
+      return `thread:${target.environmentId}:${target.threadId}`;
+    case "question":
+      return `question:${JSON.stringify([target.environmentId, target.threadId, target.requestId])}`;
+  }
+}
+
+/** Whether a key from `getSuperwhisperTargetKey` is for the message box or a question of its thread. */
+export function isSuperwhisperKeyInThread(key: string, target: SuperwhisperTarget): boolean {
+  if (target.kind === "draft") return key === getSuperwhisperTargetKey(target);
+  const { environmentId, threadId } = target;
+  const questions = `question:${JSON.stringify([environmentId, threadId]).slice(0, -1)},`;
+  return key === `thread:${environmentId}:${threadId}` || key.startsWith(questions);
 }
 
 export const SuperwhisperArmStateSchema = Schema.Literals([
@@ -83,6 +112,7 @@ export const SuperwhisperArmStatusSchema = Schema.Struct({
   modeName: Schema.NullOr(Schema.String),
   languageModelName: Schema.NullOr(Schema.String),
   deliveryId: Schema.NullOr(SuperwhisperDeliveryIdSchema),
+  /** Why it ended, or on an `armed` update what the owner should know while it waits. */
   reason: Schema.NullOr(Schema.String),
 });
 export type SuperwhisperArmStatus = typeof SuperwhisperArmStatusSchema.Type;
@@ -91,6 +121,8 @@ export const SuperwhisperStatusSchema = Schema.Struct({
   supported: Schema.Boolean,
   root: SuperwhisperRootResolutionSchema,
   activeArms: Schema.Array(SuperwhisperArmStatusSchema),
+  /** Absent on a desktop that cannot capture for a question. */
+  questionTargets: Schema.optional(Schema.Boolean),
 });
 export type SuperwhisperStatus = typeof SuperwhisperStatusSchema.Type;
 
@@ -128,6 +160,42 @@ export const SuperwhisperSetRootOverrideRequestSchema = Schema.Struct({
 export type SuperwhisperSetRootOverrideRequest =
   typeof SuperwhisperSetRootOverrideRequestSchema.Type;
 
+export const SuperwhisperRecordingCheckSchema = Schema.Struct({
+  /**
+   * A recording is running or being transcribed. Another capture may already hold it or wait for
+   * it; a new capture then gets the next recording.
+   */
+  available: Schema.Boolean,
+  /**
+   * It has stopped, and only its formatted text is missing. Superwhisper shows that 2 to 5 s after
+   * the stop, so false can also mean that it is not known yet. Without AI formatting it is never
+   * true: the recording is then finished. Absent on older desktops.
+   */
+  stopped: Schema.optional(Schema.Boolean),
+  /** An earlier capture has it or gets it first. Absent on older desktops. */
+  taken: Schema.optional(Schema.Boolean),
+});
+export type SuperwhisperRecordingCheck = typeof SuperwhisperRecordingCheckSchema.Type;
+
+export const SUPERWHISPER_TIMELINE_MAX_SEGMENTS = 10_000;
+export const SUPERWHISPER_TIMELINE_MAX_SEGMENT_CHARS = 256;
+
+const TimelineMs = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** The raw words in spoken order, timed from the start of the recording. */
+export const SuperwhisperTimelineSchema = Schema.Struct({
+  /** Estimated wall-clock start of the recording, in epoch milliseconds. */
+  recordingStartedAtMs: TimelineMs,
+  segments: Schema.Array(
+    Schema.Struct({
+      text: Schema.String.check(Schema.isMaxLength(SUPERWHISPER_TIMELINE_MAX_SEGMENT_CHARS)),
+      startMs: TimelineMs,
+      endMs: TimelineMs,
+    }),
+  ).check(Schema.isMaxLength(SUPERWHISPER_TIMELINE_MAX_SEGMENTS)),
+});
+export type SuperwhisperTimeline = typeof SuperwhisperTimelineSchema.Type;
+
 export const SuperwhisperDeliveryPayloadSchema = Schema.Struct({
   armId: SuperwhisperArmIdSchema,
   deliveryId: SuperwhisperDeliveryIdSchema,
@@ -139,6 +207,10 @@ export const SuperwhisperDeliveryPayloadSchema = Schema.Struct({
   modeName: Schema.NullOr(Schema.String),
   languageModelName: Schema.NullOr(Schema.String),
   durationMs: Schema.NullOr(Schema.Number),
+  /** Absent or null when the recording's word timing is missing or cannot be trusted. */
+  timeline: Schema.optional(Schema.NullOr(SuperwhisperTimelineSchema)),
+  /** Wall-clock end of the audio, in epoch milliseconds. */
+  recordingEndedAtMs: Schema.optional(Schema.NullOr(Schema.Finite)),
 });
 export type SuperwhisperDeliveryPayload = typeof SuperwhisperDeliveryPayloadSchema.Type;
 
@@ -170,5 +242,7 @@ export interface DesktopSuperwhisperBridge {
   readonly setRootOverride: (
     input: SuperwhisperSetRootOverrideRequest,
   ) => Promise<SuperwhisperRootResolution>;
+  /** Absent on desktop versions that cannot report a recording before it is captured. */
+  readonly detectRecording?: () => Promise<SuperwhisperRecordingCheck>;
   readonly onEvent: (listener: (event: SuperwhisperEvent) => void) => () => void;
 }

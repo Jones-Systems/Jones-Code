@@ -1,17 +1,15 @@
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { CreateThreadInput } from "@t3tools/client-runtime/operations";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  AuthOrchestrationOperateScope,
-  CommandId,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
   DispatcherSlotError,
-  ThreadId,
   type DispatcherBindInput,
   type DispatcherRotateInput,
-  type EnvironmentId,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/dispatcher";
+import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import { editDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react-native";
@@ -159,10 +157,6 @@ export function useDispatcherSelection(
 
   const begin = (environmentId: EnvironmentId, prepare: (host: DispatcherHost) => Selection) =>
     run(async () => {
-      if (pending.current) {
-        setError(gt`Retry the pending dispatcher change first.`);
-        return;
-      }
       const host = hosts.find((candidate) => candidate.environmentId === environmentId);
       const blocker = dispatcherSelectionBlocker(host);
       if (blocker === "subscription_failed") {
@@ -203,7 +197,11 @@ export function useDispatcherSelection(
             }
           : { kind: "save", environmentId: ref.environmentId, ref, legacy: true },
       ),
-    create: (project: EnvironmentProject, settings: NewDispatcherSettings) =>
+    create: (
+      project: EnvironmentProject,
+      settings: NewDispatcherSettings,
+      hostChoosesModel: boolean,
+    ) =>
       begin(project.environmentId, (host) => {
         const metadata = makeTurnCommandMetadata();
         if (host.slot)
@@ -212,7 +210,7 @@ export function useDispatcherSelection(
             environmentId: project.environmentId,
             input: {
               projectId: project.id,
-              modelSelection: settings.modelSelection,
+              ...(hostChoosesModel ? {} : { modelSelection: settings.modelSelection }),
               expectedRevision: host.slot.revision,
               clientRequestId: metadata.commandId,
             },

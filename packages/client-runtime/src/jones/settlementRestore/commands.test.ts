@@ -1,13 +1,11 @@
 import { beforeEach, vi } from "vite-plus/test";
 import { describe, expect, it } from "@effect/vitest";
+import { CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  EnvironmentId,
-  ORCHESTRATION_V2_WS_METHODS,
   SETTLEMENT_RESTORE_CAPABILITY,
-  ThreadId,
   type SettlementRestoreInspectQuery,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementRestore";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 

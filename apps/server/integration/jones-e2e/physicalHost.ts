@@ -446,10 +446,10 @@ async function qualifyingRun(
         const sent = await send();
         NodeAssert.equal(sent.isError, false);
         const Schema = await import("effect/Schema");
+        const { OrchestratorMcpThreadSendResult } =
+          await import("@t3tools/contracts/orchestratorMcp");
 
-        const decode = Schema.decodeUnknownEffect(
-          runtime.contracts.OrchestratorMcpThreadSendResult,
-        );
+        const decode = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendResult);
         const decoded = await a.run(decode(sent.structuredContent));
         const committed = domain(await remote.call("snapshot"));
         const messages = rows(committed, "orchestration_v2_projection_messages").filter(

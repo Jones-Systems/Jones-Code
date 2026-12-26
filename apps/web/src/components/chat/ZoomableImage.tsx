@@ -1,4 +1,9 @@
-import { clampImageZoom, imageFit, type ImageView } from "~/jones/filePreview/imageView";
+import {
+  clampImageZoom,
+  imageFit,
+  shouldResetImageZoom,
+  type ImageView,
+} from "~/jones/filePreview/imageView";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { observeResize } from "~/lib/observeResize";
@@ -18,33 +23,38 @@ import {
   windowControlsOverlayHeight,
 } from "../../lib/windowControlsOverlay";
 
+import { useOwnerWindow } from "~/lib/ownerWindow";
+import { cn } from "~/lib/utils";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { useGT } from "gt-react";
 import { cancelDetachedImage } from "../media/cancelDetachedImage";
+import { isPressMove } from "~/lib/pressPointer";
 
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 8;
 
 // Subtract the caption strip, matching dialog CSS's --native-titlebar-height.
-function readViewerSize() {
-  return { width: window.innerWidth, height: window.innerHeight - windowControlsOverlayHeight() };
+function readViewerSize(view: Window) {
+  return { width: view.innerWidth, height: view.innerHeight - windowControlsOverlayHeight(view) };
 }
 
-let viewerSize: ReturnType<typeof readViewerSize> | null = null;
+const viewerSizes = new WeakMap<Window, ReturnType<typeof readViewerSize>>();
 
 // Cached so an unchanged size keeps its identity: a new one resets the zoom.
-function getViewerSize() {
-  const next = readViewerSize();
-  if (next.width !== viewerSize?.width || next.height !== viewerSize.height) viewerSize = next;
-  return viewerSize;
+function getViewerSize(view: Window) {
+  const next = readViewerSize(view);
+  const viewerSize = viewerSizes.get(view);
+  if (next.width === viewerSize?.width && next.height === viewerSize.height) return viewerSize;
+  viewerSizes.set(view, next);
+  return next;
 }
 
-function subscribeViewerSize(onChange: () => void) {
-  window.addEventListener("resize", onChange);
+function subscribeViewerSize(view: Window, onChange: () => void) {
+  view.addEventListener("resize", onChange);
   // Fullscreen caption-strip changes may not emit resize.
-  const stopOverlayListener = onWindowControlsOverlayGeometryChange(onChange);
+  const stopOverlayListener = onWindowControlsOverlayGeometryChange(onChange, view);
   return () => {
-    window.removeEventListener("resize", onChange);
+    view.removeEventListener("resize", onChange);
     stopOverlayListener();
   };
 }
@@ -92,9 +102,16 @@ export function ZoomableImage({
   const viewportRef = useRef<HTMLDivElement>(null);
   const [mounted, setMounted] = useState(false);
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
-  const viewerSize = useSyncExternalStore(subscribeViewerSize, getViewerSize);
+  // A popped-out thread's image fits that window, not the main one.
+  const view = useOwnerWindow();
+  const viewerSize = useSyncExternalStore(
+    (onChange) => subscribeViewerSize(view, onChange),
+    () => getViewerSize(view),
+  );
   const [panelSize, setPanelSize] = useState({ width: 0, height: 0 });
-  const [zoom, setZoom] = useState(1);
+  const [zoomState, setZoom] = useState(1);
+  // A drawing overlay sits in the fitted image's pixel space, so zoom stays off under it.
+  const zoom = overlay ? 1 : zoomState;
   const [percentInput, setPercentInput] = useState("100");
   const [zoomSize, setZoomSize] = useState({ viewerSize, panelSize, layout });
   if (
@@ -102,12 +119,16 @@ export function ZoomableImage({
     zoomSize.panelSize !== panelSize ||
     zoomSize.layout !== layout
   ) {
-    setZoomSize({ viewerSize, panelSize, layout });
-    setZoom(1);
-    setPercentInput("100");
+    const nextZoomSize = { viewerSize, panelSize, layout };
+    setZoomSize(nextZoomSize);
+    if (shouldResetImageZoom(zoomSize, nextZoomSize)) {
+      setZoom(1);
+      setPercentInput("100");
+    }
   }
   const dragRef = useRef<{
     pointerId: number;
+    pointerType: string;
     x: number;
     y: number;
     left: number;
@@ -134,7 +155,7 @@ export function ZoomableImage({
     const viewport = viewportRef.current;
     const previous = zoom;
     const clamped = clampImageZoom(next, fit);
-    if (!viewport || previous === clamped) return;
+    if (!viewport || overlay || previous === clamped) return;
     const bounds = viewport.getBoundingClientRect();
     const x = point ? point.x - bounds.left : viewport.clientWidth / 2;
     const y = point ? point.y - bounds.top : viewport.clientHeight / 2;
@@ -252,11 +273,13 @@ export function ZoomableImage({
 
   const content = (
     <div
-      className={
+      className={cn(
         layout === "panel"
           ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-          : "min-w-0 max-w-[var(--media-width)]"
-      }
+          : "min-w-0 max-w-[var(--media-width)]",
+        // The drawing overlay is positioned over the fitted image.
+        overlay && "relative",
+      )}
       style={layout === "panel" ? undefined : { marginTop: toolbarOffset }}
     >
       {layout === "panel" && controls && (
@@ -368,6 +391,7 @@ export function ZoomableImage({
               return;
             dragRef.current = {
               pointerId: event.pointerId,
+              pointerType: event.pointerType,
               x: event.clientX,
               y: event.clientY,
               left: viewport.scrollLeft,
@@ -377,7 +401,7 @@ export function ZoomableImage({
           }}
           onPointerMove={(event) => {
             const drag = dragRef.current;
-            if (!drag || drag.pointerId !== event.pointerId) return;
+            if (!drag || !isPressMove(drag, event)) return;
             if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > 4) {
               suppressClickRef.current = true;
               setDragging(true);

@@ -1,7 +1,7 @@
 import type {
   WorkspaceRetirementPreserve,
   WorkspaceRetirementRecoverability,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/workspaceRetirement";
 import type { PreservePlan, Recoverability } from "./Recoverability.ts";
 import type { RetirementPreserve } from "./Receipts.ts";
 

@@ -1,4 +1,4 @@
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 /**
  * Stream publications otherwise rebuild an aggregate once per changed member.

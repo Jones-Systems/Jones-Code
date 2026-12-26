@@ -7,7 +7,8 @@ import type {
   DevicePlatform,
   DevicePlatformAvailability,
   DeviceSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/device";
+import type { DeviceBootWaitingError } from "@t3tools/contracts/jones/deviceBootWaiting";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -131,7 +132,10 @@ export interface DeviceOperations {
   readonly boot: (
     device: HostDevice,
     context?: DeviceOpenContext,
-  ) => Effect.Effect<string, DeviceOperationError | DeviceBootError | DeviceHostUnavailableError>;
+  ) => Effect.Effect<
+    string,
+    DeviceOperationError | DeviceBootError | DeviceBootWaitingError | DeviceHostUnavailableError
+  >;
   /** Prepares the stream of a device that is already booted. */
   readonly attach: (device: HostDevice) => Effect.Effect<void, DeviceOperationError>;
   readonly shutdown: (device: {

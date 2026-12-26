@@ -5,18 +5,20 @@ import {
   CommandId,
   EventId,
   RunAttemptId,
-  type OrchestrationV2Run,
-  type OrchestrationV2StoredEvent,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ThreadId,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2Notification,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2StoredEvent,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2Notification,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -31,12 +33,17 @@ import * as Semaphore from "effect/Semaphore";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import { LiveStreamBufferError } from "./LiveStreamBudget.ts";
-import { EventSinkStreamError } from "./EventSink.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
@@ -108,9 +115,16 @@ const makeGuard = Effect.fnUntraced(function* (completed?: Deferred.Deferred<voi
   };
 });
 
+const noEvents = { sequence: 0, storedEvents: [] };
+const layerNoRestarts = Layer.mock(EffectOutbox.EffectOutboxV2)({
+  awaitRestartContinuations: () => Effect.void,
+});
+
 function layerTest(input: {
   readonly dispatched: Queue.Queue<unknown>;
-  readonly getThreadRecords: () => Effect.Effect<OrchestrationV2ThreadProjection>;
+  readonly getThreadRecords: (
+    ...args: ReadonlyArray<unknown>
+  ) => Effect.Effect<OrchestrationV2ThreadProjection>;
   readonly beforeDispatch?: (threadId: ThreadId) => Effect.Effect<void>;
 }) {
   const layerThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -119,11 +133,16 @@ function layerTest(input: {
       (
         ("threadId" in command ? input.beforeDispatch?.(command.threadId) : undefined) ??
         Effect.void
-      ).pipe(Effect.andThen(Queue.offer(input.dispatched, command)), Effect.as({} as never)),
+      ).pipe(Effect.andThen(Queue.offer(input.dispatched, command)), Effect.as(noEvents)),
   });
   const layerWorker = ProviderContinuationService.layer.pipe(
     Layer.provide(
-      Layer.mergeAll(layerIdAllocatorWithRandom, ProviderContinuationRequests.layer, layerThreads),
+      Layer.mergeAll(
+        layerIdAllocatorWithRandom,
+        ProviderContinuationRequests.layer,
+        layerNoRestarts,
+        layerThreads,
+      ),
     ),
   );
   return Layer.merge(ProviderContinuationRequests.layer, layerWorker);
@@ -168,7 +187,7 @@ describe("ProviderContinuationService", () => {
           },
         });
         const overflow = new Orchestrator.OrchestratorDomainEventStreamError({
-          cause: new EventSinkStreamError({
+          cause: new EventSink.EventSinkStreamError({
             cause: new LiveStreamBufferError({ message: "budget exceeded" }),
           }),
         });
@@ -223,6 +242,7 @@ describe("ProviderContinuationService", () => {
   it.effect("recovers a proved undelivered steer using the same delivery identity", () =>
     Effect.gen(function* () {
       const dispatched = yield* Queue.unbounded<unknown>();
+      const reads: Array<ReadonlyArray<unknown>> = [];
       const original = delegatedProjection();
       const interruptedRunId = RunId.make("interrupted-mailbox-run");
       const recovered = {
@@ -267,9 +287,26 @@ describe("ProviderContinuationService", () => {
         assert.equal(command.steerFollowUpOfRunId, interruptedRunId);
         assert.equal(command.delegatedCompletion.generation, 1);
         assert.equal(command.delegatedCompletion.taskIds.length, 2);
+        // Jones: upstream bounds this read to the delivery's runs; the store test covers
+        // the rows it returns.
+        assert.deepInclude(reads[0]?.[2], {
+          messageIds: [delegatedMessageId],
+          mailboxDelivery: {
+            parentRunId,
+            generation: 1,
+            messageId: delegatedMessageId,
+            steerRecovery: { type: "redeliver", effectId: "effect:initial-wake" },
+          },
+        });
       }).pipe(
         Effect.provide(
-          layerTest({ dispatched, getThreadRecords: () => Effect.succeed(recovered) }),
+          layerTest({
+            dispatched,
+            getThreadRecords: (...args) => {
+              reads.push(args);
+              return Effect.succeed(recovered);
+            },
+          }),
         ),
         Effect.scoped,
       );
@@ -399,6 +436,7 @@ describe("ProviderContinuationService", () => {
             Layer.mergeAll(
               layerIdAllocatorWithRandom,
               ProviderContinuationRequests.layer,
+              layerNoRestarts,
               layerThreads,
             ),
           ),
@@ -468,6 +506,7 @@ describe("ProviderContinuationService", () => {
             Layer.mergeAll(
               layerIdAllocatorWithRandom,
               ProviderContinuationRequests.layer,
+              layerNoRestarts,
               layerThreads,
             ),
           ),
@@ -610,7 +649,10 @@ describe("ProviderContinuationService", () => {
           const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
           yield* requests.offer({ ...request(), threadId: blockedChildId });
           yield* requests.offer(request());
-          yield* TestClock.adjust("10 minutes");
+          yield* TestClock.adjust("1 minute");
+          // A tool that waits for this wake's run must not be let go before the run is stored.
+          assert.isDefined(requests.settled!(blockedChildId));
+          yield* TestClock.adjust("9 minutes");
           yield* Queue.take(dispatched);
           yield* Queue.take(dispatched);
           assert.equal(dispatchedAt.get(blockedChildId), 10 * 60 * 1000);
@@ -635,5 +677,109 @@ describe("ProviderContinuationService", () => {
         );
       });
     },
+  );
+});
+
+describe("ProviderContinuationService with the replay runtime", () => {
+  const driver = ProviderDriverKind.make("codex");
+  const instanceId = ProviderInstanceId.make("codex");
+  const threadId = ThreadId.make("thread:provider-continuation");
+  const providerThreadId = ProviderThreadId.make("provider-thread:continuation");
+  const idleAdapter: ProviderAdapter.ProviderAdapter["Service"] = {
+    instanceId,
+    driver,
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+    openSession: () =>
+      Effect.die("ProviderContinuationService tests do not run provider sessions."),
+  };
+  const harnessLayer = (name: string) =>
+    ProviderReplayHarness.layerWithRegistryAndServices(
+      { name },
+      ProviderAdapterRegistry.layerSingle(idleAdapter),
+      { runEffectWorker: false, runContinuationWorker: true },
+    );
+  const createThread = (tid: ThreadId) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${tid}`),
+        threadId: tid,
+        projectId: ProjectId.make("project:provider-continuation"),
+        title: tid,
+        modelSelection: { instanceId, model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+    });
+  const awaitEvent = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      return yield* orchestrator.streamDomainEvents.pipe(
+        Stream.filter(predicate),
+        Stream.take(1),
+        Stream.runHead,
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    });
+
+  it.effect(
+    "holds a waking agent's tools until a run starts, also one queued before its wake",
+    () =>
+      Effect.gen(function* () {
+        yield* createThread(threadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        const send = (name: string, type: "start_immediately" | "queue_after_active") =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`dispatch:${name}`),
+            threadId,
+            messageId: MessageId.make(`message:${name}`),
+            text: name,
+            attachments: [],
+            dispatchMode: { type },
+            createdBy: "user",
+            creationSource: "web",
+          });
+        yield* send("closing", "start_immediately");
+        yield* send("queued", "queue_after_active");
+        yield* TestClock.adjust("1 second");
+        const closing = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        const wakeQueued = yield* awaitEvent(
+          (event) => event.type === "run.created" && event.payload.ordinal === 3,
+        );
+        yield* requests.offer({ threadId, providerThreadId, driver, detail: null });
+        yield* Fiber.join(wakeQueued);
+
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("evt:closing-run"),
+              type: "run.updated",
+              threadId,
+              runId: closing.id,
+              occurredAt: now,
+              payload: { ...closing, status: "completed", startedAt: now, completedAt: now },
+            },
+          ],
+        });
+        const statuses = orchestrator
+          .getThreadProjection(threadId)
+          .pipe(Effect.map(({ runs }) => runs.map((run) => run.status)));
+        while (true) {
+          const nextRun = requests.settled!(threadId)!;
+          if ((yield* statuses)[1] !== "queued") break;
+          yield* nextRun;
+        }
+        assert.deepEqual(yield* statuses, ["completed", "starting", "queued"]);
+      }).pipe(Effect.provide(harnessLayer("continuation-queued-wake")), Effect.scoped),
   );
 });

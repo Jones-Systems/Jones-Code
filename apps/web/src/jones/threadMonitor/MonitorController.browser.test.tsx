@@ -1,8 +1,13 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { CommandId, EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
-import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
-import type { MonitorEnvironmentInput } from "@t3tools/client-runtime/jones/thread-monitor";
-import { buildMonitorCohort, monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  ProviderSessionId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   DESKTOP_THREAD_MONITOR_PROTOCOL,
   THREAD_MONITOR_LIMITS,
@@ -12,7 +17,10 @@ import {
   type ThreadMonitorPublisherFrame,
   type ThreadMonitorViewChunk,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
-import { AsyncResult } from "effect/reactivity";
+import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
+import type { MonitorEnvironmentInput } from "@t3tools/client-runtime/jones/thread-monitor";
+import { buildMonitorCohort, monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -22,6 +30,11 @@ import type { AppRouter } from "../../router";
 
 const ports = vi.hoisted(() => ({
   inputs: [] as ReadonlyArray<MonitorEnvironmentInput>,
+  detail: null as {
+    status: "empty" | "loading" | "live" | "ready" | "error";
+    data: Option.Option<unknown>;
+    error: Option.Option<unknown>;
+  } | null,
   run: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   listeners: new Set<() => void>(),
 }));
@@ -29,7 +42,7 @@ vi.mock("../../rpc/atomRegistry", () => ({
   appAtomRegistry: {
     get: (atom: unknown) =>
       atom === "detail"
-        ? { status: "empty", data: Option.none(), error: Option.none() }
+        ? (ports.detail ?? { status: "empty", data: Option.none(), error: Option.none() })
         : ports.inputs,
     mount: () => () => undefined,
     subscribe: (_atom: unknown, listener: () => void) => {
@@ -735,5 +748,112 @@ describe("authenticated publisher replay into recreated peers", () => {
     expect(
       frames.filter((f) => f.type === "actionResult").every((f) => !("restoreIdentity" in f)),
     ).toBe(true);
+  });
+
+  it("coalesces streaming-only detail IPC frames, skips unchanged projections, and flushes status transitions immediately", async () => {
+    using _timers = fakeTimers();
+    const baseProjection = makeThreadProjectionFixture();
+    const shell = {
+      ...makeThreadFixture().source,
+      id: baseProjection.thread.id,
+      status: "running" as const,
+    };
+    registerInput("detail-coalesce", shell);
+    const detailFrames: Array<Extract<ThreadMonitorPublisherFrame, { type: "detail" }>> = [];
+    const { threadMonitor, views, intent } = nativeMonitor(true, (frame) => {
+      if (frame.type === "detail") detailFrames.push(frame);
+    });
+    using _bridge = stubGlobal("desktopBridge", { threadMonitor });
+
+    const makePendingRequest = (id: string, kind: "user_input" | "command") => ({
+      id: RuntimeRequestId.make(id),
+      kind,
+      nodeId: NodeId.make("node-coalesce"),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      status: "pending" as const,
+      responseCapability: {
+        type: "live" as const,
+        providerSessionId: ProviderSessionId.make("session-coalesce"),
+      },
+      createdAt: baseProjection.thread.createdAt,
+      resolvedAt: null,
+    });
+    const headRequest = makePendingRequest("req-head", "command");
+    const nonHeadRequest = makePendingRequest("req-tail", "user_input");
+
+    const setDetailProjection = (
+      messageText: string,
+      status: "live" | "loading" = "live",
+      runtimeRequests: ReadonlyArray<ReturnType<typeof makePendingRequest>> = [headRequest],
+    ) => {
+      const createdAt = baseProjection.thread.createdAt;
+      ports.detail = {
+        status,
+        data: Option.some({
+          ...baseProjection,
+          runtimeRequests,
+          messages: [
+            {
+              id: MessageId.make("msg-stream"),
+              threadId: baseProjection.thread.id,
+              runId: null,
+              nodeId: null,
+              createdBy: "agent" as const,
+              creationSource: "provider" as const,
+              role: "assistant" as const,
+              text: messageText,
+              attachments: [],
+              streaming: true,
+              createdAt,
+              updatedAt: createdAt,
+            },
+          ],
+        }),
+        error: Option.none(),
+      };
+      for (const listener of ports.listeners) listener();
+    };
+
+    try {
+      setDetailProjection("token 1");
+      await using _publisher = await renderPublisher();
+      await flush();
+      const row = views[0]!.upserts[0]!;
+      intent({ ...refOf(row), type: "selectDetail", selectionId: "sel-coalesce" });
+      // Selection publishes detail immediately without waiting for the coalesce window.
+      await flush(0);
+      expect(detailFrames).toHaveLength(1);
+      expect(detailFrames[0]?.detail.entries[0]?.text).toBe("token 1");
+
+      // Burst of streaming-only token updates coalesces into a single trailing IPC frame.
+      setDetailProjection("token 1 2");
+      setDetailProjection("token 1 2 3");
+      setDetailProjection("token 1 2 3 4");
+      await flush(30);
+      expect(detailFrames).toHaveLength(1);
+      await flush(60);
+      expect(detailFrames).toHaveLength(2);
+      expect(detailFrames[1]?.detail.entries[0]?.text).toBe("token 1 2 3 4");
+
+      // Re-emitting an identical projected detail skips IPC entirely.
+      setDetailProjection("token 1 2 3 4");
+      await flush(150);
+      expect(detailFrames).toHaveLength(2);
+
+      // Concurrent non-head pending decision ID change alongside streaming text flushes immediately.
+      setDetailProjection("token 1 2 3 4 5", "live", [headRequest, nonHeadRequest]);
+      await flush(0);
+      expect(detailFrames).toHaveLength(3);
+      expect(detailFrames[2]?.detail.entries[0]?.text).toBe("token 1 2 3 4 5");
+
+      // Detail availability/status transition flushes immediately without waiting 75ms.
+      setDetailProjection("final answer", "loading", [headRequest, nonHeadRequest]);
+      await flush(0);
+      expect(detailFrames).toHaveLength(4);
+      expect(detailFrames[3]?.detail.entries[0]?.text).toBe("final answer");
+    } finally {
+      ports.detail = null;
+    }
   });
 });

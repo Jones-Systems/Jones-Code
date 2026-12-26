@@ -1,8 +1,4 @@
 import {
-  previewHostUnavailableMessage,
-  type PreviewHostUnavailable,
-} from "@t3tools/client-runtime/jones/preview-companion/stream-unavailable";
-import {
   createPreviewFramePainter,
   createPreviewStreamClient,
   previewStreamControlLabel,
@@ -19,11 +15,8 @@ import {
   type PreviewStreamViewport,
   previewStreamHostSetupMessage,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
-import type {
-  EnvironmentId,
-  PreviewStreamHostSetup,
-  PreviewViewportSetting,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PreviewStreamHostSetup, PreviewViewportSetting } from "@t3tools/contracts/preview";
 import {
   type ClipboardEvent,
   type FormEvent,
@@ -38,7 +31,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { type M, getMessages, msg, T, useGT, useMessages } from "gt-react";
 
 import { AgentCursorMark } from "~/components/preview/AgentBrowserCursor";
 import { CommandBlock } from "~/components/CommandBlock";
@@ -49,7 +42,6 @@ import { toastManager } from "~/components/ui/toast";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useStableCallback } from "~/hooks/useStableCallback";
-import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/previewStream";
 import { observeResize } from "~/lib/observeResize";
@@ -101,12 +93,27 @@ interface PagePoint {
   readonly scale: number;
 }
 
+interface TakingPress {
+  readonly pointerId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly time: number;
+  released: boolean;
+  /** Whether the press also clicks the page once control arrives. */
+  click: boolean;
+  /** Whether the press took focus at once, as in a private tab. */
+  readonly focused: boolean;
+  /** What was typed since the press, to send after its click. */
+  readonly typing: PreviewStreamInput[];
+}
+
 interface TouchGesture {
   readonly pointerId: number;
   readonly startX: number;
   readonly startY: number;
   lastX: number;
   lastY: number;
+  readonly startedInPage: boolean;
   panning: boolean;
 }
 
@@ -163,6 +170,7 @@ const historyDeltaOf = (button: number): -1 | 1 | null =>
 
 /** Browsers may refuse a write that arrives after the key press; a toast button is a fresh gesture. */
 async function copyPageText(text: string) {
+  const m = await getMessages();
   try {
     await writeTextToClipboard(text);
   } catch {
@@ -180,7 +188,7 @@ async function copyPageText(text: string) {
   }
 }
 
-function offerDownload(download: PreviewStreamDownload) {
+function offerDownload(download: PreviewStreamDownload, m: M) {
   const id = toastManager.add({
     type: "info",
     title: m(msg`Downloaded ${{ fileName: download.fileName }}`),
@@ -211,6 +219,7 @@ export function ServerBrowserSurface(props: {
   readonly onPopup?: (tabId: string) => void;
   readonly className?: string;
   readonly pdfUrl?: string | null;
+  readonly privateSignIn?: boolean;
   readonly ref?: Ref<ServerBrowserHandle>;
 }) {
   const {
@@ -227,6 +236,7 @@ export function ServerBrowserSurface(props: {
     onPopup,
     className,
     pdfUrl = null,
+    privateSignIn = false,
     ref,
   } = props;
   const gt = useGT();
@@ -239,7 +249,8 @@ export function ServerBrowserSurface(props: {
   const sizeRef = useRef<{ width: number; height: number } | null>(null);
   const hasFrameRef = useRef(false);
   const controlRef = useRef<PreviewStreamControl | null>(null);
-  const [hostUnavailable, setHostUnavailable] = useState<PreviewHostUnavailable | null>(null);
+  // Jones: the press that asked for control; see `takeControlOnPress`.
+  const takingPressRef = useRef<TakingPress | null>(null);
   // Persists across reconnects so an open dialog keeps its draft only for the same instance.
   const dialogIdentityRef = useRef<DialogIdentity | null>(null);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
@@ -263,7 +274,7 @@ export function ServerBrowserSurface(props: {
           toastManager.add({
             type: "error",
             title: gt`Could not send the files to the page`,
-            description: thrownErrorMessage(cause, m) ?? undefined,
+            description: thrownErrorMessage(cause, resolve) ?? undefined,
           }),
       )
       .finally(() => setUploadingChooser((current) => (current === chooser ? null : current)));
@@ -297,6 +308,9 @@ export function ServerBrowserSurface(props: {
   const touchRef = useRef<TouchGesture | null>(null);
   const probeRef = useRef<TouchProbe | null>(null);
   const lastProbeRef = useRef<{ x: number; y: number; editable: boolean; at: number } | null>(null);
+  const downloadReady = useEffectEvent((download: PreviewStreamDownload) =>
+    offerDownload(download, resolve),
+  );
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
   const [framesStalled, setFramesStalled] = useState(false);
   const syncNoFrameTimer = useEffectEvent((paused: boolean) => {
@@ -333,6 +347,7 @@ export function ServerBrowserSurface(props: {
     lastMousePointRef.current = null;
     lastClickRef.current = null;
     touchRef.current = probeRef.current = lastProbeRef.current = null;
+    takingPressRef.current = null;
     pressedKeysRef.current.clear();
     keySentRef.current = false;
     if (inputRef.current) inputRef.current.value = INPUT_SENTINEL;
@@ -350,13 +365,15 @@ export function ServerBrowserSurface(props: {
     if (wheel) send(wheel);
   };
 
+  /** Typing never overtakes the press that takes control: it follows that click to the page. */
+  const sendTyping = (input: PreviewStreamInput) => {
+    if (takingPressRef.current) takingPressRef.current.typing.push(input);
+    else if (controlRef.current?.controller === "you") send(input);
+  };
+
   const releaseHeldKeys = () => {
-    if (controlRef.current?.controller !== "you" || pressedKeysRef.current.size === 0) {
-      pressedKeysRef.current.clear();
-      return;
-    }
     for (const { key, code, keyCode } of pressedKeysRef.current.values()) {
-      send({ type: "key", action: "up", key, code, keyCode, modifiers: 0 });
+      sendTyping({ type: "key", action: "up", key, code, keyCode, modifiers: 0 });
     }
     pressedKeysRef.current.clear();
   };
@@ -446,6 +463,26 @@ export function ServerBrowserSurface(props: {
     }
   });
 
+  /** Runs once the server has given control and the press has ended, in either order. */
+  const finishTakingPress = () => {
+    const press = takingPressRef.current;
+    if (!press || controlRef.current?.controller !== "you") return;
+    if (!press.released) return;
+    takingPressRef.current = null;
+    // The textarea is enabled by the render that shows the new control. A private tab's press
+    // focused it already, so a person who has since gone to the chat box stays there.
+    if (!press.focused) requestAnimationFrame(focusInput);
+    const point = press.click ? pagePoint(press.x, press.y, false) : null;
+    if (point) {
+      const clickCount = countClick("left", press.x, press.y, press.time);
+      const at = { x: point.x, y: point.y, modifiers: 0 };
+      send({ type: "mouse", action: "move", ...at, button: "none", buttons: 0, clickCount: 0 });
+      send({ type: "mouse", action: "down", ...at, button: "left", buttons: 1, clickCount });
+      send({ type: "mouse", action: "up", ...at, button: "left", buttons: 0, clickCount });
+    }
+    press.typing.forEach(send);
+  };
+
   useImperativeHandle(
     ref,
     () => ({
@@ -522,7 +559,6 @@ export function ServerBrowserSurface(props: {
       !visible ||
       accessDenied ||
       hostSetup ||
-      hostUnavailable ||
       unavailable !== null ||
       !access ||
       capGeneration === 0 ||
@@ -569,7 +605,7 @@ export function ServerBrowserSurface(props: {
           if (placed) setAgentCursor(placed);
         },
         onClipboard: (text) => void copyPageText(text),
-        onDownload: offerDownload,
+        onDownload: (download) => downloadReady(download),
         onPopup: popupOpened,
         onFileChooser: setFileChooser,
         onSelectMenu: setSelectMenu,
@@ -609,6 +645,7 @@ export function ServerBrowserSurface(props: {
           } else if (previous?.controller !== "you") {
             const size = sizeRef.current;
             if (followSize && size) client.send({ type: "resize", ...size });
+            finishTakingPress();
           }
         },
         onConnectedChange: (connected) => {
@@ -625,7 +662,6 @@ export function ServerBrowserSurface(props: {
           clearInput();
         },
         onHostSetup: setHostSetup,
-        onHostUnavailable: setHostUnavailable,
         onUnavailable: setUnavailable,
         onUnauthorized: () => {
           const refusals = ++unauthorizedRef.current;
@@ -660,9 +696,9 @@ export function ServerBrowserSurface(props: {
     capGeneration,
     clearInput,
     environmentId,
+    finishTakingPress,
     followSize,
     hostSetup,
-    hostUnavailable,
     tabId,
     threadId,
     unavailable,
@@ -708,8 +744,56 @@ export function ServerBrowserSurface(props: {
     [],
   );
 
+  /** Whether taking control leaves the page the size it is. */
+  const fitsPanel = () => {
+    const page = viewportRef.current;
+    const panel = sizeRef.current;
+    return !followSize || (page?.width === panel?.width && page?.height === panel?.height);
+  };
+
+  /**
+   * Jones: pressing the page takes control; looking at it does not. In a tab no agent owns, the
+   * press then also reaches the page, so returning to your own tab costs no extra click. In an
+   * agent's tab, or one that taking control will resize, the first press only takes over, as the
+   * page changes under the pointer.
+   */
+  const takeControlOnPress = (event: PointerEvent<HTMLCanvasElement>) => {
+    const press = takingPressRef.current;
+    if (event.type === "pointerdown") {
+      // The canvas keeps focus where it was, so the next key of a password would go to the chat box.
+      if (privateSignIn) {
+        const focused = event.currentTarget.ownerDocument.activeElement as HTMLElement | null;
+        focused?.blur();
+        focusInput();
+      }
+      const current = controlRef.current;
+      if (!event.isPrimary || event.button !== 0 || !hasFrameRef.current) return;
+      if (!current?.canOperate || current.controller === "another-viewer") return;
+      takingPressRef.current = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        time: event.timeStamp,
+        released: false,
+        click: current.controller === "unclaimed" && fitsPanel(),
+        focused: privateSignIn,
+        typing: [],
+      };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      send({ type: "takeControl" });
+    } else if (press?.pointerId === event.pointerId) {
+      const moved = Math.hypot(event.clientX - press.x, event.clientY - press.y) >= TAP_SLOP_PX;
+      if (event.type === "pointercancel" || moved) press.click = false;
+      if (event.type !== "pointermove") press.released = true;
+      finishTakingPress();
+    }
+  };
+
   const handlePointer = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (controlRef.current?.controller !== "you") return;
+    if (takingPressRef.current || controlRef.current?.controller !== "you") {
+      takeControlOnPress(event);
+      return;
+    }
     // Thumb buttons drive this tab's history in handleMouseUp, never the page.
     if (historyDeltaOf(event.button) !== null) return;
     const { type, pointerId, clientX, clientY } = event;
@@ -729,6 +813,7 @@ export function ServerBrowserSurface(props: {
           startY: clientY,
           lastX: clientX,
           lastY: clientY,
+          startedInPage: point !== null,
           panning: false,
         };
         const last = lastProbeRef.current;
@@ -750,12 +835,9 @@ export function ServerBrowserSurface(props: {
         return;
       }
       if (!touch || touch.pointerId !== pointerId) return;
+      const moved = Math.hypot(clientX - touch.startX, clientY - touch.startY) >= TAP_SLOP_PX;
       if (type === "pointermove") {
-        if (
-          !touch.panning &&
-          Math.hypot(clientX - touch.startX, clientY - touch.startY) < TAP_SLOP_PX
-        )
-          return;
+        if (!touch.panning && !moved) return;
         touch.panning = true;
         if (point)
           queueWheel(
@@ -770,7 +852,8 @@ export function ServerBrowserSurface(props: {
       }
       touchRef.current = null;
       const probe = probeRef.current;
-      if (touch.panning) {
+      // A release can land past the slop with no pointermove before it.
+      if (touch.panning || moved || !touch.startedInPage) {
         probeRef.current = null;
         return;
       }
@@ -869,8 +952,8 @@ export function ServerBrowserSurface(props: {
     key: typeof BACKSPACE | typeof DELETE | typeof COPY | typeof CUT,
     modifiers = 0,
   ) => {
-    send({ type: "key", action: "down", ...key, modifiers });
-    send({ type: "key", action: "up", ...key, modifiers });
+    sendTyping({ type: "key", action: "down", ...key, modifiers });
+    sendTyping({ type: "key", action: "up", ...key, modifiers });
   };
 
   // Edit menu Copy and Cut fire no key, so send the shortcut the server copies on.
@@ -882,7 +965,7 @@ export function ServerBrowserSurface(props: {
   };
 
   const handleKey = (action: "down" | "up", event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (controlRef.current?.controller !== "you") return;
+    if (controlRef.current?.controller !== "you" && !takingPressRef.current) return;
     keySentRef.current = false;
     if (
       event.nativeEvent.isComposing ||
@@ -921,7 +1004,7 @@ export function ServerBrowserSurface(props: {
         pressedKeysRef.current.delete(keyId);
       }
     }
-    send({
+    sendTyping({
       type: "key",
       action,
       key: event.key,
@@ -959,7 +1042,7 @@ export function ServerBrowserSurface(props: {
     else if (inputType === "deleteContentForward") sendKeyPress(DELETE);
     else {
       const text = textarea.value.replace(/^\u200b/, "");
-      if (text) send({ type: "text", text });
+      if (text) sendTyping({ type: "text", text });
     }
     resetInput(textarea);
   };
@@ -979,7 +1062,8 @@ export function ServerBrowserSurface(props: {
         <span role="status" className="text-xs text-muted-foreground">
           {previewStreamControlLabel(control, resolve)}
         </span>
-        {control?.canOperate ? (
+        {/* Jones: ending private sign-in has its own button, which also releases control. */}
+        {control?.canOperate && !(privateSignIn && control.controller === "you") ? (
           <Button
             variant="outline"
             size="xs"
@@ -1026,7 +1110,11 @@ export function ServerBrowserSurface(props: {
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          disabled={pdfUrl !== null || control?.controller !== "you"}
+          disabled={
+            pdfUrl !== null ||
+            (control?.controller !== "you" &&
+              !(privateSignIn && control?.canOperate && control.controller !== "another-viewer"))
+          }
           defaultValue={INPUT_SENTINEL}
           onFocus={(event) => resetInput(event.currentTarget)}
           onBlur={releaseHeldKeys}
@@ -1036,7 +1124,7 @@ export function ServerBrowserSurface(props: {
           onInput={handleInput}
           onCompositionEnd={(event) => {
             const text = event.data.replace(/^\u200b/, "");
-            if (text) send({ type: "text", text });
+            if (text) sendTyping({ type: "text", text });
             resetInput(event.currentTarget);
           }}
           onCopy={(event) => handleClipboard(COPY, event)}
@@ -1044,7 +1132,7 @@ export function ServerBrowserSurface(props: {
           onPaste={(event) => {
             event.preventDefault();
             const text = event.clipboardData.getData("text/plain");
-            if (text) send({ type: "text", text });
+            if (text) sendTyping({ type: "text", text });
           }}
         />
         {selectMenu && control?.controller === "you" ? (
@@ -1213,23 +1301,6 @@ export function ServerBrowserSurface(props: {
           </div>
         ) : null}
       </div>
-      {visible && hostUnavailable ? (
-        <div className="visible absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-background p-4 text-center">
-          <p role="status" className="max-w-sm text-sm text-muted-foreground">
-            {previewHostUnavailableMessage(hostUnavailable)}
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              refreshPreviewStreamAccess(environmentId);
-              setHostUnavailable(null);
-            }}
-          >
-            Try again
-          </Button>
-        </div>
-      ) : null}
       {visible && hostSetup ? (
         <div className="visible absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-background p-4 text-center">
           <p role="alert" className="max-w-sm text-sm text-muted-foreground">

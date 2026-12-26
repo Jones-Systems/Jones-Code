@@ -147,11 +147,6 @@
       "runner": "scripts/package.json"
     },
     {
-      "glob": "scripts/jones/updates/cold-darwin-native-fixture.node-test.mjs",
-      "kind": "ci",
-      "runner": ".github/workflows/ci.yml"
-    },
-    {
       "glob": "scripts/jones/updates/install-preview-qualification.node-test.mjs",
       "kind": "advisory",
       "runner": ".github/workflows/jones-update-qualification.yml"

@@ -5,12 +5,9 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, describe } from "@effect/vitest";
-import {
-  ProviderInstanceId,
-  ProviderSessionId,
-  ThreadId,
-  ProviderDriverKind,
-} from "@t3tools/contracts";
+import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { OpenCodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
@@ -33,6 +30,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderMaintenance from "@t3tools/provider-core/server/maintenanceResolver";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
+import * as OpenCode2Client from "./v2/OpenCode2ClientService.ts";
 import { OpenCodeDriver, openCodeUpdateFor } from "./driver.ts";
 import {
   OPENCODE_2_RESPONSES,
@@ -75,6 +73,8 @@ const openCode2Runtime = {
   connectToOpenCodeServer: () => reachedServer("connect"),
 } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"];
 
+const noHttp = HttpClient.make(() => Effect.die("A local binary must not be probed over HTTP"));
+
 const layer = Layer.mergeAll(
   IdAllocator.layer,
   McpProviderSessions.layer,
@@ -85,6 +85,15 @@ const layer = Layer.mergeAll(
     ProviderEventLoggers.NoOpProviderEventLoggers,
   ),
   Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, openCode2Runtime),
+  // Warm the lazy client module once so TestClock tests don't advance past timeouts during TS transform.
+  Layer.effectDiscard(
+    OpenCode2Client.makeLazy.pipe(
+      Effect.flatMap((client) =>
+        client.connect({ baseUrl: "http://127.0.0.1:4096", password: "" }),
+      ),
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+    ),
+  ),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const create = (config: Partial<OpenCodeSettings>, http: HttpClient.HttpClient, enabled = true) =>
@@ -96,8 +105,6 @@ const create = (config: Partial<OpenCodeSettings>, http: HttpClient.HttpClient, 
     usageAccess: Effect.succeed(true),
     config: { ...OpenCodeDriver.defaultConfig(), ...config },
   }).pipe(Effect.provideService(HttpClient.HttpClient, http));
-
-const noHttp = HttpClient.make(() => Effect.die("A local binary must not be probed over HTTP"));
 
 const openCode2Project = "/work/project-with-config";
 const openCode2Model = (providerID: string, id: string, name: string) => ({
@@ -201,6 +208,51 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
     }),
   );
 
+  it.effect.each([
+    { version: "2.3.0", enabled: false, config: '{"compaction":{"auto":true}}' },
+    { version: "2.3.1", enabled: true, config: '{"compaction":{"background":false}}' },
+    { version: "2.5.1", enabled: false, config: '{"compaction":{env:CONFIG}}' },
+    {
+      version: "2.3.1",
+      enabled: false,
+      config: '{ /* local */ "compaction": {"buffer": 8000,}, "model": "opencode/big-pickle", }',
+      expected: { compaction: { buffer: 8000, background: false }, model: "opencode/big-pickle" },
+    },
+  ])(
+    "starts OpenCode $version with background compaction enabled=$enabled",
+    ({ version, enabled, config, expected }) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<string | undefined>();
+        yield* OpenCodeDriver.create({
+          instanceId: ProviderInstanceId.make("opencode-compaction"),
+          displayName: undefined,
+          environment: [{ name: "OPENCODE_CONFIG_CONTENT", value: config, sensitive: false }],
+          enabled: true,
+          usageAccess: Effect.succeed(false),
+          config: OpenCodeDriver.defaultConfig(),
+        }).pipe(
+          Effect.provide(
+            TestProviderHost.layer({
+              settings: { ...DEFAULT_SERVER_SETTINGS, backgroundCompactionEnabled: enabled },
+            }),
+          ),
+          Effect.provideService(HttpClient.HttpClient, noHttp),
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            ...openCode2Runtime,
+            runOpenCodeCommand: () =>
+              Effect.succeed({ stdout: `opencode v${version}\n`, stderr: "", code: 0 }),
+            startOpenCodeServerProcess: ({ environment }) =>
+              Deferred.succeed(started, environment?.OPENCODE_CONFIG_CONTENT).pipe(
+                Effect.andThen(reachedServer("start")),
+              ),
+          }),
+        );
+        const content = yield* Deferred.await(started);
+        if (expected) assert.deepStrictEqual(JSON.parse(content ?? "null"), expected);
+        else assert.strictEqual(content, config);
+      }).pipe(Effect.scoped),
+  );
+
   it.effect.each(["1.18.32", "opencode v2.2.4", "opencode v2.2.5"])(
     "advertises native goal support only for supported OpenCode versions: %s",
     (version) =>
@@ -246,6 +298,11 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           }>
         ).filter((skill) => skill.id !== "plum"),
       });
+      // A real skill file under a top-level /builtin directory keeps its path.
+      const allSkills = OPENCODE_2_WORKSPACE_RESPONSES["/api/skill"].body.replace(
+        "/work/.opencode/",
+        "/builtin/work/.opencode/",
+      );
       const http = HttpClient.make((request) => {
         const path = new URL(request.url).pathname;
         const json = (body: string) =>
@@ -274,13 +331,13 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           case "/api/provider":
           case "/api/model":
             return afterScan('{"location":{"directory":"/work"},"data":[]}');
+          case "/api/model/default":
+            return afterScan('{"location":{"directory":"/work"}}');
           case "/api/command":
             return json(OPENCODE_2_WORKSPACE_RESPONSES["/api/command"].body);
           case "/api/skill":
             return Deferred.isDone(scanEnded).pipe(
-              Effect.flatMap((done) =>
-                json(done ? OPENCODE_2_WORKSPACE_RESPONSES["/api/skill"].body : builtinSkills),
-              ),
+              Effect.flatMap((done) => json(done ? allSkills : builtinSkills)),
             );
           default:
             return Effect.die(`Unexpected request: ${path}`);
@@ -296,6 +353,10 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       assert.include(
         skills.map((skill) => skill.name),
         "plum",
+      );
+      assert.deepEqual(
+        skills.map((skill) => skill.path),
+        ["skill://opencode", "/builtin/work/.opencode/skills/plum/SKILL.md", "skill://report"],
       );
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
@@ -659,11 +720,11 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
 });
 
 const selectionInstance = ProviderInstanceId.make("opencode-freshness");
-const selectionInput = (id: string): ProviderAdapter.ProviderAdapterV2OpenSessionInput => ({
+const selectionInput = (id: string): ProviderAdapter.ProviderAdapterOpenSessionInput => ({
   providerSessionId: ProviderSessionId.make(id),
   threadId: ThreadId.make(`thread-${id}`),
   modelSelection: { instanceId: selectionInstance, model: "opencode/big-pickle" },
-  runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+  runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy.make({
     runtimeMode: "full-access",
     interactionMode: "default",
     cwd: null,
@@ -674,7 +735,7 @@ function selectionAdapter(
   generation: "v1" | "v2",
   opened: Array<string>,
   closed: Array<string>,
-): ProviderAdapter.ProviderAdapterV2["Service"] {
+): ProviderAdapter.ProviderAdapter["Service"] {
   return {
     instanceId: selectionInstance,
     driver: ProviderDriverKind.make("opencode"),
@@ -691,7 +752,7 @@ function selectionAdapter(
         return {
           providerSessionId: input.providerSessionId,
           getModelContextWindow: () => (generation === "v1" ? 1 : 2),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
       }),
   };
 }
@@ -1001,16 +1062,17 @@ const openCode1Runtime = {
         exitCode: yield* exitOnClose,
       };
     }),
-  createOpenCodeSdkClient: ({ directory }: { readonly directory: string }) => ({
-    provider: {
-      list: () =>
-        directory === openCode1UnreadableProject
-          ? Promise.reject(new Error("provider list failed"))
-          : Promise.resolve({ data: openCode1Providers(directory) }),
-    },
-    app: { agents: () => Promise.resolve({ data: [] }) },
-    command: { list: () => Promise.resolve({ data: [] }) },
-  }),
+  createOpenCodeSdkClient: ({ directory }: { readonly directory: string }) =>
+    Effect.succeed({
+      provider: {
+        list: () =>
+          directory === openCode1UnreadableProject
+            ? Promise.reject(new Error("provider list failed"))
+            : Promise.resolve({ data: openCode1Providers(directory) }),
+      },
+      app: { agents: () => Promise.resolve({ data: [] }) },
+      command: { list: () => Promise.resolve({ data: [] }) },
+    }),
   loadOpenCodeInventory: () =>
     Effect.succeed({ providerList: openCode1Providers("/machine"), agents: [], skills: [] }),
   loadOpenCodeSkills: () => Effect.succeed([]),

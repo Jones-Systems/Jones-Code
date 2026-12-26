@@ -1,4 +1,4 @@
-import { RunId, type ThreadId } from "@t3tools/contracts";
+import { RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -29,8 +29,6 @@ export const make = Effect.gen(function* () {
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            const found = yield* store.readThread(threadId);
-            if (found === undefined) return yield* new OrchestratorProjectionError({ threadId });
             const rows =
               filter?.runIds?.length === 0
                 ? []
@@ -39,10 +37,11 @@ export const make = Effect.gen(function* () {
           ${filter?.runIds === undefined ? sql`` : sql`AND run_id IN ${sql.in(filter.runIds)}`}
           ORDER BY ordinal ASC
         `;
+            const ids = yield* Effect.forEach(rows, (row) => decodeRunId(row.run_id));
+            const found = yield* store.readThreadWithRuns(threadId, ids);
+            if (found === undefined) return yield* new OrchestratorProjectionError({ threadId });
             const runs: RecordedRun[] = [];
-            for (const row of rows) {
-              const runId = yield* decodeRunId(row.run_id);
-              const retained = yield* store.readRun(runId);
+            for (const retained of found.runs) {
               if (retained === undefined || retained.run.threadId !== threadId)
                 return yield* new OrchestratorProjectionError({ threadId });
               runs.push(retained.run);

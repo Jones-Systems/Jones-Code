@@ -2,6 +2,7 @@ import {
   answerDraftKey,
   type AnswerDraftQuestion,
   type AnswerDraftStore,
+  type LocalAnswerDraft,
 } from "@t3tools/client-runtime/jones/attention-notifications";
 import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
 
@@ -53,6 +54,16 @@ function editedAnswers(
       },
     ]),
   );
+}
+
+/** This window's draft for a shared key, for recreating a shared entry that was pruned. */
+export function readLocalAnswerDraft(key: string): LocalAnswerDraft | undefined {
+  const localKey = localKeyFromSharedKey(key);
+  if (localKey === null) return undefined;
+  return {
+    answers: editedAnswers(usePendingUserInputAnswers.getState()[localKey] ?? {}),
+    questionIndex: usePendingUserInputQuestionIndex.getState()[localKey] ?? 0,
+  };
 }
 
 function sameAnswers(

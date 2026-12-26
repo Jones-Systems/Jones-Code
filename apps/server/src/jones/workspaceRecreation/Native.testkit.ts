@@ -3,6 +3,15 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
+import * as NodeCryptoService from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { GitWorkflowService } from "../../git/GitWorkflowService.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import * as ServerConfig from "../../config.ts";
+import { command } from "../workspaceRetirement/Conformance.testkit.ts";
+import * as Recovery from "./Recovery.ts";
 import { binding, incarnation } from "../workspaceRetirement/OutputAttestation.ts";
 import { canonical, exists, git, sha256 } from "../workspaceRetirement/Filesystem.ts";
 import {
@@ -256,6 +265,100 @@ export const nativeCases: Record<string, () => Promise<void>> = {
         NodeAssert.equal(await g(repo, ["rev-parse", "refs/heads/task"]), head);
         NodeAssert.equal(await exists(input.alternatePath), false);
       }),
+  "acknowledged manual recreation follows a verified branch rename or switch of the same incarnation":
+    () =>
+      fixture(async ({ repo, checkout, input, root }) => {
+        await NodeFSP.rm(checkout, { recursive: true });
+        const source = await missingSource(repo, checkout);
+        const result = await recreate({ ...input, source });
+        await acknowledgeInvalidation(result);
+        await g(checkout, ["branch", "-m", "task", "renamed"]);
+        NodeAssert.deepEqual(await knownRecreation(repo, checkout), result);
+        await g(checkout, ["switch", "-q", "-c", "switched"]);
+        await commit(checkout, "work on the switched branch");
+        NodeAssert.deepEqual(await knownRecreation(repo, checkout), result);
+        await g(checkout, ["switch", "-q", "--orphan", "unborn"]);
+        await NodeAssert.rejects(knownRecreation(repo, checkout), held("unknown"));
+        await g(checkout, ["switch", "-q", "switched"]);
+        NodeAssert.deepEqual(await knownRecreation(repo, checkout), result);
+        const moved = NodePath.join(root, "original-incarnation");
+        await NodeFSP.rename(checkout, moved);
+        await NodeFSP.mkdir(checkout);
+        await NodeFSP.copyFile(NodePath.join(moved, ".git"), NodePath.join(checkout, ".git"));
+        await NodeAssert.rejects(knownRecreation(repo, checkout), held("unknown"));
+        NodeAssert.equal(await exists(input.alternatePath), false);
+      }),
+  "acknowledged recreation survives a new device number for the same checkout": () =>
+    fixture(async ({ repo, checkout, source, input }) => {
+      await g(repo, ["worktree", "remove", checkout]);
+      const result = await recreate(input);
+      await acknowledgeInvalidation(result);
+      const renumbered = (id: { path: string; dev: string; ino: string }) => ({
+        ...id,
+        dev: `${BigInt(id.dev) + 4n}`,
+      });
+      const physical = {
+        checkout: renumbered(result.physical!.checkout),
+        admin: renumbered(result.physical!.admin),
+        common: renumbered(result.physical!.common),
+      };
+      // The records predate a reboot after which the filesystem reports another st_dev.
+      const recorded = { ...result, physical };
+      await NodeFSP.writeFile(
+        NodePath.join(physical.admin.path, "workspace-recreation.json"),
+        canonical(recorded) + "\n",
+      );
+      const journal = JSON.parse(await NodeFSP.readFile(result.journal, "utf8"));
+      await NodeFSP.writeFile(result.journal, canonical({ ...journal, result: recorded }) + "\n");
+      NodeAssert.equal((await knownRecreation(repo, source.binding.path))?.path, checkout);
+    }),
+  "an unfinished neighbouring registration does not hide the missing checkout": () =>
+    fixture(async ({ repo, checkout, source }) => {
+      await NodeFSP.rm(checkout, { recursive: true });
+      // Git itself skips an entry whose worktree is still being added.
+      await NodeFSP.mkdir(NodePath.join(source.binding.git_common_dir, "worktrees", "adding"));
+      NodeAssert.equal((await missingSource(repo, checkout)).head, source.head);
+    }),
+  "recreation runs the filters in the user's Git settings as creating the checkout did": () =>
+    fixture(async ({ root, repo, checkout }) => {
+      const userConfig = NodePath.join(root, "gitconfig");
+      await NodeFSP.writeFile(
+        userConfig,
+        '[filter "large"]\n\tsmudge = sed s/pointer/content/\n\tclean = sed s/content/pointer/\n',
+      );
+      await NodeFSP.writeFile(NodePath.join(checkout, ".gitattributes"), "*.bin filter=large\n");
+      await NodeFSP.writeFile(NodePath.join(checkout, "asset.bin"), "pointer\n");
+      await g(checkout, ["add", "."]);
+      await commit(checkout, "filtered asset");
+      await NodeFSP.rm(checkout, { recursive: true });
+      const source = await missingSource(repo, checkout);
+      const previous = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = userConfig;
+      try {
+        await recreate({
+          cwd: repo,
+          source,
+          owner: "turn-j4",
+          alternatePath: NodePath.join(root, "alternate"),
+        });
+      } finally {
+        if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = previous;
+      }
+      NodeAssert.equal(
+        await NodeFSP.readFile(NodePath.join(checkout, "asset.bin"), "utf8"),
+        "content\n",
+      );
+    }),
+  "a renamed branch without invalidation acknowledgement keeps strict creation readback": () =>
+    fixture(async ({ repo, checkout, input }) => {
+      await NodeFSP.rm(checkout, { recursive: true });
+      const source = await missingSource(repo, checkout);
+      await recreate({ ...input, source });
+      await g(checkout, ["branch", "-m", "task", "renamed"]);
+      await NodeAssert.rejects(knownRecreation(repo, checkout), held("unknown"));
+      NodeAssert.equal(await exists(input.alternatePath), false);
+    }),
   "an advanced HEAD without invalidation acknowledgement keeps strict creation readback": () =>
     fixture(async ({ repo, checkout, input }) => {
       await NodeFSP.rm(checkout, { recursive: true });
@@ -467,6 +570,133 @@ export const nativeCases: Record<string, () => Promise<void>> = {
       NodeAssert.equal(
         await NodeFSP.readFile(NodePath.join(registered, "tracked"), "utf8"),
         "original thread work\n",
+      );
+    }),
+  "a failure before the checkout is added lets a later turn recreate it": () =>
+    fixture(async ({ root, repo, checkout }) => {
+      await NodeFSP.rm(checkout, { recursive: true });
+      const source = await missingSource(repo, checkout);
+      const input = {
+        cwd: repo,
+        source,
+        owner: "turn-j4",
+        alternatePath: NodePath.join(root, "alternate"),
+      };
+      const refs = NodePath.join(
+        source.binding.git_common_dir,
+        "refs/jones/workspace-recreation",
+        sha256(source.id),
+      );
+      await NodeFSP.mkdir(refs, { recursive: true });
+      const busy = NodePath.join(refs, `${source.head}.lock`);
+      await NodeFSP.writeFile(busy, "");
+      await NodeAssert.rejects(recreate(input), held("unknown"));
+      NodeAssert.equal(await exists(checkout), false);
+      await NodeFSP.unlink(busy);
+      NodeAssert.equal((await recreate({ ...input, owner: "turn-j5" })).path, checkout);
+    }),
+  "a failed target record write leaves recreation retryable": () =>
+    fixture(async ({ repo, checkout, source, input }) => {
+      await g(repo, ["worktree", "remove", checkout]);
+      const directory = NodePath.join(
+        source.binding.git_common_dir,
+        "workspace-lifecycle/recreations",
+      );
+      const pointer = NodePath.join(directory, `target-${sha256(checkout)}.json`);
+      await NodeFSP.mkdir(pointer, { recursive: true });
+      await NodeAssert.rejects(recreate(input), held("unknown"));
+      NodeAssert.equal(await exists(checkout), false);
+      await NodeFSP.rmdir(pointer);
+      NodeAssert.equal((await recreate(input)).path, checkout);
+    }),
+  "restoring a newer saved branch populates it through the regular checkout path": () =>
+    fixture(async ({ root, repo, checkout, source }) => {
+      const asset = "asset.bin";
+      await NodeFSP.writeFile(NodePath.join(checkout, ".gitattributes"), "*.bin filter=fixture\n");
+      await NodeFSP.writeFile(NodePath.join(checkout, asset), "pointer\n");
+      await g(checkout, ["add", "."]);
+      await commit(checkout, "new remote tip");
+      const upstream = await g(checkout, ["rev-parse", "HEAD"]);
+      const remote = NodePath.join(root, "remote.git");
+      await command(repo, ["clone", "--quiet", "--bare", ".", remote]);
+      await g(repo, ["remote", "add", "origin", remote]);
+      await g(repo, ["worktree", "remove", checkout]);
+      await g(repo, ["update-ref", "refs/heads/task", source.head]);
+      await g(repo, ["config", "filter.fixture.required", "true"]);
+      const userConfig = NodePath.join(root, "gitconfig");
+      await NodeFSP.writeFile(userConfig, '[filter "fixture"]\nsmudge = sed s/pointer/content/\n');
+      const previous = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = userConfig;
+      try {
+        const workflow = Layer.effect(
+          GitWorkflowService,
+          Effect.map(GitVcsDriver.GitVcsDriver, (git) =>
+            GitWorkflowService.of({
+              hasCommit: ({ cwd, refName }) =>
+                git
+                  .execute({
+                    cwd,
+                    operation: "fixture.hasCommit",
+                    args: ["rev-parse", "--verify", `${refName}^{commit}`],
+                    allowNonZeroExit: true,
+                  })
+                  .pipe(Effect.map(({ exitCode }) => exitCode === 0)),
+              resolvePrimaryRemoteName: git.resolvePrimaryRemoteName,
+              resolveWorktreeBaseRemote: git.resolveWorktreeBaseRemote,
+              fetchWorktreeBaseCommit: git.fetchWorktreeBaseCommit,
+              createWorktree: git.createWorktree,
+            } as GitWorkflowService["Service"]),
+          ),
+        ).pipe(
+          Layer.provide(GitVcsDriver.layer),
+          Layer.provide(ServerConfig.layerTest(repo, `${root}/state`)),
+        );
+        const attach = Effect.gen(function* () {
+          const recovery = yield* Recovery.make;
+          return yield* recovery.attach({
+            cwd: repo,
+            worktreePath: checkout,
+            runId: "restore-fixture",
+            branch: "task",
+            previousHead: source.head,
+            choice: "branch",
+            hold: () => Effect.void,
+          });
+        }).pipe(
+          Effect.provide(
+            workflow.pipe(
+              Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCryptoService.layer)),
+            ),
+          ),
+        );
+        const result = await Effect.runPromise(attach);
+        NodeAssert.equal(await g(result.path, ["rev-parse", "HEAD"]), upstream);
+        NodeAssert.equal(
+          await NodeFSP.readFile(NodePath.join(result.path, asset), "utf8"),
+          "content\n",
+        );
+      } finally {
+        if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+        else process.env.GIT_CONFIG_GLOBAL = previous;
+      }
+    }),
+  "a bounded population command allows a slow required filter to finish": () =>
+    fixture(async ({ repo, checkout, input }) => {
+      await NodeFSP.writeFile(
+        NodePath.join(checkout, ".gitattributes"),
+        "tracked filter=fixture\n",
+      );
+      await g(checkout, ["add", ".gitattributes"]);
+      await commit(checkout, "filtered asset");
+      await g(repo, ["config", "filter.fixture.required", "true"]);
+      await g(repo, ["config", "filter.fixture.smudge", "sleep 11 && cat"]);
+      await NodeFSP.rm(checkout, { recursive: true });
+      const source = await missingSource(repo, checkout);
+      const result = await recreate({ ...input, source });
+      NodeAssert.equal(await g(result.path, ["rev-parse", "HEAD"]), source.head);
+      NodeAssert.equal(
+        await NodeFSP.readFile(NodePath.join(result.path, "tracked"), "utf8"),
+        "retained source\n",
       );
     }),
   "an interrupted recreation intent fences later turns instead of creating another checkout": () =>

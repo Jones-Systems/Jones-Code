@@ -10,6 +10,7 @@ import {
   checkConversationDirectoryPlacement,
   createConversationDirectory,
   disposeConversationDirectory,
+  inspectConversationDirectory,
   resumeConversationDirectory,
 } from "./ConversationDirectory.ts";
 
@@ -120,6 +121,44 @@ export const sourceCases = {
         );
         NodeAssert.equal(await disposeConversationDirectory(directory), "disposed");
       }),
+
+  "a start without a base prefers the local default branch once it contains the tracking ref": () =>
+    fixture(async (repo) => {
+      git(repo, "init", "--template=");
+      const addCommit = (name: string) => {
+        git(repo, "commit", "--allow-empty", "-qm", name);
+        return git(repo, "rev-parse", "HEAD");
+      };
+      const first = addCommit("first");
+      // No remote: the checked-out branch.
+      NodeAssert.equal((await resolveSource(repo)).baseRef, "refs/heads/main");
+
+      const track = (sha: string) => git(repo, "update-ref", "refs/remotes/origin/main", sha);
+      track(first);
+      git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      const second = addCommit("second");
+      git(repo, "checkout", "-q", "-b", "task", first);
+      const fork = addCommit("fork");
+      const selected = async () => {
+        const { baseRef, commit } = await resolveSource(repo);
+        return { baseRef, commit };
+      };
+
+      // Auto-pull moved local main ahead of the tracking ref.
+      const local = { baseRef: "refs/heads/main", commit: second };
+      NodeAssert.deepEqual(await selected(), local);
+      track(second);
+      NodeAssert.deepEqual(await selected(), local);
+
+      // Local main is behind, diverged, then missing.
+      git(repo, "update-ref", "refs/heads/main", first);
+      const tracking = { baseRef: "refs/remotes/origin/main", commit: second };
+      NodeAssert.deepEqual(await selected(), tracking);
+      git(repo, "update-ref", "refs/heads/main", fork);
+      NodeAssert.deepEqual(await selected(), tracking);
+      git(repo, "update-ref", "-d", "refs/heads/main");
+      NodeAssert.deepEqual(await selected(), tracking);
+    }),
 
   "source output and child lifetime are bounded, with no uncancelled background reader": () =>
     fixture(async (root) => {
@@ -241,5 +280,50 @@ export const sourceCases = {
         createConversationDirectory(NodePath.join(linked, "state"), []),
         /Git checkout/,
       );
+    }),
+
+  "conversation directory survives dynamic st_dev changes while rejecting replacements": () =>
+    fixture(async (root) => {
+      const state = NodePath.join(root, "state");
+      await NodeFSP.mkdir(state);
+      const identity = await createConversationDirectory(state, []);
+      const staleDeviceIdentity = {
+        ...identity,
+        device: `${BigInt(identity.device) + 4n}`,
+      };
+
+      NodeAssert.equal(await inspectConversationDirectory(staleDeviceIdentity), "empty");
+      await NodeFSP.writeFile(NodePath.join(identity.path, "note.txt"), "keep");
+      NodeAssert.equal(
+        await inspectConversationDirectory(staleDeviceIdentity),
+        "conversation_dir_nonempty",
+      );
+      NodeAssert.equal(
+        await disposeConversationDirectory(staleDeviceIdentity),
+        "conversation_dir_nonempty",
+      );
+      await NodeFSP.unlink(NodePath.join(identity.path, "note.txt"));
+      NodeAssert.equal(await disposeConversationDirectory(staleDeviceIdentity), "disposed");
+
+      const resumed = await resumeConversationDirectory(staleDeviceIdentity);
+      NodeAssert.equal(resumed.path, identity.path);
+      // A different inode at the same path must still be rejected.
+      await NodeAssert.rejects(
+        inspectConversationDirectory({
+          ...resumed,
+          inode: `${BigInt(resumed.inode) + 1n}`,
+        }),
+        /Conversation directory identity changed/,
+      );
+      // Replacing the directory with a symlink must also be rejected.
+      const target = NodePath.join(root, "symlink-target");
+      await NodeFSP.mkdir(target);
+      await NodeFSP.rmdir(resumed.path);
+      await NodeFSP.symlink(target, resumed.path, NodePath.sep === "\\" ? "junction" : "dir");
+      await NodeAssert.rejects(
+        inspectConversationDirectory(resumed),
+        /Conversation directory identity changed/,
+      );
+      await NodeFSP.unlink(resumed.path);
     }),
 };

@@ -1,4 +1,4 @@
-import type { GitCommandError } from "@t3tools/contracts";
+import type { GitCommandError } from "@t3tools/contracts/git";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 

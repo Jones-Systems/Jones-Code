@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { randomUUID } from "../../lib/utils";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   bindingKey,
@@ -26,6 +26,7 @@ import {
 import { Button } from "../../components/ui/button";
 import { useClientSettings } from "../../hooks/useSettings";
 import { admissionCategory, admissionPresentation } from "./presentation";
+import { screeningFinding } from "./approvalCard";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import {
   hasRecoveryDetails,
@@ -49,6 +50,7 @@ import {
   RequestThreadStatus,
 } from "./RequestThreadStatus";
 import { MachineIcon } from "../remoteAgentLineage/MachineIcon";
+import { ReviewedElsewhere } from "./ReviewedElsewhere";
 import { RequestStatusBadge } from "./RequestStatusBadge";
 import { requestTone } from "./requestTone";
 import { useRequestTarget } from "./requestTarget";
@@ -208,6 +210,7 @@ export function ReviewPage({
     (unavailableItem.digest === undefined || unavailableItem.digest === selectedDigest);
   const item = canDecide && !selectionUnavailable ? (listedItem ?? lookedUpItem) : null;
   const itemView = item ? admissionPresentation(item.record) : null;
+  const finding = item ? screeningFinding(item) : null;
   // A row that left the active view (for example Recheck moved Unresolved to Done) is no longer
   // refreshed by the page, so its exact record is read again and its new home is named.
   const needsExactRefresh =
@@ -304,17 +307,26 @@ export function ReviewPage({
   };
   const runClearOlder = async (cutoffMs: number, ageLabel: string): Promise<ClearOlderResult> => {
     if (reviewSupportKnownMissing(environmentId)) {
-      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0, incomplete: true };
     }
     setBulkStatus(null);
     const targetView = state.view === "blocked" ? "blocked" : "current";
     const result = await controller.denyOlderThan(cutoffMs, targetView);
     setSelectedKeys(new Set());
     setSelectionAnchorKey(null);
-    if (result.matched === 0) {
-      setBulkStatus(gt`No held requests older than ${{ ageLabel }}.`);
+    if (result.matched > 0) {
+      const summary = formatBulkSummary("Denied", result, ` older than ${ageLabel}`);
+      setBulkStatus(
+        result.incomplete
+          ? `${summary} ${gt`Not every request could be checked. Try again.`}`
+          : summary,
+      );
     } else {
-      setBulkStatus(formatBulkSummary("Denied", result, ` older than ${ageLabel}`));
+      setBulkStatus(
+        result.incomplete
+          ? gt`No request denied. Not every request could be checked. Try again.`
+          : gt`No held requests older than ${{ ageLabel }}.`,
+      );
     }
     return result;
   };
@@ -430,6 +442,8 @@ export function ReviewPage({
     (page?.access.length ?? 0) +
     (state.view === "blocked" ? (page?.diagnostics?.length ?? 0) : 0);
   const showDetail = hasSelection || (canDecide && listedCount > 0);
+  // This session can never review here, so the views, Refresh and warnings would lead nowhere.
+  const reviewedElsewhere = capabilities?.canDecide === false && !supportMissing;
   return (
     <section className="@container min-w-0 space-y-3" aria-label={`Requests on ${label}`}>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
@@ -452,55 +466,61 @@ export function ReviewPage({
               onClearOlder={runClearOlder}
             />
           ) : null}
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy || state.loading}
-            onClick={() => {
-              void controller.load();
-            }}
-          >
-            <T>Refresh</T>
-          </Button>
+          {reviewedElsewhere ? null : (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || state.loading}
+              onClick={() => {
+                void controller.load();
+              }}
+            >
+              <T>Refresh</T>
+            </Button>
+          )}
         </div>
       </div>
-      <nav
-        ref={viewsRef}
-        aria-label="Request views"
-        className="flex flex-wrap items-center gap-0.5 rounded-lg bg-muted/50 p-0.5"
-      >
-        {requestViews.map(([view, title, count]) => {
-          const active = state.view === view;
-          const value = page && count ? page.counts[count] : null;
-          // Held work that still needs an owner draws the eye; other counts stay quiet.
-          const needsOwner = (view === "current" || view === "blocked") && (value ?? 0) > 0;
-          return (
-            <Button
-              key={view}
-              aria-pressed={active}
-              variant={active ? "outline" : "ghost-muted"}
-              size="sm"
-              disabled={busy}
-              onClick={() => changeView(view)}
-            >
-              {title}
-              {value !== null && (
-                <span
-                  className={`rounded-sm px-1 text-xs tabular-nums ${
-                    needsOwner
-                      ? "bg-info/12 font-medium text-info-foreground dark:bg-info/20"
-                      : "text-muted-foreground"
-                  }`}
-                >
-                  {value}
-                  {view === "access" ? " active" : ""}
-                </span>
-              )}
-            </Button>
-          );
-        })}
-      </nav>
-      {supportMissing || state.error ? (
+      {reviewedElsewhere ? (
+        <ReviewedElsewhere label={label} />
+      ) : (
+        <nav
+          ref={viewsRef}
+          aria-label="Request views"
+          className="flex flex-wrap items-center gap-0.5 rounded-lg bg-muted/50 p-0.5"
+        >
+          {requestViews.map(([view, title, count]) => {
+            const active = state.view === view;
+            const value = page && count ? page.counts[count] : null;
+            // Held work that still needs an owner draws the eye; other counts stay quiet.
+            const needsOwner = (view === "current" || view === "blocked") && (value ?? 0) > 0;
+            return (
+              <Button
+                key={view}
+                aria-pressed={active}
+                variant={active ? "outline" : "ghost-muted"}
+                size="sm"
+                disabled={busy}
+                onClick={() => changeView(view)}
+              >
+                {title}
+                {value !== null && (
+                  <span
+                    className={`rounded-sm px-1 text-xs tabular-nums ${
+                      needsOwner
+                        ? "bg-info/12 font-medium text-info-foreground dark:bg-info/20"
+                        : "text-muted-foreground"
+                    }`}
+                  >
+                    {value}
+                    {view === "access" ? " active" : ""}
+                  </span>
+                )}
+              </Button>
+            );
+          })}
+        </nav>
+      )}
+      {!reviewedElsewhere && (supportMissing || state.error) ? (
         <div
           role="alert"
           className="flex min-w-0 items-start gap-2 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-sm dark:bg-warning/12"
@@ -519,7 +539,7 @@ export function ReviewPage({
           {bulkStatus}
         </p>
       ) : null}
-      {state.loading ? (
+      {state.loading && !reviewedElsewhere ? (
         <p role="status" className="text-xs text-muted-foreground">
           Loading requests…
         </p>
@@ -700,12 +720,20 @@ export function ReviewPage({
               </section>
               {item.record.status === "held" ? (
                 requestOutcomeReasonText(item) ||
+                finding ||
                 admissionCategory(item.record) === "Evaluator service failure" ? (
                   <div className="mt-3 space-y-1 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground wrap-anywhere">
                     {requestOutcomeReasonText(item) ? (
                       <p>
                         <T>
                           Reason: <Var>{requestOutcomeReasonText(item)}</Var>
+                        </T>
+                      </p>
+                    ) : null}
+                    {finding && finding !== requestOutcomeReasonText(item) ? (
+                      <p>
+                        <T>
+                          Screening: <Var>{finding}</Var>
                         </T>
                       </p>
                     ) : null}
@@ -910,7 +938,7 @@ export function ReviewPage({
           }
           canGrant={
             (capabilities?.features.has("grants") ?? false) &&
-            contextMenu.targets.some((entry) => entry.grantEligible)
+            contextMenu.targets.every((entry) => entry.grantEligible)
           }
           canDeny={!busy && !state.loading && !state.loadFailed}
           onApprove={(duration) => {

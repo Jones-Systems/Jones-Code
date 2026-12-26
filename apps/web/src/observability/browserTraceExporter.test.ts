@@ -8,8 +8,12 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
-import { HttpClient, type HttpClientRequest, HttpClientResponse } from "effect/http";
-import { OtlpExporter, OtlpSerialization, type OtlpTracer } from "effect/observability";
+import * as HttpClient from "effect/http/HttpClient";
+import type * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as OtlpExporter from "effect/observability/OtlpExporter";
+import * as OtlpSerialization from "effect/observability/OtlpSerialization";
+import type * as OtlpTracer from "effect/observability/OtlpTracer";
 import { makeBrowserTraceExporter } from "./browserTraceExporter";
 
 const memoryStorage = () => {
@@ -23,8 +27,9 @@ const memoryStorage = () => {
 };
 
 const setup = Effect.fnUntraced(function* (
-  respond: (attempt: number) => Effect.Effect<number>,
+  respond: (attempt: number) => Effect.Effect<number | Response>,
   storage = memoryStorage(),
+  rejectStatus = false,
 ) {
   const requests: Array<HttpClientRequest.HttpClientRequest> = [];
   const sent = yield* Deferred.make<void>();
@@ -33,7 +38,10 @@ const setup = Effect.fnUntraced(function* (
       requests.push(request);
       yield* Deferred.succeed(sent, undefined);
       const status = yield* respond(requests.length);
-      return HttpClientResponse.fromWeb(request, new Response(null, { status }));
+      return HttpClientResponse.fromWeb(
+        request,
+        typeof status === "number" ? new Response(null, { status }) : status,
+      );
     }),
   );
   let update!: Parameters<Parameters<typeof makeBrowserTraceExporter>[0]["subscribe"]>[0];
@@ -52,7 +60,10 @@ const setup = Effect.fnUntraced(function* (
     },
     storage,
   }).pipe(
-    Effect.provideService(HttpClient.HttpClient, http),
+    Effect.provideService(
+      HttpClient.HttpClient,
+      rejectStatus ? HttpClient.filterStatusOk(http) : http,
+    ),
     Effect.provide(OtlpSerialization.layerJson),
   );
 
@@ -191,6 +202,25 @@ it.effect("flushes multiple batches on close before the first scheduled upload",
     expect(requests).toHaveLength(3);
     expect(new Set(spans().map((span) => span.spanId)).size).toBe(130);
   }).pipe(Effect.provide(OtlpExporter.layerFlusher)),
+);
+
+it.effect.each([false, true])(
+  "drains stored uploads before continuing (reject non-2xx: %s)",
+  (rejectStatus) =>
+    Effect.gen(function* () {
+      const storage = memoryStorage();
+      storage.setItem("t3code:browser-traces:unsent", JSON.stringify(["first", "second", "last"]));
+      const responses = [new Response("ok"), new Response("unavailable", { status: 503 })];
+      const next = yield* setup(
+        (n) => Effect.succeed(responses[n - 1] ?? 204),
+        storage,
+        rejectStatus,
+      );
+      next.update(legacy);
+      yield* TestClock.adjust(750);
+      expect(next.requests).toHaveLength(3);
+      expect(responses.map((response) => response.bodyUsed)).toEqual([true, true]);
+    }).pipe(Effect.provide(OtlpExporter.layerFlusher)),
 );
 
 it.effect("stores queued and in-flight uploads on pagehide and sends them on the next load", () =>

@@ -232,7 +232,13 @@ it("pages through older requests and denies only those older than the cutoff", a
   await controller.load();
   const cutoffMs = Date.parse("2026-12-02T09:00:00.000Z");
   const result = await controller.denyOlderThan(cutoffMs, "current");
-  expect(result).toEqual({ matched: 2, succeeded: 2, skipped: 0, failed: 0 });
+  expect(result).toEqual({
+    matched: 2,
+    succeeded: 2,
+    skipped: 0,
+    failed: 0,
+    incomplete: false,
+  });
   expect(client.mutate).toHaveBeenCalledTimes(2);
   expect(client.mutate).toHaveBeenCalledWith({
     action: "decide",
@@ -700,3 +706,189 @@ it("tracks resolved non-launch outcomes across mutate and change batches without
   controller.invalidateConnection();
   expect(controller.getSnapshot().resolvedItems).toEqual({});
 });
+
+it("reads screening for a receiver it cannot decide for, and drops it when a later read fails", async () => {
+  const unused = vi.fn(async () => {
+    throw new Error("Owner-only read");
+  });
+  const capabilities = vi.fn<ReviewClient["capabilities"]>(async () => ({
+    canDecide: false,
+    features: new Set(["reviewV2"]),
+    screening: "off",
+  }));
+  const controller = createReviewController({
+    capabilities,
+    page: unused,
+    lookup: unused,
+    lookupAccess: unused,
+    mutate: unused,
+    head: unused,
+    changes: unused,
+  });
+  await controller.load();
+  expect(controller.getSnapshot().capabilities).toMatchObject({
+    canDecide: false,
+    screening: "off",
+  });
+  capabilities.mockRejectedValueOnce(new Error("connection lost"));
+  await controller.load();
+  expect(controller.getSnapshot().capabilities).toMatchObject({
+    canDecide: false,
+    screening: "unread",
+  });
+  controller.invalidateConnection();
+  expect(controller.getSnapshot().capabilities).toBeNull();
+  expect(unused).not.toHaveBeenCalled();
+});
+
+const heldItem = (id: string, createdAt = time): Item => ({
+  ...hold,
+  record: { ...hold.record, id, createdAt },
+});
+const untilAborted: ReviewClient["changes"] = (_after, signal) =>
+  new Promise<never>((_resolve, reject) =>
+    signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+  );
+const clientOf = (overrides: Partial<ReviewClient>): ReviewClient => ({
+  capabilities: async () => ({ canDecide: true, features: new Set(["reviewV2", "changeFeed"]) }),
+  page: async () => pageOf([]),
+  lookup: async () => hold,
+  lookupAccess: async () => {
+    throw new Error("No access record");
+  },
+  mutate: vi.fn(async () => ({})),
+  head: async () => "head",
+  changes: untilAborted,
+  ...overrides,
+});
+
+it.each([
+  ["the first page cannot be read", 0, 0],
+  ["an older page cannot be read", 1, 1],
+  ["there are more pages than it reads", Infinity, 25],
+])("says that clearing older requests was incomplete when %s", async (_name, readable, denied) => {
+  let reads = 0;
+  const client = clientOf({
+    page: async (_view, cursor) => {
+      if (reads++ === 0) return pageOf([]);
+      const index = Number(cursor ?? 0);
+      if (index >= readable) throw new Error("connection lost");
+      return { ...pageOf([heldItem(`old-${index}`)]), nextCursor: String(index + 1) };
+    },
+  });
+  const controller = createReviewController(client);
+  await controller.load();
+  const result = await controller.denyOlderThan(Date.parse(time) + 1);
+  expect(result).toMatchObject({ matched: denied, succeeded: denied, incomplete: true });
+  expect(client.mutate).toHaveBeenCalledTimes(denied);
+});
+
+it("reads the opened older pages again on every feed refresh instead of dropping them", async () => {
+  let records = ["a", "b", "c", "d", "e", "f"].map((id) => heldItem(id));
+  let revision = "revision-1";
+  let policyRevision = "receiver-policy";
+  let unreadable = "";
+  const polls: PromiseWithResolvers<ChangeBatch>[] = [];
+  const client = clientOf({
+    page: async (_view, cursor) => {
+      if (cursor && cursor === unreadable) throw new Error("connection lost");
+      const start = Number(cursor ?? 0);
+      const nextCursor = start + 2 < records.length ? String(start + 2) : null;
+      const page = { ...pageOf(records.slice(start, start + 2)), nextCursor };
+      return { ...page, revision, policyRevision };
+    },
+    changes: (after, signal) => {
+      const poll = Promise.withResolvers<ChangeBatch>();
+      polls.push(poll);
+      return Promise.race([poll.promise, untilAborted(after, signal)]);
+    },
+  });
+  const controller = createReviewController(client);
+  await controller.load();
+  const feed = controller.watchResults();
+  const refresh = async () => {
+    const count = polls.length;
+    polls.at(-1)!.resolve({ cursor: "head", revision, results: [] });
+    await vi.waitFor(() => expect(polls).toHaveLength(count + 1));
+    return controller.getSnapshot();
+  };
+  const listed = () => controller.getSnapshot().page!.records.map((entry) => entry.record.id);
+  try {
+    await vi.waitFor(() => expect(polls).toHaveLength(1));
+    await controller.load("current", true);
+    expect(listed()).toEqual(["a", "b", "c", "d"]);
+
+    // The evaluator settings and derived evidence change without a new history revision.
+    policyRevision = "new-policy";
+    records = records.map((entry) => ({ ...entry, canRecheck: true }));
+    const state = await refresh();
+    expect(listed()).toEqual(["a", "b", "c", "d"]);
+    expect(state.page!.records.every((entry) => entry.canRecheck)).toBe(true);
+    expect(state.policyRevision).toBe("new-policy");
+    expect(state.page!.nextCursor).toBe("4");
+    expect(state.incoming.map((entry) => entry.record.id)).toEqual(["a", "b"]);
+
+    // A request decided on another device leaves the list.
+    revision = "revision-2";
+    records = records.filter((entry) => entry.record.id !== "c");
+    await refresh();
+    expect(listed()).toEqual(["a", "b", "d", "e"]);
+
+    // Older requests that cannot be read again are not shown as current.
+    unreadable = "2";
+    await refresh();
+    expect(listed()).toEqual(["a", "b"]);
+    expect(controller.getSnapshot().page!.nextCursor).toBe("2");
+  } finally {
+    controller.stopResults();
+    await feed;
+  }
+});
+
+it.each(["the first head", "the held requests at start", "the held requests after a change"])(
+  "keeps the result feed alive and says so while %s cannot be read",
+  async (failing) => {
+    let broken = failing === "the first head";
+    let held = [heldItem("first")];
+    let poll = Promise.withResolvers<ChangeBatch>();
+    const unavailable = "Receiver result updates are unavailable.";
+    const client = clientOf({
+      head: async () => {
+        if (broken) throw new Error("connection lost");
+        return "head";
+      },
+      page: async (view) => {
+        if (view === "current" && broken) throw new Error("connection lost");
+        return pageOf(view === "current" ? held : []);
+      },
+      changes: vi.fn<ReviewClient["changes"]>((after, signal) =>
+        Promise.race([poll.promise, untilAborted(after, signal)]),
+      ),
+    });
+    const controller = createReviewController(client, { feedRetryBaseMs: 1, feedRetryMaxMs: 2 });
+    await controller.load("done");
+    if (failing === "the held requests at start") broken = true;
+    const feed = controller.watchResults();
+    const incoming = () => controller.getSnapshot().incoming.map((entry) => entry.record.id);
+    try {
+      if (failing === "the held requests after a change") {
+        await vi.waitFor(() => expect(client.changes).toHaveBeenCalledOnce());
+        expect(incoming()).toEqual(["first"]);
+        broken = true;
+        const change = poll;
+        poll = Promise.withResolvers();
+        change.resolve({ cursor: "changed", revision: "revision-2", results: [] });
+      }
+      held = [heldItem("second")];
+      await vi.waitFor(() => expect(controller.getSnapshot().error).toContain(unavailable));
+      const polls = vi.mocked(client.changes).mock.calls.length;
+      broken = false;
+      await vi.waitFor(() => expect(client.changes).toHaveBeenCalledTimes(polls + 1));
+      expect(incoming()).toEqual(["second"]);
+      expect(controller.getSnapshot().error).toBeNull();
+    } finally {
+      controller.stopResults();
+      await feed;
+    }
+  },
+);

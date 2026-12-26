@@ -1,7 +1,8 @@
 // Drives the real Ws.layer with the mirror provided as server.ts does: to the route layers, not
 // HttpRouter.serve, since a per-socket `Effect.serviceOption(HistoryMirror)` cannot see it. The
-// `t3 jones history-mirror` CLI tests reuse the server; RpcAuthorization checks each command's
-// requested scopes.
+// `t3 jones history-mirror` and `t3 routing` billing CLI tests reuse the server; RpcAuthorization
+// checks each command's requested scopes.
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
 import { assert, describe, it } from "@effect/vitest";
@@ -10,27 +11,34 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationReadScope,
   type AuthEnvironmentScope,
-  AuthSessionId,
-  EnvironmentId,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+} from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environment";
+import type { AccountRoutingUpdateInput } from "@t3tools/contracts/jones/accountRouting";
 import { HistoryMirrorError } from "@t3tools/contracts/jones/historyMirror";
+import { WsRpcGroup } from "@t3tools/contracts/rpc";
+import * as NetService from "@t3tools/shared/Net";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Command } from "effect/cli";
+import * as Command from "effect/cli/Command";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
 import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
 import { makeHistoryMirrorCommand } from "./cli.ts";
-import { HistoryMirrorCliError, openRpcClient, rpcSocketUrl } from "./cliConnection.ts";
+import { HistoryMirrorCliError } from "./cliConnection.ts";
+import { makeRoutingCommand } from "../cli/accountRouting.ts";
+import { openRpcClient, rpcSocketUrl } from "../cli/ownerRpc.ts";
 import { serveHistoryMirrorWs, type HistoryMirrorWsServer } from "./wsServer.testkit.ts";
 
 const WS_SOURCE = EnvironmentId.make("synthetic-ws-mirror-source");
@@ -638,5 +646,76 @@ describe("t3 jones history-mirror", () => {
       const [unchanged] = json((yield* t.run(["grants", "--json"])).stdout).grants;
       assert.strictEqual(unchanged.revision, 0);
     }).pipe(Effect.scoped),
+  );
+});
+
+// The routing CLI reuses this /ws server to prove its owner-only billing scopes.
+describe("t3 routing billing attestation over /ws", () => {
+  it.live("issues attest and revoke through /ws with exactly the two owner scopes", () =>
+    Effect.gen(function* () {
+      const updates: AccountRoutingUpdateInput[] = [];
+      let requested: readonly AuthEnvironmentScope[] = [];
+      let grantManage = true;
+      const server = yield* serveHistoryMirrorWs({
+        mirror: false,
+        scopes: () => (grantManage ? requested : [AuthSettingsWriteScope]),
+        routingUpdate: (input) =>
+          Effect.sync(() => {
+            updates.push(input);
+            return {
+              family: input.family,
+              revision: input.expectedRevision + 1,
+              epoch: 1,
+              activeRule: null,
+              policy: null,
+              latches: [],
+            };
+          }),
+      });
+      const command = makeRoutingCommand((_flags, scopes, identity) =>
+        Effect.gen(function* () {
+          assert.equal(identity.subject, "jones-routing-cli");
+          requested = scopes;
+          return { origin: server.origin, client: yield* openRpcClient(server.rpcUrl) };
+        }),
+      );
+      const run = Command.runWith(command, { version: "0.0.0" });
+      const expiresAt = "2026-12-30T00:00:00Z";
+      yield* run([
+        "attest",
+        "claudeAgent",
+        "digest",
+        "--project",
+        "p",
+        "--model",
+        "claude-opus",
+        "--expires-at",
+        expiresAt,
+        "--expected-revision",
+        "2",
+      ]);
+      assert.deepEqual(requested, [AuthSettingsWriteScope, AuthProvidersManageScope]);
+      const revoke = ["revoke-attestation", "claudeAgent", "digest", "--expected-revision", "3"];
+      yield* run(revoke);
+      assert.deepEqual(requested, [AuthSettingsWriteScope, AuthProvidersManageScope]);
+      grantManage = false;
+      yield* Effect.flip(run(revoke));
+      assert.deepEqual(updates, [
+        {
+          family: "claudeAgent",
+          expectedRevision: 2,
+          context: { projectId: ProjectId.make("p"), model: "claude-opus" },
+          action: { type: "attest", accountKey: "digest", expiresAt },
+        },
+        {
+          family: "claudeAgent",
+          expectedRevision: 3,
+          action: { type: "revokeAttestation", accountKey: "digest" },
+        },
+      ]);
+    }).pipe(
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer)),
+      Effect.scoped,
+    ),
   );
 });

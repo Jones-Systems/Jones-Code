@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ClaudeSettings } from "@t3tools/contracts";
+import { ClaudeSettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -8,7 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { checkClaudeProviderStatus } from "../../provider/ClaudeProvider.ts";
 import { makeClaudeAuthReadiness, RetryProviderAuthOnRefresh } from "./claudeAuthReadiness.ts";
@@ -97,6 +97,20 @@ const check = (
       authProbe.activeFailure,
     );
   });
+
+it.effect("sends a signed-out fleet account to the fleet's own sign-in", () =>
+  Effect.gen(function* () {
+    const signedOutStatus = (binaryPath: string) =>
+      checkClaudeProviderStatus({ ...settings, binaryPath }, () => signedOut, {
+        ANTHROPIC_BASE_URL: "",
+      });
+    const fleet = yield* signedOutStatus("/home/synthetic/bin/claude-fleet-umich");
+    assert.equal(fleet.auth.status, "unauthenticated");
+    assert.include(fleet.message ?? "", "auth-fleet login claude umich");
+    const ordinary = yield* signedOutStatus("/usr/local/bin/claude");
+    assert.include(ordinary.message ?? "", "or run `claude auth login`, then try again.");
+  }).pipe(Effect.scoped, Effect.provide(providers)),
+);
 
 describe("Claude readiness after an authentication failure", () => {
   it.effect("moves a ready instance to unauthenticated when its turn fails on authentication", () =>

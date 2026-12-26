@@ -82,6 +82,10 @@
       "to": "apps/server/src/jones/conversationWorkspace/ConversationPolicy.ts"
     },
     {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/conversationWorkspace/backgroundBlocker.ts"
+    },
+    {
       "from": "apps/server/src/orchestration-v2/ThreadLaunchService.ts",
       "to": "apps/server/src/jones/conversationWorkspace/LaunchStrategy.ts"
     }

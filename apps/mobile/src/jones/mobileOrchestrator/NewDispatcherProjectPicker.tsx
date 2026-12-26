@@ -1,6 +1,8 @@
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId, ModelSelection, RuntimeMode } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -31,12 +33,19 @@ export type NewDispatcherSettings = {
   readonly runtimeMode: RuntimeMode;
 };
 
+export type CreateDispatcher = (
+  project: EnvironmentProject,
+  settings: NewDispatcherSettings,
+  /** The host has a Dispatcher default model; the phone's own default must not replace it. */
+  hostChoosesModel: boolean,
+) => void;
+
 export function NewDispatcherProjectPicker(props: {
   readonly permitted: ReadonlySet<EnvironmentId>;
   readonly preferredEnvironment: EnvironmentId | null;
   readonly saving: boolean;
   readonly manual?: boolean;
-  readonly onCreate: (project: EnvironmentProject, settings: NewDispatcherSettings) => void;
+  readonly onCreate: CreateDispatcher;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -143,10 +152,14 @@ export function NewDispatcherProjectPicker(props: {
         disabled={props.saving || !project || !config || !selection}
         onPress={() => {
           if (project && config && selection)
-            props.onCreate(project, {
-              modelSelection: selection,
-              runtimeMode: defaults.projectSettings.settings.defaultRuntimeMode,
-            });
+            props.onCreate(
+              project,
+              {
+                modelSelection: selection,
+                runtimeMode: defaults.projectSettings.settings.defaultRuntimeMode,
+              },
+              config.settings.dispatcherDefaultModelSelection !== null,
+            );
         }}
       />
     </View>

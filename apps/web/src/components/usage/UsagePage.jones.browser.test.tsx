@@ -1,12 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   UsageDay,
   USAGE_CONTRACT_VERSION,
   type UsageBucket,
   type UsageSummary,
   type UsageSummaryInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/usage";
 import {
   antigravityLimitPresentations,
   limitPresentationNow,
@@ -21,7 +21,7 @@ import { saveUsagePagePreferences } from "./usagePagePreferences";
 import type { UsageView } from "../../state/usage";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { collectLimitAccounts, collectLimitPools } from "@t3tools/shared/usageLimits";
-import { UsageLimitLedger } from "./UsageLimitLedger";
+import { UsageLimitsPooled } from "./UsageLimitsPooled";
 
 const testState = vi.hoisted(() => ({
   useUsage: vi.fn(),
@@ -113,27 +113,26 @@ vi.mock("./usageProviders", async (importOriginal) => {
 
 import { UsagePage } from "./UsagePage";
 
-it("lists every Antigravity bucket in one limit ledger across three hosts", async () => {
-  const pools = collectLimitPools(
-    collectLimitAccounts(antigravityLimitPresentations()),
-    limitPresentationNow,
-  );
+// Upstream retired the limit ledger; its pooled view now shows the limits.
+it("pools every Antigravity bucket under one account across three hosts", async () => {
+  const presentations = antigravityLimitPresentations();
+  const pools = collectLimitPools(collectLimitAccounts(presentations), limitPresentationNow);
   const antigravity = pools.find((pool) => pool.driver === "antigravity");
-  expect(antigravity).toBeDefined();
+  expect(antigravity?.accounts).toHaveLength(1);
   await using _screen = await render(
-    <UsageLimitLedger pool={antigravity!} now={limitPresentationNow} showMachine />,
+    <UsageLimitsPooled presentations={presentations} now={limitPresentationNow} />,
     { router: "/usage" },
   );
-  const table = document.querySelector<HTMLElement>('[role="table"]');
-  expect(table).not.toBeNull();
   const buckets = [
     "Gemini · 5-hour",
     "Gemini · Weekly",
     "Claude and GPT · 5-hour",
     "Claude and GPT · Weekly",
   ];
-  for (const bucket of buckets) expect(table!.textContent).toContain(bucket);
-  expect(table!.textContent).toContain("Google account fixture");
+  await vi.waitFor(() => {
+    for (const bucket of buckets) expect(document.body.textContent).toContain(bucket);
+    expect(document.body.textContent).toContain("Google account fixture");
+  });
 });
 
 const environments = [

@@ -1,4 +1,5 @@
-import type { MessageId, ScopedThreadRef } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -120,11 +121,6 @@ export async function revalidateDispatcherPreamble(
   }
   const request = readOrchestratorRequest(target.text);
   return request
-    ? orchestratorRequest(
-        request.text,
-        request.id,
-        undefined,
-        recoverOrchestratorAnswerReply(target.text),
-      )
+    ? orchestratorRequest(request.text, request.id, recoverOrchestratorAnswerReply(target.text))
     : target.text;
 }

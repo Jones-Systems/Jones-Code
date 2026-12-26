@@ -15,16 +15,27 @@ import * as Path from "effect/Path";
 import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Argument, Command, Flag } from "effect/cli";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import {
+  nativeBuildInvocation,
+  nativeBuildJobs,
+  type NativeBuildTool,
+} from "./jones/nativeBuildLimits.ts";
 
 export type NativePlatform = "ios" | "android";
 const NativeClientRecord = Schema.Struct({ fingerprint: Schema.String, binary: Schema.String });
 const encodeRecord = Schema.encodeEffect(Schema.fromJsonString(NativeClientRecord));
 const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(NativeClientRecord));
 const encodeOutput = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-const isNotLink = Schema.is(Schema.Struct({ code: Schema.Literal("EINVAL") }));
 const decodeSimulators = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -100,25 +111,19 @@ export const hashBundle = Effect.fn("hashBundle")(function* (root: string) {
   const visit = Effect.fn("mobile-native-client.visit")(function* (
     relative: string,
   ): Effect.fn.Return<void, FileSystemError, FileSystem.FileSystem | Digest.Digest> {
-    const names = (yield* fs.readDirectory(path.join(root, relative))).sort((a, b) =>
-      a.localeCompare(b, "en"),
+    const children = (yield* fs.readDirectoryEntries(path.join(root, relative))).toSorted((a, b) =>
+      a.name.localeCompare(b.name, "en"),
     );
-    for (const name of names) {
+    for (const { name, type } of children) {
       const key = path.join(relative, name);
       const absolute = path.join(root, key);
-      // FileSystem.stat follows links; readLink distinguishes them without following a cycle.
-      const link = yield* fs.readLink(absolute).pipe(
-        Effect.catchIf(
-          (error) => isNotLink(error.reason.cause),
-          () => Effect.succeed(null),
-        ),
-      );
-      if (link !== null) {
+      const kind = type === "Unknown" ? (yield* fs.lstat(absolute)).type : type;
+      if (kind === "SymbolicLink") {
+        const link = yield* fs.readLink(absolute);
         entries.push(`link:${key}:${link}`);
         continue;
       }
-      const info = yield* fs.stat(absolute);
-      if (info.type === "Directory") {
+      if (kind === "Directory") {
         entries.push(`directory:${key}`);
         yield* visit(key);
       } else {
@@ -238,6 +243,7 @@ const command = Effect.fn("nativeClient.command")(function* (
   inherit = false,
   cwd?: string,
   withoutEnvironment: ReadonlyArray<string> = [],
+  nice = false,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const environment = Object.fromEntries(
@@ -246,7 +252,10 @@ const command = Effect.fn("nativeClient.command")(function* (
     ),
   );
   const log = inherit ? yield* BuildLog : null;
-  const spawn = yield* resolveSpawnCommand(program === "adb" ? yield* resolveAdb : program, args);
+  const tool = yield* resolveSpawnCommand(program === "adb" ? yield* resolveAdb : program, args);
+  const spawn = nice
+    ? { ...tool, command: "nice", args: ["-n", "10", tool.command, ...tool.args] }
+    : tool;
   const sdk = yield* androidSdk;
   const child = yield* spawner.spawn(
     ChildProcess.make(spawn.command, spawn.args, {
@@ -292,6 +301,23 @@ const command = Effect.fn("nativeClient.command")(function* (
     });
   return stdout.trim();
 }, Effect.scoped);
+
+/** Every heavy native build step starts here, so its limits (or a later queue) wrap one place. */
+export const runBuildTool = Effect.fn("nativeClient.runBuildTool")(function* (
+  tool: NativeBuildTool,
+  args: ReadonlyArray<string>,
+  cwd?: string,
+) {
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const directory = cwd ?? (yield* roots).app;
+  const invocation = nativeBuildInvocation(tool, args, {
+    platform,
+    jobs: nativeBuildJobs((yield* HostProcess.Environment).T3_NATIVE_CLIENT_JOBS),
+    gradlew: path.join(directory, platform === "win32" ? "gradlew.bat" : "gradlew"),
+  });
+  yield* command(invocation.program, invocation.args, true, directory, [], invocation.nice);
+});
 
 const fingerprint = Effect.fn("nativeClient.fingerprint")(function* (platform: NativePlatform) {
   if ((yield* ClientApp).name === "nitro") {
@@ -790,10 +816,9 @@ const buildExpo = Effect.fn("nativeClient.buildExpo")(function* (
   if (platform === "android") {
     yield* prebuildAndroid(app, prebuild);
     const android = path.join(app, "android");
-    yield* command(
-      path.join(android, (yield* HostProcess.Platform) === "win32" ? "gradlew.bat" : "gradlew"),
+    yield* runBuildTool(
+      "gradle",
       ["app:assembleDebug", `-PreactNativeArchitectures=${abi}`],
-      true,
       android,
     );
     return yield* fs.copyFile(
@@ -803,25 +828,20 @@ const buildExpo = Effect.fn("nativeClient.buildExpo")(function* (
   }
   yield* prebuild;
   const output = yield* fs.makeTempDirectoryScoped({ prefix: "t3-native-client-" });
-  yield* command("pod", ["install"], true, path.join(app, "ios"));
+  yield* runBuildTool("pod", ["install"], path.join(app, "ios"));
   // One device-independent arm64 simulator build installs on every iPhone and iPad simulator.
-  yield* command(
-    "xcrun",
-    [
-      "xcodebuild",
-      "-workspace",
-      path.join(app, "ios/T3CodeDev.xcworkspace"),
-      "-scheme",
-      "T3CodeDev",
-      ...simulatorBuild,
-      "-derivedDataPath",
-      output,
-      "ARCHS=arm64",
-      "ONLY_ACTIVE_ARCH=NO",
-      "build",
-    ],
-    true,
-  );
+  yield* runBuildTool("xcodebuild", [
+    "-workspace",
+    path.join(app, "ios/T3CodeDev.xcworkspace"),
+    "-scheme",
+    "T3CodeDev",
+    ...simulatorBuild,
+    "-derivedDataPath",
+    output,
+    "ARCHS=arm64",
+    "ONLY_ACTIVE_ARCH=NO",
+    "build",
+  ]);
   yield* command("ditto", [
     path.join(output, "Build/Products/Debug-iphonesimulator", artifactNames.ios),
     path.join(staging, artifactNames.ios),
@@ -845,12 +865,7 @@ const buildNitro = Effect.fn("nativeClient.buildNitro")(function* (
   yield* command("vp", ["run", "prepare:native"], true);
   if (platform === "android") {
     const android = path.join(app, "android");
-    yield* command(
-      path.join(android, (yield* HostProcess.Platform) === "win32" ? "gradlew.bat" : "gradlew"),
-      [":app:assembleDebug", `-PnitroUIAbis=${abi}`],
-      true,
-      android,
-    );
+    yield* runBuildTool("gradle", [":app:assembleDebug", `-PnitroUIAbis=${abi}`], android);
     return yield* fs.copyFile(
       path.join(android, "app/build/outputs/apk/debug", artifactNames.android),
       path.join(staging, artifactNames.android),
@@ -858,24 +873,19 @@ const buildNitro = Effect.fn("nativeClient.buildNitro")(function* (
   }
   // The CLI's own DerivedData, so a rebuild after a native edit is incremental.
   const output = path.join(app, ".nitro/build");
-  yield* command(
-    "xcrun",
-    [
-      "xcodebuild",
-      "-project",
-      path.join(app, "ios/ReactNitro.xcodeproj"),
-      "-scheme",
-      "ReactNitro",
-      ...simulatorBuild,
-      "-derivedDataPath",
-      output,
-      // Ad-hoc signing keeps the entitlements; without them Keychain reads fail with -34018.
-      "CODE_SIGN_IDENTITY=-",
-      "CODE_SIGNING_REQUIRED=NO",
-      "build",
-    ],
-    true,
-  );
+  yield* runBuildTool("xcodebuild", [
+    "-project",
+    path.join(app, "ios/ReactNitro.xcodeproj"),
+    "-scheme",
+    "ReactNitro",
+    ...simulatorBuild,
+    "-derivedDataPath",
+    output,
+    // Ad-hoc signing keeps the entitlements; without them Keychain reads fail with -34018.
+    "CODE_SIGN_IDENTITY=-",
+    "CODE_SIGNING_REQUIRED=NO",
+    "build",
+  ]);
   yield* command("ditto", [
     path.join(output, "Build/Products/Debug-iphonesimulator", artifactNames.ios),
     path.join(staging, artifactNames.ios),

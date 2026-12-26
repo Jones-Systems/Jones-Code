@@ -6,10 +6,11 @@ T3 Code separates **device preferences** (saved locally per browser/device, like
 
 Use the **"Applying settings for …"** selector at the top of Settings (web/desktop) or the header filter (mobile) to choose which **environment(s)** and **project** you are editing:
 
-- **All environments**: Bulk-edits every currently connected environment (offline environments keep their values). Controls show **Mixed** where environments disagree.
+- **All environments**: Bulk-edits every currently connected environment (offline environments keep their values). While one is offline, the mobile settings pages for threads, source control, worktrees and maintenance name it before you save and again after. Nothing is sent to it later. Controls show **Mixed** where environments disagree. A model is saved only on the environments that have it.
 - **Project scope**: Creates a project override for that setting without changing environment defaults. Settings that cannot be overridden appear read-only.
 - **Inheritance order**: `Project override` → `Environment setting` → `t3.json` in the repo → `Built-in default`. Leave a setting on **Inherit** to defer to the next tier.
 - Click the **layers icon** beside a server setting to inspect its inheritance chain, jump to overriding projects, or **Reset all** back to the environment default.
+- Where environments disagree, the same menu groups them by value. **Apply to all** copies a group's value to every other connected environment.
 - **Per-project providers**: With a project selected in **Settings → Providers**, toggling a provider enables or disables it for that project only (in either direction). Running turns finish; no new turns start on a disabled provider.
 
 ## Pin and archive projects
@@ -29,7 +30,7 @@ Configure worktrees in **Settings → Worktrees** (environment default or projec
 
 - **Projects inside another repository**: A project folder that sits inside a repository without being committed to it can't start a worktree; T3 Code names that repository's root instead of checking out the whole parent tree. Add the repository root as the project, or run `git init` in the folder and create an initial commit.
 
-- **Branch naming**: Choose a static prefix (default `t3/`), model-selected semantic prefix (`feat/`, `fix/`), or custom instructions. Falls back to the temporary branch name if generation fails or collides.
+- **Branch naming**: Choose a static prefix (default `t3/`), model-selected semantic prefix (`feat/`, `fix/`), or custom instructions. With a static prefix, a thread or task that already has a title gets its branch name from that title. Falls back to the temporary branch name if generation fails or collides.
 - **Submodules** (under Advanced): Defaults to recursive checkout; set to **Top level only** or **Skip** (or `"worktreeSubmodules"` in `t3.json`) for repos with heavy nested submodules.
 - **Sparse checkout**: Set `"worktreeSparsePatternsPath"` in `t3.json` to a repo-relative file of Git sparse-checkout patterns (non-cone syntax; requires Git 2.35+; enables `extensions.worktreeConfig`). Set Submodules to **Skip** if you don't want submodules initialized under excluded paths.
 - **Worktree location** (per machine): Set an absolute path (e.g. `D:\worktrees` or `~/worktrees`) to store new worktrees elsewhere. Existing worktrees stay where they are; cleanup covers both folders.
@@ -43,7 +44,7 @@ Enable automatic cleanup in **Settings → Worktrees → Cleanup** (off by defau
 - **Safety**: Active sessions and shared worktrees are never removed. **Keep worktrees with local changes** defaults to **Uncommitted changes** (protects tracked edits and untracked files; removes ignored files like `.env`/build output). Choose **Any local files** (also protects ignored files except `node_modules`) or **Edited tracked files** (protects tracked edits only).
 - **Delete with deleted threads**: Enable **Delete worktrees with deleted threads** to automatically clean up safe worktrees once their last thread is deleted.
 - **Scratch folders**: Inactive and settled rules also apply to [no-project scratch folders](./thread-sidebar.md#start-without-a-project) (skipped if they contain a Git repo or enabled scheduled task). Because scratch files aren't in Git, deleted files cannot be recovered.
-- **Manual run**: Click **Delete now** to run rules immediately and inspect what was removed, kept, or orphaned (untracked folders are listed but never auto-deleted).
+- **Manual run**: Click **Delete now** in **Settings → Maintenance → Cleanup** to run rules immediately and inspect what was removed, kept, or orphaned (untracked folders are listed but never auto-deleted).
 - **Captures and logs**: Browser captures and rotated logs have separate machine-wide retention periods.
 
 The Projects category, under Code, holds the project's name, icon, actions,
@@ -63,6 +64,39 @@ selected to override it there) to **Top level only** to stop at the ones the rep
 itself, or **Skip** to leave them for a setup script. It resolves in the same order as the
 workspace default: a `"worktreeSubmodules"` value in the `t3.json` of the branch being checked out
 applies when the project and environment are both on **Inherit**.
+
+## Dispatcher model
+
+A new Dispatcher normally copies the model of the one before it. To start every new Dispatcher on
+the same account, model, effort and speed, set **Settings → Workflows → Default Dispatcher model**
+for each environment. It applies when you start a Dispatcher and when T3 Code replaces a long or old
+one by itself. The current Dispatcher keeps its model.
+
+A model named for one new Dispatcher, for example by an agent, still wins. If the chosen provider is
+turned off, signed out or missing, the new Dispatcher uses the previous model or another ready one.
+
+### When Jones Code replaces a Dispatcher
+
+A Dispatcher stays with you through a conversation. Jones Code replaces a healthy one only after 30
+quiet minutes, once its context is large or it has finished at least three turns and is a day old.
+
+A Dispatcher whose turn fails is replaced within moments on an account that can run it, with the same
+model. After an account problem, such as an expired sign-in, Jones Code tries another enabled account
+of the same provider before it returns to the one that failed. It waits longer after each repeated
+failure and stops after five replacements in a row. You are alerted when a replacement takes more
+than a couple of minutes, and again if it stops; **Rotate** the Dispatcher to start over.
+
+Your failed request moves to the new Dispatcher by itself only when the failed turn had not done
+anything. If it may have done some of the work, is more than a day old, or belongs to its
+conversation, it stays where it failed and the new Dispatcher links to it, so you can decide whether
+to send it again.
+
+A replaced Dispatcher stops taking messages from other threads. You can still write to it, and it
+still receives results it asked for.
+
+Jones Code saves one record of each finished Dispatcher run for up to 90 days: how the request
+arrived, the account and model, the outcome, and how much it looked up and sent. Records never
+contain message text. Ask an agent for a Dispatcher's recent runs to see them.
 
 ## Worktree location
 
@@ -146,7 +180,11 @@ but its directory remains (read-only folders, such as a Go module cache, can sto
 **Retire** makes those regenerable folders writable and deletes the leftover, but only when it holds
 nothing else: tracked files that match the branch, folders the retirement already covered, and
 empty folders. Any other file keeps the checkout held and is named in the result. **Retire** is not
-offered for a checkout that covers more than 200 paths, and the result says so. The status line
+offered for a checkout that covers more than 200 paths, and the result says so.
+
+A checkout stays under **Kept**, with the reason and a link to the thread, while any of its threads
+is pinned, watching a pull request, waiting for your answer or another thread, or has work running
+or queued. A pull request that no thread is watching does not keep a checkout. The status line
 under **Delete now** shows the last run even when no cleanup rule is on.
 
 The inactive and settled retention periods also apply to the folders of
@@ -220,7 +258,10 @@ Create and manage scheduled tasks in **Settings → Scheduled tasks** (web, desk
 
 - **Schedules**: Recurring fixed-time schedules use the target environment's time zone. **Once** uses your local time zone (runs on reconnect if offline).
 - **Destination**: Choose **New thread each run**, **One thread (continue conversation)**, or **One thread (fresh session each run)**. Deleting a target thread deletes tasks bound to it; archiving a target thread causes runs to fail (settle it instead).
+- **Delivery** applies when runs continue a conversation in one thread. **Queue** waits for the current turn to finish. This is the default. Choose **Steer or start** to reach an agent that stays in one long turn. It sends the prompt to the active turn if the agent can accept it without interrupting work. It queues the prompt during approvals, questions, compaction, or a queue pause. Both modes start a turn if the thread is idle. Web and desktop show **Queued** while the prompt waits.
 - **Quiet runs**: A successful run with no reply (for example, a check that found nothing) moves its thread to Settled without a completion alert, even if the thread was active. The thread stays if, for example, it is pinned, snoozed, has auto-settle turned off for that thread, watches a pull request, or waits on you or on work. If that changes later, the earlier check does not settle it. A reply, a failure, or a question works as usual.
+- **Gate script**: An optional shell command the environment runs before each timed run. The agent starts only if the command exits 0, so a check that finds nothing uses no model. **Run now** skips it, and webhook tasks don't use one. Set it here, or ask an agent with full access to set it.
+- **Watched mains**: A gate script that [reports its repository's main branch](../orchestration-v2/orchestrator-mcp-server.md#main-branch-status) adds that repository to the branch icon in the sidebar's Dispatcher card, and on mobile beside the Dispatcher in the Orchestrator's Composer. The icon is green when every watched main is green, red with a count when any are broken, and gray with **?** when one can't be checked. Select it for the list, which covers every connected environment, and select a repository to open the thread that watches it. A result counts as current for three intervals of its task. After that, or while its environment is disconnected, it shows **Can't check**.
 - **Controls**: Edit, pause, resume, run now (except webhook tasks), or delete from the list.
 
 ### Webhook automations

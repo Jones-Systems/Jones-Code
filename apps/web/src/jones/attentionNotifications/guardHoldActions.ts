@@ -13,7 +13,10 @@ import {
   isAtomCommandOutcomeUnknown,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { DestructiveGuardHold, DestructiveGuardHoldResolution } from "@t3tools/contracts";
+import type {
+  DestructiveGuardHold,
+  DestructiveGuardHoldResolution,
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import { useGT } from "gt-react";
 import { useSyncExternalStore } from "react";
 

@@ -59,7 +59,7 @@ vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () =
   useAppearancePreferences: () => ({ themeAppearance: "light" }),
 }));
 
-it("renders one Antigravity account row with a balance per bucket, and all three Codex accounts", () => {
+it("renders one Antigravity account row and segment per bucket, and all three Codex accounts", () => {
   const container = document.createElement("div");
   const root = createRoot(container);
   using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
@@ -80,24 +80,23 @@ it("renders one Antigravity account row with a balance per bucket, and all three
   ]) {
     expect(container.textContent).toContain(label);
   }
-  // The ledger shows one pressable row per account, with a balance line per bucket.
-  const accountRows = (name: string) =>
-    [...container.querySelectorAll("button")].filter((button) =>
-      button.textContent?.startsWith(name),
-    );
-  const antigravity = accountRows("Google account fixture");
-  expect(antigravity).toHaveLength(1);
+  const labels = [...container.querySelectorAll("button[aria-label]")].map(
+    (button) => button.getAttribute("aria-label") ?? "",
+  );
+  // The deduplicated Antigravity account gives one row per bucket, not one per host.
+  const antigravity = labels.filter((label) => label.includes("Google account fixture"));
+  expect(antigravity).toHaveLength(4);
   for (const balance of [
-    "Gemini · 5-hour40% left",
-    "Gemini · Weekly90% left",
-    "Claude and GPT · 5-hour65% left",
-    "Claude and GPT · Weekly57% left",
+    "Gemini · 5-hour, 40% left",
+    "Gemini · Weekly, 90% left",
+    "Claude and GPT · 5-hour, 65% left",
+    "Claude and GPT · Weekly, 57% left",
   ]) {
-    expect(antigravity[0]!.textContent).toContain(balance);
+    expect(antigravity.filter((label) => label.includes(balance))).toHaveLength(1);
   }
+  // Each Codex account keeps one pool segment and one legend row.
   for (const name of ["Codex fixture 1", "Codex fixture 2", "Codex fixture 3"]) {
-    const rows = accountRows(name);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.textContent).toContain("Codex session75% left");
+    const controls = labels.filter((label) => label.includes(`${name}, 75% left`));
+    expect(controls).toHaveLength(2);
   }
 });

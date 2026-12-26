@@ -2,16 +2,11 @@
 import { type DeviceHubAccess, withDeviceHubQuery } from "../device/hubAccess.ts";
 import {
   PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
-  PREVIEW_STREAM_RENDER_HOST_UNAVAILABLE_CLOSE_CODE,
   PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
   type PreviewStreamHostSetup,
   type PreviewViewportSetting,
-} from "@t3tools/contracts";
-import {
-  decodePreviewHostUnavailable,
-  type PreviewHostUnavailable,
-} from "../jones/previewCompanion/streamUnavailable.ts";
-import { mFallback, msg } from "gt-i18n";
+} from "@t3tools/contracts/preview";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 export const PREVIEW_STREAM_BASE_PATH = "/api/preview-stream";
@@ -38,7 +33,7 @@ export interface PreviewStreamControl {
 
 export const previewStreamControlLabel = (
   control: PreviewStreamControl | null,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string =>
   !control
     ? resolve(msg("Connecting..."))
@@ -246,7 +241,6 @@ export interface PreviewStreamEvents {
   readonly onUnauthorized: () => void;
   readonly onGone?: () => void;
   readonly onHostSetup?: (setup: PreviewStreamHostSetup) => void;
-  readonly onHostUnavailable?: (host: PreviewHostUnavailable) => void;
   /** The server's browser cannot start; `reason` says why. */
   readonly onUnavailable?: (reason: string) => void;
 }
@@ -475,13 +469,6 @@ export function createPreviewStreamClient(
         events.onHostSetup?.(hostSetup ?? decodeHostSetup(event.reason));
         return;
       }
-      if (event.code === PREVIEW_STREAM_RENDER_HOST_UNAVAILABLE_CLOSE_CODE) {
-        stopped = true;
-        const host = decodePreviewHostUnavailable(event.reason);
-        if (events.onHostUnavailable) events.onHostUnavailable(host);
-        else if (!opened) events.onConnectedChange(false);
-        return;
-      }
       if (event.code === PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE) {
         stopped = true;
         events.onUnavailable?.(unavailable ?? event.reason);
@@ -608,7 +595,7 @@ const decodeHostSetup = (reason: string): PreviewStreamHostSetup => {
 
 export const previewStreamHostSetupMessage = (
   setup: PreviewStreamHostSetup,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ) =>
   setup.need === "sandbox"
     ? resolve(

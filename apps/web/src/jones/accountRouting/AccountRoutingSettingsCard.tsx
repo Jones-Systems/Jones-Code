@@ -1,16 +1,16 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   AccountRoutingPhase,
   AccountRoutingRule,
   AgentPinMode,
   AutoRoutingFamily,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ChevronDownIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useGT } from "gt-react";
@@ -25,6 +25,7 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from "../../components/ui/menu";
+import { ClaudeBillingSafety } from "./ClaudeBillingSafety";
 import { AccountRoutingPreviewPanel, routingLocalTime } from "./AccountRoutingPreviewPanel";
 import {
   RoutingAccountPicks,
@@ -67,6 +68,7 @@ export function AccountRoutingSettingsCard({
   projects,
   environment,
   targets,
+  manageProviders,
   readOnly,
 }: {
   readonly family: AutoRoutingFamily;
@@ -76,6 +78,7 @@ export function AccountRoutingSettingsCard({
   readonly projects: readonly EnvironmentProject[];
   readonly environment: { readonly id: EnvironmentId; readonly label: string };
   readonly targets: readonly TargetOption[];
+  readonly manageProviders: boolean;
   readonly readOnly: boolean;
 }) {
   const gt = useGT();
@@ -335,6 +338,11 @@ export function AccountRoutingSettingsCard({
       case "applied":
         return gt`Applied · revision ${{ revision: result.status.revision }}`;
       case "conflict":
+        if (result.id === environmentId && family === "claudeAgent") {
+          if (read.waiting || previewRead.waiting) return gt`Policy changed. Refreshing…`;
+          if (status && !AsyncResult.isFailure(read) && (!previewRequested || preview))
+            return gt`Policy changed. Review the refreshed policy and retry.`;
+        }
         return result.revision === undefined
           ? gt`Conflict · policy changed`
           : gt`Conflict · revision ${{ revision: result.revision }}`;
@@ -352,6 +360,8 @@ export function AccountRoutingSettingsCard({
         return gt`Could not verify the same accounts on both environments`;
     }
   };
+
+  if (!accounts.length && !policy?.billingSafetyAttestations?.length) return null;
 
   return (
     <section
@@ -547,6 +557,17 @@ export function AccountRoutingSettingsCard({
             : undefined
         }
       />
+
+      {family === "claudeAgent" && status ? (
+        <ClaudeBillingSafety
+          accounts={accounts}
+          preview={AsyncResult.isFailure(previewRead) ? undefined : preview}
+          saved={policy?.billingSafetyAttestations ?? []}
+          canWrite={canWrite && manageProviders}
+          pending={busy || previewRead.waiting}
+          onAction={(action) => void apply(action)}
+        />
+      ) : null}
 
       {status ? (
         <details className="border-t border-border pt-3">

@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
-import { mFallback, type Msg } from "gt-react";
+import { mSource, type Msg } from "gt-react";
 
 import {
   filterAvailableSettingsSearchItems,
   getSettingsSearchTargetScope,
   isSettingsSearchScopeAvailable,
   searchSettings,
-  settingsNavGroups,
   SETTINGS_NAV_LABELS,
   SETTINGS_SECTION_LABELS,
+  settingsNavGroups,
   type SettingsSearchItem,
   movedSettingsPath,
 } from "./settingsSearch";
@@ -52,7 +52,7 @@ describe("searchSettings", () => {
     expect(searchSettings("claude", ITEMS).map((item) => item.id)).toEqual(["providers"]);
     expect(searchSettings("long lines", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     const spanish = (message: string | Msg) =>
-      message === "Word wrap" ? "Ajuste de línea" : mFallback(message);
+      message === "Word wrap" ? "Ajuste de línea" : mSource(message);
     expect(searchSettings("ajuste", ITEMS, spanish).map((item) => item.id)).toEqual(["word-wrap"]);
     const sourceControlItems: ReadonlyArray<SettingsSearchItem> = [
       { id: "commit-style", title: "Commit style", to: "/settings/source-control" },
@@ -66,7 +66,7 @@ describe("searchSettings", () => {
           ? nav
           : message === SETTINGS_SECTION_LABELS["/settings/source-control"]
             ? section
-            : mFallback(message);
+            : mSource(message);
       for (const query of [section, nav]) {
         expect(
           searchSettings(query, sourceControlItems, translate).map((item) => item.id),
@@ -98,30 +98,31 @@ describe("searchSettings", () => {
       id: "thread-board-appearance",
       to: "/settings/jones-code/appearance",
     });
+    expect(searchSettings("status icons")[0]).toMatchObject({
+      id: "thread-status-icons",
+      to: "/settings/jones-code/appearance",
+    });
     expect(searchSettings("sidebar thread title brightness")[0]).toMatchObject({
       id: "sidebar-thread-title-brightness",
       to: "/settings/jones-code/appearance",
     });
   });
 
-  it("shows the Tools page in nav and search whenever an environment can manage MCP servers, with the Labs MCP gateway on or off", () => {
-    for (const available of [false, true]) {
-      const navPaths = settingsNavGroups(false, available).flatMap((group) => group.paths);
-      const searchPaths = searchSettings(
-        "mcp",
-        filterAvailableSettingsSearchItems({
-          hasCloudPublicConfig: false,
-          hasEnvironment: true,
-          hasProviderSettingsEnvironment: true,
-          canManageLocalBackend: false,
-          isWslSettingsRowVisible: false,
-          hasThreadAutoSettlement: false,
-          hasMcpToolsEnvironment: available,
-        }),
-      ).map((item) => item.to);
-      expect(navPaths.includes("/settings/tools")).toBe(available);
-      expect(searchPaths.includes("/settings/tools")).toBe(available);
-    }
+  it("shows the Tools page in nav and search whatever the environments offer", () => {
+    const navPaths = settingsNavGroups(false).flatMap((group) => group.paths);
+    const searchPaths = searchSettings(
+      "mcp",
+      filterAvailableSettingsSearchItems({
+        hasCloudPublicConfig: false,
+        hasEnvironment: true,
+        hasProviderSettingsEnvironment: true,
+        canManageLocalBackend: false,
+        isWslSettingsRowVisible: false,
+        hasThreadAutoSettlement: false,
+      }),
+    ).map((item) => item.to);
+    expect(navPaths).toContain("/settings/tools");
+    expect(searchPaths).toContain("/settings/tools");
   });
 
   it("finds settings by the section heading they sit under", () => {
@@ -136,6 +137,7 @@ describe("searchSettings", () => {
     expect(ids("confirmations")).toEqual(
       expect.arrayContaining(["unpin-confirmation", "terminal-close-confirmation"]),
     );
+    expect(ids("opening threads")).toEqual(["open-threads-at-last-user-message"]);
   });
 
   it("matches query words across fields and ranks the strongest result first", () => {
@@ -263,7 +265,6 @@ describe("searchSettings", () => {
       hasAgentFeedbackEnvironment: true,
       hasTextGeneratorsEnvironment: true,
       hasSecretProvidersEnvironment: true,
-      hasMcpToolsEnvironment: true,
     }).filter((item) => item.to === "/settings/labs");
 
     const blockedInAllScope = labsItems

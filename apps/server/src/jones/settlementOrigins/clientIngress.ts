@@ -1,8 +1,9 @@
-import type { OrchestrationV2Command } from "@t3tools/contracts";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as SettlementOrigins from "./SettlementOrigins.ts";
 
-// Only the client socket uses this adapter; internal agent dispatch stays unmarked.
+// Only the client socket uses this adapter. Agent settles stay unmarked, except those
+// ownerSelectedSettle.ts marks because the owner chose the threads.
 export const withClientSettlementOrigin = Effect.fn(
   "SettlementOriginsClientIngress.withClientSettlementOrigin",
 )(function* <A, E, R>(

@@ -108,9 +108,19 @@ clients. Older servers use the dispatcher selected on this device. In the
 dispatcher picker, use **Failover order** to rank paired environments. New
 requests use the highest-ranked reachable dispatcher with a healthy binding.
 Previously submitted requests keep their original environment and thread.
-Dictate or paste a request, then tap **Send**. The dispatcher is instructed to preserve settings on existing
-threads and use Gemini Mode for newly launched threads. Dispatch is held if
-the destination has no available Gemini provider.
+Dictate or paste a request, then tap **Send**. The Dispatcher sends follow-ups
+to the thread that owns the work and can launch a visible thread for an
+independent job. That destination reports progress and results. The server adds
+its current routing rules to every request, so an older phone build follows them
+too. Phone requests keep existing destination settings and use Gemini Mode for
+new destinations, holding dispatch when no Gemini model is available. The phone
+adds only the request ID, reply context, answer and receipt formats, image
+handover, and a short fallback for servers that send no rules.
+
+After at least one completed run, a server can rotate its binding when the
+Dispatcher reaches 100,000 context tokens or is 24 hours old. Rotation waits for
+queued work and outstanding duties to clear. The replacement uses the existing
+Dispatcher's project and model settings.
 
 The Orchestrator card follows one request. Open the dispatcher chat to follow
 multiple sends. An observed route opens its destination. A linked environment

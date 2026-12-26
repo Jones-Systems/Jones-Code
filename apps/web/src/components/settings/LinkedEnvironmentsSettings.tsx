@@ -14,14 +14,12 @@ import {
   staleLinkChoices,
   linkRequestFailureMessage,
 } from "@t3tools/client-runtime/link-request";
-import {
-  AuthAccessWriteScope,
-  type AuthMcpClientAccess,
-  type EnvironmentId,
-  type PeerLinkSummary,
-} from "@t3tools/contracts";
+import { AuthAccessWriteScope, type AuthMcpClientAccess } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import {
   isAtomCommandInterrupted,
+  atomCommandFailureMessage,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { peerLinkHealth, type PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
@@ -29,7 +27,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import { PlusIcon } from "lucide-react";
-import { T, useGT, useMessages, Var, plural, part } from "gt-react";
+import { getMessages, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { textDirection } from "../../textDirection";
 
@@ -73,7 +71,7 @@ import { LinkAddressWarning, LinkMachineSelect, LinkPairingWait } from "./LinkMa
 import { LinkSeveralEnvironmentsAction } from "./LinkSeveralEnvironments";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { useLiveRefresh } from "../../hooks/useLiveRefresh";
-import { m as resolveMessage } from "../../i18n/messages";
+
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useSearchableSetting } from "./settingsSearch";
 
@@ -93,10 +91,10 @@ const failureToast = (title: string, description: string, fullDescription?: bool
 
 // A PeerLinkError is the linking server's advice, such as how to turn linking on at the peer:
 // it is shown whole, since the part a user needs to act on can come last.
-const linkFailureToast = (title: string, failure: unknown) =>
+const linkFailureToast = (title: string, failure: unknown, message: string) =>
   failureToast(
     title,
-    String(failure),
+    message,
     typeof failure === "object" &&
       failure !== null &&
       "_tag" in failure &&
@@ -137,6 +135,7 @@ export function LinkedEnvironmentsSettings({
   const otherMachines = useEnvironments().environments.length - 1;
   return (
     <SettingsSection
+      className="wrap-anywhere"
       {...(isSearchTarget ? { id: search.id } : {})}
       title={
         environmentLabel === null ? (
@@ -151,7 +150,7 @@ export function LinkedEnvironmentsSettings({
       }
       headerAction={
         canLink ? (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {otherMachines > 1 ? (
               <LinkSeveralEnvironmentsAction environmentId={environmentId} />
             ) : null}
@@ -217,14 +216,19 @@ function LinkedEnvironmentRow({
               }
               pingClassName={null}
             />
-            <h3 className="text-sm font-medium text-foreground" dir={textDirection(link.label)}>
+            <h3
+              className="min-w-0 wrap-anywhere text-sm font-medium text-foreground"
+              dir={textDirection(link.label)}
+            >
               {link.label}
             </h3>
           </div>
           <p className="text-xs text-muted-foreground">
             {m(accessConfig[link.access].label)} · {status}
           </p>
-          <p className="truncate text-xs text-muted-foreground/80">{link.urls.join(", ")}</p>
+          <p className="wrap-anywhere font-mono text-2xs text-muted-foreground">
+            {link.urls.join(", ")}
+          </p>
         </div>
         {canUnlink ? (
           <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
@@ -473,10 +477,7 @@ export function LinkEnvironmentDialog({
     const minted = await mintPairingCodeOn(targetId, access);
     if (Result.isSuccess(minted)) return minted.success;
     setMintFailed((failed) => new Set(failed).add(targetId));
-    failureToast(
-      gt`Could not link the environment`,
-      linkRequestFailureMessage(minted.failure, resolveMessage),
-    );
+    failureToast(gt`Could not link the environment`, linkRequestFailureMessage(minted.failure, m));
     return null;
   };
   const submit = async () => {
@@ -559,12 +560,16 @@ export function LinkEnvironmentDialog({
       if (back?.kind === "failed") {
         failureToast(
           gt`Could not link ${{ target: names.target }} back to ${{ source: names.source }}`,
-          back.detail ?? linkBatchFailureLabel(back.failure, m),
+          back.detail ?? linkBatchFailureLabel(back.failure, await getMessages()),
         );
       }
       handleOpenChange(false);
     } else if (!isAtomCommandInterrupted(result)) {
-      linkFailureToast(gt`Could not link the environment`, squashAtomCommandFailure(result));
+      linkFailureToast(
+        gt`Could not link the environment`,
+        squashAtomCommandFailure(result),
+        atomCommandFailureMessage(result, await getMessages()),
+      );
     }
   };
   return (
@@ -673,6 +678,7 @@ export function LinkEnvironmentDialog({
                   <T>Pairing code</T>
                 </span>
                 <Input
+                  data-broadcast-field
                   value={pairingCode}
                   onChange={(event) => setPasted({ key: targetKey, code: event.target.value })}
                   placeholder={
@@ -785,7 +791,10 @@ export function useForgetPeerLink(environmentId: EnvironmentId, link: PeerLinkSu
         });
       }
     } else if (!isAtomCommandInterrupted(result)) {
-      failureToast(gt`Could not forget the link`, String(squashAtomCommandFailure(result)));
+      failureToast(
+        gt`Could not forget the link`,
+        atomCommandFailureMessage(result, await getMessages()),
+      );
     }
   };
   return { busy, forget };

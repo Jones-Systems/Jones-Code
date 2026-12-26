@@ -5,10 +5,11 @@ import {
   type PersonalRoutedArrivalRef,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { appThreadOpens, claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vite-plus/test";
@@ -72,6 +73,7 @@ function setup() {
     wokeAt: null,
   });
   const visitTracker = createMobileThreadVisitTracker({
+    threadOpens: appThreadOpens,
     threadShellAtom: () => shell,
     sessionGenerationAtom: () => generation,
     visit: { label: "visited-thread", run: visit },

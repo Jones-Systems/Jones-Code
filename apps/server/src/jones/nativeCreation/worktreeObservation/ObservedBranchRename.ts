@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- physical custody requires lstat device/inode and gitdir-link witnesses.
 import * as NodeFSP from "node:fs/promises";
 
-import { GitCommandError } from "@t3tools/contracts";
+import { GitCommandError } from "@t3tools/contracts/git";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Path from "effect/Path";
@@ -73,7 +73,7 @@ export const makeObservedBranchRename = Effect.fn("makeObservedBranchRename")(fu
         operation: "GitVcsDriver.renameBranch.ownership",
         cwd,
         args: readArgs,
-        env: { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" },
+        env: { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
       });
       if (
         result.exitCode !== 0 ||

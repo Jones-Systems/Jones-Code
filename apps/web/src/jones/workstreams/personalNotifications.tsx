@@ -1,3 +1,4 @@
+import { useRouter, type AnyRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
 import { useEffect } from "react";
 import type {
@@ -6,7 +7,7 @@ import type {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { toastManager } from "../../components/ui/toast";
 import { stackedThreadToast } from "../../components/ui/toastHelpers";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { useEnvironments } from "../../state/environments";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 
@@ -28,7 +29,8 @@ const actions = {
   resolveOperation: "resolve the Workstream conflict",
 };
 export function personalFailureMessage(failure: PersonalWorkstreamsFailure, environment: string) {
-  const action = actions[failure.action];
+  const action =
+    failure.action === "description" ? m(msg("change the description")) : actions[failure.action];
   switch (failure.reason) {
     case "offline":
       return `Couldn't ${action}. ${environment} is offline.`;
@@ -59,6 +61,11 @@ export function personalFailureMessage(failure: PersonalWorkstreamsFailure, envi
 const toasts = new Map<string, string>();
 const dismissed = new Set<string>();
 const labels = new Map<string, string>();
+// Notices are shown from outside React, so the mounted notifications lend them the app's router.
+let router: AnyRouter | null = null;
+function openSettings(to: "/settings/connections" | "/settings/jones-code") {
+  void router?.navigate({ to });
+}
 function close(key: string) {
   const id = toasts.get(key);
   toasts.delete(key);
@@ -132,12 +139,12 @@ export function showPersonalFailure(failure: PersonalWorkstreamsFailure) {
               failure.reason === "update_required"
                 ? "Open Workstreams settings"
                 : "Open Connections",
-            onClick: () => {
-              window.location.href =
+            onClick: () =>
+              openSettings(
                 failure.reason === "update_required"
                   ? "/settings/jones-code"
-                  : "/settings/connections";
-            },
+                  : "/settings/connections",
+              ),
           },
         }
       : {}),
@@ -164,9 +171,7 @@ export function reconcilePersonalConditions(state: PersonalWorkstreamsState) {
       timeout: 0,
       actionProps: {
         children: "Open Workstreams settings",
-        onClick: () => {
-          window.location.href = "/settings/jones-code";
-        },
+        onClick: () => openSettings("/settings/jones-code"),
       },
       data: {
         explicitDismissOnly: true,
@@ -190,8 +195,13 @@ export function reconcilePersonalConditions(state: PersonalWorkstreamsState) {
   }
 }
 export function PersonalWorkstreamsNotifications() {
+  const appRouter = useRouter();
   const { state } = usePersonalWorkstreams();
   const { environments } = useEnvironments();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lend the router to notices shown from outside React.
+  useEffect(() => {
+    router = appRouter;
+  }, [appRouter]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile owned notification conditions after authoritative connection changes.
   useEffect(() => {
     for (const environment of environments)
@@ -201,11 +211,25 @@ export function PersonalWorkstreamsNotifications() {
   return null;
 }
 export function showPinnedUnpinFailure(target: string) {
-  const key = `unpin:${target}`;
-  const options = stackedThreadToast({
-    type: "error",
-    title: "Workstream assigned, but the thread could not be unpinned. Try unpinning it again.",
-  });
+  showPlacementFailure(
+    `unpin:${target}`,
+    m(msg("Workstream assigned, but the thread could not be unpinned. Try unpinning it again.")),
+  );
+}
+export function showSettledRestoreFailure(target: string, assigned: boolean) {
+  showPlacementFailure(
+    `unsettle:${target}`,
+    assigned
+      ? m(
+          msg(
+            "Workstream assigned, but the thread could not be un-settled. Try un-settling it again.",
+          ),
+        )
+      : m(msg("Failed to un-settle thread")),
+  );
+}
+function showPlacementFailure(key: string, title: string) {
+  const options = stackedThreadToast({ type: "error", title });
   const id = toasts.get(key);
   if (id) toastManager.update(id, options);
   else toasts.set(key, toastManager.add(options));

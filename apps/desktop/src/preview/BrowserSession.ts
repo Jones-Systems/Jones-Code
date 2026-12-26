@@ -15,7 +15,6 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SynchronizedRef from "effect/SynchronizedRef";
-import { isCompanionGuest } from "../jones/previewCompanion/CompanionIsolation.ts";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
@@ -64,6 +63,10 @@ const externalProtocolPromptUrl = (rawUrl: string | undefined): string | null =>
     return null;
   }
 };
+
+// A Chrome User-Agent from a browser without Chrome's brands gets Google's full sign-in flow, which
+// rejects this browser as embedded after the email step. The Electron User-Agent gets the lite flow.
+const isGoogleSignInUrl = (url: string): boolean => url.startsWith("https://accounts.google.com/");
 
 const GREASE_CHARS = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
 const GREASE_VERSIONS = ["8", "99", "24"];
@@ -288,14 +291,6 @@ export const BrowserSessionGetSessionError = Schema.Union([
   BrowserSessionCreationError,
 ]);
 export type BrowserSessionGetSessionError = typeof BrowserSessionGetSessionError.Type;
-
-export const BrowserSessionError = Schema.Union([
-  BrowserSessionPartitionDerivationError,
-  BrowserSessionCreationError,
-  BrowserSessionStorageClearError,
-  BrowserSessionCacheClearError,
-]);
-export type BrowserSessionError = typeof BrowserSessionError.Type;
 
 export class BrowserSession extends Context.Service<
   BrowserSession,
@@ -884,10 +879,6 @@ ${{ url: truncateForPrompt(url) }}`),
                 return;
               }
               if (permission === "clipboard-read" || permission === "geolocation") {
-                if (isCompanionGuest(webContents)) {
-                  callback(false);
-                  return;
-                }
                 confirmOriginPermission(
                   webContents,
                   permission,
@@ -910,12 +901,11 @@ ${{ url: truncateForPrompt(url) }}`),
             },
           );
           browserSession.setPermissionCheckHandler(
-            (webContents, permission, requestingOrigin, details) => {
+            (_webContents, permission, requestingOrigin, details) => {
               if (permission === "clipboard-read" || permission === "geolocation") {
                 return (
-                  !isCompanionGuest(webContents) &&
                   permissionDecisions[permission].get(permissionOrigin(requestingOrigin) ?? "") ===
-                    true
+                  true
                 );
               }
               if (permission === "media") {
@@ -933,17 +923,24 @@ ${{ url: truncateForPrompt(url) }}`),
             },
           );
           const clientHints = lowEntropyClientHints(process.versions.chrome, platform);
+          const electronUserAgent = session.defaultSession.getUserAgent();
           // Electron adds client hints to subresources only; sites that compare them across a session reject navigations without them.
           browserSession.webRequest.onBeforeSendHeaders(
             { urls: ["http://*/*", "https://*/*"] },
             ({ url, resourceType, requestHeaders }, callback) => {
-              callback(
+              let next = requestHeaders;
+              if (
                 (resourceType === "mainFrame" || resourceType === "subFrame") &&
-                  !Object.keys(requestHeaders).some((name) => name.toLowerCase() === "sec-ch-ua") &&
-                  isPotentiallyTrustworthy(url)
-                  ? { requestHeaders: { ...requestHeaders, ...clientHints } }
-                  : {},
-              );
+                !Object.keys(requestHeaders).some((name) => name.toLowerCase() === "sec-ch-ua") &&
+                isPotentiallyTrustworthy(url)
+              ) {
+                next = { ...next, ...clientHints };
+              }
+              if (isGoogleSignInUrl(url)) {
+                const name = Object.keys(next).find((key) => key.toLowerCase() === "user-agent");
+                if (name !== undefined) next = { ...next, [name]: electronUserAgent };
+              }
+              callback(next === requestHeaders ? {} : { requestHeaders: next });
             },
           );
           return browserSession;

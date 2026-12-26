@@ -76,7 +76,9 @@ jobs:
       T3CODE_DEV_SEED: "0"
       # Ordinary scopes run the checked-out engines.node. The observer control replays the
       # pinned 8e20d00f workload, whose engines.node and prior evidence are Node 26.12.1.
-      VP_NODE_VERSION: ${{ github.event.inputs.scope == 'observer-control' && '26.12.1' || '26.13.1' }}
+      # That receipt-bound replay keeps 26.12.1 although it predates the
+      # CVE-2026-143945 fix in 26.15.1; it runs only on this manual dispatch.
+      VP_NODE_VERSION: ${{ github.event.inputs.scope == 'observer-control' && '26.12.1' || '26.15.1' }}
       JONES_SP_SCOPE: ${{ github.event.inputs.scope || 'source-evidence' }}
     steps:
       - name: Select exact workload revision
@@ -234,7 +236,8 @@ jobs:
         uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version-file: package.json
-          cache: ${{ matrix.os != 'macos' }}
+          # Inline rather than jones-setup-vp: the observer control checks out a source without it.
+          cache: ${{ matrix.os != 'macos' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
           run-install: |
             args:
               - --filter=t3...

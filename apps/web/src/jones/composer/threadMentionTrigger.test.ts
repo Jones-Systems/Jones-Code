@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   detectComposerTrigger as detectMobileTrigger,
   replaceTextRange,
@@ -9,7 +9,7 @@ import { detectComposerTrigger as detectWebTrigger } from "../../composer-logic"
 import {
   collectComposerPromptInlineTokens,
   splitPromptIntoComposerSegments,
-} from "../../composer-editor-mentions";
+} from "@t3tools/client-runtime/composer-editor/mentions";
 
 it.each([
   "@Bones ",

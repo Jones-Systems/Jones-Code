@@ -16,6 +16,8 @@
     "apps/server/src/jones/device/directGatewayRetirement.test.ts",
     "apps/server/src/jones/device/directLifecycle.ts",
     "apps/server/src/jones/device/directMediaPolicy.ts",
+    "apps/server/src/jones/device/directRetirementRecovery.test.ts",
+    "apps/server/src/jones/device/sshHubAuthentication.test.ts",
     "apps/web/src/jones/device/device.test.tsx",
     "apps/web/src/jones/device/useDeviceStreamRoute.ts",
     "packages/client-runtime/src/jones/device/mediaRoute.test.ts",
@@ -33,10 +35,9 @@
     "apps/web/src/components/device/DeviceStreamView.tsx",
     "packages/client-runtime/src/device/hubAccess.ts",
     "packages/contracts/src/device.test.ts",
-    "packages/contracts/src/index.ts",
     "packages/contracts/src/ipc.ts"
   ],
-  "tombstones": [],
+  "tombstones": ["packages/contracts/src/index.ts"],
   "allowedImports": [
     {
       "from": "apps/server/src/device/DeviceService.test.ts",

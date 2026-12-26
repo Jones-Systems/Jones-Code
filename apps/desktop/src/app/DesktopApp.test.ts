@@ -10,7 +10,7 @@ import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HttpClient from "effect/http/HttpClient";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NetService from "@t3tools/shared/Net";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -63,8 +63,6 @@ import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
-import * as CompanionConfig from "../jones/previewCompanion/CompanionConfig.ts";
-import * as CompanionUplink from "../jones/previewCompanion/CompanionUplink.ts";
 import * as DesktopDeviceMediaTunnel from "../jones/deviceMedia/DesktopDeviceMediaTunnel.ts";
 import * as DesktopSuperwhisperService from "../jones/superwhisper/DesktopSuperwhisperService.ts";
 import * as DesktopJarvisStatusService from "../jones/jarvis/DesktopJarvisStatusService.ts";
@@ -120,13 +118,6 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         Effect.provideService(HostProcess.Environment, {}),
         Effect.provideService(DesktopAppIdentity.DesktopAppIdentity, {
           resolveUserDataPath: Effect.succeed("/isolated/userdata"),
-          previewAutomationRuntimeIdentity: Effect.succeed({
-            schemaVersion: 1,
-            runtimeKind: "electron",
-            runtimeInstanceId: "fixture",
-            appVersion: "1.0.0",
-            buildCommit: null,
-          } as const),
           configure: stub.record("identity"),
         }),
         Effect.provideService(ElectronApp.ElectronApp, {
@@ -165,7 +156,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           }),
         } as unknown as DesktopAppSettings.DesktopAppSettings["Service"]),
         Effect.provideService(DesktopLifecycle.DesktopLifecycle, {
-          register: Effect.void,
+          register: () => Effect.void,
           relaunch: () => Effect.void,
         }),
         Effect.provideService(DesktopClerk.DesktopClerk, {
@@ -240,16 +231,6 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           }),
           Layer.mock(BrowserImport.BrowserImport, {}),
           Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {}),
-          Layer.mock(CompanionConfig.CompanionConfig, {
-            get: Effect.succeed({
-              enabled: false,
-              environmentId: null,
-              hostId: "fixture",
-              label: "Fixture",
-              browserOnly: false,
-            }),
-          }),
-          Layer.mock(CompanionUplink.CompanionUplink, {}),
           Layer.mock(DesktopBackendConfiguration.DesktopBackendConfiguration, {}),
           Layer.mock(DesktopCliCommand.DesktopCliCommand, { installOnFirstLaunch: Effect.void }),
           Layer.mock(DesktopClientSettings.DesktopClientSettings, {}),

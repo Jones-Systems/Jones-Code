@@ -8,8 +8,8 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import {
   declinePendingApprovals,
   makeThreadRequestsResolvedAnnouncer,
@@ -17,7 +17,7 @@ import {
   type PendingThreadRequests,
 } from "@t3tools/client-runtime/state/thread-requests";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
@@ -70,7 +70,15 @@ vi.mock("./use-thread-detail", () => ({
   useSelectedThreadPendingRequests: () => services.pending,
   useSelectedThreadProjection: () =>
     services.projection === null ? null : { projection: services.projection },
-  useSelectedThreadVisibleTurnItems: () => [],
+  useSelectedThreadOutline: () =>
+    services.projection === null ? null : { projection: services.projection },
+  useQuietThreadStructure: (ref: unknown) =>
+    ref === null || services.projection === null ? null : { projection: services.projection },
+  useQuietVisibleTurnItems: () => [],
+  useThreadStructureValue: <A,>(ref: unknown, select: (structure: unknown) => A) =>
+    select(ref === null ? null : services.projection),
+  useQuietVisibleTurnItemsValue: <A,>(_ref: unknown, select: (rows: ReadonlyArray<never>) => A) =>
+    select([]),
 }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: (command: unknown) => command }));
 vi.mock("./threads", async () => {
@@ -99,10 +107,12 @@ vi.mock("./composer-attachment-uploads", async () => {
 });
 vi.mock("./use-composer-drafts", async () => {
   const { Atom } = await import("effect/reactivity");
-  const drafts = Atom.make({});
+  const { appAtomRegistry } = await import("./atom-registry");
+  const drafts = Atom.make<Record<string, { text: string; attachments: never[] }>>({});
   const snapshot = () => ({ text: services.chat, attachments: [] });
   return {
     composerDraftsAtom: drafts,
+    composerDraftsLoadedAtom: Atom.make(false).pipe(Atom.keepAlive),
     composerContextImportsAtom: Atom.make({}),
     questionAttachmentDraftsAtom: () => drafts,
     useComposerDraft: snapshot,
@@ -114,8 +124,10 @@ vi.mock("./use-composer-drafts", async () => {
     }),
     consumeSubmittedComposerModelPick: vi.fn(),
     scheduleUnusedComposerAttachmentCleanup: vi.fn(),
-    setComposerDraftText: (_key: string, text: string) => {
-      services.chat = text;
+    setComposerDraftText: (key: string, text: string) => {
+      if (key.includes(":question-"))
+        appAtomRegistry.update(drafts, (all) => ({ ...all, [key]: { text, attachments: [] } }));
+      else services.chat = text;
     },
     isFreshSessionPending: () => false,
   };
@@ -242,6 +254,45 @@ it("keeps typed text and choices scoped to a request and selection to its enviro
   expect(screen.requests.activePendingUserInputDrafts[question.id]?.customAnswer).toBe(
     "Keep my notes",
   );
+});
+
+it.each([
+  { outcome: "left there", option: null, reopened: "Keep my notes" },
+  { outcome: "replaced by an option", option: "TypeScript", reopened: undefined },
+])("reopens the app with a typed answer that was $outcome", async ({ option, reopened }) => {
+  const { composerDraftsAtom } = await import("./use-composer-drafts");
+  using closed = renderRequests(first);
+  act(() =>
+    closed.requests.onChangeUserInputCustomAnswer(first.requestId, question.id, "Keep my notes"),
+  );
+  if (option) {
+    act(() => void closed.requests.onSelectUserInputOption(first.requestId, question, option));
+  }
+  const saved = appAtomRegistry.get(composerDraftsAtom);
+
+  // Only the saved drafts outlive the app.
+  vi.resetModules();
+  const { appAtomRegistry: registry } = await import("./atom-registry");
+  const drafts = await import("./use-composer-drafts");
+  const { useSelectedThreadRequests: useReopenedRequests } =
+    await import("./use-selected-thread-requests");
+  registry.set(drafts.composerDraftsAtom, saved);
+  registry.set(drafts.composerDraftsLoadedAtom, true);
+  let answer: string | undefined;
+  function Reopened() {
+    answer = useReopenedRequests().activePendingUserInputDrafts[question.id]?.customAnswer;
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  act(() =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Reopened />
+      </RegistryContext>,
+    ),
+  );
+  expect(answer).toBe(reopened);
+  act(() => root.unmount());
 });
 
 it("selects the next surviving request after remote resolution and goes back when the last resolves", () => {

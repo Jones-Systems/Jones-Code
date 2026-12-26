@@ -1,20 +1,22 @@
 import { pinOrderKeyBetween } from "@t3tools/shared/jones/pinOrder";
+import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 import * as DateTime from "effect/DateTime";
-import type { SqlError } from "effect/sql/SqlError";
-import { ThreadId, type EnvironmentId } from "@t3tools/contracts";
-import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
+import type * as SqlError from "effect/sql/SqlError";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   CancelPersonalWorkstreamOperationInput,
   ResolvePersonalWorkstreamConflictInput,
 } from "@t3tools/contracts/jones/workstreamsPersonalRpc";
+import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../../../config.ts";
@@ -34,6 +36,11 @@ import {
 
 type WorkstreamEffect<A> = Effect.Effect<A, P.WorkstreamsPersonalError>;
 type FleetPeer = { readonly sessionId: string; readonly label: string };
+export interface PersonalWorkstreamThreadMembership {
+  readonly workstreamId: string;
+  readonly name: string;
+  readonly revision: number;
+}
 
 export class PersonalWorkstreams extends Context.Service<
   PersonalWorkstreams,
@@ -95,6 +102,7 @@ export class PersonalWorkstreams extends Context.Service<
       input: Protocol.FleetPeerApplyDefinition,
       peer: FleetPeer,
     ) => WorkstreamEffect<typeof Protocol.FleetPeerApplyResult.Type>;
+    readonly subscribeFleetWork: Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
     readonly pendingOperations: WorkstreamEffect<readonly StoredWorkstreamOperation[]>;
     readonly currentFleetMembers: WorkstreamEffect<{
       readonly authorityId: EnvironmentId;
@@ -149,6 +157,12 @@ export class PersonalWorkstreams extends Context.Service<
       },
       P.WorkstreamsPersonalError
     >;
+    readonly readThreadMemberships: (
+      threadIds: readonly ThreadId[],
+    ) => Effect.Effect<
+      ReadonlyMap<ThreadId, PersonalWorkstreamThreadMembership | null>,
+      P.WorkstreamsPersonalError
+    >;
     readonly readDefinitions: (
       ids?: readonly string[],
     ) => Effect.Effect<readonly P.PersonalWorkstream[], P.WorkstreamsPersonalError>;
@@ -159,11 +173,17 @@ export class PersonalWorkstreams extends Context.Service<
   }
 >()("t3/jones/workstreams/personal/service/PersonalWorkstreams") {}
 
-const definitionColumns = `id, name, lifecycle, color, order_key AS orderKey,
-  created_at AS createdAt, updated_at AS updatedAt, deleted_at AS deletedAt, rev,
-  lifecycle_revision AS lifecycleRevision, snoozed_at AS snoozedAt, snoozed_until AS snoozedUntil,
-  name_icon_project_key AS nameIconProjectKey, name_icon_updated_at AS nameIconUpdatedAt, origin`;
-type DefinitionRow = P.PersonalWorkstream & {
+const definitionColumns = `w.id, w.name, w.lifecycle, w.color, w.order_key AS orderKey,
+  w.created_at AS createdAt, w.updated_at AS updatedAt, w.deleted_at AS deletedAt, w.rev,
+  w.lifecycle_revision AS lifecycleRevision, w.snoozed_at AS snoozedAt, w.snoozed_until AS snoozedUntil,
+  w.name_icon_project_key AS nameIconProjectKey, w.name_icon_updated_at AS nameIconUpdatedAt, w.origin,
+  d.description, c.value AS descriptionClearedAt`;
+const definitionTables = `jones_personal_workstreams w
+  LEFT JOIN jones_workstream_descriptions d ON d.workstream_id = w.id
+  LEFT JOIN jones_personal_workstream_meta c ON c.key = 'description-clear:' || w.id`;
+type DefinitionRow = Omit<P.PersonalWorkstream, "description"> & {
+  description: string | null;
+  descriptionClearedAt: string | null;
   nameIconProjectKey: string | null;
   nameIconUpdatedAt: string | null;
 };
@@ -173,9 +193,12 @@ const normalizeDefinition = ({
   snoozedUntil,
   nameIconProjectKey,
   nameIconUpdatedAt,
+  description,
+  descriptionClearedAt,
   ...definition
 }: DefinitionRow): P.PersonalWorkstream => ({
   ...definition,
+  ...(description === null && descriptionClearedAt === null ? {} : { description }),
   ...(lifecycleRevision ? { lifecycleRevision } : {}),
   ...(snoozedAt == null && snoozedUntil == null
     ? {}
@@ -208,6 +231,7 @@ const decodeOperationRequest = Schema.decodeEffect(P.RequestPersonalWorkstreamOp
 const decodeFleetDefinition = Schema.decodeEffect(Schema.fromJsonString(P.PersonalWorkstream));
 const decodeScopes = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeImport = Schema.decodeEffect(Schema.fromJsonString(ImportFile));
+const encodeThreadIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const storage = (error: unknown) =>
   isPersonalError(error) ? error : new P.WorkstreamsPersonalError({ code: "storage_unavailable" });
 
@@ -215,6 +239,15 @@ const sameDefinition = (a: P.PersonalWorkstream | null, b: P.PersonalWorkstream 
   a === null || b === null
     ? a === b
     : P.canonicalPersonalWorkstream(a) === P.canonicalPersonalWorkstream(b);
+
+const matchesExpected = (
+  observed: P.PersonalWorkstream | null,
+  expected: P.PersonalWorkstream | null,
+) =>
+  sameDefinition(
+    observed,
+    observed && expected ? P.preservePersonalWorkstreamDescription(expected, observed) : expected,
+  );
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -225,6 +258,8 @@ const make = Effect.gen(function* () {
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
     .getEnvironmentId;
   const invalidations = yield* PubSub.sliding<void>(1);
+  // Wake only on new fleet intent. Delivery receipts must not trigger their own retry.
+  const fleetWork = yield* PubSub.sliding<void>(1);
   const tables = makeJonesTablePresence(sql);
   const autoRoute = yield* AutoRouteStore.make;
   const fleet = makeWorkstreamFleetStore(sql);
@@ -250,11 +285,11 @@ const make = Effect.gen(function* () {
   });
   const definitions = () =>
     sql
-      .unsafe<DefinitionRow>(`SELECT ${definitionColumns} FROM jones_personal_workstreams`)
+      .unsafe<DefinitionRow>(`SELECT ${definitionColumns} FROM ${definitionTables}`)
       .pipe(Effect.map((rows) => rows.map(normalizeDefinition)));
   const definition = Effect.fn("PersonalWorkstreams.definition")(function* (id: string) {
     const rows = yield* sql.unsafe<DefinitionRow>(
-      `SELECT ${definitionColumns} FROM jones_personal_workstreams WHERE id=?`,
+      `SELECT ${definitionColumns} FROM ${definitionTables} WHERE w.id=?`,
       [id],
     );
     return rows[0] ? normalizeDefinition(rows[0]) : null;
@@ -315,6 +350,25 @@ const make = Effect.gen(function* () {
       snoozed_at=excluded.snoozed_at, snoozed_until=excluded.snoozed_until,
       name_icon_project_key=excluded.name_icon_project_key, name_icon_updated_at=excluded.name_icon_updated_at,
       origin=excluded.origin`;
+    // Keep explicit clears through reloads and legacy edits while leaving the
+    // descriptions table sparse. Deleted definitions are their own tombstones.
+    const clearKey = `description-clear:${w.id}`;
+    if (w.deletedAt !== null || w.description === null) {
+      yield* sql`DELETE FROM jones_workstream_descriptions WHERE workstream_id = ${w.id}`;
+      if (w.deletedAt !== null) {
+        yield* sql`DELETE FROM jones_personal_workstream_meta WHERE key = ${clearKey}`;
+      } else {
+        yield* sql`INSERT INTO jones_personal_workstream_meta (key, value)
+          VALUES (${clearKey}, ${w.updatedAt})
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value`;
+      }
+    } else if (w.description !== undefined) {
+      yield* sql`INSERT INTO jones_workstream_descriptions (workstream_id, description, updated_at)
+        VALUES (${w.id}, ${w.description}, ${w.updatedAt})
+        ON CONFLICT(workstream_id) DO UPDATE SET description = excluded.description,
+          updated_at = excluded.updated_at WHERE description IS NOT excluded.description`;
+      yield* sql`DELETE FROM jones_personal_workstream_meta WHERE key = ${clearKey}`;
+    }
   });
   const unsettledMember = (id: string) =>
     sql`SELECT 1
@@ -340,12 +394,18 @@ const make = Effect.gen(function* () {
     candidate: P.PersonalWorkstream,
     expected?: P.PersonalWorkstream,
     exact = false,
-  ): Effect.fn.Return<P.PutResult, SqlError | P.WorkstreamsPersonalError> {
+  ): Effect.fn.Return<P.PutResult, SqlError.SqlError | P.WorkstreamsPersonalError> {
     const old = yield* definition(candidate.id);
-    const w =
+    const merged =
       old && !exact
         ? P.preserveWorkstreamNameIcon(P.preservePersonalWorkstreamSnooze(candidate, old), old)
         : candidate;
+    const w =
+      merged.deletedAt !== null
+        ? P.withoutPersonalWorkstreamDescription(merged)
+        : old
+          ? P.preservePersonalWorkstreamDescription(merged, old)
+          : merged;
     const comparison = old === null ? 1 : P.comparePersonalWorkstreams(w, old);
     if (comparison <= 0)
       return {
@@ -369,6 +429,7 @@ const make = Effect.gen(function* () {
       return yield* new P.WorkstreamsPersonalError({ code: "precondition_failed" });
     if (expected) {
       let precondition = expected;
+      if (old) precondition = P.preservePersonalWorkstreamDescription(precondition, old);
       if (old && expected.snoozedUntil === undefined)
         precondition = P.preservePersonalWorkstreamSnooze(precondition, old);
       if (old && expected.nameIcon === undefined)
@@ -385,7 +446,7 @@ const make = Effect.gen(function* () {
     return { outcome: "applied", workstream: w, sequence: yield* sequence() };
   });
   // The mask spans commit and publication: request cancellation cannot hide a durable write.
-  const write = <A, E>(body: Effect.Effect<A, E>) =>
+  const write = <A, E>(body: Effect.Effect<A, E>, wakeFleet = false) =>
     Effect.uninterruptible(
       sql
         .withTransaction(
@@ -396,14 +457,17 @@ const make = Effect.gen(function* () {
           }),
         )
         .pipe(
-          Effect.flatMap(({ result, changed }) =>
-            changed
-              ? PubSub.publish(invalidations, undefined).pipe(Effect.as(result))
-              : Effect.succeed(result),
-          ),
+          Effect.flatMap(({ result, changed }) => {
+            if (!changed) return Effect.succeed(result);
+            const notify = PubSub.publish(invalidations, undefined);
+            return (
+              wakeFleet ? Effect.andThen(notify, PubSub.publish(fleetWork, undefined)) : notify
+            ).pipe(Effect.as(result));
+          }),
           Effect.mapError(storage),
         ),
     );
+  const writeFleetIntent = <A, E>(body: Effect.Effect<A, E>) => write(body, true);
   const fleetSnapshot = Effect.gen(function* () {
     const binding = yield* fleet.binding;
     if (!binding) return undefined;
@@ -518,6 +582,7 @@ const make = Effect.gen(function* () {
             const receipt = yield* fleet.received(authorityId, id);
             return {
               workstream: yield* definition(id),
+              supportsDescriptions: true as const,
               lastRequestId: receipt?.request_id ?? null,
               lastOrdinal: receipt?.ordinal ?? null,
             };
@@ -554,14 +619,14 @@ const make = Effect.gen(function* () {
           if (
             receipt?.ordinal === ordinal &&
             receipt.request_id === requestId &&
-            sameDefinition(old, candidate)
+            matchesExpected(old, candidate)
           )
             return { state: "delivered", reason: null } as const;
-          if ((receipt && receipt.ordinal >= ordinal) || !sameDefinition(old, expected))
+          if ((receipt && receipt.ordinal >= ordinal) || !matchesExpected(old, expected))
             return { state: "conflict", reason: "definition_changed" } as const;
           if (input.closing && (yield* unsettledMember(workstreamId)).length)
             return { state: "guard_rejected", reason: "unsettled_threads" } as const;
-          if (candidate && !sameDefinition(old, candidate)) {
+          if (candidate && !matchesExpected(old, candidate)) {
             const result = yield* merge(candidate, old ?? undefined, true).pipe(Effect.result);
             if (result._tag === "Failure") {
               if (isPersonalError(result.failure)) {
@@ -587,7 +652,7 @@ const make = Effect.gen(function* () {
       // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
       Effect.mapError(() => new P.WorkstreamsPersonalError({ code: "invalid_request" })),
     );
-    return yield* write(
+    return yield* writeFleetIntent(
       Effect.gen(function* () {
         const binding = yield* requireAuthority;
         const inputJson = canonicalJson(valid);
@@ -603,7 +668,7 @@ const make = Effect.gen(function* () {
         }
         const base = yield* definition(valid.workstreamId);
         const expected = valid.expected;
-        if (!sameDefinition(base, expected))
+        if (!matchesExpected(base, expected))
           return yield* new P.WorkstreamsPersonalError({ code: "precondition_failed" });
         if (yield* fleet.openClose(valid.workstreamId))
           return yield* new P.WorkstreamsPersonalError({ code: "operation_pending" });
@@ -621,6 +686,7 @@ const make = Effect.gen(function* () {
                 return P.newPersonalWorkstream({
                   id: valid.workstreamId,
                   name: action.name,
+                  ...(action.description === undefined ? {} : { description: action.description }),
                   orderKey: action.orderKey,
                   now: timestamp,
                   origin,
@@ -713,7 +779,7 @@ const make = Effect.gen(function* () {
   });
   const designateFleet = Effect.fn("PersonalWorkstreams.designateFleet")(
     (members: readonly WorkstreamFleetMember[] = []) =>
-      write(
+      writeFleetIntent(
         Effect.gen(function* () {
           const existing = yield* fleetSnapshot;
           if (existing?.role === "authority") return existing;
@@ -730,7 +796,7 @@ const make = Effect.gen(function* () {
   );
   const changeRoster = Effect.fn("PersonalWorkstreams.changeRoster")(
     (id: EnvironmentId, revision: number, generation: string | null) =>
-      write(
+      writeFleetIntent(
         Effect.gen(function* () {
           const binding = yield* requireAuthority;
           if (binding.rosterRevision !== revision || id === environmentId)
@@ -747,7 +813,7 @@ const make = Effect.gen(function* () {
   );
   const cancelOperation = Effect.fn("PersonalWorkstreams.cancelOperation")(
     (input: CancelPersonalWorkstreamOperationInput) =>
-      write(
+      writeFleetIntent(
         Effect.gen(function* () {
           const binding = yield* requireAuthority;
           const inputJson = canonicalJson({ kind: "cancel", ...input });
@@ -812,7 +878,7 @@ const make = Effect.gen(function* () {
   );
   const resolveOperation = Effect.fn("PersonalWorkstreams.resolveOperation")(
     (input: ResolvePersonalWorkstreamConflictInput) =>
-      write(
+      writeFleetIntent(
         Effect.gen(function* () {
           const binding = yield* requireAuthority;
           const inputJson = canonicalJson({ kind: "resolve", ...input });
@@ -1025,6 +1091,7 @@ const make = Effect.gen(function* () {
             importIssue,
             supportsNameIcons: true as const,
             supportsSnooze: true as const,
+            supportsDescriptions: true as const,
             ...(autoAssignments === undefined ? {} : { autoAssignments }),
             ...(fleetState === undefined ? {} : { fleet: fleetState }),
             ...(fleetProposals.length ? { fleetProposals } : {}),
@@ -1046,7 +1113,7 @@ const make = Effect.gen(function* () {
       write(
         Effect.gen(function* (): Effect.fn.Return<
           P.PutResult,
-          SqlError | P.WorkstreamsPersonalError
+          SqlError.SqlError | P.WorkstreamsPersonalError
         > {
           yield* requireLegacy;
           const old = yield* definition(input.id);
@@ -1054,7 +1121,13 @@ const make = Effect.gen(function* () {
             if (old.deletedAt !== null)
               return yield* new P.WorkstreamsPersonalError({ code: "workstream_deleted" });
             return {
-              outcome: old.name === input.name.trim() ? "already_satisfied" : "superseded",
+              outcome:
+                old.name === input.name.trim() &&
+                (input.description === undefined ||
+                  P.normalizePersonalWorkstreamDescription(input.description) ===
+                    (old.description ?? null))
+                  ? "already_satisfied"
+                  : "superseded",
               workstream: old,
               sequence: yield* sequence(),
             };
@@ -1093,7 +1166,7 @@ const make = Effect.gen(function* () {
           write(
             Effect.gen(function* (): Effect.fn.Return<
               P.AssignResult,
-              SqlError | P.WorkstreamsPersonalError
+              SqlError.SqlError | P.WorkstreamsPersonalError
             > {
               if (!(yield* exists(valid.threadId)))
                 return yield* new P.WorkstreamsPersonalError({ code: "thread_not_found" });
@@ -1233,7 +1306,7 @@ const make = Effect.gen(function* () {
           write(
             Effect.gen(function* (): Effect.fn.Return<
               P.SetPersonalWorkstreamAlwaysShowResult,
-              SqlError | P.WorkstreamsPersonalError
+              SqlError.SqlError | P.WorkstreamsPersonalError
             > {
               if (!(yield* exists(valid.threadId)))
                 return yield* new P.WorkstreamsPersonalError({ code: "thread_not_found" });
@@ -1299,6 +1372,60 @@ const make = Effect.gen(function* () {
       )
       .pipe(Effect.mapError(storage)),
   );
+  const readThreadMemberships = Effect.fn("PersonalWorkstreams.readThreadMemberships")((
+    threadIds: readonly ThreadId[],
+  ) => {
+    const uniqueIds = Array.from(new Set(threadIds));
+    if (uniqueIds.length === 0)
+      return Effect.succeed(
+        new Map<ThreadId, PersonalWorkstreamThreadMembership | null>() as ReadonlyMap<
+          ThreadId,
+          PersonalWorkstreamThreadMembership | null
+        >,
+      );
+    return readOnly(
+      sql.withTransaction(
+        sql<{
+          readonly threadId: ThreadId;
+          readonly workstreamId: string | null;
+          readonly workstreamName: string | null;
+          readonly revision: number | null;
+        }>`
+            SELECT
+              t.thread_id AS threadId,
+              w.id AS workstreamId,
+              w.name AS workstreamName,
+              a.revision AS revision
+            FROM json_each(${encodeThreadIdList(uniqueIds)}) AS requested
+            CROSS JOIN orchestration_v2_projection_threads t
+              ON t.thread_id = requested.value
+            LEFT JOIN jones_personal_workstream_assignments a
+              ON a.thread_id = t.thread_id
+            LEFT JOIN jones_personal_workstreams w
+              ON w.id = a.workstream_id
+            WHERE t.deleted_at IS NULL
+          `,
+      ),
+    ).pipe(
+      Effect.map((rows): ReadonlyMap<ThreadId, PersonalWorkstreamThreadMembership | null> => {
+        const result = new Map<ThreadId, PersonalWorkstreamThreadMembership | null>();
+        for (const row of rows) {
+          result.set(
+            row.threadId,
+            row.workstreamId !== null && row.workstreamName !== null && row.revision !== null
+              ? {
+                  workstreamId: row.workstreamId,
+                  name: row.workstreamName,
+                  revision: row.revision,
+                }
+              : null,
+          );
+        }
+        return result;
+      }),
+      Effect.mapError(storage),
+    );
+  });
 
   const importStaged = Effect.gen(function* () {
     const path = `${config.baseDir}/workstreams/personal-import.v1.json`;
@@ -1383,6 +1510,7 @@ const make = Effect.gen(function* () {
     readPeerDefinitions,
     applyPeerDefinition,
     changeRoster,
+    subscribeFleetWork: PubSub.subscribe(fleetWork).pipe(Effect.map((sub) => PubSub.take(sub))),
     pendingOperations: fleet.active.pipe(
       Effect.map((operations) => operations.filter((operation) => operation.status === "pending")),
       Effect.mapError(storage),
@@ -1425,6 +1553,7 @@ const make = Effect.gen(function* () {
     setAlwaysShow,
     notifyChanged,
     readThread,
+    readThreadMemberships,
     // Subscription acquisition precedes even the first consistent snapshot read.
     changes: Stream.unwrap(
       Effect.gen(function* () {

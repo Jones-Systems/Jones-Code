@@ -1,4 +1,4 @@
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { SIDEBAR_ENVIRONMENT_FILTERS } from "../environmentFilters/model";
 import { resolveMachineIdentity } from "../remoteAgentLineage/model";
 

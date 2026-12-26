@@ -4,54 +4,81 @@ import {
   EventId,
   MessageId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as Replay from "../../../testkit/ProviderReplayHarness.ts";
+
+/**
+ * What reaches the queue first once the first turn has ended: its own run-end reaction, a recovery
+ * scan, the delayed reaction to cancelling another waiting turn, or a managed mode change.
+ */
+export type FirstQueueReaction = "terminal" | "recovery" | "cancellation" | "mode_change";
 
 // Feed the actual start-service notice into the persisted terminal-event reactor.
 // No effect worker or provider session runs in this isolated in-memory runtime.
+// Without an error the first turn completes.
 export const assertTerminalQueueReaction = (
-  error: Extract<OrchestrationV2TurnItem, { type: "error" }>,
+  error: Extract<OrchestrationV2TurnItem, { type: "error" }> | null,
   driver: "codex" | "claudeAgent",
   worktreePath: string | null,
-  firstReaction: "terminal" | "recovery",
+  firstReaction: FirstQueueReaction,
   expected: "hold" | "start",
 ) => {
   const instanceId = ProviderInstanceId.make(driver);
   const queuedInstanceId = ProviderInstanceId.make("codex");
   const modelSelection = { instanceId, model: "synthetic" };
+  const firstTurnEnded = Deferred.makeUnsafe<void>();
   const layer = Replay.layerWithRegistry(
     { name: "pre-session-failure-queue" },
     ProviderAdapterRegistry.layerFromAdapters(
       ["codex", "claudeAgent"].map((kind) => ({
         instanceId: ProviderInstanceId.make(kind),
         driver: ProviderDriverKind.make(kind),
-        getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
         openSession: () => Effect.die("Pre-session queue hold must not open a provider"),
       })),
     ),
     {
       runEffectWorker: false,
-      // Leave the failure committed but its run-end subscriber pending during recovery.
+      // The queue follows a mode change only where a managed limit exists.
+      ...(firstReaction === "mode_change"
+        ? {
+            managedPolicy: {
+              schemaVersion: 1,
+              organization: "Example Corp",
+              limits: { maxRuntimeMode: "full-access" },
+            },
+          }
+        : {}),
+      // Leave the first turn's end committed but its run-end subscriber pending.
       wrapEventSink: (sink) => ({
         ...sink,
         stream: (input) =>
-          firstReaction === "recovery" && input?.eventType === "run.updated"
-            ? Stream.never
-            : sink.stream(input),
+          firstReaction === "terminal" || input?.eventType !== "run.updated"
+            ? sink.stream(input)
+            : firstReaction === "cancellation"
+              ? sink.stream(input).pipe(
+                  Stream.filter(
+                    ({ event }) =>
+                      event.type === "run.updated" && event.payload.status === "cancelled",
+                  ),
+                  Stream.tap(() => Deferred.await(firstTurnEnded)),
+                )
+              : Stream.never,
       }),
     },
   );
@@ -79,7 +106,12 @@ export const assertTerminalQueueReaction = (
       ["start", "First turn"],
       ["queued-1", "First waiting message"],
       ["queued-2", "Second waiting message"],
-    ] as const)
+      ...(firstReaction === "cancellation"
+        ? ([["cancelled", "Withdrawn waiting message"]] as const)
+        : []),
+    ] as const) {
+      // Sent later, so its place among the messages is not a tie.
+      if (id === "cancelled") yield* TestClock.adjust("1 second");
       yield* orchestrator.dispatch({
         type: "message.dispatch",
         commandId: CommandId.make(`queue:${id}`),
@@ -93,6 +125,7 @@ export const assertTerminalQueueReaction = (
         createdBy: "user",
         creationSource: "web",
       });
+    }
     const original = yield* orchestrator.getThreadProjection(threadId);
     const [source, first, second] = original.runs;
     expect(original.thread.worktreePath).toBe(worktreePath);
@@ -114,6 +147,15 @@ export const assertTerminalQueueReaction = (
         },
       ],
     });
+    const withdrawn = original.runs[3];
+    if (withdrawn !== undefined) {
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("queue:cancel-other"),
+        threadId,
+        runId: withdrawn.id,
+      });
+    }
     const before = yield* orchestrator.getThreadProjection(threadId);
     const startsBefore = (yield* outbox.listByThreadId(threadId)).filter(
       (row) => row.request.type === "provider-turn.start",
@@ -122,35 +164,52 @@ export const assertTerminalQueueReaction = (
     const afterSequence = yield* orchestrator.getThreadEventSequence(threadId);
     yield* sink.write({
       events: [
-        {
-          id: EventId.make("queue:failure"),
-          type: "turn-item.updated",
-          threadId,
-          occurredAt: now,
-          payload: {
-            ...error,
-            id: TurnItemId.make("queue:failure"),
-            threadId,
-            runId: source!.id,
-            nodeId: source!.rootNodeId,
-            providerThreadId: source!.providerThreadId,
-          },
-        },
+        ...(error === null
+          ? []
+          : [
+              {
+                id: EventId.make("queue:failure"),
+                type: "turn-item.updated" as const,
+                threadId,
+                occurredAt: now,
+                payload: {
+                  ...error,
+                  id: TurnItemId.make("queue:failure"),
+                  threadId,
+                  runId: source!.id,
+                  nodeId: source!.rootNodeId,
+                  providerThreadId: source!.providerThreadId,
+                },
+              },
+            ]),
         {
           id: EventId.make("queue:terminal"),
           type: "run.updated",
           threadId,
           occurredAt: now,
-          payload: { ...source!, status: "failed", completedAt: now },
+          payload:
+            error === null
+              ? { ...source!, status: "completed", startedAt: now, completedAt: now }
+              : { ...source!, status: "failed", completedAt: now },
         },
       ],
     });
-    if (firstReaction === "recovery") {
+    if (firstReaction !== "terminal") {
       const committed = yield* orchestrator.getThreadProjection(threadId);
-      expect(committed.runs[0]?.status).toBe("failed");
+      expect(committed.runs[0]?.status).toBe(error === null ? "completed" : "failed");
       expect(committed.runs[1]).toEqual(first);
+    }
+    if (firstReaction === "recovery") {
       expect(yield* orchestrator.resumeQueuedRuns).toBe(1);
+    } else if (firstReaction === "mode_change") {
+      yield* orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make("queue:mode-change"),
+        threadId,
+        runtimeMode: "approval-required",
+      });
     } else {
+      yield* Deferred.succeed(firstTurnEnded, undefined);
       yield* sink.stream({ threadId, afterSequence }).pipe(
         Stream.filter(
           ({ event }) => event.type === "run.updated" && event.payload.id === first!.id,
@@ -159,6 +218,11 @@ export const assertTerminalQueueReaction = (
         Stream.runDrain,
       );
     }
+    // Read before a recovery scan, which would commit the hold itself.
+    const reacted = yield* orchestrator.getThreadProjection(threadId);
+    expect(reacted.runs[1]).toMatchObject(
+      expected === "start" ? { status: "starting" } : { status: "queued", queueHeld: true },
+    );
     expect(yield* orchestrator.resumeQueuedRuns).toBe(0);
     const after = yield* orchestrator.getThreadProjection(threadId);
     expect(after.messages).toEqual(before.messages);
@@ -171,6 +235,7 @@ export const assertTerminalQueueReaction = (
       [source!.id, source!.ordinal, "failed", false],
       [first!.id, first!.ordinal, "queued", true],
       [second!.id, second!.ordinal, "queued", true],
+      ...(withdrawn === undefined ? [] : [[withdrawn.id, withdrawn.ordinal, "cancelled", false]]),
     ]);
     expect(after.turnItems.filter((item) => item.type === "user_message")).toEqual(
       before.turnItems.filter((item) => item.type === "user_message"),

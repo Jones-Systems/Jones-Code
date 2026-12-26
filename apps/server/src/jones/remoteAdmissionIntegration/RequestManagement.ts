@@ -1,17 +1,14 @@
-import {
-  AuthOrchestrationReadScope,
-  AuthRequestsManageScope,
-  EnvironmentId,
-  type EnvironmentSessionPrincipalShape,
-  type RemoteAdmissionStatus,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthRequestsManageScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import type { RemoteAdmissionStatus } from "@t3tools/contracts/jones/remoteAdmission";
 import * as DTO from "@t3tools/contracts/jones/requestManagement";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import { ownerRequestPredicate } from "../remoteAdmission/peerBookkeeping.ts";
 import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import { evidenceDigest } from "./LaunchRecovery.ts";
@@ -270,7 +267,7 @@ const make = Effect.gen(function* () {
       sql.withTransaction(
         Effect.gen(function* (): Effect.fn.Return<
           DTO.OwnerRequestsResult,
-          DTO.RequestManagementError | SqlError
+          DTO.RequestManagementError | SqlError.SqlError
         > {
           yield* authorizeOwner(principal, input.receiverEnvironmentId);
           if (input.action === "inspect") {

@@ -1,10 +1,7 @@
-import {
-  AuthAccessWriteScope,
-  AuthOrchestrationReadScope,
-  EnvironmentHttpApi,
-  type ProviderInstanceId,
-  type ProviderQueueRefreshResult,
-} from "@t3tools/contracts";
+import { AuthAccessWriteScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderQueueRefreshResult } from "@t3tools/contracts/providerQueue";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { annotateEnvironmentRequest, requireEnvironmentScope } from "../auth/http.ts";

@@ -5,7 +5,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2HistoricalMessage,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -396,6 +396,7 @@ export const revalidatePortableHandoffs = Effect.fn(
           turnItemTypes: ["user_message"],
         });
   const boundary = contextBoundaryOrdinal({ runs: freshRuns, turnItems });
+  const sideChat = current.thread.lineage.sideChat === true;
   const eligibleRuns = new Map(
     current.runs
       .filter(({ status, ordinal }) => status !== "rolled_back" && ordinal >= boundary)
@@ -433,6 +434,8 @@ export const revalidatePortableHandoffs = Effect.fn(
       const { authoredSummary, ...history } = handoff.history;
       const messages = history.messages.filter((message) => {
         const row = visible.get(message.itemId);
+        // A side chat keeps its parent's rows out of its timeline; they were read at preparation.
+        if (row === undefined && sideChat && message.threadId !== run.threadId) return true;
         if (row?.sourceThreadId !== message.threadId) return false;
         if (row.visibility === "inherited") return true;
         const live = historicalMessage(row.item);
@@ -503,7 +506,11 @@ export const revalidatePortableHandoffs = Effect.fn(
           ...history,
           messages,
           coverage,
-          omittedItems: changed ? omittedItemIds.length : history.omittedItems,
+          // Tool items covered by `omittedRuns` are counted there without an ID.
+          omittedItems: changed
+            ? omittedItemIds.length +
+              Math.max(0, history.omittedItems - (history.omittedItemIds?.length ?? 0))
+            : history.omittedItems,
           omittedItemIds,
           ...(summaryCurrent ? { authoredSummary } : {}),
         },

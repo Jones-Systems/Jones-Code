@@ -1,14 +1,17 @@
+import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
-  ExecutionEnvironmentDescriptor,
   HostStartAdmissionCustomConfig,
   HostStartAdmissionMode,
   HostStartAdmissionSnapshot,
+} from "@t3tools/contracts/jones/hostStartAdmission";
+import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -30,7 +33,7 @@ const shared = {
 export const HostStartAdmissionReadTool = Tool.make("t3_host_start_admission_read", {
   ...shared,
   description:
-    "Read this environment's live thread/worker start admission mode (`standard`, `fast`, or `custom`), effective batch cap, cooldown, queue depth, and host profile defaults. Pass `environmentId` to inspect a linked environment.",
+    "Read this environment's live thread/worker start admission mode (`standard`, `fast`, or `custom`), effective batch cap, cooldown, queue depth, host profile defaults, and the host load that holds new agents. Pass `environmentId` to inspect a linked environment.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
   }),
@@ -48,7 +51,7 @@ export const HostStartAdmissionReadTool = Tool.make("t3_host_start_admission_rea
 export const HostStartAdmissionSetTool = Tool.make("t3_host_start_admission_set", {
   ...shared,
   description:
-    "Switch this environment's live thread/worker start admission mode immediately without restarting the server. Pass `environmentId` to target a linked environment. Modes: `standard` (host profile default; servers always start in standard mode), `fast` (doubles batchCap and halves cooldownMs while keeping macOS swap protection), or `custom` (bounded overrides for `batchCap` 1-100, `cooldownMs` 0-300000, and optional macOS swap-hold settings). Live full-access or default caller thread only.",
+    "Switch this environment's live thread/worker start admission mode immediately without restarting the server. Pass `environmentId` to target a linked environment. Modes: `standard` (host profile default; servers always start in standard mode), `fast` (doubles batchCap and halves cooldownMs while keeping macOS swap and load protection), or `custom` (bounded overrides for `batchCap` 1-100, `cooldownMs` 0-300000, optional macOS swap-hold settings, and the load hold: `loadHoldMode` `enforce`, `record` (log only) or `off`, with `loadSlowPercent` and `loadHoldPercent`). Live full-access or default caller thread only.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     mode: HostStartAdmissionMode,

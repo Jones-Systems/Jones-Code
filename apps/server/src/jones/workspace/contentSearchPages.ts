@@ -1,5 +1,5 @@
 import type { GrepCursor, GrepMatch, GrepResult } from "@ff-labs/fff-node";
-import type { ProjectSearchContentsResult } from "@t3tools/contracts";
+import type { ProjectSearchContentsResult } from "@t3tools/contracts/project";
 import * as Effect from "effect/Effect";
 
 const CONTENT_SEARCH_TIME_BUDGET_MS = 250;

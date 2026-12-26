@@ -1,10 +1,14 @@
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
 import type { UpdateEverythingRow } from "../../components/sidebar/updateEverything.logic";
 import { Checkbox } from "../../components/ui/checkbox";
-import { type JonesBulkInstallOptions, retainedRecoveryIssue, selectionFor } from "./entrypoints";
+import {
+  type JonesBulkInstallOptions,
+  joinEvaluationFor,
+  retainedRecoveryIssue,
+} from "./entrypoints";
 import { migrationReview } from "./migrationLimit";
 import type { InstallStatusSnapshot } from "./panelUi";
 
@@ -54,22 +58,11 @@ export function useJonesBulkReview(
     if (environmentId === null || environmentId === laptopId) return remaining;
     const device = status.devices.find((item) => item.environmentId === environmentId);
     const issue = retainedRecoveryIssue(native, environmentId);
-    if (
-      issue ||
-      !device ||
-      device.observation.state?.environmentId !== environmentId ||
-      !selectionFor(device)
-    ) {
-      return {
-        ...remaining,
-        skipped:
-          issue ??
-          device?.observation.message ??
-          (device?.canOperate === false
-            ? gt`No update permission`
-            : gt`Waiting for verified update access`),
-      };
-    }
+    const evaluation = joinEvaluationFor(device, {
+      recoveryHeld: Boolean(issue),
+      recoveryMessage: issue,
+    });
+    if (!evaluation.selectable) return { ...remaining, skipped: evaluation.reason };
     machines.push({ environmentId, label: row.label, automatic: native.view.autoInstall === 1 });
     return remaining;
   });

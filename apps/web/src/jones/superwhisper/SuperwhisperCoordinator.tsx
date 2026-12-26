@@ -3,14 +3,23 @@ import type {
   DesktopSuperwhisperBridge,
   SuperwhisperDeliveryPayload,
   SuperwhisperEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import { useEffect, useEffectEvent } from "react";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { subscribeDocumentReturn } from "../../lib/documentActivity";
+import { threadEnvironment } from "../../state/threads";
+import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { cancelSuperwhisperArm, receiveSuperwhisperArm } from "./armSuperwhisperTarget";
+import { readCaptureRecords } from "./captureRecords";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
-import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
+import { trackTyping } from "./finishQuestionFill";
+import { startQuestionCaptureLeader } from "./questionCaptureRelay";
+import {
+  notifyLostSuperwhisperCaptures,
+  notifySuperwhisperArmEnded,
+  notifySuperwhisperArmWaiting,
+} from "./superwhisperPresentation";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 
 const DELIVERING_RECONCILE_INTERVAL_MS = 3_000;
@@ -18,12 +27,20 @@ const DELIVERING_RECONCILE_INTERVAL_MS = 3_000;
 export function SuperwhisperCoordinator() {
   const router = useRouter();
   const sendTurn = usePendingTurn();
+  const respondToUserInput = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
+    reportFailure: false,
+  });
   const hasDeliveringArm = useSuperwhisperStore((state) =>
     Object.values(state.armsById).some((arm) => arm.state === "delivering"),
   );
   const deliver = useEffectEvent(
     (bridge: DesktopSuperwhisperBridge, delivery: SuperwhisperDeliveryPayload) => {
-      void dispatchSuperwhisperTranscript(delivery, { bridge, router, sendTurn });
+      void dispatchSuperwhisperTranscript(delivery, {
+        bridge,
+        router,
+        sendTurn,
+        respondToUserInput,
+      });
     },
   );
   const handleEvent = useEffectEvent(
@@ -32,6 +49,7 @@ export function SuperwhisperCoordinator() {
       switch (event.type) {
         case "arm-updated":
           receiveSuperwhisperArm(event.arm);
+          notifySuperwhisperArmWaiting(event.arm, router);
           break;
         case "arm-ended":
           store.removeArm(event.arm.armId, event.arm.state);
@@ -52,6 +70,8 @@ export function SuperwhisperCoordinator() {
     if (bridge === null) return;
 
     let active = true;
+    // What an earlier run left unfinished, until the desktop says which of it is still going on.
+    let earlier = Object.keys(readCaptureRecords());
     const readsFailed = (error: unknown) => {
       if (active) console.warn("Could not read Superwhisper status or recordings.", error);
     };
@@ -96,7 +116,14 @@ export function SuperwhisperCoordinator() {
       }
     });
     const reconcile = () => {
-      void store.refreshStatus(bridge, () => active).catch(readsFailed);
+      void store
+        .refreshStatus(bridge, () => active)
+        .then((applied) => {
+          if (!applied) return;
+          notifyLostSuperwhisperCaptures(earlier, router);
+          earlier = [];
+        })
+        .catch(readsFailed);
       void bridge
         .listPendingDeliveries()
         .then((deliveries) => {
@@ -105,16 +132,20 @@ export function SuperwhisperCoordinator() {
         .catch(readsFailed);
     };
     useSuperwhisperStore.setState({ reconcile });
+    const stopRelay = startQuestionCaptureLeader(router);
+    const stopTyping = trackTyping();
     reconcile();
     const unsubscribeReturn = subscribeDocumentReturn(reconcile);
     return () => {
       active = false;
       useSuperwhisperStore.setState({ reconcile: null });
       unsubscribe();
+      stopRelay();
+      stopTyping();
       unsubscribeDrafts();
       unsubscribeReturn();
     };
-  }, []);
+  }, [router]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Periodically reconciles pending deliveries if a delivery-ready IPC event was missed while focused.
   useEffect(() => {
     if (!hasDeliveringArm) return;

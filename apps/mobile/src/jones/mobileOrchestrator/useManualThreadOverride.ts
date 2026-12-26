@@ -1,12 +1,8 @@
 import type { CreateThreadInput } from "@t3tools/client-runtime/operations";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import {
-  AuthOrchestrationOperateScope,
-  CommandId,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  ThreadId,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_PROVIDER_INTERACTION_MODE } from "@t3tools/contracts/providerPolicy";
 import { useGT } from "gt-react-native";
 import { useRef, useState } from "react";
 
@@ -47,10 +43,11 @@ export function useManualThreadOverride(onSelected: () => void) {
     });
     if (result._tag !== "Success") {
       setError(gt`Could not save the manual thread preference. Try again.`);
-      return false;
+      return;
     }
+    pending.current = null;
+    setPendingCreation(false);
     onSelected();
-    return true;
   }
 
   async function run(action: () => Promise<unknown>) {
@@ -82,10 +79,7 @@ export function useManualThreadOverride(onSelected: () => void) {
       }
       request.created = true;
     }
-    if (await saveOverride({ environmentId, threadId: input.threadId })) {
-      pending.current = null;
-      setPendingCreation(false);
-    }
+    await saveOverride({ environmentId, threadId: input.threadId });
   }
 
   return {
@@ -98,10 +92,6 @@ export function useManualThreadOverride(onSelected: () => void) {
     clearManualThreadOverride: () => run(() => saveOverride()),
     createManualThread: (project: EnvironmentProject, settings: NewDispatcherSettings) =>
       run(async () => {
-        if (pending.current) {
-          await finishCreation();
-          return;
-        }
         const metadata = makeTurnCommandMetadata();
         pending.current = {
           environmentId: project.environmentId,

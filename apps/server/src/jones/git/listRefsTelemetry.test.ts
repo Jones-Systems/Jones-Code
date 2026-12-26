@@ -10,8 +10,9 @@ import * as Queue from "effect/Queue";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { TestClock } from "effect/testing";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as TestClock from "effect/testing/TestClock";
 
 import { makeGitVcsDriverCore } from "../../vcs/GitVcsDriverCore.ts";
 import { asBackgroundGitWork, dependencies } from "./backgroundGitAdmission.fixture.ts";
@@ -143,8 +144,8 @@ describe("listRefs span telemetry", () => {
         expect(hit).toMatchObject({
           "vcs.list_refs.refresh": false,
           "vcs.list_refs.snapshot": "hit",
-          // A cached snapshot still reads this checkout's current branch once.
-          "vcs.list_refs.git_commands": 1,
+          // A cached snapshot reads this checkout's current branch from HEAD, without Git.
+          "vcs.list_refs.git_commands": 0,
           "vcs.list_refs.git_execution_ms": 0,
         });
         expect(refresh).toMatchObject({

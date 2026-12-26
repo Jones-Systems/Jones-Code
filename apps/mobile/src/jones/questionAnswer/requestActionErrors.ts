@@ -9,10 +9,11 @@ import {
   pruneResolvedUserInputDrafts,
   userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
-import type { RuntimeRequestId, ScopedThreadRef } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
 
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/currentMessages";
 import { appAtomRegistry } from "../../state/atom-registry";
 
 export function requestActionErrorMessage(error: unknown, fallback: string): string {

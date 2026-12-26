@@ -1,14 +1,13 @@
-import type {
-  EnvironmentId,
-  EnvironmentMachineKind,
-  ResolvedKeybindingsConfig,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { T, useGT } from "gt-react";
 import { CheckIcon, FolderIcon, ListFilterIcon } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
   useReducer,
   useRef,
   useState,
@@ -64,6 +63,7 @@ function ProjectScopeRowIcon(props: {
 }
 
 interface SidebarProjectScopePickerProps {
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
   readonly scopeGroups: readonly SidebarProjectSnapshot[];
   readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
   readonly hiddenProjects: readonly SidebarProjectSnapshot[];
@@ -84,6 +84,7 @@ interface SidebarProjectScopePickerProps {
  * instead of an Add project row, and the hide, hidden-projects and pinned-drag controls.
  */
 export function SidebarProjectScopePicker({
+  triggerRef,
   scopeGroups,
   scopedProjectGroups,
   hiddenProjects,
@@ -221,6 +222,7 @@ export function SidebarProjectScopePicker({
       }}
     >
       <ComboboxTrigger
+        ref={triggerRef}
         render={
           <SidebarHeaderIconButton
             label={

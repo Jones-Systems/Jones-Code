@@ -1,15 +1,15 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { isManagedDriverAllowed } from "@t3tools/contracts/managedPolicy";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import {
-  isManagedDriverAllowed,
-  ProviderDriverKind,
   resolveProjectProviderInstanceEnabled,
   textGeneratorForSelection,
-  type ModelSelection,
-  type ProjectId,
-  type ServerConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { msg } from "gt-react-native";
 
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/currentMessages";
 import type { ModelOption, ProviderGroup } from "../../lib/modelOptions";
 
 const driverLabels = {

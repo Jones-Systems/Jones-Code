@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { CheckIcon, CircleAlertIcon, MinusIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
-import type { EnvironmentId } from "@t3tools/contracts";
-import { AuthSettingsWriteScope } from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { useClientSettings } from "../../hooks/useSettings";
 import { useEnvironments } from "../../state/environments";
@@ -13,6 +13,7 @@ import { environmentSession, readEnvironmentScopeAccess } from "../../state/sess
 import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { useSettingsWriteDenied } from "./settingsWriteDenied";
 
 const initialConfigsAtom = Atom.family((ids: string) =>
   Atom.make(
@@ -43,6 +44,7 @@ function VisibleSidebarWorkModePill() {
   const initialConfigs = useAtomValue(
     initialConfigsAtom(environments.map(({ environmentId }) => environmentId).join("\n")),
   );
+  const denied = useSettingsWriteDenied(environments);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "change Work mode",
     reportFailure: false,
@@ -50,9 +52,10 @@ function VisibleSidebarWorkModePill() {
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  /** What the next click does after a failed one: repeat it for `targets`, or change all of them. */
   const [retry, setRetry] = useState<{
     enabled: boolean;
-    targets: Array<{ environmentId: EnvironmentId; label: string }>;
+    targets: Array<{ environmentId: EnvironmentId; label: string }> | null;
   } | null>(null);
   const targets = environments.map((environment) => {
     const config = environment.serverConfig;
@@ -65,7 +68,9 @@ function VisibleSidebarWorkModePill() {
           : config.environment.capabilities.workMode !== true ||
               typeof config.settings.workModeEnabled !== "boolean"
             ? "Work unavailable on this server"
-            : null;
+            : denied.has(environment.environmentId)
+              ? "this connection cannot change its settings"
+              : null;
     return { ...environment, unavailable, enabled: config?.settings.workModeEnabled === true };
   });
   const eligible = targets.filter(({ unavailable }) => unavailable === null);
@@ -119,8 +124,20 @@ function VisibleSidebarWorkModePill() {
       setError(
         `Could not save Work mode on ${failed.map(({ label }) => label).join(", ")}.${saved.length > 0 ? ` Saved on ${saved.map(({ label }) => label).join(", ")}.` : ""} Reconnect to confirm the saved state before retrying.`,
       );
-      // A failed disable must retry off, even though the remaining state is mixed.
-      setRetry({ enabled: nextEnabled, targets: failed });
+      // A failed disable must retry off, even though the remaining state is mixed. A computer that
+      // no longer takes the change must not hold the switch in that direction for the others.
+      const reachable = failed.some(({ environmentId }) =>
+        eligible.some((target) => target.environmentId === environmentId),
+      );
+      // Nor must one that refused twice: the next click then goes the other way for all of them.
+      const refusedAgain = Boolean(retry?.targets) && saved.length === 0;
+      setRetry(
+        reachable
+          ? refusedAgain
+            ? { enabled: !nextEnabled, targets: null }
+            : { enabled: nextEnabled, targets: failed }
+          : null,
+      );
     } else {
       setRetry(null);
     }
@@ -170,8 +187,8 @@ function VisibleSidebarWorkModePill() {
             </p>
           ))}
           <p>
-            {retry ? "Retry turning" : "Turn"} Work {nextEnabled ? "on" : "off"} for{" "}
-            {retry?.targets.length ?? eligible.length} environments.
+            {retry?.targets ? "Retry turning" : "Turn"} Work {nextEnabled ? "on" : "off"} for{" "}
+            {retry?.targets?.length ?? eligible.length} environments.
           </p>
           <p>{DESCRIPTION}</p>
           {status ? <p>{status}</p> : null}

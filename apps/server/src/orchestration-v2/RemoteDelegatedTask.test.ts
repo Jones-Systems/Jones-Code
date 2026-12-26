@@ -5,22 +5,22 @@ import {
   EventId,
   MessageId,
   NodeId,
-  type OrchestrationV2DelegatedFrom,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DelegatedFrom } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -28,7 +28,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 
 // A delegated task whose child runs in a linked environment is recorded on
@@ -41,10 +41,10 @@ const modelSelection = { instanceId, model: "gpt-5.4" };
 const adapter = {
   instanceId,
   driver,
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed for delegated task records"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 /** Every parent wake the orchestrator offers, for the tests to read. */
 class Offers extends Context.Service<
@@ -354,6 +354,165 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
     }),
   );
 
+  // It already runs there, so an old run that no longer decodes must not leave it untracked.
+  it.effect("is recorded when a finished run of its parent cannot be read", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const parent = yield* seedLiveThread("broken-history");
+      const now = yield* DateTime.now;
+      const { runs } = yield* orchestrator.getThreadProjection(parent.threadId);
+      const finishedRunId = RunId.make("run:broken-history:finished");
+      yield* sink.write({
+        commandId: CommandId.make("command:seed:broken-history:finished"),
+        events: [
+          {
+            id: EventId.make("event:seed-run:broken-history:finished"),
+            type: "run.updated",
+            threadId: parent.threadId,
+            runId: finishedRunId,
+            providerInstanceId: instanceId,
+            occurredAt: now,
+            payload: {
+              ...runs[0]!,
+              id: finishedRunId,
+              ordinal: 2,
+              rootNodeId: null,
+              status: "completed",
+              completedAt: now,
+            },
+          },
+        ],
+      });
+      yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{}'
+        WHERE run_id = ${finishedRunId}`;
+
+      const recorded = yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make("command:remote-delegate:broken-history"),
+        parentThreadId: parent.threadId,
+        parentRunId: parent.runId,
+        parentNodeId: parent.rootNodeId,
+        task: "Run the suite there.",
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+        remoteChild,
+        completionWake: "always",
+      });
+      assert.isTrue(recorded.storedEvents.some(({ event }) => event.type === "subagent.updated"));
+    }),
+  );
+
+  it.effect.each(["after", "before"] as const)(
+    "matched %s its parent settled, its result wakes the parent only for a wait it already had",
+    (matched) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const name = `settled-${matched}`;
+        const parent = yield* seedLiveThread(name);
+        const recorded = yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make(`command:remote-delegate:${name}`),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "Run the suite there.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          completionWake: "always",
+        });
+        const taskId = recorded.storedEvents.flatMap(({ event }) =>
+          event.type === "subagent.updated" ? [event.payload.id] : [],
+        )[0]!;
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.hold",
+          commandId: CommandId.make(`command:remote-hold:${name}`),
+          parentThreadId: parent.threadId,
+          taskId,
+          progress: "Remote launch reconciliation in Box is on hold.",
+        });
+        const { runs } = yield* orchestrator.getThreadProjection(parent.threadId);
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          commandId: CommandId.make(`command:finish-run:${name}`),
+          events: [
+            {
+              id: EventId.make(`event:finish-run:${name}`),
+              type: "run.updated",
+              threadId: parent.threadId,
+              runId: parent.runId,
+              occurredAt: now,
+              payload: { ...runs[0]!, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        const waiting = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === parent.threadId,
+        );
+        assert.deepInclude(waiting?.pendingBackgroundTasks?.[0], {
+          taskId,
+          awaitingRemoteMatch: true,
+        });
+
+        const settledAt = now;
+        const matchedAt =
+          matched === "after"
+            ? DateTime.add(settledAt, { minutes: 5 })
+            : DateTime.subtract(settledAt, { minutes: 5 });
+        const bind = orchestrator.dispatch({
+          type: "delegated_task.remote.bind",
+          commandId: CommandId.make(`command:remote-bind:${name}`),
+          parentThreadId: parent.threadId,
+          taskId,
+          remoteChild: { ...remoteChild, runId: RunId.make(`run:there:${name}`) },
+        });
+        const settle = orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(`command:settle:${name}`),
+          threadId: parent.threadId,
+        });
+        yield* matched === "after"
+          ? settle.pipe(Effect.andThen(bind))
+          : bind.pipe(Effect.andThen(settle));
+        const offers = yield* Offers;
+        yield* Ref.set(offers, []);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.complete",
+          commandId: CommandId.make(`command:remote-complete:${name}`),
+          parentThreadId: parent.threadId,
+          taskId,
+          status: "completed",
+          result: "All tests pass on the box.",
+          stoppedThere: "ran-out",
+          matchedAt,
+        });
+
+        const projection = yield* orchestrator.getThreadProjection(parent.threadId);
+        assert.deepInclude(projection.subagents[0], {
+          status: "completed",
+          result: "All tests pass on the box.",
+        });
+        assert.equal(
+          projection.turnItems.find((item) => item.type === "subagent")?.status,
+          "completed",
+        );
+        assert.isNotNull(projection.thread.settledAt);
+        const closed = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === parent.threadId,
+        );
+        if (matched === "after") {
+          assert.deepEqual(yield* Ref.get(offers), []);
+          assert.equal(projection.subagents[0]?.completionDelivery?.state, "disposed");
+          assert.deepEqual(closed?.pendingBackgroundTasks ?? [], []);
+        } else {
+          assert.equal((yield* Ref.get(offers)).length, 1);
+          assert.equal(projection.subagents[0]?.completionDelivery?.state, "claimed");
+        }
+      }),
+  );
+
   it.effect("wakes its parent with the result when it completes there", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -488,6 +647,74 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
           })
           .pipe(Effect.result);
         assert.equal(conflict._tag, "Failure");
+      }),
+  );
+
+  it.effect.each([
+    { ends: "started", queued: true },
+    { ends: "completed", queued: true },
+    { ends: "cancelled", queued: true },
+    { ends: "bound", queued: undefined },
+  ] as const)(
+    "a reservation bound with queued $queued keeps its task, node and item agreed: $ends",
+    ({ ends, queued }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const parent = yield* seedLiveParent(`queued-${ends}`);
+        const id = (step: string) => CommandId.make(`command:queued-${ends}:${step}`);
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: id("reserve"),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "Run after the current work there.",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+        });
+        const taskId = (yield* orchestrator.getThreadProjection(parent.threadId)).subagents[0]!.id;
+        const states = Effect.map(
+          orchestrator.getThreadProjection(parent.threadId),
+          ({ subagents, nodes, turnItems }) => [
+            subagents.find((task) => task.id === taskId)?.status,
+            nodes.find((node) => node.id === taskId)?.status,
+            turnItems.find((item) => item.type === "subagent" && item.subagentId === taskId)
+              ?.status,
+          ],
+        );
+        yield* orchestrator.dispatch({
+          type: "delegated_task.remote.bind",
+          commandId: id("bind"),
+          parentThreadId: parent.threadId,
+          taskId,
+          remoteChild: { ...remoteChild, runId: RunId.make(`run:queued-${ends}`) },
+          ...(queued === undefined ? {} : { queued }),
+        });
+        const bound = queued ? "pending" : "running";
+        assert.deepEqual(yield* states, [bound, bound, bound]);
+        if (ends === "bound") return;
+        yield* orchestrator.dispatch(
+          ends === "started"
+            ? {
+                type: "delegated_task.remote.start",
+                commandId: id("start"),
+                parentThreadId: parent.threadId,
+                taskId,
+              }
+            : {
+                type: "delegated_task.remote.complete",
+                commandId: id("end"),
+                parentThreadId: parent.threadId,
+                taskId,
+                status: ends,
+                result: "Ended before its start was seen.",
+              },
+        );
+        const status = ends === "started" ? "running" : ends;
+        assert.deepEqual(yield* states, [status, status, status]);
+        const { subagents } = yield* orchestrator.getThreadProjection(parent.threadId);
+        if (ends === "started")
+          assert.equal(subagents[0]?.progress, "Running in the linked environment.");
       }),
   );
 });

@@ -60,6 +60,10 @@ import {
   AlertDialogDescription,
   AlertDialogFooter,
 } from "../ui/alert-dialog";
+import { NewWorkstreamProfilePicker } from "../../jones/sidebarProfiles/NewWorkstreamProfilePicker";
+import { useNewWorkstreamProfile } from "../../jones/sidebarProfiles/useNewWorkstreamProfile";
+import { createWorkstreamsIn } from "../../jones/sidebarProfiles/workstreamMembership";
+import { WorkstreamProfileMenu } from "../../jones/sidebarProfiles/WorkstreamProfileMenu";
 import { ClosedWorkstreams } from "../../jones/workstreams/ClosedWorkstreams";
 import { showPersonalFailure } from "../../jones/workstreams/personalNotifications";
 import * as Schema from "effect/Schema";
@@ -74,7 +78,10 @@ import {
   PersonalSidebarGroupHeader,
   PersonalStatusFilterIcon,
   personalStatusFilterLabels,
+  WorkstreamRailToggle,
 } from "../../jones/workstreams/PersonalSidebarGroupHeader";
+import { useSidebarAppearancePresentation } from "../../jones/sidebarAppearance/SidebarAppearanceContext";
+import { useStoredThreadBoardAppearance } from "../../jones/sidebarAppearance/useThreadBoardAppearance";
 import {
   formatPersonalThreadCount,
   type PersonalThreadSummary,
@@ -95,6 +102,7 @@ import { PersonalWorkstreamsHeader } from "../../jones/workstreams/PersonalWorks
 import type { WorkstreamThreadAction } from "../../jones/workstreams/useStartWorkstreamThread";
 
 import {
+  personalRecentAction,
   usePersonalStatusFilter,
   useSharedPersonalStatusFilter,
   type PersonalStatusFilter,
@@ -119,6 +127,10 @@ import {
 import { useRegisterNamedWorkstreamsReveal } from "../../jones/workstreams/workstreamSidebarFocus";
 import { useRegisterWorkstreamThreadReveal } from "../../jones/threadSidebarFocus/threadSidebarFocus";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
+import {
+  createWorkstreamInsertionStore,
+  WorkstreamInsertionLine,
+} from "../../jones/workstreams/WorkstreamInsertionLine";
 
 const headerControlClassName =
   "pointer-events-none grid size-5 cursor-pointer place-items-center rounded-sm text-sidebar-muted-foreground opacity-0 outline-none group-hover/ws-header:pointer-events-auto group-hover/ws-header:opacity-100 group-focus-within/ws-header:pointer-events-auto group-focus-within/ws-header:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
@@ -233,12 +245,17 @@ export function WorkstreamCreateForm({
 }) {
   const [name, setName] = useState("");
   const [nameIconProjectKey, setNameIconProjectKey] = useState<string | null>(null);
+  const profile = useNewWorkstreamProfile();
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  const nameRowRef = useRef<HTMLDivElement | null>(null);
+  const profileRowRef = useRef<HTMLDivElement | null>(null);
+  const gt = useGT();
   if (!open) return null;
+  const showIcon = canSetNameIcon || nameIconProjectKey !== null;
   return (
     <form
-      className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-1 p-2"
+      className="flex flex-col gap-1.5 p-2"
       onSubmit={async (event) => {
         event.preventDefault();
         if (pendingRef.current || !name.trim() || (nameIconProjectKey && !canSetNameIcon)) return;
@@ -246,13 +263,16 @@ export function WorkstreamCreateForm({
         setPending(true);
         onPendingChange(true);
         try {
-          const result = await controller.create({
+          const result = await createWorkstreamsIn(controller, () => profile.profileId, {
+            announceHidden: true,
+          }).create({
             name: name.trim(),
             ...(nameIconProjectKey ? { nameIconProjectKey } : {}),
           });
           if (result.ok) {
             setName("");
             setNameIconProjectKey(null);
+            profile.reset();
             onClose();
           } else showPersonalFailure(result.failure);
         } catch (error) {
@@ -266,52 +286,67 @@ export function WorkstreamCreateForm({
         pendingRef.current = false;
       }}
     >
-      <Input
-        autoFocus
-        size="compact"
-        aria-label="Workstream name"
-        placeholder="Workstream name"
-        maxLength={160}
-        value={name}
-        onChange={(event) => setName(event.target.value)}
-      />
-      <Button
-        type="submit"
-        size="compact"
-        disabled={pending || !name.trim() || Boolean(nameIconProjectKey && !canSetNameIcon)}
+      <div
+        ref={nameRowRef}
+        className={showIcon ? "grid grid-cols-[--spacing(7.5)_minmax(0,1fr)] gap-1" : "grid"}
       >
-        Create
-      </Button>
-      <Button
-        type="button"
-        size="compact"
-        variant="ghost"
-        disabled={pending}
-        onClick={() => {
-          setNameIconProjectKey(null);
-          onClose();
-        }}
-      >
-        Cancel
-      </Button>
-      {canSetNameIcon || nameIconProjectKey !== null ? (
-        <div className="col-start-1 row-start-2 min-w-0">
+        {showIcon ? (
           <WorkstreamNameIconPicker
             projects={nameIconProjects}
             value={nameIconProjectKey}
             onChange={setNameIconProjectKey}
             disabled={pending}
+            rowRef={nameRowRef}
           />
+        ) : null}
+        <Input
+          autoFocus
+          size="compact"
+          aria-label={gt`Workstream name`}
+          placeholder={gt`Workstream name`}
+          maxLength={160}
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </div>
+      <div ref={profileRowRef} className="flex items-center gap-1">
+        <NewWorkstreamProfilePicker
+          value={profile.profileId}
+          onChange={profile.pick}
+          disabled={pending}
+          rowRef={profileRowRef}
+        />
+        <div className="ms-auto flex shrink-0 gap-1">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={pending}
+            onClick={() => {
+              setNameIconProjectKey(null);
+              profile.reset();
+              onClose();
+            }}
+          >
+            {gt`Cancel`}
+          </Button>
+          <Button
+            type="submit"
+            size="xs"
+            disabled={pending || !name.trim() || Boolean(nameIconProjectKey && !canSetNameIcon)}
+          >
+            {gt`Create`}
+          </Button>
         </div>
-      ) : null}
+      </div>
     </form>
   );
 }
 /**
  * A Workstream card shown outside the sidebar, such as in a Focus Mode gutter that holds one
  * Workstream. It keeps its own status filter and collapsed state instead of the sidebar's, lists
- * every member it is given instead of a window of them, always shows the status pill, and leaves
- * the actions that need the whole sidebar (reordering, deleting, visible-thread limits) to it.
+ * every member it is given instead of a window of them, leaves the status pill to its host, and
+ * leaves the actions that need the whole sidebar (reordering, deleting, visible-thread limits) to it.
  */
 export interface WorkstreamGroupGutter {
   readonly statusFilter: PersonalStatusFilter | null;
@@ -338,6 +373,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
   onMinimize,
   snoozedIds,
   sharedFilter,
+  onShowRecent,
   gutter,
 }: {
   item: PersonalWorkstreamView;
@@ -351,6 +387,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
   onMinimize: (arrivals: ReturnType<typeof getPersonalWorkstreamRoutedUnseenArrivals>) => void;
   snoozedIds: ReadonlySet<string>;
   sharedFilter: PersonalStatusFilter | null;
+  onShowRecent?: (() => void) | undefined;
   gutter?: WorkstreamGroupGutter | undefined;
   summary: PersonalThreadSummary;
   rosterTotal: number;
@@ -362,6 +399,9 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
 }) {
   const state = useAtomValue(controller.state);
   const colors = personalWorkstreamGroupColors(item, automaticColor);
+  const { clickRailToCollapse } = useStoredThreadBoardAppearance();
+  const accentLine = useSidebarAppearancePresentation()?.workstreamAccentLine;
+  const railToggleEnabled = clickRailToCollapse !== false && accentLine !== "hidden";
   const [storedCollapsed, setStoredCollapsed] = useLocalStorage(
     personalGroupCollapsedKey(item.id),
     false,
@@ -490,6 +530,16 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
       </MenuItem>
     </>
   );
+  const toggleCollapsed = () => {
+    if (!collapsed) onMinimize(routedArrivals);
+    // The sidebar's row window is its own; a gutter's toggle never touches it.
+    if (!gutter) threadWindow.setExpanded(false);
+    setCollapsed((value) => !value);
+    return () => {
+      setCollapsed(collapsed);
+      if (!gutter) threadWindow.setExpanded(threadWindow.expanded);
+    };
+  };
   const index = openWorkstreams.findIndex((entry) => entry.id === item.id);
   return (
     <section
@@ -523,21 +573,13 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
           nameIcon={nameIconProject ? <ProjectFavicon project={nameIconProject} /> : null}
           collapsed={collapsed}
           deferTitleToggle={!collapsed && (routedArrivals.length > 0 || retainedThreadKey !== null)}
-          onToggle={() => {
-            if (!collapsed) onMinimize(routedArrivals);
-            // The sidebar's row window is its own; a gutter's toggle never touches it.
-            if (!gutter) threadWindow.setExpanded(false);
-            setCollapsed((value) => !value);
-            return () => {
-              setCollapsed(collapsed);
-              if (!gutter) threadWindow.setExpanded(threadWindow.expanded);
-            };
-          }}
+          onToggle={toggleCollapsed}
           summary={summary}
           rosterTotal={rosterTotal}
-          forceFilterButtons={gutter !== undefined}
+          filterButtonsElsewhere={gutter !== undefined}
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}
+          recent={onShowRecent && personalRecentAction(item.id, onShowRecent)}
           snoozeControl={
             canSnooze ? (
               <Menu
@@ -634,6 +676,9 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
           }
         />
       </div>
+      {railToggleEnabled ? (
+        <WorkstreamRailToggle name={item.name} collapsed={collapsed} onToggle={toggleCollapsed} />
+      ) : null}
       <Menu open={contextMenu.open} onOpenChange={contextMenu.onOpenChange}>
         <MenuPopup
           aria-label={`Workstream actions for ${item.name}`}
@@ -672,6 +717,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
             disabled={!canEdit || pending}
             onSelect={(color) => void run(() => controller.setColor(item.id, color))}
           />
+          <WorkstreamProfileMenu workstream={item} />
           <MenuSub>
             <MenuSubTrigger disabled={!canSnooze}>
               <AlarmClockIcon aria-hidden /> Snooze
@@ -834,6 +880,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   membersByGroup,
   retainedPeek,
   clearRetainedPeek,
+  onShowRecent,
   dropTargetId,
   snoozedIds = new Set<string>(),
 }: {
@@ -842,7 +889,9 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   newThreadAction?: ((workstream: PersonalWorkstreamView) => WorkstreamThreadAction) | undefined;
   drafts?: ReactNode;
   afterHeader?: ReactNode;
+  onShowRecent?: (() => void) | undefined;
   dropTargetId?: string | null | undefined;
+  /** Not listed here: snoozed, or outside the selected sidebar profile. */
   snoozedIds?: ReadonlySet<string>;
   onOpenHistoryThread?: ((thread: PersonalThreadRef) => void) | undefined;
   renderMembers: (id: string | null, members: readonly T[], collapsed: boolean) => ReactNode;
@@ -958,16 +1007,13 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   }, [deleteTarget, deletePending, state.workstreams]);
   const draggedRef = useRef<string | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
-  const [insertion, setInsertion] = useState<{
-    beforeId: string | null;
-    afterId: string | null;
-  } | null>(null);
+  const [insertion] = useState(createWorkstreamInsertionStore);
   const reorderPending = useRef(false);
   const clearDrag = () => {
     finishWorkstreamReferenceDrag();
     draggedRef.current = null;
     setDraggedId(null);
-    setInsertion(null);
+    insertion.set(null);
   };
   const destination = (target: HTMLElement, targetId: string, y: number) => {
     const source = draggedRef.current;
@@ -987,17 +1033,12 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
     if (slot === sourceIndex) return null;
     return { beforeId: others[slot - 1]?.id ?? null, afterId: others[slot]?.id ?? null };
   };
-  const updateInsertion = (next: typeof insertion) => {
-    setInsertion((current) =>
-      current?.beforeId === next?.beforeId && current?.afterId === next?.afterId ? current : next,
-    );
-  };
   const updateScrolledInsertion = useEffectEvent(({ x, y }: { x: number; y: number }) => {
     const slot = containerRef.current?.ownerDocument
       .elementFromPoint(x, y)
       ?.closest<HTMLElement>("[data-workstream-group-slot]");
     const id = slot?.dataset.workstreamGroupSlot;
-    updateInsertion(
+    insertion.set(
       id && slot && containerRef.current?.contains(slot) ? destination(slot, id, y) : null,
     );
   });
@@ -1010,24 +1051,35 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
       '[data-slot="scroll-area-viewport"]',
     );
     if (!viewport) return;
-    const scroll = createSidebarDragAutoScroll(viewport, (point) => updateScrolledInsertion(point));
+    const scroll = createSidebarDragAutoScroll(
+      viewport,
+      (point) => updateScrolledInsertion(point),
+      { nativeDrag: true },
+    );
     const listeners = new AbortController();
     const { signal } = listeners;
-    viewport.addEventListener(
+    const { ownerDocument } = viewport;
+    let last: { x: number; y: number } | null = null;
+    // Listen on the document: past the edge, the pointer is over the header or footer, not the list.
+    ownerDocument.addEventListener(
       "dragover",
       (event) => {
         if (event.dataTransfer?.types.includes(workstreamDragType)) {
-          scroll.move({ x: event.clientX, y: event.clientY });
+          last = { x: event.clientX, y: event.clientY };
+          scroll.move(last);
         }
       },
       { capture: true, signal },
     );
-    viewport.addEventListener(
+    ownerDocument.addEventListener(
       "dragleave",
       ({ relatedTarget }) => {
-        if (!(relatedTarget instanceof Node) || !viewport.contains(relatedTarget)) scroll.dispose();
+        if (relatedTarget instanceof Node) return;
+        // No more dragover arrives outside the window. Keep going only if it left past an edge.
+        const bounds = viewport.getBoundingClientRect();
+        if (!last || (last.y >= bounds.top && last.y <= bounds.bottom)) scroll.dispose();
       },
-      { signal },
+      { capture: true, signal },
     );
     return () => {
       listeners.abort();
@@ -1044,7 +1096,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
     }
-    updateInsertion(next);
+    insertion.set(next);
   };
   const drop = (event: DragEvent<HTMLDivElement>, targetId: string) => {
     if (!draggedRef.current) return;
@@ -1113,13 +1165,6 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
         setDeletePending(false);
       });
   };
-  const insertionLine = (atEnd = false) => (
-    <div
-      aria-hidden
-      data-workstream-insertion
-      className={`pointer-events-none absolute inset-x-0 ${atEnd ? "bottom-0" : "top-0"} z-10 h-0.5 bg-primary forced-colors:bg-[Highlight]`}
-    />
-  );
   return (
     <div
       ref={containerRef}
@@ -1127,7 +1172,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
       data-jones-thread-board
       onDragEnd={clearDrag}
       onDragOver={() => {
-        if (draggedRef.current) setInsertion(null);
+        if (draggedRef.current) insertion.set(null);
       }}
       onDrop={clearDrag}
       onKeyDown={(event) => {
@@ -1148,7 +1193,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
           setDeleteTarget(null);
       }}
       onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setInsertion(null);
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) insertion.set(null);
       }}
     >
       {openWorkstreams.length > 0 ? (
@@ -1166,6 +1211,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
           }}
           statusFilter={sharedStatus.filter}
           onStatusFilterChange={sharedStatus.setFilter}
+          recent={onShowRecent && personalRecentAction(null, onShowRecent)}
           controlsId={namedGroupsId}
         />
       ) : null}
@@ -1249,7 +1295,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
                 onDragOver={(event) => dragOver(event, item.id)}
                 onDrop={(event) => drop(event, item.id)}
               >
-                {insertion?.afterId === item.id ? insertionLine() : null}
+                <WorkstreamInsertionLine store={insertion} afterId={item.id} />
                 <WorkstreamGroup
                   item={item}
                   automaticColor={automaticColors.get(item.id)}
@@ -1265,6 +1311,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
                   onMinimize={(arrivals) => dismissRoutedPeeks([item.id], arrivals)}
                   snoozedIds={snoozedIds}
                   sharedFilter={sharedStatus.filter}
+                  onShowRecent={onShowRecent}
                   dragging={draggedId === item.id}
                   dropTarget={dropTargetId === item.id}
                   confirmingDelete={deleteTarget?.id === item.id}
@@ -1286,7 +1333,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
                     });
                     draggedRef.current = item.id;
                     setDraggedId(item.id);
-                    setInsertion(null);
+                    insertion.set(null);
                   }}
                 >
                   {(members, collapsed) => renderMembers(item.id, members, collapsed)}
@@ -1294,9 +1341,16 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
               </div>
             ))
           : null}
-        {insertion?.afterId === null ? insertionLine(true) : null}
+        <WorkstreamInsertionLine store={insertion} afterId={null} />
       </div>
-      <ClosedWorkstreams controller={controller} state={state} onOpenThread={onOpenHistoryThread} />
+      <ClosedWorkstreams
+        controller={controller}
+        state={{
+          ...state,
+          workstreams: state.workstreams.filter((entry) => !snoozedIds.has(entry.id)),
+        }}
+        onOpenThread={onOpenHistoryThread}
+      />
       {deleteTarget ? (
         <AlertDialog
           open

@@ -121,6 +121,10 @@ export type RunningAgentsDefaultStyle = (typeof RUNNING_AGENTS_DEFAULT_STYLES)[n
 const RUNNING_AGENTS_RECORDING_STYLES = ["solid-red", "mic-morph"] as const;
 export type RunningAgentsRecordingStyle = (typeof RUNNING_AGENTS_RECORDING_STYLES)[number];
 
+const THREAD_STATUS_ICON_STYLES = ["outlined", "filled"] as const;
+export type ThreadStatusIconStyle = (typeof THREAD_STATUS_ICON_STYLES)[number];
+export const DEFAULT_THREAD_STATUS_ICON_STYLE: ThreadStatusIconStyle = "outlined";
+
 export const RUNNING_AGENTS_DARK_BACKING_MIN = 0;
 export const RUNNING_AGENTS_DARK_BACKING_MAX = 80;
 export const DEFAULT_RUNNING_AGENTS_PILL_APPEARANCE = {
@@ -246,9 +250,11 @@ export const ThreadBoardAppearanceSchema = Schema.Struct({
     ),
   ),
   runningAgentsRecordingStyle: Schema.optionalKey(Schema.Literals(RUNNING_AGENTS_RECORDING_STYLES)),
+  statusIconStyle: Schema.optionalKey(Schema.Literals(THREAD_STATUS_ICON_STYLES)),
   headerIconFit: Schema.optionalKey(Schema.Literals(["padded", "tight", "flush"])),
   headerIconAlign: Schema.optionalKey(Schema.Literals(["center", "top"])),
   headerTitleLines: Schema.optionalKey(Schema.Literals(["1", "2", "2-uniform"])),
+  clickRailToCollapse: Schema.optionalKey(Schema.Boolean),
   filterSpacing: Schema.optionalKey(Schema.Literals(["adaptive", "fixed"])),
   background: Schema.optionalKey(ThreadBoardColor),
   unassignedBackground: Schema.optionalKey(ThreadBoardColor),
@@ -258,6 +264,10 @@ export type ThreadBoardAppearance = typeof ThreadBoardAppearanceSchema.Type;
 export type ThreadBoardColorKey = "background" | "unassignedBackground";
 export const StoredThreadBoardAppearance = Schema.NullOr(ThreadBoardAppearanceSchema);
 const decode = Schema.decodeSync(ThreadBoardAppearanceSchema);
+
+export function resolveThreadStatusIconStyle(board: ThreadBoardAppearance): ThreadStatusIconStyle {
+  return board.statusIconStyle ?? DEFAULT_THREAD_STATUS_ICON_STYLE;
+}
 
 export interface ResolvedStatusPillAppearance {
   height: number;

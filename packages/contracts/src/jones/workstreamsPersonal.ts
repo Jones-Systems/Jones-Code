@@ -17,6 +17,19 @@ export const PersonalWorkstreamName = Schema.String.check(
 );
 export type PersonalWorkstreamName = typeof PersonalWorkstreamName.Type;
 
+export const PersonalWorkstreamDescription = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(200),
+  Schema.makeFilter((value) => value === value.trim()),
+);
+
+// Mutation inputs admit whitespace and clear values. The domain normalizes them
+// before validation so a long description takes the invalid_request path.
+export const PersonalWorkstreamDescriptionInput = Schema.optionalKey(Schema.NullOr(Schema.String));
+
+export const normalizePersonalWorkstreamDescription = (value: string | null): string | null =>
+  value?.trim() || null;
+
 export const PersonalWorkstreamLifecycle = Schema.Literals([
   "planned",
   "active",
@@ -67,6 +80,7 @@ export type PersonalWorkstreamOrigin = typeof PersonalWorkstreamOrigin.Type;
 export const PersonalWorkstream = Schema.Struct({
   id: PersonalWorkstreamId,
   name: PersonalWorkstreamName,
+  description: Schema.optionalKey(Schema.NullOr(PersonalWorkstreamDescription)),
   lifecycle: PersonalWorkstreamLifecycle,
   color: PersonalWorkstreamColor,
   nameIcon: Schema.optionalKey(PersonalWorkstreamNameIcon),
@@ -204,6 +218,7 @@ export const PersonalWorkstreamsSnapshot = Schema.Struct({
   assignments: Schema.Array(PersonalWorkstreamAssignment),
   importIssue: Schema.NullOr(PersonalWorkstreamsImportIssue),
   supportsNameIcons: Schema.optionalKey(Schema.Literal(true)),
+  supportsDescriptions: Schema.optionalKey(Schema.Literal(true)),
   supportsSnooze: Schema.optionalKey(Schema.Literal(true)),
   // Optional: older servers omit it and older clients ignore it.
   autoAssignments: Schema.optionalKey(Schema.Array(PersonalWorkstreamAutoAssignment)),
@@ -312,6 +327,7 @@ export const PersonalWorkstreamFleetAction = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("create"),
     name: PersonalWorkstreamName,
+    description: PersonalWorkstreamDescriptionInput,
     orderKey: PersonalWorkstreamOrderKey,
     nameIconProjectKey: Schema.optionalKey(PersonalWorkstreamNameIconProjectKey),
     lifecycle: Schema.optionalKey(PersonalWorkstreamLifecycle),
@@ -321,6 +337,7 @@ export const PersonalWorkstreamFleetAction = Schema.Union([
     kind: Schema.Literal("edit"),
     patch: Schema.Struct({
       name: Schema.optionalKey(PersonalWorkstreamName),
+      description: PersonalWorkstreamDescriptionInput,
       lifecycle: Schema.optionalKey(PersonalWorkstreamLifecycle),
       color: Schema.optionalKey(PersonalWorkstreamColor),
       orderKey: Schema.optionalKey(PersonalWorkstreamOrderKey),
@@ -367,6 +384,7 @@ export const canonicalPersonalWorkstream = (workstream: PersonalWorkstream): str
     ...(workstream.nameIcon
       ? [[workstream.nameIcon.projectKey, workstream.nameIcon.updatedAt]]
       : []),
+    ...(workstream.description === undefined ? [] : [{ description: workstream.description }]),
   ]);
 
 /** Keep snooze metadata when a legacy replica submits a definition without the new fields. */
@@ -399,11 +417,34 @@ export const comparePersonalWorkstreams = (
     JSON.stringify(personalWorkstreamBaseFields(a)),
     JSON.stringify(personalWorkstreamBaseFields(b)),
   ) ||
-  compareWorkstreamNameIcons(a.nameIcon, b.nameIcon);
+  compareWorkstreamNameIcons(a.nameIcon, b.nameIcon) ||
+  compare(JSON.stringify(a.description) ?? "", JSON.stringify(b.description) ?? "");
+
+export function preservePersonalWorkstreamDescription(
+  candidate: PersonalWorkstream,
+  observed: PersonalWorkstream,
+): PersonalWorkstream {
+  if (
+    candidate.deletedAt !== null ||
+    observed.deletedAt !== null ||
+    candidate.description !== undefined ||
+    observed.description === undefined
+  )
+    return candidate;
+  return { ...candidate, description: observed.description };
+}
+
+export function withoutPersonalWorkstreamDescription({
+  description: _description,
+  ...workstream
+}: PersonalWorkstream): PersonalWorkstream {
+  return workstream;
+}
 
 export interface NewPersonalWorkstreamInput {
   readonly id: PersonalWorkstreamId;
   readonly name: string;
+  readonly description?: string | null;
   readonly orderKey: PersonalWorkstreamOrderKey;
   readonly now: PersonalTimestamp;
   readonly origin: PersonalWorkstreamOrigin;
@@ -423,10 +464,14 @@ export const newPersonalWorkstream = ({
   lifecycle = "active",
   color = null,
   nameIconProjectKey,
+  description,
 }: NewPersonalWorkstreamInput): PersonalWorkstream =>
   decodeWorkstream({
     id,
     name: name.trim(),
+    ...(description === undefined
+      ? {}
+      : { description: normalizePersonalWorkstreamDescription(description) }),
     lifecycle,
     color,
     ...(nameIconProjectKey === undefined
@@ -443,7 +488,7 @@ export const newPersonalWorkstream = ({
 export type PersonalWorkstreamPatch = Partial<
   Pick<
     PersonalWorkstream,
-    "name" | "lifecycle" | "color" | "orderKey" | "snoozedAt" | "snoozedUntil"
+    "name" | "description" | "lifecycle" | "color" | "orderKey" | "snoozedAt" | "snoozedUntil"
   >
 > & { readonly nameIconProjectKey?: string | null };
 
@@ -473,6 +518,9 @@ export const editPersonalWorkstream = (
   return decodeWorkstream({
     ...base,
     name: patch.name === undefined ? base.name : patch.name.trim(),
+    ...(patch.description === undefined
+      ? {}
+      : { description: normalizePersonalWorkstreamDescription(patch.description) }),
     lifecycle,
     ...(lifecycleChanged ? { lifecycleRevision: (base.lifecycleRevision ?? 0) + 1 } : {}),
     color: patch.color === undefined ? base.color : patch.color,
@@ -491,7 +539,7 @@ export const deletePersonalWorkstream = (
   now: PersonalTimestamp,
   origin: PersonalWorkstreamOrigin,
 ): PersonalWorkstream => ({
-  ...editPersonalWorkstream(base, {}, now, origin),
+  ...withoutPersonalWorkstreamDescription(editPersonalWorkstream(base, {}, now, origin)),
   deletedAt: now,
 });
 
@@ -501,11 +549,21 @@ export const mergePersonalWorkstreams = (
   const first = copies[0];
   if (first === undefined) throw new Error("Cannot merge an empty personal Workstream set.");
   let winner = first;
+  let descriptionSource: PersonalWorkstream | undefined;
   for (const copy of copies) {
     if (copy.id !== first.id) throw new Error("Personal Workstream copies must share an id.");
     const [preferred, other] =
       comparePersonalWorkstreams(copy, winner) > 0 ? [copy, winner] : [winner, copy];
     winner = preserveWorkstreamNameIcon(preservePersonalWorkstreamSnooze(preferred, other), other);
+    if (
+      copy.deletedAt === null &&
+      copy.description !== undefined &&
+      (!descriptionSource || comparePersonalWorkstreams(copy, descriptionSource) > 0)
+    ) {
+      descriptionSource = copy;
+    }
   }
-  return winner;
+  return descriptionSource
+    ? preservePersonalWorkstreamDescription(winner, descriptionSource)
+    : winner;
 };

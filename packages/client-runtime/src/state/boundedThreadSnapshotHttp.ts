@@ -1,14 +1,15 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import { THREAD_MOVE_EVENTS_CAPABILITY } from "../connection/compatibility.ts";
 import type { PreparedConnection } from "../connection/model.ts";
+import { BeforePageRequest } from "../jones/idlePageSaves/connection.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
   executeAuthenticatedEnvironmentHttpRequest,
@@ -29,6 +30,7 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
     RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]
   >;
   readonly deferTurns?: boolean;
+  readonly historyGap?: boolean;
   readonly timeoutMs?: number;
 }) {
   const endpoint = {
@@ -41,6 +43,7 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
       pruneOffWindowMessages: "1",
       deferWork: "1",
       ...(input.deferTurns === false ? {} : { deferTurns: "1" }),
+      ...(input.historyGap === true ? { historyGap: "1" } : {}),
     },
   };
   return yield* executeAuthenticatedEnvironmentHttpRequest({
@@ -76,7 +79,10 @@ export const layer: Layer.Layer<
 > = Layer.effect(
   ThreadSnapshotLoader.ThreadSnapshotLoader,
   Effect.gen(function* () {
-    const httpClient = yield* HttpClient.HttpClient;
+    // Jones: a background save checks the connection again as each request leaves.
+    const httpClient = (yield* HttpClient.HttpClient).pipe(
+      HttpClient.tapRequest(() => Effect.flatten(BeforePageRequest)),
+    );
     const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
     const remoteAuthorization = yield* Effect.serviceOption(
       RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization,
@@ -94,11 +100,13 @@ export const layer: Layer.Layer<
           signer,
           remoteAuthorization,
           ...(options?.deferTurns === undefined ? {} : { deferTurns: options.deferTurns }),
+          ...(options?.historyGap === undefined ? {} : { historyGap: options.historyGap }),
         }).pipe(
           Effect.map((bounded): ThreadSnapshotLoader.ThreadSnapshotLoadResult => ({
             _tag: "present",
             snapshot: {
               snapshotSequence: bounded.snapshotSequence,
+              ...(bounded.eventLogId === undefined ? {} : { eventLogId: bounded.eventLogId }),
               projection: bounded.projection,
               latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
             },
@@ -106,6 +114,9 @@ export const layer: Layer.Layer<
               historyCursor: bounded.historyCursor,
               hasMoreHistory: bounded.hasMoreHistory,
               latestLocalTurnOrdinal: bounded.latestLocalTurnOrdinal,
+              ...(bounded.historyGapCursor === undefined
+                ? {}
+                : { historyGapCursor: bounded.historyGapCursor }),
             },
           })),
           Effect.provideService(HttpClient.HttpClient, httpClient),

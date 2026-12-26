@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -13,49 +13,70 @@ import {
 const prefix =
   "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: original-id\n";
 const ownerText = "Explain what changed.\n\nKeep the links.";
-const verified = { version: 1, revision: "abcdef0123456789abcdef0123456789abcdef01" } as const;
+// Preambles sent by phone builds before the server owned routing. Stored messages keep them.
+const storedPreambles = {
+  full: "Use t3_routing_index first and avoid broad thread listings. Before asking about a nontrivial design or approach tradeoff, get independent recommendations from the Three-provider Council.\nReuse the visible thread that owns the work.\nFor an explicit owner request for an answer, answer quick questions directly.\n- **Client request ID:** The operation's key",
+  short:
+    "Dispatcher message for this established Jones Code Orchestrator thread. Use t3_routing_index first and avoid broad thread listings. Use earlier full guidance for settings, verification, and receipts.",
+} as const;
 
 describe("mobile dispatcher envelope", () => {
-  it("uses a shorter revision-pinned pointer when the guidance is verified", () => {
-    const compact = orchestratorRequest(ownerText, "original-id", verified);
-    const fallback = orchestratorRequest(ownerText, "original-id");
-    expect(compact).toContain(
-      `docs/design/mobile-dispatcher.md at verified revision ${verified.revision}`,
-    );
-    expect(compact).toContain("dispatcher guidance v1");
-    expect(compact).toContain("hold dispatch");
-    expect(compact.length).toBeLessThan(fallback.length / 2);
+  it.each(["full", "short"] as const)(
+    "carries only the phone's contract and the old-server fallback in the %s format",
+    (preamble) => {
+      const request = orchestratorRequest(ownerText, "original-id", undefined, preamble);
+      expect(request.startsWith(prefix)).toBe(true);
+      expect(request.slice(request.indexOf("\n\n"))).toBe(`\n\n${ownerText}`);
+      // Enough to route safely on a server that sends no note with phone requests.
+      expect(request).toContain("Follow the server's [Jones Code Dispatcher routing: ...] note");
+      expect(request).toContain("use t3_routing_index first");
+      expect(request).toContain("at most one targeted t3_thread_read");
+      expect(request).toContain("verified createdAt as expectedThreadCreatedAt");
+      expect(request).toContain("Do not wait for workers");
+      expect(request).toContain(
+        "For an unknown delivery, uncertain resend or continuation, reconcile routing under the original request ID before acting or retrying",
+      );
+      // The phone's own contract.
+      expect(request).toContain("Use clientRequestId <request-id>:<action>");
+      expect(request).toContain("## Jones mobile answer v1: original-id");
+      expect(request).toContain("short lead-in, then use concise Markdown bullet points");
+      // Rules the server note or the destination thread owns.
+      for (const moved of [
+        "Council",
+        "Fable",
+        "Gemini",
+        "Jarvis",
+        "Workstream",
+        "Always Show",
+        "awaitResult",
+        "mobile-dispatcher.md",
+      ]) {
+        expect(request).not.toContain(moved);
+      }
+      expect(classifyOrchestratorPreamble(request)).toBe(preamble);
+      expect(readOrchestratorRequest(request)).toEqual({ id: "original-id", text: ownerText });
+      expect(recoverOrchestratorDraft(request)).toBe(ownerText);
+    },
+  );
+
+  it("sends the receipt format and image handover in full messages only", () => {
+    const full = orchestratorRequest(ownerText, "original-id");
+    const short = orchestratorRequest(ownerText, "original-id", undefined, "short");
+    for (const part of [
+      "- **Dispatch receipt:**",
+      "dispatcher environment ID, thread ID, and owner message ID",
+    ]) {
+      expect(full).toContain(part);
+      expect(short).not.toContain(part);
+    }
+    expect(short).toContain("Use the earlier full message for the receipt format");
   });
 
-  it("keeps self-contained routing and reconciliation when verification is absent or invalid", () => {
-    const fallback = orchestratorRequest(ownerText, "original-id");
-    expect(orchestratorRequest(ownerText, "original-id", { ...verified, revision: "main" })).toBe(
-      fallback,
-    );
-    expect(fallback).not.toContain("docs/design/mobile-dispatcher.md");
-    expect(fallback).toContain("dispatcher environment ID, thread ID, and owner message ID");
-    expect(fallback).toContain("exact verified createdAt as expectedThreadCreatedAt");
-    expect(fallback).toContain("Launch a new independent thread only when the owner requests one");
-    expect(fallback).toContain("reconcile routing under the original request ID");
-    expect(fallback).toContain("Use clientRequestId <request-id>:<action>");
-    expect(fallback).toContain("[Jones Code message origin: ...]");
-    expect(fallback).toContain("specifically from Jarvis");
-    expect(fallback).toContain("channel=mobile_ui");
-    expect(fallback).toContain("misrecording");
-    expect(fallback).toContain("double-check via t3_request_user_response");
-  });
-
-  it.each([undefined, verified])("keeps the v1 envelope and answer protocol (%j)", (guidance) => {
-    const request = orchestratorRequest(ownerText, "original-id", guidance);
-    expect(request.startsWith(prefix)).toBe(true);
-    expect(request.slice(request.indexOf("\n\n"))).toBe(`\n\n${ownerText}`);
-    expect(request).toContain("## Jones mobile answer v1: original-id");
-    expect(request).toContain("short lead-in, then use concise Markdown bullet points");
-    expect(request).toContain("explicit owner request for an answer");
-    expect(request).toContain("awaitResult: true");
-    expect(request).toContain("t3_thread_request_fulfill");
-    expect(readOrchestratorRequest(request)).toEqual({ id: "original-id", text: ownerText });
-    expect(recoverOrchestratorDraft(request)).toBe(ownerText);
+  it.each(["full", "short"] as const)("still reads a stored %s message", (preamble) => {
+    const stored = `${prefix}${storedPreambles[preamble]}\n\n${ownerText}`;
+    expect(classifyOrchestratorPreamble(stored)).toBe(preamble);
+    expect(readOrchestratorRequest(stored)).toEqual({ id: "original-id", text: ownerText });
+    expect(recoverOrchestratorDraft(stored)).toBe(ownerText);
   });
 
   it("reads already-queued envelopes without the answer protocol, including image-only requests", () => {
@@ -76,7 +97,7 @@ describe("mobile dispatcher envelope", () => {
   it.each(["full", "short"] as const)(
     "keeps reply metadata and verbatim text in the %s format",
     (preamble) => {
-      const request = orchestratorRequest(ownerText, "original-id", undefined, reply, preamble);
+      const request = orchestratorRequest(ownerText, "original-id", reply, preamble);
       expect(
         request.startsWith(
           `${prefix}Jones mobile answer reply v1: ${JSON.stringify(reply)}\nThe owner is following up`,
@@ -86,15 +107,13 @@ describe("mobile dispatcher envelope", () => {
       expect(classifyOrchestratorPreamble(request)).toBe(preamble);
       expect(readOrchestratorAnswerReply(request)).toEqual(reply);
       expect(readOrchestratorRequest(request)).toEqual({ id: "original-id", text: ownerText });
-      expect(request).toContain("## Jones mobile answer v1: original-id");
-      expect(request).toContain("short lead-in, then use concise Markdown bullet points");
     },
   );
 
   it.each(["original-id", "conflicting-id"])(
     "recovers the owner text behind nested envelope %s",
     (innerId) => {
-      const inner = orchestratorRequest(ownerText, innerId, undefined, reply, "short");
+      const inner = orchestratorRequest(ownerText, innerId, reply, "short");
       const outer = orchestratorRequest(inner, "original-id");
       expect(recoverOrchestratorDraft(outer)).toBe(ownerText);
       expect(readOrchestratorRequest(outer)).toEqual({ id: "original-id", text: ownerText });

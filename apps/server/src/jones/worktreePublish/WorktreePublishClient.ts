@@ -1,4 +1,4 @@
-import { OrchestratorMcpFailure, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   WORKTREE_PUBLISH_PEER_BASE,
   WORKTREE_PUBLISH_VERSION,
@@ -11,10 +11,14 @@ import {
   type WorktreePublishStatusMcpInput,
   type WorktreeTakeoverReleaseMcpInput,
 } from "@t3tools/contracts/jones/worktreePublish";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient, HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 

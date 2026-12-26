@@ -1,0 +1,20 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "serve-sim-isolation",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/device/serveSimIsolation.ts",
+    "apps/server/src/jones/device/serveSimIsolation.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/device/LocalDeviceHost.ts",
+      "to": "apps/server/src/jones/device/serveSimIsolation.ts"
+    },
+    {
+      "from": "apps/server/src/device/sshDeviceScript.ts",
+      "to": "apps/server/src/jones/device/serveSimIsolation.ts"
+    }
+  ]
+}

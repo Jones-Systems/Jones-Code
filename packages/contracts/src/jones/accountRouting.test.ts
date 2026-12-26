@@ -1,9 +1,16 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { RoutingLaunchSelection, AccountRoutingUpdateInput } from "./accountRouting.ts";
+import {
+  RoutingLaunchSelection,
+  AccountRoutingDropReason,
+  AccountRoutingUpdateInput,
+  AccountRoutingAgentUpdateInput,
+  AccountRoutingPreview,
+} from "./accountRouting.ts";
 import { ModelSelection } from "../modelSelection.ts";
 import { OrchestratorMcpTarget } from "../orchestratorMcp.ts";
+import { ProviderInstanceId } from "../providerInstance.ts";
 import { ExecutionEnvironmentCapabilities } from "../environment.ts";
 import { OrchestrationV2ThreadLaunchInput } from "../orchestrationV2.ts";
 
@@ -21,10 +28,22 @@ const decodeRoutingLaunch = Schema.decodeUnknownSync(RoutingLaunchSelection);
 const decodeModel = Schema.decodeUnknownSync(ModelSelection);
 const decodeDelegateTarget = Schema.decodeUnknownSync(OrchestratorMcpTarget);
 const decodeUpdate = Schema.decodeUnknownSync(AccountRoutingUpdateInput);
+const decodeAgentUpdate = Schema.decodeUnknownSync(AccountRoutingAgentUpdateInput);
+const decodePreview = Schema.decodeUnknownSync(AccountRoutingPreview);
+const {
+  candidateDrops: _drops,
+  billingSafety: _billing,
+  ...legacyPreviewFields
+} = AccountRoutingPreview.fields;
+const decodeLegacyPreview = Schema.decodeUnknownSync(Schema.Struct(legacyPreviewFields));
 
 const decodeLaunch = Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchInput);
 const decodeCapabilities = Schema.decodeUnknownSync(ExecutionEnvironmentCapabilities);
-const { accountAutoRouting: _auto, ...legacyFields } = ExecutionEnvironmentCapabilities.fields;
+const {
+  accountAutoRouting: _auto,
+  accountAutoRoutingWorktree: _worktree,
+  ...legacyFields
+} = ExecutionEnvironmentCapabilities.fields;
 const decodeLegacyCapabilities = Schema.decodeUnknownSync(Schema.Struct(legacyFields));
 
 describe("automatic account routing compatibility", () => {
@@ -41,7 +60,15 @@ describe("automatic account routing compatibility", () => {
     expect(decodeCapabilities({}).accountAutoRouting).toBeUndefined();
     expect(decodeCapabilities({ accountAutoRouting: true }).accountAutoRouting).toBe(true);
     expect(decodeCapabilities({ accountAutoRouting: false }).accountAutoRouting).toBe(false);
-    expect(decodeLegacyCapabilities({ accountAutoRouting: true })).toEqual(decodeCapabilities({}));
+    expect(
+      decodeCapabilities({ accountAutoRouting: true }).accountAutoRoutingWorktree,
+    ).toBeUndefined();
+    expect(
+      decodeCapabilities({ accountAutoRoutingWorktree: true }).accountAutoRoutingWorktree,
+    ).toBe(true);
+    expect(
+      decodeLegacyCapabilities({ accountAutoRouting: true, accountAutoRoutingWorktree: true }),
+    ).toEqual(decodeCapabilities({}));
   });
 });
 
@@ -95,4 +122,60 @@ it("requires an expected revision and accepts only supported routing families", 
   const antigravityUpdate = { ...update, family: "antigravity" };
   expect(decodeUpdate(antigravityUpdate)).toEqual(antigravityUpdate);
   expect(() => decodeUpdate({ ...update, family: "cursor" })).toThrow();
+});
+
+it("accepts billing actions in owner updates and rejects them in agent updates", () => {
+  for (const action of [
+    { type: "attest", accountKey: "account", expiresAt: "2026-06-12T00:00:00Z" },
+    { type: "revokeAttestation", accountKey: "account" },
+  ]) {
+    const update = { family: "claudeAgent", expectedRevision: 3, action };
+    expect(decodeUpdate(update)).toEqual(update);
+    expect(() => decodeAgentUpdate(update)).toThrow();
+  }
+});
+
+it("round-trips preview drop reasons without needing an unverified account key", () => {
+  const preview = {
+    eligible: false,
+    selectedInstanceId: null,
+    preferredAccounts: [],
+    policyRevision: 0,
+    familyEpoch: 0,
+    ruleId: null,
+    phaseIndex: null,
+    reason: "noAllowance",
+    nextReset: null,
+    candidateDrops: [{ instanceId: "claude_umich", reason: "identityMissing" }],
+  };
+  expect(decodePreview(preview)).toEqual(preview);
+  expect(decodeLegacyPreview(preview)).not.toHaveProperty("candidateDrops");
+  const drop = { instanceId: "claude_umich", reason: "identityUnverified" };
+  const detailed = { ...drop, detail: "a reason added later" };
+  expect(decodePreview({ ...preview, candidateDrops: [detailed] }).candidateDrops).toEqual([
+    detailed,
+  ]);
+  // Clients from before `detail` read the reason they know and ignore the rest.
+  const earlierDrop = Schema.Struct({
+    instanceId: ProviderInstanceId,
+    reason: AccountRoutingDropReason,
+  });
+  expect(Schema.decodeUnknownSync(earlierDrop)(detailed)).toEqual(drop);
+  const billingSafety = [
+    {
+      instanceId: "alias",
+      accountKey: "digest",
+      status: "unknown",
+      attestationAllowed: true,
+      paidOnVeto: true,
+    },
+  ];
+  expect(decodePreview({ ...preview, billingSafety }).billingSafety).toEqual(billingSafety);
+  // A server that learns billing from Claude adds its decision. One that attests omits it.
+  const decided = [{ ...billingSafety[0], decision: "reported_off" }];
+  expect(decodePreview({ ...preview, billingSafety: decided }).billingSafety).toEqual(decided);
+  expect(decodeLegacyPreview({ ...preview, billingSafety })).not.toHaveProperty("billingSafety");
+  expect(() =>
+    decodePreview({ ...preview, billingSafety: [{ ...billingSafety[0], status: "invalid" }] }),
+  ).toThrow();
 });

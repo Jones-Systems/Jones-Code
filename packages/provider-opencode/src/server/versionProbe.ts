@@ -1,6 +1,5 @@
 import {
   parseCliVersionResult,
-  parseGenericCliVersion,
   resolveProviderProbeTimeoutMs,
   type CommandResult,
 } from "@t3tools/provider-core/server/snapshotProbe";
@@ -32,9 +31,6 @@ function probed(version: string | null | undefined): ProbedOpenCode | undefined 
   if (!version || major === undefined) return undefined;
   return { generation: major >= 2 ? "v2" : "v1", version };
 }
-
-export const classifyOpenCodeCliVersion = (output: string) =>
-  probed(parseGenericCliVersion(output));
 
 /**
  * Classifies a finished `--version` run. A failing run reports no version, since its output can

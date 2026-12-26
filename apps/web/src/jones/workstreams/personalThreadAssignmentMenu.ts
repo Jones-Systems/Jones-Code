@@ -1,4 +1,4 @@
-import type { ContextMenuItem } from "@t3tools/contracts";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { msg } from "gt-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -11,7 +11,7 @@ import {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { ThreadActionMenuId } from "../../components/threadActionMenu.logic";
 import { toastManager } from "../../components/ui/toast";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { showPersonalAssignment, showPersonalFailure } from "./personalNotifications";
 import { resolveWorkstreamMenuIconImages } from "./workstreamNameIconMenuImages";
 import type { WorkstreamNameIconProject } from "./WorkstreamNameIconPicker";
@@ -62,7 +62,7 @@ export async function assignPersonalThreads<T extends AssignableThread>(input: {
       });
     }
   }
-  if (completed !== threads.length) {
+  if (completed !== threads.length && threads.length > 1) {
     toastManager.add({
       type: "error",
       title: m(msg`Completed ${{ completed }} of ${{ count: threads.length }} thread moves`),

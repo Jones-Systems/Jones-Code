@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import { useEnvironmentThread } from "../../state/threads";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { Pressable, View } from "react-native";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { AppText as Text } from "../../components/ui/AppText";
 import { getMobileImportedHistoryChoice } from "./runtime";
 export function useMobileImportedHistoryChoice(environmentId: EnvironmentId, threadId: ThreadId) {

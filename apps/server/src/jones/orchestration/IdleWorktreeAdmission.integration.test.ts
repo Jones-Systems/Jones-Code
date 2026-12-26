@@ -1,5 +1,6 @@
 import { describe, assert, it } from "@effect/vitest";
-import { CommandId, EventId, OrchestrationV2AppThread, ThreadId } from "@t3tools/contracts";
+import { CommandId, EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -12,12 +13,14 @@ import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import { OrchestratorDispatchError } from "../../orchestration-v2/Orchestrator.ts";
+import { dispatchFailure } from "../../mcp/threadAccess.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import type { Intent } from "./IdleWorktreeAdmission.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Exit from "effect/Exit";
 import migration from "../persistence/Migrations/135_JonesIdleWorktreeAdmission.ts";
-import { makeIdleWorktreeAdmission } from "./IdleWorktreeAdmission.ts";
+import { IdleWorktreeAdmissionError, makeIdleWorktreeAdmission } from "./IdleWorktreeAdmission.ts";
 
 const database = SqlitePersistence.layerMemory;
 const stores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(Layer.provide(database));
@@ -86,7 +89,7 @@ it.effect(
       const receipts = yield* Receipts.CommandReceiptStoreV2;
       const observer = yield* sink.stream({ threadId }).pipe(
         Stream.filter(({ event }) => event.type === "thread.created"),
-        Stream.mapEffect(() => sink.idleWorktreeAdmission!.read(threadId)),
+        Stream.mapEffect(() => sink.idleWorktreeAdmission!.readRecorded(threadId)),
         Stream.runHead,
         Effect.forkChild,
       );
@@ -213,7 +216,7 @@ describe("idle worktree admission store", () => {
         (yield* store.recordWorkspace(intent, "/worktrees/idle").pipe(Effect.flip)).reason,
         "identity_conflict",
       );
-      assert.equal((yield* store.read(intent.threadId))?.phase, "worktree_issued");
+      assert.equal((yield* store.readRecorded(intent.threadId))?.phase, "worktree_issued");
       yield* workspace;
       yield* store.recordWorkspace(intent, "/worktrees/idle");
       yield* store.issueSetup(intent);
@@ -235,7 +238,8 @@ describe("idle worktree admission store", () => {
         const { sql, store, workspace } = yield* fixture;
         yield* store.issueWorktree(intent);
         const restarted = makeIdleWorktreeAdmission(sql);
-        assert.equal((yield* restarted.read(intent.threadId))?.phase, "worktree_issued");
+        assert.equal((yield* restarted.read(intent.threadId))?.phase, "unresolved");
+        assert.equal((yield* restarted.readRecorded(intent.threadId))?.phase, "worktree_issued");
         assert.equal(
           (yield* restarted.issueWorktree(intent).pipe(Effect.flip)).reason,
           "unresolved",
@@ -265,11 +269,49 @@ describe("idle worktree admission store", () => {
         );
         assert.isFalse(yield* store.cleanupAllowed(stale));
         assert.isFalse(yield* store.cleanupAllowed(intent));
-        assert.equal((yield* store.read(intent.threadId))?.phase, "prepared");
+        assert.equal((yield* store.readRecorded(intent.threadId))?.phase, "prepared");
         yield* store.release(intent);
         yield* store.markUnresolved(intent);
         assert.equal((yield* store.read(intent.threadId))?.phase, "ready");
       }).pipe(Effect.provide(memory)),
+  );
+
+  it.effect("offers a retry only while the exact worktree preparation is active", () =>
+    Effect.gen(function* () {
+      const { sql, store, workspace } = yield* fixture;
+      const admission = makeIdleWorktreeAdmission(sql);
+      const message = admission.read(intent.threadId).pipe(
+        Effect.map((hold) => {
+          assert.isNotNull(hold);
+          const cause = new IdleWorktreeAdmissionError({
+            threadId: intent.threadId,
+            reason: hold?.phase === "unresolved" ? "unresolved" : "preparing",
+          });
+          return dispatchFailure(
+            new OrchestratorDispatchError({
+              commandId: intent.commandId,
+              commandType: "message.dispatch",
+              cause,
+            }),
+          ).message;
+        }),
+      );
+      assert.match(yield* message, /setup did not finish\. Start a new thread/);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* store.trackPreparation(intent);
+          assert.match(yield* message, /still being prepared/);
+          yield* store.issueWorktree(intent);
+          yield* workspace;
+          yield* store.recordWorkspace(intent, "/worktrees/idle");
+          yield* store.issueSetup(intent);
+          yield* store.markUnresolved(intent);
+          assert.match(yield* message, /setup did not finish\. Start a new thread/);
+        }),
+      );
+      assert.equal((yield* admission.read(intent.threadId))?.worktreePath, "/worktrees/idle");
+      assert.isFalse(yield* store.cleanupAllowed(intent));
+    }).pipe(Effect.provide(memory)),
   );
 
   it.effect("treats deleted upstream threads and unmarked null worktrees as absent", () =>
@@ -292,7 +334,7 @@ describe("idle worktree admission store", () => {
         .issueWorktree(intent)
         .pipe(Effect.andThen(Effect.fail("rollback")), sql.withTransaction, Effect.exit);
       assert.isTrue(Exit.isFailure(result));
-      assert.equal((yield* store.read(intent.threadId))?.phase, "pending");
+      assert.equal((yield* store.readRecorded(intent.threadId))?.phase, "pending");
     }).pipe(Effect.provide(memory)),
   );
 });

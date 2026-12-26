@@ -5,6 +5,7 @@
     "apps/server/src/jones/dispatcher/",
     "apps/web/src/jones/dispatcher/",
     "packages/client-runtime/src/jones/dispatcher/",
+    "packages/shared/src/jones/dispatcherSettings.test.ts",
     "packages/shared/src/dispatcherFailoverOrder.ts",
     "packages/shared/src/dispatcherFailoverOrder.test.ts"
   ],
@@ -34,6 +35,14 @@
     {
       "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/dispatcher/model.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/dispatcher/useDispatcherHosts.ts"
     },
     {
       "from": "apps/server/src/server.ts",
@@ -78,6 +87,14 @@
     {
       "from": "packages/contracts/src/index.ts",
       "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "packages/contracts/src/settings.ts",
+      "to": "packages/contracts/src/jones/dispatcherSettings.ts"
+    },
+    {
+      "from": "apps/web/src/routes/_chat.settings.jones-code.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherModelSettings.tsx"
     },
     {
       "from": "packages/contracts/src/environment.ts",

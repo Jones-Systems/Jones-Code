@@ -1,9 +1,9 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { LinkedThreadOriginLink } from "@t3tools/contracts/jones/linkedThreads";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type { Caller } from "../../mcp/threadAccess.ts";
-import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { actorFromCaller, originFromScope } from "./authorization.ts";
 import { linkedThreadIdentity } from "./identity.ts";
 import * as Links from "./LinkedThreads.ts";

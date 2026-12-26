@@ -3,7 +3,7 @@ import type {
   ContinuityOwner,
   ContinuitySelectionRequest,
   ContinuitySnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
 import { canonicalJson, continuityDigest, CONTINUITY_LIMITS, utf8Bytes } from "./model.ts";
 import { continuityFieldValue, selectContinuity } from "./selection.ts";
 

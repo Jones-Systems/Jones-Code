@@ -1,15 +1,17 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import {
-  AuthOrchestrationOperateScope,
   CommandId,
   MessageId,
   RunId,
   RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
-  type IngressProvenance,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { mobileDispatcherRequestPrefix } from "@t3tools/contracts/jones/dispatcher";
+import type { IngressProvenance, MessageOrigin } from "@t3tools/contracts/jones/ingressProvenance";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { formatQueuedSteerBatch } from "@t3tools/shared/jones/queuedSteerBatch";
 import * as Effect from "effect/Effect";
@@ -22,17 +24,24 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
+import * as queuedRuns from "../orchestration/queuedRuns.testkit.ts";
+import dispatcherSlotsMigration from "../persistence/Migrations/185_JonesDispatcherSlots.ts";
 import migration from "../persistence/Migrations/186_JonesIngressProvenanceGuardHolds.ts";
 import threadIndexMigration from "../persistence/Migrations/197_JonesIngressProvenanceThreadIndex.ts";
 import {
   IngressProvenanceService,
   layer,
+  type ResolvedRunLineage,
   scheduledTaskSeedKey,
 } from "./IngressProvenanceService.ts";
 import { AGENT_INGRESS_PRINCIPAL, classifyIngressSession } from "./principal.ts";
 import {
   applyMessageOriginNote,
+  DISPATCHER_JARVIS_CHECK_NOTE,
+  DISPATCHER_MOBILE_DEFAULTS_NOTE,
+  DISPATCHER_ROUTING_NOTE,
   formatMessageOriginNote,
+  type MessageOriginReader,
   withMessageOriginNote,
 } from "./turnOriginNote.ts";
 import { makeV2MessageIngressPreparer, messageOriginsRpcHandlers } from "./ws.ts";
@@ -710,5 +719,361 @@ describe("IngressProvenanceService message origins", () => {
         );
       }),
     ),
+  );
+});
+
+describe("Dispatcher routing note", () => {
+  const dispatcherThreadId = ThreadId.make("dispatcher:primary");
+  const bindDispatcher = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* dispatcherSlotsMigration;
+    yield* sql`
+      INSERT INTO jones_dispatcher_slots (
+        slot_id, thread_id, thread_created_at, project_id, previous_thread_id, revision, updated_at
+      ) VALUES (
+        'primary', ${dispatcherThreadId}, '2026-12-09T02:57:28.655Z', 'project-1', NULL, 1,
+        '2026-12-09T02:57:28.655Z'
+      )
+    `;
+  });
+  const prompt = (
+    service: IngressProvenanceService["Service"],
+    message: Parameters<typeof withMessageOriginNote>[0]["message"],
+  ) => withMessageOriginNote({ message, text: message.text, ingressProvenance: service });
+
+  it.effect("routes owner turns in the bound Dispatcher to visible threads", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        yield* bindDispatcher;
+        assert.equal(yield* service.readBoundDispatcherThreadId, dispatcherThreadId);
+
+        // A typed desktop request to the Dispatcher carries no origin marker, only the routing note.
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-desktop"),
+            threadId: dispatcherThreadId,
+            text: "Clean up storage across every environment",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          `${DISPATCHER_ROUTING_NOTE}\n\nClean up storage across every environment`,
+        );
+        for (const rule of [
+          "override older rules in a client preamble",
+          "request ID, answer heading and receipt format still apply",
+          "may skip the general startup documents",
+          "t3_routing_index first, on this computer",
+          "only when local evidence is insufficient",
+          "at most one targeted t3_thread_read",
+          "expectedThreadCreatedAt",
+          "Reuse the visible thread that owns the work",
+          "launch a visible standalone thread with t3_thread_launch; the owner need not ask",
+          "When two threads could both be right, ask the owner",
+          "owner's words verbatim",
+          "stable clientRequestId and reconcile an unknown delivery before retrying",
+          "unreachable, hold and report",
+          "Workstream",
+          "Always Show",
+          "destructive, credential, release and deployment requests keep their normal approval",
+          "Do not use awaitResult",
+          "dedicated coordinator thread",
+          "answer quick questions directly",
+          "Send research to the thread doing the work and return its link",
+        ]) {
+          assert.include(DISPATCHER_ROUTING_NOTE, rule);
+        }
+        for (const rule of [
+          "Gemini Mode",
+          "hold and report",
+          "low-interruption posture",
+          "handle routine and reversible choices autonomously",
+          "Goal Autonomy or no responses mode take precedence",
+        ]) {
+          assert.include(DISPATCHER_MOBILE_DEFAULTS_NOTE, rule);
+        }
+
+        // A Jarvis request keeps its origin marker ahead of the routing note and misrecording check.
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("vcp-message-cleanup"),
+            threadId: dispatcherThreadId,
+            text: "do a storage cleanup",
+            createdBy: "user",
+            creationSource: "server",
+          }),
+          `[Jones Code message origin: channel=voice, label="Jarvis"]\n${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_JARVIS_CHECK_NOTE}\n\ndo a storage cleanup`,
+        );
+
+        // Other threads, agent and relayed messages, and commands are unchanged.
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-other-thread"),
+            threadId: ThreadId.make("thread-elsewhere"),
+            text: "Ship it",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          "Ship it",
+        );
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-agent"),
+            threadId: dispatcherThreadId,
+            text: "Cleanup finished",
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+          "Cleanup finished",
+        );
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-relayed"),
+            threadId: dispatcherThreadId,
+            senderThreadId: ThreadId.make("thread-worker"),
+            text: "Status update",
+            createdBy: "user",
+            creationSource: "mcp",
+          }),
+          "Status update",
+        );
+        assert.equal(
+          yield* prompt(service, {
+            id: MessageId.make("message-command"),
+            threadId: dispatcherThreadId,
+            text: "/compact",
+            createdBy: "user",
+            creationSource: "web",
+          }),
+          "/compact",
+        );
+      }),
+    ),
+  );
+
+  it.effect(
+    "puts the current rules ahead of every phone request, whatever preamble it carries",
+    () =>
+      run({}, (service) =>
+        Effect.gen(function* () {
+          yield* bindDispatcher;
+          const envelope = (preamble: string) =>
+            `${mobileDispatcherRequestPrefix}request-1\n${preamble}\n\nCheck the build`;
+          const oldPreamble =
+            "Use t3_routing_index first. Before asking about a nontrivial design or approach tradeoff, get independent recommendations from the Three-provider Council. Apply the garbled-transcript check only to messages specifically from Jarvis ([voice-control-plane continuation] on older servers).";
+          const marker = '[Jones Code message origin: channel=mobile_ui, label="Mobile"]';
+          for (const text of [
+            envelope(oldPreamble),
+            envelope("Dispatcher message for this established Jones Code Orchestrator thread."),
+            `${mobileDispatcherRequestPrefix}request-1\nCheck the build`,
+          ]) {
+            for (const creationSource of ["mobile", "server"] as const) {
+              const message = {
+                id: MessageId.make("message-mobile"),
+                threadId: dispatcherThreadId,
+                text,
+                createdBy: "user",
+                creationSource,
+              } as const;
+              // The exact prompt also proves one note, no Jarvis check and an unchanged envelope.
+              assert.equal(
+                yield* prompt(service, message),
+                `${marker}\n${DISPATCHER_ROUTING_NOTE}\n${DISPATCHER_MOBILE_DEFAULTS_NOTE}\n\n${text}`,
+              );
+              // The same request in any other thread gets only its origin.
+              assert.equal(
+                yield* prompt(service, { ...message, threadId: ThreadId.make("thread-elsewhere") }),
+                `${marker}\n\n${text}`,
+              );
+            }
+          }
+        }),
+      ),
+  );
+
+  it.effect("asks the Dispatcher to hold a garbled transcript only for Jarvis messages", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        yield* bindDispatcher;
+        const elsewhere = ThreadId.make("thread-elsewhere");
+        const legacyContinuation = "so the\n\n[voice-control-plane continuation]\nthe other thing";
+        const cases = [
+          { name: "wake word", channel: "voice_wake", held: true },
+          { name: "push to talk", channel: "voice_ptt", held: true },
+          { name: "legacy id", id: "vcp-message-legacy", held: true },
+          { name: "legacy continuation", text: legacyContinuation, held: true },
+          { name: "typed desktop", channel: "interactive_ui", held: false },
+          { name: "typed desktop, unrecorded", held: false },
+          { name: "typed phone", channel: "mobile_ui", creationSource: "mobile", held: false },
+          { name: "typed phone, unrecorded", creationSource: "mobile", held: false },
+          {
+            name: "typed desktop quoting a transcript",
+            channel: "interactive_ui",
+            text: legacyContinuation,
+            held: false,
+          },
+          {
+            name: "typed phone quoting a transcript, unrecorded",
+            creationSource: "mobile",
+            text: legacyContinuation,
+            held: false,
+          },
+          {
+            name: "phone envelope quoting a transcript, unrecorded",
+            text: `${mobileDispatcherRequestPrefix}request-1\nGuidance\n\n${legacyContinuation}`,
+            held: false,
+          },
+          { name: "queue", channel: "queue_cli", held: false },
+          { name: "Jarvis elsewhere", channel: "voice_wake", threadId: elsewhere, held: false },
+          {
+            name: "legacy Jarvis elsewhere",
+            id: "vcp-message-elsewhere",
+            threadId: elsewhere,
+            held: false,
+          },
+          {
+            name: "relayed by a thread",
+            id: "vcp-message-relayed",
+            senderThreadId: elsewhere,
+            held: false,
+          },
+        ] as const satisfies ReadonlyArray<{
+          name: string;
+          held: boolean;
+          id?: string;
+          channel?: MessageOrigin["channel"];
+          text?: string;
+          creationSource?: "mobile";
+          threadId?: ThreadId;
+          senderThreadId?: ThreadId;
+        }>;
+        for (const [index, entry] of cases.entries()) {
+          const id = MessageId.make("id" in entry ? entry.id : `message-${index}`);
+          const text = "text" in entry ? entry.text : "uh so the thing with the";
+          const reader: MessageOriginReader = {
+            readBoundDispatcherThreadId: service.readBoundDispatcherThreadId,
+            readMessageOrigin: () =>
+              Effect.succeed(
+                "channel" in entry
+                  ? { messageId: id, channel: entry.channel, originLabel: "Test" }
+                  : undefined,
+              ),
+          };
+          const result = yield* withMessageOriginNote({
+            message: {
+              id,
+              text,
+              threadId: "threadId" in entry ? entry.threadId : dispatcherThreadId,
+              ...("senderThreadId" in entry ? { senderThreadId: entry.senderThreadId } : {}),
+              createdBy: "user",
+              creationSource: "creationSource" in entry ? entry.creationSource : "server",
+            },
+            text,
+            ingressProvenance: reader,
+          });
+          assert.equal(result.includes(DISPATCHER_JARVIS_CHECK_NOTE), entry.held, entry.name);
+          assert.equal(
+            result.includes(DISPATCHER_MOBILE_DEFAULTS_NOTE),
+            entry.name.includes("phone"),
+            entry.name,
+          );
+        }
+      }),
+    ),
+  );
+
+  it.effect("leaves turns unchanged when no Dispatcher is bound or the slot is unreadable", () =>
+    run({}, (service) =>
+      Effect.gen(function* () {
+        const message = {
+          id: MessageId.make("message-desktop"),
+          threadId: dispatcherThreadId,
+          text: "Clean up storage",
+          createdBy: "user",
+          creationSource: "web",
+        } as const;
+        // The slot table is absent: the read fails and the turn proceeds without a note.
+        assert.equal(yield* prompt(service, message), "Clean up storage");
+        yield* dispatcherSlotsMigration;
+        assert.isNull(yield* service.readBoundDispatcherThreadId);
+        assert.equal(yield* prompt(service, message), "Clean up storage");
+      }),
+    ),
+  );
+});
+
+describe("IngressProvenanceService.channelsForRuns", () => {
+  const { dispatch, harness, read, seedThread, send, threadId } = queuedRuns;
+  const voice: IngressProvenance = {
+    channel: "voice_wake",
+    trustTier: "ambient_voice",
+    originLabel: "Voice",
+  };
+  const lineage: ResolvedRunLineage = {
+    ...voice,
+    rootIngressId: "voice-command",
+    provenance: undefined,
+    viaTool: null,
+  };
+  const principal = classifyIngressSession({
+    subject: "voice-macbook",
+    method: "bearer",
+    scopes: [],
+  });
+
+  it.live("names the channel lineageForRun finds, for every way a run can start", () =>
+    Effect.gen(function* () {
+      const provenance = yield* IngressProvenanceService;
+      yield* seedThread();
+      const clean = yield* send("clean");
+      const reached = yield* send("reached");
+      yield* provenance.propagate({
+        fromRunId: RunId.make("run-voice"),
+        from: { ...lineage, channel: "voice_ptt" },
+        toThreadId: threadId,
+        toRunId: reached.id,
+        viaTool: "t3_thread_send",
+      });
+      yield* provenance.recordQueueIngress({
+        commandId: "spoken",
+        messageId: MessageId.make("spoken"),
+        threadId,
+        claimed: voice,
+        principal,
+      });
+      const spoken = yield* send("spoken");
+      yield* provenance.seedScheduledTask({
+        scheduledTaskId: "task-1",
+        from: lineage,
+        viaTool: "schedule_task",
+      });
+      yield* dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send:scheduled"),
+        threadId,
+        messageId: MessageId.make("scheduled"),
+        text: "scheduled",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "server",
+        scheduledTaskId: ScheduledTaskId.make("task-1"),
+        dispatchMode: { type: "queue_after_active" },
+      });
+      const scheduled = (yield* read).runs.find((run) => run.userMessageId === "scheduled");
+      assert.isDefined(scheduled);
+
+      const runIds = [clean.id, reached.id, spoken.id, scheduled!.id, RunId.make("run-unknown")];
+      const channels = yield* provenance.channelsForRuns(runIds);
+      const expected = yield* Effect.forEach(runIds, (runId) =>
+        Effect.map(provenance.lineageForRun(threadId, runId), (found) => found?.channel),
+      );
+      assert.deepEqual(
+        runIds.map((runId) => channels.get(runId)),
+        expected,
+      );
+      assert.deepEqual(
+        expected.map((channel) => channel !== undefined),
+        [false, true, true, true, false],
+      );
+    }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(harness("run-channels"))))),
   );
 });

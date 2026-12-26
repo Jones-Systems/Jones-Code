@@ -1,4 +1,5 @@
-import { EnvironmentId, ProjectId, ThreadId, type DispatcherSlotState } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DispatcherSlotState } from "@t3tools/contracts/jones/dispatcher";
 import { describe, expect, it } from "vite-plus/test";
 import {
   dispatcherPresentation,
@@ -117,6 +118,19 @@ describe("Dispatcher failover", () => {
       awaiting: undefined,
     });
   });
+});
+
+it("tells a Dispatcher that is recovering from one that stays failed", () => {
+  const failed = { ...slot, status: "needs_reset", issueReason: "run_failed" } as const;
+  const labelFor = (state: string) =>
+    dispatcherPresentation(
+      { ...failed, recovery: { runId: RunId.make("failed-run"), state } },
+      true,
+    ).label;
+  expect(labelFor("recovering")).not.toEqual(labelFor("waiting"));
+  // A server that does not recover by itself, and any later state, read as a failure.
+  expect(dispatcherPresentation(failed, true).label).toEqual(labelFor("waiting"));
+  expect(labelFor("a-later-state")).toEqual(labelFor("waiting"));
 });
 
 it("baselines the first snapshot and alerts only once per failed run", () => {

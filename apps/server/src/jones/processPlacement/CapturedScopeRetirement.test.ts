@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CodexSettings, ProviderInstanceId, ProviderSessionId, ThreadId } from "@t3tools/contracts";
+import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { CodexSettings } from "@t3tools/contracts/settings";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import type * as CodexErrors from "effect-codex-app-server/errors";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -14,11 +16,12 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { verifyCodexProcessExit } from "../orchestration/LateSteer.ts";
 import * as ProcessAttribution from "../resourceTelemetry/ProcessAttribution.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
-import * as CodexAdapter from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as CodexAdapterSupport from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CodexLifetime from "../provider/codex/CodexCapturedLifetime.ts";
 import * as PlacementSpawner from "./processPlacementSpawner.ts";
 import {
@@ -109,9 +112,9 @@ describe("original scoped launch retirement receipt", () => {
           }).pipe(
             Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, captureSpawner)),
           );
-          const factory = yield* CodexAdapter.CodexAppServerClientFactory.pipe(
+          const factory = yield* CodexAdapterSupport.CodexAppServerClientFactory.pipe(
             Effect.provide(
-              CodexAdapter.layerAppServerClientFactory.pipe(
+              CodexAdapterSupport.layerAppServerClientFactory.pipe(
                 Layer.provide(placement),
                 Layer.provide(ProcessAttribution.layer),
                 Layer.provide(

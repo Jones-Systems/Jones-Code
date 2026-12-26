@@ -1,31 +1,14 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { createMemoryHistory } from "@tanstack/react-router";
-import {
-  NodeId,
-  ProviderSessionId,
-  RuntimeRequestId,
-  TurnItemId,
-  type UserInputQuestion,
-} from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import "~/index.css";
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
-import { getRouter } from "~/router";
-import {
-  ENVIRONMENT_ID,
-  installFakeEnvironment,
-  refreshFakeShell,
-  threadWithHistory,
-  type FakeDriver,
-  type FakeThread,
-} from "../../../test/fakeEnvironment";
-import { render } from "../../../test/render";
+import { threadWithHistory, type FakeDriver } from "../../../test/fakeEnvironment";
+import { makeQuestion, openThreads, path, threadWithQuestions } from "./questionAppFixtures";
+import "../superwhisper/enterAttach.cases";
+import "../superwhisper/enterCue.cases";
 
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
@@ -61,96 +44,16 @@ vi.mock(import("~/state/server"), async (original) => {
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
 
-function makeQuestion(index: number, overrides?: Partial<UserInputQuestion>): UserInputQuestion {
-  return {
-    id: `q-${index}`,
-    header: `Topic ${index}`,
-    question: `Question prompt ${index}?`,
-    options: [
-      { label: `Option ${index}A`, description: `First choice for ${index}` },
-      { label: `Option ${index}B`, description: `Second choice for ${index}` },
-    ],
-    multiSelect: false,
-    ...overrides,
-  };
-}
-
-function threadWithQuestions(name: string, questions: UserInputQuestion[]): FakeThread {
-  const baseThread = threadWithHistory(name, 1);
-  const requestId = RuntimeRequestId.make(`${name}-user-input`);
-  const nodeId = NodeId.make(requestId);
-  const timestamp = baseThread.runs[0]!.requestedAt;
-  return {
-    ...baseThread,
-    runtimeRequests: [
-      {
-        id: requestId,
-        nodeId,
-        providerTurnId: null,
-        nativeRequestRef: null,
-        kind: "user_input",
-        status: "pending",
-        responseCapability: {
-          type: "live",
-          providerSessionId: ProviderSessionId.make(`${name}-session`),
-        },
-        createdAt: timestamp,
-        resolvedAt: null,
-      },
-    ],
-    items: [
-      ...baseThread.items,
-      {
-        id: TurnItemId.make(requestId),
-        threadId: baseThread.id,
-        runId: null,
-        nodeId,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: baseThread.items.length,
-        status: "completed",
-        title: null,
-        startedAt: timestamp,
-        completedAt: timestamp,
-        updatedAt: timestamp,
-        type: "user_input_request",
-        requestId,
-        questions,
-      },
-    ],
-  };
-}
-
-const path = (id: string) => `/${ENVIRONMENT_ID}/${id}`;
 const fiveQuestions = () => [1, 2, 3, 4, 5].map((n) => makeQuestion(n));
 
 // Batch consecutive shortcuts, releasing both keys each time. The card ignores key auto-repeat.
 const pressPrevious = (count = 1) => userEvent.keyboard("{Meta>}{ArrowLeft}{/Meta}".repeat(count));
 const pressNext = (count = 1) => userEvent.keyboard("{Meta>}{ArrowRight}{/Meta}".repeat(count));
 
-async function openThreads(threadA: FakeThread, threadB: FakeThread) {
-  await using stack = new AsyncDisposableStack();
-  stack.use(installFakeEnvironment([threadA, threadB]));
-  stack.use(vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel"));
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  await page.viewport(1400, 900);
-  const router = getRouter(createMemoryHistory({ initialEntries: [path(threadA.id)] }));
-  await router.load();
-  stack.use(await render(<AppRoot router={router} />, { router: false }));
-  await refreshFakeShell();
-  const resources = stack.move();
-  return { router, [Symbol.asyncDispose]: () => resources.disposeAsync() };
-}
-
 it("switches threads from the composer but clamps traversal at both ends of a focused question list", async () => {
   const threadA = threadWithQuestions("thread-a-bounds", fiveQuestions());
   const threadB = threadWithHistory("thread-b-other", 1);
-  await using app = await openThreads(threadA, threadB);
+  await using app = await openThreads([threadA, threadB]);
   const { router } = app;
 
   await expect.element(page.getByText("Thread thread-b-other").first()).toBeVisible();
@@ -204,7 +107,7 @@ it("switches threads from the composer but clamps traversal at both ends of a fo
 it("keeps traversal in the card across answer controls until a timeline click or collapse restores thread switching", async () => {
   const threadA = threadWithQuestions("thread-a-q5", fiveQuestions());
   const threadB = threadWithHistory("thread-b-controls", 1);
-  await using app = await openThreads(threadA, threadB);
+  await using app = await openThreads([threadA, threadB]);
   const { router } = app;
 
   await expect.element(page.getByText("1/5")).toBeVisible();
@@ -262,7 +165,7 @@ it("keeps traversal in the card across answer controls until a timeline click or
 it("keeps thread traversal hotkeys switching threads when a prompt has only one question", async () => {
   const threadSingle = threadWithQuestions("thread-q1", [makeQuestion(1)]);
   const threadOther = threadWithHistory("thread-second", 1);
-  await using app = await openThreads(threadSingle, threadOther);
+  await using app = await openThreads([threadSingle, threadOther]);
   const { router } = app;
 
   await expect.element(page.getByText("Question prompt 1?")).toBeVisible();

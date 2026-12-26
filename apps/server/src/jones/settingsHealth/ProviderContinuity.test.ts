@@ -1,16 +1,18 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  DEFAULT_SERVER_SETTINGS,
-  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  SecretProviderId,
-  SecretProviderKind,
   type ProviderInstanceConfig,
   type ProviderInstanceConfigMap,
+} from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  SecretProviderKind,
   type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -19,7 +21,10 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../../config.ts";
-import { layerSettingsWatcher } from "../../provider/ProviderInstanceRegistryHydration.ts";
+import {
+  deriveProviderInstanceConfigMap,
+  layerSettingsWatcher,
+} from "../../provider/ProviderInstanceRegistryHydration.ts";
 import { ProviderInstanceRegistryMutator } from "../../provider/ProviderInstanceRegistryMutator.ts";
 import * as ServerSettingsModule from "../../serverSettings.ts";
 import { layerSettingsOn, makeControlledWatch } from "./ControlledWatch.testkit.ts";
@@ -202,6 +207,68 @@ describe("a settings file that breaks while the server runs", () => {
           yield* Queue.take(registryReads);
           const afterRepair = yield* Queue.take(reconciled);
           assert.isFalse(configMapHas(afterRepair, work));
+        }).pipe(Effect.provide(settingsLayer(watch.fileSystem)));
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "starts on the saved accounts when another setting is what broke the file, and keeps them if it gets worse",
+    () =>
+      Effect.gen(function* () {
+        const watch = yield* makeControlledWatch;
+        yield* Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const main = ProviderInstanceId.make("codex");
+          const claude = ProviderInstanceId.make("claudeAgent");
+          const workHome = { homePath: "/synthetic/codex-work" };
+          const saved = {
+            [main]: { driver: codex, config: workHome },
+            [claude]: { driver: ProviderDriverKind.make("claudeAgent"), enabled: false },
+            [work]: workInstance,
+          };
+          // One value a newer version might have saved. Everything else is as it was.
+          const refused = JSON.stringify({
+            providerInstances: saved,
+            projectSettingsOverrides: {
+              [projectId]: {
+                providerInstances: { [work]: { enabled: true } },
+                defaultAutoPull: true,
+              },
+            },
+            branchNamingMode: "from-a-newer-version",
+            defaultAutoPull: true,
+          });
+          yield* fs.writeFileString(config.settingsPath, refused);
+          yield* service.start;
+
+          const cold = yield* service.getSettings;
+          const running = deriveProviderInstanceConfigMap(cold);
+          assert.deepEqual(running[main]?.config, workHome);
+          assert.isFalse(running[claude]?.enabled);
+          assert.isTrue(running[work]?.enabled);
+          // Only the accounts are read from a refused file, and it is still not written to.
+          assert.deepEqual(cold.projectSettingsOverrides, {
+            [projectId]: { providerInstances: { [work]: { enabled: true } } },
+          });
+          assert.isFalse(cold.defaultAutoPull);
+          assert.isFalse(cold.continueThreadsAfterServerUpdate);
+          assert.isTrue(cold.requireConnectDeviceApproval);
+          const save = yield* Effect.flip(service.updateSettings({ defaultAutoPull: true }));
+          assert.equal(save.settingsFileProblem, "invalid-settings");
+          assert.equal(yield* fs.readFileString(config.settingsPath), refused);
+
+          const changes = yield* service.subscribeChanges;
+          yield* fs.writeFileString(config.settingsPath, refused.slice(0, 40));
+          yield* watch.deliver(path.dirname(config.settingsPath), {
+            _tag: "Update",
+            path: path.basename(config.settingsPath),
+          });
+          yield* changes.pipe(Stream.runHead);
+          const worse = deriveProviderInstanceConfigMap(yield* service.getSettings);
+          assert.deepEqual(worse, running);
         }).pipe(Effect.provide(settingsLayer(watch.fileSystem)));
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

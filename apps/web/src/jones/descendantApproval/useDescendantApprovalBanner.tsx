@@ -8,14 +8,10 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  ProviderApprovalDecision,
-  RuntimeRequestId,
-  ScopedThreadRef,
-  ThreadId,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
+import * as Atom from "effect/reactivity/Atom";
 import { ShieldQuestionIcon } from "lucide-react";
 import { useContext, useId } from "react";
 import { ComposerPendingApprovalActions } from "../../components/chat/ComposerPendingApprovalActions";
@@ -134,6 +130,7 @@ export function useDescendantApprovalBanner({
               }
             >
               <ComposerPendingApprovalActions
+                environmentId={selected.ref.environmentId}
                 requestId={approval.requestId}
                 options={approval.options}
                 canRespond={view.kind === "actionable"}

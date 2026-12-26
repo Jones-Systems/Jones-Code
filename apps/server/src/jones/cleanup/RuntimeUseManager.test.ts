@@ -13,17 +13,16 @@ import {
   CommandId,
   EventId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   RunId,
   RuntimeRequestId,
   NodeId,
   ProviderThreadId,
   CheckpointId,
-  type OrchestrationV2ProviderThread,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -54,7 +53,7 @@ import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventInge
 import * as Manager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as StartAdmission from "../provider/StartAdmission.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import { withTestMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import * as ProcessRunner from "../../processRunner.ts";
@@ -162,7 +161,8 @@ const fixture = <A, E>(
       drift: "target" | "claim" | "none" | "owner" | "directory",
     ) => Effect.Effect<
       { readonly refused: boolean; readonly clears: number; readonly bindings: number },
-      RuntimeUseError
+      RuntimeUseError,
+      Scope.Scope
     >;
     readonly calls: () => number;
     readonly nativeCalls: () => number;
@@ -187,7 +187,7 @@ const fixture = <A, E>(
       status: "pending" | "resolved" | "expired",
       responseSession?: ProviderSessionId,
     ) => Effect.Effect<void, EventSink.EventSinkV2Error>;
-  }) => Effect.Effect<A, E, SqlClient.SqlClient | EffectOutbox.EffectOutboxV2>,
+  }) => Effect.Effect<A, E, SqlClient.SqlClient | EffectOutbox.EffectOutboxV2 | Scope.Scope>,
   openSucceeds = false,
   rootWorkspace = false,
   conversationWorkspace = false,
@@ -263,10 +263,10 @@ const fixture = <A, E>(
         let beforeProducer: Effect.Effect<void, RuntimeUseError> = Effect.void;
         let beforeClear: Effect.Effect<void> = Effect.void;
         const makeAdapter = (sql: SqlClient.SqlClient) =>
-          Adapter.ProviderAdapterV2.of({
+          Adapter.ProviderAdapter.of({
             instanceId,
             driver: ProviderDriverKind.make("codex"),
-            getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+            getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
             planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
             openSession: (input) =>
               Effect.gen(function* () {
@@ -316,7 +316,7 @@ const fixture = <A, E>(
                         ),
                       ),
                   );
-                  const runtime: Adapter.ProviderAdapterV2SessionRuntime = {
+                  const runtime: Adapter.ProviderAdapterSessionRuntime = {
                     instanceId,
                     driver: ProviderDriverKind.make("codex"),
                     providerSessionId: sessionId,
@@ -327,7 +327,7 @@ const fixture = <A, E>(
                       status: "ready",
                       cwd: workspace,
                       model: modelSelection.model,
-                      capabilities: CodexProviderCapabilitiesV2,
+                      capabilities: CodexProviderCapabilities,
                       createdAt: now,
                       updatedAt: now,
                       lastError: null,
@@ -833,7 +833,7 @@ const fixture = <A, E>(
                         status,
                         cwd: workspace,
                         model: modelSelection.model,
-                        capabilities: CodexProviderCapabilitiesV2,
+                        capabilities: CodexProviderCapabilities,
                         createdAt: now,
                         updatedAt: now,
                         lastError: null,

@@ -9,8 +9,13 @@ import * as Savings from "./Savings.ts";
 import type { ProtocolBindings } from "./protocolTypes.ts";
 import * as Admission from "./Admission.ts";
 import { developerIdentity } from "./developerAuth.ts";
-import { hasReadToken, readerIdentity } from "../jones/readerAuth.ts";
-import type { WriterPolicy } from "../jones/writerPolicy.ts";
+import { hasActiveScopeReader, hasReadToken, readerIdentity } from "../jones/readerAuth.ts";
+import { findProject } from "../jones/projects.ts";
+import {
+  projectWriterPolicy,
+  scopeMatchesProject,
+  type WriterPolicy,
+} from "../jones/writerPolicy.ts";
 
 const decodeSummary = Schema.decodeEffect(Schema.fromJsonString(Summary));
 
@@ -79,10 +84,10 @@ const make = Effect.gen(function* () {
         }),
     });
 
-  const checkLimit = Effect.fn("TaskCache.checkLimit")(function* (operation: string) {
+  const checkLimit = Effect.fn("TaskCache.checkLimit")(function* (slug: string, operation: string) {
     const allowed = yield* protocol("rate_limit", () =>
       (operation === "store" ? bindings.storeLimit : bindings.readLimit).limit({
-        key: `t3code:${operation.startsWith("blob/") ? "blob" : operation}`,
+        key: `${slug}:${operation.startsWith("blob/") ? "blob" : operation}`,
       }),
     );
     if (!allowed.success) return yield* new CacheError({ status: 429, reason: "rate_limit" });
@@ -91,40 +96,47 @@ const make = Effect.gen(function* () {
   const handle = Effect.fn("TaskCache.handle")(
     function* (request: Request, context: Pick<Cloudflare.ExecutionContext, "waitUntil">) {
       const url = new URL(request.url);
-      const route = /^\/projects\/t3code\/(fetch|store|telemetry|blob\/([0-9a-f-]{36}))$/.exec(
-        url.pathname,
-      );
-      const operation = route?.[1] ?? "unknown";
+      const route =
+        /^\/projects\/([a-z0-9-]+)\/(fetch|store|telemetry|blob\/([0-9a-f-]{36}))$/.exec(
+          url.pathname,
+        );
+      const operation = route?.[2] ?? "unknown";
+      const project = route && findProject(route[1]!);
       const writing = operation === "store";
       yield* Effect.annotateCurrentSpan({
         "cache.operation": operation.startsWith("blob/") ? "blob" : operation,
       });
       if (
         !route ||
+        !project ||
+        (!project.legacy && (!bindings.writerPolicy || operation === "telemetry")) ||
         url.search ||
         request.method !== (operation.startsWith("blob/") ? "GET" : "POST")
       ) {
         return yield* new CacheError({ status: 404, reason: "unknown_route" });
       }
-      // The read-token header can satisfy reads only; uploads and telemetry still need Authorization.
-      if (
-        !request.headers.has("authorization") &&
-        !(hasReadToken(request) && !writing && operation !== "telemetry")
-      )
-        return yield* new CacheError({ status: 401, reason: "missing_identity" });
       const requiresWriter = writing || operation === "telemetry";
-      // Jones writes must use OIDC even if a developer registry reaches this handler.
-      const developer = yield* developerIdentity(
-        request,
-        requiresWriter && bindings.writerPolicy ? undefined : bindings.developerKeys,
-      );
-      if (requiresWriter) {
-        if (developer === null)
-          return yield* new CacheError({ status: 403, reason: "invalid_identity" });
-      } else {
-        const reader = yield* readerIdentity(request, developer, bindings.readerKeys);
-        if (typeof reader !== "string")
-          return yield* new CacheError({ status: 403, reason: "read_denied" });
+      const hasIdentity =
+        !project.legacy && !writing
+          ? hasReadToken(request)
+          : request.headers.has("authorization") || (!requiresWriter && hasReadToken(request));
+      if (!hasIdentity) return yield* new CacheError({ status: 401, reason: "missing_identity" });
+
+      let developer: string | null | undefined;
+      if (project.legacy) {
+        // Keep legacy Basic and header precedence, including rejecting conflicting credentials.
+        developer = yield* developerIdentity(
+          request,
+          requiresWriter && bindings.writerPolicy ? undefined : bindings.developerKeys,
+        );
+        if (requiresWriter) {
+          if (developer === null)
+            return yield* new CacheError({ status: 403, reason: "invalid_identity" });
+        } else {
+          const reader = yield* readerIdentity(request, developer, bindings.readerKeys);
+          if (typeof reader !== "string")
+            return yield* new CacheError({ status: 403, reason: "read_denied" });
+        }
       }
       return yield* admission
         .withPermit(
@@ -157,10 +169,21 @@ const make = Effect.gen(function* () {
                   ),
                 ),
               );
-              if (!writing && operation !== "telemetry") yield* checkLimit(operation);
+              if (!writing && operation !== "telemetry") yield* checkLimit(project.slug, operation);
               const scope = yield* protocol("scope", () =>
-                getScope(bindings.INDEX, "t3code", stats),
+                getScope(bindings.INDEX, project.slug, stats),
               );
+              if (!project.legacy) {
+                if (!scopeMatchesProject(scope, project))
+                  return yield* new CacheError({ status: 404, reason: "unknown_scope" });
+                if (!writing) {
+                  const allowed = yield* protocol("scope_reader", () =>
+                    hasActiveScopeReader(request, bindings.INDEX, scope.scope_id),
+                  );
+                  if (!allowed)
+                    return yield* new CacheError({ status: 403, reason: "read_denied" });
+                }
+              }
               if (operation === "telemetry") {
                 let identity = developer ?? undefined;
                 if (identity === undefined) {
@@ -168,7 +191,7 @@ const make = Effect.gen(function* () {
                     authorizeTelemetry(request, scope, keys, bindings.writerPolicy),
                   );
                 }
-                yield* checkLimit(operation);
+                yield* checkLimit(project.slug, operation);
                 const bytes = yield* protocol("body", () =>
                   readBody(request.body, 256 * 1024, deadline),
                 );
@@ -208,26 +231,39 @@ const make = Effect.gen(function* () {
                 const identity =
                   developer === undefined
                     ? yield* protocol("write_auth", () =>
-                        authorizeCacheWrite(request, scope, keys, bindings.writerPolicy),
+                        authorizeCacheWrite(
+                          request,
+                          scope,
+                          keys,
+                          project.legacy ? bindings.writerPolicy : projectWriterPolicy(project),
+                        ),
                       )
                     : {
                         exp: Math.floor(now / 1000) + 900,
                         repository_id: scope.repository_id,
                         workflow_ref: `developer/${developer}`,
                       };
-                yield* checkLimit(operation);
+                yield* checkLimit(project.slug, operation);
                 return yield* protocol("store", () =>
                   store(request, bindings, context, scope, identity, defaults, deadline, stats),
                 );
               }
               if (operation === "fetch") {
                 const result = yield* protocol("fetch", () =>
-                  fetchMetadata(request, bindings, context, "t3code", defaults, deadline, stats),
+                  fetchMetadata(
+                    request,
+                    bindings,
+                    context,
+                    scope.scope_id,
+                    defaults,
+                    deadline,
+                    stats,
+                  ),
                 );
                 return result.response;
               }
               const selected = yield* protocol("blob_select", () =>
-                selectBlob(bindings.INDEX, "t3code", route[2]!, stats),
+                selectBlob(bindings.INDEX, scope.scope_id, route[3]!, stats),
               );
               if (!selected) return yield* new CacheError({ status: 404, reason: "blob_missing" });
               stats.r2_operations++;

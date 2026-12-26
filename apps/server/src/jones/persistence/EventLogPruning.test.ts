@@ -1,7 +1,7 @@
 import * as NodeURL from "node:url";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -34,6 +34,13 @@ interface Reader {
   readonly proof: string;
 }
 const readers: ReadonlyArray<Reader> = [
+  {
+    file: "orchestration/PreparedCheckout.ts",
+    classification: "tolerate",
+    after:
+      "A missing preparation or materialization event cannot authorize setup in the thread's current checkout.",
+    proof: "orchestration-sync-597f909c/ThreadLaunchService.test.ts (Auto checkout retry)",
+  },
   {
     file: "mcp/clientLaunch/ClientLaunchService.ts",
     classification: "tolerate",
@@ -276,6 +283,14 @@ const readers: ReadonlyArray<Reader> = [
     proof: "orchestration/deliveryEvidence.test.ts (launch-unproven-claim)",
   },
   {
+    file: "accountRouting/codexPrePromptFailover.ts",
+    classification: "tolerate",
+    after:
+      "The pruner retains thread.created. A missing run.created denies replacement because the original attempt and message cannot be proved. Worker retries recognize committed replacements from the attempt projection.",
+    proof:
+      "codexFailover/CodexFailover.integration.test.ts (worker retry). Missing birth is reasoned from the replacement guard.",
+  },
+  {
     file: "providerRetirement/providerRecoveryPublication.ts",
     classification: "tolerate",
     after:
@@ -361,6 +376,22 @@ const readers: ReadonlyArray<Reader> = [
       "The subscription starts at the latest sequence and uses events only to trigger slot and projection reads. A pruned catch-up event can delay a refresh until the next matching notification or resubscription.",
     proof:
       "dispatcher/DispatcherSlotService.test.ts (live run, model and rotation updates); catch-up pruning is reasoned from the subscription code",
+  },
+  {
+    file: "attentionInbox/AttentionInboxService.ts",
+    classification: "tolerate",
+    after:
+      "The subscription starts at the latest sequence and uses events only to choose which threads to read again from projections. A pruned catch-up event can delay a change until the full read, which runs every minute.",
+    proof:
+      "attentionInbox/AttentionInboxService.test.ts and attentionInbox/ws.test.ts (live updates); catch-up pruning is reasoned from the periodic full read",
+  },
+  {
+    file: "ws/resumeReplay.ts",
+    classification: "tolerate",
+    after:
+      "The count only chooses between a replay and a snapshot. The subscription rejects a cursor below the pruned boundary before counting and again after reading the replay, so an undercount still ends in a snapshot.",
+    proof:
+      "ws/privateReplay.test.ts (merged and unmerged gaps); the prune race is covered for the same subscription in ws.test.ts",
   },
   {
     file: "performance/v2Workload.ts",

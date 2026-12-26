@@ -1,7 +1,8 @@
 import { type RecordedStoredLifecycleEvent as OrchestrationV2StoredEvent } from "./RecordedTypes.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Pure deciders and persisted receipt keys require synchronous SHA-256.
 import * as NodeCrypto from "node:crypto";
-import { CommandId, OrchestrationV2LegacyBootstrapPolicy, type ThreadId } from "@t3tools/contracts";
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationV2LegacyBootstrapPolicy } from "@t3tools/contracts/orchestrationV2";
 
 export function legacyBootstrapCreateCommandId(
   threadId: ThreadId,

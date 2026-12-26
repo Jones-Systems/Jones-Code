@@ -1,6 +1,11 @@
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  personalThreadKey,
+  type PersonalWorkstreamsState,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { makeThreadFixture } from "../../test-fixtures";
 import {
@@ -10,6 +15,7 @@ import {
 import { filterSidebarEnvironmentThreads } from "../environmentFilters/model";
 import {
   classifyThreadStatus,
+  countCurrentThreads,
   threadIsInActivityWindow,
   threadActivityWindowMs,
   nextThreadStatusFilter,
@@ -18,6 +24,7 @@ import {
   type StatusThread,
   type ThreadStatusFilter,
 } from "./model";
+import { recentWorkstreamName } from "./recentThreads";
 
 const completed = "2026-10-17T12:00:00.000Z";
 const visited = "2026-10-17T11:00:00.000Z";
@@ -220,6 +227,39 @@ describe("sidebar status filter", () => {
         threadActivityWindowUnit: "hours",
       }),
     ).toBe("input");
+  });
+
+  it("totals every unsettled main thread at any age, without settled or delegated ones", () => {
+    const row = (id: string, over: Partial<Parameters<typeof makeThreadFixture>[0]> = {}) =>
+      makeThreadFixture({ id: ThreadId.make(id), latestRun: null, runtime: null, ...over });
+    const parent = ThreadId.make("old");
+    const lineage = { rootThreadId: parent, parentThreadId: parent };
+    const counted = [
+      row("old", { latestUserMessageAt: "2020-01-01T00:00:00.000Z" }),
+      row("never-used"),
+      row("snoozed", { snoozedAt: visited, snoozedUntil: "2099-01-01T00:00:00.000Z" }),
+      row("fork", { lineage: { ...lineage, relationshipToParent: "fork" } }),
+    ];
+    const left = [
+      row("settled", { settledOverride: "settled" }),
+      row("subagent", { lineage: { ...lineage, relationshipToParent: "subagent" } }),
+      row("side", { lineage: { ...lineage, relationshipToParent: "fork", sideChat: true } }),
+      row("delegated", {
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("unlisted"),
+          threadId: parent,
+          title: "Parent",
+        },
+      }),
+    ];
+    const window = {
+      threadActivityWindowEnabled: true,
+      threadActivityWindowAmount: 1,
+      threadActivityWindowUnit: "hours" as const,
+    };
+    const now = Date.parse(completed);
+    expect(counted.some((thread) => threadIsInActivityWindow(thread, window, now))).toBe(false);
+    expect(countCurrentThreads([...counted, ...left])).toBe(counted.length);
   });
 
   it("cycles every state, including empty states, back to all", () => {
@@ -478,4 +518,54 @@ describe("thread activity window", () => {
       threadIsInActivityWindow(base, { ...window, threadActivityWindowEnabled: false }, now),
     ).toBe(true);
   });
+});
+
+const at = "2026-01-01T00:00:00.000Z";
+const recentThread = makeThreadFixture({ title: "Recent" });
+
+function stateWith(
+  workstream: Partial<PersonalWorkstreamsState["workstreams"][number]>,
+  assignedTo = "a",
+): PersonalWorkstreamsState {
+  return {
+    workstreams: [
+      {
+        id: "a",
+        name: "App Flow Setup",
+        lifecycle: "active",
+        color: null,
+        orderKey: "a",
+        createdAt: at,
+        updatedAt: at,
+        ...workstream,
+      },
+    ],
+    assignmentsByThreadKey: new Map([
+      [
+        personalThreadKey(recentThread),
+        { threadId: recentThread.id, workstreamId: assignedTo, revision: 1, updatedAt: at },
+      ],
+    ]),
+    environments: [],
+    pendingThreadKeys: new Set(),
+    canCreate: false,
+  };
+}
+
+it("names an open Workstream, including a snoozed one whose thread is awake", () => {
+  expect(recentWorkstreamName(stateWith({}), recentThread)).toBe("App Flow Setup");
+  expect(
+    recentWorkstreamName(
+      stateWith({ snoozedAt: at, snoozedUntil: "2999-01-01T00:00:00.000Z" }),
+      recentThread,
+    ),
+  ).toBe("App Flow Setup");
+});
+
+it("names nothing for a closed, unknown or absent Workstream", () => {
+  expect(recentWorkstreamName(stateWith({ lifecycle: "completed" }), recentThread)).toBeNull();
+  expect(recentWorkstreamName(stateWith({}, "gone"), recentThread)).toBeNull();
+  expect(
+    recentWorkstreamName({ ...stateWith({}), assignmentsByThreadKey: new Map() }, recentThread),
+  ).toBeNull();
 });

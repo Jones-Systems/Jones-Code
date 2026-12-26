@@ -2,22 +2,23 @@ import * as Layer from "effect/Layer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ProviderDriverKind, type ProviderReplayEntry } from "@t3tools/contracts";
+import type { ProviderReplayEntry } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { materializeReplayTranscriptWorkspace } from "@t3tools/provider-testing/replayTranscript";
 import * as Effect from "effect/Effect";
 
-import { CodexOrchestratorReplayHarness } from "../../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
-import { provideDeterministicTestRuntime } from "../../../orchestration-v2/testkit/DeterministicRuntime.ts";
-import { readReplayFixtureTranscript as readTranscript } from "../../../orchestration-v2/testkit/ProviderReplayFixtures.ts";
-import { runOrchestratorV2ProviderReplayScenario } from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { simpleInput } from "../../../orchestration-v2/testkit/fixtures/simple/input.ts";
+import { CodexOrchestratorReplayHarness } from "../../../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
+import { provideDeterministicTestRuntime } from "../../../../testkit/DeterministicRuntime.ts";
+import { readReplayFixtureTranscript as readTranscript } from "../../../../testkit/ProviderReplayFixtures.ts";
+import { runOrchestratorV2ProviderReplayScenario } from "../../../../testkit/ProviderReplayHarness.ts";
+import { simpleInput } from "../../../../testkit/fixtures/simple/input.ts";
 import {
   assertAssistantTextIncludes,
   CODEX_MODEL_SELECTION,
   materializeFixtureInput,
-} from "../../../orchestration-v2/testkit/fixtures/shared.ts";
+} from "../../../../testkit/fixtures/shared.ts";
 import { CODEX_EVENT_UNDECODABLE } from "./CodexUndecodableLifecycle.ts";
 
 // Upstream's allocator draws ids from SecureRandom.
@@ -41,10 +42,7 @@ const runDriftedCompletion = (
   Effect.gen(function* () {
     const workspace = yield* checkpointWorkspace(fixtureName);
     const recorded = yield* readTranscript(
-      new URL(
-        "../../../orchestration-v2/testkit/fixtures/simple/codex_transcript.ndjson",
-        import.meta.url,
-      ),
+      new URL("../../../../testkit/fixtures/simple/codex_transcript.ndjson", import.meta.url),
     );
     const entries = recorded.entries.flatMap((original): ReadonlyArray<ProviderReplayEntry> => {
       const entry = reshapeEntry(original);

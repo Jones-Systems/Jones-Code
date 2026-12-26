@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { CommandId, ThreadId, MessageId, ImportedHistoryStart } from "@t3tools/contracts";
+import { CommandId, ThreadId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { ImportedHistoryStart } from "@t3tools/contracts/jones/importedHistory";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { importedHistoryCanonicalJson } from "@t3tools/shared/jones/importedHistoryCanonical";

@@ -1,6 +1,7 @@
 import { clampFileAttachmentUploadBytes } from "@t3tools/client-runtime/state/attachments";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { T } from "gt-react";
 import { useEffect, type ReactNode } from "react";
@@ -17,7 +18,7 @@ import { useProject, useQuietThreadProjection, useThreadShell } from "../../stat
 import { useEnvironmentScope } from "../../state/session";
 import { markAnsweredLocally } from "./attentionStores";
 import type { AttentionEntry } from "./attentionStack";
-import { AttentionContextDrawer } from "./AttentionContextDrawer";
+import { AttentionContextBody } from "./AttentionContextDrawer";
 
 type InputEntry = Extract<AttentionEntry, { kind: "input" }>;
 
@@ -29,10 +30,13 @@ type InputEntry = Extract<AttentionEntry, { kind: "input" }>;
  */
 export function AttentionInputBody({
   entry,
+  contextOpen,
   shortcutsEnabled,
   headerActions,
 }: {
   entry: InputEntry;
+  /** Whether the header's `Context` pill is open. */
+  contextOpen: boolean;
   shortcutsEnabled: boolean;
   headerActions?: ReactNode;
 }) {
@@ -66,6 +70,7 @@ export function AttentionInputBody({
     environmentId,
     activeThreadId: threadId,
     serverProjection: projection,
+    pendingRequests: projection === null ? null : derivePendingThreadRequests(projection),
     supportsQuestionAttachments: capabilities.supportsQuestionAttachments,
     composerDraftTarget: threadRef,
     setComposerDraftPrompt,
@@ -91,7 +96,9 @@ export function AttentionInputBody({
 
   return (
     <div data-slot="attention-input-body" className="flex min-w-0 flex-col gap-2">
-      <AttentionContextDrawer threadRef={threadRef} requestId={entry.requestId} cwd={cwd} />
+      {contextOpen ? (
+        <AttentionContextBody threadRef={threadRef} requestId={entry.requestId} cwd={cwd} />
+      ) : null}
       {requests.pendingUserInputs.length === 0 ? (
         <p data-slot="attention-input-loading" className="px-3 pb-3 text-xs text-muted-foreground">
           <T>Loading the question…</T>

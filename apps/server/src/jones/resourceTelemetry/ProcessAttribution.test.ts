@@ -2,6 +2,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as NodeOS from "node:os";
 import * as AgentScope from "@t3tools/shared/AgentScope";
+import { makeTraceSink, type EffectTraceRecord } from "@t3tools/shared/observability";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -9,15 +10,17 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Config from "../../config.ts";
+import * as TraceDiagnostics from "../../diagnostics/TraceDiagnostics.ts";
 import * as HostResources from "../../resourceTelemetry/HostResources.ts";
 import * as NativeTelemetryClient from "../../resourceTelemetry/NativeTelemetryClient.ts";
 import * as CgroupMemory from "./CgroupMemory.ts";
 import * as ProcessAttribution from "./ProcessAttribution.ts";
+import * as SlowSpanLog from "./SlowSpanLog.ts";
 
 const makeScope = Effect.acquireRelease(Scope.make(), (scope) => Scope.close(scope, Exit.void));
 
@@ -331,5 +334,139 @@ describe("HostResources.layer with ancestor cgroup memory", () => {
         }),
       ),
     ),
+  );
+});
+
+describe("SlowSpanLog", () => {
+  const span = (
+    name: string,
+    durationMs: number,
+    exit: EffectTraceRecord["exit"] = { _tag: "Success" },
+  ): EffectTraceRecord => ({
+    type: "effect-span",
+    name,
+    kind: "internal",
+    traceId: "trace",
+    spanId: name,
+    sampled: true,
+    startTimeUnixNano: "0",
+    endTimeUnixNano: String(durationMs * 1_000_000),
+    durationMs,
+    attributes: {},
+    events: [],
+    links: [],
+    exit,
+  });
+
+  const refused = { _tag: "Failure", cause: "Error: refused" } as const;
+  const openLogs = Effect.fn("test.openLogs")(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped();
+    const tracePath = `${directory}/server.trace.ndjson`;
+    const main = yield* makeTraceSink({
+      filePath: tracePath,
+      maxBytes: 1024 * 1024,
+      maxFiles: 1,
+      batchWindowMs: 10,
+    });
+    const sink = yield* SlowSpanLog.withSlowSpanLog(main, { batchWindowMs: 10 });
+    return { fs, directory, tracePath, sink };
+  });
+
+  it.effect("keeps slow spans and failed spans in separate files beside the main trace", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { fs, directory, tracePath, sink } = yield* openLogs();
+        expect(SlowSpanLog.slowSpanLogPath(tracePath)).toBe(`${directory}/slow-spans.ndjson`);
+        sink.push(span("fast", 3));
+        sink.push(span("slow", 1_250));
+        sink.push(span("failed", 4, refused));
+        sink.push(span("slow failure", 1_250, refused));
+        sink.push(span("interrupted", 5, { _tag: "Interrupted", cause: "interrupted" }));
+        yield* sink.flush;
+
+        const names = (text: string) =>
+          text
+            .trim()
+            .split("\n")
+            .map((line) => (JSON.parse(line) as { name: string }).name);
+        expect(names(yield* fs.readFileString(tracePath))).toEqual([
+          "fast",
+          "slow",
+          "failed",
+          "slow failure",
+          "interrupted",
+        ]);
+        expect(names(yield* fs.readFileString(SlowSpanLog.slowSpanLogPath(tracePath)))).toEqual([
+          "slow",
+          "slow failure",
+        ]);
+        expect(names(yield* fs.readFileString(`${directory}/failed-spans.ndjson`))).toEqual([
+          "failed",
+          "slow failure",
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("still diagnoses a failure after slow successes rotate every other log", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { fs, directory, tracePath, sink } = yield* openLogs();
+        sink.push(span("start refused", 4, refused));
+        const padding = "x".repeat(200_000);
+        for (let index = 0; index < 60; index += 1) {
+          sink.push({ ...span(`slow ${index}`, 1_250), attributes: { padding } });
+          if (index % 10 === 9) yield* sink.flush;
+        }
+        sink.push(span("recent failure", 5, refused));
+        yield* sink.flush;
+        for (const name of yield* fs.readDirectory(directory)) {
+          if (name.startsWith("failed-spans")) continue;
+          expect((yield* fs.readFileString(`${directory}/${name}`)).includes("start refused")).toBe(
+            false,
+          );
+        }
+
+        const diagnostics = yield* TraceDiagnostics.make;
+        const main = { traceFilePath: tracePath, maxFiles: 1 };
+        const mainOnly = yield* diagnostics.read(main);
+        const withFailures = yield* diagnostics.read({
+          ...main,
+          failedSpanLog: SlowSpanLog.failedSpanLog(tracePath),
+        });
+        expect(mainOnly.latestFailures.map((failure) => failure.name)).toEqual(["recent failure"]);
+        // The recent failure is in both files and counts once.
+        expect(withFailures.failureCount).toBe(2);
+        expect(withFailures.recordCount).toBe(mainOnly.recordCount + 1);
+        expect(withFailures.latestFailures.map((failure) => failure.name).toSorted()).toEqual([
+          "recent failure",
+          "start refused",
+        ]);
+        expect(withFailures.scannedFilePaths).toContain(`${directory}/failed-spans.ndjson.4`);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("caps the failed-span log at 20 MB", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { fs, directory, sink } = yield* openLogs();
+        const padding = "x".repeat(90_000);
+        for (let index = 0; index < 300; index += 1) {
+          sink.push({ ...span(`failed ${index}`, 4, refused), attributes: { padding } });
+          if (index % 10 === 9) yield* sink.flush;
+        }
+        const files = (yield* fs.readDirectory(directory)).filter((name) =>
+          name.startsWith("failed-spans.ndjson"),
+        );
+        const sizes = yield* Effect.forEach(files, (name) => fs.stat(`${directory}/${name}`));
+        const total = sizes.reduce((sum, info) => sum + Number(info.size), 0);
+        expect(total).toBeLessThanOrEqual(20_000_000);
+        expect(total).toBeGreaterThan(15_000_000);
+        const live = yield* fs.readFileString(`${directory}/failed-spans.ndjson`);
+        expect(live.includes("failed 299")).toBe(true);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

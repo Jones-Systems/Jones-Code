@@ -1,17 +1,19 @@
+import type { IsoDateTime } from "@t3tools/contracts/baseSchemas";
+import type { DelegatedTaskLiveness } from "@t3tools/contracts/jones/delegatedTaskLiveness";
 import {
-  type DelegatedTaskLiveness,
-  type IsoDateTime,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
-  type OrchestratorMcpDelegateTaskResult,
-  type OrchestratorMcpDelegatedTaskStatus,
-  type OrchestratorMcpRemoteWaitReason,
-  type OrchestratorMcpThreadRun,
   latestProviderTurnForAttempt,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpDelegatedTaskStatus,
+  OrchestratorMcpRemoteWaitReason,
+  OrchestratorMcpThreadRun,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 
 export interface DelegatedTaskLivenessEvidence {

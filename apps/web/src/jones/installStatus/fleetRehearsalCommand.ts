@@ -6,7 +6,7 @@
  */
 import * as NodeFS from "node:fs";
 import * as NodeURL from "node:url";
-import type { EnvironmentId, JonesUpdateState } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlanRequest,
@@ -14,6 +14,7 @@ import type {
   JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
+import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 
 export type RehearsalLabel = "Mini" | "Test" | "VPS";
 

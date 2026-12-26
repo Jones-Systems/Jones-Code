@@ -4,6 +4,7 @@ import {
   effectiveSnoozed,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import type { SidebarThreadSummary } from "../../types";
 import {
@@ -13,7 +14,7 @@ import {
 } from "../../components/Sidebar.logic";
 
 type ThreadStatus = "working" | "input" | "done";
-export type ThreadStatusFilter = "all" | ThreadStatus | "hide-working" | "pinned";
+export type ThreadStatusFilter = "all" | ThreadStatus | "hide-working" | "pinned" | "recent";
 export type ThreadStatusCounts = Record<ThreadStatus, number>;
 export type StatusThread = Parameters<typeof resolveThreadStatusPill>[0]["thread"] & {
   latestUserMessageAt?: string | null | undefined;
@@ -68,6 +69,7 @@ export function nextThreadStatusFilter(filter: ThreadStatusFilter): ThreadStatus
     case "done":
     case "hide-working":
     case "pinned":
+    case "recent":
       return "all";
   }
 }
@@ -165,7 +167,24 @@ export function selectThreadStatus<T>(
       selected.push(thread);
     }
   }
-  return { counts, threads: filter === "all" ? scopedThreads : selected };
+  return { counts, threads: filter === "all" || filter === "recent" ? scopedThreads : selected };
+}
+
+/**
+ * How many unsettled threads the person has, at any age: idle, read and snoozed ones count too.
+ * A fork is a row of its own, so it counts; delegated work never does, even without its parent.
+ */
+export function countCurrentThreads(
+  threads: ReadonlyArray<
+    Pick<SidebarThreadSummary, "lineage" | "delegatedFrom" | "settledOverride">
+  >,
+): number {
+  return threads.filter(
+    (thread) =>
+      thread.settledOverride !== "settled" &&
+      thread.delegatedFrom == null &&
+      isListedThreadLineage(thread.lineage),
+  ).length;
 }
 
 export function nextThreadStatusWakeAt(

@@ -8,7 +8,7 @@ import {
   type RepoFreshnessIncident,
 } from "@t3tools/client-runtime/jones/repo-freshness";
 import { latestLiveSubscriptionValue } from "@t3tools/client-runtime/jones/live-subscription";
-import { AuthOrchestrationReadScope, AuthSourceControlWriteScope } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
 import { RepoFreshnessBlocker } from "@t3tools/contracts/jones/repoFreshness";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -42,6 +42,7 @@ const dismissalsSchema = Schema.Array(
 );
 
 const MINUTE_MS = 60_000;
+const noopSubscribe = () => () => {};
 const subscribeMinuteClock = (onChange: () => void) => {
   const timer = setInterval(onChange, MINUTE_MS);
   return () => clearInterval(timer);
@@ -192,8 +193,15 @@ export function RepoFreshnessNotice() {
     [],
     dismissalsSchema,
   );
-  const nowMs = useSyncExternalStore(subscribeMinuteClock, getMinuteSnapshot, getMinuteSnapshot);
-  const { visible, resolvedKeys } = repoFreshnessIncidents(
+  const [clockActive, setClockActive] = useState(false);
+  const [deadlineNowMs, setDeadlineNowMs] = useState(0);
+  const minuteNowMs = useSyncExternalStore(
+    clockActive ? subscribeMinuteClock : noopSubscribe,
+    getMinuteSnapshot,
+    getMinuteSnapshot,
+  );
+  const nowMs = Math.max(minuteNowMs, deadlineNowMs);
+  const { visible, resolvedKeys, nextDeadlineMs } = repoFreshnessIncidents(
     targets.flatMap((environment, index) => {
       const result = health[index];
       const rows =
@@ -207,7 +215,36 @@ export function RepoFreshnessNotice() {
     dismissed,
     nowMs,
   );
+  const shouldTick = visible.length > 0;
+  if (clockActive !== shouldTick) setClockActive(shouldTick);
   const active = useRef<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Wake at the earliest 12h staleness or dismissal-expiry deadline when idle.
+  useEffect(() => {
+    if (visible.length > 0 || nextDeadlineMs === null) return;
+    let timer: number | undefined;
+    const check = () => {
+      window.clearTimeout(timer);
+      const current = Date.now();
+      if (current >= nextDeadlineMs) {
+        setDeadlineNowMs(current);
+        return;
+      }
+      timer = window.setTimeout(
+        check,
+        Math.max(1, Math.min(Math.ceil(nextDeadlineMs - current), 2_147_483_647)),
+      );
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") check();
+    };
+    check();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [visible.length, nextDeadlineMs]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release the imperative toast when the app notice unmounts.
   useEffect(

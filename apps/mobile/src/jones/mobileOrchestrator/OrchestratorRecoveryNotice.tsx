@@ -3,8 +3,10 @@ import { useState, type ReactNode } from "react";
 import { Pressable, View, type ViewStyle } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
+import { Notice } from "../../components/ui/Notice";
+import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { DismissibleOrchestratorNotice } from "./DismissibleOrchestratorNotice";
 
 export interface RecoveryAction {
   readonly label: string;
@@ -15,6 +17,8 @@ export interface RecoveryAction {
 export function OrchestratorRecoveryNotice(props: {
   readonly title: string;
   readonly text: string;
+  /** Offers the full message for pasting elsewhere when it may not have been delivered. */
+  readonly copyMessage?: boolean;
   readonly detail?: string;
   readonly danger?: boolean;
   readonly heading?: ReactNode;
@@ -22,65 +26,62 @@ export function OrchestratorRecoveryNotice(props: {
   readonly actions: ReadonlyArray<RecoveryAction>;
   readonly children?: ReactNode;
   readonly onOpen?: () => void;
-  readonly dismissDisabled?: boolean;
-  readonly onDismiss?: () => void;
+  readonly dismissal?:
+    | {
+        readonly noticeKey: string;
+        readonly dismissLabel: string;
+        readonly onDismiss: () => void;
+      }
+    | undefined;
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
-  return (
-    <View className="gap-2 rounded-2xl bg-grouped-card p-3" style={props.accentRail}>
-      <View className="flex-row items-start gap-2">
-        <View className="min-w-0 flex-1">
-          {props.heading}
-          <Pressable
-            accessibilityRole={props.onOpen || props.text ? "button" : undefined}
-            accessibilityState={!props.onOpen && props.text ? { expanded } : undefined}
-            accessibilityHint={
-              props.onOpen
-                ? gt`Open the clarification`
-                : props.text
-                  ? gt`Show or hide the full message`
-                  : undefined
-            }
-            className="min-w-0 flex-1 gap-1"
-            onPress={
-              props.onOpen ?? (props.text ? () => setExpanded((current) => !current) : undefined)
-            }
-          >
-            {props.heading ? null : (
-              <Text
-                accessibilityLiveRegion="polite"
-                className={
-                  props.danger
-                    ? "font-t3-medium text-danger-foreground"
-                    : "font-t3-medium text-foreground"
-                }
-              >
-                {props.title}
-              </Text>
-            )}
-            {props.text ? (
-              <Text
-                className="text-sm text-foreground-muted"
-                numberOfLines={expanded ? undefined : 2}
-              >
-                {props.text}
-              </Text>
-            ) : null}
-          </Pressable>
-        </View>
-        {props.onDismiss ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Dismiss notice`}
-            hitSlop={10}
-            className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
-            disabled={props.dismissDisabled}
-            onPress={props.onDismiss}
-          >
-            <SymbolView name="xmark" size={14} tintColorClassName="accent-icon-muted" />
-          </Pressable>
-        ) : null}
+  const [copied, setCopied] = useState<boolean>();
+  const canCopy = props.copyMessage === true && props.text.trim().length > 0;
+  async function copyMessage() {
+    setCopied(undefined);
+    setCopied(await tryCopyTextWithHaptic(props.text, { target: "message" }));
+  }
+  const content = (
+    <>
+      <View className="min-w-0">
+        {props.heading}
+        <Pressable
+          accessibilityRole={props.onOpen || props.text ? "button" : undefined}
+          accessibilityState={!props.onOpen && props.text ? { expanded } : undefined}
+          accessibilityHint={
+            props.onOpen
+              ? gt`Open the clarification`
+              : props.text
+                ? gt`Show or hide the full message`
+                : undefined
+          }
+          className="min-w-0 gap-1"
+          onPress={
+            props.onOpen ?? (props.text ? () => setExpanded((current) => !current) : undefined)
+          }
+        >
+          {props.heading ? null : (
+            <Text
+              accessibilityLiveRegion="polite"
+              className={
+                props.danger
+                  ? "font-t3-medium text-danger-foreground"
+                  : "font-t3-medium text-foreground"
+              }
+            >
+              {props.title}
+            </Text>
+          )}
+          {props.text ? (
+            <Text
+              className="text-sm text-foreground-muted"
+              numberOfLines={expanded ? undefined : 2}
+            >
+              {props.text}
+            </Text>
+          ) : null}
+        </Pressable>
       </View>
       {props.detail ? (
         <Text
@@ -92,7 +93,7 @@ export function OrchestratorRecoveryNotice(props: {
         </Text>
       ) : null}
       {props.children}
-      {props.actions.length > 0 ? (
+      {props.actions.length > 0 || canCopy ? (
         <View className="flex-row flex-wrap gap-2">
           {props.actions.map((action, index) => (
             <Button
@@ -104,8 +105,36 @@ export function OrchestratorRecoveryNotice(props: {
               onPress={action.onPress}
             />
           ))}
+          {canCopy ? (
+            <Button
+              label={gt`Copy message`}
+              tone="text"
+              size="compact"
+              onPress={() => void copyMessage()}
+            />
+          ) : null}
         </View>
       ) : null}
+      {canCopy && copied !== undefined ? (
+        <Notice
+          message={copied ? gt`Copied` : gt`Could not copy`}
+          tone={copied ? "default" : "danger"}
+        />
+      ) : null}
+    </>
+  );
+  return props.dismissal ? (
+    <DismissibleOrchestratorNotice
+      card
+      title={props.title}
+      accentRail={props.accentRail}
+      {...props.dismissal}
+    >
+      {() => <View className="min-w-0 flex-1 gap-2">{content}</View>}
+    </DismissibleOrchestratorNotice>
+  ) : (
+    <View className="gap-2 rounded-2xl bg-grouped-card p-3" style={props.accentRail}>
+      {content}
     </View>
   );
 }

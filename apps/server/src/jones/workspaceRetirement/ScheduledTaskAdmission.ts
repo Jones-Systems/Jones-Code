@@ -1,4 +1,4 @@
-import { ScheduledTaskError, type ScheduledTask } from "@t3tools/contracts";
+import { ScheduledTaskError, type ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";

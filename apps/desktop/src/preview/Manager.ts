@@ -1,35 +1,32 @@
-import { setMonitorAwareBackgroundThrottling } from "../jones/threadMonitor/throttle.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- FileSystem.copyFile cannot request an exclusive copy.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeZlib from "node:zlib";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import {
   DesktopPreviewAnnotationVoiceEventSchema,
   DesktopPreviewRecordingInputSchema,
   DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-} from "@t3tools/contracts";
-import type {
-  DesktopPreviewAnnotationTheme,
-  DesktopPreviewAnnotationVoiceConfig,
-  DesktopPreviewAnnotationVoiceState,
-  DesktopPreviewColorScheme,
-  DesktopPreviewFavicon,
-  DesktopPreviewFindResultEvent,
-  DesktopPreviewOpenLinkEvent,
-  DesktopPreviewPointerEvent,
-  PreviewAnnotationPayload,
-  PreviewAnnotationRect,
-  PreviewAnnotationSubmissionResult,
-  DesktopPreviewRecordingArtifact,
-  DesktopPreviewRecordingFrame,
-  DesktopPreviewRecordingInputEvent,
-  DesktopPreviewScreenshotArtifact,
-  DesktopPreviewTabDefaults,
-  PreviewForwardedShortcut,
-  PreviewAutomationLoadError,
-} from "@t3tools/contracts";
+  type DesktopPreviewAnnotationTheme,
+  type DesktopPreviewAnnotationVoiceConfig,
+  type DesktopPreviewAnnotationVoiceState,
+  type DesktopPreviewColorScheme,
+  type DesktopPreviewFavicon,
+  type DesktopPreviewFindResultEvent,
+  type DesktopPreviewOpenLinkEvent,
+  type DesktopPreviewPointerEvent,
+  type PreviewAnnotationPayload,
+  type PreviewAnnotationRect,
+  type PreviewAnnotationSubmissionResult,
+  type DesktopPreviewRecordingArtifact,
+  type DesktopPreviewRecordingFrame,
+  type DesktopPreviewRecordingInputEvent,
+  type DesktopPreviewScreenshotArtifact,
+  type DesktopPreviewTabDefaults,
+} from "@t3tools/contracts/ipc";
+import type { PreviewForwardedShortcut } from "@t3tools/contracts/keybindings";
+import type { PreviewAutomationLoadError } from "@t3tools/contracts/previewAutomation";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { matchesKeybindingShortcut } from "@t3tools/shared/keybindings";
+import { matchesKeybindingShortcut, resolveEventKeys } from "@t3tools/shared/keybindings";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
 import {
   BrowserWindow,
@@ -65,7 +62,6 @@ import * as Scope from "effect/Scope";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 import { msg } from "gt-i18n";
 
-import { notifyCompanionPopupBlocked } from "../jones/previewCompanion/CompanionPopup.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import { m } from "../i18n/messages.ts";
@@ -100,6 +96,7 @@ import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
 import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./FaviconCapture.ts";
 import { DEFAULT_RECORDING_INPUT_OPTIONS, type RecordingInputOptions } from "./RecordingInput.ts";
 import { holdBackgroundThrottlingOff } from "../window/backgroundThrottling.ts";
+import pictureInPictureHtml from "./pictureInPicture.html?raw";
 
 export type PreviewNavStatus =
   | { kind: "Idle" }
@@ -174,34 +171,7 @@ const DEFAULT_ANNOTATION_THEME: DesktopPreviewAnnotationTheme = {
   fontMono: "ui-monospace, monospace",
 };
 
-const buildPreviewPictureInPictureDataUrl = (): string => {
-  const html = `<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8">
-    <meta
-      http-equiv="Content-Security-Policy"
-      content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
-    >
-    <meta name="color-scheme" content="dark">
-    <style>
-      html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #111; }
-      body { display: grid; place-items: center; }
-      img { width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
-    </style>
-  </head>
-  <body>
-    <img id="preview-frame" alt="Live browser preview">
-    <script>
-      const frame = document.getElementById("preview-frame");
-      window.previewPictureInPicture.onFrame((next) => {
-        frame.src = "data:image/jpeg;base64," + next.data;
-      });
-    </script>
-  </body>
-</html>`;
-  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-};
+const pictureInPictureDataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(pictureInPictureHtml)}`;
 
 const fitPictureInPictureContentSize = (
   current: ReadonlyArray<number>,
@@ -242,21 +212,6 @@ const artifactSiteSlug = (rawUrl: string): string => {
     return "site";
   }
 };
-
-export const PreviewAutomationSelectorKind = Schema.Literals([
-  "focused-element",
-  "selector",
-  "locator",
-]);
-export type PreviewAutomationSelectorKind = typeof PreviewAutomationSelectorKind.Type;
-
-export const PreviewAutomationEvaluationDetailKind = Schema.Literals([
-  "exception-description",
-  "exception-text",
-  "unknown",
-]);
-export type PreviewAutomationEvaluationDetailKind =
-  typeof PreviewAutomationEvaluationDetailKind.Type;
 
 interface PreviewOperationContext {
   readonly operation: string;
@@ -501,6 +456,17 @@ const IN_PLACE_DENIED_PROTOCOLS = new Set([
   "view-source:",
 ]);
 
+/**
+ * A detached DevTools window has no menu bar off macOS, so menu shortcuts miss it, and Electron
+ * emits no `before-input-event` for it. Only its own page sees the key.
+ */
+const CLOSE_DEVTOOLS_ON_CTRL_W = `addEventListener("keydown", (event) => {
+  if (event.key.toLowerCase() !== "w" || !event.ctrlKey) return;
+  if (event.altKey || event.shiftKey || event.metaKey) return;
+  event.preventDefault();
+  window.close();
+}, true)`;
+
 /** Popups bypass will-attach-webview hardening, so they are isolated and sandboxed here. */
 const POPUP_WINDOW_OPTIONS = {
   webPreferences: {
@@ -532,10 +498,18 @@ export const previewWindowOpenAction = (details: {
 
 const isPreviewRefreshShortcut = (input: Electron.Input, platform: NodeJS.Platform): boolean =>
   input.type === "keyDown" &&
-  input.key.toLowerCase() === "r" &&
   (platform === "darwin" ? input.meta && !input.control : input.control && !input.meta) &&
   !input.shift &&
-  !input.alt;
+  !input.alt &&
+  /^\p{L}$/u.test(input.key) &&
+  resolveEventKeys({
+    key: input.key,
+    code: input.code,
+    metaKey: input.meta,
+    ctrlKey: input.control,
+    shiftKey: input.shift,
+    altKey: input.alt,
+  }).has("r");
 
 const isPreviewEditingShortcut = (input: Electron.Input, platform: NodeJS.Platform): boolean => {
   const isMac = platform === "darwin";
@@ -556,6 +530,13 @@ const isPreviewEditingShortcut = (input: Electron.Input, platform: NodeJS.Platfo
     (key === "y" && platform === "win32")
   );
 };
+
+// The app menu's Settings accelerator ("CmdOrCtrl+,") stays live from a focused page on every layout.
+const isPreviewSettingsShortcut = (input: Electron.Input, platform: NodeJS.Platform): boolean =>
+  (platform === "darwin" ? input.meta && !input.control : input.control && !input.meta) &&
+  !input.shift &&
+  !input.alt &&
+  input.key === ",";
 
 const isPreviewInputSignal = (value: unknown): value is PreviewInputSignal => {
   if (typeof value !== "object" || value === null || !("kind" in value)) return false;
@@ -650,16 +631,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const controlSessionsRef = yield* SynchronizedRef.make<
     ReadonlyMap<number, BrowserControlSession>
   >(new Map());
-  const controlInitializations = new Map<
-    number,
-    {
-      readonly result: Deferred.Deferred<BrowserControlSession, PreviewManagerError>;
-      readonly scope: Scope.Closeable;
-      fiber?: Fiber.Fiber<void, never>;
-    }
-  >();
-  const controlScopeOwners = new Map<number, Scope.Closeable>();
-
   const frameCaptureSessionsRef = yield* SynchronizedRef.make<
     ReadonlyMap<string, FrameCaptureSession>
   >(new Map());
@@ -788,7 +759,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         operation: "frameCapture.setBackgroundThrottling",
         webContentsId: wc.id,
       },
-      () => setMonitorAwareBackgroundThrottling(wc, enabled),
+      () => wc.setBackgroundThrottling(enabled),
     );
   });
   const restoreFrameCaptureWebContentsBackgroundThrottling = Effect.fnUntraced(function* (
@@ -862,6 +833,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           return [undefined, sessions] as const;
         }
         if (consumer === "recording") {
+          const serverTab = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.serverTab;
+          if (serverTab) browserHost.setRecording(serverTab, false);
           yield* Effect.forEach(current.unthrottledWebContentsIds, (id) =>
             attempt({ operation: "recording.cursor", tabId, webContentsId: id }, () => {
               const contents = webContents.fromId(id);
@@ -1089,21 +1062,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     webContentsId: number,
     closedServerTab?: PreviewTabState["serverTab"],
   ) {
-    const pending = controlInitializations.get(webContentsId);
-    if (pending) {
-      yield* Deferred.fail(
-        pending.result,
-        new PreviewOperationError({
-          operation: "ensureControlSession",
-          webContentsId,
-          cause: new Error("Control initialization detached"),
-        }),
-      );
-      if (pending.fiber) yield* Fiber.interrupt(pending.fiber);
-      yield* Scope.close(pending.scope, Exit.void).pipe(Effect.ignore);
-      if (controlInitializations.get(webContentsId) === pending)
-        controlInitializations.delete(webContentsId);
-    }
     const control = yield* SynchronizedRef.modify(controlSessionsRef, (sessions) => [
       sessions.get(webContentsId),
       replaceMap(sessions, (copy) => {
@@ -1131,158 +1089,120 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
   const ensureControlSession = Effect.fn("PreviewManager.ensureControlSession")(function* (
     wc: Electron.WebContents,
   ) {
-    const existing = (yield* SynchronizedRef.get(controlSessionsRef)).get(wc.id);
-    if (existing) return existing;
-    const pending = controlInitializations.get(wc.id);
-    if (pending) return yield* Deferred.await(pending.result);
-    if (wc.isDestroyed()) {
-      return yield* new PreviewOperationError({
-        operation: "ensureControlSession",
-        webContentsId: wc.id,
-        cause: new Error("WebContents was destroyed"),
-      });
-    }
-    if (wc.isDevToolsOpened())
-      return yield* new PreviewAutomationDevToolsOpenError({ webContentsId: wc.id });
-    if (wc.debugger.isAttached())
-      return yield* new PreviewAutomationDebuggerAttachedError({ webContentsId: wc.id });
-    const scope = yield* Scope.fork(parentScope, "sequential");
-    const result = yield* Deferred.make<BrowserControlSession, PreviewManagerError>();
-    const ready = (yield* SynchronizedRef.get(controlSessionsRef)).get(wc.id);
-    const winner = controlInitializations.get(wc.id);
-    if (ready || winner) {
-      yield* Scope.close(scope, Exit.void);
-      return ready ?? (yield* Deferred.await(winner!.result));
-    }
-    const slot: { result: typeof result; scope: typeof scope; fiber?: Fiber.Fiber<void, never> } = {
-      result,
-      scope,
-    };
-    controlInitializations.set(wc.id, slot);
-    const createControlSession = Effect.fn("PreviewManager.createControlSession")(function* () {
-      const semaphore = yield* Semaphore.make(1);
-      const wcDebugger = wc.debugger;
-      controlScopeOwners.set(wc.id, scope);
-      const consoleReleases = yield* Queue.sliding<void>(1);
-      // Console eviction leaves strong debugger handles; release the group because we keep only text.
-      yield* Effect.forkIn(
-        Effect.forever(
-          Queue.take(consoleReleases).pipe(
-            Effect.andThen(
-              attemptPromise({ operation: "releaseConsoleObjects", webContentsId: wc.id }, () =>
-                wcDebugger.sendCommand("Runtime.releaseObjectGroup", {
-                  objectGroup: "console",
-                }),
-              ).pipe(Effect.ignore),
-            ),
-          ),
-        ),
-        scope,
-      );
-      const handleDebuggerMessage = Effect.fnUntraced(function* (method: string) {
-        if (method === "Runtime.consoleAPICalled" || method === "Runtime.exceptionThrown") {
-          yield* Queue.offer(consoleReleases, undefined);
-        }
-      });
-      const onMessage: BrowserControlSession["onMessage"] = (_event, method) => {
-        runFork(handleDebuggerMessage(method));
-      };
-      const control: BrowserControlSession = {
-        webContentsId: wc.id,
-        debugger: wcDebugger,
-        semaphore,
-        scope,
-        onMessage,
-      };
-      // Electron emits `detach` ("target closed") when Chromium closes the debugger target,
-      // before `destroyed` flips `wc.isDestroyed()`. Drop the dead session without reattaching.
-      let dropped = false;
-      const onDetach = () => {
-        dropped = true;
-        runFork(dropDetachedControlSession(wc.id, control));
-      };
-      yield* Scope.addFinalizer(
-        scope,
-        attempt({ operation: "detachControlSession", webContentsId: wc.id }, () => {
-          // Remove only this session's listeners even after ownership changes.
-          wcDebugger.off("message", onMessage);
-          wcDebugger.off("detach", onDetach);
-          if (controlScopeOwners.get(wc.id) !== scope) return;
-          controlScopeOwners.delete(wc.id);
-          // A dropped session must not detach its successor's shared debugger.
-          if (!dropped && wcDebugger.isAttached()) wcDebugger.detach();
-        }).pipe(Effect.ignore),
-      );
-      const initialize = Effect.fn("PreviewManager.initializeControlSession")(function* () {
-        yield* attempt({ operation: "attachDebuggerListeners", webContentsId: wc.id }, () => {
-          wcDebugger.on("message", onMessage);
-          wcDebugger.on("detach", onDetach);
-          wcDebugger.attach("1.3");
-        });
-        // Set an opaque base before first paint or background-less dark pages retain white-on-white text.
-        yield* attemptPromise(
-          { operation: "initializeDebugger.defaultBackground", webContentsId: wc.id },
-          () =>
-            wcDebugger.sendCommand("Emulation.setDefaultBackgroundColorOverride", {
-              color: { r: 255, g: 255, b: 255, a: 1 },
+    return yield* SynchronizedRef.modifyEffect(
+      controlSessionsRef,
+      (
+        sessions,
+      ): Effect.Effect<
+        readonly [BrowserControlSession, ReadonlyMap<number, BrowserControlSession>],
+        PreviewManagerError
+      > => {
+        const existing = sessions.get(wc.id);
+        if (existing) return Effect.succeed([existing, sessions] as const);
+        if (wc.isDestroyed()) {
+          return Effect.fail(
+            new PreviewOperationError({
+              operation: "ensureControlSession",
+              webContentsId: wc.id,
+              cause: new Error("WebContents was destroyed"),
             }),
-        );
-        return control;
-      });
-      return yield* initialize().pipe(
-        Effect.onError(() => Scope.close(scope, Exit.void).pipe(Effect.ignore)),
-      );
-    });
-    const initialize = Effect.gen(function* () {
-      const exit = yield* Effect.exit(
-        createControlSession().pipe(
-          Effect.timeout(5_000),
-          Effect.catchTags({
-            TimeoutError: () =>
-              Effect.fail(
-                new PreviewOperationError({
-                  operation: "ensureControlSession",
-                  webContentsId: wc.id,
-                  cause: new Error("Control initialization timed out"),
-                }),
+          );
+        }
+        if (wc.isDevToolsOpened()) {
+          return Effect.fail(
+            new PreviewAutomationDevToolsOpenError({
+              webContentsId: wc.id,
+            }),
+          );
+        }
+        if (wc.debugger.isAttached()) {
+          return Effect.fail(
+            new PreviewAutomationDebuggerAttachedError({
+              webContentsId: wc.id,
+            }),
+          );
+        }
+        const createControlSession = Effect.fn("PreviewManager.createControlSession")(function* () {
+          const semaphore = yield* Semaphore.make(1);
+          const scope = yield* Scope.fork(parentScope, "sequential");
+          const wcDebugger = wc.debugger;
+          const consoleReleases = yield* Queue.sliding<void>(1);
+          // Console eviction leaves strong debugger handles; release the group because we keep only text.
+          yield* Effect.forkIn(
+            Effect.forever(
+              Queue.take(consoleReleases).pipe(
+                Effect.andThen(
+                  attemptPromise({ operation: "releaseConsoleObjects", webContentsId: wc.id }, () =>
+                    wcDebugger.sendCommand("Runtime.releaseObjectGroup", {
+                      objectGroup: "console",
+                    }),
+                  ).pipe(Effect.ignore),
+                ),
               ),
-          }),
-        ),
-      );
-      const current = Exit.isSuccess(exit)
-        ? yield* SynchronizedRef.modify(controlSessionsRef, (sessions) => {
-            if (
-              controlInitializations.get(wc.id) !== slot ||
-              wc.isDestroyed() ||
-              !wc.debugger.isAttached()
-            )
-              return [false, sessions];
+            ),
+            scope,
+          );
+          const handleDebuggerMessage = Effect.fnUntraced(function* (method: string) {
+            if (method === "Runtime.consoleAPICalled" || method === "Runtime.exceptionThrown") {
+              yield* Queue.offer(consoleReleases, undefined);
+            }
+          });
+          const onMessage: BrowserControlSession["onMessage"] = (_event, method) => {
+            runFork(handleDebuggerMessage(method));
+          };
+          const control: BrowserControlSession = {
+            webContentsId: wc.id,
+            debugger: wcDebugger,
+            semaphore,
+            scope,
+            onMessage,
+          };
+          // Electron emits `detach` ("target closed") when Chromium closes the debugger target,
+          // before `destroyed` flips `wc.isDestroyed()`. Drop the dead session without reattaching.
+          let dropped = false;
+          const onDetach = () => {
+            dropped = true;
+            runFork(dropDetachedControlSession(wc.id, control));
+          };
+          // The listener comes off before detach() so a detach this manager requested
+          // never looks like a dropped one. A dropped session has nothing left to
+          // detach: `wc.debugger` is shared, so detaching here would hit a successor.
+          yield* Scope.addFinalizer(
+            scope,
+            attempt({ operation: "detachControlSession", webContentsId: wc.id }, () => {
+              wcDebugger.off("message", onMessage);
+              wcDebugger.off("detach", onDetach);
+              if (!dropped && wcDebugger.isAttached()) wcDebugger.detach();
+            }).pipe(Effect.ignore),
+          );
+          const initialize = Effect.fn("PreviewManager.initializeControlSession")(function* () {
+            yield* attempt({ operation: "attachDebuggerListeners", webContentsId: wc.id }, () => {
+              wcDebugger.on("message", onMessage);
+              wcDebugger.on("detach", onDetach);
+              wcDebugger.attach("1.3");
+            });
+            // Set an opaque base before first paint or background-less dark pages retain white-on-white text.
+            yield* attemptPromise(
+              { operation: "initializeDebugger.defaultBackground", webContentsId: wc.id },
+              () =>
+                wcDebugger.sendCommand("Emulation.setDefaultBackgroundColorOverride", {
+                  color: { r: 255, g: 255, b: 255, a: 1 },
+                }),
+            );
             return [
-              true,
+              control,
               replaceMap(sessions, (copy) => {
-                copy.set(wc.id, exit.value);
+                copy.set(wc.id, control);
               }),
-            ];
-          })
-        : false;
-      if (!current) yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
-      if (controlInitializations.get(wc.id) === slot) controlInitializations.delete(wc.id);
-      yield* Deferred.done(
-        result,
-        Exit.isSuccess(exit) && !current
-          ? Exit.fail(
-              new PreviewOperationError({
-                operation: "ensureControlSession",
-                webContentsId: wc.id,
-                cause: new Error("WebContents was destroyed or its debugger detached"),
-              }),
-            )
-          : exit,
-      );
-    });
-    slot.fiber = yield* Effect.forkIn(initialize, parentScope);
-    if (controlInitializations.get(wc.id) !== slot) yield* Fiber.interrupt(slot.fiber);
-    return yield* Deferred.await(result);
+            ] as const;
+          });
+          return yield* initialize().pipe(
+            Effect.onError(() => Scope.close(scope, Exit.void).pipe(Effect.ignore)),
+          );
+        });
+        return createControlSession();
+      },
+    );
   });
 
   const cancelPickElement = Effect.fn("PreviewManager.cancelPickElement")(function* (
@@ -1306,6 +1226,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       yield* Scope.close(managed.scope, Exit.void).pipe(Effect.ignore);
     }
   });
+
+  // A new tab's webview starts on about:blank; going back there shows a blank page under the old URL.
+  const canGoBack = (wc: Electron.WebContents) => {
+    const history = wc.navigationHistory;
+    return (
+      history.canGoBack() &&
+      !(history.getActiveIndex() === 1 && history.getEntryAtIndex(0)?.url === "about:blank")
+    );
+  };
 
   const computeNavStatus = (wc: Electron.WebContents): PreviewNavStatus => {
     const url = wc.getURL();
@@ -1342,7 +1271,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     ) {
       if (wc.isDestroyed()) return;
       const computedNavStatus = computeNavStatus(wc);
-      const canGoBack = wc.navigationHistory.canGoBack();
+      const canGoBackNow = canGoBack(wc);
       const canGoForward = wc.navigationHistory.canGoForward();
       const updatedAt = yield* currentIso;
       const next = yield* SynchronizedRef.modify(tabsRef, (tabs) => {
@@ -1366,7 +1295,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         const state: PreviewTabState = {
           ...(clearFavicon ? currentWithoutFavicon : current),
           navStatus,
-          canGoBack,
+          canGoBack: canGoBackNow,
           canGoForward,
           // Guest zoom inherits app zoom; mirroring it would overwrite the tab's own setting.
           updatedAt,
@@ -1694,7 +1623,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       runFork(
         attempt({ operation: "mouseNavigate", tabId, webContentsId: wc.id }, () => {
           const history = wc.navigationHistory;
-          if (!(button === "back" ? history.canGoBack() : history.canGoForward())) return;
+          if (!(button === "back" ? canGoBack(wc) : history.canGoForward())) return;
           leavingGuests.add(wc.id);
           if (button === "back") history.goBack();
           else history.goForward();
@@ -1707,7 +1636,10 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
       if (input.type !== "keyDown") return;
       contents.setIgnoreMenuShortcuts(
-        !isPreviewEditingShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
+        !(
+          isPreviewEditingShortcut(input, hostPlatform) ||
+          isPreviewSettingsShortcut(input, hostPlatform)
+        ) || !holdsKeyboardFocus(contents),
       );
     };
     // Popups inherit Electron's unrestricted window handler; block nested popups to bound the chain.
@@ -1767,6 +1699,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             forwarded.command === "workspace.focusNext" ||
             forwarded.command === "workspace.focusPrevious" ||
             forwarded.command === "preview.focusUrl" ||
+            forwarded.command === "rightPanel.toggle" ||
             forwarded.command === "thread.copyReference"
           ) {
             // DOM focus in the renderer cannot by itself release the guest's native keyboard focus.
@@ -1847,10 +1780,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         wc.ipc.on(PAGE_UNHANDLED_SHORTCUT_CHANNEL, pageUnhandledShortcut);
         detachPasskeys = passkeys.attachGuest(wc);
         wc.setWindowOpenHandler((details) => {
-          if (browserHost.isCompanionGuest(wc)) {
-            notifyCompanionPopupBlocked(details.url);
-            return { action: "deny" };
-          }
           const action = previewWindowOpenAction(details);
           if (action === "popup") {
             return { action: "allow", overrideBrowserWindowOptions: POPUP_WINDOW_OPTIONS };
@@ -2086,7 +2015,6 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     ) {
       return yield* new PreviewWebContentsNotFoundError({ tabId, webContentsId });
     }
-    if (tab.serverTab) browserHost.registerCompanionGuest(tab.serverTab, wc);
     yield* rendererHistory.register(wc, { surface: "preview", tabId });
     const attached = yield* Ref.get(attachedRef);
     const annotationTheme = yield* Ref.get(annotationThemeRef);
@@ -2164,7 +2092,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               : pendingUrl === null
                 ? computeNavStatus(wc)
                 : current.navStatus,
-          canGoBack: wc.navigationHistory.canGoBack(),
+          canGoBack: canGoBack(wc),
           canGoForward: wc.navigationHistory.canGoForward(),
           audible: attachedAudible,
           updatedAt: registeredAt,
@@ -2256,7 +2184,15 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
               return [Option.none<PreviewTabState>(), tabs] as const;
             }
             const { favicon: _favicon, ...currentWithoutFavicon } = current;
-            const next: PreviewTabState = { ...currentWithoutFavicon, webContentsId: null };
+            const next: PreviewTabState = {
+              ...currentWithoutFavicon,
+              webContentsId: null,
+              // Nothing is left to finish the load, so the toolbar must offer refresh instead of stop.
+              navStatus:
+                current.navStatus.kind === "Loading"
+                  ? { ...current.navStatus, kind: "Success" }
+                  : current.navStatus,
+            };
             return [
               Option.some(next),
               replaceMap(tabs, (copy) => {
@@ -2421,7 +2357,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
 
   const goBack = (tabId: string) =>
     leavePage("goBack", tabId, (wc) => {
-      if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
+      if (canGoBack(wc)) wc.navigationHistory.goBack();
       else leavingGuests.delete(wc.id);
     });
   const goForward = (tabId: string) =>
@@ -2451,12 +2387,18 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       }),
     );
 
+  const closeDevTools = Effect.fn("PreviewManager.closeDevTools")(function* (tabId: string) {
+    const webContentsId = (yield* SynchronizedRef.get(tabsRef)).get(tabId)?.webContentsId;
+    if (webContentsId == null) return;
+    const wc = webContents.fromId(webContentsId);
+    if (!wc || wc.isDestroyed() || !wc.isDevToolsOpened()) return;
+    yield* attempt({ operation: "closeDevTools", tabId, webContentsId }, () => wc.closeDevTools());
+  });
+
   const openDevTools = Effect.fn("PreviewManager.openDevTools")(function* (tabId: string) {
     const wc = yield* requireWebContents(tabId);
     if (wc.isDevToolsOpened()) {
-      yield* attempt({ operation: "openDevTools.focus", tabId, webContentsId: wc.id }, () =>
-        wc.devToolsWebContents?.focus(),
-      );
+      yield* closeDevTools(tabId);
       return;
     }
     yield* detachControlSession(wc.id);
@@ -2464,6 +2406,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       wc.once("devtools-closed", () => {
         if (!wc.isDestroyed()) runFork(restoreControlSession(tabId, wc));
       });
+      if (hostPlatform !== "darwin") {
+        wc.once("devtools-opened", () => {
+          void wc.devToolsWebContents
+            ?.executeJavaScript(CLOSE_DEVTOOLS_ON_CTRL_W)
+            .catch(() => undefined);
+        });
+      }
       wc.openDevTools({ mode: "detach" });
     });
   });
@@ -3490,7 +3439,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           tabId,
           webContentsId: pictureInPictureSession.webContentsId,
         },
-        () => pictureInPictureSession.window.loadURL(buildPreviewPictureInPictureDataUrl()),
+        () => pictureInPictureSession.window.loadURL(pictureInPictureDataUrl),
       );
       const currentWebContents = yield* requireWebContents(tabId);
       if (
@@ -3646,6 +3595,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           return yield* new PreviewMainWindowClosedError({ tabId });
         }
         const tab = (yield* SynchronizedRef.get(tabsRef)).get(tabId);
+        if (tab?.serverTab) browserHost.setRecording(tab.serverTab, true);
         yield* attempt({ operation: "recording.cursor", tabId, webContentsId: wc.id }, () =>
           wc.send(RECORDING_CURSOR_CHANNEL, true, options, tab?.controller),
         );
@@ -4004,6 +3954,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     navigate,
     openPictureInPicture,
     openDevTools,
+    closeDevTools,
     pickElement,
     readArtifact,
     updateAnnotationVoice,
@@ -4116,10 +4067,6 @@ export class PreviewOperationError extends Schema.TaggedError<PreviewOperationEr
     cause: Schema.Defect(),
   },
 ) {
-  static toTimelineMessage(error: PreviewOperationError): string {
-    return error.cause instanceof Error ? error.cause.message : String(error.cause);
-  }
-
   override get message(): string {
     const context = [
       this.tabId === undefined ? undefined : `tab ${this.tabId}`,
@@ -4259,7 +4206,9 @@ export class PreviewManager extends Context.Service<
     ) => Effect.Effect<void, PreviewManagerError>;
     readonly setShown: (tabId: string, shown: boolean) => Effect.Effect<void>;
     readonly setCaptureDrawn: (tabId: string, drawn: boolean) => Effect.Effect<void>;
+    /** Closes DevTools when they are already open. */
     readonly openDevTools: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
+    readonly closeDevTools: (tabId: string) => Effect.Effect<void, PreviewManagerError>;
     readonly clearCookies: (
       partitions?: ReadonlyArray<string>,
     ) => Effect.Effect<void, PreviewManagerError>;
@@ -4425,6 +4374,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     setShown: operations.setShown,
     setCaptureDrawn: operations.setCaptureDrawn,
     openDevTools: operations.openDevTools,
+    closeDevTools: operations.closeDevTools,
     clearCookies: Effect.fn("PreviewManager.clearCookies")(function* (partitions) {
       yield* browserSession
         .clearCookies(partitions)

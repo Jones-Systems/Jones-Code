@@ -1,14 +1,13 @@
 import { workspaceInspectionRpcHandlers } from "../workspaceInspection/rpcHandlers.ts";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import { ProviderConversationReselectionError } from "@t3tools/contracts/jones/providerConversationReselection";
+import { CurrentRuntimeStopRequestError } from "@t3tools/contracts/jones/runtimeStop";
 import {
-  CurrentRuntimeStopRequestError,
-  EnvironmentAuthenticatedPrincipal,
   NativeBootstrapDispatchError,
   NativeCreationRejectionCode,
-  ORCHESTRATION_V2_WS_METHODS,
-  ProviderConversationReselectionError,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/nativeCreation";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -17,8 +16,10 @@ import * as LinkedThreads from "../linkedThreads/LinkedThreads.ts";
 import * as ThreadReferenceExcerpts from "../orchestration/threadReferenceExcerpt.ts";
 import * as RuntimeStop from "../runtime/RuntimeStop.ts";
 import * as ProviderConversationReselection from "../runtime/ProviderConversationReselection.ts";
+import { readInstallCopies } from "../updates/installCopies.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as ServerConfig from "../../config.ts";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as ServerRuntimeStartup from "../../serverRuntimeStartup.ts";
 
@@ -26,6 +27,7 @@ const isProviderConversationReselectionError = Schema.is(ProviderConversationRes
 const isNativeCreationRejectionCode = Schema.is(NativeCreationRejectionCode);
 
 type RetainedMethod =
+  | typeof WS_METHODS.serverGetInstallCopies
   | typeof WS_METHODS.peerLinksGetSourceReadGrants
   | typeof WS_METHODS.peerLinksSetSourceReadGrant
   | typeof ORCHESTRATION_V2_WS_METHODS.listLinkedThreads
@@ -72,6 +74,7 @@ export const make = Effect.fn("RetainedWsHandlers.make")(function* (
   const sql = yield* SqlClient.SqlClient;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+  const { baseDir } = yield* ServerConfig.ServerConfig;
   const threadReferenceExcerpts = yield* ThreadReferenceExcerpts.ThreadReferenceExcerpts.pipe(
     Effect.provide(ThreadReferenceExcerpts.layer),
   );
@@ -83,6 +86,7 @@ export const make = Effect.fn("RetainedWsHandlers.make")(function* (
   );
   return {
     ...workspaceInspectionRpcHandlers(sql),
+    [WS_METHODS.serverGetInstallCopies]: () => readInstallCopies(baseDir),
     [ORCHESTRATION_V2_WS_METHODS.listLinkedThreads]: (input) =>
       linkedThreads.pipe(Effect.flatMap((owner) => owner.list({ type: "user" }, input))),
     [ORCHESTRATION_V2_WS_METHODS.linkThreads]: (input) =>

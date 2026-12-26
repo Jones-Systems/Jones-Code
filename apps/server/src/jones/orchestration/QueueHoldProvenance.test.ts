@@ -1,3 +1,4 @@
+import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vite-plus/test";
 import {
   CommandId,
@@ -5,19 +6,27 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   ProviderThreadId,
   RunAttemptId,
   RunId,
   ThreadId,
   TurnItemId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-  type OrchestrationV2StoredEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2StoredEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
-import { classifyAutomaticQueueHolds } from "./QueueHoldProvenance.ts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import { RecordedEventJson } from "../../orchestration-v2/RecordedTypes.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import { insertTestEvent } from "../persistence/prunedEventLog.testkit.ts";
+import { classifyAutomaticQueueHolds, readAutomaticQueueHolds } from "./QueueHoldProvenance.ts";
 
 const now = DateTime.makeUnsafe(0);
 const threadId = ThreadId.make("provenance");
@@ -176,7 +185,106 @@ const eligible = (
   }),
 ];
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const encodeEvent = Schema.encodeSync(RecordedEventJson);
+
+/** A turn item of the source run. */
+const item = (sequence: number, payload: object, commandId: CommandId | null = null) => {
+  const { event } = fixture().events[3]!;
+  return stored(
+    sequence,
+    {
+      ...event,
+      id: EventId.make(`item:${sequence}`),
+      payload: { ...event.payload, id: `item:${sequence}`, ...payload },
+    } as OrchestrationV2DomainEvent,
+    commandId,
+  );
+};
+/** Stores the history the way the event log and the receipts table keep it. */
+const recorded = Effect.fnUntraced(function* (
+  events: ReadonlyArray<OrchestrationV2StoredEvent>,
+  receipts: ReturnType<typeof fixture>["receipts"],
+) {
+  const sql = yield* SqlClient.SqlClient;
+  for (const { sequence, commandId, event } of events)
+    yield* insertTestEvent({
+      sequence,
+      eventId: event.id,
+      streamId: threadId,
+      type: event.type,
+      commandId,
+      payload: encodeEvent(event).payload,
+    });
+  for (const receipt of receipts)
+    yield* sql`INSERT INTO orchestration_command_receipts
+      (command_id, aggregate_kind, aggregate_id, command_type, accepted_at, result_sequence, status)
+      VALUES (${receipt.command_id}, 'thread', ${threadId}, ${receipt.command_type},
+        '2026-11-01T00:00:00.000Z', ${receipt.result_sequence}, 'accepted')`;
+  return sql;
+});
+
 describe("automatic queue hold recorded provenance", () => {
+  effectIt.effect.each([
+    { toolCalls: 0, stopped: false, released: ["queued"] },
+    { toolCalls: 4096, stopped: false, released: ["queued"] },
+    { toolCalls: 4096, stopped: true, released: [] },
+  ])(
+    "reads the proof among $toolCalls other tool calls (stopped: $stopped)",
+    ({ toolCalls, stopped, released }) =>
+      Effect.gen(function* () {
+        const f = fixture();
+        const stop = item(4.5, {
+          type: "run_interrupt_request",
+          status: "completed",
+          message: "",
+        });
+        const sql = yield* recorded(stopped ? [...f.events, stop] : f.events, f.receipts);
+        const tool = item(9, { type: "command_execution", status: "completed", input: "ls" });
+        yield* sql`WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < ${toolCalls})
+          INSERT INTO orchestration_events (sequence, event_id, aggregate_kind, stream_id, stream_version,
+            event_type, occurred_at, actor_kind, payload_json, metadata_json, application_event_version)
+          SELECT 1000 + i, 'tool:' || i, 'thread', ${threadId}, 1000 + i, 'turn-item.updated',
+            '2026-11-01T00:00:00.000Z', 'provider', ${encodeJson(encodeEvent(tool.event).payload)}, '{}', 2
+          FROM n WHERE i <= ${toolCalls}`;
+        const proved = yield* readAutomaticQueueHolds(sql, {
+          threadId,
+          candidates: [f.held],
+          recovery: { type: "completion", stored: f.events.at(-1)!, current: f.recovery },
+        });
+        expect([...proved]).toEqual(released);
+      }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
+  effectIt.effect("reads the proof that a Stop ended a workspace preparation", () =>
+    Effect.gen(function* () {
+      const f = fixture({ preparation: true, beforeStart: true });
+      const interrupted = { ...f.source, status: "interrupted" as const, completedAt: now };
+      const command = CommandId.make("interrupt");
+      const sql = yield* recorded(
+        [
+          ...f.events.slice(0, 3),
+          item(4, { type: "run_interrupt_request", status: "completed", message: "" }, command),
+          item(
+            5,
+            { type: "command_execution", status: "interrupted", input: "Preparing workspace" },
+            command,
+          ),
+          update(6, interrupted, "run.updated", command),
+          update(7, f.held, "run.updated", command),
+        ],
+        [
+          ...f.receipts,
+          { command_id: command, command_type: "run.interrupt", result_sequence: 70 },
+        ],
+      );
+      const proved = yield* readAutomaticQueueHolds(sql, {
+        threadId,
+        candidates: [f.held],
+        recovery: { type: "preparation", current: interrupted },
+      });
+      expect([...proved]).toEqual([f.queued.id]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+  );
   it("proves automatic recovery with equal timestamps using exact execution and event sequence", () => {
     const f = fixture();
     expect(eligible(f)).toEqual([f.queued.id]);

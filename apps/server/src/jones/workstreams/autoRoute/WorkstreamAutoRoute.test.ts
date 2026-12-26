@@ -2,12 +2,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  ProjectId,
-  ThreadId,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
@@ -37,6 +33,7 @@ import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamN
 import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
 import autoRouteMigration from "../../persistence/Migrations/158_JonesWorkstreamAutoRoute.ts";
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
+import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
 import * as Personal from "../personal/service.ts";
 import * as AutoRoute from "./WorkstreamAutoRoute.ts";
 import * as Model from "./WorkstreamClassifierModel.ts";
@@ -75,6 +72,7 @@ const makeFixture = () => {
       yield* fleetMigration;
       yield* autoRouteMigration;
       yield* routedUnseenMigration;
+      yield* descriptionsMigration;
     }),
   ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
   const base = Personal.layer.pipe(

@@ -2,7 +2,7 @@ import { msg, T, useGT } from "gt-react";
 import type { ComponentProps } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import { Button } from "../../components/ui/button";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 

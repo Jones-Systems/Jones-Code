@@ -5,13 +5,13 @@ import {
   type ContinuityOwner,
   type ContinuityIntent,
   type ContinuitySnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { SqlError, classifySqliteError } from "effect/sql/SqlError";
+import * as SqlError from "effect/sql/SqlError";
 import {
   findSqliteReaderAdmissionFailure,
   SqliteReaderAdmissionError,
@@ -62,8 +62,10 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const store = yield* Store.GoalContinuityStore;
-      const sql = new SqlError({
-        reason: classifySqliteError(new SqliteReaderAdmissionError({ reason: "checkpoint-held" })),
+      const sql = new SqlError.SqlError({
+        reason: SqlError.classifySqliteError(
+          new SqliteReaderAdmissionError({ reason: "checkpoint-held" }),
+        ),
       });
       for (const operation of [store.readOnly, store.transaction]) {
         const error = yield* operation(Effect.fail(sql)).pipe(Effect.flip);

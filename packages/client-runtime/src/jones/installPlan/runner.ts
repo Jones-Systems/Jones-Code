@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- Promise driver supplies scheduling time; Date only parses native lease timestamps.
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
   JonesInstallPlan,
   JonesInstallPlanDevice,
@@ -18,7 +19,6 @@ import type {
   JonesRecoveryPreflightInput,
 } from "@t3tools/contracts/jones/jonesOperations";
 import type { JonesUpdatePolicy } from "@t3tools/contracts/jones/jonesUpdates";
-import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import {
   isJonesOperationNotSentError,
   type JonesOperationBeforeSend,

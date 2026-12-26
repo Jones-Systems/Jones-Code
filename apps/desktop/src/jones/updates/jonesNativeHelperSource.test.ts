@@ -233,7 +233,8 @@ def historical_warm(identifier, prior, template, phase='rolled-back'):
     previous = stable.with_name(stable.name + '.jones-previous-' + prior['generation'])
     if not previous.exists(): shutil.copytree(previous_app, previous)
     seed_record(directory / 'journal.json', {'intent': historical_intent, 'phase': phase,
-        'pairedState': str(directory / 'previous-pair'), 'previousBundle': str(previous)}, True)
+        'pairedState': str(directory / 'previous-pair'), 'previousBundle': str(previous),
+        'incomingBundle': str(stable.with_name(stable.name + '.jones-incoming-' + identifier))}, True)
     return directory
 `;
 
@@ -506,7 +507,7 @@ def synthetic_launch(active, descriptor=None):
     if fault == 'invalid-backend': receipt['backendProcess'] = {'pid': True, 'identity': 'unqualified-process'}
     if fault == 'kernel-receipt': receipt['backendProcess'] = {'pid': 654, 'startSec': 101, 'startUsec': 0, 'executable': '/synthetic/backend'}
     if fault.startswith('missing-'): receipt.pop(fault.removeprefix('missing-'))
-    if fault in ('trial-mismatch', 'restart-refused', 'relaunch-eperm', 'candidate-stop', 'resume-dispatched', 'reserve-release-failed', 'recovery-space-missing', 'recovery-lease-busy', 'retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied'): receipt['sourceSha'] = 'wrong-source'
+    if fault in ('trial-mismatch', 'restart-refused', 'relaunch-eperm', 'candidate-stop', 'resume-dispatched', 'reserve-release-failed', 'recovery-space-missing', 'recovery-lease-busy', 'retained-removed', 'retained-changed', 'rollback-first-rename-denied', 'rollback-second-rename-denied', 'copy-removal-failed'): receipt['sourceSha'] = 'wrong-source'
     if fault.startswith('authority-'): receipt['sourceSha'] = 'wrong-source'
     if fault == 'resume-dispatched': durable(tx / 'resume-dispatched.json', {'uncertain': True}, True)
     if fault.startswith('control-'):
@@ -565,6 +566,27 @@ def synthetic_launch(active, descriptor=None):
         durable(tx / 'trial-receipt.json', receipt, True)
     return {'pid': 456, 'startSec': 100, 'startUsec': 0, 'executable': active['executablePath']}
 launch = synthetic_launch
+staged_copy_path = previous_app.with_name(previous_app.name + '.jones-incoming-' + transaction_id)
+if fault == 'copy-occupied':
+    staged_copy_path.mkdir()
+    (staged_copy_path / 'keep').write_text('not-this-update')
+if fault == 'copy-partial':
+    native_clone = clone_tree
+    def partial_clone(source, destination, *args, **kwargs):
+        if pathlib.Path(destination) != staged_copy_path: return native_clone(source, destination, *args, **kwargs)
+        (staged_copy_path / 'Contents').mkdir(parents=True)
+        (staged_copy_path / 'Contents/partial').write_text('partial')
+        events.append('copy-stopped')
+        raise OSError('Synthetic copy failure')
+    clone_tree = partial_clone
+if fault == 'copy-removal-failed':
+    native_removal = remove_retention_tree
+    def refused_removal(path, *args, **kwargs):
+        if path != staged_copy_path: return native_removal(path, *args, **kwargs)
+        assert read(tx / 'journal.json')['phase'] == 'rolled-back'
+        events.append('copy-removal-refused')
+        raise PermissionError('Synthetic removal refusal')
+    remove_retention_tree = refused_removal
 def synthetic_identity(pid, deadline=None):
     events.append('identity:' + str(pid))
     if pid == 654:
@@ -648,6 +670,7 @@ else:
             assert app_digest(incoming) == staged['appDigest']
         else:
             assert app_digest(previous_app) == staged['appDigest']
+    if signing_fault: assert app_digest(staged_copy_path) == staged['appDigest'], 'A blocked update lost its staged copy'
     if fault == 'stable-digest-changed' or bootstrap_digest_fault or signing_fault:
         assert 'restart-previous' not in events
         assert 'candidate-launch' not in events
@@ -718,13 +741,22 @@ else:
         assert 'identity:True' not in events
         assert 'stop:2' not in events
     if journal['phase'] == 'rolled-back':
+        # A later approved cleanup may remove exactly the database files this rollback left behind.
+        left = set_aside(tx, expected)
+        assert {key: value for key, value in journal.items() if key == 'setAside'} == left, (journal, left)
+        if (tx / 'advanced-state').exists(): assert left['setAside']['directory'] == 'advanced-state' and left['setAside']['files'][0]['name'] == 'state.sqlite'
         assert state == 'previous-state'
         assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
         assert (profile / 'opaque').read_text() == ('advanced-profile' if 'candidate-launch' in events else 'same-host-profile')
         assert previous_app.joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
         assert not os.path.lexists(runtime_previous.parent)
-        if 'candidate-launch' in events:
-            assert pathlib.Path(journal['incomingBundle']).joinpath('Contents/MacOS/Jones').read_text() == 'candidate-executable'
+        # A settled rollback leaves no second app beside the installed one, except what it did not make or could not remove.
+        if fault == 'copy-occupied': assert (staged_copy_path / 'keep').read_text() == 'not-this-update'
+        elif fault == 'copy-removal-failed': assert app_digest(staged_copy_path) == staged['appDigest'] and events.count('copy-removal-refused') == 1
+        else: assert not os.path.lexists(staged_copy_path), 'A settled rollback left its staged copy beside the app'
+        if fault in ('copy-partial', 'copy-occupied'): assert events[-1] == 'restart-previous' and 'candidate-launch' not in events
+        if fault == 'copy-partial': assert 'copy-stopped' in events
+        if fault == 'copy-removal-failed': assert events[-1] == 'restart-previous' and 'relaunch' not in journal
         if 'preEffect' not in journal and fault not in ('snapshot-failed', 'snapshot-restart-refused', 'state-grew'):
             with sqlite3.connect(tx / 'advanced-state' / 'state.sqlite') as db:
                 assert db.execute('SELECT value FROM identity').fetchone()[0] == ('previous-state' if fault.startswith('bundle-') else 'advanced-state')
@@ -3374,6 +3406,8 @@ with open(manifest_path.with_name('jones-activation.lock'), 'w+') as retention_l
         assert read(tx / 'journal.json')['phase'] == 'rolled-back'
         live_bindings = {path: path.read_bytes() for path in (selection_path, attempt_path)}
         live_transaction = tx
+        # The journal still names the removed copy; neither cleanup may refuse over it.
+        assert 'incomingBundle' in read(tx / 'journal.json') and not os.path.lexists(read(tx / 'journal.json')['incomingBundle'])
         if retirement_fault != 'stage':
             tx = historical_warm('8' * 64, dict(expected, generation='historical', transactionId='bootstrap'), live_transaction)
             transaction_id = tx.name
@@ -3828,6 +3862,16 @@ try: acquire_writer_exclusion(expected)
 except RuntimeError as error: assert 'inode changed' in str(error)
 else: raise AssertionError('Replaced lease inode was accepted')
 assert old.exists()
+# A disk that fills between the lease and its witness must not hold a later attempt.
+fresh = root / 'full-disk'; (fresh / 'profile').mkdir(parents=True)
+expected = {'home': str(fresh), 'profile': str(fresh / 'profile')}
+native_durable = durable
+def durable(path, value, exclusive=False): raise OSError(28, 'synthetic full disk')
+try: acquire_writer_exclusion(expected)
+except OSError as error: assert error.errno == 28
+else: raise AssertionError('A failed witness was accepted')
+durable = native_durable
+connections = acquire_writer_exclusion(expected); release_writer_exclusion(connections)
 `;
       await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",
@@ -4244,6 +4288,9 @@ assert sorted(path.name for path in root.iterdir()) == ['jones-activation.lock',
     ["authority-retention-sync", "blocked"],
     ["authority-advance-failed", "blocked"],
     ["authority-advance-lost", "blocked"],
+    ["copy-partial", "rolled-back"],
+    ["copy-occupied", "rolled-back"],
+    ["copy-removal-failed", "rolled-back"],
     ["bundle-denied", "rolled-back"],
     ["bundle-second-rename-denied", "rolled-back"],
     ["retained-removed", "blocked"],
@@ -4784,7 +4831,12 @@ for birth in ('Sa 10 Okt 08:20:14 2026', '2026年10月10日 08:20:14'):
     )[0];
     const scenario = String.raw`
 expected = {'databasePath': '/synthetic/state.sqlite', 'profile': '/synthetic/profile'}
-pathlib.Path.exists = lambda path: True
+sidecar_error = None
+def synthetic_lstat(path, *, dir_fd=None):
+    if sidecar_error and str(path) in ('/synthetic/state.sqlite-wal', '/synthetic/state.sqlite-shm'):
+        raise sidecar_error
+    return os.stat_result((0,) * 10)
+os.lstat = synthetic_lstat
 calls, waits = [], []
 # Each recheck waits on a synthetic clock; persistent refusals exhaust the bounded window.
 clock = [0.0]
@@ -4805,6 +4857,16 @@ assert calls[0][calls[0].index('+D') + 1] == '/synthetic/profile'
 assert '/synthetic/state.sqlite' in calls[0]
 assert '/synthetic/state.sqlite-wal' in calls[0]
 assert '/synthetic/state.sqlite-shm' in calls[0]
+sidecar_error = FileNotFoundError
+inspect('', 1)
+assert '/synthetic/state.sqlite' in calls[-1]
+assert '/synthetic/state.sqlite-wal' not in calls[-1] and '/synthetic/state.sqlite-shm' not in calls[-1]
+sidecar_error = PermissionError
+try: inspect('', 1)
+except PermissionError: pass
+else: raise AssertionError('An inaccessible sidecar was treated as absent')
+assert len(calls) == 2
+sidecar_error = None
 for output in ('p12\nf3\naw\n', 'p12\nf3\nau\n', 'p12\nf3\n', 'unparsed'):
     try: inspect(output)
     except RuntimeError: pass
@@ -4841,7 +4903,7 @@ else: raise AssertionError('An incomplete profile inspection was accepted')
     )[0];
     const scenario = String.raw`
 expected = {'databasePath': '/synthetic/state/state.sqlite', 'profile': '/synthetic/profile'}
-pathlib.Path.exists = lambda path: True
+os.lstat = lambda path, *, dir_fd=None: os.stat_result((0,) * 10)
 clock, waits, calls = [0.0], [], []
 time.monotonic = lambda: clock[0]
 def wait(delay):

@@ -7,27 +7,30 @@ import {
   awaitDispatched,
 } from "./receiver.testkit.ts";
 import { expect, it } from "@effect/vitest";
+import { AuthAdministrativeScopes, type AuthClientSession } from "@t3tools/contracts/auth";
 import {
   AuthSessionId,
   CommandId,
   ProjectId,
   RuntimeRequestId,
-  AuthAdministrativeScopes,
   EnvironmentId,
-  OrchestratorMcpFailure,
-  OrchestratorMcpThreadSendInput,
-  ProviderInstanceId,
-  RemoteAdmissionSnapshot,
-  publicRemoteAdmission,
   ThreadId,
-  type AuthClientSession,
-  type EnvironmentSessionPrincipalShape,
+} from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import {
+  publicRemoteAdmission,
   type LinkedRequestContext,
-  type OrchestrationV2ThreadShell,
-  type Project,
   type RemoteAdmissionEnvelope,
   type RemoteAdmissionRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/remoteAdmission";
+import { RemoteAdmissionSnapshot } from "@t3tools/contracts/jones/remoteAdmissionHttp";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendInput,
+} from "@t3tools/contracts/orchestratorMcp";
+import type { Project } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -40,7 +43,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { Tool, Toolkit } from "effect/ai";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as TestClock from "effect/testing/TestClock";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
@@ -53,6 +57,7 @@ import migrateIntegration from "../persistence/Migrations/118_JonesRemoteAdmissi
 import migrateResults from "../persistence/Migrations/133_JonesThreadResultDependencies.ts";
 import migrateQuestionAnswers from "../persistence/Migrations/178_JonesRemoteAdmissionQuestionAnswers.ts";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
+import { interruptedSql } from "../liveness/interruptedSql.testkit.ts";
 import * as Intake from "./RemoteAdmissionIntake.ts";
 import { isRemoteAdmissionOwner } from "./owner.ts";
 import { screensRemoteOperation } from "./operations.ts";
@@ -808,24 +813,145 @@ it.effect("an owner approval cannot dispatch a changed project, model, or queue 
     expect(calls).toBe(0);
     yield* intake.resumeApproved();
     expect(calls).toBe(0);
-    expect((yield* intake.snapshot()).pending[0]?.status).toBe("held");
+    // It can never run as reviewed, so it leaves the owner's list and the sender is told why.
+    expect((yield* intake.snapshot()).pending).toHaveLength(0);
+    const refusal = yield* intake
+      .invoke("t3_queue", input, invocation)
+      .pipe(Effect.asVoid, Effect.flip);
+    expect(refusal).toMatchObject({
+      code: "remote_admission_denied",
+      message: "The receiving target configuration changed. Submit a new request.",
+      remoteAdmission: { id: record.id, status: "denied" },
+    });
   }).pipe(Effect.provide(fixture(() => Effect.succeed(hold)))),
 );
 
-it.effect("a handler interrupted after claiming is never blindly dispatched again", () =>
+it.effect.each(["target configuration", "screening settings"] as const)(
+  "a request refused because the %s changed during screening never runs later",
+  (changed) => {
+    const original = { project: "synthetic", model: "first" };
+    let configuration = original;
+    let duringScreening: Effect.Effect<void> = Effect.void;
+    return Effect.gen(function* () {
+      const intake = yield* Intake.RemoteAdmissionIntake;
+      const admissions = yield* Admission.RemoteAdmission;
+      const sql = yield* SqlClient.SqlClient;
+      const { policy } = yield* enable(intake);
+      let calls = 0;
+      intake.register(
+        "t3_thread_send",
+        () =>
+          Effect.sync(() => {
+            calls++;
+            return {};
+          }),
+        () => Effect.succeed(configuration),
+      );
+      duringScreening =
+        changed === "target configuration"
+          ? Effect.sync(() => {
+              configuration = { ...original, model: "second" };
+            })
+          : intake
+              .updatePolicy({
+                expectedRevision: policy.revision,
+                enabled: false,
+                modelSelection: policy.modelSelection,
+              })
+              .pipe(Effect.orDie, Effect.asVoid);
+      const params = { threadId: "destination", clientRequestId: "raced", message: "Synthetic" };
+      const send = intake
+        .invoke("t3_thread_send", params, invocation)
+        .pipe(Effect.asVoid, Effect.flip);
+      const refusal = yield* send;
+      const [saved] = yield* sql<{ id: string }>`SELECT id FROM jones_remote_admissions`;
+
+      // The sender asks again under a new key, so the first request must stay closed.
+      configuration = original;
+      yield* intake.resumeApproved();
+      yield* TestClock.adjust("2 seconds");
+      expect(calls).toBe(0);
+      expect(refusal).toMatchObject({
+        code: "remote_admission_denied",
+        message: `The receiving ${changed} changed. Submit a new request.`,
+      });
+      expect(yield* send).toMatchObject({ message: refusal.message });
+      expect(yield* admissions.get(saved!.id)).toMatchObject({
+        status: "denied",
+        category: "out_of_scope",
+        reason: refusal.message,
+      });
+    }).pipe(Effect.provide(fixture(() => duringScreening.pipe(Effect.as(pass)))));
+  },
+);
+
+it.effect.each([
+  ["t3_thread_send", "disconnect"],
+  ["t3_thread_send", "handler defect"],
+  ["t3_thread_launch", "disconnect"],
+  ["t3_thread_launch", "handler defect"],
+] as const)(
+  "a %s interrupted by a %s leaves a closed, unreplayed claim without a restart",
+  ([operation, reason]) =>
+    Effect.gen(function* () {
+      const intake = yield* Intake.RemoteAdmissionIntake;
+      yield* enable(intake);
+      const started = yield* Deferred.make<void>();
+      const crash = yield* Deferred.make<void>();
+      let calls = 0;
+      intake.register(
+        operation,
+        () =>
+          Effect.gen(function* () {
+            calls++;
+            yield* Deferred.succeed(started, undefined);
+            yield* Deferred.await(crash);
+            return yield* Effect.die("synthetic dispatch defect");
+          }),
+        target,
+      );
+      const params = { threadId: "destination", clientRequestId: "lost", message: "Synthetic" };
+      const send = intake.invoke(operation, params, invocation);
+      const caller = yield* send.pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      const claim = (yield* intake.snapshot()).pending[0]!;
+      expect(intake.isLiveClaim(claim.id)).toBe(true);
+      if (reason === "disconnect") yield* Fiber.interrupt(caller);
+      else yield* Deferred.succeed(crash, undefined);
+      expect(Exit.isFailure(yield* Fiber.await(caller))).toBe(true);
+      expect(intake.isLiveClaim(claim.id)).toBe(false);
+      expect(yield* admissionState(claim.id)).toMatchObject({
+        status: "dispatched",
+        results: [{ ok: false, value: { code: "orchestration_error" } }],
+      });
+      expect((yield* send.pipe(Effect.asVoid, Effect.flip)).code).toBe("orchestration_error");
+      expect(calls).toBe(1);
+    }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
+);
+
+it.effect("a live claim cannot be withdrawn or dispatched again", () =>
   Effect.gen(function* () {
     const intake = yield* Intake.RemoteAdmissionIntake;
     yield* enable(intake);
+    const started = yield* Deferred.make<void>();
+    const finish = yield* Deferred.make<void>();
     let calls = 0;
     intake.register(
       "t3_thread_launch",
       () =>
         Effect.sync(() => {
           calls++;
-        }).pipe(Effect.andThen(Effect.die("synthetic lost dispatch response"))),
+        }).pipe(
+          Effect.andThen(Deferred.succeed(started, undefined)),
+          Effect.andThen(Deferred.await(finish)),
+          Effect.andThen(Effect.die("synthetic lost dispatch response")),
+        ),
       target,
     );
-    yield* intake.invoke("t3_thread_launch", input, invocation).pipe(Effect.exit);
+    const caller = yield* intake
+      .invoke("t3_thread_launch", input, invocation)
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(started);
     const record = (yield* intake.snapshot()).pending[0]!;
     expect(record.status).toBe("dispatching");
     yield* rejectUnboundWithdrawal(intake, record);
@@ -840,6 +966,8 @@ it.effect("a handler interrupted after claiming is never blindly dispatched agai
     yield* intake.resumeApproved();
     expect(yield* bindings).toEqual(before);
     expect((yield* intake.snapshot()).pending[0]).toEqual(record);
+    yield* Deferred.succeed(finish, undefined);
+    expect(Exit.isFailure(yield* Fiber.await(caller))).toBe(true);
     expect(calls).toBe(1);
   }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
 );
@@ -1861,9 +1989,19 @@ it.effect.each([false, true])(
     }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
 );
 
-it.effect.each(["linked", "independent", "unproven reserved identity"] as const)(
-  "receiver restart checks the exact receipt after a %s question response committed",
+const questionReceiptRecovery = (
+  ["linked", "independent", "unproven reserved identity"] as const
+).flatMap(
   (answeredBy) =>
+    [
+      [answeredBy, "on disconnect"],
+      [answeredBy, "on restart"],
+    ] as const,
+);
+
+it.effect.each(questionReceiptRecovery)(
+  "the receiver checks the exact %s question receipt %s",
+  ([answeredBy, recovery]) =>
     Effect.gen(function* () {
       yield* migrateCommandReceipts;
       yield* migrateQuestionAnswers;
@@ -1894,6 +2032,10 @@ it.effect.each(["linked", "independent", "unproven reserved identity"] as const)
           error: null,
         });
 
+      const restartRequired = recovery === "on restart";
+      if (restartRequired)
+        yield* sql`CREATE TRIGGER refuse_interrupted_result BEFORE INSERT ON jones_remote_admission_results
+          BEGIN SELECT RAISE(ABORT, 'synthetic storage failure'); END`;
       yield* Effect.scoped(
         Effect.gen(function* () {
           const original = yield* buildReceiver();
@@ -1929,14 +2071,17 @@ it.effect.each(["linked", "independent", "unproven reserved identity"] as const)
           expect(
             yield* sql`SELECT status FROM jones_remote_admissions`,
             JSON.stringify(exited),
-          ).toEqual([{ status: "dispatching" }]);
+          ).toEqual([{ status: restartRequired ? "dispatching" : "dispatched" }]);
           expect(yield* sql`SELECT result_sequence FROM orchestration_command_receipts`).toEqual([
             { result_sequence: sequence },
           ]);
-          expect(yield* sql`SELECT admission_id FROM jones_remote_admission_results`).toEqual([]);
+          expect(yield* sql`SELECT admission_id FROM jones_remote_admission_results`).toHaveLength(
+            restartRequired ? 0 : 1,
+          );
         }),
       );
 
+      if (restartRequired) yield* sql`DROP TRIGGER refuse_interrupted_result`;
       const restarted = yield* buildReceiver();
       let replayed = 0;
       restarted.register(
@@ -1965,4 +2110,50 @@ it.effect.each(["linked", "independent", "unproven reserved identity"] as const)
       ).toEqual([{ result_sequence: sequence }]);
       expect(replayed).toBe(0);
     }).pipe(Effect.provide(CommandReceipts.layer.pipe(Layer.provideMerge(memory)))),
+);
+
+it.effect.each([
+  ["the approved scan", "WHERE status IN ('passed','approved') ORDER BY created_at"],
+  ["startup recovery", "WHERE status = 'dispatching'"],
+] as const)(
+  "dispatches approved requests after %s inherits an interrupt, until shutdown",
+  ([, query]) =>
+    Effect.gen(function* () {
+      const scans = { interrupts: 0, statements: 0 };
+      const interrupted = Layer.effect(
+        SqlClient.SqlClient,
+        Effect.map(SqlClient.SqlClient, (sql) => {
+          const faulty = interruptedSql(sql, (statement) => statement.includes(query));
+          faulty.state.interrupts = 1;
+          const counted = interruptedSql(faulty.client, (statement) =>
+            statement.includes("WHERE status IN ('passed','approved') ORDER BY created_at"),
+          );
+          Object.defineProperty(scans, "interrupts", { get: () => faulty.state.interrupts });
+          Object.defineProperty(scans, "statements", { get: () => counted.state.statements });
+          return counted.client;
+        }),
+      ).pipe(Layer.provideMerge(memory));
+      yield* Effect.gen(function* () {
+        const intake = yield* Intake.RemoteAdmissionIntake;
+        const admissions = yield* Admission.RemoteAdmission;
+        yield* enable(intake);
+        let calls = 0;
+        intake.register("t3_thread_launch", () => Effect.sync(() => ++calls), target);
+        yield* intake.invoke("t3_thread_launch", input, invocation).pipe(Effect.ignore);
+        const held = (yield* intake.snapshot()).pending[0]!;
+        yield* admissions.resolve({
+          ...held,
+          decision: "approve",
+          principal: { kind: "human-owner", subject: "owner" },
+        });
+        yield* intake.resumeApproved();
+        yield* TestClock.adjust("2 seconds");
+        expect(scans.interrupts).toBe(0);
+        expect((yield* awaitDispatched(held.id)).status).toBe("dispatched");
+        expect(calls).toBe(1);
+      }).pipe(Effect.provide(fixture(() => Effect.succeed(hold), interrupted)));
+      const stopped = scans.statements;
+      yield* TestClock.adjust("1 minute");
+      expect(scans.statements).toBe(stopped);
+    }),
 );

@@ -148,6 +148,14 @@
     {
       "from": "apps/mobile/src/persistence/mobile-preferences.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/home/HomeScreen.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.ts"
     }
   ]
 }

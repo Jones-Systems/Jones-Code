@@ -1,4 +1,5 @@
-import type { OrchestrationV2ThreadProjection, CommandId } from "@t3tools/contracts";
+import type { CommandId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import { ThreadTitleAssessment, type ThreadTitleCommitContext } from "./commitContext.ts";
 import { decideTitle, type TitleCommand } from "./policy.ts";

@@ -1,8 +1,6 @@
-import {
-  AuthOrchestrationReadScope,
-  EnvironmentInternalError,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentInternalError } from "@t3tools/contracts/environmentHttp";
 import * as Schema from "effect/Schema";
 import {
   JonesOperationNotSentError,
@@ -85,14 +83,16 @@ export function connectionExecutorHost(
         : authority.wait(() => chooseRecoveryPolicy(input), null),
   };
 }
-export async function readUnresolvedJonesExecution(environmentId: EnvironmentId) {
+/** Resolves false when some outstanding request got no exact answer. */
+export async function readUnresolvedJonesExecution(environmentId: EnvironmentId): Promise<boolean> {
   await webJonesJournal.load();
+  let answered = true;
   const native = webJonesJournal
     .getSnapshot()
     .duties.find((d) => d.environmentId === environmentId && d.kind === "native");
   if (native?.native !== undefined) {
     const result = await requestInstallPlan({ type: "read", commandId: native.native.commandId });
-    await reconcileNativeJonesDuty(result);
+    answered = await reconcileNativeJonesDuty(result);
   }
   const canRead = () =>
     readEnvironmentScopeAccess(environmentId, AuthOrchestrationReadScope).status === "granted";
@@ -124,18 +124,25 @@ export async function readUnresolvedJonesExecution(environmentId: EnvironmentId)
       if (!canRead()) return "stop";
       if (exact.receipt?.operationId === exact.operationId)
         await reconcileJonesExecution(environmentId, exact.receipt, { ledgerRead: true });
+      else answered = false;
     }
     return "read";
   };
 
   const operationIds = pendingJonesOperationIds(environmentId);
-  for (let offset = 0; offset < operationIds.length && canRead(); offset += 32) {
+  for (let offset = 0; offset < operationIds.length; offset += 32) {
     const batch = operationIds.slice(offset, offset + 32);
     const result = await readBatch(batch);
-    if (result === "stop") return;
-    if (result === "split" && batch.length > 1) {
-      // One unreadable ledger entry can fail the entire batch. Read each ID independently.
-      for (const id of batch) if ((await readBatch([id])) === "stop") return;
-    }
+    if (result === "stop") return false;
+    if (result === "read") continue;
+    if (batch.length === 1) answered = false;
+    // One unreadable ledger entry can fail the entire batch. Read each ID independently.
+    else
+      for (const id of batch) {
+        const single = await readBatch([id]);
+        if (single === "stop") return false;
+        if (single === "split") answered = false;
+      }
   }
+  return answered;
 }

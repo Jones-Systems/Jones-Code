@@ -1,6 +1,7 @@
 import { unusedAuthorization } from "./jones/connection/unusedAuthorization.ts";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, VoiceReviewNotConfiguredError } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { VoiceReviewNotConfiguredError } from "@t3tools/contracts/voiceReview";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { RelayConnectionTarget, type PreparedConnection } from "./connection/model.ts";

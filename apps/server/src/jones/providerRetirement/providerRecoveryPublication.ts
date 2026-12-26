@@ -1,21 +1,19 @@
+import type { EventId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  OrchestrationV2ProviderThread,
   RequestedRuntimeIdentity,
   ObservedRuntimeIdentity,
   ProviderRuntimeBinding,
-  type EventId,
-  type ProviderInstanceId,
-  type ProviderSessionId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   ProviderRuntimeBindingError,
   runtimeBinding,
   unobservedRuntimeIdentity,
   type CapturedRuntimeBindingPublication,
-  type ProviderAdapterV2Event,
-  type ProviderAdapterV2Error,
-  type ProviderAdapterV2SessionRuntime,
+  type ProviderAdapterEvent,
+  type ProviderAdapterError,
+  type ProviderAdapterSessionRuntime,
   type RuntimeBindingPublicationInput,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Origin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
@@ -37,6 +35,31 @@ export interface PublicationReservation {
   readonly invalidated: Set<string>;
 }
 
+/**
+ * The provider threads a launch for `threadId` can bind or replace, with their current generation.
+ * A thread's records also reach its subagents' provider threads. Those belong to the child's app
+ * thread, and EventSink refuses to bind a row across app threads, so a child closing its own
+ * session must not look like a changed predecessor here.
+ */
+export const launchPredecessors = (
+  rows: ReadonlyArray<OrchestrationV2ProviderThread>,
+  launch: {
+    readonly threadId: ThreadId;
+    readonly instanceId: ProviderInstanceId;
+    readonly driver: ProviderAdapterSessionRuntime["driver"];
+  },
+): Map<string, string | null> =>
+  new Map(
+    rows
+      .filter(
+        (row) =>
+          row.appThreadId === launch.threadId &&
+          row.providerInstanceId === launch.instanceId &&
+          row.driver === launch.driver,
+      )
+      .map((row) => [String(row.id), row.runtimeIdentity?.runtimeGeneration ?? null]),
+  );
+
 const publicationKey = Schema.encodeSync(
   Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])),
 );
@@ -52,15 +75,15 @@ const sameObserved = (left: ObservedRuntimeIdentity | undefined, right: Observed
   left !== undefined && equivalentObserved(left, right);
 
 export function makeProviderRecoveryPublication(ports: {
-  readonly driver: ProviderAdapterV2SessionRuntime["driver"];
+  readonly driver: ProviderAdapterSessionRuntime["driver"];
   readonly instanceId: ProviderInstanceId;
   readonly providerSessionId: ProviderSessionId;
   readonly reservations: Map<string, PublicationReservation>;
-  readonly allocate: (threadId: ThreadId) => Effect.Effect<EventId, ProviderAdapterV2Error>;
+  readonly allocate: (threadId: ThreadId) => Effect.Effect<EventId, ProviderAdapterError>;
   readonly readThread: (
     threadId: ThreadId,
     id: string,
-  ) => Effect.Effect<OrchestrationV2ProviderThread | undefined, ProviderAdapterV2Error>;
+  ) => Effect.Effect<OrchestrationV2ProviderThread | undefined, ProviderAdapterError>;
   readonly events: Pick<Store.EventStoreV2Shape, "read">;
   readonly sink: Pick<Sink.EventSinkV2Shape, "write">;
   readonly ingestor: Pick<Ingestor.ProviderEventIngestorV2Shape, "ingestNormalized">;
@@ -73,11 +96,11 @@ export function makeProviderRecoveryPublication(ports: {
       readonly binding: ProviderRuntimeBinding;
       readonly input: RuntimeBindingPublicationInput;
     },
-  ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  ) => Effect.Effect<void, ProviderAdapterError>;
   readonly bindGuard: (
     binding: ProviderRuntimeBinding,
     input: RuntimeBindingPublicationInput,
-  ) => Effect.Effect<void, ProviderAdapterV2Error>;
+  ) => Effect.Effect<void, ProviderAdapterError>;
 }) {
   const retained = new Map<
     string,
@@ -156,7 +179,7 @@ export function makeProviderRecoveryPublication(ports: {
         occurredAt: yield* DateTime.now,
         payload: boundaryThread,
       };
-      const observedEvent: ProviderAdapterV2Event = {
+      const observedEvent: ProviderAdapterEvent = {
         type: "runtime_identity.observed",
         driver: ports.driver,
         binding,

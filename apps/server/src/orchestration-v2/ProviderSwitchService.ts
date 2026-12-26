@@ -10,14 +10,12 @@ import {
   executionProjection,
   executionWorkspace,
 } from "../jones/threadConfiguration/executionSelection.ts";
+import { ProviderSessionId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  ModelSelection,
   OrchestrationV2ThreadProjection,
-  ProviderSessionId,
   type OrchestrationV2ProviderThread,
-  ProviderThreadId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

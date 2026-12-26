@@ -1,9 +1,10 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { JonesMigrationSeconds } from "@t3tools/contracts/jones/installPlan";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { Command, Flag } from "effect/cli";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
 
 import { projectLocationFlags } from "../../cli/config.ts";
 import { controlMigrationTrial, TrialDigest } from "./migrationTrialClient.ts";

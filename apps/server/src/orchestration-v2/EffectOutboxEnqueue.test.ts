@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -75,7 +75,10 @@ it.effect.each(["leaf", "service"] as const)(
         effectId: "effect:native",
         stage: "cleanup" as const,
       };
-      const wake = yield* outbox.awaitAvailable.pipe(Effect.forkChild);
+      // Upstream wakes per lane; any lane's wake would show a notification.
+      const wake = yield* Effect.raceAll(
+        EffectOutbox.EFFECT_LANES.map((lane) => outbox.awaitAvailable(lane)),
+      ).pipe(Effect.forkChild);
       yield* Effect.yieldNow;
       yield* enqueueWith(path, [
         pending("first"),

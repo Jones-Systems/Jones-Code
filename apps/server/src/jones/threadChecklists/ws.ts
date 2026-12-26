@@ -1,7 +1,7 @@
 import {
-  THREAD_CHECKLIST_RPC_METHODS,
   type ThreadChecklistAddItemInput,
   type ThreadChecklistClearInput,
+  type ThreadChecklistCreateInput,
   ThreadChecklistError,
   type ThreadChecklistGetInput,
   type ThreadChecklistRemoveItemInput,
@@ -9,7 +9,8 @@ import {
   type ThreadChecklistSetTitleInput,
   type ThreadChecklistUpdateItemInput,
   type ThreadChecklistUpsertInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/threadChecklist";
+import { THREAD_CHECKLIST_RPC_METHODS } from "@t3tools/contracts/jones/threadChecklistRpc";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -27,10 +28,11 @@ export const threadChecklistRpcHandlers = Effect.fn("threadChecklistRpcHandlers"
     [THREAD_CHECKLIST_RPC_METHODS.get]: (input: ThreadChecklistGetInput) =>
       service === undefined
         ? unavailable
-        : service.get(input.threadId).pipe(
-            Effect.map((checklist) => ({
+        : service.list(input.threadId).pipe(
+            Effect.map((checklists) => ({
               threadId: input.threadId,
-              checklist,
+              checklist: checklists[0] ?? null,
+              checklists,
             })),
           ),
     [THREAD_CHECKLIST_RPC_METHODS.subscribe]: (input: ThreadChecklistGetInput) =>
@@ -48,6 +50,8 @@ export const threadChecklistRpcHandlers = Effect.fn("threadChecklistRpcHandlers"
     [THREAD_CHECKLIST_RPC_METHODS.setTitle]: (input: ThreadChecklistSetTitleInput) =>
       service?.setTitle(input) ?? unavailable,
     [THREAD_CHECKLIST_RPC_METHODS.clear]: (input: ThreadChecklistClearInput) =>
-      service?.clear(input.threadId) ?? unavailable,
+      service?.clear(input.threadId, input.checklistId) ?? unavailable,
+    [THREAD_CHECKLIST_RPC_METHODS.create]: (input: ThreadChecklistCreateInput) =>
+      service?.create(input) ?? unavailable,
   };
 });

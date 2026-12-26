@@ -42,6 +42,12 @@ server starts: production and explicitly configured homes use
 `<worktree>/.t3/userdata/logs/server.trace.ndjson`, and an implicit dev run outside a linked
 worktree uses `~/.t3/dev/logs/server.trace.ndjson`.
 
+The main trace can rotate within minutes on a busy server, so two smaller logs beside it, in the
+same format, last longer. `failed-spans.ndjson` keeps every span that ended in failure (20 MB in
+total), and `slow-spans.ndjson` keeps every span of one second or longer (8 MiB in total). Look in
+the failed-span log first for a thread that did not start. **Settings → Diagnostics** includes its
+failures. `t3 trace summary` does not, unless `T3CODE_TRACE_FILE` names that file.
+
 Important fields common to both record types:
 
 - `type`: `effect-span` or `otlp-span`
@@ -243,7 +249,7 @@ T3 Code. The installed Jones build's `t3 triage` playbook targets Jones source a
 keeps server and client build attribution separate, and requires explicit permission
 for bounded private-state inspection and diagnostic uploads. Start with bounded local
 trace summaries and this guide; see
-[`triagePrompt.ts`](../../apps/server/src/cli/triagePrompt.ts).
+[`triagePrompt.ts`](../../apps/server/src/triage/triagePrompt.ts).
 
 ### Option 1: Local Traces Only
 
@@ -553,6 +559,8 @@ Use traces when the question is:
    described in [Separate lifetimes from request latency](#separate-lifetimes-from-request-latency).
 2. Check child spans for sqlite, git, provider, or terminal work.
 3. Look at the matching duration metrics to see whether the slowness is systemic.
+4. If the server looks healthy, run `t3 app profile` to see what keeps the desktop app's window busy.
+   See [Renderer CPU profile](./jones-performance-diagnostics.md#renderer-cpu-profile-of-the-running-app).
 
 ### "Are git hooks causing latency?"
 
@@ -846,7 +854,9 @@ without selecting another gateway. Requests use the selected environment's
 existing HTTP authorization; the client does not receive collector URLs or
 tokens or substitute its own machine's resources. Header remounts and tab visibility
 changes retain the selected gateway's sample and ten-second polling cadence,
-while source samples still expire after thirty seconds.
+while presented client samples remain valid for ninety seconds across transient
+interruptions (and live collector samples remain validated at thirty seconds on
+the gateway).
 
 A shared parent collector can serve all mapped nodes. Each shared slot requires
 an explicit machine GUID from `/api/v3/nodes`; unmapped slots stay unavailable.
@@ -927,7 +937,60 @@ not a direct measurement of memory pressure. The breadcrumb receives its natural
 width first; complete badges fit into the remaining space in VPS, Test, Mini,
 Home order, with hidden badges removed from keyboard focus.
 
-Source timestamps older than 30 seconds become unavailable. The client expires
-presented values at 30 seconds even while another request is pending, polls every
-ten seconds while visible, clears samples when hidden or after failures, and
-releases timers and aborts its request on unmount.
+Live collector timestamps older than 30 seconds become unavailable on the gateway
+with an explicit diagnostic. The client keeps presented values for 90 seconds across
+transient wake or network interruptions, polls every ten seconds while visible,
+retries failed polls with bounded backoff (2s, 4s, 10s), hedges stalled gateway
+requests after 2 seconds, enforces a 12-second end-to-end client request deadline,
+refreshes immediately on focus/online/reconnect recovery, reports failed-refresh
+expiry as `upstream_unavailable`, and releases timers and aborts its request on
+unmount.
+
+## Host load hold
+
+The start broker holds new agents on an overloaded host. Its Info logs carry the
+load, the congestion evidence and the hold mode:
+
+- `host-start-admission.load-held` and `host-start-admission.load-resumed` mark
+  the start and end of an overload, in `enforce` and `record` mode.
+- `host-start-admission.load-would-hold` is written in `record` mode only, once
+  for each agent that started although `enforce` would have made it wait. `band`
+  says whether the host was `held`, `slow`, or `open` with recent starts whose
+  load had not shown yet.
+
+Load alone overstates demand, so below 250% a hold also needs congestion: CPU or
+disk pressure on Linux, busy CPUs on a Mac. Where the `hostdev.slice` cgroup
+exists, only that slice's own CPU pressure counts, so a CI burst on the same
+machine does not hold agents by itself. A null reading is missing evidence and
+counts as congestion, so a host without pressure data is judged by load alone.
+
+On a Mac, `memoryHeld` marks a hold for memory pressure at warning or critical.
+It ends once the pressure has been normal for 60 seconds. The level comes from
+the resource monitor; while that is not running it is null, and this hold cannot
+start.
+
+After a hold, waiting agents start one every 15 seconds, with a new reading each
+time. Nothing is sampled in the background. A reading is taken when an agent
+wants to start or someone looks at the hold, at most every five seconds, so
+quiet logs do not prove a quiet host.
+
+A held agent never starts because it waited long enough. If other work keeps the
+host above the resume line, new agents wait for as long as that lasts.
+
+## Mac laptop launch admission
+
+On a server identified as a Mac laptop, look for `launch-admission.laptop-shadow`
+in the server's Info logs. Settings and MCP reads of host admission can produce
+one observation every five seconds. No reader means no observations. The server
+uses the latest local pressure sample and the broker's trailing swap average.
+The pressure stream runs only while subscribed, and its first CPU reading needs
+a second sample to measure utilization.
+
+Count `wouldHold: true` among observations with a known result to see when
+the proposed policy would leave no room in an open worker batch. Both remaining
+counts allow for starts already used and existing holds. A null result means
+insufficient evidence, including a swap average rounded to the threshold.
+Report unknowns separately. These are snapshots of capacity. They cannot tell
+how many launches would actually have waited, and `activeStarts` counts
+in-flight starts only. No session count or limit is inferred. The comparison
+never changes admission or placement.

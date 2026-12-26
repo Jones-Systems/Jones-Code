@@ -1,3 +1,4 @@
+import * as NodeEvents from "node:events";
 import { assert, describe, it } from "@effect/vitest";
 import * as NetService from "@t3tools/shared/Net";
 import * as Deferred from "effect/Deferred";
@@ -10,7 +11,8 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DesktopShutdown from "../../app/DesktopShutdown.ts";
 import * as DeviceMedia from "./DesktopDeviceMediaTunnel.ts";
@@ -158,6 +160,24 @@ function fixture(options?: {
 }
 
 describe("desktop device media tunnel", () => {
+  it.effect("keeps the tunnel on same-page navigation and releases it on a new page", () => {
+    const f = fixture();
+    return Effect.gen(function* () {
+      const renderer = Object.assign(new NodeEvents.EventEmitter(), { isDestroyed: () => false });
+      const lifetime = DeviceMedia.rendererLifetime(renderer);
+      const tunnels = yield* DeviceMedia.DesktopDeviceMediaTunnel;
+      yield* tunnels.open(input, 7, lifetime);
+      renderer.emit("did-start-navigation", {}, "t3code://app/", true, true);
+      renderer.emit("did-start-navigation", {}, "about:blank", false, false);
+      assert.isFalse(lifetime.isDisposed());
+
+      renderer.emit("did-start-navigation", {}, "t3code://app/", false, true);
+      yield* Deferred.await(f.cleanupReceipts.get("/tmp/t3-device-media-test-1")!);
+      assert.equal(f.masters[0]!.killed(), 1);
+      assert.equal(renderer.listenerCount("did-start-navigation"), 0);
+    }).pipe(Effect.provide(f.layer), Effect.scoped);
+  });
+
   it.effect(
     "starts only a dedicated authenticated gateway forward without provisioning an environment",
     () => {

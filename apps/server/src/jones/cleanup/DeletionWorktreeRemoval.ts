@@ -3,7 +3,7 @@ import * as RetirementGate from "../workspaceRetirement/RemovalGate.ts";
 import { RetirementError } from "../workspaceRetirement/Receipts.ts";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import type { GitCommandError } from "@t3tools/contracts";
+import type { GitCommandError } from "@t3tools/contracts/git";
 
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
@@ -62,6 +62,19 @@ export interface DeletionWorktreeRemovalObservationV1 {
   readonly after: DeletionWorktreeReadbackV1;
   readonly observedAt: string;
 }
+
+/** Whether a folder is at the target's path and Git still lists it there on the target's branch. */
+export const stillHoldsWorktree = (
+  { registration, filesystem }: DeletionWorktreeReadbackV1,
+  target: DeletionWorktreeRemovalTargetV1,
+): boolean =>
+  filesystem.status === "present" &&
+  registration.status === "complete" &&
+  registration.entries.some(
+    ({ path, branch }) =>
+      path === target.path &&
+      branch === (target.branch === null ? null : `refs/heads/${target.branch}`),
+  );
 
 export class DeletionWorktreeRemovalPreconditionError extends Schema.TaggedError<DeletionWorktreeRemovalPreconditionError>()(
   "DeletionWorktreeRemovalPreconditionError",

@@ -1,10 +1,13 @@
 import {
-  AccountRoutingControlError,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  AuthProvidersManageScope,
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  AccountRoutingControlError,
   type AutoRoutingFamily,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/accountRouting";
 import * as Schema from "effect/Schema";
 import { readEnvironment, type EnvironmentPresentation } from "../../state/environments";
 import { readEnvironmentScope } from "../../state/session";
@@ -72,6 +75,12 @@ export async function writeRoutingTarget(input: {
   let writeIssued = false;
   try {
     const local = target.id === origin.id;
+    if (action.type === "attest" || action.type === "revokeAttestation") {
+      if (!local || !readEnvironmentScope(target.id, AuthProvidersManageScope))
+        return { ...target, state: "readOnly" };
+      if (action.type === "attest" && !target.context)
+        return { ...target, state: "missingContext" };
+    }
     const expectedRevision = local
       ? originRevision
       : (await accountRoutingSettingsApi.get(target.id, family)).revision;
@@ -113,7 +122,9 @@ export async function writeRoutingTarget(input: {
             expectedRevision,
             action: resolvedAction,
             ...(target.context !== undefined &&
-            (isBurnAction(resolvedAction) || resolvedAction.type === "exclude")
+            (isBurnAction(resolvedAction) ||
+              resolvedAction.type === "exclude" ||
+              resolvedAction.type === "attest")
               ? { context: target.context }
               : {}),
           });

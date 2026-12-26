@@ -1,6 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Digest from "effect/crypto/Digest";
@@ -13,7 +15,6 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as Schema from "effect/Schema";
 import { legacyCapabilities } from "../remoteAdmissionOrigin/capabilities.testkit.ts";
-import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
 import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
@@ -348,7 +349,17 @@ it.effect("a keyed linked launch retried under a new credential is not transmitt
   );
 });
 
-it.effect.each(["success", "refusal", "failed commit"] as const)(
+const inlineLaunchOutcomes = [
+  "success",
+  "refusal",
+  "model_unavailable",
+  "provider_unavailable",
+  "runtime_mode_escalation_denied",
+  "interaction_mode_escalation_denied",
+  "failed commit",
+] as const;
+
+it.effect.each(inlineLaunchOutcomes)(
   "real SQLite retains the original launch across a restart after %s",
   (outcome) =>
     Effect.gen(function* () {
@@ -362,11 +373,18 @@ it.effect.each(["success", "refusal", "failed commit"] as const)(
         bindingDigest: "a".repeat(64),
         status: "denied" as const,
       };
-      const refused = new OrchestratorMcpFailure({
-        code: "remote_admission_denied",
-        message: "Admission refused",
-        remoteAdmission: admission,
-      });
+      const refused =
+        outcome === "success" || outcome === "failed commit"
+          ? undefined
+          : new OrchestratorMcpFailure(
+              outcome === "refusal"
+                ? {
+                    code: "remote_admission_denied",
+                    message: "Admission refused",
+                    remoteAdmission: admission,
+                  }
+                : { code: outcome, message: "The peer refused the launch." },
+            );
       const localOriginLink = {
         linkId: "tl1:" + "b".repeat(64),
         state: "recorded" as const,
@@ -410,7 +428,7 @@ it.effect.each(["success", "refusal", "failed commit"] as const)(
                   remoteAdmissionObservationVersion: REMOTE_ADMISSION_OBSERVATION_VERSION,
                 },
               }).pipe(Effect.orDie);
-            if (outcome === "refusal") return Effect.fail(refused);
+            if (refused !== undefined) return Effect.fail(refused);
             return decode({
               ...launchResult,
               originLink: { ...localOriginLink, reverse: "recorded" },
@@ -462,9 +480,7 @@ it.effect.each(["success", "refusal", "failed commit"] as const)(
           } else {
             expect(result._tag).toBe("Failure");
             if (result._tag === "Failure")
-              expect(result.failure.code).toBe(
-                outcome === "refusal" ? refused.code : "orchestration_error",
-              );
+              expect(result.failure.code).toBe(refused?.code ?? "orchestration_error");
           }
           expect(row?.state).toBe(outcome === "failed commit" ? "intent" : "released");
         }).pipe(Effect.provide(layer())),
@@ -485,7 +501,12 @@ it.effect.each(["success", "refusal", "failed commit"] as const)(
             expect(replay._tag).toBe("Failure");
             if (replay._tag === "Failure")
               expect(replay.failure).toMatchObject(
-                outcome === "refusal" ? refused : { code: "request_conflict" },
+                refused === undefined
+                  ? { code: "request_conflict" }
+                  : {
+                      ...refused,
+                      code: outcome === "refusal" ? refused.code : "invalid_request",
+                    },
               );
           }
           const conflict = yield* launch("rotated", "Changed").pipe(Effect.flip);
@@ -495,7 +516,7 @@ it.effect.each(["success", "refusal", "failed commit"] as const)(
         }).pipe(Effect.provide(layer())),
       );
       expect(calls).toEqual(["orchestrator_capabilities", "t3_thread_launch"]);
-      expect(originLinks).toBe(outcome === "refusal" ? 0 : 1);
+      expect(originLinks).toBe(refused === undefined ? 1 : 0);
     }).pipe(Effect.provide(NodeServices.layer)),
 );
 

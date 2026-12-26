@@ -1,11 +1,11 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { createMemoryHistory, createRootRoute, createRouter } from "@tanstack/react-router";
-import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts";
-import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
+import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import type {
   ThreadMonitorNativeState,
   ThreadMonitorPublisherFrame,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
+import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import { expect, it, vi } from "vite-plus/test";
 import { act, render, stubGlobal } from "../../../test/render";
 import { AppRoot } from "../../AppRoot";
@@ -92,7 +92,6 @@ it("starts the real retained controllers once at AppRoot and releases their nati
   const fleetUpdates = vi.fn(async () => ({ schema: 1, enrollments: [], campaigns: [] }));
   const publish = vi.fn(async (_frame: ThreadMonitorPublisherFrame) => {});
   const setEnabled = vi.fn(async (enabled: boolean) => ({ ...native, enabled }));
-  const setTicketProviderReady = vi.fn(async () => {});
   using _bridge = stubGlobal("desktopBridge", {
     getUpdateState: async () => desktop,
     onUpdateState: () => subscribe("install-update"),
@@ -107,24 +106,6 @@ it("starts the real retained controllers once at AppRoot and releases their nati
       onState: () => subscribe("monitor-state"),
       invalidateEnvironment: async () => {},
       setEnabled,
-    },
-    previewCompanion: {
-      getState: async () => ({
-        config: {
-          enabled: false,
-          environmentId: null,
-          hostId: "fixture",
-          label: "Fixture",
-          browserOnly: true,
-        },
-        status: "awaiting_ticket",
-        assignments: [],
-        connectionGeneration: null,
-      }),
-      onState: () => subscribe("companion-state"),
-      onTicketRequest: () => subscribe("companion-ticket"),
-      onNotice: () => subscribe("companion-notice"),
-      setTicketProviderReady,
     },
   } as unknown as DesktopBridge);
   const router = createRouter({
@@ -142,18 +123,9 @@ it("starts the real retained controllers once at AppRoot and releases their nati
     });
     expect(fleetUpdates).toHaveBeenCalledWith({ action: "read" });
     expect(publish).toHaveBeenCalledWith(expect.objectContaining({ type: "reset" }));
-    expect(setTicketProviderReady).toHaveBeenCalledWith(true);
   });
   expect([...listeners]).toEqual(
-    expect.arrayContaining([
-      "install-update",
-      "install-plan",
-      "monitor-intent",
-      "monitor-state",
-      "companion-state",
-      "companion-ticket",
-      "companion-notice",
-    ]),
+    expect.arrayContaining(["install-update", "install-plan", "monitor-intent", "monitor-state"]),
   );
   expect(screen.container.querySelectorAll("[data-thread-monitor-toggle]")).toHaveLength(1);
   expect(
@@ -167,6 +139,4 @@ it("starts the real retained controllers once at AppRoot and releases their nati
   expect(listeners.size).toBe(0);
   expect(stops.has("install-plan")).toBe(true);
   expect(stops.has("monitor-intent")).toBe(true);
-  expect(stops.has("companion-ticket")).toBe(true);
-  expect(setTicketProviderReady).toHaveBeenLastCalledWith(false);
 });

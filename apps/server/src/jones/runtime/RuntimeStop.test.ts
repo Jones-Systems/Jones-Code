@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as RestartPreparation from "../orchestration/RestartPreparation.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -9,17 +9,16 @@ import {
   RunId,
   MessageId,
   ProjectId,
-  ProviderInstanceId,
-  ProviderDriverKind,
   ProviderSessionId,
   ProviderThreadId,
   EventId,
   AuthSessionId,
-  EnvironmentAuthenticatedPrincipal,
-  type StopCurrentThreadRuntimeInput,
-  type ProviderRuntimeBinding,
-  type OrchestrationV2ProviderThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmentHttp";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { StopCurrentThreadRuntimeInput } from "@t3tools/contracts/jones/runtimeStop";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
@@ -33,8 +32,8 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   ProviderAdapterCloseSessionError,
   runtimeBinding,
-  type ProviderAdapterV2Event,
-  type ProviderAdapterV2Shape,
+  type ProviderAdapterEvent,
+  type ProviderAdapterShape,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -49,7 +48,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderSessions from "../../orchestration-v2/ProviderSessionManager.ts";
-import * as ProviderReplay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplay from "../../../testkit/ProviderReplayHarness.ts";
 import { makeQueueHoldStore } from "../orchestration/QueueHoldStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as RecoveryStartDenial from "../provider/RecoveryStartDenial.ts";
@@ -201,7 +200,7 @@ const fixture = Effect.fnUntraced(function* (retained = false) {
           status: "ready",
           cwd: "/synthetic/runtime-stop",
           model: null,
-          capabilities: CodexProviderCapabilitiesV2,
+          capabilities: CodexProviderCapabilities,
           createdAt: now,
           updatedAt: now,
           lastError: null,
@@ -374,13 +373,13 @@ it.effect.each(startCases)(
       const executedStarts: string[] = [];
       const enteredExecutor = yield* Deferred.make<void>();
       const capabilities = {
-        ...CodexProviderCapabilitiesV2,
+        ...CodexProviderCapabilities,
         sessions: {
-          ...CodexProviderCapabilitiesV2.sessions,
+          ...CodexProviderCapabilities.sessions,
           supportsMultipleProviderThreadsPerSession: false,
         },
       };
-      const adapter: ProviderAdapterV2Shape = {
+      const adapter: ProviderAdapterShape = {
         instanceId,
         driver,
         getCapabilities: () => Effect.succeed(capabilities),
@@ -388,7 +387,7 @@ it.effect.each(startCases)(
         openSession: (input) =>
           Effect.gen(function* () {
             const now = yield* DateTime.now;
-            const events = yield* Queue.unbounded<ProviderAdapterV2Event>();
+            const events = yield* Queue.unbounded<ProviderAdapterEvent>();
             const providerSession = {
               id: input.providerSessionId,
               driver,

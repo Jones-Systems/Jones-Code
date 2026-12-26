@@ -1,23 +1,27 @@
 import {
   CommandId,
   EnvironmentId,
-  ModelSelection,
   NodeId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2ServerCommand,
-  type OrchestrationV2Subagent,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RemoteAdmissionDigest,
-  RemoteAdmissionStatus,
   RunId,
-  RuntimeMode,
-  ProviderInteractionMode,
-  LinkedRequestContext,
-  OrchestratorMcpThreadSendResult,
   ThreadId,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  RemoteAdmissionDigest,
+  RemoteAdmissionStatus,
+  LinkedRequestContext,
+} from "@t3tools/contracts/jones/remoteAdmission";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2ServerCommand,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendResult,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { RuntimeMode, ProviderInteractionMode } from "@t3tools/contracts/providerPolicy";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -147,8 +151,12 @@ export const make = Effect.gen(function* () {
     "orchestration_v2_projection_subagents",
   );
   const runtimeStop = makeRuntimeStopMethods(sql);
+  // Standalone reads can use the WAL reader. Inside prepare or a caller's
+  // reservation transaction the SQL client keeps the existing connection.
   const read = (commandId: CommandId) =>
-    sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE command_id = ${commandId}`;
+    sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE command_id = ${commandId}`.pipe(
+      NodeSqliteClient.readOnly,
+    );
   const find = Effect.fn("RemoteDelegationIntentStore.find")(function* (
     commandId: CommandId,
     request: unknown,
@@ -175,7 +183,10 @@ export const make = Effect.gen(function* () {
       WHERE json_extract(envelope_json, '$.kind') IS NULL
         AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
         AND json_extract(envelope_json, '$.launch.clientRequestId') = ${launchKey}
-      ORDER BY created_at, command_id LIMIT 1`.pipe(Effect.mapError(storageFailure)))[0];
+      ORDER BY created_at, command_id LIMIT 1`.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.mapError(storageFailure),
+    ))[0];
     if (row === undefined) return undefined;
     return yield* find(row.command_id, request);
   });
@@ -248,7 +259,8 @@ export const make = Effect.gen(function* () {
     prepare,
     byTask: (taskId: NodeId) =>
       sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE task_id = ${taskId}
-        AND json_extract(envelope_json, '$.kind') IS NULL`.pipe(
+        AND json_extract(envelope_json, '$.kind') IS NULL LIMIT 1`.pipe(
+        NodeSqliteClient.readOnly,
         Effect.flatMap((rows) =>
           Effect.try({
             try: () => (rows[0] === undefined ? undefined : decode(rows[0])),
@@ -314,6 +326,7 @@ export const make = Effect.gen(function* () {
     // untouched, and is reported; reads of that exact row still fail as storage errors.
     pending:
       sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE status = 'pending' AND json_extract(envelope_json, '$.kind') IS NULL ORDER BY created_at, command_id`.pipe(
+        NodeSqliteClient.readOnly,
         Effect.mapError(storageFailure),
         Effect.flatMap((rows) =>
           Effect.forEach(rows, (row) =>
@@ -451,6 +464,12 @@ const followUpRow = (row: Row): FollowUpIntent => {
   };
 };
 
+const decodeFirstFollowUp = (rows: ReadonlyArray<Row>) =>
+  Effect.try({
+    try: () => (rows[0] === undefined ? undefined : followUpRow(rows[0])),
+    catch: storageFailure,
+  });
+
 // A destination is part of the immutable request, never part of the caller's
 // key namespace. Older envelopes used the credential-scoped key on the wire.
 export const findFollowUpOwner = (
@@ -468,6 +487,7 @@ export const findFollowUpOwner = (
       AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
       AND json_extract(envelope_json, '$.send.arguments.clientRequestId') IN (${forwardedKey}, ${legacyKey})
     ORDER BY created_at, command_id LIMIT 1`.pipe(
+    NodeSqliteClient.readOnly,
     Effect.map((rows) => rows[0]),
     Effect.mapError(storageFailure),
   );
@@ -477,17 +497,14 @@ export const makeFollowUps = Effect.gen(function* () {
   const get = (commandId: CommandId) =>
     sql<Row>`SELECT * FROM jones_remote_delegation_intents
     WHERE command_id = ${commandId} AND json_extract(envelope_json, '$.kind') = 'remote-followup/v1'`.pipe(
-      Effect.flatMap((rows) =>
-        Effect.try({
-          try: () => (rows[0] === undefined ? undefined : followUpRow(rows[0])),
-          catch: storageFailure,
-        }),
-      ),
+      NodeSqliteClient.readOnly,
+      Effect.flatMap(decodeFirstFollowUp),
       Effect.mapError(storageFailure),
     );
   const find = Effect.fn("FollowUpIntent.find")(function* (commandId: CommandId, request: unknown) {
     const rows =
       yield* sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE command_id = ${commandId}`.pipe(
+        NodeSqliteClient.readOnly,
         Effect.mapError(storageFailure),
       );
     if (rows[0] === undefined) return undefined;
@@ -525,6 +542,7 @@ export const makeFollowUps = Effect.gen(function* () {
     directSendRecorded: (environmentId: EnvironmentId, forwardedKey: string) =>
       sql`SELECT 1 FROM jones_direct_remote_child_sends
         WHERE environment_id = ${environmentId} AND forwarded_key = ${forwardedKey}`.pipe(
+        NodeSqliteClient.readOnly,
         Effect.map((rows) => rows.length > 0),
         Effect.mapError(storageFailure),
       ),
@@ -537,6 +555,7 @@ export const makeFollowUps = Effect.gen(function* () {
     isRecordedTask: (taskId: NodeId) =>
       sql`SELECT 1 FROM jones_remote_delegation_intents WHERE task_id = ${taskId}
         AND status = 'recorded' AND json_extract(envelope_json, '$.kind') = 'remote-followup/v1' LIMIT 1`.pipe(
+        NodeSqliteClient.readOnly,
         Effect.map((rows) => rows.length > 0),
         Effect.mapError(storageFailure),
       ),
@@ -547,12 +566,8 @@ export const makeFollowUps = Effect.gen(function* () {
         AND json_extract(envelope_json, '$.environmentId') = ${environmentId}
         AND json_extract(envelope_json, '$.send.arguments.threadId') = ${threadId}
         ORDER BY created_at, command_id LIMIT 1`.pipe(
-        Effect.flatMap((rows) =>
-          Effect.try({
-            try: () => (rows[0] === undefined ? undefined : followUpRow(rows[0])),
-            catch: storageFailure,
-          }),
-        ),
+        NodeSqliteClient.readOnly,
+        Effect.flatMap(decodeFirstFollowUp),
         Effect.mapError(storageFailure),
       ),
     prepare: Effect.fn("FollowUpIntent.prepare")(function* (
@@ -619,15 +634,15 @@ export const makeFollowUps = Effect.gen(function* () {
         Effect.mapError(storageFailure),
       ),
     byTask: (id: NodeId) =>
-      sql<{ command_id: CommandId }>`SELECT command_id FROM jones_remote_delegation_intents
-      WHERE task_id = ${id} AND json_extract(envelope_json, '$.kind') = 'remote-followup/v1'`.pipe(
-        Effect.flatMap((rows) =>
-          rows[0] === undefined ? Effect.undefined : get(rows[0].command_id),
-        ),
+      sql<Row>`SELECT * FROM jones_remote_delegation_intents
+      WHERE task_id = ${id} AND json_extract(envelope_json, '$.kind') = 'remote-followup/v1' LIMIT 1`.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.flatMap(decodeFirstFollowUp),
         Effect.mapError(storageFailure),
       ),
     pending: sql<Row>`SELECT * FROM jones_remote_delegation_intents WHERE status = 'pending'
       AND json_extract(envelope_json, '$.kind') = 'remote-followup/v1' ORDER BY created_at, command_id`.pipe(
+      NodeSqliteClient.readOnly,
       Effect.flatMap((rows) =>
         Effect.forEach(rows, (row) =>
           Effect.try({ try: () => followUpRow(row), catch: storageFailure }).pipe(

@@ -1,8 +1,9 @@
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { UploadChatImageAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   DESIGN_REQUEST_LIMITS,
   type DesignRequestLimits,
 } from "@t3tools/contracts/jones/designRequests";
-import { CommandId, MessageId, ThreadId, type UploadChatImageAttachment } from "@t3tools/contracts";
 
 import type { StartThreadTurnInput } from "../../operations/commands.ts";
 import {

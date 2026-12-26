@@ -1,4 +1,4 @@
-import { EnvironmentId, NonNegativeInt } from "@t3tools/contracts";
+import { EnvironmentId, NonNegativeInt } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
 
@@ -17,6 +17,7 @@ export const FleetPeerReadDefinition = Schema.Struct({
   workstreamId: P.PersonalWorkstreamId,
 });
 export const FleetPeerDefinition = Schema.Struct({
+  supportsDescriptions: Schema.optionalKey(Schema.Literal(true)),
   workstream: Schema.NullOr(P.PersonalWorkstream),
   lastRequestId: Schema.NullOr(P.PersonalWorkstreamId),
   lastOrdinal: Schema.NullOr(NonNegativeInt),

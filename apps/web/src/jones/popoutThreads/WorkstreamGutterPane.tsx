@@ -1,6 +1,7 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT } from "gt-react";
 import { PanelLeftIcon } from "lucide-react";
 import { useState } from "react";
@@ -26,6 +27,7 @@ import {
   usePopoutThreadController,
   type PopoutDropScope,
 } from "./PopoutThreadPane";
+import { useWorkstreamGutterTraversal } from "./gutterThreadTraversal";
 import { usePopoutSlot, usePopoutSlotStore } from "./popoutSlotStore";
 import {
   isSameThread,
@@ -33,7 +35,7 @@ import {
   type PopoutSlotName,
   type WorkstreamPopoutSlot,
 } from "./popoutSlots";
-import { usePopoutPaneDrop } from "./useThreadPaneDrop";
+import { usePopoutPaneDrop, type PopoutPaneDrop } from "./useThreadPaneDrop";
 import { useWorkstreamGutterFilter } from "./workstreamGutterFilter";
 import {
   buildWorkstreamGutterRoster,
@@ -65,7 +67,7 @@ export function WorkstreamGutterPane(props: {
   const { slot, entry, mainThreadRef } = props;
   const { workstreamId } = entry;
   const gt = useGT();
-  const drop = usePopoutPaneDrop(slot);
+  const paneDrop = usePopoutPaneDrop(slot);
   const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
   const selectThread = usePopoutSlotStore((state) => state.selectWorkstreamThread);
   const setSidebarOpen = usePopoutSlotStore((state) => state.setWorkstreamSidebarOpen);
@@ -93,6 +95,10 @@ export function WorkstreamGutterPane(props: {
           roster,
           loadedKeys: new Set(shells.map(personalThreadKey)),
         });
+  useWorkstreamGutterTraversal(slot, {
+    shown: activeThreadRef,
+    listed: roster.members.map((thread) => scopeThreadRef(thread.environmentId, thread.id)),
+  });
   // One thread has one composer, one draft and one read watermark: it stays out of this pane
   // while a desktop pop-out window, the main chat, or a mounted pop-out of the other gutter shows it.
   const poppedOutInWindow = useThreadPopout(activeThreadRef) !== undefined;
@@ -126,6 +132,15 @@ export function WorkstreamGutterPane(props: {
     setDrawerOpen(false);
   };
 
+  const drop: PopoutPaneDrop = {
+    ...paneDrop,
+    dropThread: (dropped) => {
+      // A member is shown inside its Workstream; taking the slot would close the Workstream.
+      const key = personalThreadKey({ environmentId: dropped.environmentId, id: dropped.threadId });
+      if (roster.memberKeys.has(key)) selectInSidebar(dropped);
+      else paneDrop.dropThread(dropped);
+    },
+  };
   const dropScope: PopoutDropScope =
     activeThreadRef === null
       ? { environmentId: WORKSTREAM_DROP_SCOPE, key: `workstream:${slot}:${workstreamId}` }

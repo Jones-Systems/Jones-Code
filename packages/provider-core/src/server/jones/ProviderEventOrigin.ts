@@ -1,16 +1,16 @@
 import type {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderRuntimeBinding,
   ProviderSessionId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeBinding } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import type { ProviderAdapterV2Event } from "../ProviderAdapter.ts";
+import type { ProviderAdapterEvent } from "../ProviderAdapter.ts";
 
 export class ProviderEventOriginStaleError extends Schema.TaggedError<ProviderEventOriginStaleError>()(
   "ProviderEventOriginStaleError",
@@ -78,10 +78,15 @@ export function makeProviderEventProducer(
   };
 }
 
-export const revalidateProviderEventOrigin = Effect.fn(
-  "ProviderEventOrigin.revalidateProviderEventOrigin",
-)(function* (
-  event: ProviderAdapterV2Event,
+// Each stream boundary rechecks the origin. Trace a rejected event before callers filter it out.
+const traceOriginFailure = Effect.catchCause((cause: Cause.Cause<ProviderEventOriginStaleError>) =>
+  Effect.failCause(cause).pipe(
+    Effect.withSpan("ProviderEventOrigin.revalidateProviderEventOrigin"),
+  ),
+);
+
+export const revalidateProviderEventOrigin = Effect.fnUntraced(function* (
+  event: ProviderAdapterEvent,
   runtime: {
     readonly driver: ProviderDriverKind;
     readonly instanceId: ProviderInstanceId;
@@ -131,7 +136,7 @@ export const revalidateProviderEventOrigin = Effect.fn(
     return yield* new ProviderEventOriginStaleError({});
   }
   yield* producer.revalidateCurrent;
-});
+}, traceOriginFailure);
 
 // oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof contract that its tests assert; migrating it is outside this upstream sync.
 export class ProviderEventOriginConflictError extends Error {

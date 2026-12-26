@@ -1,5 +1,5 @@
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { type ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { resolveStorage } from "./lib/storage";
@@ -600,6 +600,8 @@ interface TerminalUiStateStoreState {
   ) => void;
   setActiveTerminal: (threadRef: ScopedThreadRef, terminalId: string) => void;
   closeTerminal: (threadRef: ScopedThreadRef, terminalId: string) => void;
+  /** Puts back a terminal whose close failed, so what it runs does not go on out of sight. */
+  cancelTerminalClose: (threadRef: ScopedThreadRef, terminalId: string) => void;
   reconcileTerminalIds: (
     threadRef: ScopedThreadRef,
     serverIds: string[],
@@ -754,12 +756,47 @@ export const useTerminalUiStateStore = create<TerminalUiStateStoreState>()(
             terminalId,
             suppressed: true,
           }),
+        cancelTerminalClose: (threadRef, terminalId) =>
+          set((state) => {
+            const suppressedTerminalIdsByThreadKey = updateSuppressedTerminalId(
+              state.suppressedTerminalIdsByThreadKey,
+              threadRef,
+              terminalId,
+              false,
+            );
+            if (suppressedTerminalIdsByThreadKey === state.suppressedTerminalIdsByThreadKey) {
+              return state;
+            }
+            const observed = state.serverObservationsByThreadKey[terminalThreadKey(threadRef)];
+            return {
+              suppressedTerminalIdsByThreadKey,
+              terminalUiStateByThreadKey: observed?.ids.includes(terminalId)
+                ? updateTerminalUiStateByThreadKey(
+                    state.terminalUiStateByThreadKey,
+                    threadRef,
+                    (terminalState) =>
+                      reconcileThreadTerminalSessionIds(terminalState, [terminalId], []),
+                  )
+                : state.terminalUiStateByThreadKey,
+            };
+          }),
         reconcileTerminalIds: (threadRef, serverIds, snapshotId) => {
           if (threadRef.threadId.length === 0) return;
           const threadKey = terminalThreadKey(threadRef);
           const state = get();
           const previous = state.serverObservationsByThreadKey[threadKey];
-          const suppressedIds = new Set(state.suppressedTerminalIdsByThreadKey[threadKey]);
+          // Once the server drops a terminal closed here, its ID belongs to whoever opens it next.
+          let suppressedTerminalIdsByThreadKey = state.suppressedTerminalIdsByThreadKey;
+          for (const id of previous?.snapshotId === snapshotId ? (previous?.ids ?? []) : []) {
+            if (serverIds.includes(id)) continue;
+            suppressedTerminalIdsByThreadKey = updateSuppressedTerminalId(
+              suppressedTerminalIdsByThreadKey,
+              threadRef,
+              id,
+              false,
+            );
+          }
+          const suppressedIds = new Set(suppressedTerminalIdsByThreadKey[threadKey]);
           const terminalUiStateByThreadKey = updateTerminalUiStateByThreadKey(
             state.terminalUiStateByThreadKey,
             threadRef,
@@ -791,9 +828,14 @@ export const useTerminalUiStateStore = create<TerminalUiStateStoreState>()(
           }
           if (
             terminalUiStateByThreadKey !== state.terminalUiStateByThreadKey ||
+            suppressedTerminalIdsByThreadKey !== state.suppressedTerminalIdsByThreadKey ||
             serverObservationsByThreadKey !== state.serverObservationsByThreadKey
           ) {
-            set({ terminalUiStateByThreadKey, serverObservationsByThreadKey });
+            set({
+              terminalUiStateByThreadKey,
+              suppressedTerminalIdsByThreadKey,
+              serverObservationsByThreadKey,
+            });
           }
         },
         clearTerminalUiState: removeTerminalUiState,

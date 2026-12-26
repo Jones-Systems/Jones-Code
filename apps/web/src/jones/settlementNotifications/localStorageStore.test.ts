@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   createSettlementNotificationController,
   type SettlementEntry,
@@ -161,16 +161,103 @@ describe("settlement localStorage persistence", () => {
   it("does not evict pending entries or dismissal tombstones", async () => {
     const storage = new MemoryStorage();
     const store = createLocalStorageSettlementStore(() => storage, events);
-    const entries = Array.from({ length: 2100 }, (_, index) => entry(String(index)));
+    const pending = Array.from({ length: 2100 }, (_, index) => entry(`pending-${index}`));
+    const dismissed = Array.from({ length: 2100 }, (_, index) => entry(`dismissed-${index}`));
     await store.saveInbox(
       inbox(
-        entries,
-        entries.map((row) => row.id),
+        [...pending, ...dismissed],
+        dismissed.map((row) => row.id),
       ),
     );
     await store.saveInbox(inbox([]));
     const saved = JSON.parse((await store.loadInbox())!);
     expect(saved.entries).toHaveLength(2100);
     expect(saved.acknowledged).toHaveLength(2100);
+  });
+
+  it("keeps only the dismissal of a notice, including one saved by an earlier version", async () => {
+    const storage = new MemoryStorage();
+    const rich = { ...entry("a"), projectRemaining: ["Finish the separate slice"] };
+    const suffix = encodeURIComponent(rich.id);
+    storage.setItem(
+      `${SETTLEMENT_STORAGE_PREFIX}entry.${suffix}`,
+      JSON.stringify({ version: 1, entry: rich }),
+    );
+    storage.setItem(
+      `${SETTLEMENT_STORAGE_PREFIX}projectRemaining.${suffix}`,
+      JSON.stringify({ version: 1, id: rich.id, projectRemaining: rich.projectRemaining }),
+    );
+    storage.setItem(
+      `${SETTLEMENT_STORAGE_PREFIX}ack.${suffix}`,
+      JSON.stringify({ version: 1, id: rich.id }),
+    );
+    const open = () =>
+      createSettlementNotificationController({
+        store: createLocalStorageSettlementStore(() => storage, events),
+      });
+    const first = open();
+    await first.hydrate();
+    await first.flush();
+    // The controller still holds the dismissed notice, so a later save must not write it back.
+    first.dismiss([entry("b").id]);
+    await first.flush();
+    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+    expect(keys.sort()).toEqual([
+      `${SETTLEMENT_STORAGE_PREFIX}ack.${suffix}`,
+      `${SETTLEMENT_STORAGE_PREFIX}ack.${encodeURIComponent(entry("b").id)}`,
+    ]);
+    const reopened = open();
+    await reopened.hydrate();
+    expect(reopened.getSnapshot().visible).toEqual([]);
+  });
+
+  it("does not bring back an older notice when a newer one for its thread is dismissed", async () => {
+    const storage = new MemoryStorage();
+    const older = entry("a");
+    const newer = { ...older, id: "env:a:5", settledAtMs: 5 };
+    const store = createLocalStorageSettlementStore(() => storage, events);
+    await store.saveInbox(inbox([older]));
+    await store.saveInbox(inbox([older, newer], [newer.id]));
+    // A tab that has not seen the newer notice saves the older one again.
+    await createLocalStorageSettlementStore(() => storage, events).saveInbox(inbox([older]));
+    const reopened = createSettlementNotificationController({
+      store: createLocalStorageSettlementStore(() => storage, events),
+    });
+    await reopened.hydrate();
+    expect(reopened.getSnapshot().visible).toEqual([]);
+  });
+
+  it("parses baseline JSON once on steady-state advances while guarding against cross-tab sequence regressions", async () => {
+    const storage = new MemoryStorage();
+    const store = createLocalStorageSettlementStore(() => storage, events);
+    const otherTab = createLocalStorageSettlementStore(() => storage, events);
+    const envId = EnvironmentId.make("env");
+    const makeBaseline = (snapshotSequence: number, confirmedAtMs = 1_000) =>
+      JSON.stringify({ version: 1, snapshotSequence, confirmedAtMs, threads: {} });
+
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      await store.saveBaseline(envId, makeBaseline(1));
+      // First save against empty storage needs zero JSON.parse calls.
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // Identical payload short-circuits without parsing.
+      await store.saveBaseline(envId, makeBaseline(1));
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      // Second save warms the cache; subsequent steady-state advances parse only `next` (once).
+      await store.saveBaseline(envId, makeBaseline(2));
+      parseSpy.mockClear();
+      await store.saveBaseline(envId, makeBaseline(3));
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse((await store.loadBaseline(envId))!).snapshotSequence).toBe(3);
+
+      // Another tab advances storage; a stale write from `store` must still be rejected.
+      await otherTab.saveBaseline(envId, makeBaseline(5, 2_000));
+      await store.saveBaseline(envId, makeBaseline(4, 2_500));
+      expect(JSON.parse((await store.loadBaseline(envId))!).snapshotSequence).toBe(5);
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

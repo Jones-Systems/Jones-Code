@@ -1,22 +1,28 @@
 import * as HistoryMirrorSignals from "../jones/historyMirror/signals.ts";
 import { peerEnvironmentLinksTable } from "../jones/peerPersistence/table.ts";
+import * as PeerStatus from "../jones/peerTransport/PeerStatus.ts";
 import * as InFlight from "../jones/peerTransport/InFlight.ts";
+import { linkEnd } from "../jones/peerTransport/linkRenewal.ts";
 import {
   AuthMcpClientAccess,
   AuthMcpRegistrationError,
   AuthMcpTokenError,
-  EnvironmentHttpApi,
-  EnvironmentId,
-  type ExecutionEnvironmentCapabilities,
-  type ExecutionEnvironmentDescriptor,
-  managedCapabilityDenial,
   MCP_PEER_LINK_SOFTWARE_ID,
+} from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ExecutionEnvironmentCapabilities,
+  ExecutionEnvironmentDescriptor,
+} from "@t3tools/contracts/environment";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
+import {
   type PeerLink,
   type PeerLinkCreateInput,
-  PeerLinkError,
   type PeerLinkName,
   type PeerLinkSummary,
-} from "@t3tools/contracts";
+  PeerLinkError,
+} from "@t3tools/contracts/peerLink";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -29,6 +35,8 @@ import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import type * as Scope from "effect/Scope";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
@@ -62,8 +70,6 @@ const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
  */
 export const probeTimeout = (origin: string) =>
   isLocalLoopbackHost(new URL(origin).hostname) ? Duration.seconds(3) : Duration.seconds(10);
-/** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
-const LIST_PROBE_TIMEOUT = Duration.seconds(3);
 
 /** Node's TLS verification code in a failed request's cause chain, if any. */
 export const certificateErrorCode = (error: unknown) => {
@@ -129,6 +135,8 @@ export class PeerLinks extends Context.Service<
     readonly currentGeneration: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<Option.Option<string>, PeerLinkError>;
+    /** Local credential replacement and unlink, excluding routine reachability updates. */
+    readonly subscribeChanges?: Effect.Effect<Effect.Effect<EnvironmentId>, never, Scope.Scope>;
     readonly list: Effect.Effect<ReadonlyArray<PeerLinkSummary>, PeerLinkError>;
     /** The unexpired links' names, from what is stored, without asking any peer. */
     readonly names: Effect.Effect<ReadonlyArray<PeerLinkName>, PeerLinkError>;
@@ -281,6 +289,7 @@ const make = Effect.gen(function* () {
   // A managed policy capability limit turns links off here.
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   const enabled = Effect.succeed(disabled === undefined);
+  const changes = yield* PubSub.sliding<EnvironmentId>(32);
 
   /** A fresh name for one link's token; the row records it. */
   const newSecretName = random.randomBytes(16).pipe(
@@ -360,6 +369,10 @@ const make = Effect.gen(function* () {
     return Option.filter(found, ({ peer }) => peer.environmentId === environmentId);
   });
 
+  const status = yield* PeerStatus.make(answersAs, (environmentId) =>
+    signalMirror({ _tag: "reachable", environmentId }),
+  );
+
   const toLink = Effect.fn("PeerLinks.toLink")(function* (row: PeerLinkRow) {
     return {
       environmentId: EnvironmentId.make(row.environment_id),
@@ -369,7 +382,7 @@ const make = Effect.gen(function* () {
       linkedAt: DateTime.makeUnsafe(row.linked_at),
       // Its token predates link fencing, so the peer would not fence its work:
       // like an expired link, only a new pairing code brings it back.
-      expiresAt: DateTime.makeUnsafe(row.fenced === 1 ? row.expires_at : row.linked_at),
+      expiresAt: row.fenced === 1 ? linkEnd(row) : DateTime.makeUnsafe(row.linked_at),
       lastReachedAt: row.last_reached_at === null ? null : DateTime.makeUnsafe(row.last_reached_at),
       lastError: row.last_error,
     } satisfies PeerLink;
@@ -392,6 +405,7 @@ const make = Effect.gen(function* () {
     sql<{
       secret_name: string;
     }>`SELECT secret_name FROM ${sql(peerEnvironmentLinksTable)} WHERE environment_id = ${environmentId}`.pipe(
+      NodeSqliteClient.readOnly,
       Effect.catch(failStorage),
       Effect.map((rows) => Option.fromNullishOr(rows[0]?.secret_name)),
     );
@@ -676,10 +690,23 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.catch(failStorage));
       return previous;
     }).pipe(Effect.onError(() => secrets.remove(secretName).pipe(Effect.ignore)));
-    // Linking again replaces the old token. A racing link may leave its own
-    // behind; it is unused either way.
+    status.linked(linked.environmentId, secretName, now);
+    yield* PubSub.publish(changes, linked.environmentId);
+    // Linking again replaces the old token and ends its session there, as unlinking does.
+    // A racing link may leave its own behind; it is unused either way.
     if (Option.isSome(previous) && previous.value.secret_name !== secretName) {
+      status.forget(linked.environmentId, previous.value.secret_name);
+      const token = yield* secrets
+        .get(previous.value.secret_name)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
       yield* secrets.remove(previous.value.secret_name).pipe(Effect.ignore);
+      if (Option.isSome(token)) {
+        yield* revokeAtPeer(
+          peer.environmentId,
+          previous.value.urls_json,
+          new TextDecoder().decode(token.value),
+        );
+      }
     }
     return { link: linked, alreadyLinked: false };
   });
@@ -712,18 +739,11 @@ const make = Effect.gen(function* () {
     now: DateTime.Utc,
   ): Effect.fn.Return<PeerLinkSummary> {
     if (DateTime.isLessThanOrEqualTo(link.expiresAt, now)) return { ...link, status: "expired" };
-    // A race over no addresses never settles.
-    if (link.urls.length === 0) return { ...link, status: "unreachable" };
-    const answered = yield* Effect.raceAll(
-      link.urls.map((url) =>
-        answersAs(url, link.environmentId).pipe(Effect.flatMap(Effect.fromOption)),
-      ),
-    ).pipe(Effect.timeoutOption(LIST_PROBE_TIMEOUT), Effect.orElseSucceed(Option.none));
-    if (Option.isNone(answered)) return { ...link, status: "unreachable" };
-    return {
-      ...(yield* withLabel(link, generation, answered.value.peer.label)),
-      status: "reachable",
-    };
+    const label = yield* status.list(link, generation);
+    if (DateTime.isLessThanOrEqualTo(link.expiresAt, yield* DateTime.now))
+      return { ...link, status: "expired" };
+    if (Option.isNone(label)) return { ...link, status: "unreachable" };
+    return { ...(yield* withLabel(link, generation, label.value)), status: "reachable" };
   });
 
   const list: PeerLinks["Service"]["list"] = Effect.gen(function* () {
@@ -809,6 +829,8 @@ const make = Effect.gen(function* () {
           RETURNING secret_name, urls_json
         `.pipe(Effect.catch(failStorage));
         if (row === undefined) return undefined;
+        status.forget(environmentId, row.secret_name);
+        yield* PubSub.publish(changes, environmentId);
         // Unreadable only skips the revocation; the secret is still removed below.
         const token = yield* secrets
           .get(row.secret_name)
@@ -873,17 +895,8 @@ const make = Effect.gen(function* () {
           message: `The link to ${link.label} lost its credential. Link it again.`,
         });
       }
-      // The token goes only to an address that still answers as this peer,
-      // so one that now answers as another machine never receives it. The
-      // addresses race, so a silent one never delays one that answers.
-      const answered =
-        link.urls.length === 0
-          ? Option.none()
-          : yield* Effect.raceAll(
-              link.urls.map((url) =>
-                answersAs(url, environmentId).pipe(Effect.flatMap(Effect.fromOption)),
-              ),
-            ).pipe(Effect.option);
+      // A listing never authorizes sending a token. Recheck identity even on a known route.
+      const answered = yield* status.resolve(link, generation);
       if (Option.isNone(answered)) {
         return yield* new PeerLinkError({
           reason: "unreachable",
@@ -914,31 +927,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const recordOutcome: PeerLinks["Service"]["recordOutcome"] = (
-    environmentId,
-    generation,
-    outcome,
-  ) =>
-    DateTime.now.pipe(
-      Effect.flatMap((now) =>
-        outcome.error === null
-          ? sql`
-              UPDATE ${sql(peerEnvironmentLinksTable)}
-              SET last_reached_at = ${DateTime.formatIso(now)}, last_error = NULL
-              WHERE environment_id = ${environmentId} AND secret_name = ${generation}
-            `
-          : sql`
-              UPDATE ${sql(peerEnvironmentLinksTable)} SET last_error = ${outcome.error}
-              WHERE environment_id = ${environmentId} AND secret_name = ${generation}
-            `,
-      ),
-      Effect.asVoid,
-      Effect.tap(() =>
-        outcome.error === null ? signalMirror({ _tag: "reachable", environmentId }) : Effect.void,
-      ),
-      Effect.ignoreCause({ log: true }),
-    );
-
   const recordExpiry: PeerLinks["Service"]["recordExpiry"] = (
     environmentId,
     generation,
@@ -963,8 +951,9 @@ const make = Effect.gen(function* () {
     unlink,
     resolve,
     currentGeneration,
+    subscribeChanges: PubSub.subscribe(changes).pipe(Effect.map((sub) => PubSub.take(sub))),
     describe: describeUrl,
-    recordOutcome,
+    recordOutcome: status.recordOutcome,
     recordExpiry,
   });
 });

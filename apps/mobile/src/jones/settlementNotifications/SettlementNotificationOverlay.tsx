@@ -5,14 +5,15 @@ import {
   type PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useLinkTo } from "@react-navigation/native";
 import type {
   SettlementEntry,
   SettlementOriginResolver,
 } from "@t3tools/client-runtime/jones/settlement-notifications";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useGT } from "gt-react-native";

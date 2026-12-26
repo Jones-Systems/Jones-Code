@@ -7,10 +7,11 @@ import {
   SuperwhisperCancelRequestSchema,
   SuperwhisperCancelResultSchema,
   SuperwhisperDeliveryPayloadSchema,
+  SuperwhisperRecordingCheckSchema,
   SuperwhisperRootResolutionSchema,
   SuperwhisperSetRootOverrideRequestSchema,
   SuperwhisperStatusSchema,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -63,5 +64,11 @@ export const methods = [
     result: SuperwhisperRootResolutionSchema,
     handler: (input) =>
       Effect.flatMap(DesktopSuperwhisperService, (service) => service.setRootOverride(input)),
+  }),
+  DesktopIpc.makeIpcMethod({
+    channel: channels.detectRecording,
+    payload: Schema.Void,
+    result: SuperwhisperRecordingCheckSchema,
+    handler: () => Effect.flatMap(DesktopSuperwhisperService, (service) => service.detectRecording),
   }),
 ] as const;

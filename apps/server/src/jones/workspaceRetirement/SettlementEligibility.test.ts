@@ -1,7 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { CommandId, DEFAULT_SERVER_SETTINGS, ThreadId } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -43,6 +44,9 @@ it.effect.each([
   "failed-run-pending-capture",
   "rolled-back-run-running-capture",
   "completed-run-without-checkpoint",
+  "failed-run-then-cancelled-queue",
+  "completed-run-without-checkpoint-then-cancelled-queue",
+  "failed-run-then-cancelled-turn",
 ] as const)("default-unconfigured retirement qualification keeps the real %s protections", (mode) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -78,6 +82,11 @@ it.effect.each([
               : "completed";
           const now = DateTime.formatIso(DateTime.nowUnsafe());
           yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json) VALUES ('fixture-run',${threadId},1,'codex',${status},${now},${now},'{}')`;
+          // A queued message removed before its turn began, or a turn stopped after it did.
+          if (mode.includes("-then-cancelled-")) {
+            const payload = JSON.stringify({ startedAt: mode.endsWith("-queue") ? null : now });
+            yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id,thread_id,ordinal,provider,status,requested_at,completed_at,payload_json) VALUES ('cancelled-run',${threadId},2,'codex','cancelled',${now},${now},${payload})`;
+          }
           const capture = mode.endsWith("-pending-capture")
             ? "pending"
             : mode.endsWith("-running-capture")
@@ -197,10 +206,23 @@ it.effect.each([
           );
         }
         const result = yield* request;
-        if (["clean", "legacy", "lifecycle-only", "failed-run", "rolled-back-run"].includes(mode))
+        if (
+          [
+            "clean",
+            "legacy",
+            "lifecycle-only",
+            "failed-run",
+            "rolled-back-run",
+            "failed-run-then-cancelled-queue",
+          ].includes(mode)
+        )
           expect(result.outcome.state, JSON.stringify(result.outcome)).toBe("proposed");
         else expect(result.outcome.state, JSON.stringify(result.outcome)).toBe("held");
-        if (mode.includes("-capture") || mode === "completed-run-without-checkpoint")
+        if (
+          mode.includes("-capture") ||
+          mode.startsWith("completed-run-without-checkpoint") ||
+          mode === "failed-run-then-cancelled-turn"
+        )
           expect(result.outcome.reasonCodes).toContain("final_checkpoint_unfinished");
         if (mode === "legacy")
           expect(
@@ -417,7 +439,10 @@ describe.skipIf(nativePlatform !== "darwin")("native Darwin owner retirement", (
             const [intent] = yield* store.recoveryBatch(0);
             yield* store.startScript(intent!.event_id);
             yield* store.finishScript(intent!.event_id, "completed", 0);
-            const request = (ownerCoverage?: { fingerprint: string; paths: readonly string[] }) =>
+            const requestOnce = (ownerCoverage?: {
+              fingerprint: string;
+              paths: readonly string[];
+            }) =>
               evaluate({
                 worktree: f.linked,
                 projectRoot: f.repo,
@@ -435,6 +460,26 @@ describe.skipIf(nativePlatform !== "darwin")("native Darwin owner retirement", (
                   workspaceLifecycle: undefined,
                 }),
               );
+            // The host's own launchd services can start or stop while they are listed. Retirement
+            // holds and asks for a fresh reading, so take one; any other hold is a real failure.
+            const request = Effect.fnUntraced(function* (
+              ownerCoverage?: Parameters<typeof requestOnce>[0],
+            ) {
+              let result = yield* requestOnce(ownerCoverage);
+              for (let retry = 0; retry < 5; retry += 1) {
+                const { state, details } = result.outcome;
+                const inventoryChanged =
+                  state === "held" &&
+                  details !== undefined &&
+                  details.length > 0 &&
+                  details.every((detail) =>
+                    detail.fact.includes("launchd_service_inventory_changed"),
+                  );
+                if (!inventoryChanged) break;
+                result = yield* requestOnce(ownerCoverage);
+              }
+              return result;
+            });
             const complete = (
               coverage: Record<string, { status: string; reason: string | null }>,
             ) =>

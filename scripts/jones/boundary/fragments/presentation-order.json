@@ -3,6 +3,7 @@
   "feature": "presentation-order",
   "jonesOwnedPaths": [
     "apps/web/src/jones/presentationOrder/PresentationOrderSettings.tsx",
+    "apps/web/src/jones/presentationOrder/ProjectSortOrderSelect.tsx",
     "apps/web/src/jones/presentationOrder/SortableOrderList.browser.test.tsx",
     "apps/web/src/jones/presentationOrder/SortableOrderList.tsx",
     "apps/web/src/jones/presentationOrder/environmentOrder.test.ts",
@@ -23,6 +24,10 @@
   ],
   "tombstones": ["apps/web/src/components/LegacySidebar.tsx"],
   "allowedImports": [
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/presentationOrder/ProjectSortOrderSelect.tsx"
+    },
     {
       "from": "apps/web/src/hooks/useSidebarProjectGroups.ts",
       "to": "apps/web/src/jones/presentationOrder/projectOrder.ts"

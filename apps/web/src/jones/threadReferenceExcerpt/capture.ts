@@ -1,4 +1,4 @@
-import type { ThreadContextRecord } from "@t3tools/contracts";
+import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
 import type { ThreadReferenceExcerpt } from "@t3tools/contracts/jones/threadReferenceExcerpt";
 import { captureThreadReferenceExcerpt } from "@t3tools/client-runtime/jones/threadReferenceExcerpt";
 import {

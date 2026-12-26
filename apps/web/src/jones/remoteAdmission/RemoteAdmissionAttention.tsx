@@ -17,7 +17,7 @@ function RemoteAdmissionAttention({ compact = false }: { readonly compact?: bool
   if (!held && !unknown) return null;
   return (
     <span
-      className="text-3xs tabular-nums"
+      className="shrink-0 rounded-full bg-sidebar-row-selected px-1 text-2xs font-medium tabular-nums text-sidebar-foreground"
       aria-label={`${capped ? "At least " : ""}${held} requests need review${unknown ? "; some environments unavailable or loading" : ""}`}
     >
       {held || ""}

@@ -1,9 +1,8 @@
-import {
-  ProjectId,
-  ThreadId,
-  type DispatcherFailoverOrder,
-  type DispatcherSlotState,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DispatcherFailoverOrder,
+  DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
 import { expect, it, vi } from "vite-plus/test";
 import {
   dispatcherHostReadiness,

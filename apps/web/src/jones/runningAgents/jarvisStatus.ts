@@ -1,4 +1,9 @@
-import type { JarvisStatusSnapshot } from "@t3tools/contracts";
+import {
+  sameJarvisStatus,
+  type JarvisControlRequest,
+  type JarvisControlResult,
+  type JarvisStatusSnapshot,
+} from "@t3tools/contracts/jones/jarvisStatus";
 import { useSyncExternalStore } from "react";
 
 type Listener = () => void;
@@ -13,18 +18,31 @@ function notify() {
 }
 
 function setStatus(next: JarvisStatusSnapshot | null) {
-  if (
-    currentStatus?.availability === next?.availability &&
-    currentStatus?.captureState === next?.captureState
-  ) {
-    return;
-  }
+  if (sameJarvisStatus(currentStatus, next)) return;
   currentStatus = next;
   notify();
 }
 
 function getBridge() {
   return typeof window !== "undefined" ? (window.desktopBridge?.jarvisStatus ?? null) : null;
+}
+
+export function hasDesktopJarvisControl(): boolean {
+  return typeof getBridge()?.control === "function";
+}
+
+export async function runDesktopJarvisControl(
+  request: JarvisControlRequest,
+): Promise<JarvisControlResult | null> {
+  const bridge = getBridge();
+  try {
+    const result = await bridge?.control?.(request);
+    if (!result) return null;
+    if (getBridge() === bridge) setStatus(result.status);
+    return result;
+  } catch {
+    return null;
+  }
 }
 
 function ensureBridgeSubscription() {
@@ -37,16 +55,18 @@ function ensureBridgeSubscription() {
     setStatus(null);
     return;
   }
+  let receivedBroadcast = false;
   bridgeUnsubscribe = bridge.onStatusChanged((status) => {
+    receivedBroadcast = true;
     setStatus(status);
   });
   void bridge
     .getStatus()
     .then((status) => {
-      if (subscribedBridge === bridge) setStatus(status);
+      if (subscribedBridge === bridge && !receivedBroadcast) setStatus(status);
     })
     .catch(() => {
-      if (subscribedBridge === bridge) setStatus(null);
+      if (subscribedBridge === bridge && !receivedBroadcast) setStatus(null);
     });
 }
 
@@ -69,4 +89,26 @@ function getSnapshot(): JarvisStatusSnapshot | null {
 
 export function useDesktopJarvisStatus(): JarvisStatusSnapshot | null {
   return useSyncExternalStore(subscribe, getSnapshot, () => null);
+}
+
+let dismissedDeliveryId: string | null = null;
+const dismissalListeners = new Set<Listener>();
+
+function subscribeToDismissal(listener: Listener) {
+  dismissalListeners.add(listener);
+  return () => dismissalListeners.delete(listener);
+}
+
+export function useDismissedJarvisDeliveryId(): string | null {
+  return useSyncExternalStore(
+    subscribeToDismissal,
+    () => dismissedDeliveryId,
+    () => null,
+  );
+}
+
+export function dismissJarvisDelivery(captureId: string) {
+  if (captureId === dismissedDeliveryId) return;
+  dismissedDeliveryId = captureId;
+  for (const listener of dismissalListeners) listener();
 }

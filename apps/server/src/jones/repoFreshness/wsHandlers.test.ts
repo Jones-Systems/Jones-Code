@@ -1,11 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  AuthOrchestrationReadScope,
-  AuthSourceControlWriteScope,
-  ProjectId,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -60,6 +56,7 @@ describe("repository freshness RPC authorization", () => {
         Layer.provide(
           Layer.succeed(RepoFreshness.RepoFreshness, {
             activateWorkspace: () => Effect.void,
+            pullDueProjects: Effect.void,
             health: Stream.make([
               { projectId, projectTitle: "Fixture", checking: false, localDefault: null },
             ]),

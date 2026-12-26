@@ -16,16 +16,16 @@ import { projectComposerContextForProvider } from "@t3tools/shared/composerConte
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
   MessageId,
-  ModelSelection,
-  type NodeId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   type RunId,
   ThreadId,
-  withMessageSenderNote,
-} from "@t3tools/contracts";
+  type NodeId,
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { withMessageSenderNote } from "@t3tools/contracts/orchestrationV2";
 import type * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -38,6 +38,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ProviderControlDeadline } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import * as EventSink from "./EventSink.ts";
+import { isLaunchCompletion, withMessageReferences } from "./NotificationMailbox.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { capturedTurnEnded } from "../jones/remoteDelegation/StopScope.ts";
@@ -81,7 +82,7 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly providerThreadId: ProviderThreadId;
     readonly providerTurnId: ProviderTurnId;
   }) => Effect.Effect<
-    void | ProviderAdapter.ProviderAdapterV2SubagentOutcome,
+    void | ProviderAdapter.ProviderAdapterSubagentOutcome,
     ProviderTurnControlError
   >;
   readonly steer: (input: {
@@ -93,11 +94,8 @@ export interface ProviderTurnControlServiceV2Shape {
     readonly modelSelection?: ModelSelection;
     readonly messageIds?: ReadonlyArray<MessageId>;
     readonly onBatchDiscarded?: (nativeOfferId: string) => Effect.Effect<void>;
-    readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterV2SteerOutcomeCallback;
-  }) => Effect.Effect<
-    void | ProviderAdapter.ProviderAdapterV2SteerResult,
-    ProviderTurnControlError
-  >;
+    readonly onNativeSteerOutcome?: ProviderAdapter.ProviderAdapterSteerOutcomeCallback;
+  }) => Effect.Effect<void | ProviderAdapter.ProviderAdapterSteerResult, ProviderTurnControlError>;
   /** Best effort: a turn that ended or moved sessions picks the selection up when it next starts. */
   readonly applyModelSelection: (input: {
     readonly threadId: ThreadId;
@@ -108,7 +106,7 @@ export interface ProviderTurnControlServiceV2Shape {
     void,
     | ProjectionStore.ProjectionStoreV2Error
     | ProviderSessionManager.ProviderSessionManagerV2Error
-    | ProviderAdapter.ProviderAdapterV2Error
+    | ProviderAdapter.ProviderAdapterError
   >;
   /** Best effort: a provider thread that is no longer live picks the title up when its next turn starts. */
   readonly applyThreadTitle: (input: {
@@ -118,7 +116,7 @@ export interface ProviderTurnControlServiceV2Shape {
     void,
     | ProjectionStore.ProjectionStoreV2Error
     | ProviderSessionManager.ProviderSessionManagerV2Error
-    | ProviderAdapter.ProviderAdapterV2Error
+    | ProviderAdapter.ProviderAdapterError
   >;
   readonly interruptAndAwaitTerminal: (input: {
     readonly threadId: ThreadId;
@@ -618,8 +616,8 @@ export const layer: Layer.Layer<
           }
           const loaded = yield* load({ ...input, operation: "steer" });
           if (Option.isNone(loaded.session)) return;
-          const { message, run } = loaded.context;
-          if (message === undefined || run === undefined) {
+          const { message: storedMessage, run } = loaded.context;
+          if (storedMessage === undefined || run === undefined) {
             return yield* new ProviderTurnControlError({
               threadId: input.threadId,
               operation: "steer",
@@ -627,8 +625,10 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
+          const message = withMessageReferences(storedMessage, loaded.session.value, false);
           let batchPayload: { text: string; attachments: typeof message.attachments } | undefined;
-          let capturedMessages: ReadonlyArray<typeof message> = [message];
+          // Persistence checks compare the stored rows; provider text uses message references.
+          let capturedMessages: ReadonlyArray<typeof storedMessage> = [storedMessage];
           if (input.messageIds !== undefined) {
             const records = yield* projections.getThreadRecords(input.threadId, ["messages"], {
               messageIds: input.messageIds,
@@ -661,7 +661,11 @@ export const layer: Layer.Layer<
                 ingressProvenance: Option.getOrUndefined(ingressProvenance),
               });
               batchCandidates.push({
-                message: originNote === undefined ? row! : { ...row!, originNote },
+                message: withMessageReferences(
+                  originNote === undefined ? row! : { ...row!, originNote },
+                  loaded.session.value,
+                  false,
+                ),
                 eligible: true,
               });
             }
@@ -700,6 +704,9 @@ export const layer: Layer.Layer<
                   message.notification.source.kind === "delegated_task" &&
                   message.notification.outcome === "updated"
                 ) &&
+                  // Jones: a launch completion steers without a goal. The orchestrator steers one
+                  // only into a session whose steer receipts prove the model read it.
+                  !isLaunchCompletion(message) &&
                   fresh.providerThread?.goal?.status !== "active") ||
                 (stopped?.turnItems.length ?? 0) > 0)) ||
             fresh.run?.id !== run.id ||
@@ -768,12 +775,16 @@ export const layer: Layer.Layer<
               ...(ownership !== undefined && input.onNativeSteerOutcome !== undefined
                 ? { onNativeSteerOutcome: input.onNativeSteerOutcome }
                 : {}),
+              ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
               message: {
                 messageId: message.id,
                 text: steerText,
                 attachments: batchPayload?.attachments ?? message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
+                ...(message.delegatedCompletion === undefined
+                  ? {}
+                  : { delegatedCompletion: message.delegatedCompletion }),
                 ...(message.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),
@@ -808,8 +819,11 @@ export const layer: Layer.Layer<
                       Effect.map(({ providerTurn }) => providerTurn?.status === "completed"),
                       Effect.orElseSucceed(() => false),
                     ));
+                  // Jones: a launch completion's steer receipt reports whether it was read, and
+                  // an unread one is requeued, so its failed steer is not an unknown delivery.
                   if (
                     message.notification !== undefined &&
+                    !isLaunchCompletion(message) &&
                     !explicitlyNotDelivered &&
                     !rejectedByCompletedTurn
                   ) {

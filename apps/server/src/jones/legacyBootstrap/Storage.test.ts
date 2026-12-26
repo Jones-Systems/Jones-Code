@@ -3,20 +3,23 @@ import {
   CommandId,
   EventId,
   MessageId,
-  OrchestrationV2AppThreadJson,
-  OrchestrationV2DomainEventJson,
-  OrchestrationV2RunJson,
   ProjectId,
   RunId,
   ThreadId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2AppThreadJson,
+  OrchestrationV2DomainEventJson,
+  OrchestrationV2RunJson,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
+import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
   RecordedAppThreadJson,
@@ -159,7 +162,7 @@ const setup = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`PRAGMA foreign_keys = ON`;
   // Minimal upstream-owned fixture, matching the production row layout used by this adapter.
-  yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL)`;
+  yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '')`;
   yield* sql`CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,ordinal INTEGER,payload_json TEXT NOT NULL)`;
   yield* sql`CREATE TABLE orchestration_events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT UNIQUE,command_id TEXT,stream_id TEXT,aggregate_kind TEXT,event_type TEXT,occurred_at TEXT,payload_json TEXT,metadata_json TEXT,application_event_version INTEGER)`;
   yield* sql`CREATE INDEX idx_orch_events_command_id ON orchestration_events(command_id)`;
@@ -182,7 +185,7 @@ const setup = Effect.gen(function* () {
   });
   const publicThreadJson = yield* encodePublicThreadJson(thread);
   const publicRunJson = yield* encodePublicRunJson(run);
-  yield* sql`INSERT INTO orchestration_v2_projection_threads VALUES (${threadId},${publicThreadJson})`;
+  yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id,payload_json) VALUES (${threadId},${publicThreadJson})`;
   yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES (${runId},${threadId},1,${publicRunJson})`;
   yield* append(claim);
   yield* append(birth);
@@ -218,6 +221,96 @@ const binding = (
   kind,
   bindingJson: M.canonical(body),
 });
+
+it.effect("a run batch shares one validated parent only within its snapshot", () =>
+  Effect.gen(function* () {
+    const { sql, record } = yield* setup;
+    yield* sql.withTransaction(record);
+    const nextId = RunId.make("legacy:next");
+    const next = { ...run, id: nextId, ordinal: 2 };
+    const payload = yield* encodePublicRunJson(next);
+    yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES (${nextId},${threadId},2,${payload})`;
+    let parentChecks = 0;
+    const store = Storage.make(sql, (table) =>
+      Effect.sync(() => {
+        if (table === "jones_legacy_bootstrap_threads") parentChecks++;
+        return true;
+      }),
+    );
+    const first = yield* store.readThreadWithRuns(threadId, [nextId, runId]);
+    assert.deepStrictEqual(
+      first?.runs.map((row) => row?.run.id),
+      [nextId, runId],
+    );
+    assert.equal(first?.runs[1]?.run.workspaceRunSetupScript, true);
+    assert.equal(parentChecks, 1);
+    yield* sql`DELETE FROM jones_legacy_bootstrap_threads WHERE thread_id = ${threadId}`;
+    const missingClaim = yield* store.readThreadWithRuns(threadId, [runId]).pipe(Effect.exit);
+    assert.isTrue(Exit.isFailure(missingClaim));
+    assert.equal(parentChecks, 2);
+  }).pipe(Effect.provide(memory)),
+);
+
+const countStatements = () => {
+  const statements: Array<string> = [];
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options);
+      const end = span.end.bind(span);
+      span.end = (endTime, exit) => {
+        end(endTime, exit);
+        const query = span.attributes.get("db.query.text");
+        if (typeof query === "string") statements.push(query);
+      };
+      return span;
+    },
+  });
+  return { tracer, take: () => statements.splice(0) };
+};
+
+it.effect("reads any number of runs with one statement per table", () =>
+  Effect.gen(function* () {
+    const { sql, store } = yield* setup;
+    const ids = [runId];
+    for (let ordinal = 2; ordinal <= 200; ordinal++) {
+      const id = RunId.make(`legacy:R${ordinal}`);
+      ids.push(id);
+      yield* sql`INSERT INTO orchestration_v2_projection_runs VALUES (${id},${threadId},${ordinal},${yield* encodePublicRunJson({ ...run, id, ordinal })})`;
+    }
+    const log = countStatements();
+    const read = (runIds: ReadonlyArray<RunId>) =>
+      store.readThreadWithRuns(threadId, runIds).pipe(Effect.withTracer(log.tracer));
+    // The first read also finds that the Jones tables exist.
+    yield* read(ids);
+    log.take();
+    const all = yield* read([...ids, RunId.make("legacy:unknown")]);
+    const forAll = log.take().filter((statement) => statement.includes("SELECT"));
+    yield* read([runId]);
+    const forOne = log.take().filter((statement) => statement.includes("SELECT"));
+    assert.deepStrictEqual(
+      all?.runs.map((row) => row?.run.id),
+      [...ids, undefined],
+    );
+    assert.lengthOf(forAll, 4);
+    assert.lengthOf(forOne, 4);
+  }).pipe(Effect.provide(memory)),
+);
+
+it.effect("sees a legacy row committed after earlier reads found the tables empty", () =>
+  Effect.gen(function* () {
+    const { sql, store, record } = yield* setup;
+    for (let read = 0; read < 3; read++) {
+      const before = yield* store.readThreadWithRuns(threadId, [runId]);
+      assert.isNull(before?.runs[0]?.revision);
+      assert.isUndefined(before?.thread.legacyBootstrapClaim);
+    }
+    yield* sql.withTransaction(record);
+    const after = yield* store.readThreadWithRuns(threadId, [runId]);
+    assert.equal(after?.runs[0]?.revision, 0);
+    assert.equal(after?.runs[0]?.run.workspaceRunSetupScript, true);
+    assert.isDefined(after?.thread.legacyBootstrapClaim);
+  }).pipe(Effect.provide(memory)),
+);
 
 it.effect(
   "writes only sparse Jones metadata and reopens it without copying upstream payloads",
@@ -338,8 +431,8 @@ it.effect(
       assert.isUndefined(yield* f.store.readRun(runId));
       assert.deepStrictEqual(yield* f.store.readLifecycleByCommandId(birthId), []);
       yield* f.sql`DROP TABLE orchestration_v2_projection_threads`;
-      yield* f.sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT)`;
-      yield* f.sql`INSERT INTO orchestration_v2_projection_threads VALUES (${threadId},${f.publicThreadJson})`;
+      yield* f.sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT, updated_at TEXT NOT NULL DEFAULT '')`;
+      yield* f.sql`INSERT INTO orchestration_v2_projection_threads(thread_id,payload_json) VALUES (${threadId},${f.publicThreadJson})`;
       assert.equal((yield* f.store.readRun(runId))?.run.workspaceRunSetupScript, true);
       assert.deepStrictEqual(yield* f.sql`SELECT * FROM jones_legacy_bootstrap_runs`, before);
       yield* f.sql`DELETE FROM orchestration_v2_projection_runs`;

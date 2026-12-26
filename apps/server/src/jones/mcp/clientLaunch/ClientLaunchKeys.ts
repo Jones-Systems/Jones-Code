@@ -1,4 +1,5 @@
-import { OrchestratorMcpFailure, type CommandId } from "@t3tools/contracts";
+import type { CommandId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -10,6 +11,7 @@ import { launchCallerKeyNamespace, legacyLaunchKeyNamespaces } from "../callerKe
 import { clientLaunchIds } from "./ClientLaunchIdentity.ts";
 
 export interface Claim {
+  readonly thread_id: string;
   readonly request_digest: string;
   readonly message_requested: number;
   readonly auto_admission: string | null;
@@ -20,7 +22,7 @@ export const readClaim = Effect.fn("ClientLaunchService.readClaim")(function* (
   commandId: CommandId,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  return (yield* sql<Claim>`SELECT request_digest, message_requested, auto_admission
+  return (yield* sql<Claim>`SELECT thread_id, request_digest, message_requested, auto_admission
     FROM jones_mcp_client_launch_requests WHERE command_id = ${commandId}`)[0];
 }, Effect.mapError(unavailable));
 export const readReceipt = (commandId: CommandId) =>

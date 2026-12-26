@@ -1,11 +1,13 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render as renderTest, type Screen, fakeTimers } from "../../../test/render";
-import { EnvironmentId, type HostStatusSnapshot } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
 
 import { expect, it, vi } from "vite-plus/test";
 
 import { clearRetainedHostStatus } from "../../components/chat/HostStatusIndicators";
 import { TooltipProvider } from "../../components/ui/tooltip";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { discoverGlobalHostStatusSource } from "./globalSource";
 
 const connections = vi.hoisted(() => ({
@@ -197,7 +199,7 @@ it.each(["upstream_unavailable", "invalid_response", "stale"] as const)(
   },
 );
 
-it("retains fresh values through disconnect, expires them, and recovers without probing other gateways", async () => {
+it("retains fresh values through disconnect, expires with source-unavailable detail, and recovers immediately on reconnect", async () => {
   await using _fixture = await setupTest();
   await render();
   connections.connectedEnvironmentIds = [local];
@@ -206,13 +208,15 @@ it("retains fresh values through disconnect, expires them, and recovers without 
   await advance(10_000);
   expect(vps()?.textContent).toBe("VPS · 23% · 4 GB");
   expect(requests(local)).toHaveLength(1);
-  await advance(19_999);
+  await advance(79_999);
   expect(vps()?.textContent).toBe("VPS · 23% · 4 GB");
   await advance(1);
   expect(vps()?.textContent).toBe("VPS · — · —");
+  expect(vps()?.getAttribute("aria-label")).toContain("Host status source unavailable");
   expect(requests(local)).toHaveLength(1);
   fetchStatus.mockResolvedValue(available(41));
-  await advance(10_000);
+  connections.connectedEnvironmentIds = [local, remote];
+  await render();
   expect(vps()?.textContent).toBe("VPS · 41% · 4 GB");
   expect(requests(local)).toHaveLength(1);
 });
@@ -324,7 +328,7 @@ it("retains fresh values across a true remount without a redundant request and e
   expect(fetchStatus).toHaveBeenCalledTimes(count);
   await advance(9_000);
   expect(fetchStatus).toHaveBeenCalledTimes(count + 1);
-  await advance(19_999);
+  await advance(79_999);
   expect(vps()?.textContent).toBe("VPS · 23% · 4 GB");
   await advance(1);
   expect(vps()?.textContent).toBe("VPS · — · —");
@@ -351,7 +355,7 @@ it("retains values and cadence across hide/show and revalidates stale values on 
     visibility = "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await advance(30_000);
+  await advance(90_000);
   expect(fetchStatus).toHaveBeenCalledTimes(count);
   fetchStatus.mockImplementation(() => new Promise(() => {}));
   await act(async () => {
@@ -360,6 +364,34 @@ it("retains values and cadence across hide/show and revalidates stale values on 
   });
   expect(vps()?.textContent).toBe("VPS · — · —");
   expect(fetchStatus).toHaveBeenCalledTimes(count + 1);
+});
+
+it("polls using the pop-out owner window's visibility even when the main document is hidden", async () => {
+  await using _fixture = await setupTest();
+  visibility = "hidden";
+  const popoutDocument = new EventTarget() as unknown as Document;
+  Object.defineProperty(popoutDocument, "visibilityState", {
+    configurable: true,
+    get: () => "visible" as DocumentVisibilityState,
+  });
+  const popoutWindow = Object.assign(new EventTarget(), {
+    document: popoutDocument,
+  }) as unknown as Window;
+  await act(async () => {
+    await root.rerender(
+      <TooltipProvider>
+        <OwnerWindowContext value={popoutWindow}>
+          <GlobalHostStatusIndicators />
+        </OwnerWindowContext>
+      </TooltipProvider>,
+    );
+  });
+  expect(vps()?.textContent).toBe("VPS · 23% · 4 GB");
+  const initialRemoteCalls = requests(remote).length;
+  fetchStatus.mockResolvedValue(available(55));
+  await advance(10_000);
+  expect(requests(remote).length).toBe(initialRemoteCalls + 1);
+  expect(vps()?.textContent).toBe("VPS · 55% · 4 GB");
 });
 
 it("clears the retained sample when its gateway is removed and re-added", async () => {

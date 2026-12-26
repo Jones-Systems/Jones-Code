@@ -24,14 +24,6 @@
       "to": "apps/desktop/src/jones/threadMonitor/mainBridge.ts"
     },
     {
-      "from": "apps/desktop/src/preview/Manager.ts",
-      "to": "apps/desktop/src/jones/threadMonitor/throttle.ts"
-    },
-    {
-      "from": "apps/desktop/src/preview/Manager.test.ts",
-      "to": "apps/desktop/src/jones/threadMonitor/throttle.ts"
-    },
-    {
       "from": "apps/desktop/src/window/DesktopWindow.test.ts",
       "to": "apps/desktop/src/jones/threadMonitor/host.ts"
     },
@@ -100,7 +92,7 @@
       "to": "packages/contracts/src/jones/guardedThreadSettlement.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/threadMonitor/codexCommandApprovalOptions.ts"
     },
     {

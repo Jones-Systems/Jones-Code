@@ -1,12 +1,13 @@
-import {
-  type PullRequestActor,
-  type PullRequestCheck,
-  type PullRequestChecksState,
-  type PullRequestComment,
-  type PullRequestReviewCommentDraft,
-  type PullRequestReviewThread,
-  type PullRequestState,
-} from "@t3tools/contracts";
+import type {
+  PullRequestActor,
+  PullRequestCheck,
+  PullRequestChecksState,
+  PullRequestComment,
+  PullRequestReviewCommentDraft,
+  PullRequestReviewThread,
+  PullRequestState,
+} from "@t3tools/contracts/pullRequest";
+import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { sortChecks } from "@t3tools/source-control-core/server/pullRequestChecks";
 import type {
   ProviderChangeRequest,
@@ -349,7 +350,9 @@ export function toChecks(input: {
     if (run.view === "superseded") continue;
     const job = run.jobId ? input.jobs.get(run.jobId) : undefined;
     const name = job === undefined ? run.name : `${job.workflow}/${run.name}`;
-    const at = run.startedAt ?? run.completedAt ?? 0;
+    // A re-run that waits for its start has no time yet, and already replaces the older result.
+    const at =
+      run.startedAt ?? (run.status === "completed" ? (run.completedAt ?? 0) : Number.MAX_VALUE);
     const held = newest.get(name);
     if (held === undefined || at > held.at) newest.set(name, { run, at });
   }
@@ -501,11 +504,17 @@ export function toReviewComment(draft: PullRequestReviewCommentDraft, commitId: 
 /** The sections of a unified patch, by the path each one changes. */
 export function patchSections(patch: string): ReadonlyMap<string, string> {
   const sections = new Map<string, string>();
-  const starts = [...patch.matchAll(/^diff --git a\/(.*) b\/(.*)$/gmu)];
+  // Git quotes a name that holds a quote, a control character or a letter outside ASCII.
+  const starts = [
+    ...patch.matchAll(
+      /^diff --git (?:a\/.*|"a\/(?:[^"\\]|\\.)*") (?:b\/(.*)|("b\/(?:[^"\\]|\\.)*"))$/gmu,
+    ),
+  ];
   for (const [index, match] of starts.entries()) {
     const end = starts[index + 1]?.index ?? patch.length;
     const section = patch.slice(match.index, end);
-    sections.set(match[2]!, section.endsWith("\n") ? section : `${section}\n`);
+    const changed = match[1] ?? unquoteGitPatchPath(match[2]!).slice("b/".length);
+    sections.set(changed, section.endsWith("\n") ? section : `${section}\n`);
   }
   return sections;
 }

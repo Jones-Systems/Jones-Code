@@ -1,5 +1,8 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { KnownTerminalSession } from "@t3tools/client-runtime/state/terminal";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+
+import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 
 // Lifecycle commands run in order, so a queued close ends whichever shell holds its ID by then.
 const closingIdsByThread = new Map<string, Map<string, number>>();
@@ -26,4 +29,18 @@ export async function holdTerminalIdWhileClosing<A>(
     else closing.delete(terminalId);
     if (closing.size === 0) closingIdsByThread.delete(key);
   }
+}
+
+/**
+ * Shows a terminal again after its close failed. One the server lists as ended, or no longer
+ * lists, stays hidden: its view would only close it again, and fail again.
+ */
+export function restoreUnclosedTerminal(
+  threadRef: ScopedThreadRef,
+  terminalId: string,
+  sessions: ReadonlyArray<KnownTerminalSession> | null,
+) {
+  const session = sessions?.find(({ target }) => target.terminalId === terminalId);
+  if (sessions !== null && (session?.state.status ?? "exited") === "exited") return;
+  useTerminalUiStateStore.getState().cancelTerminalClose(threadRef, terminalId);
 }

@@ -9,6 +9,7 @@ import {
   cacheEnvironment,
   prepareManifest,
   canonicalRepository,
+  serverEnvironmentDigest,
   sha256,
 } from "./server-result-manifest.mjs";
 import {
@@ -46,7 +47,9 @@ const cases = [
 
 // What a fresh Vitest run would report for these files, as the hosted reporter writes it.
 function freshReport(directory, files) {
-  return report(files.map((file) => [NodePath.join(server(directory), file), cases]));
+  const value = report(files.map((file) => [NodePath.join(server(directory), file), cases]));
+  for (const module of value.testResults) module.status = "passed";
+  return value;
 }
 function freshOutcome(directory, file) {
   return caseOutcomes(freshReport(directory, [file]), server(directory)).get(file);
@@ -68,12 +71,21 @@ function manifestFor(directory, mutate = (entry) => entry) {
 }
 
 // A spawn double: it records every Vitest invocation and writes the report a fresh run would.
-function spawnDouble(directory, { status = 0, mutate } = {}) {
+function spawnDouble(
+  directory,
+  { status = 0, mutate, reason = status ? "failed" : "passed" } = {},
+) {
   const calls = [];
   const spawn = (command, args, options) => {
     calls.push({ command, args, options });
-    if (status === 0) {
+    if (status === 0 || mutate) {
       const { files } = JSON.parse(options.env.JONES_HOSTED_SERVER_PLAN);
+      const hosted = NodePath.join(options.env.RUNNER_TEMP, "hosted");
+      NodeFS.mkdirSync(hosted);
+      NodeFS.writeFileSync(
+        NodePath.join(hosted, "server-timings.ndjson"),
+        JSON.stringify({ type: "terminal", reason, completedFiles: files }) + "\n",
+      );
       NodeFS.writeFileSync(
         NodePath.join(options.env.RUNNER_TEMP, "test-results.json"),
         JSON.stringify(
@@ -84,6 +96,33 @@ function spawnDouble(directory, { status = 0, mutate } = {}) {
     return { status };
   };
   return { spawn, calls };
+}
+
+// Keep the synthetic workflow commands out of the parent Actions runner's log.
+function captureOutput(t) {
+  const lines = [];
+  for (const method of ["log", "error"]) t.mock.method(console, method, (line) => lines.push(line));
+  return lines;
+}
+
+function assertEscape(lines, directory, temp = NodePath.join(directory, "temp")) {
+  const alarms = lines.filter((line) => line.startsWith('{"event":"jones_ci_cache_escape_alarm"'));
+  NodeAssert.equal(alarms.length, 1);
+  const alarm = JSON.parse(alarms[0]);
+  const errors = lines.filter((line) =>
+    line.startsWith("::error title=Server result cache audit::"),
+  );
+  NodeAssert.equal(errors.length, 1);
+  NodeAssert.ok(errors[0].includes(alarm.file));
+  const summary = NodeFS.readFileSync(NodePath.join(directory, "summary.md"), "utf8");
+  NodeAssert.match(summary, /P0.*cache escape/i);
+  NodeAssert.ok(summary.includes(alarm.file));
+  NodeAssert.deepEqual(
+    JSON.parse(NodeFS.readFileSync(NodePath.join(temp, "server-cache-escape.json"), "utf8")),
+    alarm,
+  );
+  NodeAssert.ok(!NodeFS.existsSync(NodePath.join(temp, "server-result-cache.json")));
+  return alarm;
 }
 
 function hostedEnvironment(directory, urls, extra = {}) {
@@ -239,10 +278,8 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(setup.directory, "temp/server-result-cache.json"), "utf8"),
     );
     NodeAssert.deepEqual(written, JSON.parse(JSON.stringify(evidence)));
-    NodeAssert.match(
-      NodeFS.readFileSync(NodePath.join(setup.directory, "summary.md"), "utf8"),
-      /reused 4 of 6 files/,
-    );
+    const summary = NodeFS.readFileSync(NodePath.join(setup.directory, "summary.md"), "utf8");
+    NodeAssert.match(summary, /^Server shard 4\/8.*R2 hits 5.*misses 1.*files saved 4.*\n$/);
     // The cache was read once: one manifest fetch for the shard.
     NodeAssert.equal(setup.cache.requests.length, 1);
   },
@@ -256,18 +293,48 @@ NodeTest.test(
         manifestFor(directory, (entry) => ({ ...entry, caseDigest: "e".repeat(64) })),
     });
     const double = spawnDouble(setup.directory);
-    await NodeAssert.rejects(run(setup, double), (error) => {
-      NodeAssert.match(
-        error.message,
-        /Fresh audit disagreed with the cached result for src\/[a-f]\.test\.ts \(caseDigest\)/,
-      );
-      return true;
-    });
-    const evidence = JSON.parse(
-      NodeFS.readFileSync(NodePath.join(setup.directory, "temp/server-result-cache.json"), "utf8"),
+    const lines = captureOutput(t);
+    await NodeAssert.rejects(
+      run(
+        setup,
+        double,
+        { JONES_SERVER_R2_CACHE_EPOCH: "epoch-2" },
+        {
+          inputsFor: async (_root, sanitized, environmentDigest) => {
+            NodeAssert.equal(sanitized.JONES_SERVER_R2_CACHE_EPOCH, undefined);
+            NodeAssert.equal(
+              environmentDigest,
+              serverEnvironmentDigest({
+                ...sanitized,
+                JONES_SERVER_R2_CACHE_EPOCH: "epoch-2",
+              }),
+            );
+            return stubInputs();
+          },
+        },
+      ),
+      (error) => {
+        NodeAssert.match(
+          error.message,
+          /Fresh audit disagreed with the cached result for src\/[a-f]\.test\.ts \(caseDigest\)/,
+        );
+        return true;
+      },
     );
-    NodeAssert.equal(evidence.audit.matched, false);
     NodeAssert.equal(double.calls.length, 1);
+    const alarm = assertEscape(lines, setup.directory);
+    NodeAssert.equal(alarm.severity, "P0");
+    NodeAssert.equal(
+      alarm.file,
+      JSON.parse(double.calls[0].options.env.JONES_HOSTED_SERVER_PLAN).files[0],
+    );
+    NodeAssert.equal(alarm.inputDigest, digestFor(alarm.file));
+    NodeAssert.equal(alarm.cachedProducer.commit, commit);
+    NodeAssert.equal(alarm.freshRun.run, "900");
+    NodeAssert.deepEqual(alarm.freshRun.differing, ["caseDigest"]);
+    NodeAssert.deepEqual(alarm.executionMode, { cache: "r2", lane: "stateful", isolate: true });
+    NodeAssert.equal(alarm.cacheEpoch, "epoch-2");
+    NodeAssert.match(alarm.remediation, /JONES_SERVER_R2_CACHE_EPOCH/);
 
     // A different count disagrees as well.
     const counts = await environment(t, {
@@ -275,6 +342,105 @@ NodeTest.test(
         manifestFor(directory, (entry) => ({ ...entry, passed: entry.passed + 1 })),
     });
     await NodeAssert.rejects(run(counts, spawnDouble(counts.directory)), /disagreed.*\(passed\)/);
+  },
+);
+
+NodeTest.test(
+  "a failed audit file emits an escape alarm without accepting the failed report",
+  async (t) => {
+    const setup = await environment(t);
+    const lines = captureOutput(t);
+    const double = spawnDouble(setup.directory, {
+      status: 1,
+      mutate: (value) => ({
+        ...value,
+        success: false,
+        testResults: value.testResults.map((module) => ({ ...module, status: "failed" })),
+      }),
+    });
+    await NodeAssert.rejects(run(setup, double), /Server shard failed: 1/);
+    const alarm = assertEscape(lines, setup.directory);
+    NodeAssert.deepEqual(alarm.freshRun.outcome, { moduleStatus: "failed" });
+    NodeAssert.equal(alarm.cacheEpoch, null);
+  },
+);
+
+NodeTest.test(
+  "incomplete, malformed or interrupted reports never establish a cache escape",
+  async (t) => {
+    const lines = captureOutput(t);
+    // Only a is a hit, so a is the mandatory audit and b is an ordinary fresh file.
+    const manifest = (directory) =>
+      manifestFor(directory, (entry, file) =>
+        file === planned[0] ? { ...entry, passed: 99 } : { ...entry, inputDigest: "0".repeat(64) },
+      );
+    for (const [name, change, reason, status = 1] of [
+      ["interrupted", {}, "interrupted"],
+      ["interrupted report", { wasInterrupted: true }],
+      ["wrong total", { numTotalTests: 99 }],
+      ["contradictory success", { success: true }],
+      ["failed module on success", { success: true }, "passed", 0],
+      ["non-audit failure", { failedIndex: 1 }],
+      ["missing module", { dropLast: true }],
+      ["missing assertions", { omitAssertions: true }],
+    ]) {
+      const setup = await environment(t, { manifest });
+      const double = spawnDouble(setup.directory, {
+        status,
+        reason,
+        mutate(value) {
+          const { failedIndex = 0, dropLast, omitAssertions, ...fields } = change;
+          value.testResults[failedIndex].status = "failed";
+          if (dropLast) value.numTotalTests -= value.testResults.pop().assertionResults.length;
+          if (omitAssertions) delete value.testResults[0].assertionResults;
+          return { ...value, success: false, ...fields };
+        },
+      });
+      await NodeAssert.rejects(
+        run(setup, double),
+        status ? /Server shard failed: 1/ : /inconsistent hosted audit report/,
+        name,
+      );
+      for (const file of ["server-result-cache.json", "server-cache-escape.json"])
+        NodeAssert.ok(!NodeFS.existsSync(NodePath.join(setup.directory, "temp", file)), name);
+    }
+    NodeAssert.ok(!lines.some((line) => /::error|jones_ci_cache_escape_alarm/.test(line)));
+  },
+);
+
+NodeTest.test("reruns run the entire shard without contacting GitHub or R2", async (t) => {
+  const setup = await environment(t);
+  const double = spawnDouble(setup.directory);
+  await run(setup, double, { GITHUB_RUN_ATTEMPT: "2" });
+  assertOneFullFreshInvocation(double, setup, "rerun");
+  NodeAssert.equal(setup.github.requests.length, 0);
+  NodeAssert.equal(setup.cache.requests.length, 0);
+  const summary = NodeFS.readFileSync(NodePath.join(setup.directory, "summary.md"), "utf8");
+  NodeAssert.match(summary, /^Server shard 4\/8.*R2 hits 0.*misses 6.*files saved 0.*rerun.*\n$/);
+});
+
+NodeTest.test(
+  "the shard workflow bypasses reuse on retry and retains escape evidence on failure",
+  () => {
+    const workflow = NodeFS.readFileSync(
+      new URL("../../../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    );
+    const steps = workflow
+      .slice(workflow.indexOf("\n  test_server:"), workflow.indexOf("\n  server_r2_publisher:"))
+      .split(/^      - /m);
+    const prepare = steps.find((step) => step.includes("id: server_manifest"));
+    NodeAssert.match(prepare, /github\.run_attempt == 1/);
+    const run = steps.find((step) => step.includes("run_shard()"));
+    NodeAssert.match(run, /"\$GITHUB_RUN_ATTEMPT" == 1 && "\$JONES_RESULT_CACHE_READY" == true/);
+    const upload = steps.find((step) => step.includes("/server-cache-escape.json"));
+    NodeAssert.match(upload, /if: failure\(\)/);
+    NodeAssert.match(upload, /uses: actions\/upload-artifact@/);
+    NodeAssert.ok(
+      upload.includes("server-cache-escape-a${{ github.run_attempt }}-s${{ matrix.shard }}"),
+    );
+    NodeAssert.match(upload, /if-no-files-found: ignore/);
+    NodeAssert.match(upload, /retention-days: 30\b/);
   },
 );
 
@@ -446,7 +612,11 @@ async function realVitest(t) {
     NodePath.join(directory, "node_modules"),
     "dir",
   );
-  for (const file of ["server-hosted-lanes.mjs", "server-hosted-parallel.vitest.mjs"])
+  for (const file of [
+    "server-hosted-lanes.mjs",
+    "server-hosted-parallel.vitest.mjs",
+    "server-hosted-pure-leaks.setup.mjs",
+  ])
     NodeFS.copyFileSync(
       NodePath.join(import.meta.dirname, file),
       NodePath.join(directory, "scripts/jones/ci", file),
@@ -465,7 +635,7 @@ async function realVitest(t) {
   const calls = [];
   const spawn = (command, args, options) => {
     calls.push(options.env);
-    const result = NodeChildProcess.spawnSync(command, args, {
+    const result = NodeChildProcess.spawnSync(command, [...args, "--no-file-parallelism"], {
       ...options,
       stdio: "pipe",
       encoding: "utf8",
@@ -499,6 +669,25 @@ async function realVitest(t) {
   };
   return { directory, files, calls, run };
 }
+
+NodeTest.test(
+  "the real pure worker rejects a persistent prototype descriptor change",
+  async (t) => {
+    const { directory, files, run } = await realVitest(t);
+    NodeFS.writeFileSync(
+      NodePath.join(server(directory), files[0]),
+      'test("runs", () => { Object["prototype"].jonesLeakFixture = true; });',
+    );
+    const log = t.mock.method(console, "log", () => {});
+    const none = { github: "http://127.0.0.1:1", worker: "http://127.0.0.1:1" };
+    await NodeAssert.rejects(run(none, { JONES_SERVER_R2_CACHE: "off" }), /Server shard failed: 1/);
+    NodeAssert.ok(
+      log.mock.calls.some(({ arguments: [line] }) =>
+        line.includes("Pure server test leaked worker state: Object.prototype"),
+      ),
+    );
+  },
+);
 
 NodeTest.test(
   "real Vitest runs only the audit when every other file has a verified hit",
@@ -556,8 +745,20 @@ NodeTest.test(
       ),
     );
     const disagreeing = await environment(t, { manifest: () => wrong });
+    const lines = captureOutput(t);
     await NodeAssert.rejects(run(disagreeing.urls, {}), /Fresh audit disagreed/);
-    NodeAssert.ok(directory);
+    const alarm = assertEscape(lines, directory, calls.at(-1).RUNNER_TEMP);
+    NodeAssert.equal(alarm.file, reused.plan.audit);
+
+    // Keep the synthetic input digest fixed to simulate a dependency the cache missed.
+    lines.length = 0;
+    NodeFS.writeFileSync(
+      NodePath.join(server(directory), reused.plan.audit),
+      'test("case", () => expect(1).toBe(2));',
+    );
+    await NodeAssert.rejects(run(setup.urls, {}), /Server shard failed: 1/);
+    const failed = assertEscape(lines, directory, calls.at(-1).RUNNER_TEMP);
+    NodeAssert.deepEqual(failed.freshRun.outcome, { moduleStatus: "failed" });
   },
 );
 

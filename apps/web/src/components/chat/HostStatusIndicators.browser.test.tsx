@@ -1,7 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "../../index.css";
 import { act, render as renderTest, type Screen } from "../../../test/render";
-import { EnvironmentId, type HostStatusSnapshot } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
 
 import { expect, it, vi } from "vite-plus/test";
 
@@ -119,7 +120,7 @@ it("keeps one bubble per host while live samples update both metric colors and a
   expect(bubbles()[0]?.getAttribute("aria-label")).toContain("CPU 23%");
   expect(bubbles()[0]?.getAttribute("aria-label")).toContain("RAM 4 GB available of 16 GB");
   expect(bubbles()[0]?.querySelector("[data-host-cpu]")?.className).toContain("text-emerald-700");
-  expect(bubbles()[0]?.querySelector("[data-host-ram]")?.className).toContain("text-yellow-800");
+  expect(bubbles()[0]?.querySelector("[data-host-ram]")?.className).toContain("dark:text-yellow-");
   expect(bubbles()[1]?.textContent).toBe("Test · — · —");
   await act(async () => receive(null));
   expect(bubbles()[0]?.textContent).toBe("VPS · — · —");
@@ -159,11 +160,12 @@ it("shows Mac swap activity without a low available-RAM alarm", async () => {
 
 it("colors CPU and RAM separately while either can raise the host background", async () => {
   await using _fixture = await setupTest();
-  for (const [cpuUsagePercent, availablePercent, cpuColor, ramColor, background] of [
+  for (const [shownCpu, availablePercent, cpuColor, ramColor, background] of [
     [49, 60, "emerald", "emerald", "emerald"],
-    [50, 24, "yellow", "orange", "orange"],
-    [76, 50, "orange", "yellow", "orange"],
-    [91, 60, "red", "emerald", "red"],
+    [91, 24, "emerald", "orange", "orange"],
+    [100, 50, "emerald", "yellow", "yellow"],
+    [157, 60, "yellow", "emerald", "yellow"],
+    [230, 60, "red", "emerald", "red"],
     [20, 9, "emerald", "red", "red"],
   ] as const) {
     await act(async () =>
@@ -172,7 +174,8 @@ it("colors CPU and RAM separately while either can raise the host background", a
           {
             id: "vps",
             status: "available",
-            cpuUsagePercent,
+            cpuUsagePercent: Math.min(shownCpu, 100),
+            cpuDemandPercent: shownCpu,
             logicalCpuCount: 16,
             occupiedMemoryBytes: 0,
             totalMemoryBytes: 100 * 1024 ** 3,
@@ -183,9 +186,10 @@ it("colors CPU and RAM separately while either can raise the host background", a
       }),
     );
     const bubble = container.querySelector('[role="img"]');
-    expect(bubble?.textContent).toBe(`VPS · ${cpuUsagePercent}% · ${availablePercent} GB`);
-    expect(bubble?.querySelector("[data-host-cpu]")?.className).toContain(`text-${cpuColor}-`);
-    expect(bubble?.querySelector("[data-host-ram]")?.className).toContain(`text-${ramColor}-`);
+    expect(bubble?.textContent).toBe(`VPS · ${shownCpu}% · ${availablePercent} GB`);
+    // Every tone has a dark-theme class of its own color; light yellow is a literal value.
+    expect(bubble?.querySelector("[data-host-cpu]")?.className).toContain(`dark:text-${cpuColor}-`);
+    expect(bubble?.querySelector("[data-host-ram]")?.className).toContain(`dark:text-${ramColor}-`);
     expect(bubble?.className).toContain(`bg-${background}-500/`);
   }
 });
@@ -310,16 +314,16 @@ it("displays overloaded CPU demand above 100% on Linux and macOS pills with Linu
   const vps = pills[0];
   const mini = pills[2];
   expect(vps?.textContent).toBe("VPS · 140% · 40 GB");
-  expect(vps?.className).toContain("bg-red-500/8");
-  expect(vps?.querySelector("[data-host-cpu]")?.className).toContain("text-red-");
+  expect(vps?.className).toContain("bg-yellow-500/8");
+  expect(vps?.querySelector("[data-host-cpu]")?.className).toContain("dark:text-yellow-");
   expect(vps?.getAttribute("aria-label")).toContain(
     "CPU 100% busy · 140% demand (+40% over 16 cores)",
   );
   expect(vps?.getAttribute("aria-label")).toContain("CPU wait 4.4s / 10s (44%)");
 
   expect(mini?.textContent).toBe("Mini · 140% · 0.1 MB/s");
-  expect(mini?.className).toContain("bg-red-500/8");
-  expect(mini?.querySelector("[data-host-cpu]")?.className).toContain("text-red-");
+  expect(mini?.className).toContain("bg-yellow-500/8");
+  expect(mini?.querySelector("[data-host-cpu]")?.className).toContain("dark:text-yellow-");
   expect(mini?.getAttribute("aria-label")).toContain(
     "CPU 88% busy · 140% demand (+40% over 12 cores)",
   );

@@ -1,4 +1,4 @@
-import type { UsageSummaryInput } from "@t3tools/contracts";
+import type { UsageSummaryInput } from "@t3tools/contracts/usage";
 import { makeWindow } from "@t3tools/shared/usageFormat";
 import { useState } from "react";
 

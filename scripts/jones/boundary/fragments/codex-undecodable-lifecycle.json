@@ -10,11 +10,11 @@
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.testkit.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.testkit.ts",
       "to": "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.ts"
     }
   ]

@@ -1,17 +1,14 @@
+import { CommandId, EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ImportedHistoryStart } from "@t3tools/contracts/jones/importedHistory";
+import { ThreadSelfConfigurationInput } from "@t3tools/contracts/jones/threadSelfConfiguration";
 import {
-  CommandId,
-  EnvironmentId,
-  ImportedHistoryStart,
   OrchestrationV2Command,
   OrchestrationV2DomainEventJson,
   OrchestrationV2InternalCommand,
   OrchestrationV2LegacyBootstrapPolicy,
-  ThreadId,
-  RunId,
-  ThreadSelfConfigurationInput,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -70,20 +67,43 @@ const legacyInputs = {
   legacyBootstrap: Schema.optionalKey(OrchestrationV2LegacyBootstrapPolicy),
   legacyPreparationFailureKnown: Schema.optionalKey(Schema.Boolean),
 };
-interface WithLegacyInputs extends Struct.Lambda {
-  <const Fields extends Schema.Struct.Fields>(
+// These private preconditions participate in command identity without widening the wire schema.
+const preparationInputs = {
+  retryStartedAt: Schema.optionalKey(Schema.Int),
+  preparedCheckout: Schema.optionalKey(
+    Schema.Struct({
+      worktreePath: Schema.NullOr(Schema.String),
+      branch: Schema.NullOr(Schema.String),
+    }),
+  ),
+};
+const workerCommands = [
+  "prepared-run.progress",
+  "prepared-run.release",
+  "prepared-run.fail",
+] as const;
+type ServerFields<Fields extends Schema.Struct.Fields> = Struct.Assign<
+  Fields,
+  Fields extends { readonly type: Schema.Literal<(typeof workerCommands)[number]> }
+    ? typeof legacyInputs & typeof preparationInputs
+    : typeof legacyInputs
+>;
+interface WithServerInputs extends Struct.Lambda {
+  <const Fields extends Schema.Struct.Fields & { readonly type: Schema.Literal<string> }>(
     member: Schema.Struct<Fields>,
-  ): Schema.Struct<Struct.Assign<Fields, typeof legacyInputs>>;
+  ): Schema.Struct<ServerFields<Fields>>;
   readonly "~lambda.out": this["~lambda.in"] extends Schema.Struct<infer Fields>
-    ? Schema.Struct<Struct.Assign<Fields, typeof legacyInputs>>
+    ? Schema.Struct<ServerFields<Fields>>
     : never;
 }
-const withLegacyInputs = Struct.lambda<WithLegacyInputs>((member) =>
-  member.mapFields((fields) => Struct.assign(fields, legacyInputs), { unsafePreserveChecks: true }),
-);
+const withServerInputs = Struct.lambda<WithServerInputs>((member) => {
+  const worker = workerCommands.some((type) => type === member.fields.type.literal);
+  const extra = worker ? { ...legacyInputs, ...preparationInputs } : legacyInputs;
+  return member.mapFields((fields) => Struct.assign(fields, extra), { unsafePreserveChecks: true });
+});
 // Extend every public member while keeping its checks and discriminated field types.
 const publicServerCommand = OrchestrationV2Command.mapMembers(
-  Tuple.map(withLegacyInputs),
+  Tuple.map(withServerInputs),
 ) satisfies Schema.Constraint & { readonly Type: OrchestrationV2ServerCommand };
 type ServerCommandCoverage<
   A extends typeof publicServerCommand.Type | typeof internalCommand.Type,

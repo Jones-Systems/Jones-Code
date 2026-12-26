@@ -2,9 +2,13 @@
 // the D1 database by UUID and name through the Cloudflare API, then seeds and reads back the
 // scope. The API token comes from CLOUDFLARE_API_TOKEN only (never argv) and is never printed.
 import * as Identity from "./identity.ts";
+import type { ExpansionProject } from "./projects.ts";
+import { seedScopeReader } from "./seedScopeReader.ts";
 import {
   endpointFromWorkerUrl,
   expectedScope,
+  expectedProjectScope,
+  expansionProject,
   insertStatement,
   renderSql,
   seedScope,
@@ -23,6 +27,9 @@ export interface SeedOptions {
   readonly endpoint: string;
   readonly dryRun: boolean;
   readonly printSql: boolean;
+  readonly project?: ExpansionProject;
+  readonly reader?: { readonly action: "add" | "revoke"; readonly keyId: string };
+  readonly expiresAt?: number;
 }
 
 export const usage = `Usage: seed-jones-scope.mjs --database-id <uuid> (--worker-url <https://host> | --endpoint <https://host${Identity.endpointPath}>)
@@ -30,7 +37,12 @@ export const usage = `Usage: seed-jones-scope.mjs --database-id <uuid> (--worker
 
 Registers the "${Identity.scopeId}" scope for ${Identity.repository.repository} in the cache index D1 database.
 Needs CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID unless --account-id is given) in the environment.
---print-sql prints the guarded statement and makes no network call. --dry-run reads and verifies only.`;
+--print-sql prints the guarded scope statement and makes no network call. --dry-run reads and verifies only.
+
+Expansion scopes use --project <slug> in place of --endpoint or --worker-url.
+Use --project <slug> --reader-add <key-id> [--expires-at <unix-seconds>] to add a reader.
+Add requires JONES_SCOPE_READER_SHA256 and the deployed READER_KEYS JSON in the environment.
+Use --project <slug> --reader-revoke <key-id> to revoke a reader.`;
 
 export function parseArguments(
   argv: readonly string[],
@@ -38,12 +50,21 @@ export function parseArguments(
 ): SeedOptions {
   const values = new Map<string, string>();
   const flags = new Set<string>();
-  const valueFlags = ["account-id", "database-id", "database-name", "endpoint", "worker-url"];
+  const valueFlags = [
+    "account-id",
+    "database-id",
+    "database-name",
+    "endpoint",
+    "worker-url",
+    "project",
+    "reader-add",
+    "reader-revoke",
+    "expires-at",
+  ];
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index]!;
     const [name, inline] = argument.startsWith("--") ? argument.slice(2).split(/=(.*)/s) : [];
-    if (name === undefined)
-      throw new SeedError("input", `Unexpected argument ${JSON.stringify(argument)}.`);
+    if (name === undefined) throw new SeedError("input", "Unexpected positional argument.");
     if (name === "dry-run" || name === "print-sql") {
       if (inline !== undefined) throw new SeedError("input", `--${name} takes no value.`);
       flags.add(name);
@@ -53,12 +74,31 @@ export function parseArguments(
         throw new SeedError("input", `--${name} needs a value.`);
       if (values.has(name)) throw new SeedError("input", `--${name} was given twice.`);
       values.set(name, value);
-    } else throw new SeedError("input", `Unknown option --${name}.`);
+    } else throw new SeedError("input", "Unknown option. See --help.");
   }
   const endpoint = values.get("endpoint");
   const workerUrl = values.get("worker-url");
-  if ((endpoint === undefined) === (workerUrl === undefined))
-    throw new SeedError("input", "Give exactly one of --endpoint or --worker-url.");
+  const slug = values.get("project");
+  if ([endpoint, workerUrl, slug].filter((value) => value !== undefined).length !== 1)
+    throw new SeedError("input", "Give exactly one of --endpoint, --worker-url or --project.");
+  const project = slug === undefined ? undefined : expansionProject(slug);
+  const add = values.get("reader-add");
+  const revoke = values.get("reader-revoke");
+  const expiry = values.get("expires-at");
+  if (
+    (add && revoke) ||
+    ((add || revoke) && (!project || flags.size > 0)) ||
+    (expiry && (!add || !/^\d+$/.test(expiry)))
+  )
+    throw new SeedError(
+      "input",
+      "Use one reader action with --project and expiration only with --reader-add.",
+    );
+  const reader = add
+    ? { action: "add" as const, keyId: add }
+    : revoke
+      ? { action: "revoke" as const, keyId: revoke }
+      : undefined;
   const accountId = values.get("account-id") ?? env.CLOUDFLARE_ACCOUNT_ID ?? "";
   const databaseId = values.get("database-id") ?? "";
   if (!flags.has("print-sql")) {
@@ -70,9 +110,9 @@ export function parseArguments(
     if (!uuidPattern.test(databaseId))
       throw new SeedError("input", "--database-id must be the index database's UUID.");
   }
-  const resolvedEndpoint = endpoint ?? endpointFromWorkerUrl(workerUrl!);
+  const resolvedEndpoint = project?.endpoint ?? endpoint ?? endpointFromWorkerUrl(workerUrl!);
   // Rejects a credentialed, trailing-slash or foreign-path endpoint before any network call.
-  expectedScope(resolvedEndpoint);
+  if (!project) expectedScope(resolvedEndpoint);
   return {
     accountId,
     databaseId,
@@ -80,6 +120,9 @@ export function parseArguments(
     endpoint: resolvedEndpoint,
     dryRun: flags.has("dry-run"),
     printSql: flags.has("print-sql"),
+    ...(project ? { project } : {}),
+    ...(reader ? { reader } : {}),
+    ...(expiry ? { expiresAt: Number(expiry) } : {}),
   };
 }
 
@@ -117,7 +160,7 @@ export function d1Client(options: {
   const query: Query = async (sql, params = []) => {
     const result = (await call("/query", {
       method: "POST",
-      body: JSON.stringify({ sql, params }),
+      body: JSON.stringify({ sql, params: params.map(String) }),
     })) as readonly { success?: boolean; results?: readonly Row[] }[] | undefined;
     const first = result?.[0];
     if (!first || first.success === false)
@@ -147,7 +190,10 @@ export async function run(
     }
     const options = parseArguments(argv, env);
     if (options.printSql) {
-      io.out(`${renderSql(insertStatement(expectedScope(options.endpoint)))};\n`);
+      const scope = options.project
+        ? expectedProjectScope(options.project)
+        : expectedScope(options.endpoint);
+      io.out(`${renderSql(insertStatement(scope, options.project))};\n`);
       return 0;
     }
     const token = env.CLOUDFLARE_API_TOKEN;
@@ -162,10 +208,31 @@ export async function run(
         "database",
         `Database ${options.databaseId} is named ${JSON.stringify(database?.name)}, expected ${JSON.stringify(options.databaseName)}.`,
       );
+    if (options.project && options.reader) {
+      await seedScopeReader({
+        query: client.query,
+        project: options.project,
+        keyId: options.reader.keyId,
+        change:
+          options.reader.action === "revoke"
+            ? { action: "revoke" }
+            : {
+                action: "add",
+                digest: env.JONES_SCOPE_READER_SHA256 ?? "",
+                legacyReaderKeys: env.READER_KEYS ?? "",
+                expiresAt: options.expiresAt ?? null,
+              },
+      });
+      io.out(
+        `${JSON.stringify({ action: options.reader.action, project: options.project.slug, keyId: options.reader.keyId })}\n`,
+      );
+      return 0;
+    }
     const report = await seedScope({
       query: client.query,
       endpoint: options.endpoint,
       dryRun: options.dryRun,
+      ...(options.project ? { project: options.project } : {}),
     });
     io.out(
       `${JSON.stringify(

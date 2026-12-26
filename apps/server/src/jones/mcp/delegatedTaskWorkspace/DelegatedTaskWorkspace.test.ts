@@ -1,21 +1,21 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ThreadMetadataReads from "../../orchestration/threadMetadataReads.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
   EventId,
-  GitCommandError,
   MessageId,
-  OrchestratorMcpFailure,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
-  type ServerProvider,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import type { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
@@ -25,8 +25,9 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import * as GitWorkflow from "../../../git/GitWorkflowService.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as OrchestratorMcpService from "../../../mcp/OrchestratorMcpService.ts";
-import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as EventStore from "../../../orchestration-v2/EventStore.ts";
@@ -34,7 +35,7 @@ import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
-import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
@@ -214,6 +215,39 @@ describe("explicit delegated task workspace", () => {
       assert.include(missing.message, "startFromOrigin:true");
     }),
   );
+
+  it.effect("says to change the branch, not the base, when the branch name is the problem", () =>
+    Effect.gen(function* () {
+      const refusals = [
+        new ThreadLaunch.ThreadLaunchBranchExistsError({
+          projectId,
+          projectTitle: "Project",
+          branch: "lane/one",
+        }),
+        new ThreadLaunch.ThreadLaunchBranchConflictError({
+          projectId,
+          projectTitle: "Project",
+          branch: "lane/one",
+          conflictingBranch: "lane",
+        }),
+      ];
+      const messages = yield* Effect.forEach(refusals, (refusal) =>
+        resolveExplicitDelegatedTaskWorkspace({
+          request: { workspaceStrategy: { type: "worktree", baseRef: "main", branch: "lane/one" } },
+          project: Effect.succeed(project),
+          git: unusedGit,
+          launches: { checkWorktreeBase: () => Effect.fail(refusal) },
+        }).pipe(
+          Effect.flip,
+          Effect.map((error) => error.message),
+        ),
+      );
+      assert.deepEqual(messages, [
+        'Branch "lane/one" already exists in project "Project". No task was created. Pass a branch name that does not exist yet, or omit branch to get a generated name.',
+        'Branch "lane/one" cannot be created in project "Project": branch "lane" exists. No task was created. Pass a branch name that does not nest under or contain "lane", or omit branch to get a generated name.',
+      ]);
+    }),
+  );
 });
 
 describe("delegated task project", () => {
@@ -286,10 +320,10 @@ const claudeDriver = ProviderDriverKind.make("claudeAgent");
 const adapter = {
   instanceId: parentSelection.instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("provider execution is disabled in delegated workspace tests"),
-} as ProviderAdapter.ProviderAdapterV2["Service"];
+} as ProviderAdapter.ProviderAdapter["Service"];
 
 const claudeProvider: ServerProvider = {
   instanceId: claudeInstanceId,
@@ -350,16 +384,7 @@ function makeHarness(
     { ...adapter, instanceId: claudeInstanceId, driver: claudeDriver },
   ]);
   const receivingListWorktrees = vi.fn(listWorktreePaths);
-  const orchestrator = ProviderReplayHarness.layerWithRegistry(
-    { name: "delegated-task-workspace" },
-    registry,
-    { databaseLayer: database, runEffectWorker: false },
-  ).pipe(
-    Layer.provide(
-      Layer.mock(GitVcsDriver.GitVcsDriver)({ listWorktreePaths: receivingListWorktrees }),
-    ),
-  );
-  const serverSettings = ServerSettings.layerTest({
+  const settingsOverrides = {
     providerInstances: { [claudeInstanceId]: { driver: claudeDriver, config: {} } },
     ...(options.claudeDisabledIn === undefined
       ? {}
@@ -370,7 +395,18 @@ function makeHarness(
             },
           },
         }),
-  });
+  } satisfies Parameters<typeof ServerSettings.layerTest>[0];
+  // The harness exposes its own settings service, which shadows `serverSettings` below.
+  const orchestrator = ProviderReplayHarness.layerWithRegistry(
+    { name: "delegated-task-workspace" },
+    registry,
+    { databaseLayer: database, runEffectWorker: false, settings: settingsOverrides },
+  ).pipe(
+    Layer.provide(
+      Layer.mock(GitVcsDriver.GitVcsDriver)({ listWorktreePaths: receivingListWorktrees }),
+    ),
+  );
+  const serverSettings = ServerSettings.layerTest(settingsOverrides);
   const projectStore = ProjectStore.layer.pipe(Layer.provide(database));
   const receipts = CommandReceiptStore.layer.pipe(Layer.provide(database));
   const events = EventStore.layer.pipe(Layer.provide(database));
@@ -543,6 +579,11 @@ function makeHarness(
     externalServices,
   );
   const service = OrchestratorMcpService.layer.pipe(
+    Layer.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-task-workspace-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
     Layer.provide(NodeCrypto.layer),
     Layer.provide(base),
     Layer.provide(

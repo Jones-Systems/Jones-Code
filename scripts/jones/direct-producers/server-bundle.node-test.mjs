@@ -76,11 +76,12 @@ assert.equal(config.pack.hooks,undefined);
 // Upstream's ASCII, name-keeping output only: SEA codeSplitting and layout options stay out of the managed profile.
 assert.deepEqual(config.pack.outputOptions,{charset:"ascii",keepNames:true});
 assert.equal(config.pack.exe,undefined);
-assert.deepEqual(config.pack.entry,["src/bin.ts","src/claude-history-worker.ts"]);
+assert.deepEqual(config.pack.entry,["src/bin.ts","src/claude-history-worker.ts","src/server.ts"]);
 assert.equal(config.pack.sourcemap,true);
 assert.deepEqual(config.pack.plugins.map(p=>p.name),[
   "t3code:source-build-version",
   "jones-server-compute-build-identity",
+  "t3code:office-engines",
 ]);
 const root=path.resolve("dist");
 const gitDir=fs.readFileSync(path.resolve("../../.git"),"utf8").trim().slice(8);
@@ -202,6 +203,8 @@ for (const scenario of [
     finiteFixture(async ({ worktree, root, records }) => {
       await copyModule("scripts/jones/direct-producers/server-bundle.ts", worktree);
       await copyModule("apps/server/vite.config.ts", worktree);
+      // The build config embeds this source as text.
+      await copyModule("packages/provider-pi/src/server/mcpExtension.ts", worktree);
       const result = await runRoute(worktree, [], scenario, records);
       if (scenario !== "spawn-failed") {
         NodeAssert.ok(result.observed, result.stderr);

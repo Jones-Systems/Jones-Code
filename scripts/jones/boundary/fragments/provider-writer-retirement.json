@@ -27,7 +27,8 @@
     "apps/server/src/jones/providerRetirement/admissionWait.ts",
     "apps/server/src/jones/providerRetirement/admissionWait.test.ts",
     "apps/server/src/jones/providerRetirement/writerAbsence.ts",
-    "apps/server/src/jones/providerRetirement/writerAbsence.test.ts"
+    "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
+    "apps/server/src/jones/threadConfiguration/DeadWriterSwitch.integration.test.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
@@ -41,15 +42,15 @@
       "to": "apps/server/src/jones/providerRetirement/accountTransferRetirement.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/providerRetirement/accountTransferRetirement.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.test.ts",
       "to": "apps/server/src/jones/provider/codex/CodexStartup.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/provider/codex/CodexStartup.ts"
     },
     {
@@ -65,7 +66,7 @@
       "to": "apps/server/src/jones/providerRetirement/providerRecoveryRetirement.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/provider/codex/CodexRetirement.ts"
     },
     {
@@ -73,15 +74,15 @@
       "to": "packages/shared/src/jones/shutdownBudget.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
       "to": "apps/server/src/jones/provider/codex/CodexCapturedLifetime.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.test.ts",
       "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
     },
     {
@@ -105,7 +106,7 @@
       "to": "packages/provider-core/src/server/jones/providerControlOutcome.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/provider/claudeRetirement/retirement.ts"
     },
     {

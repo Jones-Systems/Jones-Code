@@ -7,8 +7,12 @@ import {
   threadRegistrySnapshotFixture,
   threadRegistryWorkstreamsFixture,
 } from "@t3tools/client-runtime/voice-review/fixtures";
-import { EnvironmentId, type VoiceReviewRecentEntry } from "@t3tools/contracts";
-import type { ThreadRegistryComposedSnapshot, ThreadRegistryWorkstreams } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ThreadRegistryComposedSnapshot,
+  ThreadRegistryWorkstreams,
+} from "@t3tools/contracts/threadRegistry";
+import type { VoiceReviewRecentEntry } from "@t3tools/contracts/voiceReview";
 import {
   recentThread,
   recentThreadPurpose,

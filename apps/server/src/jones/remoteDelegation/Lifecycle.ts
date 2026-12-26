@@ -4,11 +4,13 @@ import {
   MessageId,
   type NodeId,
   type RunId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2RemoteTaskChild,
-  type OrchestrationV2Subagent,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2RemoteTaskChild,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -36,6 +38,7 @@ import { CancelRemoteAdmissionTool } from "../remoteAdmissionIntegration/tools.t
 
 // The synchronous submit attempt is excluded. Held approval polls never spend
 // this per-activation budget, and successful holds do not reset spent failures.
+// Once it is spent the task is parked and attempts go on at the capped retry delay.
 const recoveryFailureBudget = 8;
 export const admissionProgress = (label: string) => `Awaiting owner approval in ${label}.`;
 const heldAdmission = (error: OrchestratorMcpFailure) =>
@@ -90,7 +93,10 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
     forwarding,
   );
   const scope = yield* Scope.Scope;
-  const recovering = new Map<CommandId, Queue.Queue<void>>();
+  const recovering = new Map<
+    CommandId,
+    { readonly signal: Queue.Queue<void>; budgetSpent: boolean }
+  >();
   // A command's lock is dropped once nobody holds or awaits it.
   const { locked } = makeKeyedLock<CommandId>();
   const taskFor = (intent: IntentStore.Intent) =>
@@ -190,6 +196,11 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         progress,
       })
       .pipe(Effect.mapError(unavailable));
+    // The status line already says why the task waits. A notice would only reopen a settled parent.
+    const { thread } = yield* threads
+      .getThreadRecords(intent.envelope.request.parentThreadId, [])
+      .pipe(Effect.mapError(unavailable));
+    if (thread.settledAt !== null) return;
     // Both receipts are stable across activations, including after restart.
     // Cancellation still owes remote withdrawal/stop; it must not erase intent.
     yield* threads
@@ -498,22 +509,42 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
         );
       }),
     );
+  /**
+   * The peer accepted the launch but its run is still unknown, so its exact receipt can come later.
+   * A missing or replaced link can never return that receipt.
+   */
+  const awaitsReceipt = Effect.fn("RemoteDelegationLifecycle.awaitsReceipt")(
+    function* (id: CommandId) {
+      const intent = yield* store.get(id);
+      if (
+        intent?.status !== "pending" ||
+        intent.launched === null ||
+        intent.launched.runId !== null
+      )
+        return false;
+      const generation = yield* links.currentGeneration(intent.envelope.environmentId);
+      return Option.isSome(generation) && generation.value === intent.envelope.linkGeneration;
+    },
+    Effect.orElseSucceed(() => false),
+  );
   const activate = (id: CommandId, synchronous = false, wake = false) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const signal = yield* Queue.sliding<void>(1);
+        const own = { signal, budgetSpent: false };
         const acquired = yield* Effect.sync(() => {
           const current = recovering.get(id);
           if (current !== undefined) {
-            if (wake) Queue.offerUnsafe(current, undefined);
+            // Any activation reopens a spent budget. Only cancellation hurries one still running.
+            if (wake || current.budgetSpent) Queue.offerUnsafe(current.signal, undefined);
             return false;
           }
-          recovering.set(id, signal);
+          recovering.set(id, own);
           return true;
         });
         if (!acquired) return;
         const release = () => {
-          if (recovering.get(id) === signal) recovering.delete(id);
+          if (recovering.get(id) === own) recovering.delete(id);
         };
         const releaseUnlessWoken = Effect.sync(() => {
           if (Queue.sizeUnsafe(signal) > 0) return false;
@@ -525,6 +556,7 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
           Effect.gen(function* () {
             let failures = 0;
             let retries = 0;
+            let parked = false;
             while (true) {
               yield* Queue.poll(signal);
               const result = yield* attempt(id).pipe(Effect.result);
@@ -532,27 +564,42 @@ export const make = Effect.fn("RemoteDelegationLifecycle.make")(function* (
                 result._tag === "Failure" &&
                 !heldAdmission(result.failure) &&
                 ++failures >= recoveryFailureBudget;
-              if (exhausted)
-                yield* park(id).pipe(
+              if (exhausted && !parked)
+                parked = yield* park(id).pipe(
+                  Effect.as(true),
                   Effect.catchTags({
                     OrchestratorMcpFailure: () =>
-                      Effect.logWarning("Unable to record remote delegation reconciliation hold."),
+                      Effect.logWarning(
+                        "Unable to record remote delegation reconciliation hold.",
+                      ).pipe(Effect.as(false)),
                   }),
                 );
-              if (result._tag === "Success" || exhausted) {
+              const waiting = result._tag === "Success" && (yield* awaitsReceipt(id));
+              if (result._tag === "Success" && !waiting) {
                 if (yield* releaseUnlessWoken) return;
                 failures = 0;
                 retries = 0;
-              } else {
-                const delay = backoffDelayMillis(++retries, yield* Random.nextBetween(0.8, 1.2));
-                yield* Queue.take(signal).pipe(Effect.timeoutOption(delay));
+                own.budgetSpent = false;
+                continue;
+              }
+              own.budgetSpent = waiting || failures >= recoveryFailureBudget;
+              const delay = backoffDelayMillis(++retries, yield* Random.nextBetween(0.8, 1.2));
+              const woken = yield* Queue.take(signal).pipe(Effect.timeoutOption(delay));
+              if (own.budgetSpent && Option.isSome(woken)) {
+                failures = 0;
+                retries = 0;
+                own.budgetSpent = false;
               }
             }
           }),
         ).pipe(Effect.ensuring(Effect.sync(release)), Effect.forkIn(scope), Effect.asVoid);
         if (!synchronous) return yield* recovery;
         let background = false;
-        yield* restore(attempt(id)).pipe(
+        yield* restore(attempt(id).pipe(Effect.andThen(awaitsReceipt(id)))).pipe(
+          Effect.flatMap((waiting) => {
+            background = waiting;
+            return waiting ? recovery : Effect.void;
+          }),
           Effect.catchTags({
             OrchestratorMcpFailure: () => {
               background = true;

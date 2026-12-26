@@ -2,6 +2,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 import * as Logger from "effect/Logger";
 import * as ThreadMetadataReads from "./threadMetadataReads.ts";
@@ -9,22 +10,15 @@ import * as RepoFreshness from "../git/RepoFreshness.ts";
 import * as WorktreeSetupTracker from "../../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
-import { assert, it, vi } from "@effect/vitest";
-import {
-  CommandId,
-  GitCommandError,
-  MessageId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type VcsRef,
-  ThreadId,
-} from "@t3tools/contracts";
+import { assert, describe, it, vi } from "@effect/vitest";
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { GitCommandError, type VcsRef } from "@t3tools/contracts/git";
 import {
   LaunchDeliveryEvidence,
   initialMessageCommandId,
 } from "@t3tools/contracts/jones/deliveryEvidence";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -35,6 +29,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
+import { toPersistenceSqlError } from "../../persistence/Errors.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -43,20 +38,23 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProviderRegistryMock from "../../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as EventStore from "../../orchestration-v2/EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderAdapterShape } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../../orchestration-v2/ThreadLaunchService.ts";
-import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "./ProviderTurnStart.testkit.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "../../orchestration-v2/ThreadTitleRegenerationService.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import { launchDeliveryEvidence } from "./deliveryEvidence.ts";
+import { launchFailureMessage } from "../launchFailure/launchFailureMessage.ts";
+import { CheckoutError } from "../ordinaryCheckout/CheckoutProtocol.ts";
 import { acquireRepos, releaseRepos } from "../projectRootRecovery/Checkout.testkit.ts";
 import { command } from "../workspaceRetirement/Conformance.testkit.ts";
 import { exists } from "../workspaceRetirement/Filesystem.ts";
@@ -95,10 +93,10 @@ const otherProject = {
 const adapter = {
   instanceId: modelSelection.instanceId,
   driver: ProviderDriverKind.make("codex"),
-  getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+  getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("provider execution is disabled in launch tests"),
-} as ProviderAdapterV2Shape;
+} as ProviderAdapterShape;
 
 interface HarnessOptions {
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
@@ -133,12 +131,15 @@ function makeHarness(options: HarnessOptions = {}) {
   );
   const receipts = CommandReceiptStore.layer.pipe(Layer.provide(database));
   const serverSettings = ServerSettings.layerTest(options.serverSettings);
+  // The replay runtime also exposes its own settings and receipts; the test's are provided first
+  // so they are the ones thread management reads.
   const threadManagement = ThreadManagement.layer.pipe(
-    Layer.provide(orchestrator),
-    Layer.provide(receipts),
     Layer.provide(serverSettings),
+    Layer.provide(receipts),
+    Layer.provide(orchestrator),
   );
   const outbox = EffectOutbox.layer.pipe(Layer.provide(database));
+  const branches = new Map<string, string>();
   const createWorktree = vi.fn(
     options.createWorktree ??
       ((input) =>
@@ -199,14 +200,22 @@ function makeHarness(options: HarnessOptions = {}) {
     }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
       repositoryRoot: options.repositoryRoot ?? (() => Effect.succeed(activeProject.workspaceRoot)),
-      currentBranch: () => Effect.succeed(null),
+      currentBranch: (cwd) => Effect.succeed(branches.get(cwd) ?? null),
       listLocalBranchNames: () => Effect.succeed([]),
-      createWorktree,
+      createWorktree: (input, options) =>
+        createWorktree(input, options).pipe(
+          Effect.tap(({ worktree }) =>
+            Effect.sync(() => branches.set(worktree.path, worktree.refName)),
+          ),
+        ),
       // Every named base exists in this repository; no local branch occupies a
       // generated branch's parent path, so neither the fallback base nor flattening applies.
       hasCommit:
         options.hasCommit ?? (({ refName }) => Effect.succeed(!refName.startsWith("refs/heads/"))),
-      renameBranch,
+      renameBranch: (input) =>
+        renameBranch(input).pipe(
+          Effect.tap(({ branch }) => Effect.sync(() => branches.set(input.cwd, branch))),
+        ),
       resolveWorktreeBaseRemote:
         options.resolveWorktreeBaseRemote ??
         (({ refName }) => Effect.succeed({ remoteName: "origin", branchName: refName })),
@@ -247,13 +256,15 @@ function makeHarness(options: HarnessOptions = {}) {
   const launch = ThreadLaunch.layerProduction.pipe(
     Layer.provide(metadata),
     Layer.provide(
+      // The replay runtime also exposes its stub thread management; the real one merged
+      // after it is what the launch and these tests share.
       Layer.mergeAll(
+        orchestrator,
         externalServices,
         threadManagement,
         receipts,
         layerIdAllocatorWithRandom,
         outbox,
-        orchestrator,
         database,
         EventStore.layer.pipe(Layer.provide(database)),
       ),
@@ -820,6 +831,7 @@ it.effect.each([
         checkForLaunch,
         refresh,
         activateWorkspace: () => Effect.void,
+        pullDueProjects: Effect.void,
         health: Stream.empty,
         checkHealth: () => Effect.die("not a notification action"),
       },
@@ -1007,6 +1019,51 @@ it.effect(
         );
       }).pipe(Effect.provide(harness.layer));
     }),
+);
+
+it.effect("says why a prepared launch was refused at release", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const hold = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      runSetup: () =>
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(hold)),
+          Effect.as({ status: "no-script" as const }),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "command:release-reason",
+          thread: "thread:release-reason",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature" },
+        }),
+      );
+      yield* Deferred.await(entered);
+      yield* threads.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:release-reason:branch"),
+        threadId: launched.threadId,
+        branch: "changed-during-setup",
+      });
+      yield* Deferred.succeed(hold, undefined);
+      yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.status === "failed",
+        ),
+        Stream.runHead,
+      );
+      const { turnItems } = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(
+        turnItems.find((item) => item.type === "error")?.failure.message,
+        "Workspace preparation failed during release run: The folder or branch changed while it was being prepared. Start the task again.",
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
 );
 
 it.effect.each([
@@ -1695,6 +1752,66 @@ it.live(
     }),
 );
 
+it.effect("logs the stage and cause code when a prepared launch is refused at release", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const hold = yield* Deferred.make<void>();
+    const logged: Array<string> = [];
+    const harness = makeHarness({
+      runSetup: () =>
+        Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(hold)),
+          Effect.as({ status: "no-script" as const }),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "command:release-log",
+          thread: "thread:release-log",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature" },
+        }),
+      );
+      yield* Deferred.await(entered);
+      yield* threads.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("command:release-log:branch"),
+        threadId: launched.threadId,
+        branch: "changed-during-setup",
+      });
+      yield* Deferred.succeed(hold, undefined);
+      yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.status === "failed",
+        ),
+        Stream.runHead,
+      );
+      const reports = logged.filter((line) => line.includes("Prepared launch failed"));
+      assert.lengthOf(reports, 1);
+      assert.include(reports[0], '"stage":"release-run"');
+      assert.include(reports[0], '"causeCode":"prepared_checkout_changed"');
+      assert.include(reports[0], `"threadId":"${launched.threadId}"`);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          harness.layer,
+          Logger.layer(
+            [
+              Logger.make<unknown, void>(
+                ({ message }) => void logged.push(JSON.stringify(message)),
+              ),
+            ],
+            { mergeWithExisting: false },
+          ),
+        ),
+      ),
+    );
+  }),
+);
+
 // Only an app-owned delegated child's existing-worktree setup is observed and
 // prepared under Stop (DelegatedTaskWorkspace.test.ts covers that); a top-level
 // launch is unchanged.
@@ -1771,3 +1888,102 @@ it.effect("leaves a top-level existing-worktree setup running in the background 
     }).pipe(Effect.provide(harness.layer));
   }),
 );
+
+describe("launchFailureMessage", () => {
+  const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const commandId = CommandId.make("command:launch:release");
+  const dispatch = (cause: unknown) =>
+    new Orchestrator.OrchestratorDispatchError({
+      commandId,
+      commandType: "prepared-run.release",
+      cause,
+    });
+  const release = (cause: unknown) => launchFailureMessage({ stage: "release-run", cause });
+  const prefix = "Workspace preparation failed during release run: ";
+
+  it.each([
+    ["The prepared checkout changed before release.", "The folder or branch changed"],
+    ["Run run:1 is not awaiting workspace preparation.", "no longer waiting to start"],
+    ["Thread thread:1 is archived.", "deleted or archived"],
+    [
+      "Legacy release has no current authenticated preparation binding.",
+      "saved launch details no longer match",
+    ],
+  ])("explains the release refusal %s", (cause, reason) => {
+    const message = release(dispatch(cause));
+    assert.isTrue(message.startsWith(prefix));
+    assert.include(message, reason);
+    assert.notInclude(message, "Failed to dispatch");
+    const replayed = new Orchestrator.OrchestratorCommandPreviouslyRejectedError({
+      commandId,
+      commandType: "prepared-run.release",
+      detail: cause,
+    });
+    assert.equal(release(replayed), message);
+  });
+
+  it("explains a checkout refusal inside a dispatch failure", () => {
+    assert.include(release(dispatch(new CheckoutError({ reason: "conflict" }))), "is using");
+  });
+
+  it("explains a database fault without its query", () => {
+    const native = Object.assign(new Error(`SELECT '${secret}'`), { errcode: 5, errno: 5 });
+    const sql = new SqlError.SqlError({ reason: SqlError.classifySqliteError(native) });
+    const message = release(
+      dispatch(
+        new EventSink.EventSinkWriteError({
+          eventCount: 1,
+          cause: toPersistenceSqlError("release")(sql),
+        }),
+      ),
+    );
+    assert.include(message, "SQLITE_BUSY");
+    assert.notInclude(message, secret);
+  });
+
+  it("names the error types of an unknown cause and keeps its text out", () => {
+    for (const cause of [
+      `command output: ${secret}`,
+      new Error(secret),
+      new Orchestrator.OrchestratorProjectionError({
+        threadId: ThreadId.make("thread:1"),
+        cause: new Error(secret),
+      }),
+      new CheckoutError({ reason: "unavailable", cause: secret }),
+    ]) {
+      const message = release(dispatch(cause));
+      assert.include(message, "OrchestratorDispatchError");
+      assert.include(message, "check the server logs");
+      assert.notInclude(message, secret);
+    }
+    assert.include(
+      release(dispatch(new EventSink.EventSinkWriteError({ eventCount: 1 }))),
+      "OrchestratorDispatchError > EventSinkWriteError",
+    );
+  });
+
+  it("keeps a specific outer reason but redacts credentials in it", () => {
+    const message = launchFailureMessage({
+      stage: "provision-worktree",
+      cause: new GitCommandError({
+        operation: "createWorktree",
+        cwd: "/repo",
+        command: "git worktree add",
+        detail: `Branch exists at https://user:${secret}@example.com/repo token=${secret} ${secret}`,
+      }),
+    });
+    assert.include(message, "during provision worktree: ");
+    assert.include(message, "Branch exists");
+    assert.notInclude(message, secret);
+    assert.equal(
+      launchFailureMessage({ cause: "Worktree setup cancelled." }),
+      "Workspace preparation failed: Worktree setup cancelled.",
+    );
+  });
+
+  it("stops on a cause cycle", () => {
+    const cycle: { _tag: string; cause?: unknown } = { _tag: "OrchestratorDispatchError" };
+    cycle.cause = cycle;
+    assert.include(release(cycle), "(OrchestratorDispatchError)");
+  });
+});

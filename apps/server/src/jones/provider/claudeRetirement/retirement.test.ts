@@ -83,8 +83,12 @@ it.effect.each(["rejection", "silence"] as const)(
       assert.equal(closes, 1);
       yield* Deferred.succeed(nativeExit, undefined);
       assert.isFalse(yield* Deferred.isDone(retired), "native exit alone does not drain terminals");
+      const provenLate = yield* retirement.retired.pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      assert.isUndefined(provenLate.pollUnsafe());
       yield* Deferred.succeed(drain, undefined);
       yield* Deferred.await(retired);
+      yield* Fiber.join(provenLate);
       assert.isTrue(fenced, "late cleanup does not reopen admission");
       assert.isTrue(Exit.isFailure(yield* Effect.exit(retirement.join)));
     }),

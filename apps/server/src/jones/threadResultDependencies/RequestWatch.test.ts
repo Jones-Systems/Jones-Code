@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, MessageId, TurnItemId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
@@ -67,6 +67,7 @@ const observationPorts = (continuation?: {
         restartContinuationPending: continuation?.pending ?? (() => Effect.succeed(false)),
         awaitRestartContinuation: () => continuation?.await ?? Effect.void,
         delegatedTaskResultPending: () => continuation?.resultPending?.() ?? Effect.succeed(false),
+        recoveredQuestionPending: () => Effect.succeed(false),
       });
     }),
   );
@@ -122,6 +123,112 @@ it.effect(
         "fulfilled",
       );
     }).pipe(Effect.provide(layer())),
+);
+
+/** A watch whose ports are partly replaced; the shared layer's own watch keeps the real ones. */
+const watchWith = Effect.fnUntraced(function* (
+  ports: Partial<Context.Service.Shape<typeof Orchestrator.OrchestratorV2>>,
+) {
+  const core = yield* Orchestrator.OrchestratorV2;
+  return yield* Watch.RequestWatch.pipe(
+    Effect.provide(
+      Layer.fresh(Watch.layer).pipe(
+        Layer.provide(Layer.succeed(Orchestrator.OrchestratorV2, { ...core, ...ports })),
+      ),
+    ),
+  );
+});
+
+it.effect("streamed text and tool progress do not make a wait read the receiver again", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const core = yield* Orchestrator.OrchestratorV2;
+    const settled = yield* Deferred.make<void>();
+    let reads = 0;
+    const watch = yield* watchWith({
+      getThreadRecords: (threadId, fields, filter) =>
+        Effect.suspend(() => {
+          reads += 1;
+          return core.getThreadRecords(threadId, fields, filter);
+        }).pipe(
+          // One read for the token, then the wait's own read and its repeat after subscribing.
+          Effect.tap(() => (reads === 3 ? Deferred.succeed(settled, undefined) : Effect.void)),
+        ),
+    });
+    const input = yield* f.send("streaming");
+    const request = { originEnvironmentId: "local", operationId: input.operationId };
+    const initial = yield* watch.observe({ ...request, timeoutMs: 0 });
+    const waiting = yield* watch
+      .observe({ ...request, afterToken: initial.token, timeoutMs: Infinity })
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(settled);
+    const scope = { threadId: f.receiver.id, runId: f.receiverRun.id };
+    const reply = f.message("streaming-reply", f.receiverRun, "assistant");
+    for (let index = 0; index < 20; index++) {
+      yield* f.sink.write({
+        events: [
+          f.event({
+            type: "message.updated",
+            ...scope,
+            payload: { ...reply, text: "x".repeat(index + 1), streaming: true },
+          }),
+          f.event({
+            type: "turn-item.updated",
+            ...scope,
+            payload: {
+              id: TurnItemId.make("item:command"),
+              ...scope,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "running",
+              title: "Command",
+              startedAt: Fixture.time,
+              completedAt: null,
+              updatedAt: Fixture.time,
+              type: "command_execution",
+              input: "ls",
+              output: "x".repeat(index + 1),
+            },
+          }),
+        ],
+      });
+      yield* Effect.yieldNow;
+    }
+    yield* f.sink.write({
+      events: [
+        f.event({
+          type: "run.updated",
+          ...scope,
+          payload: { ...f.receiverRun, status: "completed", completedAt: Fixture.time },
+        }),
+      ],
+    });
+    assert.equal((yield* Fiber.join(waiting)).observation, "receiver_idle_unanswered");
+    assert.equal(reads, 4);
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("a wait ends with an error when the receiver's event stream is lost", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const watch = yield* watchWith({
+      streamStoredEventsFrom: () =>
+        Stream.fail(new Orchestrator.OrchestratorDomainEventStreamError({ cause: "overflow" })),
+    });
+    const input = yield* f.send("stream-loss");
+    const request = { originEnvironmentId: "local", operationId: input.operationId };
+    const initial = yield* watch.observe({ ...request, timeoutMs: 0 });
+    const waiting = yield* watch
+      .observe({ ...request, afterToken: initial.token, timeoutMs: Infinity })
+      .pipe(Effect.exit, Effect.timeoutOption(60_000), Effect.forkScoped);
+    yield* TestClock.adjust(60_000);
+    const exit = yield* Fiber.join(waiting);
+    assert.isTrue(exit._tag === "Some" && Exit.isFailure(exit.value), "the wait still hangs");
+  }).pipe(Effect.provide(layer())),
 );
 
 it.effect(

@@ -1,12 +1,13 @@
 import {
-  OrchestratorMcpFailure,
   OrchestratorMcpPoolCreateInput,
   OrchestratorMcpPoolDrainInput,
   OrchestratorMcpPoolSetTargetInput,
   OrchestratorMcpPoolStatusInput,
   OrchestratorMcpPoolStatusResult,
-} from "@t3tools/contracts";
-import { McpSchema, Tool } from "effect/ai";
+} from "@t3tools/contracts/jones/slotPool";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
@@ -27,7 +28,7 @@ const unavailable = () =>
 
 export const PoolCreateTool = Tool.make("pool_create", {
   description:
-    "Create a durable server-side slot pool owned by THIS parent thread. Maintains up to `targetN` active delegated leaves (bounded by `ceilingC`, default targetN + ceil(targetN/4)) with completion-order automatic refill, monotonic per-slot generation fencing, host start admission respect, and a circuit breaker on repeated failures or unknowns. Reuse `clientRequestId` for idempotency.",
+    "Create a durable server-side slot pool owned by THIS parent thread. Keeps up to `targetN` delegated leaves active. A leaf that can't be confirmed gets a stand-in, so up to `ceilingC` leaves (default targetN + ceil(targetN/4)) may run at once; set `ceilingC` to `targetN` to rule that out. Pools have completion-order automatic refill, monotonic per-slot generation fencing, host start admission respect, and a circuit breaker on repeated failures or unknowns. Reuse `clientRequestId` for idempotency.",
   parameters: OrchestratorMcpPoolCreateInput,
   success: OrchestratorMcpPoolStatusResult,
   failure: OrchestratorMcpFailure,
@@ -57,7 +58,7 @@ export const PoolStatusTool = Tool.make("pool_status", {
 
 export const PoolSetTargetTool = Tool.make("pool_set_target", {
   description:
-    "Adjust `targetN` (and optional `ceilingC`, `maxUnknown`, `circuitBreakerThreshold`) of a slot pool owned by THIS parent thread, or pass `resumeBreaker: true` to explicitly resume a `paused_breaker` pool.",
+    "Adjust `targetN` (and optional `ceilingC`, `maxUnknown`, `circuitBreakerThreshold`) of a slot pool owned by THIS parent thread, pass `resumeBreaker: true` to explicitly resume a `paused_breaker` pool, or pass `releaseQuarantined: true` with a `slotIndex` and `generation` to free a `QUARANTINED` slot once you have checked that its leaf stopped. Reuse `clientRequestId` only to repeat a call: until the server restarts, a repeat changes nothing.",
   parameters: OrchestratorMcpPoolSetTargetInput,
   success: OrchestratorMcpPoolStatusResult,
   failure: OrchestratorMcpFailure,

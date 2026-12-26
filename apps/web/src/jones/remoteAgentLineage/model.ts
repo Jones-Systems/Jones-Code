@@ -1,19 +1,18 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import { resolveMachineIdentity as resolveDeviceIdentity } from "@t3tools/contracts/jones/devicePresentation";
+import type {
+  OrchestrationV2Subagent,
+  OrchestrationV2RemoteTaskChild,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
 import {
   isParentThreadRelationship,
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
-import type {
-  EnvironmentId,
-  EnvironmentMachineKind,
-  ScopedThreadRef,
-  OrchestrationV2Subagent,
-  OrchestrationV2RemoteTaskChild,
-  OrchestrationV2ThreadShell,
-  ThreadId,
-} from "@t3tools/contracts";
+import { isPreferredRemoteSubagent } from "@t3tools/client-runtime/state/thread-subagents";
 
 import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
 
@@ -85,16 +84,32 @@ export type LineageRow =
     }
   | { readonly kind: "remote"; readonly agent: RemoteAgent; readonly status: string };
 
+export const isPreviousAgent = (status: string | null) =>
+  ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(status ?? "");
+
 export function groupLineageRows(
   local: readonly ThreadRelationshipWalkRow[],
   agents: readonly OrchestrationV2Subagent[],
   threadId: ThreadId,
 ) {
+  // Each follow-up sent to a linked thread is its own task; the thread gets one row, like local ones.
+  const remoteByChild = new Map<string, RemoteAgent>();
+  for (const agent of agents) {
+    if (agent.remoteChild === undefined) continue;
+    const remote = agent as RemoteAgent;
+    const key = `${remote.remoteChild.environmentId}\u0000${remote.remoteChild.threadId}`;
+    const current = remoteByChild.get(key);
+    if (current === undefined || isPreferredRemoteSubagent(remote, current)) {
+      remoteByChild.set(key, remote);
+    }
+  }
   const rows: LineageRow[] = [
     ...local.map((row): LineageRow => ({ kind: "local", row, status: row.edge.status ?? null })),
-    ...agents
-      .filter((agent): agent is RemoteAgent => agent.remoteChild !== undefined)
-      .map((agent): LineageRow => ({ kind: "remote", agent, status: agent.status })),
+    ...[...remoteByChild.values()].map((agent): LineageRow => ({
+      kind: "remote",
+      agent,
+      status: agent.status,
+    })),
   ];
   const related: LineageRow[] = [],
     active: LineageRow[] = [],
@@ -105,21 +120,18 @@ export function groupLineageRows(
       (row.row.edge.kind !== "subagent" || isParentThreadRelationship(row.row.edge, threadId))
     )
       related.push(row);
-    else if (
-      ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(
-        row.status ?? "",
-      )
-    )
-      previous.push(row);
+    else if (isPreviousAgent(row.status)) previous.push(row);
     else active.push(row);
   }
-  const runningCount =
-    active.filter((row) => row.status === "running").length +
-    agents.filter(
-      (agent) =>
-        agent.childThreadId === null &&
-        agent.remoteChild === undefined &&
-        agent.status === "running",
-    ).length;
-  return { related, active, previous, runningCount };
+  // Attached tasks already have one endpoint row, even after a retry or reconnect.
+  const unattached = agents.filter(
+    (agent) => agent.childThreadId === null && agent.remoteChild === undefined,
+  );
+  const pending = ({ status }: { readonly status: string | null }) =>
+    status === "pending" || status === "starting" || status === "queued";
+  const running = ({ status }: { readonly status: string | null }) => status === "running";
+  const runningCount = active.filter(running).length + unattached.filter(running).length;
+  const pendingCount = active.filter(pending).length + unattached.filter(pending).length;
+  const unattachedCount = unattached.filter((agent) => pending(agent) || running(agent)).length;
+  return { related, active, previous, runningCount, pendingCount, unattachedCount };
 }

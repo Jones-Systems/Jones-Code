@@ -2,7 +2,7 @@
 import * as RetirementGate from "../workspaceRetirement/RemovalGate.ts";
 import { beforeCleanupPath } from "../workspaceLifecycle/NativeBoundary.ts";
 import { assert, it } from "@effect/vitest";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";

@@ -26,6 +26,14 @@ const VENDORED = /^\.repos\//;
 const SOURCE = /\.[cm]?[jt]sx?$/;
 const TSCONFIG = /(^|\/)tsconfig[^/]*\.json$/;
 const CONFIG = /(^|\/)(tsconfig[^/]*\.json|vite(?:st)?\.config\.[cm]?[jt]s)$/;
+const WEB_REHEARSAL_COMMAND = "apps/web/src/jones/installStatus/fleetRehearsalCommand.ts";
+const WEB_REHEARSAL_TEST =
+  "apps/web/src/jones/installStatus/InstallStatusPanel.rehearsal.browser.test.tsx";
+const WEB_REHEARSAL_CONFIGS = new Set([
+  "apps/web/vite.config.ts",
+  "apps/web/vite.install-preview.config.ts",
+  "apps/web/vite.visuals.config.ts",
+]);
 
 // The jobs that run each workspace's tests. Everything else with a test script
 // runs in the Test job's package batch, which consumes `test_packages`.
@@ -194,7 +202,7 @@ const SPECIFIERS = [
   new RegExp(String.raw`\bimport\s*\(\s*(?:\/\*[^]*?\*\/\s*)?${LITERAL}`, "g"),
   new RegExp(String.raw`\brequire(?:\.resolve)?\s*\(\s*${LITERAL}`, "g"),
   new RegExp(
-    String.raw`\b(?:vi|vitest|jest)\.(?:mock|doMock|unmock|importActual|importMock)\s*\(\s*${LITERAL}`,
+    String.raw`\b(?:vi|vitest|jest)\.(?:mock|doMock|unmock|importActual|importMock)\s*(?:<[^]{0,4000}?>\s*)?\(\s*${LITERAL}`,
     "g",
   ),
   new RegExp(String.raw`\bimport\.meta\.resolve\s*\(\s*${LITERAL}`, "g"),
@@ -394,6 +402,8 @@ function buildGraph() {
   const suites = packages
     .filter((pkg) => pkg.hasTest)
     .map((pkg) => ({ name: pkg.name, job: OWN_JOB[pkg.name] ?? "test_packages" }));
+  const webRehearsal = { name: WEB_REHEARSAL_TEST, job: "test_web_install_rehearsal" };
+  suites.push(webRehearsal);
   const crates = tracked
     .filter((file) => !VENDORED.test(file) && NodePath.posix.basename(file) === "Cargo.toml")
     .map((file) => NodePath.posix.dirname(file));
@@ -401,18 +411,30 @@ function buildGraph() {
   const owned = new Map(suites.map((suite) => [suite.name, []]));
   for (const file of tracked) {
     if (VENDORED.test(file)) continue;
+    if (file === WEB_REHEARSAL_TEST || file === WEB_REHEARSAL_COMMAND) {
+      owned.get(webRehearsal.name).push(file);
+      continue;
+    }
     const crate = crates.find((dir) => file.startsWith(`${dir}/`));
     if (crate) owned.get(`crate:${crate}`).push(file);
     const owner = ownerOf(file);
     if (owner && owned.has(owner.name)) owned.get(owner.name).push(file);
   }
 
-  const closure = (roots) => {
+  const closure = (suite, roots) => {
     const via = new Map(roots.map((file) => [file, null]));
     const queue = [...roots];
     while (queue.length > 0) {
       const file = queue.pop();
       for (const target of edges.get(file) ?? []) {
+        // Vite registers this command, but only the rehearsal invokes it and
+        // loads the fleet modules. The rehearsal's own closure covers its reads.
+        if (
+          suite.job === "test_web" &&
+          WEB_REHEARSAL_CONFIGS.has(file) &&
+          (target === WEB_REHEARSAL_COMMAND || target === WEB_REHEARSAL_TEST)
+        )
+          continue;
         if (via.has(target)) continue;
         via.set(target, file);
         queue.push(target);
@@ -424,7 +446,7 @@ function buildGraph() {
   const suitesOf = new Map();
   const reach = new Map();
   for (const suite of suites) {
-    const via = closure(owned.get(suite.name));
+    const via = closure(suite, owned.get(suite.name));
     reach.set(suite.name, via);
     for (const file of via.keys()) {
       if (!suitesOf.has(file)) suitesOf.set(file, []);
@@ -434,7 +456,10 @@ function buildGraph() {
   const configReach = new Map(
     suites.map((suite) => [
       suite.name,
-      closure(owned.get(suite.name).filter((file) => CONFIG.test(file))),
+      closure(
+        suite,
+        owned.get(suite.name).filter((file) => CONFIG.test(file)),
+      ),
     ]),
   );
   return {
@@ -461,6 +486,8 @@ function selectOne(file) {
   return selections.get(file);
 }
 function selects(selection, suite) {
+  if (suite.job === "test_web_install_rehearsal")
+    return selection.test_web_install_rehearsal || selection.test_web;
   return suite.job === "test_packages"
     ? JSON.parse(selection.test_packages).includes(suite.name)
     : selection[suite.job] === true;
@@ -521,6 +548,8 @@ function assertMonotone(batch, selection) {
     for (const job of JOBS) {
       if (single[job]) NodeAssert.equal(selection[job], true, `${job} lost in batch with ${file}`);
     }
+    if (single.test_web_install_rehearsal)
+      NodeAssert.ok(selection.test_web_install_rehearsal || selection.test_web, file);
     const packagesSelected = new Set(JSON.parse(selection.test_packages));
     for (const name of JSON.parse(single.test_packages)) {
       NodeAssert.ok(packagesSelected.has(name), `${name} lost in batch with ${file}`);
@@ -549,7 +578,9 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends 
     ),
   );
   NodeAssert.ok(
-    [...graph.edges.values()].some((targets) => targets.has("packages/contracts/src/index.ts")),
+    [...graph.edges.values()].some((targets) =>
+      targets.has("packages/contracts/src/baseSchemas.ts"),
+    ),
   );
   // Import text inside strings, templates and comments is not an import.
   NodeAssert.ok(
@@ -567,6 +598,7 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends 
       "export * from './reexport';",
       "await import(/* @vite-ignore */ './dynamic');",
       "vi.mock('./mocked');",
+      "vi.importActual<{ omit: Omit<Shape, 'type'> }>('./typed');",
       "new URL('../asset.json', import.meta.url);",
     ].join("\n"),
   ).map(({ specifier }) => specifier);
@@ -576,6 +608,7 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends 
     "./mocked",
     "./real",
     "./reexport",
+    "./typed",
   ]);
   // Resolution stays near complete, so an empty graph cannot pass vacuously.
   const resolvedShare = 1 - graph.unresolved.length / graph.relativeReferences;
@@ -703,6 +736,7 @@ NodeTest.test("recent history's changed-path sets select every suite their files
 
 NodeTest.test("missing, unreadable or empty change evidence never silently skips jobs", () => {
   for (const job of JOBS) NodeAssert.equal(FULL[job], true, job);
+  NodeAssert.equal(FULL.test_web_install_rehearsal, false);
   const batch = packages.filter((pkg) => pkg.hasTest && !OWN_JOB[pkg.name]).map((pkg) => pkg.name);
   NodeAssert.deepEqual(JSON.parse(FULL.test_packages).sort(), batch.sort());
 

@@ -1,4 +1,4 @@
-import type { OrchestrationV2ExecutionNode } from "@t3tools/contracts";
+import type { OrchestrationV2ExecutionNode } from "@t3tools/contracts/orchestrationV2";
 import {
   blocksQueuedSteerIntoRun,
   isQueuedSteerControlMessage,

@@ -1,12 +1,19 @@
-import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, WS_METHODS } from "@t3tools/contracts";
+import { describe, expect, it } from "@effect/vitest";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { RepoFreshnessStatus } from "@t3tools/contracts/jones/repoFreshness";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { ScheduledTask, type ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { mSource } from "gt-i18n";
 
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import {
@@ -19,6 +26,15 @@ import {
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import {
+  buildMains,
+  createMainWatchersAtom,
+  type MainWatcher,
+  mainRowDetail,
+  mainsBadge,
+  mainsHeading,
+  mainsSummary,
+} from "./mains/index.ts";
 import {
   createRepoFreshnessAtoms,
   REPO_FRESHNESS_BEHIND_DURATION_MS,
@@ -199,8 +215,9 @@ it("alerts only after 12 hours behind, excludes non-default/detached checkouts, 
     healthRow("unknown-since", { behindCount: 60, behindSinceMs: null }),
   ];
 
-  const { visible, resolvedKeys } = repoFreshnessIncidents(rows, [], NOW_MS);
+  const { visible, resolvedKeys, nextDeadlineMs } = repoFreshnessIncidents(rows, [], NOW_MS);
   expect(visible.map((row) => row.projectId)).toEqual(["stale-blocked", "stale-clean"]);
+  expect(nextDeadlineMs).toBe(NOW_MS + 1 * HOUR_MS);
   for (const id of [
     "recent-clean",
     "recent-blocked",
@@ -230,13 +247,13 @@ it("suppresses dismissed incidents for 12 hours and re-alerts after 12 hours or 
       dismissedAtMs: NOW_MS - 11 * HOUR_MS,
     },
   ];
-  expect(
-    repoFreshnessIncidents(
-      [healthRow("stale", { behindCount: 100, behindSinceMs: NOW_MS - 24 * HOUR_MS })],
-      dismissed,
-      NOW_MS,
-    ).visible,
-  ).toHaveLength(0);
+  const suppressed = repoFreshnessIncidents(
+    [healthRow("stale", { behindCount: 100, behindSinceMs: NOW_MS - 24 * HOUR_MS })],
+    dismissed,
+    NOW_MS,
+  );
+  expect(suppressed.visible).toHaveLength(0);
+  expect(suppressed.nextDeadlineMs).toBe(NOW_MS + 1 * HOUR_MS);
 
   expect(
     repoFreshnessIncidents(
@@ -303,4 +320,212 @@ it("falls back to commit-count threshold for legacy servers without behindSinceM
       NOW_MS,
     ).visible,
   ).toHaveLength(1);
+});
+
+const NOW = Date.parse("2026-12-24T12:00:00Z");
+const MINUTE = 60_000;
+const ago = (minutes: number) => DateTime.formatIso(DateTime.makeUnsafe(NOW - minutes * MINUTE));
+const laptop = EnvironmentId.make("laptop");
+const vps = EnvironmentId.make("vps");
+const decodeTask = Schema.decodeUnknownSync(ScheduledTask);
+
+function makeTask(
+  repository: string,
+  status: Partial<NonNullable<ScheduledTask["mainStatus"]>> | null = {},
+  fields: Record<string, unknown> = {},
+): ScheduledTask {
+  return decodeTask({
+    id: `watch-${repository}`,
+    title: `Watch ${repository}`,
+    prompt: "Look into the break.",
+    enabled: true,
+    schedule: { type: "interval", everyMs: 10 * MINUTE },
+    projectId: "project",
+    threadId: `thread-${repository}`,
+    workspaceStrategy: { type: "root" },
+    modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    createdBy: "user",
+    creationSource: "web",
+    createdAt: ago(9_000),
+    updatedAt: ago(9_000),
+    nextRunAt: null,
+    lastRunAt: null,
+    lastRunStatus: "never",
+    lastRunError: null,
+    runCount: 0,
+    ...(status === null
+      ? {}
+      : {
+          mainStatus: {
+            repository: repository.includes("/") ? repository : `acme/${repository}`,
+            branch: "main",
+            state: "green",
+            finishedAt: ago(12),
+            redSince: null,
+            failure: null,
+            runUrl: null,
+            checkedAt: ago(4),
+            ...status,
+          },
+        }),
+    ...fields,
+  });
+}
+
+const idle = {
+  hasPendingApprovals: false,
+  hasPendingUserInput: false,
+  pendingSubagentRequest: null,
+  runtime: null,
+  pullRequests: [],
+} as unknown as NonNullable<MainWatcher["thread"]>;
+
+const watch = (
+  task: ScheduledTask,
+  thread: Partial<NonNullable<MainWatcher["thread"]>> | null = {},
+  environmentId = vps,
+): MainWatcher => ({
+  environmentId,
+  task: { ...task, mainStatus: task.mainStatus! },
+  thread: thread && { ...idle, ...thread },
+});
+const build = (watchers: ReadonlyArray<MainWatcher>, connected: ReadonlyArray<string> = [vps]) =>
+  buildMains(watchers, (id) => connected.includes(id), NOW)!;
+const running = { runtime: { status: "running" } } as Partial<NonNullable<MainWatcher["thread"]>>;
+const red = (sinceMinutes: number, failure: string | null = null) =>
+  ({ state: "red", redSince: ago(sinceMinutes), failure }) as const;
+const openFix = {
+  pullRequests: [{ repository: "Acme/Fixing", source: "created", snapshot: { state: "open" } }],
+} as unknown as Partial<NonNullable<MainWatcher["thread"]>>;
+
+describe("buildMains", () => {
+  it("says nothing when no enabled task has reported a main", () => {
+    expect(buildMains([], () => true, NOW)).toBeNull();
+  });
+
+  it("dates an all-green summary by its oldest result", () => {
+    const mains = build([
+      watch(makeTask("beacon", { finishedAt: ago(90) })),
+      watch(makeTask("atlas")),
+    ]);
+    expect(mains.tone).toBe("green");
+    expect(mainsBadge(mains)).toBeNull();
+    expect(mainsHeading(mains, mSource)).toBe("All 2 green");
+    expect(mainsSummary(mains, mSource, NOW)).toBe("Mains: all 2 green as of 1h ago");
+    expect(mains.green.map((row) => [row.name, mainRowDetail(row, mSource, NOW)])).toEqual([
+      ["atlas", "Green as of 12m ago"],
+      ["beacon", "Green as of 1h ago"],
+    ]);
+  });
+
+  it("orders breaks by who must act, then by how long, and labels them from real state", () => {
+    const reported = { lastRunAt: ago(20), lastRunStatus: "succeeded" };
+    const mains = build([
+      watch(makeTask("atlas")),
+      watch(makeTask("newest", red(5))),
+      watch(makeTask("fixing", red(60, "Server tests")), openFix),
+      watch(makeTask("told", red(30), reported)),
+      watch(makeTask("broken-again", red(10), reported)),
+      watch(makeTask("busy", red(300)), running),
+      watch(makeTask("asking", red(1)), { ...running, hasPendingUserInput: true }),
+      watch(makeTask("lost", { state: "unknown", finishedAt: null })),
+    ]);
+    expect(mains.tone).toBe("red");
+    expect(mainsBadge(mains)).toBe("6");
+    expect(mains.red.map((row) => [row.name, row.action])).toEqual([
+      ["asking", "needs_you"],
+      ["busy", "diagnosing"],
+      ["fixing", "fix_open"],
+      ["told", "reported"],
+      ["broken-again", null],
+      ["newest", null],
+    ]);
+    expect(mainRowDetail(mains.red[2]!, mSource, NOW)).toBe(
+      "Server tests · red 1h · as of 12m ago",
+    );
+    expect(mainRowDetail(mains.unknown[0]!, mSource, NOW)).toBe(
+      "Can't check · last check gave no result",
+    );
+    expect(mainsSummary(mains, mSource, NOW)).toBe(
+      "Mains: 6 broken, 1 green, 1 can't be checked. Oldest result 12m ago",
+    );
+  });
+
+  it("keeps the badge two characters wide", () => {
+    const mains = build(Array.from({ length: 12 }, (_, i) => watch(makeTask(`r${i}`, red(i)))));
+    expect(mainsBadge(mains)).toBe("9+");
+  });
+
+  it.each([
+    { age: 30, connected: [vps], doubt: null },
+    { age: 31, connected: [vps], doubt: "stale" },
+    { age: 1, connected: [laptop], doubt: "disconnected" },
+  ])("never calls a $doubt result green ($age minutes old)", ({ age, connected, doubt }) => {
+    const mains = build(
+      [
+        watch(makeTask("atlas", { checkedAt: ago(age) })),
+        watch(makeTask("beacon", { ...red(50), checkedAt: ago(age) }), running),
+      ],
+      connected,
+    );
+    const rows = [...mains.red, ...mains.unknown, ...mains.green];
+    expect(rows.map((row) => row.doubt)).toEqual([doubt, doubt]);
+    if (doubt === null) return;
+    expect(mains.tone).toBe("unknown");
+    expect(mainsBadge(mains)).toBe("?");
+    expect(mains.unknown.map((row) => row.lastSeenRed)).toEqual([true, false]);
+    // Only a connected computer's threads say anything about now.
+    expect(mains.unknown[0]!.action).toBe(doubt === "stale" ? "diagnosing" : null);
+  });
+
+  it("counts a main watched from two computers once, by the usable then newest result", () => {
+    const watchers = [
+      watch(makeTask("atlas", { checkedAt: ago(1) }), {}, laptop),
+      watch(makeTask("Acme/Atlas", { ...red(9), checkedAt: ago(3) }), {}, vps),
+    ];
+    expect(build(watchers, [laptop, vps]).green).toHaveLength(1);
+    expect(build(watchers, [vps])).toMatchObject({
+      red: [{ threadRef: { environmentId: vps } }],
+      unknown: [],
+      green: [],
+    });
+  });
+
+  it("tells repositories with the same name apart", () => {
+    const mains = build([watch(makeTask("acme/app")), watch(makeTask("zeta/app"))]);
+    expect(mains.green.map((row) => row.name)).toEqual(["acme/app", "zeta/app"]);
+  });
+});
+
+it("merges the watchers of every environment and keeps a dropped one's last list", () => {
+  const listed = (...tasks: ReadonlyArray<ScheduledTask>): ScheduledTaskListResult => ({ tasks });
+  const lists = new Map([
+    [
+      laptop,
+      AsyncResult.success(
+        listed(makeTask("atlas"), makeTask("plain", null), makeTask("off", {}, { enabled: false })),
+      ),
+    ],
+    [vps, AsyncResult.success(listed(makeTask("beacon", red(5))), { waiting: true })],
+  ]);
+  const watchers = createMainWatchersAtom({
+    scheduledTasks: Atom.family((id: EnvironmentId) =>
+      Atom.make<AsyncResult.AsyncResult<ScheduledTaskListResult, unknown>>(
+        lists.get(id) ?? AsyncResult.initial(),
+      ),
+    ),
+    threadShell: () => Atom.make(null),
+  });
+  const registry = AtomRegistry.make();
+  expect(registry.get(watchers(""))).toEqual([]);
+  const merged = registry.get(watchers(`${laptop}\n${vps}\nnever-answered`));
+  expect(merged.map((item) => [item.environmentId, item.task.mainStatus.repository])).toEqual([
+    [laptop, "acme/atlas"],
+    [vps, "acme/beacon"],
+  ]);
+  const mains = build(merged, [laptop]);
+  expect(mains.green.map((row) => row.name)).toEqual(["atlas"]);
+  expect(mains.unknown).toMatchObject([{ name: "beacon", doubt: "disconnected", action: null }]);
 });

@@ -1,17 +1,16 @@
 import * as Digest from "effect/crypto/Digest";
 import {
-  ClaudeSettings,
-  CodexSettings,
   MessageId,
   NodeId,
   ProjectId,
   ProviderSessionId,
   RunAttemptId,
   RunId,
-  type ModelSelection,
-  type OrchestrationV2ProviderThread,
   type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
@@ -28,8 +27,9 @@ import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as ServerConfig from "../../config.ts";
-import * as Codex from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
-import * as Claude from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as CodexSampleUsage from "../../usage/CodexSampleUsage.ts";
+import * as Codex from "../../orchestration-v2/Adapters/CodexAdapter.ts";
+import * as Claude from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
 
 const codexSettings = Schema.decodeSync(CodexSettings)({});
 const claudeSettings = Schema.decodeSync(ClaudeSettings)({});
@@ -66,6 +66,18 @@ export const makeAdapterRuntimeProbe = Effect.fn("C9.makeAdapterRuntimeProbe")(f
   };
   const observed: Array<{ method: string; cwd: string | null; mcp: boolean; resume: boolean }> = [];
   const nativeThreadId = "native-c9";
+  if (driver !== "codex") {
+    // Claude resumes only a conversation its home holds; the synthetic CLI
+    // saved this one on the first run.
+    const projectDir = paths.join(config.stateDir, "projects", "-workspace");
+    yield* fileSystem.makeDirectory(projectDir, { recursive: true }).pipe(Effect.orDie);
+    yield* fileSystem
+      .writeFileString(
+        paths.join(projectDir, `${nativeThreadId}.jsonl`),
+        `{"type":"user","message":{"role":"user","content":"hello"},"sessionId":"${nativeThreadId}"}\n`,
+      )
+      .pipe(Effect.orDie);
+  }
   const nativeThread = (cwd: string) => ({
     id: nativeThreadId,
     sessionId: nativeThreadId,
@@ -158,7 +170,7 @@ export const makeAdapterRuntimeProbe = Effect.fn("C9.makeAdapterRuntimeProbe")(f
   });
   const adapter =
     driver === "codex"
-      ? yield* Codex.makeCodexAdapterV2({
+      ? yield* Codex.makeCodexAdapter({
           instanceId: modelSelection.instanceId,
           settings: { ...codexSettings, homePath: config.stateDir },
           environment: {},
@@ -166,9 +178,12 @@ export const makeAdapterRuntimeProbe = Effect.fn("C9.makeAdapterRuntimeProbe")(f
           fileSystem,
           idAllocator,
           serverConfig: config,
+          sampleUsage: yield* CodexSampleUsage.CodexSampleUsage.pipe(
+            Effect.provide(CodexSampleUsage.layer),
+          ),
           clientFactory: { open: () => openCodex },
         })
-      : yield* Claude.makeClaudeAdapterV2({
+      : yield* Claude.makeClaudeAdapter({
           instanceId: modelSelection.instanceId,
           settings: { ...claudeSettings, homePath: config.stateDir },
           environment: { CLAUDE_CONFIG_DIR: config.stateDir },
@@ -189,6 +204,7 @@ export const makeAdapterRuntimeProbe = Effect.fn("C9.makeAdapterRuntimeProbe")(f
                 });
                 const closed = Deferred.makeUnsafe<void>();
                 return {
+                  hasListeningServer: Effect.succeed(false),
                   messages: Stream.fromEffect(Deferred.await(closed)).pipe(Stream.drain),
                   close: Deferred.succeed(closed, undefined).pipe(Effect.asVoid),
                   offer: (_message, onQueued) =>

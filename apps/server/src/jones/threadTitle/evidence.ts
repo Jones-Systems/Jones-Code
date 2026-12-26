@@ -1,12 +1,28 @@
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
 import type {
-  MessageId,
   OrchestrationV2ConversationMessage,
   OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { formatThreadTitleContext } from "@t3tools/provider-core/server/threadTitleContext";
 import { isNativeMaintenanceCommand } from "../../orchestration-v2/CommandPolicy.ts";
 
 type EvidenceProjection = Pick<OrchestrationV2ThreadProjection, "messages" | "runs">;
+
+export function isOwnerMessageEvidence(message: OrchestrationV2ConversationMessage): boolean {
+  return (
+    message.role === "user" &&
+    message.createdBy === "user" &&
+    message.creationSource !== "server" &&
+    message.creationSource !== "provider" &&
+    message.scheduledTaskId === undefined &&
+    message.notification === undefined &&
+    message.delegatedCompletion === undefined &&
+    message.workflowScript !== true &&
+    message.senderThreadId === undefined &&
+    message.linkedSender === undefined &&
+    !isNativeMaintenanceCommand(message)
+  );
+}
 
 export function eligibleOwnerMessages(projection: EvidenceProjection) {
   const rolledBack = new Set(
@@ -17,17 +33,7 @@ export function eligibleOwnerMessages(projection: EvidenceProjection) {
     if (seen.has(message.id)) return false;
     seen.add(message.id);
     return (
-      message.role === "user" &&
-      message.createdBy === "user" &&
-      message.creationSource !== "server" &&
-      message.creationSource !== "provider" &&
-      message.scheduledTaskId === undefined &&
-      message.notification === undefined &&
-      message.delegatedCompletion === undefined &&
-      message.workflowScript !== true &&
-      message.senderThreadId === undefined &&
-      !isNativeMaintenanceCommand(message) &&
-      (message.runId === null || !rolledBack.has(message.runId))
+      isOwnerMessageEvidence(message) && (message.runId === null || !rolledBack.has(message.runId))
     );
   });
 }

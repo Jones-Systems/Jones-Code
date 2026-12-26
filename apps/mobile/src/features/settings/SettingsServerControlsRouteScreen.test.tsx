@@ -1,7 +1,10 @@
-import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS, type ServerSettingsPatch } from "@t3tools/contracts/settings";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { ReactNode } from "react";
-import { act } from "react";
+import { act, createContext, useReducer } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -12,6 +15,12 @@ const { Children, mocks } = vi.hoisted(() => ({
     updateSettings: vi.fn(),
     alert: vi.fn(),
     targets: [] as ReturnType<typeof environment>[],
+    /** Known computers a write cannot reach: offline, or connected without their settings yet. */
+    unreachable: [] as ReturnType<typeof unreachable>[],
+    selectedIds: null as ReadonlySet<string> | null,
+    projectMembers: null as readonly string[] | null,
+    /** Renders the mounted page again, as a connection change does. */
+    connectionsChanged: () => {},
     readOnly: new Set<string>(),
     projectSelected: false,
   },
@@ -61,7 +70,9 @@ vi.mock("../../state/session", () => ({
     ),
 }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: {} } }));
-vi.mock("../../state/environments", () => ({ useEnvironments: () => ({ environments: [] }) }));
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ environments: [...mocks.targets, ...mocks.unreachable] }),
+}));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => mocks.updateSettings,
 }));
@@ -69,9 +80,20 @@ vi.mock("../threads/thread-settings-options", () => ({
   RUNTIME_MODE_CHOICES: [],
   withManagedRuntimeModeLimits: (choices: readonly unknown[]) => choices,
 }));
-vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
+vi.mock("../../components/ui/ScreenScrollView", () => ({
+  ScreenScrollView: Children,
+  ScreenScrollViewBottomInset: createContext(0),
+}));
+vi.mock("../../components/ui/Toast", () => ({
+  Toast: ({ message, onDismiss }: { message: string; onDismiss: () => void }) => (
+    <button aria-label="Dismiss message" onClick={onDismiss}>
+      {message}
+    </button>
+  ),
+}));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/Notice", () => ({ Notice: () => null }));
 vi.mock("../../components/ui/Button", () => ({
   Button: ({
     label,
@@ -128,22 +150,32 @@ vi.mock("./components/BranchNamingSettings", () => ({
   },
 }));
 vi.mock("./settings-environment-filter", () => ({
-  useSettingsEnvironmentFilter: () => ({
-    selectedTargets: mocks.targets,
-    projectGroups: [
-      {
-        key: "project",
-        label: "Project",
-        members: mocks.targets.map((target) => ({
-          project: { environmentId: target.environmentId, id: "project" },
-        })),
-      },
-    ],
-    selectedProjectKey: mocks.projectSelected ? "project" : null,
-  }),
+  useSettingsEnvironmentFilter: () => {
+    const [, rerender] = useReducer((count: number) => count + 1, 0);
+    mocks.connectionsChanged = rerender;
+    return {
+      selectedTargets: mocks.targets,
+      selectedIds: mocks.selectedIds,
+      projectGroups: [
+        {
+          key: "project",
+          label: "Project",
+          members: (
+            mocks.projectMembers ?? mocks.targets.map(({ environmentId }) => environmentId)
+          ).flatMap((environmentId) =>
+            ["project", "second-checkout"].map((id) => ({
+              project: { environmentId, id, workspaceRoot: `/work/${id}` },
+            })),
+          ),
+        },
+      ],
+      selectedProjectKey: mocks.projectSelected ? "project" : null,
+    };
+  },
 }));
 
 import {
+  SettingsEnvironmentSourceControlRouteScreen,
   SettingsThreadsRouteScreen,
   SettingsWorktreesRouteScreen,
 } from "./SettingsServerControlsRouteScreen";
@@ -166,6 +198,10 @@ function environment(environmentId: string, label: string) {
   };
 }
 
+function unreachable(environmentId: string, label: string, phase = "offline") {
+  return { environmentId, label, connection: { phase }, serverConfig: null };
+}
+
 let root: Root;
 let container: HTMLDivElement;
 
@@ -174,6 +210,9 @@ beforeEach(() => {
   container = document.createElement("div");
   root = createRoot(container);
   mocks.targets = [environment("local", "Local")];
+  mocks.unreachable = [];
+  mocks.selectedIds = null;
+  mocks.projectMembers = null;
   mocks.projectSelected = false;
   mocks.readOnly = new Set();
   mocks.alert.mockReset();
@@ -239,5 +278,242 @@ describe("SettingsServerControlsRouteScreen", () => {
       (button) => button.textContent === "Auto-settle merged threads",
     )!;
     expect(autoSettle.disabled).toBe(true);
+  });
+
+  it("distinguishes approvals for the same tool in two checkouts on one environment", async () => {
+    const remote = environment("remote", "Remote");
+    const approval = {
+      projectId: ProjectId.make("project"),
+      instanceId: ProviderInstanceId.make("codex"),
+      server: "t3-code-direct",
+      tool: "delegate_task",
+    } as const;
+    const second = { ...approval, projectId: ProjectId.make("second-checkout") };
+    remote.serverConfig.settings.codexMcpToolApprovals = [approval, second];
+    mocks.targets = [environment("local", "Local"), remote];
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+
+    const header = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="T3 Code tools, 2 always allowed"]',
+    )!;
+    expect(container.textContent).not.toContain("delegate_task");
+    act(() => header.click());
+    const revoke = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Revoke approval for delegate_task · /work/second-checkout · Codex · Remote"]',
+    )!;
+    await act(async () => revoke.click());
+
+    expect(mocks.updateSettings).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "remote",
+      input: { patch: { revokeCodexMcpToolApprovals: [second] } },
+    });
+  });
+
+  it("resets only visible approvals in one write per environment", async () => {
+    const local = environment("local", "Local");
+    const remote = environment("remote", "Remote");
+    const delegate = {
+      projectId: ProjectId.make("project"),
+      instanceId: ProviderInstanceId.make("codex"),
+      server: "t3-code-direct",
+      tool: "delegate_task",
+    } as const;
+    const schedule = { ...delegate, server: "t3-code", tool: "schedule_task" } as const;
+    local.serverConfig.settings.codexMcpToolApprovals = [
+      delegate,
+      schedule,
+      { ...delegate, projectId: ProjectId.make("another-project") },
+    ];
+    remote.serverConfig.settings.codexMcpToolApprovals = [schedule];
+    mocks.targets = [local, remote];
+    mocks.projectSelected = true;
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    const header = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="T3 Code tools, 3 always allowed"]',
+    )!;
+    act(() => header.click());
+    const reset = container.querySelector<HTMLButtonElement>('button[aria-label="Reset all"]')!;
+    await act(async () => reset.click());
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      environmentId: "local",
+      input: { patch: { revokeCodexMcpToolApprovals: [delegate, schedule] } },
+    });
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      environmentId: "remote",
+      input: { patch: { revokeCodexMcpToolApprovals: [schedule] } },
+    });
+  });
+});
+
+describe("saving for all computers while one is offline", () => {
+  const PULL = "Automatically pull";
+  const show = () => act(() => root.render(<SettingsEnvironmentSourceControlRouteScreen />));
+  const pullSwitch = () =>
+    [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
+      (button) => button.textContent === PULL,
+    )!;
+  const save = () => act(async () => pullSwitch().click());
+  const toast = () => container.querySelector('button[aria-label="Dismiss message"]');
+  const threeOfFour = () => {
+    mocks.targets = [
+      environment("desk", "Desk"),
+      environment("mini", "Mini"),
+      environment("vps", "VPS"),
+    ];
+    mocks.unreachable = [unreachable("laptop", "Laptop")];
+  };
+
+  it("says before a save which computer is offline and won't be changed", () => {
+    threeOfFour();
+    show();
+
+    expect(container.textContent).toContain(
+      "3 of 4 computers connected · Laptop is offline and won’t be changed",
+    );
+    expect(toast()).toBeNull();
+  });
+
+  it("saves only on connected computers, names the skipped one, and sends it nothing later", async () => {
+    threeOfFour();
+    show();
+    await save();
+
+    const saves = ["desk", "mini", "vps"].map((environmentId) => [
+      { environmentId, input: { patch: { defaultAutoPull: true } } },
+    ]);
+    expect(mocks.updateSettings.mock.calls).toEqual(saves);
+    expect(toast()?.textContent).toBe(
+      "Saved on 3 of 4 computers. Laptop is offline and wasn’t changed.",
+    );
+    expect(mocks.alert).not.toHaveBeenCalled();
+
+    // The laptop returns with its own old value: it is flagged as different, not written to.
+    for (const target of mocks.targets) target.serverConfig.settings.defaultAutoPull = true;
+    mocks.targets = [...mocks.targets, environment("laptop", "Laptop")];
+    mocks.unreachable = [];
+    await act(async () => mocks.connectionsChanged());
+
+    expect(mocks.updateSettings.mock.calls).toEqual(saves);
+    expect(pullSwitch().getAttribute("aria-checked")).toBe("mixed");
+    expect(container.textContent).not.toContain("offline");
+    expect(toast()?.textContent).toBe(
+      "Saved on 3 of 4 computers. Laptop wasn’t ready and wasn’t changed.",
+    );
+    act(() => (toast() as HTMLButtonElement).click());
+    expect(toast()).toBeNull();
+  });
+
+  it("shows no notice before or after a save when every computer is connected", async () => {
+    threeOfFour();
+    mocks.unreachable = [];
+    show();
+    expect(container.textContent).not.toContain("computers");
+    await save();
+
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(3);
+    expect(container.textContent).not.toContain("computers");
+    expect(toast()).toBeNull();
+  });
+
+  it("does not count a computer whose write failed as saved", async () => {
+    threeOfFour();
+    mocks.updateSettings.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Connection lost"))),
+    );
+    show();
+    await save();
+
+    expect(mocks.alert).toHaveBeenCalledExactlyOnceWith(
+      "Could not save settings",
+      "Desk: Connection lost",
+    );
+    expect(toast()?.textContent).toBe(
+      "Saved on 2 of 4 computers. Laptop is offline and wasn’t changed.",
+    );
+
+    mocks.updateSettings.mockResolvedValue(
+      AsyncResult.failure(Cause.fail(new Error("Connection lost"))),
+    );
+    await save();
+    expect(toast()).toBeNull();
+  });
+
+  it("names several offline computers and one whose settings have not loaded", async () => {
+    mocks.targets = [environment("desk", "Desk")];
+    mocks.unreachable = [
+      unreachable("laptop", "Laptop"),
+      unreachable("mini", "Mini", "reconnecting"),
+      unreachable("vps", "VPS", "connected"),
+    ];
+    show();
+    expect(container.textContent).toContain(
+      "2 of 4 computers connected · Laptop, Mini are offline and won’t be changed · VPS is still loading and won’t be changed",
+    );
+    await save();
+
+    expect(mocks.updateSettings).toHaveBeenCalledOnce();
+    expect(toast()?.textContent).toBe(
+      "Saved on 1 of 4 computers. Laptop, Mini are offline and weren’t changed. VPS wasn’t ready and wasn’t changed.",
+    );
+  });
+
+  it("counts only the computers the selected scope covers", () => {
+    threeOfFour();
+    mocks.selectedIds = new Set(["desk", "mini", "vps"]);
+    show();
+    expect(container.textContent).not.toContain("computers connected");
+
+    mocks.selectedIds = null;
+    mocks.projectSelected = true;
+    mocks.projectMembers = ["desk", "laptop"];
+    act(() => mocks.connectionsChanged());
+    expect(container.textContent).toContain(
+      "1 of 2 computers connected · Laptop is offline and won’t be changed",
+    );
+
+    mocks.projectMembers = ["desk", "mini"];
+    act(() => mocks.connectionsChanged());
+    expect(container.textContent).not.toContain("computers connected");
+  });
+
+  it("reports a draft saved as its page closed", async () => {
+    threeOfFour();
+    act(() => root.render(<SettingsWorktreesRouteScreen />));
+    const pending = Promise.withResolvers<AsyncResult.Success<void>>();
+    mocks.updateSettings.mockReturnValue(pending.promise);
+    act(() => mocks.branchNaming.onChange({ branchNamePrefix: "jones" }));
+    act(() => root.render(null));
+    await act(async () => pending.resolve(AsyncResult.success(undefined)));
+
+    expect(mocks.alert).toHaveBeenCalledExactlyOnceWith(
+      "Saved on 3 of 4 computers. Laptop is offline and wasn’t changed.",
+    );
+  });
+
+  it("names the offline computer after resetting every tool approval", async () => {
+    threeOfFour();
+    mocks.targets[0]!.serverConfig.settings.codexMcpToolApprovals = [
+      {
+        projectId: ProjectId.make("project"),
+        instanceId: ProviderInstanceId.make("codex"),
+        server: "t3-code-direct",
+        tool: "delegate_task",
+      },
+    ];
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="T3 Code tools, 1 always allowed"]')!
+        .click(),
+    );
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="Reset all"]')!.click(),
+    );
+
+    expect(mocks.updateSettings).toHaveBeenCalledOnce();
+    expect(toast()?.textContent).toBe(
+      "Saved on 3 of 4 computers. Laptop is offline and wasn’t changed.",
+    );
   });
 });

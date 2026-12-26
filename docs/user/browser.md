@@ -8,6 +8,7 @@ T3 Code includes a built-in preview browser beside your conversation so you and 
 - **Local vs. remote**: On the desktop app, tabs for your local environment run natively. On web, mobile, or remote environments, tabs stream from the host's headless Chromium (~120 MB one-time download; see [Browser host setup](./remote-access.md#browser-host-setup)). On desktop, tabs you open for a remote environment can also load locally over the [preview tunnel](./remote-access.md#browser-on-a-remote-environment).
 - **Find on page**: Press `mod+f` inside a desktop browser tab (or use its **⋮** menu if the page intercepts `mod+f`).
 - **Default browser (macOS)**: You can set the desktop app as your [default web browser](./default-browser.md).
+- **From the terminal**: On Linux hosts, pages that commands in a thread's terminal open, like sign-in links, can open as tabs here. On the desktop app this follows **Open links in** ([details](./terminal.md#links-that-open-a-browser)).
 
 ## Profiles, viewports, and settings
 
@@ -16,6 +17,20 @@ Configure defaults in **Settings → Browser**:
 - **Browser profiles**: Maintain separate cookie/storage profiles and set a **Default browser profile**. Desktop users can copy signed-in cookies from Chrome, Safari, Firefox, Zen, or Helium ([Import browser sessions](./browser-import.md)).
 - **Viewport, zoom & appearance**: Set **Default browser viewport** (fill, freeform, or phone/tablet presets with portrait/landscape rotation), **Default browser zoom**, and **Default browser appearance** (system/light/dark).
 - **Links & search**: Configure **Open links in** and **Search engine**.
+
+## Use installed Google Chrome (Mac)
+
+Some sites refuse the small browser that draws streamed tabs. On a Mac, those tabs can use the computer's own Google Chrome instead. It is off by default.
+
+1. Turn on **Settings → Jones Code → Workflows → Browser engine → Use installed Google Chrome for browser tabs** for the environment that draws the tab.
+2. Open a new tab. Tabs that are already open keep the browser they started with.
+3. Point at the tab's title to see its browser and computer, such as "Google Chrome 159".
+
+Chrome runs hidden, with its own profile folders. It never uses your own Chrome's profile, windows, or sign-ins. A browser profile here starts signed out in Chrome, and turning the setting off returns you to the earlier sign-ins. Clearing a profile clears it in both.
+
+A Chrome profile quits after five minutes without tabs. Sites you stay signed in to keep working, but a sign-in that a site ends when the browser closes ends then too.
+
+If Chrome is missing, or the computer is not a Mac, new tabs use the built-in browser and say so when you point at them. Tabs that the desktop app draws itself are not affected.
 
 ## Pick elements, annotate, and record
 
@@ -28,4 +43,12 @@ Agents can open tabs, navigate, click, type, inspect accessibility snapshots, an
 
 - Toggle **Settings → Browser → Agent browser access** (per environment or project override; takes effect when the next agent session starts). When it is off, T3 Code also stops turning on [Claude in Chrome](./providers-claude.md#claude-in-chrome) automatically. Your own Claude in Chrome settings, such as `--chrome`, still apply.
 - **Floating preview**: By default, agent-opened tabs float over chat, and closing the right panel floats its browser tab (**Settings → Browser → Auto-show floating preview**). Turn this off to open agent tabs in the right panel instead and to close the panel without a float.
-- **Take control**: Click **Take control** before interacting with an agent's tab, and release control when you want the agent to resume.
+- **Find an agent's tab**: Pressing **Browser** in a thread shows the tab its agent keeps in the background, with the page as the agent left it, before it opens a blank one. In a parent thread, the details panel lists each delegated agent that has a browser tab. Click it to float that tab over the chat, or, when the agent runs on another machine, to go to its thread.
+- **Take control**: Looking at an agent's tab, or coming back to one, leaves the agent in control. Press the page or **Take control** to take over; the first press in an agent's tab only takes over and does not click the page. Release control when you want the agent to resume. The thread's agent, including one that starts later, continues in the same tab after a fresh look at the page. Anything it had queued before you took control never runs.
+- **Private sign-in**: Choose **⋮ → Sign in privately** before you type a password, or let the agent ask for it, which brings the tab to you. Agents in every thread are then shut out: they get no picture, text, address, title, console or network details, download or recording, only that the tab is private. Pop-ups and links opened from the tab are private too. Press **End private sign-in** when you are done; the agent continues after a fresh look at the page. Closing the tab ends it as well. Nothing else does: a lost connection or crashed page leaves it private, and if the server or desktop app restarts the tab closes.
+  - Agents see whatever is on the page and its open pop-ups when you end it, so leave or close pages that show a password or code first. Your sign-in stays in the browser profile, and other tabs that use the profile are signed in too.
+  - Agents never learn of a file that was downloading at any point while the tab was private, even if it finishes later. One that has not begun when you end private sign-in counts as a normal download, so wait for it to begin.
+  - It covers T3 Code's browser tools. It is not a barrier against an agent that runs commands on the same computer.
+  - You need a tab hosted by the environment's server. A desktop tab loaded over the preview tunnel cannot be private.
+- **Downloads**: A file downloaded in a streamed tab goes when that tab closes or the server restarts. An agent can keep one, up to 50 MB, by saving it to its thread, where it stays until the thread is deleted. Agents save only from their own thread's tabs, and never while you have control. Nothing is saved automatically.
+- **Pop-ups**: A pop-up from a tab you can see opens where that tab is. A pop-up from a tab the agent keeps in the background stays there too.

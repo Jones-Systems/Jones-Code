@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -58,6 +59,41 @@ it.effect("many long polls all start within a few leases instead of four per pol
     assert.equal(started, 12);
     yield* TestClock.adjust("50 seconds");
     yield* Effect.forEach(fibers, Fiber.join);
+  }),
+);
+
+it.effect("open long polls to one peer stay capped, and every task gets its turn", () =>
+  Effect.gen(function* () {
+    const monitor = yield* PeerMonitor.make;
+    const tasks = Array.from({ length: PeerMonitor.PEER_WATCHES + 8 }, (_, index) => index);
+    const watched = new Set<number>();
+    let open = 0;
+    let peak = 0;
+    // Each task is followed for good, as after a restart with many open tasks.
+    const followers = yield* Effect.forEach(tasks, (task) =>
+      monitor(
+        peer,
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            watched.add(task);
+            peak = Math.max(peak, ++open);
+          }),
+          () => Effect.sleep("50 seconds"),
+          () => Effect.sync(() => open--),
+        ),
+      ).pipe(Effect.forever, Effect.forkChild),
+    );
+    yield* TestClock.adjust("49 seconds");
+    assert.equal(open, PeerMonitor.PEER_WATCHES);
+    // Another peer's tasks do not wait for this one's.
+    const other = EnvironmentId.make("peer:two");
+    assert.equal(yield* monitor(other, Effect.succeed("other peer")), "other peer");
+    yield* TestClock.adjust("30 seconds");
+    assert.equal(watched.size, tasks.length);
+    assert.equal(peak, PeerMonitor.PEER_WATCHES);
+    yield* Effect.forEach(followers, Fiber.interrupt);
+    assert.equal(open, 0);
+    assert.equal(yield* monitor(peer, Effect.succeed("free again")), "free again");
   }),
 );
 

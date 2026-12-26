@@ -1,11 +1,12 @@
-import type { PullRequestCheck, PullRequestCheckObservation } from "@t3tools/contracts";
+import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
+import type { PullRequestCheck } from "@t3tools/contracts/pullRequest";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
   toUnfinishedWorkflowRuns,
-  type GitHubWorkflowRunApproval,
+  type GitHubUnfinishedWorkflowRun,
 } from "../server/gitHubPullRequestJson.ts";
 import { GitHubRest } from "../server/GitHubRest.ts";
 import { makeConditionalRestRead } from "./conditionalRestRead.ts";
@@ -30,6 +31,7 @@ const Status = Schema.Struct({
 });
 const Workflow = Schema.Struct({
   id: Schema.Number,
+  node_id: Schema.optional(Schema.String),
   workflow_id: Schema.Number,
   html_url: Schema.optional(Schema.NullOr(Schema.String)),
   check_suite_id: Schema.Number,
@@ -72,9 +74,10 @@ export interface CheckObservationResult {
   readonly headSha: string;
   readonly checks: ReadonlyArray<PullRequestCheck>;
   readonly jonesCheckObservation: PullRequestCheckObservation;
-  readonly unfinishedWorkflowRuns?: ReadonlyArray<GitHubWorkflowRunApproval>;
+  readonly unfinishedWorkflowRuns?: ReadonlyArray<GitHubUnfinishedWorkflowRun>;
 }
 
+/** The newest row per key. A row repeated on a later page was read later, so that copy wins. */
 function latest<T>(
   rows: ReadonlyArray<T>,
   key: (row: T) => string,
@@ -83,13 +86,17 @@ function latest<T>(
   const selected = new Map<string, T>();
   for (const row of rows) {
     const previous = selected.get(key(row));
-    if (previous === undefined || id(row) > id(previous)) selected.set(key(row), row);
+    if (previous === undefined || id(row) >= id(previous)) selected.set(key(row), row);
   }
   return [...selected.values()];
 }
 
 const checkKey = (check: typeof CheckRun.Type) =>
   `check:${check.check_suite.id}:${check.app?.id ?? 0}:${check.name}`;
+
+/** Names one Actions job in both APIs. Another service can share one link between checks. */
+const actionsJob = (url: string | null) =>
+  url?.match(/^https:\/\/[^?#]+\/actions\/runs\/\d+\/job\/\d+/)?.[0];
 
 function checkStatus(status: string, conclusion: string | null): PullRequestCheck["status"] {
   if (status !== "completed") return "pending";
@@ -243,6 +250,12 @@ export const makeCheckObservationReader = Effect.gen(function* () {
         valid && checks.complete && statuses.complete && workflows.complete && !ambiguousWorkflow;
       const counts = new Map<string, number>();
       for (const check of currentChecks) counts.set(check.name, (counts.get(check.name) ?? 0) + 1);
+      // REST calls a job held by its environment "waiting"; only GraphQL knows reviewers hold it.
+      const heldJobs = new Set(
+        input.checks.flatMap((check) =>
+          check.status === "action-required" ? (actionsJob(check.url) ?? []) : [],
+        ),
+      );
       const checkRows: Array<PullRequestCheck> = currentChecks.map((check) => {
         const run = currentSuites.get(check.check_suite.id);
         const name =
@@ -253,7 +266,10 @@ export const makeCheckObservationReader = Effect.gen(function* () {
         return {
           name,
           jonesWatchKey: checkKey(check),
-          status: checkStatus(check.status, check.conclusion),
+          status:
+            check.status === "waiting" && heldJobs.has(actionsJob(check.details_url) ?? "")
+              ? "action-required"
+              : checkStatus(check.status, check.conclusion),
           description: null,
           url: check.details_url,
           ...(gql?.required === undefined ? {} : { required: gql.required }),
@@ -279,7 +295,12 @@ export const makeCheckObservationReader = Effect.gen(function* () {
       }
       if (!complete) {
         for (const check of input.checks) {
-          if (!checkRows.some((row) => row.name === check.name)) checkRows.push(check);
+          // GraphQL tells namesakes apart by workflow name and REST by path, so match the job too.
+          const job = actionsJob(check.url);
+          const known = checkRows.some(
+            (row) => row.name === check.name || (job !== undefined && actionsJob(row.url) === job),
+          );
+          if (!known) checkRows.push(check);
         }
       }
       const expected = expectedRequiredChecks({ ...input, baseBranch: pinned.base.ref });
@@ -303,13 +324,24 @@ export const makeCheckObservationReader = Effect.gen(function* () {
           complete,
         }),
       };
+      const unfinishedWorkflowRuns = toUnfinishedWorkflowRuns(workflows.rows.slice(0, 100));
+      // Reviewers can hold a waiting run whose job is not listed here, which takes a separate read.
+      const holdUnknown = unfinishedWorkflowRuns.some(
+        (run) =>
+          run.waitingNodeId !== undefined &&
+          !checkRows.some(
+            (row) =>
+              (row.status === "pending" || row.status === "action-required") &&
+              row.url?.includes(`/actions/runs/${run.id}/`) === true,
+          ),
+      );
       const result: CheckObservationResult = {
         headSha: sha,
         checks: checkRows,
         jonesCheckObservation,
         // Detail shows the first page, including older queued runs superseded in the check evidence.
-        ...(workflows.complete && workflowsMatchHead
-          ? { unfinishedWorkflowRuns: toUnfinishedWorkflowRuns(workflows.rows.slice(0, 100)) }
+        ...(workflows.complete && workflowsMatchHead && !holdUnknown
+          ? { unfinishedWorkflowRuns }
           : {}),
       };
       return result;

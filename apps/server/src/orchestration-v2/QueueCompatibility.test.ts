@@ -7,16 +7,10 @@ import {
 } from "../attachmentStore.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  CommandId,
-  ProjectId,
-  PlanId,
-  ProviderInstanceId,
-  ThreadId,
-  MessageId,
-  OrchestrationDispatchCommandError,
-  type OrchestrationV2ServerCommand,
-} from "@t3tools/contracts";
+import { CommandId, ProjectId, PlanId, ThreadId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import type { OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -83,7 +77,18 @@ const fixture = (
             );
           return Effect.succeed({
             sequence: 42,
-            storedEvents: [],
+            // An accepted send stores its message with the files it kept.
+            storedEvents:
+              input.type === "message.dispatch"
+                ? [
+                    {
+                      event: {
+                        type: "message.updated",
+                        payload: { attachments: input.attachments },
+                      },
+                    } as never,
+                  ]
+                : [],
             ...(failure === "replayed" ? { replayed: true } : {}),
           });
         },

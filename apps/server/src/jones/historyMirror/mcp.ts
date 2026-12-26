@@ -1,10 +1,10 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HistorySource } from "@t3tools/contracts/jones/historyMirror";
 import {
-  type EnvironmentId,
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadListInput,
   type OrchestratorMcpThreadReadInput,
-} from "@t3tools/contracts";
-import type { HistorySource } from "@t3tools/contracts/jones/historyMirror";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

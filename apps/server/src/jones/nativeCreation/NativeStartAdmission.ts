@@ -1,4 +1,5 @@
-import { CommandId } from "@t3tools/contracts";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { WORKSPACE_MISSING_ERROR_CODE } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
@@ -243,7 +244,17 @@ export const layer = Layer.effect(
             threadId: input.threadId,
             runId: input.run.id,
           });
-          const fresh = yield* projections.getTurnStartContext(input.threadId, input.run.id);
+          // One start repeats this check dozens of times, so it reads only the rows it compares.
+          // The full turn-start context can load every run the thread ever had.
+          const fresh = yield* projections.getThreadRecords(
+            input.threadId,
+            ["runs", "attempts", "providerThreads"],
+            {
+              runIds: [input.run.id],
+              attemptIds: [input.attemptId],
+              providerThreadIds: [input.providerThread.id],
+            },
+          );
           const run = fresh.runs.find((row) => row.id === input.run.id);
           const attempt = fresh.attempts.find((row) => row.id === input.attemptId);
           const provider = fresh.providerThreads.find((row) => row.id === input.providerThread.id);
@@ -428,10 +439,21 @@ export const layer = Layer.effect(
               original.request.type === "provider-turn.start" &&
               original.nativeCreationExecutionReference === undefined &&
               original.id === `effect:${original.commandId}:provider-turn.start:${source.id}` &&
-              original.status === "cancelled" &&
-              original.attemptCount === 0 &&
               original.leaseOwner === null &&
-              original.payloadIdentity !== undefined
+              original.payloadIdentity !== undefined &&
+              ((original.status === "cancelled" && original.attemptCount === 0) ||
+                // The only claim ended on a missing workspace, which is found before
+                // the provider receives input. A second claim could have sent it.
+                (original.status === "succeeded" &&
+                  original.attemptCount === 1 &&
+                  source.status === "failed" &&
+                  (yield* projections.getThreadRecords(input.threadId, ["turnItems"], {
+                    turnItemTypes: ["error"],
+                    turnItemRunId: source.id,
+                  })).turnItems.some(
+                    (item) =>
+                      item.type === "error" && item.failure?.code === WORKSPACE_MISSING_ERROR_CODE,
+                  )))
             ) {
               const receipt = yield* receipts.getByCommandId(original.commandId);
               const events = yield* sink

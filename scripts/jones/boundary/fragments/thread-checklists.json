@@ -4,9 +4,12 @@
   "jonesOwnedPaths": [
     "packages/client-runtime/src/jones/threadChecklist.ts",
     "packages/client-runtime/src/jones/threadChecklist.test.ts",
+    "packages/shared/src/jones/threadChecklistCard.test.ts",
+    "packages/shared/src/jones/threadChecklistCard.ts",
     "apps/server/src/jones/threadChecklists/",
     "apps/web/src/jones/threadChecklist/",
-    "apps/mobile/src/jones/threadChecklist/"
+    "apps/mobile/src/jones/threadChecklist/",
+    "docs/user/thread-checklists.md"
   ],
   "hookPaths": ["apps/web/src/components/chat/useRightPanelActions.ts"],
   "tombstones": [],
@@ -22,6 +25,10 @@
     {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/threadChecklistRpc.ts"
+    },
+    {
+      "from": "apps/server/src/binCli.ts",
+      "to": "apps/server/src/jones/threadChecklists/cli.ts"
     },
     {
       "from": "apps/server/src/server.ts",
@@ -54,6 +61,26 @@
     {
       "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
       "to": "apps/mobile/src/jones/threadChecklist/ThreadChecklistRow.tsx"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/threadChecklistOrdering.ts"
+    },
+    {
+      "from": "packages/shared/src/toolOutput.ts",
+      "to": "packages/shared/src/jones/threadChecklistCard.ts"
+    },
+    {
+      "from": "apps/web/src/session-logic.ts",
+      "to": "apps/web/src/jones/threadChecklist/chatCardEntry.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/MessagesTimeline.logic.ts",
+      "to": "apps/web/src/jones/threadChecklist/chatCardEntry.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/MessagesTimeline.tsx",
+      "to": "apps/web/src/jones/threadChecklist/ThreadChecklistTimelineRow.tsx"
     }
   ]
 }

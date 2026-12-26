@@ -1,15 +1,17 @@
 import { requireNativeModule } from "expo";
-import { msg } from "gt-react-native";
-import { m } from "../i18n/messages";
+import { getMessages, msg } from "gt-react-native";
+import { translatableError } from "@t3tools/client-runtime/errors";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type ComposerContextClipboardFragment,
-  type ComposerContextRecord,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+} from "@t3tools/contracts/chatAttachment";
+import {
+  type ComposerContextRecord,
   COMPOSER_CONTEXT_MAX_RECORDS,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/composerContext";
+import type { ComposerContextClipboardFragment } from "@t3tools/contracts/composerContextClipboard";
 import {
   decodeComposerContextClipboardHtml,
   decodeComposerContextFragment,
@@ -76,7 +78,7 @@ export function writeComposerContextClipboard(
   const encoded = encodeComposerContextFragment(fragment);
   if (!encoded)
     return Promise.reject(
-      new Error(m(msg("This context selection is too large to copy. Select fewer items."))),
+      translatableError(msg("This context selection is too large to copy. Select fewer items.")),
     );
   return nativeClipboard().writeContextClipboard(text, encoded);
 }
@@ -91,7 +93,7 @@ export function attachComposerContextClipboard(
   const encoded = encodeComposerContextFragment(fragment);
   if (!encoded)
     return Promise.reject(
-      new Error(m(msg("This context selection is too large to copy. Select fewer items."))),
+      translatableError(msg("This context selection is too large to copy. Select fewer items.")),
     );
   const clipboard = nativeClipboard();
   if (clipboard.attachContextClipboard) {
@@ -111,6 +113,7 @@ export async function importComposerContextClipboard(
   /** Server attachments the destination already sends, such as a queued edit's own files. */
   sentAttachmentIds: ReadonlySet<string> = new Set(),
 ) {
+  const m = await getMessages();
   const copied =
     decodeComposerContextFragment(input.fragment) ?? decodeComposerContextClipboardHtml(input.html);
   // Keep plain links when neither live access nor a client-side capture is available.
@@ -223,6 +226,7 @@ async function importAttachment(
   environmentId: EnvironmentId,
   signal: AbortSignal,
 ): Promise<DraftComposerAttachment> {
+  const m = await getMessages();
   await waitForComposerDraftsLoaded();
   checkAborted(signal);
   const local = findLocalComposerClipboardAttachment(

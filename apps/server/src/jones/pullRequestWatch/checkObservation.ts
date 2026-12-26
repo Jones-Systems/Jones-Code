@@ -1,8 +1,6 @@
-import type {
-  PullRequestCheck,
-  PullRequestCheckObservation,
-  ThreadPullRequestWatch,
-} from "@t3tools/contracts";
+import type { PullRequestCheckObservation } from "@t3tools/contracts/jones/pullRequestCheckObservation";
+import type { PullRequestCheck, PullRequestChecksState } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestWatch } from "@t3tools/contracts/threadPullRequest";
 
 /** A first read this long after the watch started cannot have seen the checks run. */
 export const LATE_BASELINE_MS = 3 * 60_000;
@@ -18,6 +16,22 @@ export function baselineIsNews(
   now: number,
 ): boolean {
   return watch.checksPending === true || now - Date.parse(watch.startedAt) >= LATE_BASELINE_MS;
+}
+
+/**
+ * Whether a new watch starts out waiting for checks, so its first read reports what it finds. A
+ * null summary means the host has no rollup for the head, not that nothing ran or failed: the
+ * caller was told nothing, so the first failure is news. A watch resumed after its own baseline
+ * already knows what it told.
+ */
+export function startsAwaitingChecks(
+  summary: PullRequestChecksState | null | undefined,
+  endedWatch: Pick<ThreadPullRequestWatch, "awaitingBaseline"> | undefined,
+): boolean {
+  return (
+    summary === "pending" ||
+    (summary === null && (endedWatch === undefined || endedWatch.awaitingBaseline !== undefined))
+  );
 }
 
 const failedCheck = (check: PullRequestCheck) =>
@@ -73,6 +87,8 @@ export type ObservedChange =
       readonly kind: "checks-finished";
       readonly passed: number;
       readonly failing: ReadonlyArray<PullRequestCheck>;
+      /** Required checks with no result yet, so CI as a whole is not known to be finished. */
+      readonly awaiting?: ReadonlyArray<string>;
     };
 
 export function evaluateObservedChecks(input: {
@@ -139,15 +155,24 @@ export function evaluateObservedChecks(input: {
     changes.push(pass);
   }
   let owedChecks = settled ? [] : input.owedChecks;
-  if (failures.length > 0 && !state.ready) {
+  // A partial read can omit a failure that still stands, so the kept keys decide, not the rows.
+  if (failedChecks.length > 0 && !state.ready) {
     // A failure seen while other checks still run, or a failed check that ran again, owes one
     // wake once every check has finished: the first failure wake came before the full result.
-    const rerun =
-      state.complete && [...previousFailures].some((key) => !failedChecks.includes(key));
+    // A partial read drops only the failures it saw change, and no later read shows that again.
+    const rerun = [...previousFailures].some((key) => !failedChecks.includes(key));
     if (!quiet) {
       if (input.owedChecks.length > 0 || rerun || newlyFailed.length > 0) owedChecks = failedChecks;
     } else if (input.owedChecks.length > 0 || rerun) {
-      changes.push({ kind: "checks-finished", passed: state.successful, failing: failures });
+      const { requiredState, requiredChecks } = input.observation;
+      const gateReported =
+        !state.required || requiredState === "success" || requiredState === "failure";
+      changes.push({
+        kind: "checks-finished",
+        passed: state.successful,
+        failing: failures,
+        ...(gateReported ? {} : { awaiting: requiredChecks }),
+      });
     }
   }
   return {
@@ -162,6 +187,8 @@ export function evaluateObservedChecks(input: {
         ? []
         : [...previousPasses].filter((key) => !unfinished.has(key)),
     owedChecks,
+    // Jobs appear as they become ready, so a running workflow can briefly show none pending.
+    running: state.complete && input.observation.workflowState === "pending",
   };
 }
 

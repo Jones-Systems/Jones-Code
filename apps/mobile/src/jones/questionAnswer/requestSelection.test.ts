@@ -1,4 +1,4 @@
-import { RuntimeRequestId } from "@t3tools/contracts";
+import { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import { moveRequestSelection, reconcileRequestSelection } from "./requestSelection";
@@ -30,6 +30,42 @@ describe("pending Input request selection", () => {
   it("falls back to the nearest previous request, then to the first new request", () => {
     expect(reconcileRequestSelection({ ...initial, requestId: d }, [b, e, a])?.requestId).toBe(b);
     expect(reconcileRequestSelection(initial, [e])?.requestId).toBe(e);
+  });
+
+  it("jumps to a newly arrived request that outranks the open one, then pages freely", () => {
+    const recovery = RuntimeRequestId.make("checkout-recovery:run");
+    const priorities = new Map([
+      [recovery, 0],
+      [e, 1],
+      [a, 2],
+      [b, 2],
+      [c, 2],
+      [d, 3],
+    ]);
+    const open = { requestId: b, requestIds: [a, b, c] };
+    const jumped = reconcileRequestSelection(open, [recovery, a, b, c], priorities);
+    expect(jumped?.requestId).toBe(recovery);
+    // The most urgent arrival wins when several arrive together.
+    expect(reconcileRequestSelection(open, [recovery, e, a, b, c], priorities)?.requestId).toBe(
+      recovery,
+    );
+    // Paging back to the older card sticks while nothing more urgent arrives.
+    const pagedBack = moveRequestSelection(moveRequestSelection(jumped!, 1), 1);
+    expect(pagedBack.requestId).toBe(b);
+    expect(
+      reconcileRequestSelection(pagedBack, [recovery, a, b, c, d], priorities)?.requestId,
+    ).toBe(b);
+    // Equal or lower arrivals and known requests never move the selection.
+    expect(reconcileRequestSelection(open, [a, b, c, d], priorities)?.requestId).toBe(b);
+    expect(
+      reconcileRequestSelection(
+        { requestId: recovery, requestIds: [recovery, a] },
+        [recovery, e, a],
+        priorities,
+      )?.requestId,
+    ).toBe(recovery);
+    // A higher arrival also beats the neighbor chosen when the open request resolves.
+    expect(reconcileRequestSelection(open, [e, a, c], priorities)?.requestId).toBe(e);
   });
 
   it("steps in projected order and clamps at both ends", () => {

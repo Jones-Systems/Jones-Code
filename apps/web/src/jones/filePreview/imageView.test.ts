@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { imageFit } from "./imageView";
+import { imageFit, shouldResetImageZoom } from "./imageView";
 
 it("fits panels independently of the window and preserves SVG upscaling", () => {
   const input = {
@@ -22,4 +22,24 @@ it("fits panels independently of the window and preserves SVG upscaling", () => 
       maxHeight: 50,
     }),
   ).toBe(0.92);
+});
+
+it("preserves zoom on initial panel measurement and resets on subsequent resizes", () => {
+  const viewerSize = { width: 1280, height: 800 };
+  const unmeasured = { viewerSize, panelSize: { width: 0, height: 0 }, layout: "panel" as const };
+  const measured = { viewerSize, panelSize: { width: 468, height: 528 }, layout: "panel" as const };
+  const resized = { viewerSize, panelSize: { width: 308, height: 528 }, layout: "panel" as const };
+
+  expect(shouldResetImageZoom(unmeasured, measured)).toBe(false);
+  expect(
+    shouldResetImageZoom({ ...unmeasured, panelSize: { width: 468, height: 0 } }, measured),
+  ).toBe(false);
+  expect(
+    shouldResetImageZoom(measured, { ...measured, panelSize: { width: 468, height: 528 } }),
+  ).toBe(false);
+  expect(shouldResetImageZoom(measured, resized)).toBe(true);
+  expect(shouldResetImageZoom(measured, { ...measured, layout: "dialog" })).toBe(true);
+  expect(
+    shouldResetImageZoom(measured, { ...measured, viewerSize: { width: 1024, height: 768 } }),
+  ).toBe(true);
 });

@@ -1,6 +1,7 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import { msg } from "gt-react";
-import { m } from "../../i18n/messages";
+import { m } from "../i18n/messages";
 import {
   executeJonesAction,
   type JonesExecutionResult,
@@ -12,7 +13,6 @@ import {
   JonesOperationNotSentError,
   resolveJonesExactSourceAction,
 } from "@t3tools/client-runtime/jones/updates";
-import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import {
   isProvisionalUnsupportedReceipt,
   validateOperationEvidence,
@@ -35,6 +35,7 @@ import { operationAdmissionMessage } from "./copy";
 
 const unknownMessage =
   "The request may have been accepted. Its effect is unknown. Read its exact outcome; nothing will be resent.";
+export const stoppedJonesDownloadMessage = "Download stopped. Nothing was installed.";
 export const unconfirmedJonesStopMessage =
   "Stop is not confirmed. Read its exact operation; nothing will be resent.";
 export function unresolvedJonesExecution(
@@ -388,7 +389,7 @@ export function createWebJonesExecutor(journal: JonesActionJournal) {
         ...(stopped.receipt === undefined ? {} : { receipt: stopped.receipt }),
         message:
           stopped.receipt?.stop?.result === "stopped"
-            ? "Download stopped. Nothing was installed."
+            ? stoppedJonesDownloadMessage
             : unconfirmedJonesStopMessage,
       };
     if (
@@ -480,7 +481,7 @@ export function stopWebJonesDownload(
       const settled = await journal.reconcileReceipt(receipt);
       return settled && !journal.getSnapshot().duties.some((d) => d.id === stopId)
         ? receipt.stop?.result === "stopped"
-          ? "Download stopped. Nothing was installed."
+          ? stoppedJonesDownloadMessage
           : "The exact Stop result was recorded. Review installation separately."
         : unconfirmedJonesStopMessage;
     } catch (error) {

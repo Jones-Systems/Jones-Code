@@ -1,7 +1,9 @@
-import type { EnvironmentId, ProviderSetupError } from "@t3tools/contracts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import {
   makeSourceHandoffCustody,
   type LocalSourceTurn,
@@ -44,19 +46,19 @@ type RetentionBinding = Pick<
   SourceAttempt,
   "threadId" | "providerThreadId" | "nativeThreadId" | "generation"
 >;
-export type ManagedHandoffRuntime = ProviderAdapterV2SessionRuntime & {
+export type ManagedHandoffRuntime = ProviderAdapterSessionRuntime & {
   readonly [AuthorManagedHandoff]: Author | undefined;
   readonly [RetainManagedHandoffSource]: (binding: RetentionBinding) => boolean;
 };
 
-export function managedHandoffAuthor(runtime: ProviderAdapterV2SessionRuntime) {
+export function managedHandoffAuthor(runtime: ProviderAdapterSessionRuntime) {
   // The session manager decorates runtimes by spreading them. Keep this capability private
   // to the owning server and retain it on that decorated runtime.
   return (runtime as Partial<ManagedHandoffRuntime>)[AuthorManagedHandoff];
 }
 
 export function retainsManagedHandoffSource(
-  runtime: ProviderAdapterV2SessionRuntime,
+  runtime: ProviderAdapterSessionRuntime,
   binding: RetentionBinding,
 ) {
   return (

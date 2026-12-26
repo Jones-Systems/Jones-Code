@@ -1,17 +1,17 @@
-import {
-  WS_METHODS,
-  type EnvironmentId,
-  type ExecutionEnvironmentDescriptor,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ExecutionEnvironmentDescriptor,
+  ScopedProjectRef,
+} from "@t3tools/contracts/environment";
 import {
   RepoFreshnessUnavailableError,
   type LocalDefaultHealth,
   type RepoFreshnessProjectHealth,
   type RepoFreshnessRefreshResult,
 } from "@t3tools/contracts/jones/repoFreshness";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { request, requestGuarded } from "../rpc/client.ts";
@@ -135,6 +135,7 @@ export function repoFreshnessIncidents(
   const prior = new Map(dismissed.map((entry) => [entry.key, entry]));
   const resolvedKeys = new Set<string>();
   const visible: RepoFreshnessIncident[] = [];
+  let nextDeadlineMs = Infinity;
   for (const row of rows) {
     const health = row.localDefault;
     if (health === null || health.branchName === null || health.behindCount === null) continue;
@@ -149,10 +150,15 @@ export function repoFreshnessIncidents(
       continue;
     }
     if (health.behindSinceMs !== undefined) {
-      if (
-        health.behindSinceMs === null ||
-        nowMs - health.behindSinceMs < REPO_FRESHNESS_BEHIND_DURATION_MS
-      ) {
+      if (health.behindSinceMs === null) {
+        resolvedKeys.add(key);
+        continue;
+      }
+      if (nowMs - health.behindSinceMs < REPO_FRESHNESS_BEHIND_DURATION_MS) {
+        nextDeadlineMs = Math.min(
+          nextDeadlineMs,
+          health.behindSinceMs + REPO_FRESHNESS_BEHIND_DURATION_MS,
+        );
         resolvedKeys.add(key);
         continue;
       }
@@ -168,8 +174,15 @@ export function repoFreshnessIncidents(
       (previous.dismissedAtMs !== undefined
         ? nowMs - previous.dismissedAtMs < REPO_FRESHNESS_BEHIND_DURATION_MS
         : behindCount < previous.behindCount + BEHIND_THRESHOLD)
-    )
+    ) {
+      if (previous.dismissedAtMs !== undefined) {
+        nextDeadlineMs = Math.min(
+          nextDeadlineMs,
+          previous.dismissedAtMs + REPO_FRESHNESS_BEHIND_DURATION_MS,
+        );
+      }
       continue;
+    }
     visible.push({ ...row, key, localDefault: { ...health, branchName, behindCount } });
   }
   visible.sort((a, b) => {
@@ -182,7 +195,11 @@ export function repoFreshnessIncidents(
     if (typeof aSince !== "number" && typeof bSince === "number") return 1;
     return b.localDefault.behindCount - a.localDefault.behindCount || a.key.localeCompare(b.key);
   });
-  return { visible, resolvedKeys };
+  return {
+    visible,
+    resolvedKeys,
+    nextDeadlineMs: Number.isFinite(nextDeadlineMs) ? nextDeadlineMs : null,
+  };
 }
 
 /** A failed attempt can carry a prior verified SHA. Only the returned attempt is this fetch. */

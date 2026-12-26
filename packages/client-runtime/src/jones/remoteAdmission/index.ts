@@ -1,4 +1,7 @@
-import type { RemoteAdmissionDecision, RemoteAdmissionPolicyUpdate } from "@t3tools/contracts";
+import type {
+  RemoteAdmissionDecision,
+  RemoteAdmissionPolicyUpdate,
+} from "@t3tools/contracts/jones/remoteAdmissionHttp";
 import * as Effect from "effect/Effect";
 import * as Data from "effect/Data";
 import type { ConnectionCatalogEntry } from "../../connection/catalog.ts";

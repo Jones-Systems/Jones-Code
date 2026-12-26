@@ -1,11 +1,8 @@
-import {
-  type ModelSelection,
-  type ProjectId,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  type ServerProvider,
-} from "@t3tools/contracts";
-import type { RoutingLaunchSelection } from "@t3tools/contracts";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { RoutingLaunchSelection } from "@t3tools/contracts/jones/accountRouting";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Project from "../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
@@ -119,13 +116,8 @@ export const resolveAutoLaunchModel = Effect.fn("mcp.resolveAutoLaunchModel")(fu
     ...(input.expectedWorkspace === undefined
       ? {}
       : { expectedWorkspace: input.expectedWorkspace }),
-    candidateAllowed: (candidate) =>
-      agentModePickProblem(
-        optionAuthority(input.caller, candidate, {
-          ...input.modelSelection,
-          instanceId: candidate.instanceId,
-        }),
-      ) === undefined,
+    candidateAllowed: (candidate, selection) =>
+      agentModePickProblem(optionAuthority(input.caller, candidate, selection)) === undefined,
   });
   yield* resolveRuntimeMode(input.runtimeMode, input.runtimeMode, {
     modelSelection,

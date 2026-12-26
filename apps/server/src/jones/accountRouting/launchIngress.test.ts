@@ -1,12 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { it, expect } from "@effect/vitest";
-import {
-  CommandId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  type OrchestrationV2ThreadLaunchInput,
-} from "@t3tools/contracts";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadLaunchInput } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodePath from "@effect/platform-node/NodePath";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,7 +12,9 @@ import * as Ref from "effect/Ref";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProjectCloneTracker from "../../project/ProjectCloneTracker.ts";
 import { autoLaunchRequest, type AutoLaunchDecision } from "./accountBinding.ts";
-import { makeAutoLaunchResolver } from "./launchIngress.ts";
+import { claudeLaunchFixture } from "./claudeLaunch.testkit.ts";
+import * as ServerSettings from "../../serverSettings.ts";
+import { makeAutoLaunchResolver, resolveLaunchAutoAccount } from "./launchIngress.ts";
 import { AccountAutoRoutingError } from "./selectAutoAccount.ts";
 
 const input = {
@@ -49,6 +47,51 @@ const layer = Layer.mergeAll(
     realPath: (path) => Effect.succeed(path === "/worktree-alias" ? "/checkouts/worktree" : path),
   }),
   NodePath.layer,
+);
+
+it.effect(
+  "normalizes Claude Auto at composer admission and preserves explicit account launches",
+  () => {
+    const fixture = claudeLaunchFixture(projectRoot, input.modelSelection.model);
+    return Effect.gen(function* () {
+      const modelSelection = {
+        ...input.modelSelection,
+        instanceId: fixture.instanceId,
+        options: [
+          { id: "effort", value: "ultracode" },
+          { id: "ultracode", value: "false" },
+        ],
+      };
+      const resolved = yield* resolveLaunchAutoAccount(
+        { ...input, modelSelection },
+        {
+          readAutoLaunch: () => Effect.undefined,
+          commitAutoLaunchRefusal: () => Effect.die("unexpected refusal"),
+        },
+      );
+      expect(resolved.modelSelection.options).toEqual([
+        { id: "effort", value: "xhigh" },
+        { id: "ultracode", value: false },
+      ]);
+      const { accountRouting: _routing, ...manual } = input;
+      const fast = { ...modelSelection, options: [{ id: "fastMode", value: true }] };
+      expect(
+        (yield* resolveLaunchAutoAccount({ ...manual, modelSelection: fast }, {})).modelSelection,
+      ).toEqual(fast);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layer,
+          fixture.layer,
+          ServerSettings.layerTest(),
+          FileSystem.layerNoop({
+            realPath: (path) => Effect.succeed(path),
+            stat: () => Effect.succeed({ type: "Directory" } as FileSystem.File.Info),
+          }),
+        ),
+      ),
+    );
+  },
 );
 
 it.effect(

@@ -25,6 +25,13 @@ export default defineConfig({
   test: {
     ...localVitestWorkers(),
     environment: "node",
+    // The saved-draft tests reload the app's modules for every simulated relaunch, which can pause
+    // for more than Vitest's default 5 seconds when CI runs other packages beside them.
+    testTimeout: 30_000,
+    setupFiles: [
+      "../../packages/shared/src/testing/i18n.ts",
+      "../../packages/shared/src/testing/gitEnv.ts",
+    ],
     include: ["src/**/*.test.ts", "scripts/**/*.test.ts"],
   },
 });

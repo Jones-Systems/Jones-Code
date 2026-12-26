@@ -1,7 +1,7 @@
 import "../sidebarAppearance/statusPill.css";
 import type { CSSProperties } from "react";
 import { T } from "gt-react";
-import { PinIcon } from "lucide-react";
+import { ClockIcon, PinIcon } from "lucide-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
@@ -20,6 +20,7 @@ const labels = {
   done: "done",
   "hide-working": "Hide working",
   pinned: "pinned",
+  recent: "recent",
 };
 
 const statuses = [
@@ -50,17 +51,20 @@ const headerSpacing = "var(--sidebar-header-spacing, 1)";
 
 export function ThreadStatusFilterPill({
   counts,
+  total,
   filter,
   onCycle,
   onHideWorking,
-  onPinnedOnly,
+  onRecent,
   boardAppearance,
 }: {
   counts: ThreadStatusCounts;
+  /** Every unsettled thread, whatever the activity window. */
+  total?: number | undefined;
   filter: ThreadStatusFilter;
   onCycle: () => void;
   onHideWorking?: (() => void) | undefined;
-  onPinnedOnly?: (() => void) | undefined;
+  onRecent?: (() => void) | undefined;
   boardAppearance?: ThreadBoardAppearance | undefined;
 }) {
   const storedBoard = useStoredThreadBoardAppearance();
@@ -72,18 +76,23 @@ export function ThreadStatusFilterPill({
     ? ` Activity in the past ${amount} ${unit}; Done includes read completions. All shows every thread.`
     : "";
   const timedClick = useTimedClick();
-  const label = `${counts.working} working, ${counts.input} needs input, ${counts.done} done. Showing ${labels[filter]}. Next: ${labels[nextThreadStatusFilter(filter)]}. Double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for pinned only.${windowLabel}`;
+  const totalLabel =
+    total === undefined ? "" : `${total} unsettled ${total === 1 ? "thread" : "threads"}. `;
+  const label = `${totalLabel}${counts.working} working, ${counts.input} needs input, ${counts.done} done. Showing ${labels[filter]}. Next: ${labels[nextThreadStatusFilter(filter)]}. Double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for recent threads.${windowLabel}`;
 
   const isIdle = filter === "all";
   const isPinned = filter === "pinned";
   const isPinnedBadge = isPinned && resolved.pinnedStyle === "badge";
   const isPinnedCounts = isPinned && resolved.pinnedStyle === "counts";
+  const isRecent = filter === "recent";
+  const isBadge = isPinnedBadge || isRecent;
+  const BadgeIcon = isRecent ? ClockIcon : PinIcon;
   const positiveEntry = statuses.find((entry) => entry.status === filter);
   const pillToneClass = isPinnedBadge
     ? "bg-warning/15 ring-1 ring-inset ring-warning/40"
     : isPinnedCounts
       ? "bg-warning/12 ring-1 ring-inset ring-warning/40"
-      : filter === "hide-working"
+      : filter === "hide-working" || isRecent
         ? "bg-sidebar-foreground/14 ring-1 ring-inset ring-sidebar-foreground/30"
         : positiveEntry
           ? positiveEntry.pillTone
@@ -92,8 +101,8 @@ export function ThreadStatusFilterPill({
   const pillStyle = {
     height: `${resolved.height}px`,
     fontSize: `${resolved.fontSize}px`,
-    paddingInline: `calc(${isPinnedBadge ? (resolved.itemPadding > 0 ? resolved.itemPadding + 3 : 0) : resolved.outerPadding}px * ${headerSpacing})`,
-    gap: `calc(${isPinnedBadge ? resolved.dotGap : resolved.itemGap}px * ${headerSpacing})`,
+    paddingInline: `calc(${isBadge ? (resolved.itemPadding > 0 ? resolved.itemPadding + 3 : 0) : resolved.outerPadding}px * ${headerSpacing})`,
+    gap: `calc(${isBadge ? resolved.dotGap : resolved.itemGap}px * ${headerSpacing})`,
     ...(isIdle
       ? {
           "--status-pill-idle-bg": `color-mix(in oklab, var(--sidebar-foreground) ${resolved.bgOpacity}%, transparent)`,
@@ -112,22 +121,26 @@ export function ThreadStatusFilterPill({
             data-status-pill="option-c"
             data-status-pill-idle={String(isIdle)}
             data-status-pill-pinned-style={resolved.pinnedStyle}
-            onClick={(event) => timedClick(event, onCycle, onHideWorking, onPinnedOnly)}
+            onClick={(event) => timedClick(event, onCycle, onHideWorking, onRecent)}
             style={pillStyle}
             className={cn(
               "relative z-10 inline-flex shrink-0 cursor-pointer items-center rounded-full leading-none font-medium tabular-nums outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset [-webkit-app-region:no-drag]",
               pillToneClass,
             )}
           >
-            {isPinnedBadge ? (
+            {isBadge ? (
               <span
                 aria-hidden="true"
-                data-status-pill-pinned-badge
+                data-status-pill-pinned-badge={isPinnedBadge ? "" : undefined}
+                data-status-pill-recent-badge={isRecent ? "" : undefined}
                 style={{ gap: `calc(${resolved.dotGap}px * ${headerSpacing})` }}
-                className="inline-flex shrink-0 items-center font-semibold text-warning-foreground"
+                className={cn(
+                  "inline-flex shrink-0 items-center font-semibold",
+                  isRecent ? "text-sidebar-foreground" : "text-warning-foreground",
+                )}
               >
                 {resolved.pinIconSize > 0 ? (
-                  <PinIcon
+                  <BadgeIcon
                     style={{
                       width: `${resolved.pinIconSize}px`,
                       height: `${resolved.pinIconSize}px`,
@@ -135,9 +148,7 @@ export function ThreadStatusFilterPill({
                     className="shrink-0"
                   />
                 ) : null}
-                <span>
-                  <T>Pinned</T>
-                </span>
+                <span>{isRecent ? <T>Recent</T> : <T>Pinned</T>}</span>
               </span>
             ) : (
               <>
@@ -164,6 +175,19 @@ export function ThreadStatusFilterPill({
                     ) : null}
                   </span>
                 ) : null}
+                {total === undefined ? null : (
+                  <span
+                    aria-hidden="true"
+                    data-status-pill-total
+                    style={{
+                      height: `${resolved.innerHeight}px`,
+                      paddingInline: `calc(${resolved.itemPadding}px * ${headerSpacing})`,
+                    }}
+                    className="inline-flex shrink-0 items-center border-r border-sidebar-foreground/20 text-sidebar-foreground"
+                  >
+                    {total}
+                  </span>
+                )}
                 {statuses.map(({ status, dot, text, selectedSegment }) => {
                   const countValue = counts[status];
                   const active = filter === status;

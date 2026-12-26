@@ -6,10 +6,21 @@ import {
   type SuperwhisperRootResolution,
   type SuperwhisperStatus,
   type SuperwhisperTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  removeCaptureRecord,
+  resetCaptureRecordsForTests,
+  startCaptureRecord,
+} from "./captureRecords";
+import {
+  bindQuestionMarks,
+  pruneQuestionMarks,
+  removeQuestionMarks,
+  resetQuestionMarksForTests,
+} from "./questionMarks";
 
 type PendingAction =
   | { readonly id: symbol; readonly phase: "starting" | "cancel-requested" }
@@ -127,11 +138,14 @@ interface SuperwhisperState {
   setPending(key: string, action: PendingAction): void;
   clearPending(key: string, id: symbol): void;
   supported: boolean;
+  /** The desktop can record for a question; an older one cannot. */
+  questionTargets: boolean;
   root: SuperwhisperRootResolution | null;
   armsById: ArmsById;
   armIdByTargetKey: Record<string, string>;
   lastAutoSentRecording: SuperwhisperAutoSendRecord | null;
-  refreshStatus(bridge: DesktopSuperwhisperBridge, isActive?: () => boolean): Promise<void>;
+  /** Resolves to false when a later read replaced this one. */
+  refreshStatus(bridge: DesktopSuperwhisperBridge, isActive?: () => boolean): Promise<boolean>;
   reconcile: (() => void) | null;
   setStatus(status: SuperwhisperStatus, before?: ArmsById, snapshotStartSeq?: number): void;
   upsertArm(arm: SuperwhisperArmStatus, snapshot?: boolean): void;
@@ -142,6 +156,8 @@ interface SuperwhisperState {
   isDeliveryBlocked(delivery: SuperwhisperDeliveryPayload): boolean;
   recordAutoSentFolder(folderId: string, deliveryId: string, sentAt?: string): void;
   isDuplicateAutoSentFolder(folderId: string, deliveryId: string): boolean;
+  /** This exact delivery was already used, so it is a replay. */
+  isRecordedAutoSentDelivery(folderId: string, deliveryId: string): boolean;
   reset(): void;
   resetForTests(): void;
 }
@@ -150,6 +166,7 @@ const activePhases = ["armed", "bound", "stabilizing", "delivering"];
 const emptyState = {
   reconcile: null,
   supported: false,
+  questionTargets: false,
   root: null,
   armsById: {},
   armIdByTargetKey: {},
@@ -194,9 +211,17 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
           return state;
       }
       const armsById = { ...state.armsById, [arm.armId]: arm };
-      if (currentId !== undefined && currentId !== arm.armId) delete armsById[currentId];
+      if (currentId !== undefined && currentId !== arm.armId) {
+        delete armsById[currentId];
+        removeCaptureRecord(currentId);
+      }
       return { armsById, armIdByTargetKey: { ...state.armIdByTargetKey, [key]: arm.armId } };
     });
+    const key = getSuperwhisperTargetKey(arm.target);
+    if (get().armIdByTargetKey[key] === arm.armId) {
+      bindQuestionMarks(key, arm.armId);
+      startCaptureRecord(arm);
+    }
   }
 
   return {
@@ -220,18 +245,18 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
       // Only the latest outstanding read needs to compare against intervening events.
       lastLiveEventSeqByArmId.clear();
       const status = await bridge.getStatus();
-      if (latestRead === read && (!isActive || isActive())) {
-        get().setStatus(status, before, snapshotStartSeq);
-      }
+      if (latestRead !== read || (isActive && !isActive())) return false;
+      get().setStatus(status, before, snapshotStartSeq);
+      return true;
     },
     setStatus: (
-      { supported, root, activeArms },
+      { supported, root, activeArms, questionTargets = false },
       before = get().armsById,
       snapshotStartSeq = eventSeq,
     ) => {
       latestRead = undefined;
       const changed = (id: string) => (lastLiveEventSeqByArmId.get(id) ?? 0) > snapshotStartSeq;
-      set({ supported, root });
+      set({ supported, questionTargets, root });
       const activeIds = new Set(activeArms.map((arm) => arm.armId));
       for (const arm of Object.values(before)) {
         if (!activeIds.has(arm.armId) && !changed(arm.armId) && get().armsById[arm.armId] === arm) {
@@ -251,6 +276,8 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
         }
         applyArm(arm, "status");
       }
+      const { armsById, pendingByTarget } = get();
+      pruneQuestionMarks(new Set(Object.keys(armsById)), (key) => key in pendingByTarget);
     },
     upsertArm: (arm, snapshot = false) => applyArm(arm, snapshot ? "reply" : "event"),
     isDeliveryBlocked: ({ armId, target }) => {
@@ -290,6 +317,8 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
       const last = get().lastAutoSentRecording;
       return last !== null && last.folderId === folderId && last.deliveryId !== deliveryId;
     },
+    isRecordedAutoSentDelivery: (folderId, deliveryId) =>
+      autoSentByFolder.get(folderId)?.deliveryId === deliveryId,
     removeArm: (armId, reason) => {
       if (reason !== "missing" && reason !== "acknowledged") recordEvent(armId);
       ended.add(armId);
@@ -314,6 +343,9 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
         delete armIdByTargetKey[getSuperwhisperTargetKey(arm.target)];
         return { armsById, armIdByTargetKey };
       });
+      removeQuestionMarks(armId);
+      // A desktop that is quitting already reports no captures. The next start tells about it.
+      if (reason !== "missing") removeCaptureRecord(armId);
     },
     reset: () => {
       latestRead = undefined;
@@ -333,6 +365,8 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
           // Ignore storage removal errors in restricted environments.
         }
       }
+      resetQuestionMarksForTests();
+      resetCaptureRecordsForTests();
       get().reset();
       set({ pendingByTarget: {}, lastAutoSentRecording: null });
     },
@@ -358,7 +392,7 @@ export function resolveSuperwhisperTargetKey(
   drafts: DraftPromotions | null = useComposerDraftStore.getState(),
 ) {
   const direct = getSuperwhisperTargetKey(target);
-  if (!drafts || target.kind === "draft" || armIdByTargetKey[direct] || pendingByTarget[direct]) {
+  if (!drafts || target.kind !== "thread" || armIdByTargetKey[direct] || pendingByTarget[direct]) {
     return direct;
   }
   // Look through the few captures, not the entire history of promoted drafts.

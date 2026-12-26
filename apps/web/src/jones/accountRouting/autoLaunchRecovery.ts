@@ -2,10 +2,10 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
-  ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import type { PreparedThreadTurn } from "@t3tools/client-runtime/operations";
 import {
   decodePreparedThreadTurn,
@@ -101,7 +101,8 @@ function freshAutoLaunch(prepared: PreparedThreadTurn) {
     prepared.payload.reuseExistingThread ||
     prepared.payload.creationSource !== "web" ||
     (prepared.payload.workspaceStrategy.type !== "root" &&
-      prepared.payload.workspaceStrategy.type !== "existing_worktree")
+      prepared.payload.workspaceStrategy.type !== "existing_worktree" &&
+      prepared.payload.workspaceStrategy.type !== "worktree")
   )
     return null;
   return prepared.payload;

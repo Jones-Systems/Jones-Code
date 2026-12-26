@@ -1,0 +1,22 @@
+diff --git a/apple/scripts/build-xcframework.sh b/apple/scripts/build-xcframework.sh
+index e38a4d221e4752585d9ecc90ad84aaf2ca68f0b2..7e991c528ed6bb2506b5e690ff43e663cf12e776 100755
+--- a/apple/scripts/build-xcframework.sh
++++ b/apple/scripts/build-xcframework.sh
+@@ -236,6 +236,9 @@ build_slice() {
+   # SWIFT_ENABLE_EXPLICIT_MODULES=NO the explicit-module cache directories under
+   # .DerivedData. The .swiftinterface and the dSYM are unaffected.
+   #
++  # JONES_NESTED_XCODE_JOBS arrives as a build setting from scripts/mobile-native-client.ts. The
++  # outer build's -jobs does not reach this xcodebuild. Unset, this build is unchanged.
++  #
+   # DEVELOPER_DIR and TOOLCHAINS are forwarded so the nested build uses the same Xcode and
+   # Swift toolchain as compute_hash and the app build, not the xcode-select Xcode or the
+   # default toolchain.
+@@ -254,6 +257,7 @@ build_slice() {
+     -skipPackagePluginValidation \
+     -skipMacroValidation \
+     -parallelizeTargets \
++    ${JONES_NESTED_XCODE_JOBS:+-jobs "$JONES_NESTED_XCODE_JOBS" SWIFT_USE_PARALLEL_WHOLE_MODULE_OPTIMIZATION=NO} \
+     SYMROOT="${BUILD_PRODUCTS_PATH}" \
+     OBJROOT="${DERIVED_DATA_PATH}/Build/Intermediates.noindex" \
+     BUILD_LIBRARY_FOR_DISTRIBUTION=YES \

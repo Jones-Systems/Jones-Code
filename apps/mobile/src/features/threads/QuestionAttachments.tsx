@@ -1,6 +1,6 @@
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Dialog from "../../components/ui/Dialog";
 import { TextInputWrapper } from "expo-paste-input";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
@@ -10,7 +10,8 @@ import {
   type ComposerMediaSource,
 } from "../../lib/composerImages";
 import { loadResizeImageAttachments } from "../../state/preferences";
-import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS, type UserInputQuestion } from "@t3tools/contracts";
+import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS } from "@t3tools/contracts/chatAttachment";
+import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
 import { useAtomValue } from "@effect/atom-react";
 import { View, type TextInputInstance } from "react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
@@ -18,8 +19,8 @@ import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useNavigation } from "@react-navigation/native";
-import { useGT } from "gt-react-native";
-import { m } from "../../i18n/messages";
+import { useMessages, useGT } from "gt-react-native";
+
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/VideoPreviewModal";
 import { useServerConfigs } from "../../state/entities";
@@ -27,6 +28,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import {
   appendComposerDraftAttachments,
   composerDraftsAtom,
+  composerDraftsLoadedAtom,
   removeComposerDraftAttachment,
 } from "../../state/use-composer-drafts";
 import { questionAttachmentDraftKey } from "../../state/question-attachments";
@@ -35,7 +37,7 @@ import {
   startQuestionImagePreparation,
 } from "../../state/question-attachment-preparation";
 
-export function QuestionAttachments(props: {
+interface QuestionAttachmentsProps {
   messageMode?: boolean;
   hasChoice?: boolean;
   requestId: string;
@@ -45,7 +47,16 @@ export function QuestionAttachments(props: {
   value: string;
   onChangeText: (value: string) => void;
   onInputFocusChange?: ((focused: boolean) => void) | undefined;
-}) {
+}
+
+export function QuestionAttachments(props: QuestionAttachmentsProps) {
+  // The input reads its text once, so it starts over when the saved drafts arrive.
+  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+  return <QuestionAnswerInput key={String(draftsLoaded)} {...props} />;
+}
+
+function QuestionAnswerInput(props: QuestionAttachmentsProps) {
+  const m = useMessages();
   const gt = useGT();
   const { selectedThread } = useThreadSelection();
   const navigation = useNavigation();
@@ -168,7 +179,7 @@ export function QuestionAttachments(props: {
       {canAttach ? (
         <ComposerAttachmentButton
           disabled={props.disabled}
-          supportsFiles
+          supportsFiles={capabilities.fileAttachments !== undefined}
           onPickMedia={pick}
           onPickFiles={() => pick("files")}
         />
@@ -226,7 +237,9 @@ export function QuestionAttachments(props: {
           placeholder={
             props.messageMode && props.hasChoice
               ? gt`Add a note (optional)`
-              : gt`Or type a custom answer`
+              : props.question.options.length === 0
+                ? gt`Type your answer`
+                : gt`Or type a custom answer`
           }
           className="max-h-[220px] min-h-[54px] rounded-2xl border border-input-border bg-input px-3.5 py-3 font-sans text-base text-foreground"
         />

@@ -1,7 +1,7 @@
 import * as JonesRemoteRuntime from "../jones/remoteDelegation/Runtime.ts";
+import type { EnvironmentId, NodeId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
 import type {
-  EnvironmentId,
-  NodeId,
   OrchestratorMcpFailure,
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskLookupInput,
@@ -10,9 +10,8 @@ import type {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadRun,
   OrchestratorMcpRemoteWaitReason,
-  OrchestrationV2Subagent,
   OrchestratorMcpTaskCancelResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -36,7 +35,7 @@ export class RemoteDelegation extends Context.Service<
       task: OrchestrationV2Subagent,
     ) => Effect.Effect<
       {
-        readonly observation: import("@t3tools/contracts").RemoteTaskObservation;
+        readonly observation: import("@t3tools/contracts/jones/remoteTaskObservation").RemoteTaskObservation;
         readonly latestTerminalSummary: string | null;
       },
       OrchestratorMcpFailure

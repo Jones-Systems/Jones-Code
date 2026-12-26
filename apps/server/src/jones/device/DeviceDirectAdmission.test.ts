@@ -4,7 +4,8 @@ import * as NodeNet from "node:net";
 import { expect, it } from "@effect/vitest";
 import { afterEach, vi } from "vite-plus/test";
 import * as NodeEvents from "node:events";
-import { AuthSessionId, AuthOrchestrationReadScope } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
@@ -262,6 +263,37 @@ it.effect("bounds content and distinguishes denial, retirement and internal outa
     f.fail("none");
     f.retire();
     expect((yield* request(f.port, f.body)).status).toBe(403);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps admission available after an accepted socket disconnects", () =>
+  Effect.gen(function* () {
+    const accepted = Promise.withResolvers<NodeNet.Socket>();
+    const listen = NodeHttp.Server.prototype.listen;
+    using _listen = vi.spyOn(NodeHttp.Server.prototype, "listen").mockImplementation(function (
+      this: NodeHttp.Server,
+      ...args: Parameters<typeof listen>
+    ) {
+      this.once("connection", accepted.resolve);
+      return listen.apply(this, args);
+    } as typeof listen);
+    const f = yield* fixture;
+    yield* Effect.promise(async () => {
+      const client = NodeNet.connect({ host: "127.0.0.1", port: f.port });
+      try {
+        await NodeEvents.EventEmitter.once(client, "connect");
+        const peer = await accepted.promise;
+        const errorHandlers = peer.listenerCount("error");
+        const closed = new Promise<void>((resolve) => peer.once("close", () => resolve()));
+        client.resetAndDestroy();
+        await closed;
+        // The listener owns a handler even while Node's HTTP parser is still attached.
+        expect(errorHandlers).toBeGreaterThan(1);
+      } finally {
+        client.destroy();
+      }
+    });
+    expect((yield* request(f.port, f.body)).status).toBe(200);
   }).pipe(Effect.scoped),
 );
 

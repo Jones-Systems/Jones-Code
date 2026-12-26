@@ -1,7 +1,8 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Review from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -15,6 +16,7 @@ import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import { peerTransportFailures } from "../peerTransport/PeerMcpTransport.ts";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
 import { evidenceDigest } from "../remoteAdmissionIntegration/LaunchRecovery.ts";
 import { makePeerProtocol } from "../remoteAdmissionIntegration/PeerProtocol.ts";
@@ -29,6 +31,7 @@ import * as Bindings from "./OriginPeerBindings.ts";
 import * as Delivery from "./OriginDelivery.ts";
 import {
   admitOriginWake,
+  encodeIntent,
   intent,
   makeOriginStore,
   returnBinding,
@@ -211,6 +214,7 @@ const regression = (
   replaceOnReply = false,
   loseAck = false,
   recovery?:
+    | "offline"
     | "expired"
     | "replaced"
     | "stopped"
@@ -248,12 +252,17 @@ const regression = (
       expectedGeneration?: string;
       limits: PeerMcpClient.PeerCallLimits;
     }> = [];
+    const stalled = EnvironmentId.make("stalled");
+    let handshakes = 0;
+    let capabilities = 0;
     const peers = PeerMcpClient.PeerMcpClient.of({
       call: (input) =>
         Effect.gen(function* () {
           let response: unknown;
           switch (input.tool) {
             case "orchestrator_capabilities":
+              if (recovery === "offline" && ++capabilities === 1)
+                return yield* peerTransportFailures.replyLost();
               response = {
                 parentThreadId: null,
                 inheritedProviderInstanceId: null,
@@ -309,6 +318,7 @@ const regression = (
                 launches += 1;
                 if (receiver) yield* recordReceiverDispatch(sql).pipe(Effect.orDie);
                 yield* Deferred.succeed(lostReply, undefined);
+                if (recovery === "offline") return yield* peerTransportFailures.replyLost();
                 return yield* new OrchestratorMcpFailure({
                   code: "orchestration_error",
                   message: "Accepted registration reply lost.",
@@ -370,17 +380,13 @@ const regression = (
         }),
     });
     const bindings = Layer.succeed(Bindings.OriginPeerBindings, {
-      current: () => Effect.sync(() => ({ ...binding, generation })),
-      relevant: () =>
-        Effect.sync(() =>
-          recovery === "expired"
-            ? []
-            : [
-                recovery === "replaced" || recovery === "stopped"
-                  ? { ...binding, generation }
-                  : binding,
-              ],
-        ),
+      current: (id) =>
+        Effect.suspend(() => {
+          if (id === stalled) return Effect.never;
+          if (recovery === "offline" && ++handshakes === 1)
+            return Effect.fail(peerTransportFailures.unreachable("Asleep"));
+          return Effect.succeed({ ...binding, generation });
+        }),
       observeRetry: (_binding, attemptId, observationKey) =>
         Effect.gen(function* () {
           expect(attemptId).toBe("attempt");
@@ -481,14 +487,42 @@ const regression = (
         SecureRandom.make((size) => new Uint8Array(size).fill(7)),
       ),
     );
-    const round = (completed: Effect.Effect<void>) =>
+    const round = <E>(completed: Effect.Effect<void, E>) =>
       Effect.scoped(
         Effect.gen(function* () {
           const coordinator = yield* Coordinator.OriginCoordinator;
-          yield* coordinator.reconcile();
+          const changes = new Map<EnvironmentId, string | null>();
+          if (recovery === "offline") changes.set(stalled, "unresponsive");
+          if (recovery !== "expired") changes.set(environmentId, generation);
+          yield* coordinator.reconcile(changes);
           yield* completed;
         }),
       ).pipe(Effect.provide(Layer.fresh(Coordinator.layer).pipe(Layer.provide(dependencies))));
+
+    if (recovery === "offline") {
+      // No link change, other caller or intent signal. A stalled first link
+      // cannot prevent the second from recovering discovery and its follower.
+      yield* round(
+        Effect.gen(function* () {
+          yield* TestClock.adjust(999);
+          expect(handshakes).toBe(1);
+          expect(capabilities).toBe(0);
+          yield* TestClock.adjust(1);
+          expect(capabilities).toBe(1);
+          yield* TestClock.adjust(2_000);
+          expect(capabilities).toBe(2);
+          expect(yield* Deferred.isDone(statusRead)).toBe(true);
+          expect(launches).toBe(1);
+          yield* TestClock.adjust(5_000);
+          expect((yield* store.get(retryKey))?.state).toBe("delivered");
+          expect(acknowledgments).toBe(1);
+          yield* TestClock.adjust(10_000);
+          expect(capabilities).toBe(2);
+          expect(launches).toBe(1);
+        }),
+      );
+      return;
+    }
 
     if (receiverMode === "upgrade" && receiver) {
       yield* TestClock.setTime(Date.parse(timestamp));
@@ -654,6 +688,146 @@ const regression = (
     }
   }).pipe(Effect.scoped, Effect.provide(memory(recovery !== "stopped-before-discovery")));
 
+it.effect.each(["running", "completed", "denied"] as const)(
+  "a held launch (%s) wakes its caller once for the exact initial run or denial",
+  (outcome) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeOriginStore(sql);
+      const row = (yield* store.get("root"))!;
+      const { inlineReply: _, ...original } = intent(row);
+      yield* sql`UPDATE jones_remote_origin_observations
+        SET state='pending', terminal_at=NULL, intent_json=${encodeIntent({ ...original, notifyOnCompletion: true })}
+        WHERE observation_key='root'`;
+      yield* store.observeAdmission(
+        "root",
+        {
+          id: "root-admission",
+          bindingDigest: "a".repeat(64),
+          status: "held",
+        },
+        timestamp,
+      );
+      yield* store.observeAdmission(
+        "root",
+        {
+          id: "root-admission",
+          bindingDigest: "a".repeat(64),
+          status: outcome === "denied" ? "denied" : "dispatched",
+        },
+        timestamp,
+      );
+      yield* store.resolve(
+        "root",
+        outcome === "denied"
+          ? {
+              ...launchResult,
+              outcome: "refused",
+              threadId: null,
+              stages: { ...launchResult.stages, creation: "refused", initialMessage: "none" },
+            }
+          : {
+              ...launchResult,
+              stages: { ...launchResult.stages, initialMessage: "accepted" },
+            },
+        "root-admission",
+        timestamp,
+      );
+
+      const finished = yield* Deferred.make<void>();
+      const waiting = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      const calls: string[] = [];
+      const notices: { summary: string; outcome?: string }[] = [];
+      const layer = Coordinator.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(Delivery.OriginDelivery)({ isSending: () => false }),
+            Layer.mock(Bindings.OriginPeerBindings)({ current: () => Effect.succeed(peer) }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (input) =>
+                Effect.gen(function* () {
+                  calls.push(input.tool);
+                  expect(input.expectedGeneration).toBe(peer.generation);
+                  expect(input.arguments.threadId).toBe(launchResult.threadId);
+                  if (input.tool === "t3_thread_read") {
+                    const item = {
+                      visibility: "local",
+                      sourceThreadId: launchResult.threadId,
+                      type: "user_message",
+                    };
+                    return {
+                      thread: { threadId: launchResult.threadId },
+                      items: [
+                        { ...item, messageId: "later-message", runId: "later-run" },
+                        { ...item, messageId: launchResult.threadId, runId: "initial-run" },
+                      ],
+                    } as unknown as typeof input.success.Type;
+                  }
+                  expect(input.tool).toBe("t3_thread_wait");
+                  expect(input.arguments.runId).toBe("initial-run");
+                  yield* Deferred.succeed(waiting, undefined);
+                  if (outcome === "running") yield* Deferred.await(finished);
+                  return {
+                    threadId: launchResult.threadId,
+                    runId: "initial-run",
+                    timedOut: false,
+                    status: "completed",
+                  } as unknown as typeof input.success.Type;
+                }),
+            }),
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              ...unusedCorePorts(),
+              dispatch: (command) =>
+                Effect.gen(function* () {
+                  const commit = yield* DependencyWakeCommit;
+                  if (!commit || !("kind" in commit) || commit.kind !== "remote_admission_origin")
+                    return yield* Effect.die("Missing origin wake commit");
+                  if (command.type !== "message.dispatch")
+                    return yield* Effect.die("Unexpected command");
+                  if (command.notification) notices.push(command.notification);
+                  yield* sql
+                    .withTransaction(
+                      sql`INSERT INTO synthetic_wake_receipts VALUES (${command.commandId},${commit.messageId})`.pipe(
+                        Effect.andThen(admitOriginWake(sql, commit)),
+                      ),
+                    )
+                    .pipe(Effect.orDie);
+                  yield* Deferred.succeed(delivered, undefined);
+                  return { sequence: 1, storedEvents: [] };
+                }),
+            }),
+            Layer.succeed(
+              SecureRandom.SecureRandom,
+              SecureRandom.make((size) => new Uint8Array(size).fill(7)),
+            ),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const coordinator = yield* Coordinator.OriginCoordinator;
+        yield* coordinator.reconcile(new Map());
+        if (outcome === "running") {
+          expect(yield* Deferred.isDone(waiting)).toBe(true);
+          expect(yield* Deferred.isDone(delivered)).toBe(false);
+          yield* coordinator.reconcile(new Map());
+          yield* Deferred.succeed(finished, undefined);
+        }
+        yield* Deferred.await(delivered);
+        yield* coordinator.reconcile(new Map());
+        expect(calls).toEqual(outcome === "denied" ? [] : ["t3_thread_read", "t3_thread_wait"]);
+        expect(notices).toMatchObject([
+          {
+            summary:
+              outcome === "denied" ? "Linked launch result: refused" : "Launched thread completed",
+            outcome: outcome === "denied" ? "failed" : "completed",
+          },
+        ]);
+        expect(yield* sql`SELECT * FROM synthetic_wake_receipts`).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(memory(false))),
+);
+
 it.effect.each(["claimed", "completed"] as const)(
   "reconciles a lost accepted registration after %s and origin restart without discovery",
   (state) => regression(state),
@@ -682,4 +856,9 @@ it.effect.each(["expired", "replaced", "stopped", "isolated", "provisional"] as 
 
 it.effect("delivers a second waiter's result when Stop fences a newly discovered retry", () =>
   regression("completed", false, false, "stopped-before-discovery"),
+);
+
+it.effect(
+  "a stalled peer cannot block recovery from offline discovery and a dropped follower",
+  () => regression("completed", false, false, "offline"),
 );

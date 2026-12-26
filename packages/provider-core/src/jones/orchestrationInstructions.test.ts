@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { OrchestratorMcpDelegateTaskInput } from "@t3tools/contracts";
+import { OrchestratorMcpDelegateTaskInput } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
 
 import {
@@ -8,10 +8,7 @@ import {
   T3_CODE_ORCHESTRATION_SECTIONS,
   t3AcpPromptWithInstructions,
 } from "../server/orchestrationInstructions.ts";
-import {
-  JONES_CODE_BROWSER_TOOL_INSTRUCTIONS,
-  JONES_CODE_ORCHESTRATION_SECTIONS,
-} from "../server/jones/OrchestrationInstructions.ts";
+import { JONES_CODE_ORCHESTRATION_SECTIONS } from "../server/jones/OrchestrationInstructions.ts";
 
 const decodeDelegateTask = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskInput);
 
@@ -20,7 +17,6 @@ it("composes the Jones instruction owner with compatible upstream routing", () =
     T3_CODE_ORCHESTRATION_SECTIONS.slice(0, JONES_CODE_ORCHESTRATION_SECTIONS.length),
     JONES_CODE_ORCHESTRATION_SECTIONS,
   );
-  assert.equal(T3_CODE_BROWSER_TOOL_INSTRUCTIONS, JONES_CODE_BROWSER_TOOL_INSTRUCTIONS);
   const injected = t3AcpPromptWithInstructions({
     prompt: "Inspect the linked checkout.",
     state: {
@@ -40,7 +36,14 @@ it("composes the Jones instruction owner with compatible upstream routing", () =
   ]) {
     assert.include(injected, text);
   }
-  assert.include(injected, JONES_CODE_BROWSER_TOOL_INSTRUCTIONS.trim());
+  assert.include(injected, T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim());
+  // The embedded browser carries upstream's guidance unchanged, plus its preview-usage rule.
+  assert.include(T3_CODE_BROWSER_TOOL_INSTRUCTIONS, "## T3 Code browser");
+  assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "Never use `preview_*` unasked");
+  for (const removed of ["companion", "quarantine", "preview_recording_operation", "ChatGPT"]) {
+    assert.notInclude(T3_CODE_BROWSER_TOOL_INSTRUCTIONS, removed);
+    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, removed);
+  }
 });
 
 it("routes actual owner actions to durable open input without plan mode or duplicate permissions", () => {
@@ -162,7 +165,7 @@ it("retains Jones identity and whole upstream-sized instruction segments", () =>
     },
   });
   assert.include(injected, "Jones Code interaction mode: Default");
-  assert.include(injected, "Jones Code collaborative browser");
+  assert.include(injected, "## T3 Code browser");
   assert.include(injected, "Jones Code orchestration");
   for (const section of T3_CODE_ORCHESTRATION_SECTIONS)
     assert.isBelow(Buffer.byteLength(section), 4000);
@@ -199,7 +202,7 @@ it("reinjects ACP guidance only when mode or tool availability changes", () => {
     },
   });
   assert.include(withoutMcp, "Jones Code interaction mode: Default");
-  assert.notInclude(withoutMcp, "Jones Code collaborative browser");
+  assert.notInclude(withoutMcp, "## T3 Code browser");
   assert.notInclude(withoutMcp, "Jones Code orchestration");
 });
 

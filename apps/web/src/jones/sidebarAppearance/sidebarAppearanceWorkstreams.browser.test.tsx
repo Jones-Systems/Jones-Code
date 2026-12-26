@@ -2,7 +2,8 @@ import "~/index.css";
 import "./sidebarAppearance.cards.css";
 import "./sidebarAppearance.workstreams.css";
 import { RegistryContext } from "@effect/atom-react";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
   personalThreadKey,
   type PersonalWorkstreamsController,
@@ -96,7 +97,7 @@ const rowProps: ComponentProps<typeof NonSortableThreadRow> = {
   dropVerb: null,
   dragOverPinned: false,
   sweepAction: null,
-  snoozeWakeLabelText: null,
+  snoozedUntil: null,
   wokeAt: null,
   isActive: false,
   isRouteThread: false,

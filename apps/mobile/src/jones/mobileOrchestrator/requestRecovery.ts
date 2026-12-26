@@ -2,13 +2,12 @@ import {
   derivePendingThreadRequests,
   type ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
+import type { MessageId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  MessageId,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
-  RuntimeRequestId,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
 import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDelivery";

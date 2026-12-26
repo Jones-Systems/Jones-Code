@@ -1,6 +1,7 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
@@ -9,12 +10,15 @@ import { createServerInputs, serverInputDefaults, serverInputs } from "./server-
 import {
   buildManifest,
   canonicalRepository,
+  encodeEnvelope,
+  manifestKey,
+  manifestSchema,
   sha256,
   valueLimit,
 } from "./server-result-manifest.mjs";
 
 const toolchain = {
-  node: "v26.13.1",
+  node: "v26.15.1",
   platform: "linux",
   arch: "x64",
   vitePlus: "1.9.0",
@@ -52,12 +56,14 @@ const base = {
   "packages/shared/src/testing/gitEnv.ts": 'import "./gitRepositoryEnv.ts";',
   "packages/shared/src/testing/gitRepositoryEnv.ts": "export {};",
   "packages/shared/src/testing/providerEnv.ts": "export {};",
+  "packages/shared/src/testing/i18n.ts": "export {};",
   "vite.config.ts": "export default {};\n",
   "apps/server/package.json": '{"name":"t3"}\n',
   "apps/server/vite.config.ts": "export default { test: {} };\n",
   "scripts/lib/sharded-tests.ts": "export const shard = 1;\n",
   "scripts/jones/ci/server-hosted-lanes.mjs": "export const lanes = 1;\n",
   "scripts/jones/ci/server-hosted-parallel.vitest.mjs": "export default {};\n",
+  "scripts/jones/ci/server-hosted-pure-leaks.setup.mjs": "export {};\n",
   [startup + "migrationTemplateStore.globalSetup.ts"]:
     'import { store } from "./migrationTemplateStore.ts";\nexport default () => store;\n',
   [startup + "migrationTemplateStore.ts"]: "export const store = 1;\n",
@@ -129,6 +135,97 @@ NodeTest.test("the digest changes with the test, a transitive import or nothing 
   NodeAssert.equal(digest(unrelated), before.feature);
 });
 
+const claudeAdapter = "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts";
+const claudeLaunch = "apps/server/src/jones/provider/claudeHistoryWorkerLaunch.ts";
+const claudeEntry = "apps/server/src/claude-history-worker.ts";
+const claudeWorker = "apps/server/src/claudeHistoryWorker.ts";
+const claudeCommand = "apps/server/src/cli/claudeHistory.ts";
+
+function claudeRepository(t) {
+  // Exercise the exact pinned launch and its worker imports with a small editable caller.
+  const source = (file) =>
+    NodeFS.readFileSync(NodePath.resolve(import.meta.dirname, "../../..", file), "utf8");
+  const packages = [
+    "effect",
+    "@anthropic-ai/claude-agent-sdk",
+    "@t3tools/provider-core",
+    "@t3tools/shared",
+  ];
+  return repository(t, {
+    "pnpm-lock.yaml": packages.map((name) => "  '" + name + "@1.0.0': {}").join("\n"),
+    ...Object.fromEntries(
+      packages.map((name) => [
+        "node_modules/" + name + "/package.json",
+        JSON.stringify({ name, version: "1.0.0" }),
+      ]),
+    ),
+    "apps/server/src/feature.ts": 'import "./orchestration-v2/Adapters/ClaudeAdapter.ts";',
+    [claudeAdapter]: 'import "../../jones/provider/claudeHistoryWorkerLaunch.ts";',
+    [claudeLaunch]: source(claudeLaunch),
+    [claudeEntry]: source(claudeEntry),
+    [claudeWorker]: source(claudeWorker),
+    [claudeCommand]: source(claudeCommand),
+  });
+}
+
+NodeTest.test(
+  "Claude adapter edits change importing tests' digests without losing eligibility",
+  (t) => {
+    const root = claudeRepository(t);
+    const before = digest(root);
+    const unrelated = digest(root, "src/other.test.ts");
+    append(root, claudeAdapter);
+    NodeAssert.notEqual(digest(root), before);
+    NodeAssert.equal(digest(root, "src/other.test.ts"), unrelated);
+
+    // The adapter itself has no permission to pass a checkout path to another process.
+    write(
+      root,
+      claudeAdapter,
+      'ChildProcess.make("node", [new URL("./other.ts", import.meta.url)]);',
+    );
+    const result = inspector(root).inspect("src/feature.test.ts");
+    NodeAssert.equal(result.reason, "anchored-path-escape:" + claudeAdapter + ":1");
+  },
+);
+
+NodeTest.test("only the reviewed Claude history launch can pass the worker path", (t) => {
+  const root = claudeRepository(t);
+  const launch = NodeFS.readFileSync(NodePath.join(root, claudeLaunch), "utf8");
+  for (const edit of [
+    launch.replace('ELECTRON_RUN_AS_NODE: "1"', 'ELECTRON_RUN_AS_NODE: "0"'),
+    launch.replace("--experimental-strip-types", "--no-warnings"),
+  ]) {
+    write(root, claudeLaunch, edit);
+    const result = inspector(root).inspect("src/feature.test.ts");
+    NodeAssert.equal(result.eligible, false);
+    NodeAssert.ok(
+      result.reason.startsWith("anchored-path-escape:" + claudeLaunch + ":"),
+      result.reason,
+    );
+  }
+});
+
+NodeTest.test(
+  "Claude history entrypoints and worker imports invalidate the importing test",
+  (t) => {
+    const root = claudeRepository(t);
+    for (const file of [claudeEntry, claudeWorker, claudeCommand]) {
+      const before = digest(root);
+      append(root, file);
+      NodeAssert.notEqual(digest(root), before, file);
+    }
+    const withoutBundle = digest(root);
+    write(root, "apps/server/src/jones/provider/claude-history-worker.mjs", "export {};");
+    NodeAssert.notEqual(digest(root), withoutBundle);
+    write(root, claudeWorker, "await import(process.argv[2]);");
+    NodeAssert.equal(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      "dynamic-import:" + claudeWorker,
+    );
+  },
+);
+
 NodeTest.test("every shared setup, configuration and lock file invalidates every test", (t) => {
   const shared = [
     "pnpm-lock.yaml",
@@ -142,12 +239,14 @@ NodeTest.test("every shared setup, configuration and lock file invalidates every
     "packages/shared/src/testing/gitEnv.ts",
     "packages/shared/src/testing/gitRepositoryEnv.ts",
     "packages/shared/src/testing/providerEnv.ts",
+    "packages/shared/src/testing/i18n.ts",
     "apps/server/package.json",
     "apps/server/vite.config.ts",
     ...configHelpers,
     "scripts/lib/sharded-tests.ts",
     "scripts/jones/ci/server-hosted-lanes.mjs",
     "scripts/jones/ci/server-hosted-parallel.vitest.mjs",
+    "scripts/jones/ci/server-hosted-pure-leaks.setup.mjs",
     startup + "migrationTemplateStore.globalSetup.ts",
     startup + "migrationTemplateStore.ts",
     startup + "compileCache.setup.ts",
@@ -170,7 +269,7 @@ NodeTest.test("the toolchain and the digest implementation are inputs", (t) => {
   const root = repository(t);
   const before = digest(root);
   for (const change of [
-    { node: "v26.14.0" },
+    { node: "v26.15.2" },
     { platform: "darwin" },
     { arch: "arm64" },
     { vitePlus: "1.10.0" },
@@ -326,11 +425,11 @@ NodeTest.test(
   "tests that must run fresh are never eligible, and unknown or odd paths are refused",
   (t) => {
     const root = repository(t, {
-      "apps/server/integration/transferBudgetV2.integration.test.ts": "export {};\n",
+      "apps/server/benchmarks/transferBudgetV2.integration.test.ts": "export {};\n",
       "apps/server/src/jones/hostService/systemServiceControl.test.ts": "export {};\n",
     });
     for (const test of [
-      "integration/transferBudgetV2.integration.test.ts",
+      "benchmarks/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",
     ])
       NodeAssert.deepEqual(inspector(root).inspect(test), {
@@ -390,6 +489,7 @@ NodeTest.test("only stable test environment inputs affect reuse", (t) => {
   const key = (env) => digest(root, undefined, { env });
   const main = {
     CI: "true",
+    ImageVersion: "20261201.1",
     RUNNER_TEMP: "/main",
     JONES_CHECKOUT_TEST_SCRATCH: "/main/jones-checkout-scratch",
   };
@@ -410,44 +510,301 @@ NodeTest.test("only stable test environment inputs affect reuse", (t) => {
     { JONES_CHECKOUT_TEST_SCRATCH: undefined },
     { JONES_CHECKOUT_TEST_SCRATCH: "/tmp/invalid" },
     { CI: "false" },
+    { ImageVersion: "20261208.1" },
+    { ImageVersion: undefined },
     { TZ: "UTC" },
     { NODE_OPTIONS: "--no-warnings" },
   ])
     NodeAssert.notEqual(key(pr), key({ ...pr, ...change }));
 });
 
-NodeTest.test("anchored path segments cover files, directories and dynamic lookups", (t) => {
+const pathSource = `import * as fs from "node:fs"; import * as path from "node:path";
+import {join, resolve} from "node:path"; import {fileURLToPath} from "node:url";\n`;
+
+NodeTest.test(
+  "a literal rawAsset file is an input; any other use of the reader runs fresh",
+  (t) => {
+    const reader = NodeFS.readFileSync(
+      new URL("../../../apps/server/src/rawAsset.ts", import.meta.url),
+      "utf8",
+    );
+    const files = {
+      "apps/server/src/rawAsset.ts": reader,
+      "apps/server/src/worker.raw.mjs": "before",
+    };
+    const load = 'import { rawAsset } from "./rawAsset.ts";\n';
+    const helper = "apps/server/src/helper.ts";
+    const root = repository(t, { ...files, [helper]: load + 'rawAsset("worker.raw.mjs");' });
+    const before = digest(root);
+    append(root, "apps/server/src/worker.raw.mjs");
+    NodeAssert.notEqual(digest(root), before);
+    for (const [source, problem] of [
+      [load + "rawAsset(name);", "dynamic-raw-asset:"],
+      [load + "export const read = rawAsset;", "dynamic-raw-asset:"],
+      ['import * as raw from "./rawAsset.ts";\nraw.rawAsset(name);', "dynamic-raw-asset:"],
+      [load + 'rawAsset("missing.raw.mjs");', "unresolved-raw-asset:"],
+    ]) {
+      const result = inspector(repository(t, { ...files, [helper]: source })).inspect(
+        "src/feature.test.ts",
+      );
+      NodeAssert.deepEqual([result.eligible, result.reason], [false, problem + helper], source);
+    }
+  },
+);
+
+NodeTest.test("anchored path bindings and literal segments cover files and trees", (t) => {
   for (const expression of [
     'join(import.meta.dirname, "fixtures", "vectors", "one")',
     'path.resolve(__dirname, "fixtures", "vectors")',
-    'join(import.meta.url, "fixtures", "vectors")',
-    'resolve(repoRoot, "apps", "server", "src", "fixtures", "vectors")',
+    'const repoRoot = path.resolve(import.meta.dirname, "../../.."); path.resolve(repoRoot, "apps", "server", "src", "fixtures", "vectors")',
+    'const url = import.meta.url; const dir = fileURLToPath(new URL(".", url)); fs.readFileSync(path.join(dir, "fixtures", "vectors", "one"))',
+    'const dir = path.join(__dirname, "fixtures", "vectors"); const input = dir; fs.readdirSync(input)',
   ]) {
     const root = repository(t, {
-      "apps/server/src/helper.ts": expression,
+      "apps/server/src/helper.ts": pathSource + expression,
       "apps/server/src/fixtures/vectors/one": "before",
     });
     const before = digest(root);
     append(root, "apps/server/src/fixtures/vectors/one");
     NodeAssert.notEqual(before, digest(root), expression);
   }
+});
+
+NodeTest.test("unresolved anchor-derived paths run fresh", (t) => {
   for (const expression of [
     'join(import.meta.dirname, "fixtures", variable)',
     "path.resolve(__dirname, ...segments)",
     'import {join as fixture} from "node:path"; fixture(import.meta.dirname, name)',
-    "resolve(repoRoot, name)",
+    "const repoRoot = import.meta.dirname; resolve(repoRoot, name)",
+    "const base = __dirname; fs.readFileSync(base + name)",
+    "const base = fileURLToPath(import.meta.url); fs.readFileSync(path.resolve(base, name))",
     "join(process.cwd(), name)",
-    "fs.readdirSync(import.meta.dirname)",
-    "fs.promises.opendir(parent)",
-    'globSync("**/*")',
+  ]) {
+    const root = repository(t, { "apps/server/src/helper.ts": pathSource + expression });
+    NodeAssert.equal(inspector(root).inspect("src/feature.test.ts").eligible, false, expression);
+  }
+});
+
+NodeTest.test("scan APIs passed as values run fresh", (t) => {
+  for (const expression of [
     "const scan = fs.readdir; scan(root)",
     "const {readdirSync: scan} = fs; scan(root)",
-    'import {readdir as list} from "node:fs/promises"; list(root)',
+    'import {readdir as list} from "node:fs/promises"; promisify(list)',
+    "promisify(fs.readdir)",
+    "paths.map(fs.readdirSync)",
+    "const scans = [fs.promises.opendir, fs.opendirSync, fs.glob, fs.globSync]",
+    'const read = fs["readdir"]; read(root)',
+    'const {readdir: read} = await import("node:fs/promises"); paths.map(read)',
+    'export {readdir as read} from "node:fs/promises";',
+    'import * as fs from "node:fs"; const read = fs[process.argv[2]]; read(root)',
+    'import * as fs from "node:fs"; const key = "readdirSync"; const { [key]: list } = fs; paths.map(list)',
+    'import * as fs from "node:fs"; const io = fs; const { [key]: list } = io; list(root)',
+    'import * as fs from "node:fs"; const { [key]: list } = fs.promises; list(root)',
+    'import * as path from "node:path"; const { [key]: lookup } = path; lookup(root)',
+    'import * as glob from "tinyglobby"; const { [key]: list } = glob; list(root)',
   ]) {
-    const root = repository(t, { "apps/server/src/helper.ts": expression });
+    const root = repository(t, {
+      "apps/server/src/helper.ts": expression,
+      "node_modules/tinyglobby/package.json": '{"name":"tinyglobby","version":"1.0.0"}',
+      "pnpm-lock.yaml": "lockfileVersion: 9\npackages:\n  tinyglobby@1.0.0: {}\n",
+    });
+    NodeAssert.match(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      /^directory-scan:/,
+      expression,
+    );
+  }
+});
+
+NodeTest.test("runtime production scans and in-memory mock declarations stay eligible", (t) => {
+  const root = repository(t, {
+    "apps/server/src/helper.ts": `
+      import * as fs from "node:fs";
+      import * as path from "node:path";
+      import "./testkit/mock.ts";
+      const key = "readdirSync";
+      const { [key]: read } = fs;
+      export const list = (repoRoot) => read(path.resolve(repoRoot, process.argv[2]));
+    `,
+    "apps/server/src/testkit/mock.ts": `
+      const mock = {readDirectory: () => ["one"]};
+      const {glob} = {glob: "*.json"};
+      mock; glob;
+    `,
+  });
+  NodeAssert.ok(inspector(root).inspect("src/feature.test.ts").eligible);
+});
+
+NodeTest.test("a constant computed filesystem alias is a scan in test code", (t) => {
+  const root = repository(t, {
+    "apps/server/src/feature.test.ts": `import * as fs from "node:fs";
+      const key = "readdirSync";
+      const { [key]: list } = fs;
+      list(runtimeDirectory);`,
+  });
+  NodeAssert.equal(
+    inspector(root).inspect("src/feature.test.ts").reason,
+    "directory-scan:apps/server/src/feature.test.ts",
+  );
+});
+
+NodeTest.test("a production scan through a relative literal binding hashes its cwd tree", (t) => {
+  const root = repository(t, {
+    "apps/server/src/helper.ts":
+      'import * as fs from "node:fs"; const input = "vectors"; fs.readdirSync(input);',
+    "apps/server/vectors/one": "before",
+  });
+  const before = digest(root);
+  write(root, "apps/server/vectors/two", "new");
+  NodeAssert.notEqual(digest(root), before);
+});
+
+NodeTest.test("direct scans in tests, stories and test helpers still run fresh", (t) => {
+  for (const file of [
+    "feature.test.ts",
+    "feature.spec.ts",
+    "example.story.ts",
+    "testkit/mock.ts",
+    "testFixtures/script.mjs",
+    "fixtures/input.ts",
+  ]) {
+    const source = 'import { opendir } from "node:fs/promises"; opendir(runtimeDirectory);';
+    const root = repository(t, {
+      "apps/server/src/feature.test.ts":
+        file === "feature.test.ts" ? source : `import "./${file}";`,
+      ["apps/server/src/" + file]: source,
+    });
+    NodeAssert.equal(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      "directory-scan:apps/server/src/" + file,
+    );
+  }
+  const root = repository(t, { "apps/server/src/helper.ts": 'globSync("**/*")' });
+  NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^directory-scan:/);
+});
+
+NodeTest.test("checkout paths passed into a production scan helper run fresh", (t) => {
+  for (const invocation of ["list(input)", "list({directory: input})"]) {
+    const root = repository(t, {
+      "apps/server/src/feature.test.ts": `
+        import {list} from "./helper.ts";
+        import {fileURLToPath} from "node:url";
+        const fixtures = new URL("./fixtures/", import.meta.url);
+        const input = fileURLToPath(fixtures);
+        ${invocation};
+      `,
+      "apps/server/src/helper.ts":
+        'import * as fs from "node:fs"; export function list(root) { return fs.readdirSync(root?.directory ?? root); }',
+      "apps/server/src/fixtures/one": "before",
+    });
+    NodeAssert.match(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      /^anchored-path-escape:/,
+    );
+    write(root, "apps/server/src/fixtures/two", "new");
+    NodeAssert.match(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      /^anchored-path-escape:/,
+    );
+  }
+});
+
+NodeTest.test("checkout anchors cannot escape through unknown calls or receivers", (t) => {
+  for (const invocation of [
+    "helper(import.meta)",
+    "const root = import.meta.dirname; helper(root.trim())",
+    "[import.meta.dirname].map((d) => helper(d))",
+    "export class P { static root = import.meta.dirname }; helper(P.root)",
+  ]) {
+    const root = repository(t, {
+      "apps/server/src/feature.test.ts": `import { helper } from "./helper.ts"; ${invocation};`,
+      "apps/server/src/helper.ts":
+        'import * as fs from "node:fs"; export const helper = (root) => fs.readdirSync(root?.dirname ?? root);',
+    });
+    NodeAssert.match(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      /^anchored-path-escape:/,
+      invocation,
+    );
+  }
+});
+
+NodeTest.test("checkout-relative arguments into a transitive production scan run fresh", (t) => {
+  for (const invocation of [
+    'list(".")',
+    'list("src")',
+    'list("src/fixtures")',
+    'list("root-only")',
+    'const scan = list; scan("src")',
+    'list({directory: "src"})',
+    'list(path.resolve("fixtures"))',
+    'const root = path.join(".", name); list(root)',
+    "list(input ?? process.cwd())",
+  ]) {
+    const root = repository(t, {
+      "apps/server/src/feature.test.ts": `import { list } from "./feature.ts";
+        import * as path from "node:path"; ${invocation};`,
+      "apps/server/src/feature.ts": 'export { list } from "./helper.ts";',
+      "apps/server/src/helper.ts":
+        'import * as fs from "node:fs"; export const list = (root) => fs.readdirSync(root?.directory ?? root);',
+      "apps/server/src/fixtures/one": "before",
+      "root-only/one": "before",
+    });
+    NodeAssert.match(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      /^anchored-path-escape:/,
+      invocation,
+    );
+  }
+
+  const root = repository(t, {
+    "apps/server/src/feature.test.ts": `import { count } from "./feature.ts";
+      import { list } from "./helper.ts"; count("src"); list(runtimeDirectory);`,
+    "apps/server/src/feature.ts": "export const count = (text) => text.length;",
+    "apps/server/src/helper.ts":
+      'import * as fs from "node:fs"; export const list = (root) => fs.readdirSync(root);',
+  });
+  digest(root);
+});
+
+NodeTest.test("implicit checkout paths in production scans run fresh", (t) => {
+  for (const expression of [
+    "const dir = input ?? process.cwd(); list(dir)",
+    "let dir; dir = input || process.cwd(); list(dir)",
+    "const dir = input ? input : process.cwd(); list(dir)",
+    'list(path.resolve("fixtures"))',
+  ]) {
+    const root = repository(t, {
+      "apps/server/src/helper.ts": `import * as path from "node:path";
+        import { readdirSync as list } from "node:fs"; ${expression};`,
+    });
     NodeAssert.equal(inspector(root).inspect("src/feature.test.ts").eligible, false, expression);
-    write(root, "apps/server/src/child/new.ts", "export {};");
-    NodeAssert.equal(inspector(root).inspect("src/feature.test.ts").eligible, false, expression);
+  }
+  const root = repository(t, {
+    "apps/server/src/feature.ts": `import * as path from "node:path";
+      import { list } from "./helper.ts";
+      export const feature = () => list(path.resolve("fixtures"));`,
+    "apps/server/src/helper.ts":
+      'import * as fs from "node:fs"; export const list = (root) => fs.readdirSync(root);',
+  });
+  NodeAssert.match(
+    inspector(root).inspect("src/feature.test.ts").reason,
+    /^anchored-path-escape:apps\/server\/src\/feature\.ts:/,
+  );
+});
+
+NodeTest.test("checkout paths cannot escape through exported bindings or functions", (t) => {
+  for (const producer of [
+    "export const fixture = import.meta.dirname;",
+    "const path = import.meta.dirname; export const fixture = () => path;",
+  ]) {
+    const root = repository(t, {
+      "apps/server/src/helper.ts": producer,
+    });
+    NodeAssert.match(
+      inspector(root).inspect("src/feature.test.ts").reason,
+      /^anchored-path-escape:/,
+    );
   }
 });
 
@@ -481,6 +838,53 @@ NodeTest.test("workspace imports require a runtime export and bind its package.j
     manifest(conditions);
     NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^unresolved-import:/);
   }
+});
+
+NodeTest.test("a workspace manifest counts only by what the test resolves through it", (t) => {
+  const root = repository(t, {
+    "apps/server/src/helper.ts": 'import "@t3tools/shared/a"; import "@t3tools/shared/b";',
+    "packages/shared/src/a.ts": "export {};",
+    "packages/shared/src/b.ts": "export {};",
+    "packages/shared/src/c.ts": "export {};",
+  });
+  const modules = NodePath.join(root, "apps/server/node_modules/@t3tools");
+  NodeFS.mkdirSync(modules, { recursive: true });
+  NodeFS.symlinkSync(
+    NodePath.join(root, "packages/shared"),
+    NodePath.join(modules, "shared"),
+    "dir",
+  );
+  const used = { "./a": "./src/a.ts", "./b": "./src/b.ts" };
+  const withManifest = (exports, fields = {}) => {
+    write(
+      root,
+      "packages/shared/package.json",
+      JSON.stringify({ name: "@t3tools/shared", type: "module", ...fields, exports }),
+    );
+    return digest(root);
+  };
+  const before = withManifest(used);
+  // Another module's export resolves nothing this test imports.
+  NodeAssert.equal(withManifest({ ...used, "./c": "./src/c.ts" }), before);
+  NodeAssert.equal(withManifest({ "./*": "./src/*.ts", ...used }), before);
+  // Swapped targets leave the same two files in the closure.
+  NodeAssert.notEqual(withManifest({ "./a": "./src/b.ts", "./b": "./src/a.ts" }), before);
+  // The same target through another condition, or another way to match it, can load differently.
+  NodeAssert.notEqual(withManifest({ ...used, "./a": { default: "./src/a.ts" } }), before);
+  NodeAssert.notEqual(withManifest({ "./*": "./src/*.ts" }), before);
+  // Every field outside the export map still counts.
+  NodeAssert.notEqual(withManifest(used, { type: "commonjs" }), before);
+  NodeAssert.notEqual(withManifest(used, { sideEffects: false }), before);
+
+  // A test that reads the manifest itself depends on all of it.
+  write(
+    root,
+    "apps/server/src/feature.test.ts",
+    'import * as NodeFS from "node:fs";\nimport "./feature.ts";\n' +
+      'NodeFS.readFileSync(new URL("../../../packages/shared/package.json", import.meta.url));\n',
+  );
+  const reading = withManifest(used);
+  NodeAssert.notEqual(withManifest({ ...used, "./c": "./src/c.ts" }), reading);
 });
 
 NodeTest.test("workspace require and ESM import hash their own conditional exports", (t) => {
@@ -528,6 +932,79 @@ NodeTest.test("workspace require and ESM import hash their own conditional expor
   for (const target of ["./missing.cjs", "./index.d.ts"]) {
     manifest(target);
     NodeAssert.match(inspector(root).inspect(requireTest).reason, /^unresolved-import:/);
+  }
+});
+
+NodeTest.test("conditional export arrays skip unmatched branches in Node's order", (t) => {
+  const root = repository(t, {
+    "apps/server/src/feature.test.ts": 'require("@t3tools/shared");',
+    "packages/shared/esm.mjs": "export {};",
+    "packages/shared/live.cjs": "module.exports = {};",
+    "packages/shared/fallback.cjs": "module.exports = {};",
+  });
+  const modules = NodePath.join(root, "apps/server/node_modules/@t3tools");
+  NodeFS.mkdirSync(modules, { recursive: true });
+  NodeFS.symlinkSync(
+    NodePath.join(root, "packages/shared"),
+    NodePath.join(modules, "shared"),
+    "dir",
+  );
+  const manifest = (conditions) =>
+    write(
+      root,
+      "packages/shared/package.json",
+      JSON.stringify({ name: "@t3tools/shared", exports: conditions }),
+    );
+  manifest({ require: [{ import: "./esm.mjs" }, "./live.cjs"], default: "./fallback.cjs" });
+  const nodeRequire = NodeModule.createRequire(
+    NodePath.join(root, "apps/server/src/feature.test.ts"),
+  );
+  NodeAssert.equal(
+    nodeRequire.resolve("@t3tools/shared"),
+    NodePath.join(root, "packages/shared/live.cjs"),
+  );
+  const before = digest(root);
+  append(root, "packages/shared/fallback.cjs");
+  append(root, "packages/shared/esm.mjs");
+  NodeAssert.equal(digest(root), before);
+  append(root, "packages/shared/live.cjs");
+  NodeAssert.notEqual(digest(root), before);
+
+  for (const conditions of [
+    { require: [{ import: "./esm.mjs" }], default: "./fallback.cjs" },
+    { require: [{ development: "./esm.mjs" }, "./live.cjs"], default: "./fallback.cjs" },
+    { development: "./live.cjs", default: "./fallback.cjs" },
+    { import: { development: "./esm.mjs" }, require: "./live.cjs" },
+    { ".": "./live.cjs", default: "./fallback.cjs" },
+    { require: ["./missing.cjs", "./live.cjs"], default: "./fallback.cjs" },
+  ]) {
+    manifest(conditions);
+    NodeAssert.match(inspector(root).inspect("src/feature.test.ts").reason, /^unresolved-import:/);
+  }
+});
+
+NodeTest.test("percent-encoded workspace exports and imports run fresh", (t) => {
+  const target = { require: ["./live%2Ecjs"] };
+  const root = repository(t, {
+    "apps/server/src/feature.test.ts": 'require("@t3tools/shared");',
+    "apps/server/src/alias.test.ts": 'require("#encoded");',
+    "apps/server/package.json": JSON.stringify({ name: "t3", imports: { "#encoded": target } }),
+    "apps/server/live.cjs": "module.exports = 1;",
+    "apps/server/live%2Ecjs": "module.exports = 2;",
+    "packages/shared/package.json": JSON.stringify({ name: "@t3tools/shared", exports: target }),
+    "packages/shared/live.cjs": "module.exports = 1;",
+    "packages/shared/live%2Ecjs": "module.exports = 2;",
+  });
+  const scope = NodePath.join(root, "apps/server/node_modules/@t3tools");
+  NodeFS.mkdirSync(scope, { recursive: true });
+  NodeFS.symlinkSync(NodePath.join(root, "packages/shared"), NodePath.join(scope, "shared"), "dir");
+  for (const [test, specifier, decoded] of [
+    ["feature.test.ts", "@t3tools/shared", "packages/shared/live.cjs"],
+    ["alias.test.ts", "#encoded", "apps/server/live.cjs"],
+  ]) {
+    const nodeRequire = NodeModule.createRequire(NodePath.join(root, "apps/server/src", test));
+    NodeAssert.equal(nodeRequire.resolve(specifier), NodePath.join(root, decoded));
+    NodeAssert.match(inspector(root).inspect(`src/${test}`).reason, /^unresolved-import:/);
   }
 });
 
@@ -579,8 +1056,14 @@ NodeTest.test(
     const elapsedMs = Math.round(performance.now() - started);
     const reasons = {};
     for (const reason of excluded.values()) reasons[reason] = (reasons[reason] ?? 0) + 1;
+    const producer = {
+      repository: canonicalRepository,
+      commit: "a".repeat(40),
+      run: "1",
+      attempt: "1",
+    };
     const manifest = buildManifest({
-      producer: { repository: canonicalRepository, commit: "a".repeat(40), run: "1", attempt: "1" },
+      producer,
       runtime: {
         node: inputs.toolchain.node,
         platform: inputs.toolchain.platform,
@@ -590,6 +1073,11 @@ NodeTest.test(
       entries,
     });
     const gzip = NodeZlib.gzipSync(manifest.bytes).length;
+    const cborBytes = encodeEnvelope({
+      key: manifestKey(producer),
+      secondary_key: Buffer.from(manifestSchema),
+      value: manifest.bytes,
+    }).length;
     const summary = {
       planned: files.length,
       eligible: entries.size,
@@ -597,6 +1085,7 @@ NodeTest.test(
       reasons,
       manifestBytes: manifest.bytes.length,
       manifestGzipBytes: gzip,
+      manifestCborBytes: cborBytes,
       workerValueLimitBytes: valueLimit,
       inputDigestMs: elapsedMs,
     };
@@ -605,46 +1094,47 @@ NodeTest.test(
 
     NodeAssert.ok(files.length > 1000, "the planned server tests were discovered");
     NodeAssert.equal(entries.size + excluded.size, files.length);
-    // Transitive directory enumeration intentionally forces whole helper graphs fresh.
-    const scanning = [...excluded.values()].filter((reason) =>
-      reason.startsWith("directory-scan:"),
-    );
     NodeAssert.ok(
-      entries.size >= 350,
-      "a substantial set remains reusable after excluding directory scans",
+      entries.size > excluded.size,
+      "most of the planned server suite remains reusable",
     );
-    NodeAssert.ok(
-      entries.size / (files.length - scanning.length) >= 0.9,
-      "most non-scanning tests have analyzable inputs",
-    );
-    for (const file of [
-      "src/jones/composition/BootWorkers.test.ts",
-      "src/jones/simulation/launchIntentSim.dst.test.ts",
+    for (const [file, reason] of [
+      ["src/jones/composition/BootWorkers.test.ts", "directory-scan"],
+      ["src/jones/simulation/launchIntentSim.dst.test.ts", "directory-scan"],
+      ["src/jones/accountRouting/policy.diff.test.ts", "dynamic-path"],
     ])
-      NodeAssert.equal(excluded.get(file), "directory-scan:apps/server/" + file, file);
-    for (const [file, fixture] of [
-      ["src/provider/CodexCliAuth.test.ts", "src/provider/testFixtures/codexLoginMockPeer.mjs"],
-      ["src/provider/ProviderInstanceRegistry.test.ts", "src/provider/testFixtures"],
+      NodeAssert.equal(excluded.get(file), reason + ":apps/server/" + file, file);
+    for (const [file, fixtures] of [
+      ["src/provider/CodexCliAuth.test.ts", ["testFixtures/codexLoginMockPeer.mjs"]],
       [
-        "src/jones/accountRouting/policy.diff.test.ts",
-        "src/jones/accountRouting/fixtures/routing-vectors",
+        "src/provider/ProviderInstanceRegistry.test.ts",
+        ["testFixtures", "testing/ProviderInstanceRegistryLive.fixture.mjs"],
       ],
     ]) {
-      NodeAssert.ok(files.includes(file), file);
       const result = inputs.inspect(file);
-      if (result.eligible)
-        NodeAssert.ok(result.paths().includes("apps/server/" + fixture), fixture);
-      else NodeAssert.match(result.reason, /^directory-scan:/, file);
+      NodeAssert.ok(result.eligible, JSON.stringify(result));
+      for (const fixture of fixtures)
+        NodeAssert.ok(result.paths().includes("apps/server/src/provider/" + fixture), fixture);
     }
+    const claude = inputs.inspect("src/jones/provider/claudeLaunchOptions.test.ts");
+    NodeAssert.ok(claude.eligible, JSON.stringify(claude));
+    const paths = new Set(claude.paths());
+    for (const path of [
+      claudeAdapter,
+      claudeLaunch,
+      claudeEntry,
+      claudeWorker,
+      claudeCommand,
+      "packages/provider-core/src/server/snapshotProbe.ts",
+      "packages/shared/src/HostProcess.ts",
+    ])
+      NodeAssert.ok(paths.has(path), path);
     for (const fresh of [
-      "integration/transferBudgetV2.integration.test.ts",
+      "benchmarks/transferBudgetV2.integration.test.ts",
       "src/jones/hostService/systemServiceControl.test.ts",
     ])
       NodeAssert.equal(excluded.get(fresh), "always-fresh", fresh);
-    NodeAssert.ok(
-      manifest.bytes.length < valueLimit / 4,
-      `${manifest.bytes.length} bytes is far below the inline limit`,
-    );
+    NodeAssert.ok(cborBytes < valueLimit / 4, `${cborBytes} bytes is far below the inline limit`);
     NodeAssert.ok(gzip < manifest.bytes.length);
 
     // A second analysis of the same tree produces the same digests.

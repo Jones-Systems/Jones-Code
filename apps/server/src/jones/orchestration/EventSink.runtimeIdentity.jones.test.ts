@@ -1,14 +1,11 @@
 import { assert, it, describe } from "@effect/vitest";
+import { EventId, ThreadId, ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderRuntimeEvidenceCapture } from "@t3tools/contracts/jones/providerRuntimeIdentity";
 import {
-  EventId,
-  ThreadId,
-  ProviderThreadId,
   OrchestrationV2AppThread,
   OrchestrationV2ProviderThread,
-  type ProviderRuntimeEvidenceCapture,
-  ProviderDriverKind,
-  RunId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -648,7 +645,7 @@ describe("provider runtime binding diagnostics", () => {
     ],
     [
       "Codex cannot admit a thread while a native start is unconfirmed.",
-      "native_start_unconfirmed",
+      "earlier_native_start_unconfirmed",
     ],
     [
       "Codex cannot admit a thread to an inactive or replaced runtime producer.",

@@ -8,9 +8,12 @@ import {
   MessageId,
   ProjectId,
   ProviderTurnId,
+  RunId,
   ThreadId,
-  type ProviderReplayEntry,
-} from "@t3tools/contracts";
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run, ProviderReplayEntry } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { readProviderReplayTranscript } from "@t3tools/provider-testing/replayTranscript";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { latestRootProviderFailureItem } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -30,23 +33,21 @@ import * as ServerConfig from "../../config.ts";
 import {
   ClaudeOrchestratorReplayHarness,
   makeClaudeRestartReplayHarness,
-} from "../../orchestration-v2/Adapters/ClaudeAdapterV2.testkit.ts";
+} from "../../orchestration-v2/Adapters/ClaudeAdapter.testkit.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as UsageLimitRecoveryWorker from "../../orchestration-v2/UsageLimitRecoveryWorker.ts";
 import { userFacingDispatchErrorMessage } from "../../orchestration-v2/UserFacingErrors.ts";
 import {
   layerWithRegistryAndServices,
   makeReplayServerConfig,
-} from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
-import { materializeReplayTranscriptRuntimeInstructions } from "../../orchestration-v2/testkit/ReplayRuntimeInstructions.ts";
-import {
-  CLAUDE_MODEL_SELECTION,
-  SIMPLE_PROMPT,
-} from "../../orchestration-v2/testkit/fixtures/shared.ts";
+} from "../../../testkit/ProviderReplayHarness.ts";
+import { materializeReplayTranscriptRuntimeInstructions } from "../../../testkit/ReplayRuntimeInstructions.ts";
+import { CLAUDE_MODEL_SELECTION, SIMPLE_PROMPT } from "../../../testkit/fixtures/shared.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as Scheduler from "../../scheduling/Scheduler.ts";
 import * as ServerSettings from "../../serverSettings.ts";
@@ -61,10 +62,7 @@ const noDaemon = { runEffectWorker: false } as const;
 const makeRuntime = Effect.fnUntraced(function* (knownReset: boolean, reopens = false) {
   const harness = ClaudeOrchestratorReplayHarness;
   const recorded = yield* readProviderReplayTranscript(
-    new URL(
-      "../../orchestration-v2/testkit/fixtures/usage_limit/claude_transcript.ndjson",
-      import.meta.url,
-    ),
+    new URL("../../../testkit/fixtures/usage_limit/claude_transcript.ndjson", import.meta.url),
   );
   const transcript = yield* harness.decodeTranscript(
     materializeReplayTranscriptRuntimeInstructions(
@@ -453,7 +451,7 @@ it.effect.each([false, true])(
           // The failed run captures its rollback checkpoint first, ahead of its successor.
           const capture = yield* outbox.claimNext({
             workerId: "checkpoint-worker",
-            excludeTitleGeneration: true,
+            lane: "housekeeping",
           });
           expect(Option.getOrUndefined(capture)?.id).toBe(`effect:checkpoint.capture:${failed.id}`);
           expect(
@@ -464,7 +462,7 @@ it.effect.each([false, true])(
           ).toBe(true);
           const claimed = yield* outbox.claimNext({
             workerId: "worker-lost-at-offer",
-            excludeTitleGeneration: true,
+            lane: "turns",
           });
           expect(Option.getOrUndefined(claimed)?.id).toBe(effectId);
         }
@@ -512,4 +510,364 @@ it.effect.each([false, true])(
       );
       yield* assertReplayComplete;
     }).pipe(Effect.scoped, Effect.provide(platform)),
+);
+
+const otherAccount = {
+  ...CLAUDE_MODEL_SELECTION,
+  instanceId: ProviderInstanceId.make("claude-other-account"),
+};
+
+// The replay has one Claude instance; answer for a second account with the same adapter.
+const withOtherAccount = <E, R>(
+  registry: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2, E, R>,
+) =>
+  Layer.effect(
+    ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+    Effect.gen(function* () {
+      const base = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+      return ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
+        ...base,
+        get: (instanceId) =>
+          instanceId === otherAccount.instanceId
+            ? base
+                .get(CLAUDE_MODEL_SELECTION.instanceId)
+                .pipe(Effect.map((adapter) => ({ ...adapter, instanceId })))
+            : base.get(instanceId),
+        list: () =>
+          base.list().pipe(Effect.map((instances) => [...instances, otherAccount.instanceId])),
+      });
+    }),
+  ).pipe(Layer.provide(registry));
+
+const sendMessage = Effect.fnUntraced(function* (label: string) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch({
+    type: "message.dispatch",
+    commandId: CommandId.make(`send:${label}`),
+    messageId: MessageId.make(`message:${label}`),
+    threadId,
+    text: "Carry on.",
+    attachments: [],
+    createdBy: "user",
+    creationSource: "web",
+    dispatchMode: { type: "start_immediately" },
+  });
+  return (yield* orchestrator.getThreadRecords(threadId, ["runs"])).runs.at(-1)!;
+});
+
+// End a run through the real event sink; the replay cannot open a second session.
+const endRun = Effect.fnUntraced(function* (
+  run: OrchestrationV2Run,
+  input: { readonly status?: "completed" | "failed"; readonly providerTurn?: false } = {},
+) {
+  const status = input.status ?? "completed";
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const { attempts, providerTurns, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+  const attempt = attempts.find((entry) => entry.id === run.activeAttemptId)!;
+  const firstTurn = providerTurns[0]!;
+  const firstError = turnItems.find((item) => item.type === "error")!;
+  const at = yield* DateTime.now;
+  const providerTurnId =
+    input.providerTurn === false ? null : ProviderTurnId.make(`provider-turn:${run.id}`);
+  const event = (name: string) =>
+    ({ id: EventId.make(`${run.id}:${name}`), threadId, runId: run.id, occurredAt: at }) as const;
+  yield* sink.write({
+    events: [
+      ...(providerTurnId === null
+        ? []
+        : [
+            {
+              ...event("turn"),
+              type: "provider-turn.updated" as const,
+              payload: {
+                ...firstTurn,
+                id: providerTurnId,
+                runAttemptId: attempt.id,
+                nodeId: attempt.rootNodeId,
+                ordinal: firstTurn.ordinal + run.ordinal,
+                nativeTurnRef: { ...firstTurn.nativeTurnRef!, nativeId: run.id },
+                status,
+                startedAt: at,
+                completedAt: at,
+              },
+            },
+          ]),
+      ...(status === "failed"
+        ? [
+            {
+              ...event("error"),
+              type: "turn-item.updated" as const,
+              payload: {
+                ...firstError,
+                id: TurnItemId.make(`error:${run.id}`),
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerTurnId,
+                updatedAt: at,
+              },
+            },
+          ]
+        : []),
+      {
+        ...event("attempt"),
+        type: "run-attempt.updated",
+        payload: { ...attempt, providerTurnId, status, startedAt: at, completedAt: at },
+      },
+      {
+        ...event("run"),
+        type: "run.updated",
+        payload: { ...run, status, startedAt: at, completedAt: at },
+      },
+    ],
+  });
+});
+
+const openRecoveries = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* makeUsageLimitRecoveryStore(sql).listOpenForThread(threadId);
+});
+
+const assertSettles = Effect.fnUntraced(function* (latest: OrchestrationV2Run) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch({
+    type: "thread.settle",
+    commandId: CommandId.make("settle:after-limit"),
+    threadId,
+    expectedLatestRunId: latest.id,
+  });
+  const { thread } = yield* orchestrator.getThreadRecords(threadId, []);
+  assert.equal(thread.settledOverride, "settled");
+});
+
+const withLimitedThread = <A, E, R>(
+  autoResume: boolean,
+  body: (failed: OrchestrationV2Run) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(startedAt));
+    const { cwd, scenario, registry } = yield* makeRuntime(true);
+    yield* Effect.gen(function* () {
+      const { failed } = yield* exhaustClaude({ cwd, autoResume });
+      yield* body(failed);
+    }).pipe(
+      Effect.provide(layerWithRegistryAndServices(scenario, withOtherAccount(registry), noDaemon)),
+    );
+  }).pipe(Effect.scoped, Effect.provide(platform));
+
+const switchAccount = Effect.gen(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  yield* orchestrator.dispatch({
+    type: "provider.switch",
+    commandId: CommandId.make("switch:after-limit"),
+    threadId,
+    modelSelection: otherAccount,
+  });
+});
+
+it.effect.each(["message", "Stop, then message", "account switch, then message"] as const)(
+  "a completed run closes the recovery it overtook and lets the thread settle: %s",
+  (how) =>
+    withLimitedThread(false, () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        if (how === "Stop, then message")
+          yield* orchestrator.dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make("stop:after-limit"),
+            threadId,
+          });
+        // Another account works before the first one's reset.
+        if (how === "account switch, then message") yield* switchAccount;
+        else yield* TestClock.setTime(DateTime.toEpochMillis(resetAt) + 60_000);
+        const next = yield* sendMessage("after-limit");
+        if (how === "account switch, then message")
+          assert.equal(next.providerInstanceId, otherAccount.instanceId);
+        assert.lengthOf(yield* openRecoveries, 1, "an unfinished run proves nothing");
+        yield* endRun(next);
+        assert.isEmpty(yield* openRecoveries);
+        yield* assertSettles(next);
+      }),
+    ),
+);
+
+it.effect("a message that completes before the reset replaces the scheduled resume", () =>
+  withLimitedThread(true, (failed) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sweep = yield* captureSweep();
+      yield* sweep;
+      expect(yield* openRecoveries).toMatchObject([{ state: "waiting_reset" }]);
+      const next = yield* sendMessage("before-reset");
+      expect(yield* openRecoveries).toMatchObject([{ state: "waiting_reset" }]);
+      yield* endRun(next);
+      assert.isEmpty(yield* openRecoveries);
+      yield* TestClock.setTime(DateTime.toEpochMillis(resetAt) + 5_000);
+      yield* sweep;
+      const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+      assert.deepEqual(
+        runs.map((run) => run.id),
+        [failed.id, next.id],
+      );
+    }),
+  ),
+);
+
+it.effect("a run that never reached the provider leaves the recovery open", () =>
+  withLimitedThread(false, () =>
+    Effect.gen(function* () {
+      const next = yield* sendMessage("sign-out");
+      yield* endRun(next, { providerTurn: false });
+      assert.lengthOf(yield* openRecoveries, 1);
+      yield* assertSettlementHeld("after-local-run");
+    }),
+  ),
+);
+
+it.effect("a completed run closes every recovery left by repeated limits", () =>
+  withLimitedThread(false, () =>
+    Effect.gen(function* () {
+      yield* TestClock.adjust("10 seconds");
+      yield* endRun(yield* sendMessage("limited-again"), { status: "failed" });
+      assert.lengthOf(yield* openRecoveries, 2);
+      yield* TestClock.setTime(DateTime.toEpochMillis(resetAt) + 60_000);
+      const next = yield* sendMessage("after-both");
+      yield* endRun(next);
+      assert.isEmpty(yield* openRecoveries);
+      yield* assertSettles(next);
+    }),
+  ),
+);
+
+it.effect("a message still queued for the limited account keeps the recovery open", () =>
+  withLimitedThread(false, (failed) =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      yield* switchAccount;
+      const next = yield* sendMessage("other-account");
+      const at = yield* DateTime.now;
+      const queued = {
+        ...failed,
+        id: RunId.make("run:queued-for-limited-account"),
+        ordinal: next.ordinal + 1,
+        userMessageId: MessageId.make("message:queued-for-limited-account"),
+        activeAttemptId: null,
+        rootNodeId: null,
+        status: "queued" as const,
+        requestedAt: at,
+        startedAt: null,
+        completedAt: null,
+      };
+      const shared = { threadId, runId: queued.id, occurredAt: at } as const;
+      yield* sink.write({
+        events: [
+          { ...shared, id: EventId.make("queued:created"), type: "run.created", payload: queued },
+        ],
+      });
+      yield* endRun(next);
+      assert.lengthOf(yield* openRecoveries, 1);
+      yield* sink.write({
+        events: [
+          {
+            ...shared,
+            id: EventId.make("queued:cancelled"),
+            type: "run.updated",
+            payload: { ...queued, status: "cancelled", completedAt: at },
+          },
+        ],
+      });
+      assert.isEmpty(yield* openRecoveries);
+    }),
+  ),
+);
+
+it.effect("a goal paused after its resume was admitted does not outlive the completed resume", () =>
+  withLimitedThread(true, () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const sweep = yield* captureSweep();
+      yield* sweep;
+      yield* TestClock.setTime(DateTime.toEpochMillis(resetAt));
+      yield* sweep;
+      const [admitted] = yield* openRecoveries;
+      assert.equal(admitted?.state, "admitted");
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      const successor = projection.runs.find((run) => run.id === admitted?.successorRunId)!;
+      const providerThread = projection.providerThreads.find(
+        (row) => row.id === admitted?.providerThreadId,
+      )!;
+      const at = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("goal:paused"),
+            type: "provider-thread.updated",
+            threadId,
+            occurredAt: at,
+            payload: {
+              ...providerThread,
+              goal: { objective: "Finish the work", status: "paused" },
+              updatedAt: at,
+            },
+          },
+        ],
+      });
+      expect(yield* openRecoveries).toMatchObject([{ state: "held", reason: "goal_paused" }]);
+      // Still due: nothing may close it before the admitted resume ends.
+      yield* orchestrator.recoverUsageLimitObligations;
+      assert.lengthOf(yield* openRecoveries, 1);
+      yield* endRun(successor);
+      // The same reconciliation the live terminal reaction runs.
+      yield* orchestrator.recoverUsageLimitObligations;
+      assert.isEmpty(yield* openRecoveries);
+      yield* assertSettles(successor);
+    }),
+  ),
+);
+
+it.effect("startup closes a recovery an earlier build left behind a completed run", () =>
+  withLimitedThread(false, () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      yield* orchestrator.recoverUsageLimitObligations;
+      assert.lengthOf(yield* openRecoveries, 1, "the limit still blocks the thread");
+      const next = yield* sendMessage("earlier-build");
+      yield* endRun(next);
+      yield* sql`UPDATE jones_usage_limit_recoveries SET state = 'held',
+        reason = 'auto_resume_disabled', disposition_evidence_id = NULL`;
+      yield* assertSettlementHeld("stuck");
+      yield* orchestrator.recoverUsageLimitObligations;
+      assert.isEmpty(yield* openRecoveries);
+      yield* assertSettles(next);
+    }),
+  ),
+);
+
+it.effect.each([
+  "orchestration_v2_projection_threads",
+  "orchestration_v2_projection_runs",
+] as const)("startup restores other limits past a damaged row in %s", (broken) =>
+  withLimitedThread(false, () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sql = yield* SqlClient.SqlClient;
+      for (const [table, id] of [
+        ["orchestration_v2_projection_threads", "thread_id"],
+        ["orchestration_v2_projection_runs", "run_id"],
+        ["orchestration_v2_projection_turn_items", "turn_item_id"],
+      ] as const) {
+        yield* sql`CREATE TEMP TABLE damaged AS SELECT * FROM ${sql(table)}`;
+        yield* sql`UPDATE damaged SET ${sql(id)} = 'damaged:' || ${sql(id)}`;
+        if (table === broken) yield* sql`UPDATE damaged SET payload_json = '{broken'`;
+        yield* sql`UPDATE damaged SET thread_id = 'thread:damaged'`;
+        yield* sql`INSERT INTO ${sql(table)} SELECT * FROM damaged`;
+        yield* sql`DROP TABLE damaged`;
+      }
+      yield* sql`DELETE FROM jones_usage_limit_recoveries`;
+      yield* orchestrator.recoverUsageLimitObligations;
+      assert.lengthOf(yield* openRecoveries, 1);
+    }),
+  ),
 );

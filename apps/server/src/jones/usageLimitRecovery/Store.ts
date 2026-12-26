@@ -1,18 +1,17 @@
-import type {
-  CommandId,
-  IsoDateTime,
-  NodeId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSessionId,
-  ProviderThreadId,
-  ProviderTurnId,
-  RunAttemptId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { RunId as RunIdSchema } from "@t3tools/contracts";
+import {
+  type CommandId,
+  type IsoDateTime,
+  type NodeId,
+  type ProjectId,
+  type ProviderSessionId,
+  type ProviderThreadId,
+  type ProviderTurnId,
+  type RunAttemptId,
+  type RunId,
+  type ThreadId,
+  RunId as RunIdSchema,
+} from "@t3tools/contracts/baseSchemas";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -185,6 +184,24 @@ export function makeUsageLimitRecoveryStore(
     return rows[0] ?? null;
   });
 
+  /** A later failure opens its own row beside an older one, so a thread can have several. */
+  const listOpenForThread = Effect.fn("UsageLimitRecoveryStore.listOpenForThread")(function* (
+    threadId: ThreadId,
+  ) {
+    if (!(yield* available)) return [];
+    return yield* sql<RecoveryRow>`
+      ${select} WHERE recovery.thread_id = ${threadId} AND ${open} AND ${originExists}
+      ORDER BY observed_at DESC, run_id, attempt_id`;
+  });
+
+  const listOpenThreads = Effect.fn("UsageLimitRecoveryStore.listOpenThreads")(function* () {
+    if (!(yield* available)) return [];
+    const rows = yield* sql<{ readonly threadId: ThreadId }>`
+      SELECT DISTINCT thread_id AS "threadId" FROM jones_usage_limit_recoveries
+      WHERE ${open} ORDER BY thread_id`;
+    return rows.map((row) => row.threadId);
+  });
+
   const getForRun = Effect.fn("UsageLimitRecoveryStore.getForRun")(function* (
     threadId: ThreadId,
     runId: RunId,
@@ -274,17 +291,23 @@ export function makeUsageLimitRecoveryStore(
     input: Decision & {
       readonly nextEligibleAt: RecoveryTime;
       readonly explicit?: boolean;
+      /** The server's retry time for a continuation the provider refused without a later reset. */
+      readonly refusedRetry?: boolean;
     },
   ) {
     const at = utcText(input.at);
     const nextEligibleAt = utcText(input.nextEligibleAt);
     if (at === null || nextEligibleAt === null || !(yield* available)) return false;
+    const due =
+      input.refusedRetry === true
+        ? sql`${nextEligibleAt} > observed_at`
+        : sql`reset_at > observed_at AND reset_at <= ${nextEligibleAt}`;
     const rows = yield* sql`
       UPDATE jones_usage_limit_recoveries SET state = 'waiting_reset', reason = NULL,
         next_eligible_at = ${nextEligibleAt}, generation = generation + 1, updated_at = ${at},
         stopped_at = NULL
       WHERE ${matches(input)} AND ${unadmitted} AND (reason IS NOT 'stopped' OR ${input.explicit === true ? 1 : 0} = 1)
-        AND reset_at > observed_at AND reset_at <= ${nextEligibleAt}
+        AND ${due}
         AND (state <> 'waiting_reset' OR next_eligible_at IS NOT ${nextEligibleAt})
       RETURNING attempt_id`;
     return rows.length > 0;
@@ -391,6 +414,8 @@ export function makeUsageLimitRecoveryStore(
   return {
     recordFailure,
     getOpenForThread,
+    listOpenForThread,
+    listOpenThreads,
     getForRun,
     getForSuccessor,
     listUnadmitted,

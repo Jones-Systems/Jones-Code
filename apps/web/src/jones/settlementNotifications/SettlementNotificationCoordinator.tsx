@@ -1,14 +1,19 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useEffect, useRef, useSyncExternalStore } from "react";
-import type { SettlementOriginResolver } from "@t3tools/client-runtime/jones/settlement-notifications";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { useContext, useEffect, useRef } from "react";
+import type {
+  SettlementOriginResolver,
+  SettlementThreadFamilyEvidence,
+} from "@t3tools/client-runtime/jones/settlement-notifications";
 import { resolveSettlementOrigins } from "./resolveOrigins";
 import { toastManager } from "../../components/ui/toast";
 import { useEnvironmentIds } from "../../state/environments";
 import { environmentShell } from "../../state/shell";
 import { threadFamilies } from "../../state/threads";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { getSettlementNotificationController } from "./controller";
 import { isRenderedToastLimited } from "./renderedToastLimit";
 import {
@@ -16,11 +21,195 @@ import {
   SingleSettlementToastBody,
 } from "./SettlementNotificationToastContent";
 
-type Controller = ReturnType<typeof getSettlementNotificationController>;
+const EMPTY_FAMILIES: ReadonlyArray<SettlementThreadFamilyEvidence> = Object.freeze([]);
+const EMPTY_FAMILIES_ATOM = Atom.make(EMPTY_FAMILIES).pipe(
+  Atom.withLabel("jones-settlement-notification-families:empty"),
+);
+
+function sameFamilies(
+  previous: ReadonlyArray<SettlementThreadFamilyEvidence>,
+  next: ReadonlyArray<SettlementThreadFamilyEvidence>,
+): boolean {
+  if (previous === next) return true;
+  if (previous.length !== next.length) return false;
+  for (let index = 0; index < previous.length; index += 1) {
+    const left = previous[index]!;
+    const right = next[index]!;
+    if (
+      left.threadId !== right.threadId ||
+      left.generation !== right.generation ||
+      left.family !== right.family
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The family atom keys each read to the current authoritative shell generation. A pending or
+// failed read stays unknown; it must never be presented to the controller as an empty family.
+const notificationFamiliesAtom = Atom.family((key: string) => {
+  const [environmentId, threadIds] = JSON.parse(key) as [EnvironmentId, ThreadId[]];
+  return Atom.make((get): ReadonlyArray<SettlementThreadFamilyEvidence> => {
+    if (threadIds.length === 0) return EMPTY_FAMILIES;
+    const state = get(environmentShell.stateValueAtom(environmentId));
+    if (state.generation <= 0) return EMPTY_FAMILIES;
+    const next: SettlementThreadFamilyEvidence[] = [];
+    for (const threadId of threadIds) {
+      const result = get(threadFamilies.familyAtom(environmentId, threadId));
+      if (AsyncResult.isSuccess(result) && !result.waiting) {
+        next.push({ threadId, generation: state.generation, family: result.value });
+      }
+    }
+    return next.length === 0 ? EMPTY_FAMILIES : next;
+  }).pipe(
+    Atom.withEquality(sameFamilies),
+    Atom.setIdleTTL(0),
+    Atom.withLabel(`jones-settlement-notification-families:${key}`),
+  );
+});
+
+type SettlementEnvironmentObserver = {
+  observe: () => void;
+  syncFamiliesSubscription: () => void;
+  dispose: () => void;
+};
+
+function observeSettlementEnvironments({
+  controller,
+  registry,
+  ids,
+}: {
+  controller: ReturnType<typeof getSettlementNotificationController>;
+  registry: AtomRegistry.AtomRegistry;
+  ids: readonly EnvironmentId[];
+}): (() => void) | undefined {
+  controller.noteCatalog(ids);
+  if (ids.length === 0) return;
+
+  let disposed = false;
+  let observing = false;
+  let draining = false;
+  let syncQueued = false;
+  const pendingObservers = new Set<SettlementEnvironmentObserver>();
+
+  const drainPendingObservers = () => {
+    if (draining) return;
+    draining = true;
+    try {
+      while (!disposed && !observing && pendingObservers.size > 0) {
+        const next = pendingObservers.values().next().value;
+        if (next === undefined) break;
+        pendingObservers.delete(next);
+        next.observe();
+      }
+    } finally {
+      draining = false;
+    }
+  };
+
+  const observers: SettlementEnvironmentObserver[] = ids.map((environmentId) => {
+    const stateAtom = environmentShell.stateValueAtom(environmentId);
+    const resolveOrigins: SettlementOriginResolver = (arrivals) =>
+      resolveSettlementOrigins(environmentId, arrivals);
+    let familyKey = "";
+    let familiesAtom: Atom.Atom<ReadonlyArray<SettlementThreadFamilyEvidence>> =
+      EMPTY_FAMILIES_ATOM;
+    let stopFamilies: (() => void) | null = null;
+    let stopState: () => void = () => {};
+    let lastState: Atom.Type<typeof stateAtom> | undefined;
+    let lastFamilies: ReadonlyArray<SettlementThreadFamilyEvidence> | undefined;
+
+    const observe = () => {
+      if (disposed) return;
+      if (observing) {
+        pendingObservers.add(observer);
+        return;
+      }
+      pendingObservers.delete(observer);
+      const state = registry.get(stateAtom);
+      const families =
+        familiesAtom === EMPTY_FAMILIES_ATOM ? EMPTY_FAMILIES : registry.get(familiesAtom);
+      if (state === lastState && families === lastFamilies) return;
+      lastState = state;
+      lastFamilies = families;
+      observing = true;
+      try {
+        controller.observe(environmentId, state, { resolveOrigins, families });
+      } finally {
+        observing = false;
+      }
+      syncFamiliesSubscription();
+      drainPendingObservers();
+    };
+
+    const syncFamiliesSubscription = () => {
+      if (disposed) return;
+      const threadIds = controller.getTrackedThreadIds(environmentId);
+      const nextKey = threadIds.length === 0 ? "" : JSON.stringify([environmentId, threadIds]);
+      if (nextKey === familyKey) return;
+      stopFamilies?.();
+      stopFamilies = null;
+      familyKey = nextKey;
+      familiesAtom = nextKey === "" ? EMPTY_FAMILIES_ATOM : notificationFamiliesAtom(nextKey);
+      if (familiesAtom !== EMPTY_FAMILIES_ATOM) {
+        stopFamilies = registry.subscribe(familiesAtom, observe);
+      }
+      observe();
+    };
+
+    const observer: SettlementEnvironmentObserver = {
+      observe,
+      syncFamiliesSubscription,
+      dispose() {
+        stopFamilies?.();
+        stopFamilies = null;
+        stopState();
+      },
+    };
+
+    stopState = registry.subscribe(stateAtom, observe);
+
+    return observer;
+  });
+
+  const scheduleSync = () => {
+    if (disposed || syncQueued) return;
+    syncQueued = true;
+    queueMicrotask(() => {
+      syncQueued = false;
+      if (disposed) return;
+      for (const observer of observers) observer.syncFamiliesSubscription();
+    });
+  };
+
+  const stopController = controller.subscribe(() => {
+    if (disposed) return;
+    if (observing) {
+      scheduleSync();
+      return;
+    }
+    for (const observer of observers) observer.syncFamiliesSubscription();
+  });
+
+  for (const observer of observers) {
+    observer.syncFamiliesSubscription();
+    observer.observe();
+  }
+
+  return () => {
+    disposed = true;
+    pendingObservers.clear();
+    stopController();
+    for (const observer of observers) observer.dispose();
+  };
+}
 
 export function SettlementNotificationCoordinator() {
   const controller = getSettlementNotificationController();
+  const registry = useContext(RegistryContext);
   const environmentIds = useEnvironmentIds();
+  const environmentIdsKey = environmentIds.join("\0");
   const navigate = useNavigate();
   const navigateRef = useRef(navigate);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Publish committed navigation to notification callbacks retained by the toast manager.
@@ -32,6 +221,15 @@ export function SettlementNotificationCoordinator() {
   const collapsedIds = useRef(new Set<string>());
   // Entries the current toast already lists; a new one is an arrival the user has not been shown.
   const listedIds = useRef<ReadonlySet<string>>(new Set());
+
+  // Observe environment shells and family evidence imperatively so streaming ticks never re-render
+  // React components, and run before hydration so cached child metadata hides children immediately.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile enabled environment shell and family subscriptions with the settlement controller.
+  useEffect(() => {
+    const ids =
+      environmentIdsKey.length === 0 ? [] : (environmentIdsKey.split("\0") as EnvironmentId[]);
+    return observeSettlementEnvironments({ controller, registry, ids });
+  }, [controller, registry, environmentIdsKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the settlement controller subscription and close its toast when the mounted coordinator retires.
   useEffect(() => {
@@ -104,6 +302,7 @@ export function SettlementNotificationCoordinator() {
           bodyContent: singleBody,
           expandableContent: content,
           expandableDescriptionTrigger: true,
+          expandableCollapseOnOutsidePress: true,
           expandableFitWidth:
             singleEntry === undefined || Boolean(singleEntry.projectRemaining?.length),
           expandableSize: "large" as const,
@@ -154,58 +353,5 @@ export function SettlementNotificationCoordinator() {
     };
   }, [controller]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the notification controller with the committed enabled-environment catalog.
-  useEffect(() => controller.noteCatalog(environmentIds), [controller, environmentIds]);
-  return environmentIds.map((environmentId) => (
-    <EnvironmentObserver
-      key={environmentId}
-      environmentId={environmentId}
-      controller={controller}
-    />
-  ));
-}
-
-// The family atom keys each read to the current authoritative shell generation. A pending or
-// failed read stays unknown; it must never be presented to the controller as an empty family.
-const notificationFamiliesAtom = Atom.family((key: string) => {
-  const [environmentId, threadIds] = JSON.parse(key) as [EnvironmentId, ThreadId[]];
-  return Atom.make((get) => {
-    const state = get(environmentShell.stateValueAtom(environmentId));
-    return threadIds.flatMap((threadId) => {
-      const result = get(threadFamilies.familyAtom(environmentId, threadId));
-      return state.generation > 0 && AsyncResult.isSuccess(result) && !result.waiting
-        ? [{ threadId, generation: state.generation, family: result.value }]
-        : [];
-    });
-  });
-});
-
-function EnvironmentObserver({
-  environmentId,
-  controller,
-}: {
-  environmentId: EnvironmentId;
-  controller: Controller;
-}) {
-  const state = useAtomValue(environmentShell.stateValueAtom(environmentId));
-  const snapshot = useSyncExternalStore(
-    controller.subscribe,
-    controller.getSnapshot,
-    controller.getSnapshot,
-  );
-  const key = JSON.stringify([
-    environmentId,
-    snapshot.visible
-      .filter((entry) => entry.environmentId === environmentId)
-      .map((entry) => entry.threadId)
-      .sort(),
-  ]);
-  const families = useAtomValue(notificationFamiliesAtom(key));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Feed committed shell and family evidence into settlement detection without treating pending family reads as empty.
-  useEffect(() => {
-    const resolveOrigins: SettlementOriginResolver = (arrivals) =>
-      resolveSettlementOrigins(environmentId, arrivals);
-    controller.observe(environmentId, state, { resolveOrigins, families });
-  }, [controller, environmentId, state, families]);
   return null;
 }

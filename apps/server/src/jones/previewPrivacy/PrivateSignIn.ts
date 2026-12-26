@@ -1,0 +1,186 @@
+import type { PreviewAutomationStatus } from "@t3tools/contracts/previewAutomation";
+
+import { BrowserControlInterrupted, type SessionControl } from "../../preview/SessionControl.ts";
+
+/** The part of a server browser tab that private sign-in works with. */
+interface PrivateTab {
+  readonly control: SessionControl;
+}
+
+/** A tab and every pop-up that led from it. Their pages can script each other. */
+interface Family {
+  readonly keys: Set<string>;
+  private: boolean;
+  /** Counts how often private sign-in started, so work that ran across one is noticed. */
+  starts: number;
+  ending?: { readonly starts: number; readonly done: Promise<void> };
+}
+
+/**
+ * Keeps agents out of a browser tab while a person signs in there. It is keyed by tab, not by page
+ * or viewer, so a crashed page that opens again and a lost connection both stay private. Only
+ * `end`, which no agent can reach, and closing the tab let go of it. A server restart closes every
+ * server tab, so nothing private is left to protect or to reveal.
+ */
+export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
+  readonly tabs: ReadonlyMap<string, Tab>;
+  /** Tells clients whether the tab is private, also while its page is still being opened. */
+  readonly publish: (tabKey: string, isPrivate: boolean) => Promise<void>;
+  /** Throws away what a recording holds, finished or not. */
+  readonly discardRecording: (tab: Tab) => Promise<void>;
+  /** Lets the person's input finish, then takes control back from their viewer. */
+  readonly releaseViewer: (tab: Tab) => Promise<void>;
+  /** Tells the tab's viewers who has it now. */
+  readonly changed: (tab: Tab) => void;
+}) => {
+  const families = new Map<string, Family>();
+  /** Requests a page made while it was private, whose answers can arrive later. */
+  const privateRequests = new WeakSet<object>();
+
+  const familyOf = (tabKey: string) => {
+    let family = families.get(tabKey);
+    if (!family)
+      families.set(tabKey, (family = { keys: new Set([tabKey]), private: false, starts: 0 }));
+    return family;
+  };
+  const isPrivate = (tabKey: string) => families.get(tabKey)?.private === true;
+  const openTabs = (family: Family) =>
+    [...family.keys].flatMap((tabKey) => host.tabs.get(tabKey) ?? []);
+  const publish = (family: Family) =>
+    Promise.all([...family.keys].map((tabKey) => host.publish(tabKey, family.private)));
+
+  /** What an agent has queued never runs, and it has to look at the page again. */
+  const changedHands = (family: Family) => {
+    for (const tab of openTabs(family)) {
+      tab.control.interrupt();
+      host.changed(tab);
+    }
+  };
+
+  /** `published` is what clients were told already, from the opener's session at that time. */
+  const join = (tabKey: string, family: Family, published = false) => {
+    family.keys.add(tabKey);
+    families.set(tabKey, family);
+    if (family.private !== published) void host.publish(tabKey, family.private);
+  };
+
+  const assertAgentMayUse = (tabKey: string) => {
+    if (isPrivate(tabKey))
+      throw new BrowserControlInterrupted({
+        message: "A person is signing in privately in this browser tab.",
+        reason: "privateSignIn",
+      });
+  };
+
+  /** Returns whether the tab was private at any time since this call. */
+  const watch = (tabKey: string) => {
+    const family = familyOf(tabKey);
+    const { starts, private: before } = family;
+    return () => before || family.private || family.starts !== starts;
+  };
+
+  return {
+    isPrivate,
+    assertAgentMayUse,
+    watch,
+
+    /** Runs an agent's work, unless the tab is private or becomes private before it is done. */
+    guard: async <A>(tabKey: string, run: () => Promise<A>): Promise<A> => {
+      assertAgentMayUse(tabKey);
+      const wasPrivate = watch(tabKey);
+      const outcome = await run().then(
+        (value) => () => value,
+        (cause: unknown) => () => {
+          throw cause;
+        },
+      );
+      if (wasPrivate()) {
+        assertAgentMayUse(tabKey);
+        throw new BrowserControlInterrupted();
+      }
+      // An error can quote the page too, so it comes out only after the check.
+      return outcome();
+    },
+
+    /** Call when a pop-up appears: its opener can close before the pop-up has a tab of its own. */
+    popupFrom: (openerKey: string) => {
+      const family = familyOf(openerKey);
+      return { join: (tabKey: string) => join(tabKey, family) };
+    },
+
+    /** A tab a client opened for a link in another tab. Pop-ups have joined already. */
+    openedFrom: (
+      tabKey: string,
+      openerKey: string,
+      session: { readonly privateSignIn?: boolean | undefined },
+    ) => {
+      if (families.has(tabKey)) return;
+      const opener = families.get(openerKey);
+      if (opener) join(tabKey, opener, session.privateSignIn);
+      // Its private opener has closed since, but a person still has to end this one.
+      else if (session.privateSignIn) familyOf(tabKey).private = true;
+    },
+
+    started: (tabKey: string, request: object) => {
+      if (isPrivate(tabKey)) privateRequests.add(request);
+    },
+    /** Whether agents must never hear about this request, not even after sign-in. */
+    hides: (tabKey: string, request: object) => isPrivate(tabKey) || privateRequests.has(request),
+
+    start: async (tabKey: string) => {
+      const family = familyOf(tabKey);
+      family.private = true;
+      family.starts += 1;
+      changedHands(family);
+      await Promise.all([publish(family), ...openTabs(family).map(host.discardRecording)]);
+    },
+
+    end: (tabKey: string): Promise<void> => {
+      const family = families.get(tabKey);
+      if (!family?.private) return family?.ending?.done ?? Promise.resolve();
+      const { starts, ending } = family;
+      if (ending?.starts === starts) return ending.done;
+      const done = Promise.resolve()
+        .then(async () => {
+          // A release from an earlier sign-in may still be draining viewer input.
+          if (ending) await ending.done;
+          if (family.starts !== starts) return;
+          await Promise.all(openTabs(family).map(host.releaseViewer));
+          if (family.starts !== starts) return;
+          family.private = false;
+          changedHands(family);
+          await publish(family);
+        })
+        .finally(() => {
+          if (family.ending?.done === done) delete family.ending;
+        });
+      family.ending = { starts, done };
+      return done;
+    },
+
+    /** The tab closed for good. */
+    forget: (tabKey: string) => {
+      families.get(tabKey)?.keys.delete(tabKey);
+      families.delete(tabKey);
+    },
+  };
+};
+
+/** All an agent learns about a private tab. Nothing here comes from the page. */
+export const privateTabStatus = (
+  status: Pick<PreviewAutomationStatus, "tabId" | "visible" | "notVisibleReason" | "tabs"> & {
+    readonly ownedByCaller: boolean;
+    readonly generation: number;
+  },
+): PreviewAutomationStatus => {
+  const { ownedByCaller, generation, ...rest } = status;
+  return {
+    ...rest,
+    available: true,
+    url: null,
+    title: null,
+    loading: false,
+    privateSignIn: true,
+    control: { owner: "human", ownedByCaller, generation },
+  };
+};

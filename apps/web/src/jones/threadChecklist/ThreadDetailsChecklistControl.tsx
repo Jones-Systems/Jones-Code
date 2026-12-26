@@ -1,4 +1,5 @@
-import type { ScopedThreadRef, ThreadChecklistSummary } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadChecklistSummary } from "@t3tools/contracts/jones/threadChecklist";
 import { T, useGT } from "gt-react";
 import { ListChecksIcon } from "lucide-react";
 
@@ -12,16 +13,23 @@ import { cn } from "../../lib/utils";
 import { useThreadChecklist } from "./atoms";
 
 export function ThreadDetailsChecklistControlView(props: {
+  /** Combined progress over every checklist on the thread. */
   readonly summary: ThreadChecklistSummary;
+  /** Number of checklists on the thread; defaults to one. */
+  readonly checklistCount?: number;
   readonly onOpen: () => void;
 }) {
   const gt = useGT();
   const { total, done, waiting, blocked } = props.summary;
+  const checklistCount = props.checklistCount ?? 1;
   const hasItems = total > 0;
   const allDone = hasItems && done === total;
   const hasAttention = blocked > 0 || waiting > 0;
 
   const tooltipParts: Array<string> = [];
+  if (checklistCount > 1) {
+    tooltipParts.push(gt`${{ checklistCount }} checklists`);
+  }
   if (hasItems) {
     tooltipParts.push(gt`${{ done }} of ${{ total }} completed`);
     if (blocked > 0) tooltipParts.push(gt`${{ blocked }} blocked`);
@@ -46,7 +54,7 @@ export function ThreadDetailsChecklistControlView(props: {
           className={cn(THREAD_DETAILS_PANEL_ICON_CLASS, allDone && "text-success")}
         />
         <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>
-          <T>Checklist</T>
+          {checklistCount > 1 ? <T>Checklists</T> : <T>Checklist</T>}
           {hasItems ? (
             <>
               <span aria-hidden className="text-muted-foreground/60">
@@ -84,5 +92,11 @@ export function ThreadDetailsChecklistControl(props: {
 }) {
   const state = useThreadChecklist(props.threadRef, true);
   if (!state.supported) return null;
-  return <ThreadDetailsChecklistControlView summary={state.summary} onOpen={props.onOpen} />;
+  return (
+    <ThreadDetailsChecklistControlView
+      summary={state.summary}
+      checklistCount={state.checklists.length}
+      onOpen={props.onOpen}
+    />
+  );
 }

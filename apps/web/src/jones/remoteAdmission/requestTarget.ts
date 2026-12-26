@@ -1,9 +1,5 @@
-import {
-  ProjectId,
-  ThreadId,
-  type EnvironmentId,
-  type RemoteAdmissionRecord,
-} from "@t3tools/contracts";
+import { ProjectId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useProject, useThreadShell } from "../../state/entities";
 import { admissionTarget, requestDisplayText } from "./presentation";

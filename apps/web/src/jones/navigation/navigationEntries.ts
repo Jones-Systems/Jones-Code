@@ -2,27 +2,21 @@ import {
   NAVIGATION_ENTRY_LABELS,
   OPTIONAL_NAVIGATION_ENTRIES,
 } from "@t3tools/client-runtime/navigation-entries";
-import {
-  BookOpenIcon,
-  ChartNoAxesColumnIcon,
-  InboxIcon,
-  MicIcon,
-  type LucideIcon,
-} from "lucide-react";
+import { ChartNoAxesColumnIcon, InboxIcon, MicIcon, type LucideIcon } from "lucide-react";
 import { msg } from "gt-react";
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 
 /**
- * Jones sidebar destinations that can be hidden from "Navigation entries" in
- * Settings → General. Upstream only offers pull requests, issues and usage; the
- * Jones sidebar also links to the destinations below. Settings is never hideable.
+ * Jones sidebar destinations hideable from Settings → General. "conversations"
+ * stays decodable for legacy stored lists after Conversation Library removal.
  */
 const JONES_NAVIGATION_ENTRIES = ["workQueue", "requests", "conversations"] as const;
 
 /**
  * Everything the stored hidden-entries list may contain. Upstream ids stay first
  * and keep their names so a list written by upstream code still decodes ("issues"
- * stays decodable even though the Jones sidebar has no Issues link).
+ * and retired "conversations" stay decodable even though the Jones sidebar does
+ * not render them).
  */
 export const HIDEABLE_NAVIGATION_ENTRIES = [
   ...OPTIONAL_NAVIGATION_ENTRIES,
@@ -37,7 +31,6 @@ export const JONES_SIDEBAR_NAVIGATION_ENTRIES = [
   "usage",
   "workQueue",
   "requests",
-  "conversations",
 ] as const satisfies readonly HideableNavigationEntry[];
 
 export type JonesSidebarNavigationEntry = (typeof JONES_SIDEBAR_NAVIGATION_ENTRIES)[number];
@@ -46,7 +39,6 @@ export const JONES_NAVIGATION_ENTRY_LABELS = {
   ...NAVIGATION_ENTRY_LABELS,
   workQueue: msg("Prompts"),
   requests: msg("Requests"),
-  conversations: msg("Conversation Library"),
 };
 
 export const JONES_NAVIGATION_ENTRY_ICONS = {
@@ -54,7 +46,6 @@ export const JONES_NAVIGATION_ENTRY_ICONS = {
   usage: ChartNoAxesColumnIcon,
   workQueue: MicIcon,
   requests: InboxIcon,
-  conversations: BookOpenIcon,
 } as const satisfies Record<JonesSidebarNavigationEntry, LucideIcon>;
 
 /** Sidebar route → the navigation entry that hides it. Settings is intentionally absent. */
@@ -68,8 +59,6 @@ export function navigationEntryForPath(path: string): JonesSidebarNavigationEntr
       return "workQueue";
     case "/requests":
       return "requests";
-    case "/conversations":
-      return "conversations";
     default:
       return null;
   }

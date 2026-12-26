@@ -1,10 +1,9 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type LINKED_SEND_RECEIPT_VERSION,
   OrchestratorMcpFailure,
-  PeerLinkError,
-  type EnvironmentId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import { PeerLinkError } from "@t3tools/contracts/peerLink";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -33,6 +32,8 @@ import {
   requestHeaderBytes,
   UNCONTROLLED_HEADER_ALLOWANCE,
 } from "./LinkedRequestContext.ts";
+import { recordLinkRenewal } from "./linkRenewal.ts";
+import { makeSessionAnswers } from "./sessionAnswers.ts";
 
 export interface SendReceiptLookupInput<S extends Schema.Decoder<unknown>> {
   readonly environmentId: EnvironmentId;
@@ -86,7 +87,7 @@ export const lookupSendReceipt = Effect.fn("PeerMcpTransport.lookupSendReceipt")
 
 /** The protocol negotiated by this client with the peer's `/mcp`. */
 const PROTOCOL_VERSION = "2025-06-18";
-// Remote waits support 50 seconds; leave 10 seconds for transport and body draining.
+// Remote waits run up to 45 seconds; leave 15 seconds for transport and body draining.
 const POST_TIMEOUT_MS = 60_000;
 const Envelope = Schema.Struct({
   jsonrpc: Schema.Literal("2.0"),
@@ -115,6 +116,7 @@ const Initialization = Schema.Struct({
 const Failure = Schema.Struct({
   code: OrchestratorMcpFailure.fields.code,
   message: Schema.String,
+  details: OrchestratorMcpFailure.fields.details,
   remoteAdmission: OrchestratorMcpFailure.fields.remoteAdmission,
   deliveryDisposition: OrchestratorMcpFailure.fields.deliveryDisposition,
 });
@@ -302,6 +304,21 @@ export const make = Effect.gen(function* () {
   const sessions = new Map<string, SessionEntry>();
   yield* Effect.addFinalizer(() => Effect.sync(() => sessions.clear()));
 
+  const hasLiveSession = (environmentId: EnvironmentId, generation: string) => {
+    for (const entry of sessions.values()) {
+      if (
+        entry.environmentId === environmentId &&
+        entry.generation === generation &&
+        entry.session !== undefined
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const answers = makeSessionAnswers();
+
   const post = (
     url: string,
     token: string,
@@ -418,7 +435,10 @@ export const make = Effect.gen(function* () {
           code: "orchestration_error",
           message: `The linked environment refused MCP initialization (HTTP ${notified.status}).`,
         });
-      return { id: sessionId };
+      return {
+        id: sessionId,
+        linkExpiresAt: initialized.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER],
+      };
     },
     // Only the handshake is bounded by the route's probe time: a tool call keeps its own
     // per-request deadline, which covers a supported remote wait.
@@ -483,6 +503,7 @@ export const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     resolved: PeerLinks.ResolvedPeerLink,
     limitHeader: Record<string, string>,
+    recordRenewal: (linkExpiresAt: string | undefined) => Effect.Effect<void>,
   ) {
     const current = yield* retireObsolete(environmentId);
     yield* checkGeneration(environmentId, resolved.generation, current);
@@ -498,17 +519,26 @@ export const make = Effect.gen(function* () {
       sessions.set(key, entry);
     }
     const own = entry;
+    const warm = own.session !== undefined;
     const session =
       own.session ??
       (yield* openings.run(
         key,
         Effect.gen(function* () {
           if (own.session !== undefined) return own.session;
-          const opened = yield* openSession(resolved.url, resolved.token, limitHeader);
+          const { id, linkExpiresAt } = yield* openSession(
+            resolved.url,
+            resolved.token,
+            limitHeader,
+          );
+          // Kept even if the call that follows is lost, and outside the handshake's deadline.
+          yield* recordRenewal(linkExpiresAt);
           yield* requireCurrent(environmentId, resolved.generation);
           if (sessions.get(key) !== own) return yield* changed();
-          own.session = opened;
-          return opened;
+          own.session = { id };
+          // A new session can mean the peer restarted, possibly as another version.
+          answers.forget(environmentId);
+          return own.session;
         }).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
@@ -517,11 +547,28 @@ export const make = Effect.gen(function* () {
           ),
         ),
       ));
-    return { key, entry: own, session };
+    return { key, entry: own, session, warm };
   });
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpTransport.call")(
     function* (input) {
+      if (input.reuseForSession) {
+        const current = yield* links
+          .currentGeneration(input.environmentId)
+          .pipe(Effect.mapError(fromLinkError));
+        const cachedGeneration =
+          Option.isSome(current) &&
+          (input.expectedGeneration === undefined || current.value === input.expectedGeneration)
+            ? current.value
+            : undefined;
+        if (
+          cachedGeneration !== undefined &&
+          hasLiveSession(input.environmentId, cachedGeneration)
+        ) {
+          const held = answers.read(input.environmentId, cachedGeneration, input.tool);
+          if (held !== undefined) return held.value as (typeof input.success)["Type"];
+        }
+      }
       let outcomeGeneration: string | undefined;
       const recordLinkMetadata = input.recordLinkMetadata !== false;
       return yield* Effect.gen(function* () {
@@ -543,6 +590,9 @@ export const make = Effect.gen(function* () {
           return yield* changed();
         }
         if (recordLinkMetadata) outcomeGeneration = resolved.generation;
+        // A lookup leaves the stored link as it is; the next ordinary call keeps the later end.
+        const recordRenewal = (linkExpiresAt: string | undefined) =>
+          recordLinkMetadata ? recordLinkRenewal(links, resolved, linkExpiresAt) : Effect.void;
         const limitHeader = {
           [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
         };
@@ -550,9 +600,11 @@ export const make = Effect.gen(function* () {
           key: sessionKey,
           entry,
           session,
-        } = yield* sessionFor(input.environmentId, resolved, limitHeader);
+          warm,
+        } = yield* sessionFor(input.environmentId, resolved, limitHeader, recordRenewal);
+        const hold = answers.recorder(input.environmentId, resolved.generation);
         const id = yield* nextId;
-        yield* requireCurrent(input.environmentId, resolved.generation);
+        if (!warm) yield* requireCurrent(input.environmentId, resolved.generation);
         const headers: Record<string, string> = {
           ...limitHeader,
           ...(input.sender === undefined
@@ -566,6 +618,9 @@ export const make = Effect.gen(function* () {
                   .map((part) => encodeURIComponent(part.toWellFormed()))
                   .join("/"),
               }),
+          ...(input.questionCursor === undefined
+            ? {}
+            : { [McpInvocationContext.QUESTION_CURSOR_HEADER]: input.questionCursor }),
           ...(input.origin === undefined
             ? {}
             : { [LINKED_MESSAGE_ORIGIN_HEADER]: encodeLinkedMessageOrigin(input.origin) }),
@@ -607,6 +662,7 @@ export const make = Effect.gen(function* () {
           headers,
           "tool",
         );
+        yield* recordRenewal(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]);
         if (response.status === 404) {
           yield* Effect.sync(() => {
             if (sessions.get(sessionKey) === entry && entry.session === session) {
@@ -646,12 +702,12 @@ export const make = Effect.gen(function* () {
                 },
           );
         }
-        return yield* (
+        // The peer encodes with this JSON form, which sends an optional field held as `undefined` as null.
+        const success = Schema.toCodecJson(input.success);
+        const value = yield* (
           hasStructured
-            ? // oxlint-disable-next-line t3code/no-inline-schema-compile -- The caller supplies its result schema per invocation.
-              Schema.decodeUnknownEffect(input.success)(result.structuredContent)
-            : // oxlint-disable-next-line t3code/no-inline-schema-compile -- The caller supplies its result schema per invocation.
-              Schema.decodeEffect(Schema.fromJsonString(input.success))(text)
+            ? Schema.decodeUnknownEffect(success)(result.structuredContent)
+            : Schema.decodeEffect(Schema.fromJsonString(success))(text)
         ).pipe(
           Effect.mapError(
             () =>
@@ -663,7 +719,15 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
+        if (input.reuseForSession) hold(input.tool, value);
+        return value;
       }).pipe(
+        // Anything but the peer's own refusal can be a peer that went away and comes back changed.
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (!peerRefusals.has(error)) answers.forget(input.environmentId);
+          }),
+        ),
         Effect.tapError((error) =>
           outcomeGeneration === undefined
             ? Effect.void

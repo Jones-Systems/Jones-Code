@@ -6,8 +6,13 @@ import {
   togglePendingUserInputOptionSelection as upstreamToggleOption,
   type PendingUserInputDraftAnswer,
 } from "@t3tools/client-runtime/state/pending-user-input";
-import type { ThreadUserInputQuestion } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  userInputDraftKey,
+  type ThreadUserInputQuestion,
+} from "@t3tools/client-runtime/state/thread-requests";
 import { formatUserResponseChoiceWithNote } from "@t3tools/contracts/jones/userResponseRequest";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 export type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 type AnswerOptions = { readonly notes?: boolean };
@@ -75,4 +80,33 @@ export function buildPendingUserInputAnswers(
     answers[question.id] = answer;
   }
   return answers;
+}
+
+/** `questionAttachmentDraftKey`: the environment, the encoded thread, then the encoded question. */
+const QUESTION_DRAFT_KEY = /^(.+?):question-(%22.+?%22)-(%5B.+%5D)$/;
+const decodeQuestionIds = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Tuple([Schema.String, Schema.Tuple([Schema.String, Schema.String])]),
+  ),
+);
+
+/**
+ * Answers in progress live in memory. A typed one is also the text of its question's saved draft,
+ * which outlives the app; this puts it back unless the question was edited since.
+ */
+export function withSavedTypedAnswers(
+  answers: Readonly<Record<string, Record<string, PendingUserInputDraftAnswer>>>,
+  savedDrafts: Readonly<Record<string, { readonly text: string }>>,
+): Record<string, Record<string, PendingUserInputDraftAnswer>> {
+  const restored = { ...answers };
+  for (const [key, { text }] of Object.entries(savedDrafts)) {
+    const [, environmentId, thread, question] = QUESTION_DRAFT_KEY.exec(key) ?? [];
+    if (!text || environmentId === undefined) continue;
+    const ids = decodeQuestionIds(`[${decodeURIComponent(`${thread},${question}`)}]`);
+    if (Option.isNone(ids)) continue;
+    const [threadId, [requestId, questionId]] = ids.value;
+    const requestKey = userInputDraftKey(environmentId, threadId, requestId);
+    restored[requestKey] = { [questionId]: { customAnswer: text }, ...restored[requestKey] };
+  }
+  return restored;
 }

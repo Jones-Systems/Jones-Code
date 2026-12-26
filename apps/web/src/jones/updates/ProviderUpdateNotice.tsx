@@ -5,7 +5,8 @@ import {
   providerUpdateNotificationKey,
 } from "@t3tools/client-runtime/jones/provider-updates";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { PROVIDER_DISPLAY_NAMES, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import * as Schema from "effect/Schema";
 import { T } from "gt-react";
 import {

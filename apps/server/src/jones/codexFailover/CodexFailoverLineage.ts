@@ -1,10 +1,9 @@
+import type { NodeId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Subagent,
-  type ProviderThreadId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { pendingBackgroundTurnItems } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 
@@ -13,7 +12,7 @@ import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 const fields = ["runs", "providerThreads", "subagents", "turnItems", "providerTurns"] as const;
 type Records = Projections.ProjectionRecords<(typeof fields)[number]>;
 type Provider = OrchestrationV2ProviderThread;
-type OwnershipRecords = Pick<Records, "thread" | "providerThreads" | "subagents">;
+type OwnershipRecords = Pick<Records, "thread" | "providerThreads">;
 
 const nativeProvider = (provider: Provider | undefined): provider is Provider =>
   provider?.driver === "codex" &&
@@ -21,7 +20,7 @@ const nativeProvider = (provider: Provider | undefined): provider is Provider =>
   provider.nativeThreadRef.strength === "strong" &&
   !!provider.nativeThreadRef.nativeId?.trim();
 
-// CodexAdapterV2 records all three links; lineage alone also describes app-owned tasks.
+// CodexAdapter records all three links; lineage alone also describes app-owned tasks.
 const owns = (
   parent: OwnershipRecords,
   provider: Provider | undefined,
@@ -77,11 +76,17 @@ export const make = Effect.fn("CodexFailoverLineage.make")(function* () {
     projections
       .getThreadRecords(threadId, fields)
       .pipe(Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }));
-  // Settle notifications need ownership only; avoid transcript reads on that path.
+  // Every finished step of every thread asks who owns it, so these reads must stay small: the
+  // thread row first, then its one task, and provider threads only for a provider-native task.
   const readOwnership = (threadId: ThreadId) =>
     projections
-      .getThreadRecords(threadId, ["providerThreads", "subagents"])
+      .getThreadRecords(threadId, ["providerThreads"])
       .pipe(Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }));
+  const readTask = (parentId: ThreadId, nodeId: NodeId) =>
+    projections.getThreadRecords(parentId, ["subagents"], { subagentIds: [nodeId] }).pipe(
+      Effect.map((records) => records.subagents.find((row) => row.id === nodeId)),
+      Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.undefined }),
+    );
   const sourceQuiet = Effect.fn("CodexFailoverLineage.sourceQuiet")(function* (
     root: Records,
     providerThreadId: ProviderThreadId | null | undefined,
@@ -122,20 +127,20 @@ export const make = Effect.fn("CodexFailoverLineage.make")(function* () {
   ) {
     const ids = [threadId];
     const seen = new Set(ids);
-    let child = yield* readOwnership(threadId);
+    let thread = yield* projections.findThread(threadId);
     while (
-      child !== null &&
-      child.thread.lineage.relationshipToParent === "subagent" &&
-      child.thread.lineage.parentThreadId !== null &&
-      child.thread.forkedFrom?.type === "node"
+      thread !== null &&
+      thread.lineage.relationshipToParent === "subagent" &&
+      thread.lineage.parentThreadId !== null &&
+      thread.forkedFrom?.type === "node"
     ) {
-      const parentId = child.thread.lineage.parentThreadId;
+      const parentId = thread.lineage.parentThreadId;
       if (seen.has(parentId)) break;
-      const parent = yield* readOwnership(parentId);
-      if (parent === null) break;
-      const nodeId = child.thread.forkedFrom.nodeId;
-      const task = parent.subagents.find((row) => row.id === nodeId);
+      const task = yield* readTask(parentId, thread.forkedFrom.nodeId);
       if (task === undefined || task.origin !== "provider_native") break;
+      const child = yield* readOwnership(thread.id);
+      const parent = yield* readOwnership(parentId);
+      if (child === null || parent === null) break;
       const provider = child.providerThreads.find((row) => row.id === task.providerThreadId);
       const parentProvider = parent.providerThreads.find(
         (row) => row.id === provider?.forkedFrom?.providerThreadId,
@@ -143,7 +148,7 @@ export const make = Effect.fn("CodexFailoverLineage.make")(function* () {
       if (!owns(parent, parentProvider, task, child)) break;
       ids.push(parentId);
       seen.add(parentId);
-      child = parent;
+      thread = parent.thread;
     }
     return ids;
   });

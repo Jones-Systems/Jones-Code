@@ -23,6 +23,7 @@ export const PERSONAL_WORKSTREAMS_ASSIGN_PATH = "/api/jones/personal-workstreams
 const PersonalWorkstreamHttpDefinition = Schema.Struct({
   id: PersonalWorkstream.fields.id,
   name: PersonalWorkstream.fields.name,
+  description: PersonalWorkstream.fields.description,
   lifecycle: PersonalWorkstream.fields.lifecycle,
   color: PersonalWorkstream.fields.color,
   orderKey: PersonalWorkstream.fields.orderKey,

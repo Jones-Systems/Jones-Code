@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { hasThreadProviderActivity, threadActivityLabel } from "./threadActivityLabel.ts";
-import { ProviderDriverKind, ProviderTurnId, RunId } from "@t3tools/contracts";
+import { ProviderTurnId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 describe("threadActivityLabel", () => {
   it("waits for server acknowledgement on a first send or after a settled run", () => {

@@ -2,9 +2,10 @@ import { EllipsisIcon, ChevronRightIcon, GripVerticalIcon, PlusIcon } from "luci
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
-import { EnvironmentId, type EnvironmentMachineKind } from "@t3tools/contracts";
-import { jonesCheckOutcome } from "@t3tools/client-runtime/jones/updates/target-status";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import { jonesCheckOutcome } from "@t3tools/client-runtime/jones/updates/target-status";
 import { AUTH_SCOPE_OPTIONS } from "@t3tools/shared/authScopeOptions";
 import "../../../index.css";
 import { ConfirmDialogHost } from "../../../components/ConfirmDialogHost";

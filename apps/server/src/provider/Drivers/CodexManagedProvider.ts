@@ -1,11 +1,8 @@
-import {
-  ProviderDriverKind,
-  ProviderSetupError,
-  TextGenerationError,
-  type CodexSettings,
-  type ProviderInstallState,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderSetupError, type ProviderInstallState } from "@t3tools/contracts/providerSetup";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { CodexSettings } from "@t3tools/contracts/settings";
 import {
   createProviderVersionAdvisory,
   makeManualOnlyProviderMaintenanceCapabilities,
@@ -18,7 +15,7 @@ import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { makeCodexTextGeneration } from "../../textGeneration/CodexTextGeneration.ts";
 import { makeCodexToolFreeTextGeneration } from "../../textGeneration/jones/CodexRemoteRequestEvaluation.ts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -26,7 +23,13 @@ import { chatGptModels } from "../CodexChatGptModels.ts";
 import { makeCodexManagedRuntime } from "../CodexManagedRuntime.ts";
 import { CodexInstallationError, type CodexExecutable } from "../CodexInstallation.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { createCodexAdapterV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+import {
+  codexViewedIdlePolicy,
+  CodexProviderCapabilities,
+  enabledSkillNames,
+} from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
@@ -40,7 +43,8 @@ import {
 } from "@t3tools/provider-core/server/driver";
 import { codexContinuationIdentity } from "./CodexHomeLayout.ts";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 const DRIVER = ProviderDriverKind.make("codex");
 const INSTALLING_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
   "downloading",
@@ -118,7 +122,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           latestVersion: state.version,
           managedUpdate: { lockKey: `${DRIVER}-managed`, run: updateManagedRuntime },
         }
-      : manualMaintenance;
+      : state.source === "local" && state.executablePath
+        ? { ...manualMaintenance, installPath: state.executablePath }
+        : manualMaintenance;
   const withVersionAdvisory =
     (executable: CodexExecutable) =>
     (snapshot: ServerProvider): Effect.Effect<ServerProvider> =>
@@ -147,6 +153,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     Effect.map((draft) =>
       stamp({
         ...draft,
+        auth: { ...draft.auth, subscriptionSharing: true },
         models: [],
         setup,
         runtimePaths,
@@ -352,38 +359,42 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     }),
   );
   const isHandoffEnabled = () => handoffEnabled && input.isRegistered?.() === true;
-  const orchestrationAdapter = yield* createCodexAdapterV2(input, {
-    onUsageLimits: (update) => snapshot.applyUsageLimits(update),
-    models,
-    resolveRuntime: runtime.resolve,
-    managedHandoffAccess: {
-      http: handoffHttp,
-      fetch: handoffFetch,
-      isEnabled: isHandoffEnabled,
-      withProfileAccess: runtime.auth.withVerifiedHandoffAccess,
-      profileIsCurrent: Effect.fn("CodexManagedProvider.handoffProfileIsCurrent")(
-        function* (key) {
-          if (
-            !isHandoffEnabled() ||
-            (yield* runtime.auth.controller.isChangingCredentials ?? Effect.succeed(false))
-          )
-            return false;
-          return (yield* runtime.auth.currentHandoffProfileKey) === key;
+  const skillNamesByCwd = new Map<string, ReadonlySet<string>>();
+  const orchestrationAdapter = yield* makeLazyProviderAdapter({
+    instanceId,
+    driver: DRIVER,
+    checksVersionAtHandshake: false,
+    requiresInstallationWhileRunning: true,
+    viewedIdlePolicy: codexViewedIdlePolicy,
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+    hasNeedsOwnTurn: true,
+    loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),
+    create: ({ createCodexAdapter }) =>
+      createCodexAdapter(input, {
+        onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+        models,
+        resolveRuntime: runtime.resolve,
+        managedHandoffAccess: {
+          http: handoffHttp,
+          fetch: handoffFetch,
+          isEnabled: isHandoffEnabled,
+          withProfileAccess: runtime.auth.withVerifiedHandoffAccess,
+          profileIsCurrent: Effect.fn("CodexManagedProvider.handoffProfileIsCurrent")(
+            function* (key) {
+              if (
+                !isHandoffEnabled() ||
+                (yield* runtime.auth.controller.isChangingCredentials ?? Effect.succeed(false))
+              )
+                return false;
+              return (yield* runtime.auth.currentHandoffProfileKey) === key;
+            },
+            Effect.orElseSucceed(() => false),
+          ),
         },
-        Effect.orElseSucceed(() => false),
-      ),
-    },
-  }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new ProviderDriverError({
-          driver: DRIVER,
-          instanceId,
-          detail: "Failed to build Codex orchestration adapter.",
-          cause,
-        }),
-    ),
-  );
+        skillNamesByCwd,
+      }),
+  });
   const nativeGeneration = yield* makeCodexTextGeneration(
     config,
     undefined,
@@ -457,6 +468,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
                   cwd,
                   environment: effective.environment,
                 }).pipe(
+                  Effect.tap((skills) =>
+                    Effect.sync(() => skillNamesByCwd.set(cwd, enabledSkillNames(skills))),
+                  ),
                   Effect.zipWith(snapshot.getSnapshot, (skills, draft) => ({ ...draft, skills })),
                 ),
             }),

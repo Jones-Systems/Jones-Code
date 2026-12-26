@@ -4,7 +4,7 @@ import {
   admitStageReplacement,
   stageReplacementAuthority,
 } from "../fleetUpdates/stageReplacementAuthority.ts";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

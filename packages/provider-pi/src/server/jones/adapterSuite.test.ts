@@ -3,25 +3,25 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CheckpointId,
-  ChatAttachmentId,
   EnvironmentId,
   NodeId,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
   ThreadId,
-  type ChatAttachment,
-  type ModelSelection,
+} from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   type OrchestrationV2AppThread,
   type OrchestrationV2ProviderThread,
   OrchestrationV2UserInputQuestion,
   type OrchestrationV2ProviderTurn,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
-import * as PlatformError from "effect/PlatformError";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -48,14 +48,8 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { handoffBudget } from "@t3tools/provider-core/server/handoffBudget";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { AgentScope } from "@t3tools/shared/AgentScope";
 import { toolOutputImages, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
-import {
-  makePiAdapterV2,
-  PiAdapterV2Driver,
-  PI_PROVIDER,
-  type PiAdapterV2Options,
-} from "../adapter.ts";
+import { makePiAdapter, PiAdapterDriver, PI_PROVIDER, type PiAdapterOptions } from "../adapter.ts";
 import { makePiRpcConnection, type PiRpcRecord } from "../rpc.ts";
 import { loadMcpBridge } from "../mcpBridge.testkit.ts";
 import { testPiPromptAcknowledgmentSettlement } from "./promptAcknowledgmentSettlement.testkit.ts";
@@ -148,7 +142,7 @@ function uncapturedTurns(
   ];
 }
 
-const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
   runtimeMode: "full-access",
   interactionMode: "default",
   cwd: null,
@@ -558,7 +552,7 @@ const makeAdapter = Effect.fnUntraced(function* (
   fake: FakePi,
   launchArgs = "",
   forkFake?: FakePi,
-  continuationRequests?: PiAdapterV2Options["continuationRequests"],
+  continuationRequests?: PiAdapterOptions["continuationRequests"],
 ) {
   const spawner =
     forkFake === undefined
@@ -569,7 +563,7 @@ const makeAdapter = Effect.fnUntraced(function* (
             : fake.spawner.spawn(command),
         );
   if (continuationRequests !== undefined) {
-    return yield* PiAdapterV2Driver.create({
+    return yield* PiAdapterDriver.create({
       instanceId: PI_INSTANCE_ID,
       displayName: undefined,
       enabled: true,
@@ -584,7 +578,7 @@ const makeAdapter = Effect.fnUntraced(function* (
       }),
     );
   }
-  return yield* makePiAdapterV2({
+  return yield* makePiAdapter({
     instanceId: PI_INSTANCE_ID,
     settings: { enabled: true, binaryPath: "pi", launchArgs, customModels: [] },
     environment: {},
@@ -597,7 +591,7 @@ const openRuntime = Effect.fnUntraced(function* (
   threadId = THREAD_ID,
   providerSessionId = SESSION_ID,
   forkFake?: FakePi,
-  continuationRequests?: PiAdapterV2Options["continuationRequests"],
+  continuationRequests?: PiAdapterOptions["continuationRequests"],
   initialNativeThreadId?: string,
 ) {
   const adapter = yield* makeAdapter(fake, "", forkFake, continuationRequests);
@@ -608,10 +602,9 @@ const openRuntime = Effect.fnUntraced(function* (
     runtimePolicy,
     ...(initialNativeThreadId === undefined ? {} : { initialNativeThreadId }),
   });
-  const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-  const terminals: Array<
-    Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
-  > = [];
+  const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+  const terminals: Array<Extract<ProviderAdapter.ProviderAdapterEvent, { type: "turn.terminal" }>> =
+    [];
   yield* runtime.events.pipe(
     Stream.runForEach((event) => {
       if (event.type === "turn.terminal") terminals.push(event);
@@ -619,7 +612,7 @@ const openRuntime = Effect.fnUntraced(function* (
     }),
     Effect.forkScoped,
   );
-  const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
+  const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterEvent) => boolean) =>
     Effect.gen(function* () {
       while (true) {
         const event = yield* Queue.take(emitted);
@@ -657,7 +650,7 @@ const makeAppThread = Effect.fnUntraced(function* (model: string, threadId = THR
 });
 
 const startTurn = Effect.fnUntraced(function* (
-  runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
+  runtime: ProviderAdapter.ProviderAdapterSessionRuntime,
   providerThread: OrchestrationV2ProviderThread,
   model = "default",
   attachments: ReadonlyArray<ChatAttachment> = [],
@@ -701,12 +694,12 @@ export type PiPromptAcknowledgmentTestHarness = {
   readonly layerTest: typeof layerTest;
 };
 
-describe("PiAdapterV2", () => {
+describe("PiAdapter", () => {
   it.effect("rejects unsupported Plan mode before opening a session or starting a turn", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
       const adapter = yield* makeAdapter(fake);
-      const planPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      const planPolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
         ...runtimePolicy,
         interactionMode: "plan",
       });
@@ -781,7 +774,7 @@ describe("PiAdapterV2", () => {
           method: "input",
           title: "Continue?",
         });
-        const observed: ProviderAdapter.ProviderAdapterV2Event[] = [];
+        const observed: ProviderAdapter.ProviderAdapterEvent[] = [];
         yield* takeEvent((event) => {
           observed.push(event);
           return event.type === "runtime_request.updated";
@@ -1451,58 +1444,6 @@ describe("PiAdapterV2", () => {
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect.each(["session", "process"] as const)("cleans up detached work on Pi %s exit", (exit) =>
-    Effect.gen(function* () {
-      const fake = yield* makeFakePi;
-      const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-      const scopeStopped = yield* Deferred.make<void>();
-      let processReleased = false;
-      const stopped: Array<{ unit: string; processReleased: boolean }> = [];
-      yield* Effect.gen(function* () {
-        yield* openRuntime({
-          ...fake,
-          spawner: ChildProcessSpawner.make((command) =>
-            Effect.acquireRelease(
-              fake.spawner
-                .spawn(command)
-                .pipe(
-                  Effect.map((child) =>
-                    ChildProcessSpawner.makeHandle({ ...child, exitCode: Deferred.await(exited) }),
-                  ),
-                ),
-              () =>
-                Effect.sync(() => {
-                  processReleased = true;
-                }),
-            ),
-          ),
-        });
-        assert.deepStrictEqual(stopped, []);
-        if (exit === "process") {
-          // Stdout stays open as it would for a child holding the inherited pipe.
-          yield* Deferred.succeed(exited, ChildProcessSpawner.ExitCode(19));
-          yield* Deferred.await(scopeStopped);
-          assert.isFalse(processReleased);
-        }
-      }).pipe(
-        Effect.scoped,
-        Effect.provideService(AgentScope, {
-          ...AgentScope.defaultValue(),
-          wrap: ({ command, args }) =>
-            Effect.succeed({ command, args, unit: "t3code-pi-test.scope" }),
-          stop: (unit) =>
-            Effect.sync(() => void stopped.push({ unit, processReleased })).pipe(
-              Effect.andThen(Deferred.succeed(scopeStopped, undefined)),
-              Effect.asVoid,
-            ),
-        }),
-      );
-      assert.deepStrictEqual(stopped, [
-        { unit: "t3code-pi-test.scope", processReleased: exit === "session" },
-      ]);
-    }).pipe(Effect.provide(layerTest)),
-  );
-
   it.effect("ends the session as stopped when Pi exits while no turn is running", () =>
     Effect.gen(function* () {
       const fake = yield* makeFakePi;
@@ -1767,6 +1708,33 @@ describe("PiAdapterV2", () => {
           thread === sameCwd ? sameCwd.nativeThreadRef?.nativeId : undefined,
         );
       }
+
+      // Managed runtimes cannot publish a different native identity during resume.
+      const managed = yield* makeFakePi;
+      const adapter = yield* makeAdapter(managed);
+      const runtimeLifecycle: ProviderAdapter.ProviderRuntimeLifecycle = {
+        reserve: () => Effect.succeed("pi-moved-generation"),
+        admit: () => Effect.void,
+        bind: () => Effect.die("A refused resume must not publish a runtime binding."),
+        abandon: () => Effect.void,
+        invalidate: () => Effect.void,
+      };
+      const managedRuntime = yield* adapter.openSession({
+        threadId: THREAD_ID,
+        providerSessionId: SESSION_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+        runtimeLifecycle,
+        initialNativeThreadId: otherCwd.nativeThreadRef.nativeId,
+      });
+      const error = yield* managedRuntime
+        .resumeThread({ providerThread: otherCwd })
+        .pipe(Effect.flip);
+      assert.isTrue(ProviderAdapter.isUnappliedSourceResume(error, otherCwd));
+      assert.isFalse(managed.lastSpawn().args.includes("--session"));
+      assert.isFalse(
+        managed.allRequests().some(({ type }) => type === "switch_session" || type === "prompt"),
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -1783,6 +1751,7 @@ describe("PiAdapterV2", () => {
       fake.vetoNextSwitch();
       const error = yield* runtime.resumeThread({ providerThread }).pipe(Effect.flip);
       assert.match(String(error.cause), /cancelled the session switch/);
+      assert.isFalse(ProviderAdapter.isUnappliedSourceResume(error, providerThread));
       const replacement = yield* runtime.ensureThread({
         threadId: THREAD_ID,
         modelSelection: modelSelection("default"),
@@ -3420,7 +3389,7 @@ describe("PiAdapterV2", () => {
 
   const settleAsyncRunAfterTurn = Effect.fnUntraced(function* (
     fake: FakePi,
-    continuationRequests?: PiAdapterV2Options["continuationRequests"],
+    continuationRequests?: PiAdapterOptions["continuationRequests"],
   ) {
     const { runtime, takeEvent } = yield* openRuntime(
       fake,
@@ -4714,7 +4683,7 @@ describe("PiAdapterV2", () => {
           },
         });
         const chunks: Array<string> = [];
-        let completed: ProviderAdapter.ProviderAdapterV2Event;
+        let completed: ProviderAdapter.ProviderAdapterEvent;
         while (true) {
           completed = yield* takeEvent(
             (event) =>
@@ -6192,7 +6161,7 @@ describe("PiAdapterV2", () => {
             createdBy: "user",
             creationSource: "web",
           },
-        } satisfies ProviderAdapter.ProviderAdapterV2SteerInput;
+        } satisfies ProviderAdapter.ProviderAdapterSteerInput;
         yield* runtime.steerTurn(steerInput);
         const steeredPrompt = yield* fake.takeRequest(compact ? "compact" : "prompt");
         yield* fake.resolveDeferredState({
@@ -6415,52 +6384,5 @@ describe("PiRpc early process exit", () => {
       assert.isFalse(error.message.includes("API_KEY"));
       assert.isFalse(error.message.includes("super-secret"));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-});
-
-describe("PiRpc teardown", () => {
-  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
-    "returns once the pi process group exits instead of waiting out the grace",
-    () =>
-      Effect.gen(function* () {
-        const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-        const childExit = yield* Deferred.make<
-          ChildProcessSpawner.ExitCode,
-          PlatformError.PlatformError
-        >();
-        const spawner = ChildProcessSpawner.make((command) =>
-          realSpawner
-            .spawn(command)
-            .pipe(
-              Effect.tap((handle) =>
-                handle.exitCode.pipe(Deferred.into(childExit), Effect.forkDetach),
-              ),
-            ),
-        );
-        const scope = yield* Scope.make();
-        const connection = yield* makePiRpcConnection({
-          command: process.execPath,
-          args: [
-            "-e",
-            'process.on("SIGTERM",()=>process.exit(0));process.stdin.resume();' +
-              'process.stdout.write(\'{"type":"ready"}\\n\');',
-          ],
-          cwd: undefined,
-          env: {},
-        }).pipe(
-          Scope.provide(scope),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        );
-        assert.equal((yield* Queue.take(connection.events))["type"], "ready");
-
-        const closing = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
-        yield* Deferred.await(childExit);
-        yield* TestClock.adjust(Duration.millis(999));
-        const closedBeforeGrace = closing.pollUnsafe() !== undefined;
-
-        yield* TestClock.adjust(Duration.seconds(1));
-        yield* Fiber.join(closing);
-        assert.isTrue(closedBeforeGrace);
-      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

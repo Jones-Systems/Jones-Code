@@ -12,22 +12,28 @@ import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 import * as DTO from "@t3tools/contracts/jones/remoteAdmissionReview";
-import { publicRemoteAdmission, type EnvironmentSessionPrincipalShape } from "@t3tools/contracts";
+import type { EnvironmentSessionPrincipalShape } from "@t3tools/contracts/environmentHttp";
+import { publicRemoteAdmission } from "@t3tools/contracts/jones/remoteAdmission";
 import * as RemoteAdmission from "../remoteAdmission/RemoteAdmission.ts";
 import type { Grant } from "../remoteAdmission/ReceiverAccess.ts";
-import { ReceiverAccessUnavailable } from "../remoteAdmission/ReceiverAccess.ts";
+import {
+  ReceiverAccessGrantIneligible,
+  ReceiverAccessUnavailable,
+} from "../remoteAdmission/ReceiverAccess.ts";
 import { ReviewHistoryUnavailable } from "../remoteAdmission/ReviewProjection.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Intake from "./RemoteAdmissionIntake.ts";
-import { isRemoteAdmissionOwner } from "./owner.ts";
+import { canReadRemoteScreening, isRemoteAdmissionOwner } from "./owner.ts";
 import { makeRecoveryStore, ReceiverRecoveryEvidence, RecoveryConflict } from "./RecoveryStore.ts";
 
 const decodeReviewItem = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewItem);
 const decodeReviewPage = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewPage);
 const isIntakeError = Schema.is(Intake.RemoteAdmissionIntakeError);
 const isSenderUnauthorized = Schema.is(RemoteAdmission.RemoteAdmissionSenderUnauthorized);
+const isGrantIneligible = Schema.is(ReceiverAccessGrantIneligible);
+const isOutdated = Schema.is(RemoteAdmission.RemoteAdmissionOutdated);
 const isReviewError = Schema.is(DTO.RemoteAdmissionReviewError);
 const decodeScopesJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeAccessBindingJson = Schema.decodeEffect(
@@ -47,10 +53,10 @@ export class ReceiverReviewReaders extends Context.Service<
     readonly receiverEnvironmentId: string;
     readonly liveDestinations: (
       ids: ReadonlyArray<string>,
-    ) => Effect.Effect<ReadonlyArray<string>, SqlError>;
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
     readonly validLeaseIds: (
       grants: ReadonlyArray<Grant>,
-    ) => Effect.Effect<ReadonlyArray<string>, SqlError>;
+    ) => Effect.Effect<ReadonlyArray<string>, SqlError.SqlError>;
   }
 >()("t3/jones/remoteAdmissionIntegration/ReviewService/ReceiverReviewReaders") {}
 const unavailable: DTO.RemoteAdmissionReviewUnavailable = {
@@ -144,10 +150,18 @@ export function makeReviewService(
     const dispatch = yield* readDispatchResult(sql, record, ext?.outcome ?? null).pipe(
       Effect.orElseSucceed(() => null),
     );
-    const grantable =
+    const coverable =
       ["t3_thread_send", "t3_thread_launch"].includes(record.envelope.operation) &&
       (yield* sql`SELECT 1 FROM jones_remote_admission_extensions WHERE admission_id=${id} AND binding_json IS NOT NULL`)
         .length > 0;
+    const ownerOnly = yield* admissions.access.ownerOnly(record);
+    const grantUnavailableReason = !coverable
+      ? "operation_not_covered"
+      : ownerOnly === null
+        ? null
+        : ownerOnly === "unscreened"
+          ? "screening_incomplete"
+          : `${ownerOnly}_request`;
     // Never infer creation from a handler return value or missing projection.
     return yield* decodeReviewItem({
       record,
@@ -157,8 +171,8 @@ export function makeReviewService(
           record,
           readers.receiverEnvironmentId,
         ),
-        grantable,
-        grantUnavailableReason: grantable ? null : "operation_not_covered",
+        grantable: grantUnavailableReason === null,
+        grantUnavailableReason,
         grant: grant ? yield* admissions.access.grantView(grant, now) : null,
         evaluator: ext?.evaluator_json ? decodeJson(ext.evaluator_json) : null,
         blocked: blocked
@@ -231,8 +245,12 @@ export function makeReviewService(
             ? yield* admissions.access.grantView(grant, yield* nowIso)
             : null;
           const senderUnauthorized = isSenderUnauthorized(cause);
+          const grantIneligible = isGrantIneligible(cause);
+          const outdated = isOutdated(cause);
           if (
             senderUnauthorized ||
+            grantIneligible ||
+            outdated ||
             [
               "ReceiverAccessConflict",
               "RecoveryConflict",
@@ -245,30 +263,33 @@ export function makeReviewService(
               code: "conflict",
               reason: senderUnauthorized
                 ? "authority_changed"
-                : tag === "ReceiverAccessConflict"
-                  ? "generation_changed"
-                  : tag === "RemoteAdmissionBindingMismatch"
-                    ? "binding_changed"
-                    : tag === "RemoteAdmissionPolicyChanged"
-                      ? "authority_changed"
-                      : tag === "RecoveryConflict" &&
-                          typeof cause === "object" &&
-                          cause !== null &&
-                          "reason" in cause &&
-                          [
-                            "state_changed",
-                            "binding_changed",
-                            "generation_changed",
-                            "grant_ineligible",
-                            "command_changed",
-                            "retry_ineligible",
-                            "authority_changed",
-                          ].includes(String(cause.reason))
-                        ? (cause.reason as DTO.RemoteAdmissionReviewConflict["reason"])
-                        : "state_changed",
-              message: senderUnauthorized
-                ? cause.message
-                : "The receiving state changed. Review the current state.",
+                : grantIneligible
+                  ? "grant_ineligible"
+                  : tag === "ReceiverAccessConflict"
+                    ? "generation_changed"
+                    : tag === "RemoteAdmissionBindingMismatch"
+                      ? "binding_changed"
+                      : tag === "RemoteAdmissionPolicyChanged"
+                        ? "authority_changed"
+                        : tag === "RecoveryConflict" &&
+                            typeof cause === "object" &&
+                            cause !== null &&
+                            "reason" in cause &&
+                            [
+                              "state_changed",
+                              "binding_changed",
+                              "generation_changed",
+                              "grant_ineligible",
+                              "command_changed",
+                              "retry_ineligible",
+                              "authority_changed",
+                            ].includes(String(cause.reason))
+                          ? (cause.reason as DTO.RemoteAdmissionReviewConflict["reason"])
+                          : "state_changed",
+              message:
+                senderUnauthorized || grantIneligible || outdated
+                  ? cause.message
+                  : "The receiving state changed. Review the current state.",
               current: {
                 admission: record ? publicRemoteAdmission(record) : null,
                 grant: currentGrant,
@@ -461,10 +482,17 @@ export function makeReviewService(
       : read;
   });
   return {
-    capabilities: (
+    capabilities: Effect.fn("AdmissionReview.capabilities")(function* (
       principal: EnvironmentSessionPrincipalShape,
-    ): Effect.Effect<DTO.RemoteAdmissionReviewCapabilities> =>
-      Effect.succeed({
+    ): Effect.fn.Return<DTO.RemoteAdmissionReviewCapabilities> {
+      // A failed read reports nothing, so capability discovery still succeeds.
+      const screeningEnabled = canReadRemoteScreening(principal)
+        ? yield* intake.screeningEnabled().pipe(
+            Effect.tapError(Effect.logDebug),
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+      return {
         version: DTO.REMOTE_ADMISSION_REVIEW_VERSION,
         features: {
           reviewV2: true,
@@ -480,7 +508,9 @@ export function makeReviewService(
           managedAccess: true,
         },
         principal: { canDecide: isRemoteAdmissionOwner(principal) },
-      } satisfies DTO.RemoteAdmissionReviewCapabilities),
+        ...(screeningEnabled === null ? {} : { screeningEnabled }),
+      };
+    }),
     page: (q: DTO.RemoteAdmissionReviewQuery, p: EnvironmentSessionPrincipalShape) =>
       mapFailure(settings.withSettingsSnapshot(() => page(q, p, linksAllowed))),
     item: (id: string, p: EnvironmentSessionPrincipalShape) =>

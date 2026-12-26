@@ -1,4 +1,4 @@
-import type { RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
 import * as DTO from "@t3tools/contracts/jones/remoteAdmissionReview";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

@@ -1,10 +1,10 @@
+import type { CommandId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import {
   SETTLEMENT_RESTORE_CAPABILITY,
-  type CommandId,
-  type ExecutionEnvironmentCapabilities,
   type SettlementRestoreInspection,
   type SettlementRestoreRejectionCode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/settlementRestore";
 import * as Data from "effect/Data";
 
 export function supportsSettlementRestore(

@@ -1,11 +1,8 @@
-import {
-  OrchestratorMcpFailure,
-  RuntimeIdentityAttestation,
-  type OrchestrationV2ProviderThread,
-  type ThreadGoalInput,
-  type ThreadGoalResult,
-} from "@t3tools/contracts";
-import type { ProviderAdapterV2SessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
+import { RuntimeIdentityAttestation } from "@t3tools/contracts/jones/providerRuntimeIdentity";
+import type { ThreadGoalInput, ThreadGoalResult } from "@t3tools/contracts/jones/threadGoal";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderAdapterSessionRuntime } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -75,7 +72,7 @@ interface Binding {
   readonly provider: OrchestrationV2ProviderThread;
   // Undefined once the session stopped: the runtime reference is released, but the
   // receipts stay so a retried key still resolves to a stale answer, never a new mutation.
-  readonly runtime: ProviderAdapterV2SessionRuntime | undefined;
+  readonly runtime: ProviderAdapterSessionRuntime | undefined;
   readonly receipts: Map<string, Receipt>;
   uncertain: boolean;
   controlOrder: number;
@@ -90,7 +87,7 @@ interface Binding {
 const sameConversation = (
   binding: Binding,
   provider: OrchestrationV2ProviderThread,
-  runtime: ProviderAdapterV2SessionRuntime,
+  runtime: ProviderAdapterSessionRuntime,
 ) =>
   binding.runtime === runtime &&
   binding.provider.nativeThreadRef?.strength === "strong" &&

@@ -1,14 +1,15 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS,
   PREVIEW_URL_MAX_LENGTH,
   type DiscoveredLocalServer,
-  type EnvironmentId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
 import { isLoopbackHost } from "@t3tools/shared/preview";
 
 import { previewEnvironment } from "./state/preview";
 import { useEnvironmentSubscription } from "./state/query";
+import { usePausedWhileHeld } from "./state/threadUpdateHold";
 
 const EMPTY_PORTS: ReadonlyArray<DiscoveredLocalServer> = Object.freeze([]);
 
@@ -42,23 +43,28 @@ export function boundConfiguredLocalServerUrls(
 
 function useDiscoveredPorts(
   environmentId: EnvironmentId | null,
-  configuredUrls?: ReadonlyArray<string>,
+  threadRef: ScopedThreadRef | null,
 ): ReadonlyArray<DiscoveredLocalServer> {
-  return useDiscoveredPortsState(environmentId, configuredUrls).servers;
+  return useDiscoveredPortsState(environmentId, undefined, threadRef).servers;
 }
 
 export function useDiscoveredPortsState(
   environmentId: EnvironmentId | null,
   configuredUrls?: ReadonlyArray<string>,
+  /** The thread whose servers these are, so the server's scan pauses with its pop-out pane. */
+  threadRef: ScopedThreadRef | null = null,
 ): DiscoveredPortsState {
   const boundedConfiguredUrls = boundConfiguredLocalServerUrls(configuredUrls);
   const query = useEnvironmentSubscription(
-    environmentId === null
-      ? null
-      : previewEnvironment.discoveredServers({
-          environmentId,
-          input: boundedConfiguredUrls.length ? { configuredUrls: boundedConfiguredUrls } : {},
-        }),
+    usePausedWhileHeld(
+      environmentId === null
+        ? null
+        : previewEnvironment.discoveredServers({
+            environmentId,
+            input: boundedConfiguredUrls.length ? { configuredUrls: boundedConfiguredUrls } : {},
+          }),
+      threadRef,
+    ),
   );
   return {
     servers: query.data?.servers ?? EMPTY_PORTS,
@@ -70,7 +76,11 @@ export function useThreadDiscoveredPorts(input: {
   readonly environmentId: EnvironmentId | null;
   readonly threadId: ThreadId | null;
 }): ReadonlyArray<DiscoveredLocalServer> {
-  const ports = useDiscoveredPorts(input.environmentId);
+  const { environmentId, threadId } = input;
+  const ports = useDiscoveredPorts(
+    environmentId,
+    environmentId === null || threadId === null ? null : { environmentId, threadId },
+  );
   return input.threadId
     ? ports.filter(
         (port) =>

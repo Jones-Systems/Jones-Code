@@ -1,9 +1,9 @@
 import * as Cause from "effect/Cause";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DescendantApprovalSources } from "@t3tools/client-runtime/jones/descendant-approval";
-import type { Atom as AtomType } from "effect/reactivity";
+import type * as AtomType from "effect/reactivity/Atom";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { makeThreadFixture } from "../../test-fixtures";
 import { expect, it, vi } from "vite-plus/test";
@@ -21,7 +21,7 @@ vi.mock(import("../../jones/descendantApproval/atoms"), async () => {
     await import("@t3tools/client-runtime/jones/descendant-approval");
   const { Atom } = await import("effect/reactivity");
   const Option = await import("effect/Option");
-  const { RuntimeRequestId } = await import("@t3tools/contracts");
+  const { RuntimeRequestId } = await import("@t3tools/contracts/baseSchemas");
   const { appAtomRegistry } = await import("../../rpc/atomRegistry");
   const children = Atom.make<readonly EnvironmentThreadShell[]>([]);
   state.setApprovalChildren = (next) => appAtomRegistry.set(children, next);
@@ -90,7 +90,7 @@ vi.mock(import("../../state/use-orchestration-command"), async (importOriginal) 
 vi.mock(import("../../hooks/useThreadActions"), async (importOriginal) => ({
   ...(await importOriginal()),
   useThreadActions: (() => state.threadActions) as never,
-  useAcknowledgeThreadWoke: (() => () => undefined) as never,
+  useMarkThreadVisited: (() => () => undefined) as never,
 }));
 
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
@@ -190,7 +190,6 @@ function RestoreBranchHarness(props: {
     activePendingApproval: null as never,
     activePendingUserInput: null as never,
     gitStatusQuery: { refresh: props.refreshGitStatus },
-    nowMinute: "",
     composerRef: {
       current: {
         focusAtEnd: props.focusComposer,
@@ -273,8 +272,11 @@ it("renders the actual descendant approval card from the lifecycle footer and op
     },
   });
   await screen.getByRole("button", { name: "Open", exact: true }).click();
+  // This client has not paired the child's environment, so it opens through the parent's.
   await vi.waitFor(() =>
-    expect(screen.router?.state.location.pathname).toBe("/approval-remote/approval-child"),
+    expect(screen.router?.state.location.pathname).toBe(
+      "/linked/environment%3Atest/approval-remote/approval-child",
+    ),
   );
 });
 

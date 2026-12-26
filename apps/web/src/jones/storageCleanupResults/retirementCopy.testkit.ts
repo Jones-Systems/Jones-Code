@@ -1,5 +1,5 @@
 import * as NodeAssert from "node:assert/strict";
-import type { WorkspaceRetirementOutcome } from "@t3tools/contracts";
+import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
 import {
   exclusionLabel,
   proposalCopy,

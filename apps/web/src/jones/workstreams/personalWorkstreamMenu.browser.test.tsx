@@ -1,6 +1,7 @@
 import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import {
@@ -9,7 +10,7 @@ import {
   type PersonalWorkstreamsState,
   type PersonalWorkstreamsTransport,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { act, fakeTimers, render } from "../../../test/render";
 import { WorkstreamSidebarSection } from "../../components/workstreams/WorkstreamSidebarSection";
 import { ToastProvider, toastManager } from "../../components/ui/toast";
@@ -1116,7 +1117,7 @@ describe("Workstream options and header ordering", () => {
     await using _screen = await render(setup.ui, { container: viewport });
     const bounds = viewport.getBoundingClientRect();
     const x = bounds.left + bounds.width / 2;
-    const y = bounds.top + 8;
+    const y = bounds.top + 28;
     const alpha = section(viewport, "Alpha");
     const alphaHeader = alpha.querySelector("[data-workstream-header]")!;
     const alphaBounds = alphaHeader.getBoundingClientRect();
@@ -1142,6 +1143,55 @@ describe("Workstream options and header ordering", () => {
     const releasedAt = viewport.scrollTop;
     await act(() => vi.advanceTimersByTime(200));
     expect(viewport.scrollTop).toBe(releasedAt);
+  });
+
+  it("keeps scrolling when the drag goes above the list and stops beside it or on release", async () => {
+    using setup = fixture();
+    using _timers = fakeTimers();
+    const viewport = document.createElement("div");
+    viewport.dataset.slot = "scroll-area-viewport";
+    viewport.style.cssText =
+      "position:fixed;top:60px;left:8px;width:360px;height:220px;overflow:auto";
+    await using _screen = await render(setup.ui, { container: viewport });
+    const spacer = document.createElement("div");
+    spacer.style.height = "20000px";
+    viewport.append(spacer);
+    const transfer = await startDrag(viewport, "Gamma");
+    viewport.scrollTop = 10_000;
+    const over = (x: number, y: number) =>
+      act(() => {
+        document.body.dispatchEvent(
+          new DragEvent("dragover", {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            dataTransfer: transfer,
+          }),
+        );
+        vi.advanceTimersByTime(200);
+      });
+    await over(100, 20);
+    const above = viewport.scrollTop;
+    expect(above).toBeLessThan(9900);
+
+    // Leaving the window past the top edge sends no more dragover events.
+    await act(() => {
+      document.body.dispatchEvent(new DragEvent("dragleave", { bubbles: true }));
+      vi.advanceTimersByTime(200);
+    });
+    const outside = viewport.scrollTop;
+    expect(outside).toBeLessThan(above);
+
+    await over(500, 20);
+    expect(viewport.scrollTop).toBe(outside);
+
+    await over(100, 20);
+    const released = viewport.scrollTop;
+    expect(released).toBeLessThan(outside);
+    await act(() => drag(header(viewport, "Gamma"), "dragend", transfer));
+    await act(() => vi.advanceTimersByTime(200));
+    expect(viewport.scrollTop).toBe(released);
   });
 
   it("keeps Unassigned fixed and supports dropping after the last named Workstream", async () => {

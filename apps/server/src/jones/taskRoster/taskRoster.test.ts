@@ -5,18 +5,22 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   NodeId,
-  type OrchestrationV2Run,
-  type OrchestrationV2RuntimeRequest,
-  type OrchestrationV2Subagent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestratorMcpTaskListItem,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
-} from "@t3tools/contracts";
-import { McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestratorMcpTaskListItem } from "@t3tools/contracts/jones/taskRoster";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as McpServer from "effect/ai/McpServer";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -25,6 +29,7 @@ import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import { idleThreadProjection, liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
+import * as ServerConfig from "../../config.ts";
 import * as OrchestratorMcpService from "../../mcp/OrchestratorMcpService.ts";
 import * as OrchestratorHandlers from "../../mcp/toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
@@ -123,10 +128,16 @@ const makeServiceLayer = (
 ) =>
   OrchestratorMcpService.layer.pipe(
     Layer.provide(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-task-roster-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
+    ),
+    Layer.provide(
       Layer.mergeAll(
         NodeServices.layer,
         NodeCrypto.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
+          recoveredQuestionPending: () => Effect.succeed(false),
           readRemoteTaskObservation: () => Effect.undefined,
           delegatedTaskResultPending: () => Effect.succeed(false),
           ...management,
@@ -624,6 +635,7 @@ describe("OrchestratorMcpService task_list and unknown liveness", () => {
         Layer.provide(serviceLayer),
         Layer.provide(
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            recoveredQuestionPending: () => Effect.succeed(false),
             getThreadRecords: () => Effect.succeed(parentProjection),
           }),
         ),

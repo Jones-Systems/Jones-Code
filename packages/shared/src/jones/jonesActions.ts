@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
 import { parseJonesBuildStartedAt } from "./buildTime.ts";
 import { makePrivateDirectory } from "./privateUpdateDirectory.ts";
+import { publishPrivateFile } from "./privateJournal.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -24,6 +25,7 @@ export {
 
 const JONES_ACTIONS_REPOSITORY = "Jones-Systems/Jones-Code";
 export const JONES_ACTIONS_RECEIPT_FILE = "jones-actions-stage.json";
+export const JONES_ACTIONS_DOWNLOAD_WORKER_FILE = "download-worker.json";
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const SHA = /^[a-f0-9]{40}$/;
 const HASH = /^[a-f0-9]{64}$/;
@@ -149,7 +151,7 @@ type CheckOperation =
 type PendingBasis = "producer-not-completed" | "ci-not-completed" | "ci-not-observed";
 type SourceAssurance = "listed-main-only" | "ancestry-proved";
 type PendingStatus = "queued" | "in_progress" | "requested" | "waiting" | "pending" | "unknown";
-type FailedConclusion =
+type UnsuccessfulConclusion =
   | "failure"
   | "cancelled"
   | "timed_out"
@@ -166,9 +168,9 @@ interface CheckWitness {
 interface PendingWitness extends CheckWitness {
   readonly reportedStatus?: PendingStatus;
 }
-interface FailedWitness extends CheckWitness {
+interface TerminalWitness extends CheckWitness {
   readonly stage: "producer-list" | "producer-detail" | "ci-list";
-  readonly conclusion: FailedConclusion;
+  readonly conclusion: UnsuccessfulConclusion;
 }
 interface WitnessCount<Witness> {
   count: number;
@@ -211,7 +213,8 @@ interface CheckEvidence {
   readonly checkedAt: string;
   readonly mainObservedAt?: string;
   readonly pending: Record<PendingBasis, WitnessCount<PendingWitness>>;
-  readonly failedQualification: WitnessCount<FailedWitness>;
+  readonly failedQualification: WitnessCount<TerminalWitness>;
+  readonly cancelledQualification: WitnessCount<TerminalWitness>;
   readonly rejections: {
     installedSource: number;
     noncanonicalOrWrongTarget: number;
@@ -262,6 +265,7 @@ export interface JonesCheckClassification {
   };
   readonly pendingCount: number;
   readonly failedQualificationCount: number;
+  readonly cancelledQualificationCount?: number;
 }
 
 export function classifyJonesActionsCheck(
@@ -280,6 +284,9 @@ export function classifyJonesActionsCheck(
       0,
     ),
     failedQualificationCount: observation.failedQualification.count,
+    ...(observation.cancelledQualification.count > 0
+      ? { cancelledQualificationCount: observation.cancelledQualification.count }
+      : {}),
   };
 }
 
@@ -351,7 +358,7 @@ function pendingStatus(value: unknown): PendingStatus {
       return "unknown";
   }
 }
-function failedConclusion(value: unknown): FailedConclusion | undefined {
+function unsuccessfulConclusion(value: unknown): UnsuccessfulConclusion | undefined {
   switch (value) {
     case "failure":
     case "cancelled":
@@ -732,6 +739,7 @@ export class JonesActionsClient {
       "ci-not-observed": { count: 0 },
     };
     const failedQualification: CheckEvidence["failedQualification"] = { count: 0 };
+    const cancelledQualification: CheckEvidence["cancelledQualification"] = { count: 0 };
     const rejections: CheckEvidence["rejections"] = {
       installedSource: 0,
       noncanonicalOrWrongTarget: 0,
@@ -750,6 +758,7 @@ export class JonesActionsClient {
       scope,
       pending,
       failedQualification,
+      cancelledQualification,
       rejections,
       discovery,
       checkedAt: new Date(this.now()).toISOString(),
@@ -778,20 +787,22 @@ export class JonesActionsClient {
       includesBase(await readAncestry(base, head));
     const observeTerminal = (
       run: Record<string, unknown>,
-      stage: FailedWitness["stage"],
+      stage: TerminalWitness["stage"],
       sourceAssurance: SourceAssurance,
       unresolved = true,
     ) => {
       if (run.status !== "completed" || run.conclusion === "success") return;
-      const conclusion = failedConclusion(run.conclusion);
+      const conclusion = unsuccessfulConclusion(run.conclusion);
       if (conclusion === undefined) {
         if (unresolved) addLimit(discovery, "unknown-terminal-evidence");
-      } else
-        addWitness(failedQualification, {
-          ...checkWitness(run, sourceAssurance),
-          stage,
-          conclusion,
-        });
+        return;
+      }
+      // GitHub reports cancellation without proving why a run stopped.
+      addWitness(conclusion === "cancelled" ? cancelledQualification : failedQualification, {
+        ...checkWitness(run, sourceAssurance),
+        stage,
+        conclusion,
+      });
     };
     try {
       scope.installedSource = source(input.installedSource);
@@ -840,6 +851,15 @@ export class JonesActionsClient {
         if (listed.conclusion !== "success") continue;
         if (listed.head_sha === input.installedSource) {
           rejections.installedSource++;
+          continue;
+        }
+        // Remembered ancestry rules a source out for good; the run read below is never remembered.
+        if (
+          typeof listed.head_sha === "string" &&
+          SHA.test(listed.head_sha) &&
+          !(await descends(input.installedSource, listed.head_sha))
+        ) {
+          rejections.noncanonicalOrWrongTarget++;
           continue;
         }
         context.operation = "producer-detail";
@@ -1061,7 +1081,11 @@ export class JonesActionsClient {
   }
 
   /** Download changes only the staging cache; it never extracts or launches the candidate app/runtime. */
-  async stage(candidate: JonesActionsCandidate, cacheRoot: string): Promise<JonesStagedArtifact> {
+  async stage(
+    candidate: JonesActionsCandidate,
+    cacheRoot: string,
+    worker?: { readonly pid: number; readonly bootSession: string },
+  ): Promise<JonesStagedArtifact> {
     validateJonesActionsCandidate(candidate);
     if (Date.parse(candidate.expiresAt) <= this.now()) throw new JonesActionsError("unavailable");
     const run = record(await this.transport.api(`${API_ROOT}/actions/runs/${candidate.runId}`));
@@ -1127,6 +1151,18 @@ export class JonesActionsClient {
     let retainAttempt = false;
     let failure: unknown;
     try {
+      const workerPath = NodePath.join(attempt.attemptRoot, JONES_ACTIONS_DOWNLOAD_WORKER_FILE);
+      if (worker !== undefined)
+        await publishPrivateFile(
+          workerPath,
+          JSON.stringify({
+            protocol: 1,
+            handle: stagedHandle,
+            source: candidate.source,
+            bytes: candidate.artifactBytes,
+            ...worker,
+          }) + "\n",
+        );
       const archive = NodePath.join(working, "github-artifact.zip");
       await this.transport.download(candidate.artifactId, archive);
       const archiveStat = await NodeFSP.lstat(archive);
@@ -1136,6 +1172,8 @@ export class JonesActionsClient {
         (await hashFile(archive)) !== candidate.artifactDigest
       )
         throw new JonesActionsError("integrity");
+      // This proof is only for an interrupted transfer. Extraction uses the qualified archive.
+      if (worker !== undefined) await NodeFSP.unlink(workerPath);
       const entries = await readArtifactZip(archive);
       const receiptEntry = entries.find((entry) => entry.name === "ARTIFACT.json");
       if (!receiptEntry || receiptEntry.bytes > 65536) throw new JonesActionsError("integrity");

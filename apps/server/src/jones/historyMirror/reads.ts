@@ -1,22 +1,11 @@
 import {
   type EnvironmentId,
   MessageId,
-  OrchestrationV2Actor,
-  OrchestrationV2CreationSource,
-  OrchestrationV2RunStatus,
-  OrchestratorMcpFailure,
-  type OrchestratorMcpThreadListResult,
-  type OrchestratorMcpThreadReadResult,
-  type OrchestratorMcpThreadStatus,
-  type OrchestratorMcpThreadTimelineItem,
   ProjectId,
-  ProviderInstanceId,
-  ProviderInteractionMode,
   RunId,
-  RuntimeMode,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import type {
   HistoryMirrorListQuery,
   HistoryMirrorReadQuery,
@@ -24,6 +13,20 @@ import type {
   HistoryProvenance,
   HistorySyncState,
 } from "@t3tools/contracts/jones/historyMirror";
+import {
+  OrchestrationV2Actor,
+  OrchestrationV2CreationSource,
+  OrchestrationV2RunStatus,
+} from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadListResult,
+  type OrchestratorMcpThreadReadResult,
+  type OrchestratorMcpThreadStatus,
+  type OrchestratorMcpThreadTimelineItem,
+} from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -172,27 +175,21 @@ export function searchFromReplica(
   context: MirrorContext,
   input: HistoryMirrorSearchQuery,
 ) {
-  const limit = input.limit ?? 10;
-  const seen = new Set<string>();
-  const matches = [];
-  for (const row of replica.search({
-    query: input.query,
-    excluded: context.excluded,
-    projectId: input.projectId,
-    limit,
-  })) {
-    if (seen.has(row.thread_id)) continue;
-    seen.add(row.thread_id);
-    matches.push({
+  const matches = replica
+    .search({
+      query: input.query,
+      excluded: context.excluded,
+      projectId: input.projectId,
+      limit: input.limit ?? 10,
+    })
+    .map((row) => ({
       threadId: ThreadId.make(row.thread_id),
       projectId: ProjectId.make(row.project_id),
       title: row.title,
       source: row.kind === "title" ? ("title" as const) : (row.kind as "user" | "assistant"),
       snippet: row.snippet.slice(0, 240),
       messageCreatedAt: row.message_created_at,
-    });
-    if (matches.length >= limit) break;
-  }
+    }));
   return { currentThreadId: null, matches, historyProvenance: provenance(context) };
 }
 

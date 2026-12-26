@@ -1,5 +1,6 @@
 /** Instances sharing a login directory share credits; serialize redemptions on that directory. */
-import type { ProviderConsumeResetCreditOutcome, ServerProvider } from "@t3tools/contracts";
+import type { ProviderConsumeResetCreditOutcome } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -8,6 +9,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
+import { makeResetClaims, type ResetClaims } from "../jones/provider/resetClaims.ts";
 
 interface AccountRedemptionState {
   readonly lock: Semaphore.Semaphore;
@@ -23,6 +25,8 @@ export class ResetCreditCoordinator extends Context.Service<
       consume: (idempotencyKey: string) => Effect.Effect<ProviderConsumeResetCreditOutcome, E, R>,
       isSettled?: (error: E) => boolean,
     ) => Effect.Effect<ProviderConsumeResetCreditOutcome, E | PlatformError.PlatformError, R>;
+    /** Claude and Codex resets, which keep each request across restarts. */
+    readonly resets: ResetClaims;
   }
 >()("t3/provider/resetCreditCoordinator") {}
 
@@ -68,7 +72,8 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  return { redeem } satisfies ResetCreditCoordinator["Service"];
+  const resets = yield* makeResetClaims(random.uuidV4(), yield* random.uuidV4());
+  return { redeem, resets } satisfies ResetCreditCoordinator["Service"];
 });
 
 type UsageSnapshot = Pick<ServerProvider, "usageLimits">;

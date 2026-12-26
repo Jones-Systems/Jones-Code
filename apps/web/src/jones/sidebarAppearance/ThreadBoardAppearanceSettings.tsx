@@ -1,11 +1,14 @@
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
 import { useState, type CSSProperties } from "react";
-import { SettingsSection } from "../../components/settings/settingsLayout";
+import { SettingsSection, useSettingsSearchTarget } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { PersonalSidebarGroupHeader } from "../workstreams/PersonalSidebarGroupHeader";
+import {
+  PersonalSidebarGroupHeader,
+  WorkstreamRailToggle,
+} from "../workstreams/PersonalSidebarGroupHeader";
 import { PersonalStatusPill } from "../workstreams/PersonalStatusPill";
 import type { PersonalStatusFilter } from "../workstreams/personalStatusFilter";
 import { ThreadStatusFilterPill } from "../threadStatusFilter/ThreadStatusFilterPill";
@@ -14,6 +17,7 @@ import { sidebarAppearanceScope, type SidebarAppearance } from "./model";
 import { SidebarAppearanceOverride } from "./SidebarAppearanceContext";
 import { RunningAgentsPillAppearanceControls } from "./RunningAgentsPillAppearanceControls";
 import { StatusPillAppearanceControls } from "./StatusPillAppearanceControls";
+import { ThreadStatusIconControls } from "./ThreadStatusIconControls";
 import {
   THREAD_BOARD_MEASUREMENTS,
   ThreadBoardColor,
@@ -27,6 +31,8 @@ import { useSidebarAppearanceStore } from "./useSidebarAppearanceStore";
 import { useThreadBoardAppearanceControls } from "./useThreadBoardAppearance";
 import "./sidebarAppearance.cards.css";
 import "./sidebarAppearance.workstreams.css";
+
+const STATUS_ICONS_ANCHOR = "thread-status-icons";
 
 const measurementGroups = [
   {
@@ -174,11 +180,11 @@ function MeasurementControl({
   const shown = value ?? initial;
   const id = `thread-board-${measurement}`;
   return (
-    <div className="min-w-0 space-y-1.5">
+    <div className="flex min-w-0 flex-col gap-1.5">
       <label htmlFor={id} className="block text-sm font-medium">
         {label}
       </label>
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="mt-auto flex min-h-8 min-w-0 items-center gap-2">
         {slider ? (
           <>
             <input
@@ -229,7 +235,7 @@ function MeasurementControl({
             <span className="text-xs text-muted-foreground">{unit}</span>
           </>
         )}
-        <div className="w-12 shrink-0">
+        <div className="ms-auto w-12 shrink-0">
           {value !== undefined ? (
             <Button
               size="xs"
@@ -261,7 +267,7 @@ function BackgroundControl({
 }) {
   const id = `thread-board-${field}`;
   return (
-    <div className="min-w-0 space-y-1.5">
+    <div className="flex min-w-0 flex-col gap-1.5">
       <label htmlFor={id} className="block text-sm font-medium">
         {title}
       </label>
@@ -321,14 +327,17 @@ function ThreadBoardPreview({
 }) {
   const gt = useGT();
   const [collapsed, setCollapsed] = useState(false);
-  const [filter, setFilter] = useState<PersonalStatusFilter | null>(null);
+  const [previewFilter, setFilter] = useState<PersonalStatusFilter | "recent" | null>(null);
+  // Recent belongs to the top bar; Workstream pills stay idle behind it.
+  const filter = previewFilter === "recent" ? null : previewFilter;
   const previewPillFilter: ThreadStatusFilter =
-    filter === "working" ||
-    filter === "input" ||
-    filter === "done" ||
-    filter === "hide-working" ||
-    filter === "pinned"
-      ? filter
+    previewFilter === "recent" ||
+    previewFilter === "working" ||
+    previewFilter === "input" ||
+    previewFilter === "done" ||
+    previewFilter === "hide-working" ||
+    previewFilter === "pinned"
+      ? previewFilter
       : "all";
   const showStatus = (status: "done" | "failed") =>
     !collapsed &&
@@ -339,11 +348,12 @@ function ThreadBoardPreview({
       (filter.startsWith("hide-") && filter !== `hide-${status}`));
   const sidebarScope = sidebarAppearanceScope(sidebar);
   const boardScope = threadBoardAppearanceScope(board);
-  const previewStates: ReadonlyArray<readonly [PersonalStatusFilter | null, string]> = [
+  const previewStates: ReadonlyArray<readonly [PersonalStatusFilter | "recent" | null, string]> = [
     [null, gt`Idle`],
     ["done", gt`Done`],
     ["hide-working", gt`2× Hide`],
-    ["pinned", gt`3× Pinned`],
+    ["recent", gt`3× Recent`],
+    ["pinned", gt`Pinned`],
   ];
   const card = (title: string, metadata: string) => (
     <div data-jones-sidebar-card>
@@ -387,18 +397,19 @@ function ThreadBoardPreview({
           } as CSSProperties
         }
         data-jones-thread-board
-        className="max-w-80 space-y-2 rounded-lg bg-sidebar p-2 text-sidebar-foreground"
+        className="max-w-80 space-y-2 rounded-lg border border-border/60 bg-sidebar p-2 text-sidebar-foreground"
       >
         <div
           data-jones-board-preview-pills
           className="space-y-1.5 rounded-md border border-border/50 bg-background/20 p-2"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-2xs font-medium text-sidebar-muted-foreground">
               <T>Top bar</T>
             </span>
             <ThreadStatusFilterPill
               counts={{ working: 15, input: 9, done: 43 }}
+              total={128}
               filter={previewPillFilter}
               boardAppearance={board}
               onCycle={() =>
@@ -413,10 +424,10 @@ function ThreadBoardPreview({
                 )
               }
               onHideWorking={() => setFilter("hide-working")}
-              onPinnedOnly={() => setFilter("pinned")}
+              onRecent={() => setFilter("recent")}
             />
           </div>
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-2xs font-medium text-sidebar-muted-foreground">
               <T>Workstreams</T>
             </span>
@@ -426,6 +437,7 @@ function ThreadBoardPreview({
               statusFilter={filter}
               boardAppearance={board}
               onStatusFilterChange={setFilter}
+              recent={{ capture: () => () => setFilter(null), show: () => setFilter("recent") }}
             />
           </div>
           <div
@@ -437,8 +449,8 @@ function ThreadBoardPreview({
               <Button
                 key={stateValue ?? "idle"}
                 size="xs"
-                variant={filter === stateValue ? "secondary" : "ghost"}
-                aria-pressed={filter === stateValue}
+                variant={previewFilter === stateValue ? "secondary" : "ghost"}
+                aria-pressed={previewFilter === stateValue}
                 onClick={() => setFilter(stateValue)}
               >
                 {stateLabel}
@@ -482,9 +494,21 @@ function ThreadBoardPreview({
             summary={{ total: 2, running: 0, attention: 0, failed: 1, done: 1 }}
             statusFilter={filter}
             onStatusFilterChange={setFilter}
+            recent={{ capture: () => () => setFilter(null), show: () => setFilter("recent") }}
           />
-          {showStatus("done") ? card("Assess CI performance", "Jones Code · Done") : null}
-          {showStatus("failed") ? card("Run build verification", "Jones Code · Failed") : null}
+          {board.clickRailToCollapse !== false && sidebar.workstreamAccentLine !== "hidden" ? (
+            <WorkstreamRailToggle
+              name="CI & Test Efficiency"
+              collapsed={collapsed}
+              onToggle={() => setCollapsed((value) => !value)}
+            />
+          ) : null}
+          {!collapsed && showStatus("done")
+            ? card("Assess CI performance", "Jones Code · Done")
+            : null}
+          {!collapsed && showStatus("failed")
+            ? card("Run build verification", "Jones Code · Failed")
+            : null}
         </section>
         <section data-jones-board-section="unassigned" className="rounded-lg">
           <div
@@ -506,6 +530,7 @@ export function ThreadBoardAppearanceSettings() {
   const { appearance, set, patch, reset, saveFailed } = useThreadBoardAppearanceControls();
   const { stored: sidebar } = useSidebarAppearanceStore();
   const [message, setMessage] = useState("");
+  const statusIconsTarget = useSettingsSearchTarget<HTMLFieldSetElement>(STATUS_ICONS_ANCHOR);
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: namedClipboardTarget("thread board appearance settings"),
     onCopy: () => setMessage("Appearance settings copied."),
@@ -514,9 +539,9 @@ export function ThreadBoardAppearanceSettings() {
 
   return (
     <SettingsSection id="thread-board-appearance" title="Thread board" variant="plain">
-      <div className="space-y-5 rounded-xl border border-border bg-card p-4">
+      <div className="@container/board space-y-5 rounded-xl border border-border/60 bg-card/40 p-3 sm:p-4">
         <div className="space-y-2">
-          <p className="text-sm text-muted-foreground">
+          <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">
             Changes apply immediately and are saved in this browser profile. Right-click a
             Workstream and choose Change color to set its individual color.
           </p>
@@ -545,20 +570,33 @@ export function ThreadBoardAppearanceSettings() {
               Reset board settings
             </Button>
           </div>
-          <p role="status" className="text-xs text-muted-foreground">
+          <p role="status" className="text-xs text-muted-foreground empty:hidden">
             {saveFailed ? "Couldn’t save appearance settings." : message}
           </p>
         </div>
-        <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]">
+        <div className="grid items-start gap-5 @min-[48rem]/board:grid-cols-[minmax(0,1fr)_minmax(0,18rem)]">
           <aside
-            className="space-y-1.5 xl:sticky xl:top-4 xl:col-start-2 xl:row-start-1"
+            className="min-w-0 space-y-2 @min-[48rem]/board:sticky @min-[48rem]/board:top-4 @min-[48rem]/board:col-start-2 @min-[48rem]/board:row-start-1"
             aria-label="Thread board preview"
             role="group"
           >
             <p className="text-xs font-medium text-muted-foreground">Preview</p>
             <ThreadBoardPreview board={appearance} sidebar={sidebar} />
           </aside>
-          <div className="min-w-0 space-y-5 xl:col-start-1 xl:row-start-1">
+          <div className="@container/controls min-w-0 space-y-6 @min-[48rem]/board:col-start-1 @min-[48rem]/board:row-start-1">
+            <fieldset
+              id={STATUS_ICONS_ANCHOR}
+              ref={statusIconsTarget}
+              tabIndex={-1}
+              className="min-w-0 border-t border-border pb-1"
+            >
+              <legend className="pr-2 text-sm font-semibold">
+                <T>Status icons</T>
+              </legend>
+              <div className="pt-3">
+                <ThreadStatusIconControls appearance={appearance} onSet={set} />
+              </div>
+            </fieldset>
             <fieldset className="min-w-0 border-t border-border pb-1">
               <legend className="pr-2 text-sm font-semibold">
                 <T>Status filter pills</T>
@@ -590,7 +628,7 @@ export function ThreadBoardAppearanceSettings() {
             {measurementGroups.map(({ title, fields }) => (
               <fieldset key={title} className="min-w-0 border-t border-border pb-1">
                 <legend className="pr-2 text-sm font-semibold">{title}</legend>
-                <div className="grid gap-x-6 gap-y-4 pt-3 sm:grid-cols-2">
+                <div className="grid gap-x-6 gap-y-4 pt-3 @min-[28rem]/controls:grid-cols-2">
                   {fields.map(([measurement, label, control]) => (
                     <MeasurementControl
                       key={measurement}
@@ -620,6 +658,19 @@ export function ThreadBoardAppearanceSettings() {
                   ) : null}
                   {title === "Workstream headers and filters" ? (
                     <>
+                      <Button
+                        size="sm-multiline"
+                        variant="outline"
+                        aria-pressed={appearance.clickRailToCollapse !== false}
+                        onClick={() =>
+                          set(
+                            "clickRailToCollapse",
+                            appearance.clickRailToCollapse === false ? undefined : false,
+                          )
+                        }
+                      >
+                        <T>Click the Workstream color bar to collapse or expand</T>
+                      </Button>
                       <ChoiceControl
                         label={gt`Workstream icon fit`}
                         value={appearance.headerIconFit}
@@ -658,7 +709,7 @@ export function ThreadBoardAppearanceSettings() {
                           <T>Filter spacing mode</T>
                         </p>
                         <Button
-                          size="sm"
+                          size="sm-multiline"
                           variant="outline"
                           aria-describedby="thread-board-filter-spacing-help"
                           aria-pressed={appearance.filterSpacing === "fixed"}

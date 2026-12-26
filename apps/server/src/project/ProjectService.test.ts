@@ -8,15 +8,10 @@ import * as Tracer from "effect/Tracer";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  CommandId,
-  type Project,
-  ProjectId,
-  type ProjectTrackedFolder,
-  ProviderInstanceId,
-  ServerSettingsError,
-  ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Project, ProjectTrackedFolder } from "@t3tools/contracts/project";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -28,7 +23,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
@@ -161,7 +156,16 @@ it.effect("resolves only the requested active project page in creation order", (
         auto_pull: 0,
       }));
       yield* sql`INSERT INTO projection_projects ${sql.insert(rows)}`;
-      const first = yield* service.listPage({ cursor: 0, limit: 2 });
+      const spans = new Set<string>();
+      const tracer = Tracer.make({
+        span(options) {
+          spans.add(options.name);
+          return new Tracer.NativeSpan(options);
+        },
+      });
+      const first = yield* service
+        .listPage({ cursor: 0, limit: 2 })
+        .pipe(Effect.withTracer(tracer));
       assert.deepEqual(
         first.projects.map((project) => project.id),
         ["page:0", "page:2"],
@@ -177,6 +181,9 @@ it.effect("resolves only the requested active project page in creation order", (
       for (;;) {
         if ((yield* PubSub.take(changes)).workspaceRoot === "/work/page-sentinel") break;
       }
+      // Give any folder sync forked by the page a chance to start.
+      yield* Effect.yieldNow;
+      assert.isFalse(spans.has("WorkspaceFolders.discover"));
       assert.deepEqual(
         new Set(yield* Ref.get(inspected)),
         new Set(["/work/page-0", "/work/page-2", "/work/page-sentinel"]),
@@ -227,7 +234,7 @@ it.effect("a retry finishes saving project actions after a settings write failur
     const service = yield* ProjectService.make.pipe(
       Effect.provideService(ServerSettings.ServerSettingsService, {
         ...settings,
-        updateSettings: (patch) =>
+        updateProjectSettingsOverrides: (id, update, patch) =>
           Effect.suspend(() => {
             if (failWrite) {
               failWrite = false;
@@ -239,7 +246,7 @@ it.effect("a retry finishes saving project actions after a settings write failur
                 }),
               );
             }
-            return settings.updateSettings(patch);
+            return settings.updateProjectSettingsOverrides(id, update, patch);
           }),
       }),
     );
@@ -296,10 +303,10 @@ it.effect.each(["primary", "tracked"] as const)(
       const service = yield* ProjectService.make.pipe(
         Effect.provideService(ServerSettings.ServerSettingsService, {
           ...settings,
-          updateSettings: (patch) =>
+          updateProjectSettingsOverrides: (id, update, patch) =>
             Effect.suspend(() => {
               writes.push("write");
-              return settings.updateSettings(patch);
+              return settings.updateProjectSettingsOverrides(id, update, patch);
             }),
         }),
       );
@@ -354,6 +361,29 @@ it.effect.each(["primary", "tracked"] as const)(
       yield* service.update(input);
       assert.deepEqual(writes, ["write", "write"]);
     }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("preserves a concurrent MCP override when saving project settings", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const projectId = ProjectId.make("project:mcp-race");
+    const addMcp = settings.updateProjectMcpServer(projectId, "docs", { enabled: false });
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(ServerSettings.ServerSettingsService, {
+        ...settings,
+        getSettings: settings.getSettings.pipe(Effect.tap(() => addMcp)),
+        updateProjectSettingsOverrides: (id, update, patch) =>
+          addMcp.pipe(Effect.andThen(settings.updateProjectSettingsOverrides(id, update, patch))),
+      }),
+    );
+    const cmd = (suffix: string) => CommandId.make(`command:mcp-race:${suffix}`);
+    yield* service.create({ commandId: cmd("c"), projectId, title: "MCP", workspaceRoot: "/w" });
+    yield* service.update({ commandId: cmd("u"), projectId, autoPull: true });
+    assert.deepEqual((yield* settings.getSettings).projectSettingsOverrides[projectId], {
+      defaultAutoPull: true,
+      mcpServers: { docs: { enabled: false } },
+    });
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
 );
 
 const waitForProject = Effect.fn("ProjectServiceTest.waitForProject")(function* (
@@ -1100,7 +1130,7 @@ it.effect(
       const service = yield* ProjectService.make.pipe(
         Effect.provideService(ServerSettings.ServerSettingsService, {
           ...settings,
-          updateSettings: (patch) =>
+          updateProjectSettingsOverrides: (id, update, patch) =>
             Effect.gen(function* () {
               if (serviceRef !== null) {
                 observedDuringBeforeCommit.push(yield* serviceRef.topologyRevision);
@@ -1113,7 +1143,7 @@ it.effect(
                   cause: new Error("Temporary settings write failure"),
                 });
               }
-              return yield* settings.updateSettings(patch);
+              return yield* settings.updateProjectSettingsOverrides(id, update, patch);
             }),
         }),
         Effect.provideService(EventSink.EventSinkV2, {

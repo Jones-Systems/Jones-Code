@@ -1,7 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import {
@@ -45,7 +46,7 @@ import { environmentUnreachableAtom } from "../../state/presentation";
 import { useProject, useQuietThreadShell, useThreadStatus } from "../../state/entities";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { useEnvironmentThread } from "../../state/threads";
-import { ThreadUpdatesHeldContext } from "../../state/threadUpdateHold";
+import { PausedChecksContext, ThreadUpdatesHeldContext } from "../../state/threadUpdateHold";
 import { textDirection } from "../../textDirection";
 import {
   buildThreadRouteParams,
@@ -53,6 +54,7 @@ import {
   resolveThreadRouteRenderState,
 } from "../../threadRoutes";
 import { closeThreadPopout, revealThreadPopout } from "../../threadPopoutStore";
+import { useHeldPaneChecks } from "./heldPaneChecks";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import type { PopoutSlotName } from "./popoutSlots";
 import { setPopoutThreadDetailsOpen, usePopoutThreadDetailsOpen } from "./popoutThreadDetails";
@@ -497,6 +499,7 @@ export function PopoutThreadBody(props: {
     (shell.remoteWorking === true || threadRuntimeIsActive(shell.runtime));
   const held = !attention.active && detailStatus === "live" && turnRunning;
   const heldThreadKey = held ? scopedThreadKey(threadRef) : null;
+  const pausedChecks = useHeldPaneChecks(heldThreadKey);
   if (live && panel !== null) {
     return (
       <BackgroundThreadContext value>
@@ -526,12 +529,14 @@ export function PopoutThreadBody(props: {
               <div data-jones-popout-layout="">
                 <div className="flex min-h-0 min-w-0 flex-1" data-jones-popout-chat="">
                   <ThreadUpdatesHeldContext value={heldThreadKey}>
-                    <ChatView
-                      environmentId={threadRef.environmentId}
-                      threadId={threadRef.threadId}
-                      routeKind="server"
-                      embedded={panel}
-                    />
+                    <PausedChecksContext value={pausedChecks}>
+                      <ChatView
+                        environmentId={threadRef.environmentId}
+                        threadId={threadRef.threadId}
+                        routeKind="server"
+                        embedded={panel}
+                      />
+                    </PausedChecksContext>
                   </ThreadUpdatesHeldContext>
                 </div>
                 <div ref={mountDetails} data-jones-popout-details="" />

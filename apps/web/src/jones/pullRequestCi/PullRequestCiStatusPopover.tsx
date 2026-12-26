@@ -1,4 +1,5 @@
-import type { EnvironmentId, PullRequestCiStatusResult } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestCiStatusResult } from "@t3tools/contracts/pullRequest";
 import { ListChecksIcon, RefreshCwIcon, ServerIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 

@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import "../../index.css";
-import { Atom } from "effect/reactivity";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import * as Atom from "effect/reactivity/Atom";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -17,8 +17,25 @@ import type { DispatcherHost } from "./model";
 import { useDispatcherHosts } from "./useDispatcherHosts";
 
 const environmentId = EnvironmentId.make("dispatcher-fixture");
+const miniEnvironmentId = EnvironmentId.make("dispatcher-mini");
 const threadId = ThreadId.make("dispatcher-thread");
-const fixture = makeThreadFixture({ environmentId, id: threadId, title: "Normal active thread" });
+const miniThreadId = ThreadId.make("mini-dispatcher-thread");
+const rotatedThreadId = ThreadId.make("rotated-dispatcher-thread");
+const dispatcherFixture = makeThreadFixture({
+  environmentId,
+  id: threadId,
+  title: "Dispatcher-12/15",
+});
+const standbyFixture = makeThreadFixture({
+  environmentId: miniEnvironmentId,
+  id: miniThreadId,
+  title: "Dispatcher-12/10",
+});
+const fixture = makeThreadFixture({
+  environmentId,
+  id: ThreadId.make("normal-thread"),
+  title: "Normal active thread",
+});
 
 vi.mock("./useDispatcherHosts", () => ({
   retryDispatcherSlot: vi.fn(),
@@ -31,7 +48,7 @@ vi.mock(import("../../state/workstreamsPersonal"), async (original) => ({
 }));
 vi.mock(import("../navigation/steadySidebar"), async (original) => ({
   ...(await original()),
-  useSteadySidebarThreads: () => [fixture],
+  useSteadySidebarThreads: () => [dispatcherFixture, standbyFixture, fixture],
   sidebarRowsAreHeld: () => false,
 }));
 vi.mock("../../components/sidebar/SidebarChrome", () => ({
@@ -81,9 +98,30 @@ it.each([true, false])(
             modelSummary: null,
             binding: {
               threadId,
-              projectId: fixture.projectId,
-              threadCreatedAt: fixture.createdAt,
-              updatedAt: fixture.updatedAt,
+              projectId: dispatcherFixture.projectId,
+              threadCreatedAt: dispatcherFixture.createdAt,
+              updatedAt: dispatcherFixture.updatedAt,
+              threadTitle: dispatcherFixture.title,
+            },
+          },
+        } satisfies DispatcherHost,
+        {
+          environmentId: miniEnvironmentId,
+          label: "Standby Mini",
+          available: true,
+          canRotate: true,
+          slot: {
+            slot: "primary",
+            status: "ready",
+            revision: 1,
+            previousThreadId: null,
+            modelSummary: null,
+            binding: {
+              threadId: miniThreadId,
+              projectId: standbyFixture.projectId,
+              threadCreatedAt: standbyFixture.createdAt,
+              updatedAt: standbyFixture.updatedAt,
+              threadTitle: standbyFixture.title,
             },
           },
         } satisfies DispatcherHost,
@@ -98,6 +136,12 @@ it.each([true, false])(
     );
     const card = screen.getByRole("button", { name: /Dispatcher Mac mini/ });
     await expect.element(card).toBeVisible();
+    await expect
+      .element(screen.getByText("Dispatcher-12/15", { exact: true }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(screen.getByText("Dispatcher-12/10", { exact: true }))
+      .not.toBeInTheDocument();
     const element = card.element();
     const follows = (first: Element, next: Element) =>
       (first.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
@@ -125,5 +169,65 @@ it.each([true, false])(
       to: "/$environmentId/$threadId",
       params: { environmentId, threadId },
     });
+
+    // Rotating to a different backing thread surfaces the previous backing thread in the list.
+    vi.mocked(useDispatcherHosts).mockReturnValue({
+      hosts: [
+        {
+          environmentId,
+          label: "Mac mini (2)",
+          available: true,
+          canRotate: true,
+          slot: {
+            slot: "primary",
+            status: "ready",
+            revision: 2,
+            previousThreadId: threadId,
+            modelSummary: null,
+            binding: {
+              threadId: rotatedThreadId,
+              projectId: dispatcherFixture.projectId,
+              threadCreatedAt: dispatcherFixture.createdAt,
+              updatedAt: dispatcherFixture.updatedAt,
+              threadTitle: "Dispatcher-12/16",
+            },
+          },
+        } satisfies DispatcherHost,
+        {
+          environmentId: miniEnvironmentId,
+          label: "Standby Mini",
+          available: true,
+          canRotate: true,
+          slot: {
+            slot: "primary",
+            status: "ready",
+            revision: 1,
+            previousThreadId: null,
+            modelSummary: null,
+            binding: {
+              threadId: miniThreadId,
+              projectId: standbyFixture.projectId,
+              threadCreatedAt: standbyFixture.createdAt,
+              updatedAt: standbyFixture.updatedAt,
+              threadTitle: standbyFixture.title,
+            },
+          },
+        } satisfies DispatcherHost,
+      ],
+      isReady: true,
+    });
+    await screen.rerender(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const expandUnassigned = screen.getByRole("button", { name: /Expand Unassigned/ });
+    if (enabled && expandUnassigned.elements().length > 0) {
+      await userEvent.click(expandUnassigned);
+    }
+    await expect.element(screen.getByText("Dispatcher-12/15", { exact: true })).toBeVisible();
+    await expect
+      .element(screen.getByText("Dispatcher-12/10", { exact: true }))
+      .not.toBeInTheDocument();
   },
 );

@@ -256,7 +256,9 @@ Check the target and use the returned `environmentId`, `transactionId` and
 When available, `migrationEstimate` shows the original forecast for this
 attempt's database work in milliseconds, including the count of steps with
 unknown confidence. It is a total estimate, so avoid treating it as time
-remaining. A null value means there is no matching forecast yet.
+remaining. A null `predictedMs` means the time is unknown: at least one step
+has never been measured on a database of this size, and it could take many
+minutes. A null `migrationEstimate` means there is no matching forecast yet.
 To add two minutes to the **same** attempt before its deadline, run
 
 ```sh
@@ -411,6 +413,11 @@ successful copy command alone does not prove shared storage. Available-space
 measurements are not reservations; installation checks again. An initial install
 with no existing state has no existing-data backup to claim.
 
+Laptop auto-install makes the same choice without asking: a full backup copy
+when it fits, otherwise a proved clone. If neither is available, it pauses and
+says the Laptop needs more free space. Other machines pause for manual review
+when a full copy will not fit.
+
 ## Update everything at once
 
 The sidebar update action lists the connected machines and providers it can
@@ -456,6 +463,8 @@ different value, use **Apply to all** in Settings after it connects.
 T3 Code must start again on that machine;
 the setting does not enable automatic startup. Terminal commands may still be
 interrupted, and threads without saved provider resume state need a new message.
+A new thread's first message is sent for you when a planned restart cut it off before
+the agent received it and T3 Code is back within five minutes. Otherwise, send it again.
 A thread that finished its turn to wait on a subagent, a background task, a Claude
 monitor, or a command or other monitor the agent said it was waiting on is woken and told that this work
 stopped. Other background shells and monitors, such as a dev server and its
@@ -580,6 +589,7 @@ A refusal explains why the attempt remains held:
 | `restore-pending`                                                                                | Recovery is still pending. Have that recovery investigated before another installation.                                |
 | `settlement-write-failed`                                                                        | The launcher could not save reconciliation. Check fresh status and retain the ID and error for diagnosis.              |
 | `capability-unsupported`                                                                         | **Launcher refresh recommended** means this launcher lacks compatible support. Reconcile does not update the launcher. |
+| `operation-reconciliation-required`                                                              | An old launcher cannot settle this attempt. The server still works. Refresh its launcher, then use **Reconcile**.      |
 
 Do not delete receipts or state to bypass a refusal. Retained attempt diagnostics
 help explain the failure; maintainers can use the
@@ -604,7 +614,47 @@ Keep the displayed code and transaction ID for diagnosis:
 | `writer-mismatch`, `foreign-state`                                        | The selected writer or state belongs to a different binding.                                                 |
 
 Do not repeatedly relaunch or manually edit activation journals, locks or leases.
-Have the displayed evidence investigated before retrying.
+If the update was cut off by a power cut, a forced restart or a full disk, use the
+rescue tool below. Otherwise have the displayed evidence investigated before
+retrying.
+
+### Get the Mac app back after an update was cut off
+
+An update that is cut off can leave Jones Code refusing to start, or missing from
+**Applications**. Your chats are still there: the update makes a complete copy of the
+database before it changes anything. Do not install another copy of the app, and do not
+delete or move anything in `~/.t3`.
+
+Free some disk space if the disk was full. Quit Jones Code, and its error window too if
+that is open, then run this in **Terminal**. It only shows what it would do:
+
+```bash
+curl -fsSLo ~/rescue-laptop-update.py https://raw.githubusercontent.com/Jones-Systems/Jones-Code/main/scripts/jones/updates/rescue-laptop-update.py
+/usr/bin/python3 ~/rescue-laptop-update.py
+```
+
+To do it, add `--apply`, then open Jones Code:
+
+```bash
+/usr/bin/python3 ~/rescue-laptop-update.py --apply
+```
+
+- If the update had finished, the new version stays.
+- Otherwise the earlier version and its database come back, and you can install the
+  update again later.
+
+The [rescue tool](../../scripts/jones/updates/rescue-laptop-update.py) deletes only records
+that the update had not finished writing, and can be run again if it is cut off too. A
+database that the new version had started to change is kept in the update's folder, so the
+disk stays fuller until it is cleaned up.
+If the tool says **The update is still running**, leave it alone and try again later. If it
+says **Jones Code is still open**, quit the app or close its error window, and quit any other
+program that has the Jones Code database open. Then run it again.
+If it stops for any other reason, keep everything as it is and ask for help.
+
+The tool may have to move the app in **Applications**. If macOS asks whether **Terminal** may
+manage other apps, allow it. If the tool stops with **Operation not permitted**, turn on
+**Terminal** in **System Settings → Privacy & Security → App Management**, then run it again.
 
 ### Other server update failures
 
@@ -614,13 +664,42 @@ relaunching. Only one server can use a T3 home directory at a time. If startup
 reports another owner, resolve that ownership before starting another server;
 use a separate home directory when a separate server is intended.
 
+After a power cut or a crash during an update, a server goes back to its earlier version
+by itself, or stays on the new one if the update had finished. Give it several minutes.
+Two cases need you:
+
+- **The service gave up.** On Linux it stops trying after five failed starts in five
+  minutes, for example while the disk is full. Free some space, then start it again. The
+  service is `jones-code.service`, or `t3code.service` if it was set up by `t3 service`.
+  Use your own name and command if you set the service up yourself:
+
+  ```bash
+  systemctl --user reset-failed jones-code.service
+  systemctl --user start jones-code.service
+  ```
+
+- **It still does not start, and its log says `Unexpected end of JSON input` or
+  `Unterminated string in JSON`.** The cut left one of the update's own notes unfinished.
+  Stop the service first, so that it is not writing one of them at that moment. Then remove
+  only the unfinished ones, and start the service as above. This does not touch any copy of
+  your database:
+
+  ```bash
+  systemctl --user stop jones-code.service
+  find ~/.t3/runtime/db-backup -type f \( -name rename-journal.json -o -name advanced-state-retained.json -o -name '.*-restore.json' -o -name '.*-restore.json.complete' \) ! -exec grep -q '[]}]$' {} \; -print -delete
+  ```
+
+Do not delete `~/.t3/runtime/db-backup` itself: it can hold the only copy of your database.
+
 ## Update providers
 
 Open **Settings → Providers** and click **Update now** on individual providers or **Update all** across connected environments. Running chats keep using their current CLI until they end; new sessions refresh automatically. (Provider update checks in **Settings → Maintenance** must be enabled to find newer CLI versions. Jones Code takes its model catalog and provider compatibility rules from the build, not from a download, so new models arrive with a Jones update.)
 
+Turn on **Automatically update provider CLIs** in **Settings → Providers → Advanced** to install compatible updates per environment when no agent is working or waiting for your approval. A new release is installed once it has been out for a day, and a failed update is retried once a day later (requires provider update checks).
+
 ## Mobile updates
 
-- Update connected environments and providers from **Settings → Environments** on mobile.
+- Update connected environments and providers from **Settings → Environments** on mobile. A provider's own page in **Settings → Providers** can also install a recommended version and copy the update command.
 - Update the mobile app via the App Store or Google Play (background over-the-air updates apply on next app switch and preserve drafts/queued messages).
 
 ## Troubleshooting

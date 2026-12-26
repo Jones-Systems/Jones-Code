@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
-import type { EnvironmentId } from "@t3tools/contracts";
+import * as Atom from "effect/reactivity/Atom";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
 import type { JonesUpdateObservation } from "@t3tools/client-runtime/jones/updates";
 import { APP_SOURCE_SHA } from "../../branding";

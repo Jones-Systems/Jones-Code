@@ -1,8 +1,6 @@
-import {
-  TextGenerationError,
-  type ModelSelection,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   RemoteRequestEvaluationResult,
   type ProviderTextGeneration,
@@ -13,7 +11,10 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Sse from "effect/encoding/Sse";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 const MAX_STREAM_BYTES = 1024 * 1024;
 const OutputText = Schema.Struct({ type: Schema.Literal("output_text"), text: Schema.String });

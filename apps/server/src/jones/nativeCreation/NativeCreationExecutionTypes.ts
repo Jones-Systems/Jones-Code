@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { CommandId, ThreadId, EventId, IsoDateTime, NonNegativeInt } from "@t3tools/contracts";
+import {
+  CommandId,
+  ThreadId,
+  EventId,
+  IsoDateTime,
+  NonNegativeInt,
+} from "@t3tools/contracts/baseSchemas";
 const closedNativeStruct = <Fields extends Schema.Struct.Fields>(fields: Fields) => {
   const schema = Schema.Struct(fields);
   // Validate original wire keys before struct decoding can discard them.

@@ -1,6 +1,6 @@
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { Children, type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   JonesInstallPlan,
   JonesInstallPlanHostOperation,
@@ -51,6 +51,7 @@ import { ProgressSteps } from "./ProgressSteps";
 import { StageTimeline, stageTimelineHasData } from "./StageTimeline";
 import {
   desktopCanPreviewInstallPlan,
+  joinEvaluationFor,
   retainedRecoveryIssue,
   retainedRecoveryPlan,
   selectionFor,
@@ -64,6 +65,7 @@ import {
   readTargetPlan,
   readWritableTarget,
   requestInstallPlan,
+  requestLatestPlan,
   requireWritablePlan,
   supportsSetupFence,
   type InstallPlanBinding,
@@ -100,6 +102,7 @@ import {
   laptopStatusSummary,
   planStatus,
   withoutStatusCode,
+  WAITING_ON_LAPTOP_DETAIL,
   type BuildCurrency,
   type StatusSummary,
   type StatusTone,
@@ -119,7 +122,8 @@ import { migrationReview, parseMigrationSeconds } from "./migrationLimit";
 
 interface EditDraft {
   readonly planId: string;
-  readonly revision: number;
+  /** The plan as it was when editing began. */
+  readonly shown: JonesInstallPlan;
   readonly selected: ReadonlySet<EnvironmentId>;
   readonly autoInstall: ReadonlySet<EnvironmentId>;
   readonly laptop?: InstallStatusSnapshot["previewLaptop"];
@@ -454,17 +458,13 @@ function InstallStatusPlan({
       !locked &&
       (view.preview || member?.membership !== "selected") &&
       retainedRecoveryIssue(native, environmentId) !== undefined;
-    const selection = device === undefined || recoveryHeld ? undefined : selectionFor(device);
-    const reason = locked
-      ? "Open device details for recovery options."
-      : recoveryHeld
-        ? messages(msg("Review this device in Recovery history first."))
-        : selection === undefined
-          ? (device?.observation.message ??
-            (device?.canOperate === false
-              ? "This session cannot change updates."
-              : "Fresh operations and enrollment capability are required."))
-          : undefined;
+    const join = joinEvaluationFor(device, {
+      locked,
+      recoveryHeld,
+      recoveryMessage: messages(msg("Review this device in Recovery history first.")),
+    });
+    const selection = join.selectable && device !== undefined ? selectionFor(device) : undefined;
+    const reason = join.selectable ? undefined : join.reason;
     const row = view.rows.find((r) => r.environmentId === environmentId);
     const active = deviceStatusActive(device?.observation, member);
     const health = snapshot.pollHealth[environmentId];
@@ -483,7 +483,7 @@ function InstallStatusPlan({
         ? "Setup unconfirmed"
         : row?.phase === "not-started" && view.laptop?.gateIssue?.phase === "gateClosed"
           ? "Not started · queue closed"
-          : (row?.text ?? (reason === undefined ? "Not in plan" : `Can't join · ${reason}`));
+          : (row?.text ?? reason ?? gt`Not in plan`);
     const lineText =
       silent &&
       !row?.launcherOutcomeUnconfirmed &&
@@ -510,6 +510,8 @@ function InstallStatusPlan({
       locked,
       recoveryHeld,
       reason,
+      join,
+      lastJoinBlock: snapshot.joinCheckHistory[environmentId],
       row,
       device,
     };
@@ -540,8 +542,12 @@ function InstallStatusPlan({
             }),
         ...(silent && "text" in attention && lineText === attention.text ? { attention } : {}),
         recoveryHeld: choice.recoveryHeld,
-        ...(row === undefined && choice.reason !== undefined && !choice.recoveryHeld
-          ? { joinReason: choice.reason }
+        ...(!choice.join.selectable
+          ? {
+              joinReason: choice.join.reason,
+              joinCode: choice.join.code,
+              joinCategory: choice.join.category,
+            }
           : {}),
         currency: choice.currency,
         ...(row?.code === undefined ? {} : { code: row.code }),
@@ -552,6 +558,7 @@ function InstallStatusPlan({
     );
   };
   const summaries = new Map(choices.map((choice) => [choice.environmentId, summaryFor(choice)]));
+  const waitingOnLaptopDetail = messages(WAITING_ON_LAPTOP_DETAIL);
   const perform = async (key: string, work: () => Promise<void>) => {
     if (pending.has(key)) return;
     if (binding === undefined || installPlanServices() !== binding) {
@@ -580,6 +587,7 @@ function InstallStatusPlan({
     planId: plan.planId,
     archived: view.archived,
     expectedRevision: plan.revision,
+    ...(view.archived ? {} : { shown: plan }),
   };
   const targetFor = (environmentId: EnvironmentId | "laptop"): PanelActionTarget => {
     const laptop = environmentId === "laptop";
@@ -653,12 +661,13 @@ function InstallStatusPlan({
   };
   const validateOptionsEdit = async (
     connection: InstallPlanBinding,
-    revision: number,
+    shown: JonesInstallPlan,
     changingLaptop: boolean,
   ) => {
-    const { state } = await readWritableTarget(connection, {
+    const { state, plan: latest } = await readWritableTarget(connection, {
       ...planTarget,
-      expectedRevision: revision,
+      expectedRevision: shown.revision,
+      shown,
     });
     if (
       changingLaptop &&
@@ -667,6 +676,7 @@ function InstallStatusPlan({
         state.laptop.activeGeneration !== native.laptop.activeGeneration)
     )
       throw new Error("Laptop install options changed. Refresh Install status.");
+    return latest.revision;
   };
   const saveInstallOptions = (
     key: string,
@@ -702,26 +712,27 @@ function InstallStatusPlan({
         });
         return;
       }
-      await validateOptionsEdit(binding, plan.revision, laptop !== undefined);
-      const result = await requestInstallPlan(
-        {
-          type: "edit",
-          planId: plan.planId,
-          expectedRevision: plan.revision,
-          select: [],
-          deselect: [],
-          ...(targets.length === 0
-            ? {}
-            : {
-                autoInstall: targets.map((environmentId) => ({
-                  environmentId,
-                  autoInstall: enabled,
-                })),
-              }),
-          ...(laptop === undefined ? {} : { laptop }),
-        },
-        binding,
-      );
+      const { result } = await requestLatestPlan(async () => ({
+        result: await requestInstallPlan(
+          {
+            type: "edit",
+            planId: plan.planId,
+            expectedRevision: await validateOptionsEdit(binding, plan, laptop !== undefined),
+            select: [],
+            deselect: [],
+            ...(targets.length === 0
+              ? {}
+              : {
+                  autoInstall: targets.map((environmentId) => ({
+                    environmentId,
+                    autoInstall: enabled,
+                  })),
+                }),
+            ...(laptop === undefined ? {} : { laptop }),
+          },
+          binding,
+        ),
+      }));
       const issue = nativePlanIssue(result);
       if (issue !== undefined) throw new Error(issue);
     });
@@ -748,7 +759,6 @@ function InstallStatusPlan({
         });
       } else {
         if (binding === undefined) throw new Error("Install status is not connected.");
-        await validateOptionsEdit(binding, draft!.revision, laptop !== undefined);
         const autoInstallUpdates = supportsAutoInstall
           ? choices.flatMap((c) => {
               if (!canConfigureAutoInstall(c, selected.has(c.environmentId))) return [];
@@ -759,22 +769,28 @@ function InstallStatusPlan({
                 : [];
             })
           : [];
-        const result = await requestInstallPlan(
-          {
-            type: "edit",
-            planId: plan.planId,
-            expectedRevision: draft!.revision,
-            select,
-            deselect: plan.devices
-              .filter((d) => d.membership === "selected" && !selected.has(d.environmentId))
-              .map((d) => d.environmentId),
-            ...(laptop === undefined || (automaticReview && laptop.autoInstall === true)
-              ? {}
-              : { laptop }),
-            ...(autoInstallUpdates.length === 0 ? {} : { autoInstall: autoInstallUpdates }),
-          },
-          binding,
-        );
+        const { result } = await requestLatestPlan(async () => ({
+          result: await requestInstallPlan(
+            {
+              type: "edit",
+              planId: plan.planId,
+              expectedRevision: await validateOptionsEdit(
+                binding,
+                draft!.shown,
+                laptop !== undefined,
+              ),
+              select,
+              deselect: plan.devices
+                .filter((d) => d.membership === "selected" && !selected.has(d.environmentId))
+                .map((d) => d.environmentId),
+              ...(laptop === undefined || (automaticReview && laptop.autoInstall === true)
+                ? {}
+                : { laptop }),
+              ...(autoInstallUpdates.length === 0 ? {} : { autoInstall: autoInstallUpdates }),
+            },
+            binding,
+          ),
+        }));
         const issue = nativePlanIssue(result);
         if (issue !== undefined) throw new Error(issue);
         const locked = result.applied?.filter((d) => d.result === "locked-started") ?? [];
@@ -1058,6 +1074,14 @@ function InstallStatusPlan({
             observation: choice.device,
             heardAt: choice.heardAt,
             lastObservedAt: choice.device?.lastObservedAt,
+            lastJoinBlock: choice.lastJoinBlock,
+            ...(!choice.join.selectable
+              ? {
+                  joinCode: choice.join.code,
+                  joinCategory: choice.join.category,
+                  joinReason: choice.join.reason,
+                }
+              : {}),
             selectedAttempt:
               view.archived && focusedDevice === choice.environmentId
                 ? recovery.operation
@@ -1086,22 +1110,27 @@ function InstallStatusPlan({
         ))
       )
         return;
-      await readWritableTarget(binding, planTarget);
-      const result = await requestInstallPlan(
-        {
-          type: "cancel-plan",
-          planId: plan.planId,
-          expectedRevision: plan.revision,
-        },
-        binding,
-      ).catch(() => undefined);
+      let cancelledRevision = plan.revision;
+      const { result } = await requestLatestPlan(async () => {
+        cancelledRevision = (await readWritableTarget(binding, planTarget)).plan.revision;
+        return {
+          result: await requestInstallPlan(
+            {
+              type: "cancel-plan",
+              planId: plan.planId,
+              expectedRevision: cancelledRevision,
+            },
+            binding,
+          ).catch(() => undefined),
+        };
+      });
       await confirmClosedPlan(
         binding,
         plan.planId,
         (closed) =>
           closed.cancelled === true &&
           (closed.cancelledFromRevision === undefined ||
-            closed.cancelledFromRevision === plan.revision),
+            closed.cancelledFromRevision === cancelledRevision),
         result,
       );
       if (store.historySelection() === selection) {
@@ -1137,7 +1166,7 @@ function InstallStatusPlan({
     setLimitDraft(undefined);
     setDraft({
       planId: plan.planId,
-      revision: plan.revision,
+      shown: plan,
       selected: new Set(selected),
       autoInstall: new Set(
         plan.devices
@@ -1314,7 +1343,15 @@ function InstallStatusPlan({
         ) : null}
         {canAutoInstallLaptop ? (
           <UnavailableAction label={gt`Auto-install Laptop`} reason={laptopBusyReason}>
-            <label className="flex cursor-pointer items-center gap-1.5 text-foreground">
+            <label
+              className={cn(
+                "flex cursor-pointer items-center gap-1.5",
+                // On All it lines up with the other devices' compact auto-install checkboxes.
+                overview
+                  ? "w-fit pl-6 text-2xs text-muted-foreground hover:text-foreground"
+                  : "text-foreground",
+              )}
+            >
               <Checkbox
                 aria-label={gt`Auto-install Laptop`}
                 checked={laptopAuto}
@@ -1322,7 +1359,8 @@ function InstallStatusPlan({
                 onCheckedChange={(checked) => updateLaptop({ autoInstall: checked === true })}
               />
               <span>
-                <T>Auto-install on Laptop when downloaded</T>
+                {/* The overview row already names Laptop; its own details spell out when. */}
+                {overview ? <T>Auto-install</T> : <T>Auto-install on Laptop when downloaded</T>}
               </span>
             </label>
           </UnavailableAction>
@@ -1385,12 +1423,6 @@ function InstallStatusPlan({
               </label>
             </UnavailableAction>
           )
-        ) : null}
-        {canChangeMigration ? (
-          <p>
-            <T>Installing restarts Jones Code and can interrupt active work.</T>
-            {laptopAuto ? <T> Laptop may make a full backup copy first.</T> : null}
-          </p>
         ) : null}
       </div>
     ) : null;
@@ -2099,6 +2131,7 @@ function InstallStatusPlan({
               const shownSummary: StatusSummary = focusedAttempt
                 ? { tone: "warning", headline: gt`Needs review`, detail: gt`Recovery pending` }
                 : rowSummary;
+              const { lastJoinBlock } = choice;
               const deviceDetails: TechnicalDetail[] = [
                 { label: gt`Device`, value: choice.fullLabel },
                 { label: gt`Environment ID`, value: environmentId },
@@ -2137,6 +2170,18 @@ function InstallStatusPlan({
                       {
                         label: gt`Last heard`,
                         value: formatHeard(choice.heardAt, gt),
+                        copy: false,
+                      },
+                    ]),
+                ...(lastJoinBlock === undefined
+                  ? []
+                  : [
+                      {
+                        label: gt`Last join check`,
+                        value:
+                          lastJoinBlock.clearedAt === undefined
+                            ? gt`${{ code: lastJoinBlock.code }} · Active since ${{ time: joinCheckTime.format(new Date(lastJoinBlock.firstSeenAt)) }}`
+                            : gt`${{ code: lastJoinBlock.code }} · Cleared at ${{ time: joinCheckTime.format(new Date(lastJoinBlock.clearedAt)) }}`,
                         copy: false,
                       },
                     ]),
@@ -2778,7 +2823,13 @@ function InstallStatusPlan({
                           <ChevronRightIcon className="size-3 shrink-0 text-muted-foreground" />
                         </span>
                         <RowDetail
-                          text={shownSummary.detail}
+                          text={
+                            // The "Waiting on Laptop" badge already says this; the tooltip and
+                            // the device's details keep the full line.
+                            shownSummary.detail === waitingOnLaptopDetail
+                              ? undefined
+                              : shownSummary.detail
+                          }
                           headline={shownSummary.headline}
                           timer={focusedAttempt ? undefined : timer}
                         />
@@ -2823,7 +2874,7 @@ function InstallStatusPlan({
                       label={gt`Auto-install ${{ label }}`}
                       reason={laptopBusyReason}
                     >
-                      <label className="flex cursor-pointer items-center gap-1.5 px-2 pb-1.5 pl-8 text-2xs text-muted-foreground hover:text-foreground">
+                      <label className="flex w-fit cursor-pointer items-center gap-1.5 px-2 pb-1.5 pl-8 text-2xs text-muted-foreground hover:text-foreground">
                         <Checkbox
                           aria-label={gt`Auto-install ${{ label }}`}
                           checked={autoInstallChecked}
@@ -2831,7 +2882,7 @@ function InstallStatusPlan({
                           onCheckedChange={(checked) => setAutoInstall(checked === true)}
                         />
                         <span>
-                          <T>Auto-install when downloaded</T>
+                          <T>Auto-install</T>
                         </span>
                       </label>
                     </UnavailableAction>
@@ -3165,6 +3216,14 @@ const heardTime = new Intl.DateTimeFormat("en-US", {
   hour: "numeric",
   minute: "2-digit",
   second: "2-digit",
+});
+const joinCheckTime = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+  timeZoneName: "short",
 });
 
 function formatHeard(at: number, gt: ReturnType<typeof useGT>) {

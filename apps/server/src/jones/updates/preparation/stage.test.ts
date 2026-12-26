@@ -541,6 +541,38 @@ registerHooks({ load(url, context, nextLoad) {
     expect(await listing(preparationJobsDirectory(fixture.base))).toEqual([]);
   });
 
+  it("stages a healthy candidate whose cold start takes a minute", async (context) => {
+    const fixture = await home(context);
+    const actions = await actionsFixture(fixture);
+    const loader = NodePath.join(fixture.tools, "cold-start-loader.mjs");
+    // A child-only loader: in this worker a limit of a minute or less has already run out.
+    const clock =
+      "const setTimeout = (run, ms) => ms <= 60_000 ? void run() : globalThis.setTimeout(run, ms);\n";
+    await NodeFSP.writeFile(
+      loader,
+      `import { registerHooks } from "node:module";
+registerHooks({ load(url, context, nextLoad) {
+  const result = nextLoad(url, context);
+  return url === ${JSON.stringify(new URL("./stageArtifact.ts", import.meta.url).href)}
+    ? { ...result, source: ${JSON.stringify(clock)} + result.source }
+    : result;
+}});\n`,
+    );
+    const supervisor = trackSupervisor(fixture, {
+      baseDir: fixture.base,
+      cacheRoot: fixture.cacheRoot,
+      command: {
+        file: sourceWorkerCommand.file,
+        args: ["--import", loader, ...sourceWorkerCommand.args],
+      },
+      env: { ...actions.env, XDG_CACHE_HOME: NodePath.join(fixture.root, "compile-cache") },
+    });
+    await expect(supervisor.run(stageJob(fixture, actions))).resolves.toMatchObject({
+      kind: "stage",
+      staged: { receipt: { version: VERSION } },
+    });
+  });
+
   it("refuses a candidate whose packaged preparation worker cannot start and stages nothing", async (context) => {
     const fixture = await home(context);
     const actions = await actionsFixture(fixture, { worker: false });

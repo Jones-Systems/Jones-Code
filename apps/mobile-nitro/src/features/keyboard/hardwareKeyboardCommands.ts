@@ -13,7 +13,6 @@ export {
   getRegisteredHardwareKeyboardCommands,
   nextEnvironmentId,
   subscribeToHardwareKeyboardCommandRegistrations,
-  threadJumpIndex,
   type CommandHandler,
   type HardwareKeyboardCommand,
 } from "./hardwareKeyboardCommands.logic.ts";

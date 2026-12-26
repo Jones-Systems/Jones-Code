@@ -56,6 +56,7 @@ test("the labelled selector preserves every old root and covers the exercised pr
     "apps/web/src/components/chat/Composer.tsx",
     "apps/web/src/composerDraftStore.ts",
     "apps/web/src/composerDraftStore.test.ts",
+    ".github/actions/jones-setup-vp/action.yml",
     "scripts/jones/ci/native-workflow-paths.cjs",
     "scripts/jones/ci/native-workflow-evidence.mjs",
     "scripts/jones/ci/native-workflow-paths.node-test.cjs",

@@ -4,22 +4,24 @@ import {
   type LiveSubscriptionState,
 } from "@t3tools/client-runtime/jones/live-subscription";
 import {
+  applyOptimisticThreadChecklistStatuses,
+  createChecklistRowPresses,
   createThreadChecklistAtoms,
   groupThreadChecklistItems,
   nextToggledChecklistStatus,
+  supportsMultipleThreadChecklists,
   supportsThreadChecklists,
 } from "@t3tools/client-runtime/jones/thread-checklist";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
   summarizeThreadChecklist,
-  type EnvironmentId,
   type ThreadChecklist,
   type ThreadChecklistItem,
-  type ThreadId,
-} from "@t3tools/contracts";
+  type ThreadChecklistItemStatus,
+} from "@t3tools/contracts/jones/threadChecklist";
 import * as Option from "effect/Option";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, TextInput, View } from "react-native";
@@ -36,14 +38,26 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 const threadChecklistAtoms = createThreadChecklistAtoms(connectionAtomRuntime);
-const INACTIVE_ATOM = Atom.make<LiveSubscriptionState<ThreadChecklist | null, unknown> | null>(
-  null,
-);
+const INACTIVE_ATOM = Atom.make<LiveSubscriptionState<
+  ReadonlyArray<ThreadChecklist>,
+  unknown
+> | null>(null);
+const NO_CHECKLISTS: ReadonlyArray<ThreadChecklist> = [];
+
+const TOUCH_HIT_SLOP = 12;
+
+interface OptimisticStatusEntry {
+  readonly status: ThreadChecklistItemStatus;
+  readonly baseUpdatedAt: string;
+}
 
 function ThreadChecklistSheet(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
-  readonly checklist: ThreadChecklist;
+  /** Sent with writes when the server keeps several checklists per thread. */
+  readonly targetChecklistId: string | null;
+  readonly checklist: ThreadChecklist | null;
+  readonly reconnecting: boolean;
   readonly canEdit: boolean;
   readonly onClose: () => void;
 }) {
@@ -53,57 +67,107 @@ function ThreadChecklistSheet(props: {
   const removeItem = useAtomCommand(threadChecklistAtoms.removeItem, { reportFailure: false });
   const [draftText, setDraftText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [optimisticStatuses, setOptimisticStatuses] = useState<
+    Readonly<Record<string, OptimisticStatusEntry>>
+  >({});
+  const [rowPresses] = useState(() => createChecklistRowPresses());
 
-  const summary = summarizeThreadChecklist(props.checklist);
-  const groups = groupThreadChecklistItems(props.checklist.items);
+  const rawItems = props.checklist?.items ?? [];
+  const overrides = new Map<string, ThreadChecklistItemStatus>();
+  for (const item of rawItems) {
+    const pending = optimisticStatuses[item.id];
+    if (pending !== undefined && pending.baseUpdatedAt === item.updatedAt) {
+      overrides.set(item.id, pending.status);
+    }
+  }
+  // Checked items drop to the bottom of their section right away, as the server will order them.
+  const items = applyOptimisticThreadChecklistStatuses(rawItems, overrides);
+  const target = props.targetChecklistId === null ? {} : { checklistId: props.targetChecklistId };
+  const summary = summarizeThreadChecklist({ items });
+  const groups = groupThreadChecklistItems(items);
+  const title = props.checklist?.title ?? gt`Checklist`;
 
   const handleToggle = (item: ThreadChecklistItem) => {
-    if (!props.canEdit) return;
+    if (!props.canEdit || !rowPresses.accept()) return;
+    setErrorMessage(null);
+    const nextStatus = nextToggledChecklistStatus(item.status);
+    setOptimisticStatuses((previous) => ({
+      ...previous,
+      [item.id]: { status: nextStatus, baseUpdatedAt: item.updatedAt },
+    }));
     void updateItem({
       environmentId: props.environmentId,
       input: {
         threadId: props.threadId,
+        ...target,
         itemId: item.id,
-        status: nextToggledChecklistStatus(item.status),
+        status: nextStatus,
       },
+    }).then((result) => {
+      if (result._tag === "Failure") {
+        setOptimisticStatuses((previous) => {
+          const next = { ...previous };
+          delete next[item.id];
+          return next;
+        });
+        setErrorMessage(gt`Could not update checklist item.`);
+      }
     });
   };
 
   const handleAdd = () => {
     const trimmed = draftText.trim();
     if (!trimmed || !props.canEdit || submitting) return;
+    setErrorMessage(null);
     setSubmitting(true);
     void addItem({
       environmentId: props.environmentId,
       input: {
         threadId: props.threadId,
+        ...target,
         text: trimmed,
       },
     }).then((result) => {
       setSubmitting(false);
       if (result._tag === "Success") {
-        setDraftText("");
+        // Keep what was typed for the next item while this one was being added.
+        setDraftText((current) => (current === draftText ? "" : current));
+      } else {
+        setErrorMessage(gt`Could not add checklist item.`);
       }
     });
   };
 
   const handleRemove = (itemId: string) => {
-    if (!props.canEdit) return;
+    if (!props.canEdit || !rowPresses.accept()) return;
+    setErrorMessage(null);
     void removeItem({
       environmentId: props.environmentId,
       input: {
         threadId: props.threadId,
+        ...target,
         itemId,
       },
+    }).then((result) => {
+      rowPresses.rowsMoved();
+      if (result._tag === "Failure") {
+        setErrorMessage(gt`Could not remove checklist item.`);
+      }
     });
   };
 
   return (
     <Sheet
-      title={`${props.checklist.title} · ${summary.done}/${summary.total}`}
+      title={summary.total > 0 ? `${title} · ${summary.done}/${summary.total}` : title}
       onClose={props.onClose}
     >
       <SheetScrollView
+        automaticallyAdjustKeyboardInsets
+        // iOS reports each touch in a sheet twice. With "handled" the second one closes the keyboard
+        // and takes the press from Add; see SheetFormScrollView.
+        keyboardShouldPersistTaps={Platform.OS === "ios" ? "always" : "handled"}
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
         contentContainerStyle={{
           paddingHorizontal: 20,
           paddingTop: 12,
@@ -111,85 +175,113 @@ function ThreadChecklistSheet(props: {
           gap: 16,
         }}
       >
-        {groups.map((group) => (
-          <ListSection
-            key={group.key}
-            title={
-              group.section !== null
-                ? `${group.section} (${group.doneCount}/${group.items.length})`
-                : undefined
-            }
-          >
-            {group.items.map((item) => {
-              const isDone = item.status === "done";
-              return (
-                <View key={item.id} className="flex-row items-start gap-3 px-4 py-3">
-                  <Pressable
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: isDone, disabled: !props.canEdit }}
-                    accessibilityLabel={item.text}
-                    disabled={!props.canEdit}
-                    onPress={() => handleToggle(item)}
-                    className="mt-0.5"
-                  >
-                    <SymbolView
-                      name={isDone ? "checkmark.circle.fill" : "circle"}
-                      size={20}
-                      tintColorClassName={
-                        isDone
-                          ? "accent-success-foreground"
-                          : item.status === "blocked"
-                            ? "accent-danger-foreground"
-                            : item.status === "waiting"
-                              ? "accent-warning-foreground"
-                              : "accent-foreground-muted"
-                      }
-                    />
-                  </Pressable>
-                  <View className="min-w-0 flex-1 gap-0.5">
-                    <Text
-                      textRole="body"
-                      className={cn(
-                        isDone ? "text-foreground-muted line-through" : "text-foreground",
-                      )}
-                    >
-                      {item.text}
-                    </Text>
-                    {item.status === "waiting" || item.status === "blocked" ? (
-                      <Text
-                        className={cn(
-                          "text-xs font-medium",
-                          item.status === "blocked"
-                            ? "text-danger-foreground"
-                            : "text-warning-foreground",
-                        )}
+        {props.reconnecting ? (
+          <View className="rounded-lg bg-subtle px-3 py-2">
+            <Text className="text-xs text-foreground-muted">
+              <T>Reconnecting… Showing last synced checklist.</T>
+            </Text>
+          </View>
+        ) : null}
+
+        {errorMessage ? (
+          <View className="rounded-lg bg-danger-subtle px-3 py-2">
+            <Text className="text-xs text-danger-foreground">{errorMessage}</Text>
+          </View>
+        ) : null}
+
+        {groups.length === 0 ? (
+          <View className="items-center py-6">
+            <Text className="text-sm text-foreground-muted">
+              <T>No checklist items yet.</T>
+            </Text>
+          </View>
+        ) : (
+          groups.map((group) => {
+            const showHeader = group.section !== null || groups.length > 1;
+            const sectionLabel = group.section ?? gt`General`;
+            return (
+              <ListSection
+                key={group.key}
+                title={
+                  showHeader
+                    ? `${sectionLabel} (${group.doneCount}/${group.items.length})`
+                    : undefined
+                }
+              >
+                {group.items.map((item) => {
+                  const isDone = item.status === "done";
+                  return (
+                    <View key={item.id} className="flex-row items-start gap-3 px-4 py-3">
+                      <Pressable
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: isDone, disabled: !props.canEdit }}
+                        accessibilityLabel={item.text}
+                        disabled={!props.canEdit}
+                        hitSlop={TOUCH_HIT_SLOP}
+                        onPress={() => handleToggle(item)}
+                        className="mt-0.5"
                       >
-                        {item.status === "blocked" ? gt`Blocked` : gt`Waiting`}
-                        {item.note ? ` · ${item.note}` : ""}
-                      </Text>
-                    ) : item.note ? (
-                      <Text className="text-xs text-foreground-muted">{item.note}</Text>
-                    ) : null}
-                  </View>
-                  {props.canEdit ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={gt`Remove item`}
-                      onPress={() => handleRemove(item.id)}
-                      className="p-1"
-                    >
-                      <SymbolView
-                        name="trash"
-                        size={14}
-                        tintColorClassName="accent-foreground-muted"
-                      />
-                    </Pressable>
-                  ) : null}
-                </View>
-              );
-            })}
-          </ListSection>
-        ))}
+                        <SymbolView
+                          name={isDone ? "checkmark.circle.fill" : "circle"}
+                          size={20}
+                          tintColorClassName={
+                            isDone
+                              ? "accent-icon-muted"
+                              : item.status === "blocked"
+                                ? "accent-danger-foreground"
+                                : item.status === "waiting"
+                                  ? "accent-warning-foreground"
+                                  : "accent-foreground-muted"
+                          }
+                        />
+                      </Pressable>
+                      <View className="min-w-0 flex-1 gap-0.5">
+                        <Text
+                          textRole="body"
+                          className={cn(
+                            isDone ? "text-foreground-muted line-through" : "text-foreground",
+                          )}
+                        >
+                          {item.text}
+                        </Text>
+                        {item.status === "waiting" || item.status === "blocked" ? (
+                          <Text
+                            className={cn(
+                              "text-xs font-medium",
+                              item.status === "blocked"
+                                ? "text-danger-foreground"
+                                : "text-warning-foreground",
+                            )}
+                          >
+                            {item.status === "blocked" ? gt`Blocked` : gt`Waiting`}
+                            {item.note ? ` · ${item.note}` : ""}
+                          </Text>
+                        ) : item.note ? (
+                          <Text className="text-xs text-foreground-muted">{item.note}</Text>
+                        ) : null}
+                      </View>
+                      {props.canEdit ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={gt`Remove item`}
+                          hitSlop={TOUCH_HIT_SLOP}
+                          onPress={() => handleRemove(item.id)}
+                          className="p-1"
+                        >
+                          <SymbolView
+                            name="trash"
+                            size={14}
+                            tintColorClassName="accent-foreground-muted"
+                          />
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </ListSection>
+            );
+          })
+        )}
 
         {props.canEdit ? (
           <ListSection title={gt`Add item`}>
@@ -226,70 +318,107 @@ export function ThreadChecklistRow(props: {
   readonly threadId: ThreadId;
 }) {
   const gt = useGT();
-  const [sheetOpen, setSheetOpen] = useState(false);
+  // Checklist whose sheet is open; "" opens the primary checklist.
+  const [openChecklistId, setOpenChecklistId] = useState<string | null>(null);
   const { environments } = useEnvironments();
   const environment = environments.find((entry) => entry.environmentId === props.environmentId);
   const canRead = useEnvironmentScope(props.environmentId, AuthOrchestrationReadScope);
   const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const supported = supportsThreadChecklists(environment?.serverConfig?.environment);
-  const active = environment?.connection.phase === "connected" && canRead && supported;
+  const multipleSupported = supportsMultipleThreadChecklists(
+    environment?.serverConfig?.environment,
+  );
+  const connected = environment?.connection.phase === "connected";
+  const subscribed = canRead && supported;
 
+  // Keep subscription mounted across transient disconnects so the pill and open sheet stay stable.
   const state = useAtomValue(
-    active
+    subscribed
       ? threadChecklistAtoms.subscription({
           environmentId: props.environmentId,
           input: { threadId: props.threadId },
         })
       : INACTIVE_ATOM,
   );
-  const checklist =
-    state === null ? null : Option.getOrElse(latestLiveSubscriptionValue(state), () => null);
-  const summary = summarizeThreadChecklist(checklist);
+  const loaded = state === null ? Option.none() : latestLiveSubscriptionValue(state);
+  const checklists = Option.getOrElse(loaded, () => NO_CHECKLISTS);
+  // Deleted elsewhere: an item added in its sheet would go to another checklist.
+  if (
+    openChecklistId &&
+    Option.isSome(loaded) &&
+    !checklists.some((entry) => entry.checklistId === openChecklistId)
+  ) {
+    setOpenChecklistId(null);
+  }
 
-  if (!active || checklist === null || summary.total === 0) return null;
+  if (!subscribed) return null;
 
-  const allDone = summary.done === summary.total;
-  const hasAttention = summary.blocked > 0 || summary.waiting > 0;
+  const withItems = checklists.filter((entry) => entry.items.length > 0);
+  const sheetOpen = openChecklistId !== null;
+  if (withItems.length === 0 && !sheetOpen) return null;
+
+  const openChecklist =
+    openChecklistId === null
+      ? null
+      : (checklists.find((entry) => entry.checklistId === openChecklistId) ??
+        (openChecklistId === "" ? (checklists[0] ?? null) : null));
+  const reconnecting = !connected;
 
   return (
     <>
-      <View
-        className={cn(
-          "flex-row items-center gap-2 px-4 py-2",
-          Platform.OS === "android" ? "bg-thread-canvas" : "bg-screen",
-        )}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={gt`Open checklist, ${{ done: summary.done }} of ${{ total: summary.total }} completed`}
-          onPress={() => setSheetOpen(true)}
-          className="flex-row items-center gap-1.5 rounded-full bg-subtle px-2.5 py-1"
+      {withItems.length > 0 ? (
+        <View
+          className={cn(
+            "flex-row flex-wrap items-center gap-2 px-4 py-2",
+            Platform.OS === "android" ? "bg-thread-canvas" : "bg-screen",
+          )}
         >
-          <SymbolView
-            name={allDone ? "checkmark.circle.fill" : "checkmark.circle"}
-            size={12}
-            tintColorClassName={allDone ? "accent-success-foreground" : "accent-foreground-muted"}
-          />
-          <Text className="text-xs text-foreground">
-            {checklist.title} · {summary.done}/{summary.total}
-          </Text>
-          {hasAttention ? (
-            <View
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                summary.blocked > 0 ? "bg-danger-foreground" : "bg-warning-foreground",
-              )}
-            />
-          ) : null}
-        </Pressable>
-      </View>
+          {withItems.map((entry) => {
+            const summary = summarizeThreadChecklist(entry);
+            const allDone = summary.done === summary.total;
+            const hasAttention = summary.blocked > 0 || summary.waiting > 0;
+            return (
+              <Pressable
+                key={entry.checklistId}
+                accessibilityRole="button"
+                accessibilityLabel={gt`Open ${entry.title}, ${{ done: summary.done }} of ${{ total: summary.total }} completed`}
+                onPress={() => setOpenChecklistId(entry.checklistId)}
+                className="flex-row items-center gap-1.5 rounded-full bg-subtle px-2.5 py-1"
+              >
+                <SymbolView
+                  name={allDone ? "checkmark.circle.fill" : "checkmark.circle"}
+                  size={12}
+                  tintColorClassName={
+                    allDone ? "accent-success-foreground" : "accent-foreground-muted"
+                  }
+                />
+                <Text className="text-xs text-foreground">
+                  {entry.title} · {summary.done}/{summary.total}
+                </Text>
+                {hasAttention ? (
+                  <View
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      summary.blocked > 0 ? "bg-danger-foreground" : "bg-warning-foreground",
+                    )}
+                  />
+                ) : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      ) : null}
       {sheetOpen ? (
         <ThreadChecklistSheet
           environmentId={props.environmentId}
           threadId={props.threadId}
-          checklist={checklist}
-          canEdit={canOperate}
-          onClose={() => setSheetOpen(false)}
+          targetChecklistId={
+            multipleSupported && openChecklist !== null ? openChecklist.checklistId : null
+          }
+          checklist={openChecklist}
+          reconnecting={reconnecting}
+          canEdit={connected && canOperate}
+          onClose={() => setOpenChecklistId(null)}
         />
       ) : null}
     </>

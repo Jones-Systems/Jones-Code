@@ -1,6 +1,8 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { GuardHoldListInput } from "@t3tools/contracts/jones/attentionInbox";
 import {
   DESTRUCTIVE_GUARD_DEFAULT_TTL_SECONDS,
-  type ChatAttachment,
   DestructiveGuardHoldError,
   DestructiveGuardHoldId,
   type DestructiveGuardHold,
@@ -9,9 +11,7 @@ import {
   type DestructiveGuardHoldStatus,
   type DestructiveGuardProposal,
   type DestructiveGuardProposalReceipt,
-  type GuardHoldListInput,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -22,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -75,8 +76,8 @@ export class GuardHoldService extends Context.Service<
     ) => Effect.Effect<DestructiveGuardHold, DestructiveGuardHoldError>;
     /** Ends pending holds past their time and retries unsent results. Returns the holds it ended. */
     readonly sweep: Effect.Effect<ReadonlyArray<string>, DestructiveGuardHoldError>;
-    /** Fires after any change to a hold. */
-    readonly changes: Stream.Stream<void>;
+    /** Fires after any change to a hold from the moment this returns, so a later read misses none. */
+    readonly subscribeChanges: Effect.Effect<Stream.Stream<void>, never, Scope.Scope>;
   }
 >()("t3/jones/destructiveGuardHold/GuardHoldService") {}
 
@@ -351,7 +352,7 @@ const make = Effect.fn("GuardHoldService.make")(function* (
     list,
     resolve,
     sweep,
-    changes: Stream.fromPubSub(changes),
+    subscribeChanges: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
   });
   return { service, sweepInterval: options.sweepInterval ?? SWEEP_INTERVAL };
 });
@@ -368,7 +369,8 @@ export const layer = Layer.effect(
     const { service, sweepInterval } = yield* make();
     yield* bootWorkerStarted("destructive-guard-sweep");
     yield* service.sweep.pipe(
-      Effect.catch((error) => Effect.logWarning("destructive guard sweep failed", { error })),
+      // Any cause: an interrupt inherited from a delivery must not end the sweep.
+      Effect.catchCause((cause) => Effect.logWarning("destructive guard sweep failed", { cause })),
       Effect.repeat(Schedule.spaced(sweepInterval)),
       Effect.forkScoped,
     );

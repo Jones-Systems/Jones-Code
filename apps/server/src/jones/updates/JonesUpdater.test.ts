@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, JonesUpdateState } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
 import type {
   JonesActionsCandidate,

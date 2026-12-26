@@ -1,12 +1,10 @@
-import {
-  CommandId,
-  type OrchestrationV2ProviderFailure,
-  type OrchestrationV2Run,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2TurnItem,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ProviderFailure,
+  OrchestrationV2Run,
+  OrchestrationV2StoredEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -42,6 +40,8 @@ interface Hold {
   readonly ownerAttempt?: OrchestrationV2Run["activeAttemptId"];
   readonly failureSequence?: number | undefined;
   readonly preparationInterrupt?: string;
+  /** Sent while a worktree setup that no one stopped still needed Retry. */
+  readonly behindPreparation?: OrchestrationV2Run["status"];
 }
 interface Trace {
   run: OrchestrationV2Run;
@@ -128,6 +128,22 @@ export function classifyAutomaticQueueHolds(input: {
     if (trace === undefined) {
       const blockers = [...traces.values()].filter((candidate) => active(candidate.run));
       const receipt = stored.commandId === null ? undefined : receipts.get(stored.commandId);
+      const lastExecuted = [...traces.values()]
+        .filter((candidate) => candidate.executed !== undefined)
+        .sort((left, right) => right.executed! - left.executed!)[0];
+      const behindPreparation =
+        run.status === "queued" &&
+        run.queueHeld === true &&
+        receipt?.command_type === "message.dispatch" &&
+        receipt.result_sequence >= sequence &&
+        blockers.length === 0 &&
+        lastExecuted !== undefined &&
+        (lastExecuted.run.status === "interrupted" || lastExecuted.run.status === "failed") &&
+        lastExecuted.run.startedAt === null &&
+        lastExecuted.run.workspacePreparation?.type === "worktree" &&
+        !stopped.has(lastExecuted.run.id)
+          ? lastExecuted
+          : undefined;
       trace = {
         run,
         birth: sequence,
@@ -146,7 +162,20 @@ export function classifyAutomaticQueueHolds(input: {
           ),
         ...(blockers.length === 1 ? { blocker: blockers[0]!.run.id } : {}),
         ...(active(run) ? { executed: sequence } : {}),
-        ...(run.queueHeld === true ? { hold: { sequence } } : {}),
+        ...(run.queueHeld === true
+          ? {
+              hold:
+                behindPreparation === undefined
+                  ? { sequence }
+                  : {
+                      sequence,
+                      ownerId: behindPreparation.run.id,
+                      ownerAttempt: behindPreparation.run.activeAttemptId,
+                      failureSequence: behindPreparation.failure,
+                      behindPreparation: behindPreparation.run.status,
+                    },
+            }
+          : {}),
       };
       traces.set(run.id, trace);
     } else {
@@ -263,7 +292,9 @@ export function classifyAutomaticQueueHolds(input: {
     if (
       trace === undefined ||
       hold?.ownerId === undefined ||
-      (hold.failureSequence === undefined && hold.preparationInterrupt === undefined) ||
+      (hold.failureSequence === undefined &&
+        hold.preparationInterrupt === undefined &&
+        hold.behindPreparation === undefined) ||
       !sameIdentity(trace.run, current) ||
       trace.run.status !== "queued" ||
       trace.run.queueHeld !== true ||
@@ -297,13 +328,15 @@ export function classifyAutomaticQueueHolds(input: {
       if (
         recovery.current.id !== hold.ownerId ||
         recovery.current.status !==
-          (hold.preparationInterrupt === undefined ? "failed" : "interrupted") ||
+          (hold.behindPreparation ??
+            (hold.preparationInterrupt === undefined ? "failed" : "interrupted")) ||
         recovery.current.workspacePreparation === undefined ||
         recovery.current.activeAttemptId !== hold.ownerAttempt
       )
         continue;
     } else if (
       hold.preparationInterrupt !== undefined ||
+      hold.behindPreparation !== undefined ||
       recovered.executed === undefined ||
       recovered.executed <= hold.sequence ||
       recovery.stored.sequence <= hold.sequence
@@ -327,6 +360,8 @@ export const readAutomaticQueueHolds = Effect.fn("QueueHoldProvenance.read")(fun
   },
 ) {
   if (input.candidates.length === 0) return new Set<RunId>();
+  // Only the turn items the classifier reads count towards the bound: ordinary tool output
+  // would fill it in a busy thread and leave its proven holds unreleased.
   const rows = yield* sql<{
     sequence: number;
     event_id: string;
@@ -339,6 +374,9 @@ export const readAutomaticQueueHolds = Effect.fn("QueueHoldProvenance.read")(fun
      FROM orchestration_events
      WHERE aggregate_kind = 'thread' AND stream_id = ${input.threadId} AND application_event_version = 2
        AND event_type IN ('thread.created', 'run.created', 'run.updated', 'turn-item.updated')
+       AND (event_type <> 'turn-item.updated'
+         OR json_extract(payload_json, '$.type') IN ('error', 'run_interrupt_request')
+         OR json_extract(payload_json, '$.input') = ${WORKSPACE_PREPARATION_INPUT})
      ORDER BY sequence DESC LIMIT ${MAX_EVENTS + 1}`;
   if (
     rows.length > MAX_EVENTS ||

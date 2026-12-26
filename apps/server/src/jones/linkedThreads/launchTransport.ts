@@ -1,8 +1,8 @@
-import type { OrchestratorMcpFailure } from "@t3tools/contracts";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type { Tool } from "effect/ai";
+import type * as Tool from "effect/ai/Tool";
 import type { ThreadStartGate } from "../../mcp/McpToolAccess.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import { launchThread } from "../../mcp/toolkits/project/handlers.ts";

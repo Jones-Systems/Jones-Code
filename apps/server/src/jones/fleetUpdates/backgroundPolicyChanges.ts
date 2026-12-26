@@ -1,4 +1,4 @@
-import type { BackgroundPolicySnapshot } from "@t3tools/contracts";
+import type { BackgroundPolicySnapshot } from "@t3tools/contracts/background";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Semaphore from "effect/Semaphore";

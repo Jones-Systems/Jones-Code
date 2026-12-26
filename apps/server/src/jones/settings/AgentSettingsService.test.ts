@@ -1,11 +1,9 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import {
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  SecretProviderId,
-} from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
+import { ServerSettings } from "@t3tools/contracts/settings";
 import { expect, it } from "@effect/vitest";
 import { MOBILE_THEME_IDS } from "@t3tools/shared/themePalettes";
 import * as Effect from "effect/Effect";
@@ -14,7 +12,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { ServerSettings } from "@t3tools/contracts";
 import * as SecretStore from "../../auth/ServerSecretStore.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
@@ -73,7 +70,6 @@ it.effect("sets, reads, and resets environment defaults with wire-native values"
         enableAgentDeviceAccess: true,
         enableAgentDecisionSnapshotAccess: true,
         enableDeviceSupport: true,
-        simlockDeviceHostsEnabled: true,
         deviceHosts: [{ kind: "ssh", id: "fixture", target: "fixture.invalid", label: "Fixture" }],
         favorites: [{ provider, model: "fixture" }],
         providerModelPreferences: { [provider]: { modelOrder: ["fixture"], hiddenModels: [] } },
@@ -385,7 +381,7 @@ it.effect(
       Effect.gen(function* () {
         const agent = yield* Agent.AgentSettingsService;
         const list = yield* agent.read({});
-        expect(list.entries).toHaveLength(89);
+        expect(list.entries).toHaveLength(90);
         expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(83);
         for (const [key, access] of Object.entries(agentSettingsPolicy)) {
           if (access === "read_write") continue;

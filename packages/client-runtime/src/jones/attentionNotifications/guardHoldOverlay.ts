@@ -1,4 +1,4 @@
-import type { DestructiveGuardHold } from "@t3tools/contracts";
+import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 
 /** An immutable view of the overlay, replaced on every change so it can be a render input. */
 export interface GuardHoldOverlayState {

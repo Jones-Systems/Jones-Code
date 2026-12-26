@@ -1,19 +1,32 @@
 import * as Schema from "effect/Schema";
 import {
+  RunId,
+  ThreadId,
+  ProjectId,
+  type ProviderSessionId,
+  type ProviderThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   idleCompactionOf,
   isDelegatedAppThread,
   OrchestrationV2DomainEvent,
   type OrchestrationV2AppThread,
-  ProviderRequestKind,
   type OrchestrationV2Run,
-  RunId,
-} from "@t3tools/contracts";
+  type OrchestrationV2DomainEvent as OrchestrationV2RecordedEvent,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2SearchThreadResult,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import {
   RecordedAppThread,
   RecordedRun,
   RecordedLifecycleEvent,
 } from "../../orchestration-v2/RecordedTypes.ts";
 import * as LegacyIntegrity from "../legacyBootstrap/Integrity.ts";
+import { hasQueuedOwnerMessage } from "./QueuedOwnerMessage.ts";
 import * as LegacyMetadata from "../legacyBootstrap/RecordedMetadata.ts";
 import {
   LegacyStorageError,
@@ -43,21 +56,7 @@ import * as Stream from "effect/Stream";
 import { searchableMessageSegments, searchablePlanSegments } from "@t3tools/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
-import {
-  type OrchestrationV2DomainEvent as OrchestrationV2RecordedEvent,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ProjectedTurnItem,
-  type OrchestrationV2SearchThreadInput,
-  type OrchestrationV2SearchThreadResult,
-} from "@t3tools/contracts";
 import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
-import {
-  ThreadId,
-  ProjectId,
-  type ProviderSessionId,
-  type ProviderThreadId,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -65,6 +64,7 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import { threadHtmlRenderAttachmentIds } from "../../attachmentStore.ts";
+import { rollbackProviderInstance } from "../threadConfiguration/executionSelection.ts";
 import { threadPullRequestsOf } from "../../sourceControl/threadPullRequests.ts";
 import {
   isConversationHistoryItem,
@@ -683,6 +683,30 @@ export const makeMemoryLayer = (
                 .sort((left, right) => left.threadId.localeCompare(right.threadId));
             }),
           ),
+        listActiveThreadPage: ({ projectId, cursor, limit }) =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) => {
+              const active = [...state.projections.values()]
+                .map(({ thread }) => thread)
+                .filter(
+                  (thread) =>
+                    thread.deletedAt === null &&
+                    thread.archivedAt === null &&
+                    thread.lineage.sideChat !== true &&
+                    thread.lineage.workflowStep !== true &&
+                    (projectId === null || thread.projectId === projectId),
+                )
+                .toSorted(
+                  (a, b) =>
+                    DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt) ||
+                    b.id.localeCompare(a.id),
+                );
+              return {
+                total: active.length,
+                threads: active.slice(cursor, cursor + limit).map(({ id }) => ({ id })),
+              };
+            }),
+          ),
         listActiveThreads: (projectId) =>
           Ref.get(replayState).pipe(
             Effect.map((state) =>
@@ -1036,6 +1060,33 @@ export const makeMemoryLayer = (
             archivedThreads: visible.filter((thread) => thread.archivedAt !== null),
           };
         }),
+        getPullRequestThreadContext: (threadId) =>
+          service.getThreadProjection(threadId).pipe(
+            Effect.map(({ thread, runs, visibleTurnItems }) => ({
+              thread,
+              runs,
+              visibleItems: visibleTurnItems.map(({ item }) => ({
+                threadId: item.threadId,
+                runId: item.runId,
+              })),
+              history: visibleTurnItems.flatMap(({ item, visibility }) =>
+                visibility === "synthetic" ? [] : [item],
+              ),
+              unreadItems: 0,
+            })),
+          ),
+        getRestoreIsolationThreads: (threadId, worktreePath) =>
+          service.getShellSnapshot().pipe(
+            Effect.map((snapshot) => {
+              const threads = [...snapshot.threads, ...snapshot.archivedThreads];
+              return {
+                threads,
+                peers: threads.filter(
+                  (thread) => thread.worktreePath === worktreePath && thread.id !== threadId,
+                ),
+              };
+            }),
+          ),
         applyStoredEvents: (events) =>
           Effect.forEach(events, ({ event }) => service.apply(event), { discard: true }),
         getPendingHandoffSnapshot: Effect.fn("ProjectionStore.getPendingHandoffSnapshot")(
@@ -1177,7 +1228,7 @@ export const makeMemoryLayer = (
             const projections = (yield* Ref.get(replayState)).projections;
             return [...projections.values()]
               .filter(
-                ({ thread, runs, runtimeRequests }) =>
+                ({ thread, runs, messages, runtimeRequests }) =>
                   (threadId === undefined || thread.id === threadId) &&
                   thread.deletedAt === null &&
                   thread.archivedAt === null &&
@@ -1185,6 +1236,7 @@ export const makeMemoryLayer = (
                   thread.pinnedAt == null &&
                   thread.autoSettleDisabledAt == null &&
                   !runs.some(isActivityRunForShell) &&
+                  !hasQueuedOwnerMessage(runs, messages) &&
                   !runtimeRequests.some((request) => request.status === "pending"),
               )
               .map((projection) => {
@@ -1319,20 +1371,52 @@ export const makeMemoryLayer = (
               );
             }),
           ),
-        getPullRequestSnapshot: ({ threadId, unsettledOnly = false }) =>
+        getPullRequestSnapshot: ({ threadId, settled, excludeSubagents = false }) =>
           Effect.all([Ref.get(replayState), Ref.get(sequence)]).pipe(
-            Effect.map(([state, snapshotSequence]) => ({
-              snapshotSequence,
-              threads: [...state.projections.values()]
+            Effect.map(([state, snapshotSequence]) => {
+              const visible = [...state.projections.values()]
                 .map(({ thread }) => thread)
                 .filter(
                   (thread) =>
                     thread.deletedAt === null &&
                     (threadId === undefined
-                      ? thread.archivedAt === null
-                      : thread.id === threadId) &&
-                    (!unsettledOnly ||
-                      (thread.settledAt === null && thread.settledOverride !== "settled")),
+                      ? thread.archivedAt === null &&
+                        (!excludeSubagents || thread.lineage.relationshipToParent !== "subagent")
+                      : thread.id === threadId),
+                );
+              const isUnsettled = (thread: (typeof visible)[number]) =>
+                thread.settledAt === null && thread.settledOverride !== "settled";
+              // Mirrors the SQL read: unsettled threads plus the requested settled backfill.
+              const backfill: ReadonlySet<string> =
+                settled === undefined || settled === "none"
+                  ? new Set()
+                  : "recent" in settled
+                    ? new Set(
+                        visible
+                          .filter(
+                            (thread) =>
+                              !isUnsettled(thread) &&
+                              thread.branch !== null &&
+                              thread.branchPullRequest == null,
+                          )
+                          .toSorted(
+                            (left, right) =>
+                              DateTime.toEpochMillis(right.updatedAt) -
+                                DateTime.toEpochMillis(left.updatedAt) ||
+                              left.id.localeCompare(right.id),
+                          )
+                          .slice(0, settled.recent)
+                          .map((thread) => thread.id),
+                      )
+                    : new Set(settled.threadIds);
+              return { snapshotSequence, visible, isUnsettled, backfill };
+            }),
+            Effect.map(({ snapshotSequence, visible, isUnsettled, backfill }) => ({
+              snapshotSequence,
+              threads: visible
+                .filter(
+                  (thread) =>
+                    settled === undefined || isUnsettled(thread) || backfill.has(thread.id),
                 )
                 .toSorted(
                   (left, right) =>
@@ -1444,7 +1528,15 @@ export const makeMemoryLayer = (
                       DateTime.toEpochMillis(thread.snoozedUntil) <= nowMs)
                   );
                 })
-                .toSorted((left, right) => left.id.localeCompare(right.id)),
+                .toSorted((left, right) => left.id.localeCompare(right.id))
+                .map((thread) => ({
+                  ...thread,
+                  latestRunModel:
+                    state.projections
+                      .get(thread.id)
+                      ?.runs.find((run) => run.id === thread.latestRunId)?.modelSelection.model ??
+                    "",
+                })),
             ),
           ),
         getRecoveryThreadIds: Effect.fn("ProjectionStore.getRecoveryThreadIds")(
@@ -1474,6 +1566,34 @@ export const makeMemoryLayer = (
               .map((projection) => projection.thread.id);
           },
         ),
+        endDeletedThreadProviderWork: Ref.update(replayState, (state) => ({
+          ...state,
+          projections: new Map(
+            [...state.projections].map(([threadId, projection]) => {
+              const deletedAt = projection.thread.deletedAt;
+              if (deletedAt === null) return [threadId, projection] as const;
+              return [
+                threadId,
+                {
+                  ...projection,
+                  providerTurns: projection.providerTurns.map((turn) =>
+                    turn.status === "pending" || turn.status === "running"
+                      ? { ...turn, status: "cancelled" as const, completedAt: deletedAt }
+                      : turn,
+                  ),
+                  providerThreads: projection.providerThreads.map((thread) =>
+                    thread.status === "active" ? { ...thread, status: "idle" as const } : thread,
+                  ),
+                  providerSessions: projection.providerSessions.map((session) =>
+                    session.status === "stopped" || session.status === "error"
+                      ? session
+                      : { ...session, status: "stopped" as const },
+                  ),
+                },
+              ] as const;
+            }),
+          ),
+        })),
         getUnreadableThreadIds: () => Effect.succeed([]),
         getPendingNativeRequests: Effect.fn("ProjectionStore.getPendingNativeRequests")(
           function* (threadId, providerTurnId, retained) {
@@ -1667,6 +1787,21 @@ export const makeMemoryLayer = (
         getForkSourceRunIds: (threadId) =>
           Ref.get(replayState).pipe(
             Effect.map((state) => state.forkSourceRuns.get(threadId) ?? []),
+          ),
+        // A live run fork of the thread that inherited the run keeps its history.
+        isRunShownByLiveFork: (threadId, runId) =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) =>
+              [...state.forkSourceRuns].some(([forkId, runIds]) => {
+                const fork = state.projections.get(forkId)?.thread;
+                return (
+                  fork?.deletedAt === null &&
+                  fork.forkedFrom?.type === "run" &&
+                  fork.forkedFrom.threadId === threadId &&
+                  runIds.includes(runId)
+                );
+              }),
+            ),
           ),
         // The replay store already has the whole history in one Ref snapshot.
         getDelegatedChildControls: Effect.fn("ProjectionStore.getDelegatedChildControls")(
@@ -1913,7 +2048,7 @@ export const makeMemoryLayer = (
               checkpoint.scopeId !== scope.id ||
               checkpoint.status !== "ready" ||
               providerThread.id !== thread.activeProviderThreadId ||
-              providerThread.providerInstanceId !== thread.modelSelection.instanceId
+              providerThread.providerInstanceId !== rollbackProviderInstance(thread, providerThread)
             )
               return context;
 
@@ -2108,6 +2243,8 @@ export const makeMemoryLayer = (
           service.getThreadProjection(threadId).pipe(
             Effect.map((projection) => ({
               ...projection,
+              // The memory store reads every run, so nothing is omitted.
+              omittedCompletedRuns: false,
               hasConversation:
                 projection.messages.some(
                   (message) =>
@@ -2164,6 +2301,96 @@ export const makeMemoryLayer = (
                   ),
               ),
             ),
+        // Upstream 8f712c20 handoff and tail reads, over the same in-memory rows.
+        getHandoffItems: (threadId, runIds) =>
+          service
+            .getThreadProjection(threadId)
+            .pipe(
+              Effect.map((projection) =>
+                projection.turnItems.filter(
+                  (item) => runIds === undefined || runIds.includes(item.runId),
+                ),
+              ),
+            ),
+        // Rows here are already decoded, so none is too large or unreadable to hand off.
+        getBoundedHandoffItems: (threadId, runIds) => service.getHandoffItems(threadId, runIds),
+        sumTurnStartHistory: (threadId, cost) =>
+          service
+            .getTurnStartHistory(threadId)
+            .pipe(Effect.map((items) => items.reduce((sum, item) => sum + cost(item), 0))),
+        getNodeErrorItems: (threadId, runId, nodeId) =>
+          service
+            .getThreadProjection(threadId)
+            .pipe(
+              Effect.map((projection) =>
+                projection.turnItems.filter(
+                  (item): item is Extract<typeof item, { readonly type: "error" }> =>
+                    item.type === "error" && item.runId === runId && item.nodeId === nodeId,
+                ),
+              ),
+            ),
+        getTurnItemTail: (threadId, input) =>
+          service.getThreadProjection(threadId).pipe(
+            Effect.map((projection) => {
+              const before = input.before;
+              return projection.turnItems
+                .filter(
+                  (item) =>
+                    input.runIds.includes(item.runId) &&
+                    input.types.includes(item.type) &&
+                    (before === undefined ||
+                      item.ordinal < before.ordinal ||
+                      (item.ordinal === before.ordinal && item.id < before.id)),
+                )
+                .toSorted((left, right) =>
+                  right.ordinal !== left.ordinal
+                    ? right.ordinal - left.ordinal
+                    : right.id < left.id
+                      ? -1
+                      : right.id > left.id
+                        ? 1
+                        : 0,
+                )
+                .slice(0, input.limit);
+            }),
+          ),
+        getLiveSessionCwds: () =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) => {
+              const cwds = new Map<ThreadId, Array<{ readonly cwd: string }>>();
+              for (const [threadId, projection] of state.projections) {
+                const live = projection.providerSessions
+                  .filter(
+                    (session) =>
+                      session.status !== "stopped" &&
+                      !session.capabilities.sessions.supportsMultipleProviderThreadsPerSession,
+                  )
+                  .map((session) => ({ cwd: session.cwd }));
+                if (live.length > 0) cwds.set(threadId, live);
+              }
+              return cwds;
+            }),
+          ),
+        getCheckpointScopeCwds: () =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) => {
+              const cwds = new Map<ThreadId, Array<{ readonly cwd: string }>>();
+              for (const [threadId, projection] of state.projections) {
+                if (projection.checkpointScopes.length === 0) continue;
+                cwds.set(
+                  threadId,
+                  projection.checkpointScopes
+                    .toSorted(
+                      (left, right) =>
+                        left.ordinalWithinParent - right.ordinalWithinParent ||
+                        (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
+                    )
+                    .map((scope) => ({ cwd: scope.cwd })),
+                );
+              }
+              return cwds;
+            }),
+          ),
         getInheritedBackgroundTurnItems: (input) =>
           service
             .getThreadProjection(input.threadId)

@@ -1,5 +1,7 @@
-import { EnvironmentId, WS_METHODS } from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { afterEach, beforeEach, describe, expect, it, vi } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -8,7 +10,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
-import { RpcClientError } from "effect/rpc";
+import * as RpcClientError from "effect/rpc/RpcClientError";
 
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -17,10 +19,10 @@ import {
   type SupervisorConnectionState,
 } from "../../connection/model.ts";
 import * as EnvironmentSupervisor from "../../connection/supervisor.ts";
-import { subscribe } from "../../rpc/client.ts";
+import { scopeRequiredError, subscribe } from "../../rpc/client.ts";
 import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
 import type * as RpcSession from "../../rpc/session.ts";
-import { failedSessionStreamEnd } from "./sessionResubscribe.ts";
+import { failedSessionStreamEnd, keepSubscribed } from "./sessionResubscribe.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -283,4 +285,71 @@ describe("same-session resubscribe", () => {
       expect(subscriptions).toEqual(["first", "second"]);
     }),
   );
+});
+
+describe("keepSubscribed", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const track = () => {
+    const attempts: Array<{ end: (error?: unknown) => void; closed: boolean }> = [];
+    const stop = keepSubscribed((end) => {
+      const attempt = { end, closed: false };
+      attempts.push(attempt);
+      return () => {
+        attempt.closed = true;
+      };
+    });
+    return { attempts, stop };
+  };
+
+  it("opens an ended attempt again, more slowly each time until one stays healthy", () => {
+    const { attempts, stop } = track();
+    const endAndExpectNextAfter = (seconds: number) => {
+      const count = attempts.length;
+      attempts.at(-1)!.end(new Error("failed"));
+      attempts.at(-1)!.end();
+      vi.advanceTimersByTime(seconds * 1_000 - 1);
+      expect(attempts).toHaveLength(count);
+      vi.advanceTimersByTime(1);
+      expect(attempts.map((attempt) => attempt.closed)).toEqual([
+        ...Array.from({ length: count }, () => true),
+        false,
+      ]);
+    };
+    for (const seconds of [1, 2, 4, 8, 16, 30, 30]) endAndExpectNextAfter(seconds);
+    vi.advanceTimersByTime(30_000);
+    endAndExpectNextAfter(1);
+    stop();
+    expect(attempts.every((attempt) => attempt.closed)).toBe(true);
+  });
+
+  it("opens an attempt that could not start again", () => {
+    let calls = 0;
+    const stop = keepSubscribed(() => {
+      calls += 1;
+      throw new Error("no session");
+    });
+    vi.advanceTimersByTime(3_000);
+    stop();
+    vi.advanceTimersByTime(60_000);
+    expect(calls).toBe(3);
+  });
+
+  it("does not ask again after a refused permission or once it was stopped", () => {
+    const refused = track();
+    refused.attempts[0]!.end(scopeRequiredError(AuthOrchestrationReadScope));
+    const waiting = track();
+    waiting.attempts[0]!.end();
+    waiting.stop();
+    const late = track();
+    late.stop();
+    late.attempts[0]!.end();
+    vi.advanceTimersByTime(10 * 60_000);
+    expect([refused, waiting, late].map(({ attempts }) => attempts.length)).toEqual([1, 1, 1]);
+  });
 });

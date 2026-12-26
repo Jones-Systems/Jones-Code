@@ -1,11 +1,16 @@
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
-  type ThreadId,
-} from "@t3tools/contracts";
+  THREAD_MONITOR_LIMITS,
+  type ThreadMonitorAction,
+  type ThreadMonitorActionResult,
+  type ThreadMonitorPublisherFrame,
+} from "@t3tools/contracts/jones/desktopThreadMonitor";
+import type {
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { serverRejectedCommand } from "@t3tools/client-runtime/jones/deliveryEvidence";
 import {
   monitorActionUnavailableReason,
   monitorReplyDispatchMode,
@@ -18,12 +23,6 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
-import {
-  THREAD_MONITOR_LIMITS,
-  type ThreadMonitorAction,
-  type ThreadMonitorActionResult,
-  type ThreadMonitorPublisherFrame,
-} from "@t3tools/contracts/jones/desktopThreadMonitor";
 import * as Option from "effect/Option";
 import type { AppRouter } from "../../router";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -350,6 +349,7 @@ export class MonitorActionController {
         const tag =
           typeof error === "object" && error !== null && "_tag" in error ? error._tag : null;
         const rejected =
+          serverRejectedCommand(error, action.commandId) ||
           tag === "OrchestrationDispatchCommandError" ||
           tag === "EnvironmentAuthorizationError" ||
           tag === "MonitorGuardedSettleUnavailable";

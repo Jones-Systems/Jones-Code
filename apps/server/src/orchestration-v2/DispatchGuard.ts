@@ -1,11 +1,11 @@
-import {
-  ModelSelection,
-  NonNegativeInt,
-  OrchestrationDispatchTarget,
-  type OrchestrationV2Command,
-  type OrchestrationV2ServerCommand,
-  type ThreadTurnDispatchGuard,
-} from "@t3tools/contracts";
+import { NonNegativeInt } from "@t3tools/contracts/baseSchemas";
+import type { ThreadTurnDispatchGuard } from "@t3tools/contracts/legacyOrchestrationCompatibility";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2Command,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import { OrchestrationDispatchTarget } from "@t3tools/contracts/providerQueue";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { makeCommandObservationQuery } from "./CommandObservation.ts";

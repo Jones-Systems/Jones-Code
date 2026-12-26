@@ -142,3 +142,33 @@
     transition: none;
   }
 }
+
+[data-jarvis-delivery-alert="amber"] {
+  --jarvis-delivery-color: var(--warning-foreground);
+}
+
+[data-jarvis-delivery-alert="red"] {
+  --jarvis-delivery-color: var(--destructive-foreground);
+}
+
+[data-running-agents-pill][data-jarvis-delivery-alert]::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--jarvis-delivery-color) 5%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--jarvis-delivery-color) 45%, transparent);
+  pointer-events: none;
+  content: "";
+}
+
+[data-jarvis-delivery-indicator] {
+  color: var(--jarvis-delivery-color);
+}
+
+[data-jarvis-delivery-indicator="amber"] {
+  border: 1px solid currentColor;
+}
+
+[data-jarvis-delivery-indicator="red"] {
+  background: currentColor;
+}

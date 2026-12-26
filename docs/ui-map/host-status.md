@@ -18,6 +18,16 @@ requests**. Completing one Mini request should change only the count. Completing
 the other should leave Laptop alone and the final completion should close the
 warning. The fixture uses synthetic requests and clears them on exit.
 
+## Database log warning
+
+A sidebar footer icon names each connected computer whose database log threatens
+to fill its disk. Its popover gives the log size, the free space on the disk that
+holds the database, and what to do. It appears only while that server reports
+`databaseLog`, which other low disk space alone does not cause, and disappears when
+the server stops, so it has no dismiss control. The
+[browser fixture](../../apps/web/src/jones/hostStatus/slowRequestHosts.browser.test.tsx)
+also checks that ordinary low disk space does not show it.
+
 ## Journey and focused evidence
 
 Use an isolated app with a configured telemetry gateway or task-owned synthetic
@@ -27,8 +37,8 @@ response and switch between a server thread and a draft using the sidebar and
 navigation within the polling interval should not issue another telemetry
 request. Also hide/show the tab within that interval, open/close a chat panel,
 and navigate to Settings and back. Check source removal separately: it must
-discard retained readings. Hold a response beyond the sample's 30-second
-deadline to verify that retained values become unavailable rather than staying
+discard retained readings. Hold a response beyond the sample's 90-second
+client freshness deadline to verify that retained values become unavailable rather than staying
 apparently current. Restore the fixture route and remove only task-owned response
 overrides when finished.
 

@@ -3,7 +3,7 @@ import {
   UI_VARIATIONS_COOKIE_NAME,
   UI_VARIATIONS_RESTORE_QUERY_PARAM,
   type UiVariationId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/uiVariations";
 import * as Effect from "effect/Effect";
 import * as Cookies from "effect/http/Cookies";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";

@@ -17,7 +17,7 @@ export { caseResults };
 
 const root = NodePath.resolve(import.meta.dirname, "../../..");
 const server = NodePath.join(root, "apps/server");
-const transferTest = "integration/transferBudgetV2.integration.test.ts";
+const transferTest = "benchmarks/transferBudgetV2.integration.test.ts";
 const alwaysFresh = [
   transferTest,
   // Automatic input tracing injects variables into the worker environment.
@@ -253,8 +253,10 @@ function measure(phase, env) {
 function freshControl(dir, state) {
   const receipt = readJson(NodePath.join(dir, "test-receipt.json"));
   const report = NodeFS.readFileSync(NodePath.join(dir, "test-results.json"));
+  // The fresh control is the serial weighted shard; a parallel receipt cannot stand in for it.
   if (
-    receipt.schema !== "jones.ci-test-receipt/v1" ||
+    !["jones.ci-test-receipt/v1", "jones.ci-test-receipt/v2"].includes(receipt.schema) ||
+    receipt.executionMode === "parallel" ||
     receipt.job !== "test_server" ||
     receipt.outcome !== "success" ||
     receipt.commit !== state.commit ||

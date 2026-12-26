@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { GitBranchIcon, MessageSquareIcon } from "lucide-react";
-import type { RemoteAdmissionDecision, RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts/jones/remoteAdmission";
+import type { RemoteAdmissionDecision } from "@t3tools/contracts/jones/remoteAdmissionHttp";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { Button } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";

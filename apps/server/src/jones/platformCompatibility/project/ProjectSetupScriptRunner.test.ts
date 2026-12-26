@@ -1,14 +1,14 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it, vi } from "@effect/vitest";
-import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TerminalEvent } from "@t3tools/contracts/terminal";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 
 import * as Schema from "effect/Schema";
-import type { TerminalEvent } from "@t3tools/contracts";
 import { LegacyOwnedTerminalControl } from "../../../orchestration-v2/RecordedTypes.ts";
 import { legacyBootstrapCreateCommandId } from "../../../orchestration-v2/LegacyBootstrap.ts";
 
@@ -253,6 +253,7 @@ it.effect("resolves setup scripts through the standalone project service", () =>
     assert.deepEqual(close.mock.calls[0]?.[0], {
       threadId: "thread-1",
       terminalId: observedTerminalId,
+      expectedPid: 123,
     });
 
     // The project's own script never runs for work a link below full access started.

@@ -1,12 +1,8 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import {
-  EnvironmentId,
-  MessageId,
-  ThreadId,
-  type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import {
   AccountAutoRoutingSessionError,
   type PreparedThreadTurn,
@@ -14,7 +10,9 @@ import {
 } from "@t3tools/client-runtime/operations";
 import { createPendingSendStore } from "./store";
 import { sendPendingTurn } from "./send";
-import { startFanoutThread } from "../../components/chat/chatViewSend";
+import { useAttachmentUploadStore } from "../../lib/attachmentUploadQueue";
+import { DraftId } from "../../composerDraftStore";
+import { prepareTurnAttachments, startFanoutThread } from "../../components/chat/chatViewSend";
 const environmentId = EnvironmentId.make("env");
 const input: StartThreadTurnInput = {
   threadId: ThreadId.make("thread"),
@@ -40,6 +38,49 @@ const deferred = <A>() => {
 };
 
 describe("prepared pending turn", () => {
+  it("reports the failed attachment reason only for the sending environment", async () => {
+    const id = "failed-file";
+    const send = () =>
+      prepareTurnAttachments({
+        environmentId,
+        usesAttachmentUploads: true,
+        draftTarget: DraftId.make("draft"),
+        attachments: [
+          {
+            id,
+            type: "file",
+            name: "notes.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 3,
+            file: null,
+          },
+        ],
+      });
+    const original = useAttachmentUploadStore.getState();
+    try {
+      useAttachmentUploadStore.setState({
+        uploadsByImageId: {
+          [id]: { status: "failed", environmentId, reason: "Upload rejected (413)" },
+        },
+      });
+      await expect(send()).rejects.toThrow(
+        "Attachment 'notes.pdf' failed to upload: Upload rejected (413)",
+      );
+      useAttachmentUploadStore.setState({
+        uploadsByImageId: {
+          [id]: {
+            status: "failed",
+            environmentId: EnvironmentId.make("other"),
+            reason: "Private failure",
+          },
+        },
+      });
+      await expect(send()).rejects.toThrow("Attachment 'notes.pdf' failed to upload.");
+    } finally {
+      useAttachmentUploadStore.setState(original);
+    }
+  });
+
   it("admits before asynchronous preparation and never dispatches a preparation failure", async () => {
     const store = createPendingSendStore();
     const preparation = deferred<ReturnType<typeof failure>>();

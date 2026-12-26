@@ -1,21 +1,64 @@
-/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+/* oxlint-disable t3code/no-mock-soup-in-tests -- the recorder, the send command and thread sync are all outside this window */
 import "~/index.css";
-import { RegistryContext } from "@effect/atom-react";
+import "@fontsource-variable/inter";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts";
-import { AsyncResult, AtomRegistry } from "effect/reactivity";
-import { expect, it, vi } from "vite-plus/test";
+import { answerDraftKey } from "@t3tools/client-runtime/jones/attention-notifications";
+import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  NodeId,
+  ProviderSessionId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  getSuperwhisperTargetKey,
+  type SuperwhisperArmState,
+  type SuperwhisperArmStatus,
+  type SuperwhisperDeliveryPayload,
+  type SuperwhisperQuestionTarget,
+} from "@t3tools/contracts/jones/superwhisper";
+import type { OrchestrationV2UserInputQuestion } from "@t3tools/contracts/orchestrationV2";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { act, render, stubGlobal } from "../../../test/render";
-import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import {
+  DraftId,
+  flushComposerDraftStorage,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
+import { ComposerBanner } from "../../components/chat/ComposerBanner";
+import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
+import { ComposerSurface } from "../../components/chat/ComposerSurface";
+import {
+  usePendingThreadRequests,
+  usePendingUserInputDraft,
+} from "../../components/chat/usePendingThreadRequests";
 import { SidebarDraftBlock, useSidebarDrafts } from "../../components/sidebar/SidebarDraftBlock";
 import { ToastProvider } from "../../components/ui/toast";
-import { environmentThreadShells } from "../../state/threads";
-import { makeThreadFixture } from "../../test-fixtures";
+import {
+  changeQuestionAttachmentPreparation,
+  questionAttachmentDraftId,
+  usePendingUserInputAnswers,
+  usePendingUserInputQuestionIndex,
+} from "../../questionAttachments";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
+import { getAnswerDraftStore } from "../attentionNotifications/attentionStores";
 import type { usePendingTurn } from "../pendingSends/usePendingTurn";
+import { toggleSuperwhisperTarget } from "./armSuperwhisperTarget";
+import { recordDeliveryStep } from "./captureRecords";
 import { ComposerSuperwhisperButton } from "./ComposerSuperwhisperButton";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
 import { prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
+import { startQuestionCaptureFollower } from "./questionCaptureRelay";
+import { useQuestionCaptures } from "./questionCaptures";
+import { rehydrateQuestionMarksForTests, useQuestionMarks } from "./questionMarks";
 import { useSuperwhisperStore } from "./superwhisperStore";
 import {
   armFixture,
@@ -32,6 +75,40 @@ vi.mock("../pendingSends/usePendingTurn", () => ({ usePendingTurn: () => sendTur
 vi.mock("./prepareSuperwhisperTurn", () => ({
   prepareSuperwhisperTurn: vi.fn(),
   persistSuperwhisperThreadModes: vi.fn(),
+}));
+const { respond } = vi.hoisted(() => ({ respond: vi.fn() }));
+vi.mock(import("../../state/use-orchestration-command"), async (original) => ({
+  ...(await original()),
+  useOrchestrationCommand: () => respond,
+}));
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  readEnvironmentScope: () => true,
+}));
+vi.mock(import("../../state/threads"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const thread = Atom.keepAlive(Atom.make(null));
+  const status = Atom.keepAlive(Atom.make("live"));
+  return {
+    ...actual,
+    environmentThreadDetails: {
+      ...actual.environmentThreadDetails,
+      quietThreadAtom: () => thread,
+      statusAtom: () => status,
+    },
+  } as never;
+});
+// The pop-out is another window with its own copy of the captures. Applying what it receives to
+// this page's copy would publish it again, and two states in flight would then circle forever.
+const popoutCaptures = vi.hoisted(() => vi.fn());
+vi.mock(import("./questionCaptures"), async (original) => ({
+  ...(await original()),
+  applyQuestionCaptures: popoutCaptures,
+}));
+vi.mock(import("../../components/ChatMarkdown"), async (original) => ({
+  ...(await original()),
+  default: (({ text }: { text: string }) => <p>{text}</p>) as never,
 }));
 
 const project = projectFixture();
@@ -58,6 +135,7 @@ function Fixture({ routeDraftId = draftId }: { routeDraftId?: DraftId | null }) 
           projectDisplayNameByKey={new Map()}
           onNavigateToDraft={vi.fn()}
           onDraftContextMenu={vi.fn()}
+          onFileDropDraft={vi.fn()}
         />
       </ul>
     </>
@@ -191,20 +269,45 @@ it("keeps the error copyable and opens the retained draft by name", async () => 
   expect(navigate).toHaveBeenCalledExactlyOnceWith({ to: "/draft/$draftId", params: { draftId } });
 });
 
-it.each(["expired", "held"] as const)(
-  "keeps the %s reason alongside the draft link",
-  async (state) => {
+it.each([
+  ["expired", null, "Superwhisper recording timed out"],
+  ["expired", "used-delivery", "Superwhisper recording may be incomplete"],
+  ["held", null, "Superwhisper recording is on hold"],
+] as const)(
+  "names a %s capture with delivery %s and keeps its reason alongside the draft link",
+  async (state, deliveryId, title) => {
     using _draft = setupDraft();
     const { bridge, emit } = bridgeFixture();
     using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
     await using _screen = await render(<ToastFixture />);
-    const arm = { ...armFixture(target, `toast-${state}`), state, reason: "Recording unavailable" };
+    const reason = "Recording unavailable";
+    const armId = `toast-${state}-${deliveryId}`;
+    const arm = { ...armFixture(target, armId), state, deliveryId, reason };
     await act(() => emit({ type: "arm-ended", arm }));
+    await expect.element(page.getByText(title, { exact: true })).toBeVisible();
     await expect.element(page.getByText("Recording unavailable")).toBeVisible();
     await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Open draft" })).not.toBeInTheDocument();
   },
 );
+
+it("says what a capture that still waits should know, once for each time", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using _screen = await render(<ToastFixture />);
+  const arm = armFixture(target, "toast-waiting");
+  await act(() => emit({ type: "arm-updated", arm }));
+  await expect.element(page.getByText("The last recording failed.")).not.toBeInTheDocument();
+  const failed = { ...arm, reason: "The last recording failed." };
+  for (const _failure of [1, 2]) {
+    await act(() => emit({ type: "arm-updated", arm: failed }));
+    await expect.element(page.getByText(failed.reason)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "New draft" })).toBeVisible();
+    await page.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect.element(page.getByText(failed.reason)).not.toBeInTheDocument();
+  }
+});
 
 it("updates the toast link title after promotion", async () => {
   using _draft = setupDraft();
@@ -313,6 +416,108 @@ it("recovers a pending delivery while focused when delivery-ready was missed", a
     armId: delivery.armId,
     deliveryId: delivery.deliveryId,
   });
+});
+
+type AppModules = {
+  readonly "/src/i18n/initializeI18n.ts": unknown;
+  readonly "/src/composerDraftStore.ts": typeof import("../../composerDraftStore");
+  readonly "/src/jones/superwhisper/dispatchSuperwhisperTranscript.ts": typeof import("./dispatchSuperwhisperTranscript");
+};
+/** The app's own modules in a new window, which knows only what storage kept, as after a reload. */
+async function reloadedWindow() {
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const view = frame.contentWindow!;
+  Object.assign(view, {
+    __vite_plugin_react_preamble_installed__: true,
+    $RefreshReg$: () => {},
+    $RefreshSig$: () => (type: unknown) => type,
+    // Nothing connects in there, so each send gives up on its environment at once.
+    setTimeout: (run: () => void) => window.setTimeout(run),
+  });
+  const load = <K extends keyof AppModules>(path: K): Promise<AppModules[K]> =>
+    Reflect.get(view, "eval")(`import(${JSON.stringify(location.origin + path)})`);
+  await load("/src/i18n/initializeI18n.ts");
+  const composer = await load("/src/composerDraftStore.ts");
+  const { dispatchSuperwhisperTranscript } = await load(
+    "/src/jones/superwhisper/dispatchSuperwhisperTranscript.ts",
+  );
+  const { bridge } = bridgeFixture();
+  const options = { bridge, router: {} as never, sendTurn, respondToUserInput: respond };
+  const drafts = composer.useComposerDraftStore.getState();
+  return {
+    bridge,
+    prompt: () => drafts.getComposerDraft(draftId)?.prompt,
+    type: (text: string) => {
+      drafts.setPrompt(draftId, text);
+      composer.flushComposerDraftStorage();
+    },
+    deliver: (delivery: SuperwhisperDeliveryPayload) =>
+      void dispatchSuperwhisperTranscript(delivery, options),
+    [Symbol.dispose]: () => frame.remove(),
+  };
+}
+
+it.each([
+  ["before it was sent", "Typed.\n\nA formatted recording."],
+  ["after its send failed", "Typed.\n\nA formatted recording."],
+  ["after an edit to it", "Typed.\n\nAn edited recording."],
+])("a window reloaded %s adds the repeated transcript only once", async (when, kept) => {
+  using _draft = setupDraft();
+  flushComposerDraftStorage();
+  const delivery = deliveryFixture(target, "reloaded");
+  {
+    using before = await reloadedWindow();
+    const { acknowledgeDelivery } = before.bridge;
+    acknowledgeDelivery.mockReturnValue(new Promise(() => {}));
+    before.type("Typed.");
+    before.deliver(delivery);
+    expect(before.prompt()).toBe("Typed.\n\nA formatted recording.");
+    if (when === "after its send failed") {
+      await vi.waitFor(() => expect(acknowledgeDelivery).toHaveBeenCalled());
+    }
+    if (when === "after an edit to it") before.type(kept);
+  }
+  using after = await reloadedWindow();
+  expect(after.prompt()).toBe(kept);
+  after.deliver(delivery);
+  await vi.waitFor(() => expect(after.bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
+  expect(after.prompt()).toBe(kept);
+  expect(sendTurn).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["prepared", "Superwhisper recording kept in draft", /^Jones Code closed before it was sent\./],
+  [
+    "sent",
+    "Superwhisper recording may not have been sent",
+    /^Jones Code closed while sending it\./,
+  ],
+] as const)("after closing while a transcript is %s, says what became of it", async (...row) => {
+  const [doing, title, description] = row;
+  using _draft = setupDraft();
+  mockSuccessfulTurn();
+  const closed = Promise.withResolvers<never>();
+  if (doing === "prepared") {
+    vi.mocked(prepareSuperwhisperTurn).mockReturnValue(closed.promise);
+  } else {
+    sendTurn.mockImplementation(async ({ beforeDispatch }) => {
+      await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
+      return closed.promise;
+    });
+  }
+  const { bridge, emit } = bridgeFixture();
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<ToastFixture />);
+  const delivery = deliveryFixture(target, `closed-${doing}`);
+  await act(() => emit({ type: "delivery-ready", delivery }));
+  expect(localStorage.getItem("jones.superwhisper.captures.v1")).not.toContain(delivery.text);
+  await screen.rerender(null);
+  await screen.rerender(<ToastFixture />);
+  await expect.element(page.getByText(title, { exact: true })).toBeVisible();
+  await expect.element(page.getByText(description)).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss notification" }).click();
+  await act(() => closed.reject(new Error("Closed")));
+  await vi.waitFor(() => expect(bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
 });
 
 it("drops the clickable button when a toast's draft is discarded", async () => {
@@ -444,7 +649,11 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   const { bridge, emit } = bridgeFixture();
   const arm = armFixture(target);
   using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
-  await using screen = await render(<Fixture />);
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <Fixture />
+    </ToastProvider>,
+  );
   const row = screen.getByTestId("sidebar-draft-row");
   await expect.element(row).not.toBeInTheDocument();
   await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
@@ -472,12 +681,40 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "stabilizing" } }));
+  // Waiting for the full version can take 20 minutes, so it can still be stopped, and says so.
   await screen
-    .getByRole("button", { name: "Superwhisper is post-processing. Click to cancel." })
+    .getByRole("button", { name: "Waiting for the full transcript. Click to not send it." })
     .click();
   expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId });
+  await expect.element(page.getByText("Transcript not sent", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("The recording is still in Superwhisper.", { exact: true }))
+    .toBeVisible();
   await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
-  await expect.element(row.getByText("Waiting…", { exact: true })).not.toBeInTheDocument();
+  await expect.element(row.getByText("Post-processing…", { exact: true })).not.toBeInTheDocument();
+
+  await act(() =>
+    emit({ type: "arm-updated", arm: { ...arm, armId: "sending", state: "delivering" } }),
+  );
+  await expect
+    .element(screen.getByRole("button", { name: "Sending Superwhisper recording" }))
+    .toBeDisabled();
+  await act(() => toggleSuperwhisperTarget(target));
+  expect(bridge.cancel).toHaveBeenCalledOnce();
+});
+
+it("a window reloaded right after a cancel reports nothing lost", async () => {
+  using _draft = setupDraft();
+  const { bridge } = bridgeFixture();
+  bridge.cancel.mockReturnValue(new Promise(() => {}));
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture />);
+  await screen.getByRole("button", { name: "Consume Superwhisper recording" }).click();
+  expect(localStorage.getItem("jones.superwhisper.captures.v1")).toContain("arm-1");
+  await screen
+    .getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." })
+    .click();
+  expect(localStorage.getItem("jones.superwhisper.captures.v1")).toBeNull();
 });
 
 it("reconciles active arms and pending deliveries when the window regains focus", async () => {
@@ -720,9 +957,8 @@ it("shows an empty draft immediately on click and keeps it visible after steppin
   await expect.element(row.getByText("Post-processing…", { exact: true })).toBeVisible();
 
   // Cancelling keeps the retained draft visible as a regular draft.
-  await screen
-    .getByRole("button", { name: "Superwhisper is post-processing. Click to cancel." })
-    .click();
+  await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
+  await screen.getByRole("button", { name: "Superwhisper is recording. Click to cancel." }).click();
   await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
 });
 
@@ -738,4 +974,671 @@ it("lists an empty draft when an active Superwhisper arm arrives via event after
   await act(() => emit({ type: "arm-updated", arm }));
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   expect(useComposerDraftStore.getState().getDraftSession(draftId)?.retained).toBe(true);
+});
+
+// Question cards
+
+const START = 1_800_000_000_000;
+type Question = OrchestrationV2UserInputQuestion;
+
+const text = (id: string, extra: Partial<Question> = {}): Question => ({
+  id,
+  header: id,
+  question: `What about ${id}?`,
+  options: [],
+  multiSelect: false,
+  ...extra,
+});
+const choice = (id: string, extra: Partial<Question> = {}): Question =>
+  text(id, {
+    options: [
+      { label: "Blue", description: "The calm one" },
+      { label: "Green", description: "The loud one" },
+    ],
+    ...extra,
+  });
+
+let fixtureCount = 0;
+
+function setupQuestions(
+  questions: Question[],
+  {
+    questionTargets,
+    capability = "live",
+  }: { questionTargets?: boolean; capability?: "live" | "message" } = { questionTargets: true },
+) {
+  fixtureCount++;
+  const threadId = ThreadId.make(`asks-${fixtureCount}`);
+  const requestId = RuntimeRequestId.make(`request-${fixtureCount}`);
+  const ref = scopeThreadRef(localId, threadId);
+  const threadAtom = environmentThreadDetails.quietThreadAtom(ref) as never;
+  const setRequestStatus = (status: "pending" | "resolved" | "cancelled") => {
+    const projection = makeThreadProjectionFixture();
+    const nodeId = NodeId.make(requestId);
+    appAtomRegistry.set(threadAtom, {
+      environmentId: localId,
+      projection: {
+        ...projection,
+        thread: { ...projection.thread, id: threadId },
+        runtimeRequests: [
+          {
+            id: requestId,
+            nodeId,
+            providerTurnId: null,
+            nativeRequestRef: null,
+            kind: "user_input",
+            status,
+            responseCapability:
+              capability === "live"
+                ? { type: "live", providerSessionId: ProviderSessionId.make("synthetic") }
+                : { type: "message" },
+            createdAt: projection.updatedAt,
+            resolvedAt: null,
+          },
+        ],
+        turnItems: [
+          {
+            id: TurnItemId.make(requestId),
+            threadId,
+            nodeId,
+            ordinal: 0,
+            type: "user_input_request",
+            requestId,
+            questions,
+          },
+        ],
+      },
+    } as never);
+  };
+  setRequestStatus("pending");
+  respond.mockReset();
+  respond.mockResolvedValue(AsyncResult.success(undefined));
+  useSuperwhisperStore.getState().resetForTests();
+  usePendingUserInputAnswers.setState({}, true);
+  usePendingUserInputQuestionIndex.setState({}, true);
+  useComposerDraftStore.setState({ draftsByThreadKey: {} });
+  const recorder = bridgeFixture(questionTargets === undefined ? {} : { questionTargets });
+  const global = stubGlobal("desktopBridge", { superwhisper: recorder.bridge });
+  const target: SuperwhisperQuestionTarget = {
+    kind: "question",
+    environmentId: localId,
+    threadId,
+    requestId,
+    questionId: questions[0]!.id,
+  };
+  const armId = `arm-${fixtureCount}`;
+  // Like the desktop, a status read reports the capture that is under way.
+  let active: SuperwhisperArmStatus | null = null;
+  const { getStatus } = recorder.bridge;
+  const readStatus = getStatus.getMockImplementation()!;
+  getStatus.mockImplementation(async () => ({
+    ...(await readStatus()),
+    activeArms: active ? [active] : [],
+  }));
+  recorder.bridge.cancel.mockImplementation(async () => {
+    active = null;
+    return { cancelled: true, arm: null };
+  });
+  recorder.bridge.acknowledgeDelivery.mockImplementation(async () => {
+    active = null;
+    return { acknowledged: true };
+  });
+  recorder.bridge.arm.mockImplementation(async (input) => {
+    active = { ...armFixture(input.target, armId), armedAt: new Date(START).toISOString() };
+    return active;
+  });
+  const armState = (state: SuperwhisperArmState) => {
+    active = { ...armFixture(target, armId), state };
+    const arm = active;
+    return act(() => recorder.emit({ type: "arm-updated", arm }));
+  };
+  const answersKey = JSON.stringify([localId, threadId, requestId]);
+  return {
+    ...recorder,
+    ref,
+    requestId,
+    target,
+    armId,
+    armState,
+    setRequestStatus,
+    answer: (questionId: string) =>
+      usePendingUserInputAnswers.getState()[answersKey]?.[questionId]?.customAnswer,
+    index: () => usePendingUserInputQuestionIndex.getState()[answersKey] ?? 0,
+    draftPrompt: () => useComposerDraftStore.getState().getComposerDraft(ref)?.prompt ?? "",
+    /** Delivers sentences, each spoken from the given second at five words a second. */
+    deliver: async (
+      sentences: ReadonlyArray<readonly [string, number]>,
+      overrides: Partial<SuperwhisperDeliveryPayload> = {},
+    ) => {
+      const segments = sentences.flatMap(([sentence, from]) =>
+        sentence.split(" ").map((word, index) => ({
+          text: word,
+          startMs: from * 1_000 + index * 200,
+          endMs: from * 1_000 + index * 200 + 180,
+        })),
+      );
+      const spoken = sentences.map(([sentence]) => sentence).join(" ");
+      const delivery: SuperwhisperDeliveryPayload = {
+        armId,
+        deliveryId: `delivery-${fixtureCount}`,
+        target,
+        folderId: `folder-${fixtureCount}`,
+        text: spoken,
+        rawText: spoken,
+        usedLlmResult: false,
+        modeName: null,
+        languageModelName: null,
+        durationMs: 60_000,
+        timeline: { recordingStartedAtMs: START, segments },
+        recordingEndedAtMs: START + 60_000,
+        ...overrides,
+      };
+      await armState("delivering");
+      await act(() => recorder.emit({ type: "delivery-ready", delivery }));
+      await vi.waitFor(() => expect(recorder.bridge.acknowledgeDelivery).toHaveBeenCalled());
+      return delivery;
+    },
+    [Symbol.dispose]() {
+      global[Symbol.dispose]();
+      useSuperwhisperStore.getState().resetForTests();
+      appAtomRegistry.set(threadAtom, null as never);
+    },
+  };
+}
+type QuestionFixture = ReturnType<typeof setupQuestions>;
+
+function Card({ threadRef }: { threadRef: QuestionFixture["ref"] }) {
+  const { environmentId, threadId } = threadRef;
+  const thread = useAtomValue(environmentThreadDetails.quietThreadAtom(threadRef));
+  const requests = usePendingThreadRequests({
+    environmentId,
+    activeThreadId: threadId,
+    serverProjection: thread?.projection ?? null,
+    pendingRequests: thread ? derivePendingThreadRequests(thread.projection) : null,
+    supportsQuestionAttachments: true,
+    composerDraftTarget: threadRef,
+    setComposerDraftPrompt: (target, prompt) =>
+      useComposerDraftStore.getState().setPrompt(target, prompt),
+    setThreadError: () => {},
+  });
+  const drafts = usePendingUserInputDraft({
+    environmentId,
+    activeThreadId: threadId,
+    activePendingUserInput: requests.activePendingUserInput,
+    supportsQuestionAttachments: true,
+  });
+  return (
+    <ComposerSurface.Shell>
+      <ComposerBanner.Attachment>
+        <ComposerBanner.Root>
+          <ComposerPendingUserInputPanel
+            pendingUserInputs={requests.pendingUserInputs}
+            cwd="/synthetic"
+            threadRef={threadRef}
+            respondingRequestIds={requests.respondingRequestIds}
+            answers={drafts.activePendingDraftAnswers}
+            questionIndex={drafts.activePendingQuestionIndex}
+            onToggleOption={requests.onSelectActivePendingUserInputOption}
+            onChangeCustomAnswer={requests.onChangeActivePendingUserInputCustomAnswer}
+            onPrevious={requests.onPreviousActivePendingUserInputQuestion}
+            onSelectQuestion={requests.onSelectActivePendingUserInputQuestion}
+            onAdvance={requests.onAdvanceActivePendingUserInput}
+            onDismiss={requests.onDismissUserInput}
+            attachmentCapabilities={{
+              supportsQuestionAttachments: true,
+              attachmentUploadsCapabilityKnown: true,
+              supportsAttachmentUploads: true,
+              maxFileAttachmentBytes: null,
+            }}
+          />
+        </ComposerBanner.Root>
+      </ComposerBanner.Attachment>
+    </ComposerSurface.Shell>
+  );
+}
+
+const questionApp = (fixture: QuestionFixture, card = true, coordinatorKey = 0) => (
+  <RegistryContext.Provider value={appAtomRegistry}>
+    <ToastProvider timeout={0}>
+      <SuperwhisperCoordinator key={coordinatorKey} />
+      {card ? <Card threadRef={fixture.ref} /> : null}
+    </ToastProvider>
+  </RegistryContext.Provider>
+);
+
+const recorderButton = () => document.querySelector<HTMLButtonElement>("[data-question-capture]");
+const captureStatus = () =>
+  document.querySelector('[data-slot="question-capture-status"]')?.textContent ?? "";
+const sendButton = () =>
+  [...document.querySelectorAll("button")].find((entry) =>
+    /^(Send|Continue|Sending…)$/.test(entry.textContent ?? ""),
+  )!;
+const answerBox = () =>
+  document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your answer"]')!;
+
+const goTo = (number: number) =>
+  act(() =>
+    document
+      .querySelector<HTMLButtonElement>(`button[aria-label^="Question ${number} of"]`)!
+      .click(),
+  );
+async function pressAt(seconds: number) {
+  await vi.waitFor(() => expect(recorderButton()).not.toBeNull());
+  using _now = vi.spyOn(Date, "now").mockReturnValue(START + seconds * 1_000);
+  await act(() => recorderButton()!.click());
+}
+async function pick(label: string) {
+  const option = [...document.querySelectorAll("button")].find((entry) =>
+    entry.textContent?.startsWith(label),
+  )!;
+  await act(() => option.click());
+}
+
+describe("question cards", () => {
+  it("records one question, fills it, and moves to the next without sending", async () => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    expect(fixture.bridge.arm).toHaveBeenCalledExactlyOnceWith({
+      target: expect.objectContaining({ kind: "question", questionId: "color" }),
+      modeProfile: "auto",
+    });
+    await fixture.armState("bound");
+    expect(recorderButton()!.dataset.questionCapture).toBe("current");
+    expect(captureStatus()).toContain("Still to answer: 2.");
+    await fixture.deliver([["Use the blue one.", 0]]);
+    expect(fixture.answer("color")).toBe("Use the blue one.");
+    expect(respond).not.toHaveBeenCalled();
+    expect(fixture.index()).toBe(1);
+    await expect.element(page.getByText("Added to question 1. 1 question left.")).toBeVisible();
+    expect(captureStatus()).toBe("");
+  });
+
+  it("answers two questions from one recording and sends exactly once", async () => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using _screen = await render(questionApp(fixture));
+    expect(sendButton().disabled).toBe(true);
+    await pressAt(0);
+    await fixture.armState("bound");
+    // The recording is the answer, so Continue works before its text exists.
+    await act(() => sendButton().click());
+    expect(fixture.index()).toBe(1);
+    expect(recorderButton()!.dataset.questionCapture).toBe("available");
+    expect(recorderButton()!.ariaLabel).toBe("Answer this one from here");
+    await pressAt(5);
+    expect(fixture.bridge.arm).toHaveBeenCalledTimes(1);
+    expect(captureStatus()).toContain("Answers questions 1 and 2.");
+    expect(captureStatus()).toContain("Sends when the recording arrives.");
+    expect(document.querySelectorAll("[data-question-covered]")).toHaveLength(2);
+    await expect
+      .element(page.getByRole("button", { name: "Question 1 of 2, in the current recording" }))
+      .toBeVisible();
+    const delivery = await fixture.deliver([
+      ["Use the blue one.", 1],
+      ["Keep it small.", 5.4],
+    ]);
+    await act(() => fixture.emit({ type: "delivery-ready", delivery }));
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          answers: { color: "Use the blue one.", size: "Keep it small." },
+        }),
+      }),
+    );
+    await expect.element(page.getByText("Sent Superwhisper recording")).toBeVisible();
+  });
+
+  it("holds a request that still has unanswered questions, leaving the filled ones editable", async () => {
+    using fixture = setupQuestions(["one", "two", "three", "four", "five"].map((id) => text(id)));
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.armState("bound");
+    await goTo(2);
+    await pressAt(5);
+    await fixture.deliver([
+      ["First answer.", 1],
+      ["Second answer.", 5.4],
+    ]);
+    expect(respond).not.toHaveBeenCalled();
+    await expect
+      .element(page.getByText("Added to questions 1 and 2. 3 questions left."))
+      .toBeVisible();
+    expect(fixture.index()).toBe(2);
+    await goTo(2);
+    expect(answerBox().value).toBe("Second answer.");
+    expect(answerBox().disabled).toBe(false);
+  });
+
+  it("holds for an optional question nobody touched", async () => {
+    using fixture = setupQuestions([text("color"), text("notes", { required: false })]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.deliver([["Blue.", 1]]);
+    expect(respond).not.toHaveBeenCalled();
+    expect(fixture.index()).toBe(1);
+    // A manual Send still accepts it, as before.
+    await act(() => sendButton().click());
+    expect(respond).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds while an attachment is still being prepared", async () => {
+    using fixture = setupQuestions([text("color")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    const attachments = questionAttachmentDraftId(
+      localId,
+      fixture.ref.threadId,
+      fixture.requestId,
+      "color",
+    );
+    await act(() => changeQuestionAttachmentPreparation(attachments, 1));
+    await fixture.deliver([["Blue.", 1]]);
+    expect(respond).not.toHaveBeenCalled();
+    expect(fixture.answer("color")).toBe("Blue.");
+    await act(() => changeQuestionAttachmentPreparation(attachments, -1));
+  });
+
+  it("stores a choice made during the recording and lets its arrival send", async () => {
+    using fixture = setupQuestions([text("color"), choice("shade")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.armState("bound");
+    await goTo(1);
+    await act(() =>
+      usePendingUserInputAnswers.setState({
+        [JSON.stringify([localId, fixture.ref.threadId, fixture.requestId])]: {
+          color: { customAnswer: "Typed first." },
+        },
+      }),
+    );
+    await goTo(2);
+    await pick("Green");
+    expect(respond).not.toHaveBeenCalled();
+    expect(sendButton().ariaDisabled).toBe("true");
+    await act(() => sendButton().click());
+    answerBox().focus();
+    await act(() =>
+      answerBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
+    expect(respond).not.toHaveBeenCalled();
+    expect(sendButton().getAttribute("aria-describedby")).toBe(
+      document.querySelector('[data-slot="question-capture-status"]')!.id,
+    );
+    await fixture.deliver([["Then spoken.", 1]]);
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          answers: { color: "Typed first.\n\nThen spoken.", shade: "Green" },
+        }),
+      }),
+    );
+  });
+
+  it.each([
+    ["message", { selectedOptionValues: ["Green"], customAnswer: "Only on Friday." }],
+    ["live", { customAnswer: "Only on Friday." }],
+  ] as const)("treats a choice in a %s request as typing does", async (capability, expected) => {
+    using fixture = setupQuestions([choice("shade"), text("size")], {
+      questionTargets: true,
+      capability,
+    });
+    await using _screen = await render(questionApp(fixture));
+    await pick("Green");
+    await goTo(1);
+    await pressAt(0);
+    await fixture.deliver([["Only on Friday.", 1]]);
+    const key = JSON.stringify([localId, fixture.ref.threadId, fixture.requestId]);
+    expect(usePendingUserInputAnswers.getState()[key]?.shade).toMatchObject(expected);
+    expect(usePendingUserInputAnswers.getState()[key]?.shade?.selectedOptionValues ?? []).toEqual(
+      "selectedOptionValues" in expected ? expected.selectedOptionValues : [],
+    );
+  });
+
+  it("takes back the latest question, then cancels", async () => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.armState("bound");
+    await goTo(2);
+    await pressAt(5);
+    await pressAt(6);
+    expect(recorderButton()!.dataset.questionCapture).toBe("available");
+    expect(fixture.bridge.cancel).not.toHaveBeenCalled();
+    await goTo(1);
+    expect(recorderButton()!.dataset.questionCapture).toBe("current");
+    await pressAt(7);
+    expect(fixture.bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: fixture.armId });
+    expect(recorderButton()!.dataset.questionCapture).toBe("idle");
+    expect(useQuestionMarks.getState().entries).toEqual({});
+    expect(captureStatus()).toBe("");
+  });
+
+  it("offers no new question once the recording has ended", async () => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.armState("stabilizing");
+    await goTo(2);
+    expect(recorderButton()!.disabled).toBe(true);
+    await goTo(1);
+    expect(recorderButton()!.ariaLabel).toBe(
+      "Waiting for the full transcript. Click to not send it.",
+    );
+    await act(() => recorderButton()!.click());
+    expect(fixture.bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: fixture.armId });
+    await expect.element(page.getByText("Transcript not sent", { exact: true })).toBeVisible();
+    expect(recorderButton()!.dataset.questionCapture).toBe("idle");
+  });
+
+  it("says when a reload interrupted an answer whose question is gone", async () => {
+    using fixture = setupQuestions([text("color")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    const delivery = `delivery-${fixtureCount}`;
+    recordDeliveryStep(
+      { armId: fixture.armId, deliveryId: delivery, target: fixture.target },
+      "sending",
+    );
+    useSuperwhisperStore.getState().recordAutoSentFolder(`folder-${fixtureCount}`, delivery);
+    await act(() => fixture.setRequestStatus("resolved"));
+    await fixture.deliver([["Blue.", 1]]);
+    await expect
+      .element(page.getByText("Superwhisper recording may not have been sent"))
+      .toBeVisible();
+    expect(fixture.draftPrompt()).toBe("");
+    expect(respond).not.toHaveBeenCalled();
+  });
+
+  it.each(["resolved", "cancelled"] as const)(
+    "keeps the recording in the draft when the request is %s meanwhile",
+    async (status) => {
+      using fixture = setupQuestions([text("color")]);
+      useComposerDraftStore.getState().setPrompt(fixture.ref, "Already typing.");
+      await using _screen = await render(questionApp(fixture));
+      await pressAt(0);
+      await act(() => fixture.setRequestStatus(status));
+      const delivery = await fixture.deliver([["Use blue.", 1]]);
+      expect(respond).not.toHaveBeenCalled();
+      expect(fixture.draftPrompt()).toBe("Already typing.\n\nUse blue.");
+      await expect.element(page.getByText("Superwhisper recording kept in draft")).toBeVisible();
+      await act(() => fixture.emit({ type: "delivery-ready", delivery }));
+      expect(fixture.draftPrompt()).toBe("Already typing.\n\nUse blue.");
+    },
+  );
+
+  it("sends from another page, with the card closed", async () => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.armState("bound");
+    await goTo(2);
+    await pressAt(5);
+    await screen.rerender(questionApp(fixture, false));
+    await fixture.deliver([
+      ["Blue.", 1],
+      ["Small.", 5.4],
+    ]);
+    expect(respond).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ answers: { color: "Blue.", size: "Small." } }),
+      }),
+    );
+  });
+
+  it("keeps the marks through a reload, and fills a repeated delivery once", async () => {
+    using fixture = setupQuestions([text("color"), text("size"), text("date")]);
+    await using screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.armState("bound");
+    await goTo(2);
+    await pressAt(5);
+    await act(() => rehydrateQuestionMarksForTests());
+    await screen.rerender(questionApp(fixture, true, 1));
+    await vi.waitFor(() => expect(captureStatus()).toContain("Answers questions 1 and 2."));
+    const delivery = await fixture.deliver([
+      ["Blue.", 1],
+      ["Small.", 5.4],
+    ]);
+    expect(fixture.answer("color")).toBe("Blue.");
+    expect(fixture.answer("size")).toBe("Small.");
+    await act(() => fixture.emit({ type: "delivery-ready", delivery }));
+    expect(fixture.answer("size")).toBe("Small.");
+  });
+
+  it("keeps the answers and shows the error when sending fails", async () => {
+    using fixture = setupQuestions([text("color")]);
+    await using _screen = await render(questionApp(fixture));
+    respond.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("Synthetic failure"))));
+    await pressAt(0);
+    await fixture.deliver([["Blue.", 1]]);
+    await expect
+      .element(page.getByText("Couldn't send your answers. They're still filled in."))
+      .toBeVisible();
+    await expect.element(page.getByText("Synthetic failure")).toBeVisible();
+    expect(answerBox().value).toBe("Blue.");
+    expect(sendButton().ariaDisabled).toBe("false");
+  });
+
+  it("gives every covered question the recording when it cannot be split", async () => {
+    using fixture = setupQuestions([text("color"), text("size"), text("date")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.armState("bound");
+    await goTo(2);
+    await pressAt(5);
+    await fixture.deliver([["Blue and small.", 1]], { timeline: null });
+    expect(fixture.answer("color")).toBe("Blue and small.");
+    expect(fixture.answer("size")).toBe("Blue and small.");
+    await expect
+      .element(page.getByText("The recording couldn't be split, so each question has all of it."))
+      .toBeVisible();
+  });
+
+  it("warns about an empty recording and frees the card", async () => {
+    using fixture = setupQuestions([text("color")]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await fixture.deliver([["Blue.", 1]], { text: "  " });
+    expect(fixture.answer("color")).toBeUndefined();
+    expect(respond).not.toHaveBeenCalled();
+    await expect.element(page.getByText("Superwhisper returned an empty transcript")).toBeVisible();
+    expect(captureStatus()).toBe("");
+  });
+
+  it.each([{ questionTargets: false }, {}])(
+    "hides the button from a desktop that cannot record for a question: %o",
+    async (capabilities) => {
+      using fixture = setupQuestions([text("color")], capabilities);
+      await using _screen = await render(questionApp(fixture));
+      await vi.waitFor(() => expect(useSuperwhisperStore.getState().supported).toBe(true));
+      expect(recorderButton()).toBeNull();
+      await expect
+        .element(page.getByRole("button", { name: "Attach files to answer" }))
+        .toBeVisible();
+    },
+  );
+
+  it("shows no button on a question without a written answer", async () => {
+    using fixture = setupQuestions([text("color"), choice("shade", { allowCustomAnswer: false })]);
+    await using _screen = await render(questionApp(fixture));
+    await pressAt(0);
+    await goTo(2);
+    expect(recorderButton()).toBeNull();
+    expect(captureStatus()).toContain("Still to answer: 2.");
+  });
+
+  it("relays the pop-out window's presses, and lets it send what it completed", async () => {
+    using fixture = setupQuestions([text("color")]);
+    await using _screen = await render(questionApp(fixture));
+    const finish = vi.fn(async () => {});
+    popoutCaptures.mockClear();
+    const stop = startQuestionCaptureFollower(finish);
+    const key = answerDraftKey(localId, fixture.ref.threadId, fixture.requestId);
+    try {
+      getAnswerDraftStore().claimLease(key, "popout", { force: true });
+      await pressAt(0);
+      await vi.waitFor(() => expect(fixture.bridge.arm).toHaveBeenCalledTimes(1));
+      expect(Object.values(useQuestionMarks.getState().entries)[0]?.marks).toEqual([
+        { questionId: "color", pressedAt: START },
+      ]);
+      await vi.waitFor(() =>
+        expect(popoutCaptures).toHaveBeenLastCalledWith({
+          supported: true,
+          captures: {
+            [getSuperwhisperTargetKey(fixture.target)]: {
+              phase: "armed",
+              marks: [{ questionId: "color", pressedAt: START }],
+            },
+          },
+        }),
+      );
+      await fixture.deliver([["Blue.", 1]]);
+      await vi.waitFor(() => {
+        const { supported, captures } = useQuestionCaptures.getState();
+        expect(popoutCaptures).toHaveBeenLastCalledWith({ supported, captures });
+      });
+      await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(1));
+      expect(finish).toHaveBeenCalledWith(
+        expect.objectContaining({ answers: { color: "Blue." }, shared: false }),
+        true,
+      );
+      // The pop-out holds the attachments, so this window leaves the sending to it.
+      expect(respond).not.toHaveBeenCalled();
+    } finally {
+      stop();
+      getAnswerDraftStore().remove(key);
+    }
+  });
+
+  it("keeps typed text clear of both icons on a narrow card", async () => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    const container = document.createElement("div");
+    container.style.width = "320px";
+    await using _screen = await render(questionApp(fixture), { container });
+    await pressAt(0);
+    await fixture.armState("bound");
+    const field = answerBox();
+    const icons = recorderButton()!.closest<HTMLElement>("div.absolute")!;
+    const textEnd =
+      field.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(field).paddingRight);
+    expect(textEnd).toBeLessThanOrEqual(icons.getBoundingClientRect().left);
+    expect(container.scrollWidth).toBeLessThanOrEqual(320);
+  });
+
+  it.each([
+    ["de", "Beantwortet die Fragen 1 und 2.", "Wird gesendet, sobald die Aufnahme da ist."],
+    ["pl", "Odpowiada na pytania 1 i 2.", "Zostanie wysłane, gdy dotrze nagranie."],
+    ["ja", "質問 1、2 に回答します。", "録音が届くと送信されます。"],
+  ])("names the covered questions in %s", async (locale, covers, sends) => {
+    using fixture = setupQuestions([text("color"), text("size")]);
+    await using _screen = await render(questionApp(fixture), { locale });
+    await pressAt(0);
+    await fixture.armState("bound");
+    await act(() =>
+      document.querySelectorAll<HTMLButtonElement>("[aria-current] + button")[0]!.click(),
+    );
+    await pressAt(5);
+    expect(captureStatus()).toContain(covers);
+    expect(captureStatus()).toContain(sends);
+  });
 });

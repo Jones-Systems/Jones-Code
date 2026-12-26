@@ -1,11 +1,9 @@
-import type {
-  EnvironmentId,
-  PreviewCloseInput,
-  PreviewSessionSnapshot,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { PreviewCloseInput, PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { Atom, AsyncResult } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -29,11 +27,6 @@ vi.mock("~/env", async (importOriginal) => ({
 vi.mock("~/state/primaryEnvironment", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/state/primaryEnvironment")>()),
   primaryEnvironmentIdAtom: Atom.make<EnvironmentId | null>(null),
-}));
-
-vi.mock("~/jones/previewCompanion/state", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("~/jones/previewCompanion/state")>()),
-  readBindingResult: () => ({ status: "unsupported" }),
 }));
 
 const threadRef = {

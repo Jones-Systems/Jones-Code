@@ -1,6 +1,11 @@
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { dispatcherSlotFailure } from "@t3tools/client-runtime/jones/dispatcher";
 import { msg, type Msg } from "gt-react";
-import { EnvironmentId, type DispatcherSlotState } from "@t3tools/contracts";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  DispatcherHeldRequest,
+  DispatcherSlotState,
+} from "@t3tools/contracts/jones/dispatcher";
 import {
   dispatcherHostReadiness,
   type DispatcherHostReadiness,
@@ -107,13 +112,31 @@ export function dispatcherPresentation(
       return { tone: "issue", label: msg`Set up` };
     case "needs_reset": {
       const failure = dispatcherSlotFailure(slot);
-      return {
-        tone: "issue",
-        label: failure === "run_failed" ? msg`Failure` : readinessText[failure ?? "needs_reset"],
-      };
+      if (failure === "run_failed")
+        return {
+          tone: "issue",
+          label: slot.recovery?.state === "recovering" ? msg`Recovering…` : msg`Failure`,
+        };
+      return { tone: "issue", label: readinessText[failure ?? "needs_reset"] };
     }
     default:
       return { tone: "unavailable", label: msg`Unavailable` };
+  }
+}
+
+/** Why a failed request was left for its owner instead of being sent to the new Dispatcher. */
+export function heldRequestReason(request: DispatcherHeldRequest): string | Msg {
+  switch (request.reason) {
+    case "may_have_acted":
+      return msg`It may have done some of the work before it failed.`;
+    case "expired":
+      return msg`It failed more than a day before the Dispatcher recovered.`;
+    case "unsupported":
+      return msg`It belongs to that conversation and cannot be moved.`;
+    case "delivery_failed":
+      return msg`The new Dispatcher could not receive it.`;
+    default:
+      return msg`Check it before sending it again.`;
   }
 }
 
@@ -144,4 +167,41 @@ export function dispatcherReadinessLabel(host: DispatcherHost): string | Msg {
         slot: host.slot,
       })
   ];
+}
+
+/** Collects scoped keys for every thread currently bound to any host's primary Dispatcher slot. */
+export function collectBoundDispatcherThreadKeys(
+  hosts: readonly DispatcherHost[],
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const host of hosts) {
+    const threadId = host.slot?.binding?.threadId;
+    if (threadId !== undefined) {
+      keys.add(scopedThreadKey(scopeThreadRef(host.environmentId, threadId)));
+    }
+  }
+  return keys;
+}
+
+export function filterOutBoundDispatcherThreads<
+  T extends { readonly environmentId: EnvironmentId; readonly id: ThreadId },
+>(threads: readonly T[], boundKeys: ReadonlySet<string>): readonly T[] {
+  if (boundKeys.size === 0) return threads;
+  return threads.filter(
+    (thread) => !boundKeys.has(scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
+  );
+}
+
+export function resolveDispatcherBackingThreadTitle(
+  host: DispatcherHost,
+  threadTitleByKey?: ReadonlyMap<string, string> | undefined,
+): string | null {
+  const fromSlot = host.slot?.binding?.threadTitle?.trim();
+  if (fromSlot) return fromSlot;
+  const threadId = host.slot?.binding?.threadId;
+  if (threadId === undefined) return null;
+  const fromStore = threadTitleByKey
+    ?.get(scopedThreadKey(scopeThreadRef(host.environmentId, threadId)))
+    ?.trim();
+  return fromStore || null;
 }

@@ -1,4 +1,4 @@
-import type { CommandId } from "@t3tools/contracts";
+import type { CommandId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import { IncomingLinkedMessage } from "../peerTransport/LinkedMessageOrigin.ts";
 

@@ -5,15 +5,11 @@ import {
   legacyBootstrapCreateCommandId,
   legacyPayloadHash,
 } from "./LegacyBootstrap.ts";
-import {
-  ChatAttachmentId,
-  CommandId,
-  OrchestrationDispatchCommandError,
-  QueueDispatchCommand,
-  RunId,
-  type ChatAttachment,
-  type OrchestrationV2Command,
-} from "@t3tools/contracts";
+import { CommandId, RunId } from "@t3tools/contracts/baseSchemas";
+import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
+import { QueueDispatchCommand } from "@t3tools/contracts/queueDispatch";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -24,11 +20,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Config from "../config.ts";
-import {
-  createDeterministicAttachmentId,
-  planAttachmentClaim,
-  resolveAttachmentPath,
-} from "../attachmentStore.ts";
+import { createDeterministicAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import { parseBase64DataUrl } from "../imageMime.ts";
 import * as ProjectClone from "../project/ProjectCloneTracker.ts";
 import * as Projects from "../project/ProjectService.ts";
@@ -73,6 +65,7 @@ const compiledDecodeUnknownEffect1 = Schema.decodeUnknownEffect(QueueDispatchCom
 });
 const compiledIs2 = Schema.is(Launch.ThreadLaunchError);
 const compiledIs3 = Schema.is(QueueCompatibilityError);
+const isAttachmentClaimError = Schema.is(Claims.AttachmentClaimError);
 
 const make = Effect.gen(function* () {
   const threads = yield* Threads.ThreadManagementService;
@@ -86,6 +79,7 @@ const make = Effect.gen(function* () {
   const ingress = yield* Effect.serviceOption(IngressProvenance.IngressProvenanceService);
   const context = yield* Effect.context<
     | Effect.Services<ReturnType<typeof Intake.dispatchCommand>>
+    | Effect.Services<ReturnType<typeof Intake.launchThread>>
     | FileSystem.FileSystem
     | Path.Path
     | Config.ServerConfig
@@ -184,36 +178,10 @@ const make = Effect.gen(function* () {
             return yield* invalid("Duplicate attachment identifier");
           for (const [index, attachment] of input.message.attachments.entries()) {
             if (!("dataUrl" in attachment)) {
-              const claim = planAttachmentClaim({
-                attachmentsDir: config.attachmentsDir,
-                threadId: input.threadId,
-                attachmentId: attachment.id,
-              });
-              if (!claim.ok) return yield* invalid(claim.reason);
-              const stat = yield* fs.stat(claim.currentPath);
-              if (Number(stat.size) !== attachment.sizeBytes)
-                return yield* invalid("Stored attachment size changed");
-              const stored = {
-                ...attachment,
-                id: ChatAttachmentId.make(claim.finalId),
-                mimeType: attachment.mimeType.toLowerCase(),
-              };
-              if (
-                resolveAttachmentPath({
-                  attachmentsDir: config.attachmentsDir,
-                  attachment: stored,
-                }) !== claim.finalPath
-              )
-                return yield* invalid("Attachment type changed");
-              if (claim.currentPath !== claim.finalPath) {
-                yield* fs
-                  .copyFile(claim.currentPath, claim.finalPath)
-                  .pipe(
-                    Effect.andThen(Effect.sync(() => uploadedPaths.push(claim.finalPath))),
-                    Effect.uninterruptible,
-                  );
-              }
-              prepared.push(stored);
+              // Intake copies a stored upload into the thread, once however often this is retried.
+              if (!Claims.attachmentIsPendingUpload(attachment))
+                return yield* invalid("Attachment must be a pending upload");
+              prepared.push(attachment);
               continue;
             }
             const parsed = parseBase64DataUrl(attachment.dataUrl);
@@ -373,7 +341,7 @@ const make = Effect.gen(function* () {
                 );
               workspaceStrategy = preflight.workspaceStrategy;
             }
-            const launched = yield* launch.launch({
+            const launched = yield* Intake.launchThread({
               commandId: createCommandId,
               preparationReleaseCommandId: input.commandId,
               legacyBootstrap: policy,
@@ -398,7 +366,7 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { sourcePlanRef: input.sourceProposedPlan }),
               },
-            });
+            }).pipe(Effect.provide(context));
             if (launched.legacyReleaseSequence === undefined)
               return yield* invalid(
                 "Bootstrap has no exact accepted release receipt",
@@ -437,6 +405,7 @@ const make = Effect.gen(function* () {
               typeof cause === "object" && cause !== null && "_tag" in cause ? cause._tag : null;
             return tag === "OrchestratorCommandRejectedError" ||
               tag === "OrchestratorCommandPreviouslyRejectedError" ||
+              tag === "AttachmentClaimError" ||
               tag === "QueueCompatibilityError"
               ? Claims.releaseClaimedAttachments(uploadedPaths).pipe(Effect.provide(context))
               : Effect.void;
@@ -478,6 +447,7 @@ const make = Effect.gen(function* () {
                     cause,
                   })
                 : cause;
+            if (isAttachmentClaimError(cause)) return invalid(cause);
             return compiledIs3(cause)
               ? cause
               : invalid(

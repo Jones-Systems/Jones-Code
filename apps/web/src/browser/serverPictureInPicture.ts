@@ -1,11 +1,9 @@
-import { previewHostUnavailableMessage } from "@t3tools/client-runtime/jones/preview-companion/stream-unavailable";
-import { toastManager } from "../components/ui/toast";
 import {
   createPreviewFramePainter,
   createPreviewStreamClient,
   type PreviewStreamClient,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { previewPdfAssetUrl } from "@t3tools/shared/preview";
 import { useSyncExternalStore } from "react";
@@ -133,14 +131,6 @@ export async function openServerPictureInPicture(input: {
           retryTimer = setTimeout(() => void connect(true), 1_000 * 2 ** refusals++);
         },
         onGone: onLeave,
-        onHostUnavailable: (host) => {
-          toastManager.add({
-            type: "info",
-            title: "Browser host unavailable",
-            description: previewHostUnavailableMessage(host),
-          });
-          onLeave();
-        },
         onHostSetup: onLeave,
         onUnavailable: onLeave,
       },

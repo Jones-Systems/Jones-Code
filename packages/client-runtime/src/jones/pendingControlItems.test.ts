@@ -1,12 +1,14 @@
 import {
   NodeId,
-  OrchestrationV2ThreadProjection,
   ProviderSessionId,
   RuntimeRequestId,
   TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestrationV2ThreadProjection,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
 import { v2Now, v2Projection } from "../state/orchestrationV2TestFixtures.ts";

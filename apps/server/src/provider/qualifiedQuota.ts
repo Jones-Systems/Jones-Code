@@ -1,12 +1,9 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Quota proof binding uses synchronous HMAC and private random key generation; Effect Crypto has no HMAC API.
 import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
-import type {
-  QualifiedQuota,
-  QualifiedQuotaMap,
-  ServerProviderModel,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { QualifiedQuota, QualifiedQuotaMap } from "@t3tools/contracts/providerQueue";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 
 export const PrivateQuotaProof = Schema.Struct({
   instanceId: Schema.String,

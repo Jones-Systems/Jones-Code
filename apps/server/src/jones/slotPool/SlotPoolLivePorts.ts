@@ -2,17 +2,16 @@ import {
   CommandId,
   type IsoDateTime,
   MessageId,
-  type ModelSelection,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
-  OrchestratorMcpFailure,
   type ProjectId,
-  type ProviderOptionSelection,
-  type ProviderRequestKind,
-  type ServerProvider,
-  type SlotPoolTemplate,
-  isProviderAvailable,
-  resolveProjectProviderInstanceEnabled,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { SlotPoolTemplate } from "@t3tools/contracts/jones/slotPool";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
+import { type ServerProvider, isProviderAvailable } from "@t3tools/contracts/server";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -39,12 +38,8 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as DelegatedTaskWorkspace from "../mcp/delegatedTaskWorkspace/DelegatedTaskWorkspace.ts";
 import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/DelegatedTaskSupervision.ts";
-import {
-  deriveLocalTaskLiveness,
-  deriveRemoteTaskLiveness,
-  isTerminalDelegatedStatus,
-  latestIsoTimestamp,
-} from "../taskRoster/liveness.ts";
+import { deriveLocalTaskLiveness, deriveRemoteTaskLiveness } from "../taskRoster/liveness.ts";
+import { leafEnding } from "./leafEnding.ts";
 import { slotPoolLaunchCommandId } from "./refillAuthorization.ts";
 import {
   type SlotAdmissionTarget,
@@ -53,8 +48,13 @@ import {
   SlotPoolLauncher,
   SlotPoolNotifier,
   type SlotPoolWakeEvent,
+  wakeEventKey,
 } from "./SlotPoolPorts.ts";
-import type { StoredSlotPoolTemplate } from "./SlotPoolStore.ts";
+import type {
+  SlotPoolRecord,
+  SlotPoolSlotRecord,
+  StoredSlotPoolTemplate,
+} from "./SlotPoolStore.ts";
 
 const failure = (code: OrchestratorMcpFailure["code"], message: string): OrchestratorMcpFailure =>
   new OrchestratorMcpFailure({ code, message });
@@ -72,6 +72,26 @@ const errorMessage = (error: unknown): string => {
   }
   return String(error);
 };
+
+/** Each try adds at most one rejection, so this only ends a loop that should never happen. */
+const MAX_WAKE_REJECTIONS = 1_000;
+
+/** The pool acts as its parent thread, under its own request names. */
+const delegationScope = (pool: SlotPoolRecord) =>
+  Clock.currentTimeMillis.pipe(
+    Effect.map((issuedAt): McpThreadInvocationScope => ({
+      environmentId: pool.parentEnvironmentId,
+      capabilities: new Set(["orchestration"]),
+      issuedAt,
+      requestNamespace: `slot-pool:${pool.poolId}`,
+      thread: {
+        threadId: pool.parentThreadId,
+        providerInstanceId: pool.parentProviderInstanceId,
+        providerSessionId: pool.parentProviderSessionId,
+      },
+      client: undefined,
+    })),
+  );
 
 const mergeOptions = (
   inherited: ReadonlyArray<ProviderOptionSelection> | undefined,
@@ -168,6 +188,18 @@ const resolveLocalModelSelection = Effect.fn("SlotPoolLauncher.resolveLocalModel
     };
   },
 );
+
+/** The slot was taken for a launch that never happened, and no longer can. */
+const neverStarted = (slot: SlotPoolSlotRecord): SlotInspectionOutcome => ({
+  kind: "terminal",
+  taskId: null,
+  childThreadId: null,
+  childRunId: null,
+  // LAUNCHING: the server stopped before it got to the launch, so nothing went wrong with it.
+  status: slot.state === "LAUNCHING" ? "cancelled" : "failed",
+  error: slot.lastError ?? "The delegated leaf was never launched.",
+  lastEvidenceAt: slot.lastEvidenceAt,
+});
 
 const isPendingApprovalKind = (kind: string): kind is ProviderRequestKind =>
   kind === "command" ||
@@ -386,20 +418,9 @@ const makeLauncher = Effect.gen(function* () {
           error: "Remote delegation is unavailable in this server environment.",
         };
       }
-      const issuedAt = yield* Clock.currentTimeMillis;
-      const scope: McpThreadInvocationScope = {
-        environmentId: pool.parentEnvironmentId,
-        capabilities: new Set(["orchestration"]),
-        issuedAt,
-        requestNamespace: `slot-pool:${pool.poolId}`,
-        thread: {
-          threadId: pool.parentThreadId,
-          providerInstanceId: pool.parentProviderInstanceId,
-          providerSessionId: pool.parentProviderSessionId,
-        },
-        client: undefined,
-      };
-      const result = yield* remoteDelegationOption.value
+      const remoteDelegation = remoteDelegationOption.value;
+      const scope = yield* delegationScope(pool);
+      const result = yield* remoteDelegation
         .delegate(scope, {
           ...template,
           task: request.prompt,
@@ -410,15 +431,17 @@ const makeLauncher = Effect.gen(function* () {
         .pipe(Effect.result);
       if (result._tag === "Failure") {
         const err = result.failure;
-        if (
-          err.code === "invalid_request" ||
-          err.code === "runtime_mode_escalation_denied" ||
-          err.code === "interaction_mode_escalation_denied"
-        ) {
-          return { kind: "failed", error: err.message };
+        const taskId = err.delegationLookup?.taskId;
+        if (taskId === undefined) {
+          const found = yield* remoteDelegation.lookup(scope, {
+            environmentId: resolved.environmentId,
+            clientRequestId: request.clientRequestId,
+          });
+          // Refused, or that computer is asleep: nothing was saved, so nothing was sent.
+          if (found.launchSaved === false) return { kind: "failed", error: err.message };
         }
         // Ambiguous remote launch failure (timeout/transport) fences only this slot.
-        return { kind: "unknown", error: err.message, lastEvidenceAt: null };
+        return { kind: "unknown", taskId, error: err.message, lastEvidenceAt: null };
       }
       const nowIso = DateTime.formatIso(yield* DateTime.now) as IsoDateTime;
       return {
@@ -535,22 +558,20 @@ const makeLauncher = Effect.gen(function* () {
   const inspectSlot: SlotPoolLauncher["Service"]["inspectSlot"] = Effect.fn(
     "SlotPoolLauncher.inspectSlot",
   )(function* (pool, slot): Effect.fn.Return<SlotInspectionOutcome> {
-    const parentResult = yield* projections
-      .getThreadRecords(pool.parentThreadId, ["subagents"])
-      .pipe(Effect.result);
-    if (parentResult._tag === "Failure") {
-      return {
-        kind: "unknown",
-        taskId: slot.taskId,
-        childThreadId: slot.childThreadId,
-        childRunId: slot.childRunId,
-        error: "Unable to load parent thread projection during slot pool recovery.",
-        lastEvidenceAt: slot.lastEvidenceAt,
-      };
-    }
-
+    const resolved = pool.storedTemplate.resolved;
+    const scope = yield* delegationScope(pool);
+    const lookup =
+      resolved?.kind === "remote" &&
+      Option.isSome(remoteDelegationOption) &&
+      slot.clientRequestId !== null
+        ? remoteDelegationOption.value.lookup(scope, {
+            environmentId: resolved.environmentId,
+            clientRequestId: slot.clientRequestId,
+          })
+        : undefined;
     let taskId = slot.taskId;
-    if (taskId === null && pool.storedTemplate.resolved?.kind === "local") {
+    let launchSaved = true;
+    if (taskId === null && resolved?.kind === "local") {
       const commandId = slotPoolLaunchCommandId({
         parentThreadId: pool.parentThreadId,
         poolId: pool.poolId,
@@ -558,13 +579,39 @@ const makeLauncher = Effect.gen(function* () {
         generation: slot.generation,
       });
       taskId = IdAllocator.derive.delegatedTaskNode({ commandId });
+    } else if (taskId === null && lookup !== undefined) {
+      const found = yield* lookup;
+      // Closed for good, so this launch can't start anything later either.
+      if (found.localTask === null && found.outcome === "known_no_effect")
+        return neverStarted(slot);
+      taskId = found.localTask?.taskId ?? null;
+      launchSaved = found.launchSaved !== false;
     }
+
+    const parentResult = yield* projections
+      .getThreadRecords(pool.parentThreadId, ["subagents"])
+      .pipe(Effect.result);
+    if (parentResult._tag === "Failure") {
+      return {
+        kind: "unknown",
+        taskId,
+        childThreadId: slot.childThreadId,
+        childRunId: slot.childRunId,
+        error: "Unable to load parent thread projection during slot pool recovery.",
+        lastEvidenceAt: slot.lastEvidenceAt,
+      };
+    }
+
     const task =
       taskId === null
         ? undefined
         : parentResult.success.subagents.find((candidate) => candidate.id === taskId);
 
     if (task === undefined) {
+      // A launch here saves its task in the same step, and one on a linked computer is saved before
+      // it is sent. The parent's other tasks were read just now, so nothing was cleaned up either.
+      if (slot.taskId === null && (resolved?.kind === "local" || !launchSaved))
+        return neverStarted(slot);
       return {
         kind: "unknown",
         taskId: slot.taskId,
@@ -575,41 +622,24 @@ const makeLauncher = Effect.gen(function* () {
       };
     }
 
-    if (
-      task.status === "completed" ||
-      task.status === "failed" ||
-      task.status === "cancelled" ||
-      task.status === "interrupted"
-    ) {
-      if (isTerminalDelegatedStatus(task.status)) {
-        return {
-          kind: "terminal",
-          taskId: task.id,
-          childThreadId: task.childThreadId,
-          childRunId: slot.childRunId,
-          status: task.status,
-          error: task.status === "failed" ? (task.result ?? "Delegated leaf failed.") : null,
-          lastEvidenceAt: latestIsoTimestamp([task.completedAt, task.updatedAt, task.startedAt]),
-        };
-      }
+    let ending = leafEnding(task);
+    if (ending.kind === "unconfirmed" && lookup !== undefined) {
+      ending = leafEnding(task, (yield* lookup).stopDuty === "none");
+    }
+    if (ending.kind !== "open") {
+      const leaf = {
+        taskId: task.id,
+        childThreadId: task.childThreadId,
+        childRunId: slot.childRunId,
+      };
+      return ending.kind === "ended"
+        ? { ...ending, ...leaf, kind: "terminal" }
+        : { ...ending, ...leaf, kind: "unknown" };
     }
 
     if (task.childThreadId === null) {
       const awaitingAdmission =
         task.remoteChild === undefined && task.status === "waiting" && task.result === null;
-      const issuedAt = yield* Clock.currentTimeMillis;
-      const scope: McpThreadInvocationScope = {
-        environmentId: pool.parentEnvironmentId,
-        capabilities: new Set(["orchestration"]),
-        issuedAt,
-        requestNamespace: `slot-pool:${pool.poolId}`,
-        thread: {
-          threadId: pool.parentThreadId,
-          providerInstanceId: pool.parentProviderInstanceId,
-          providerSessionId: pool.parentProviderSessionId,
-        },
-        client: undefined,
-      };
       const remoteRunStatus =
         Option.isSome(remoteDelegationOption) && task.remoteChild !== undefined
           ? yield* remoteDelegationOption.value
@@ -617,6 +647,10 @@ const makeLauncher = Effect.gen(function* () {
               .pipe(Effect.orElseSucceed(() => null))
           : null;
       const observedAt = remoteRunStatus !== null ? yield* DateTime.now : null;
+      const waitReason =
+        awaitingAdmission && Option.isSome(remoteDelegationOption)
+          ? yield* remoteDelegationOption.value.unboundWaitReason(task)
+          : undefined;
       const { liveness, lastEvidenceAt } = deriveRemoteTaskLiveness({
         task,
         status:
@@ -628,27 +662,17 @@ const makeLauncher = Effect.gen(function* () {
         remoteRunStatus,
         awaitingAdmission,
         hasPendingQuestion: false,
-        waitReason: undefined,
+        waitReason,
         observedAt,
       });
-      if (liveness === "unknown") {
+      // The task above is still open, and only a task says that its leaf ended.
+      if (liveness === "unknown" || liveness === "terminal") {
         return {
           kind: "unknown",
           taskId: task.id,
           childThreadId: null,
           childRunId: null,
           error: "Remote delegated leaf liveness could not be verified.",
-          lastEvidenceAt,
-        };
-      }
-      if (liveness === "terminal") {
-        return {
-          kind: "terminal",
-          taskId: task.id,
-          childThreadId: null,
-          childRunId: null,
-          status: "completed",
-          error: null,
           lastEvidenceAt,
         };
       }
@@ -682,12 +706,10 @@ const makeLauncher = Effect.gen(function* () {
     }
 
     const child = childResult.success;
-    const childRun =
-      (slot.childRunId === null
-        ? undefined
-        : child.runs.find((run) => run.id === slot.childRunId)) ??
-      child.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
+    // Only the task row above says the leaf ended. An open task outlives its first run when the leaf
+    // carries on in a new one after a restart or an account change, or waits on work it started.
     const activeRun = ThreadManagementService.latestActiveRun(child);
+    const childRun = activeRun ?? child.runs.toSorted((a, b) => b.ordinal - a.ordinal)[0];
     const hasPendingQuestion = child.runtimeRequests.some(
       (req) => req.status === "pending" && req.kind === "user_input",
     );
@@ -696,27 +718,6 @@ const makeLauncher = Effect.gen(function* () {
         req.status === "pending" && isPendingApprovalKind(req.kind),
     );
     const runStatus = childRun?.status;
-    if (
-      runStatus === "completed" ||
-      runStatus === "failed" ||
-      runStatus === "cancelled" ||
-      runStatus === "interrupted"
-    ) {
-      return {
-        kind: "terminal",
-        taskId: task.id,
-        childThreadId: task.childThreadId,
-        childRunId: childRun?.id ?? slot.childRunId,
-        status: runStatus,
-        error: runStatus === "failed" ? (task.result ?? "Delegated leaf run failed.") : null,
-        lastEvidenceAt: latestIsoTimestamp([
-          childRun?.completedAt,
-          task.completedAt,
-          task.updatedAt,
-        ]),
-      };
-    }
-
     const { liveness, lastEvidenceAt } = deriveLocalTaskLiveness({
       task,
       childLoaded: true,
@@ -744,24 +745,13 @@ const makeLauncher = Effect.gen(function* () {
       providerTurns: child.providerTurns,
       runtimeRequests: child.runtimeRequests,
     });
-    if (liveness === "unknown") {
+    if (liveness === "unknown" || liveness === "terminal") {
       return {
         kind: "unknown",
         taskId: task.id,
         childThreadId: task.childThreadId,
         childRunId: childRun?.id ?? slot.childRunId,
         error: "Delegated leaf run evidence is missing.",
-        lastEvidenceAt,
-      };
-    }
-    if (liveness === "terminal") {
-      return {
-        kind: "terminal",
-        taskId: task.id,
-        childThreadId: task.childThreadId,
-        childRunId: childRun?.id ?? slot.childRunId,
-        status: "completed",
-        error: null,
         lastEvidenceAt,
       };
     }
@@ -775,20 +765,43 @@ const makeLauncher = Effect.gen(function* () {
     };
   });
 
+  const readEnding: SlotPoolLauncher["Service"]["readEnding"] = Effect.fn(
+    "SlotPoolLauncher.readEnding",
+  )(function* (pool, taskId) {
+    const task = yield* projections
+      .getThreadRecords(pool.parentThreadId, ["subagents"], { subagentIds: [taskId] })
+      .pipe(
+        Effect.map(({ subagents }) => subagents.find((candidate) => candidate.id === taskId)),
+        Effect.orElseSucceed(() => undefined),
+      );
+    if (task !== undefined) return leafEnding(task);
+    return yield* failure("orchestration_error", "The delegated leaf's saved task can't be read.");
+  });
+
+  const isThreadStopped: SlotPoolLauncher["Service"]["isThreadStopped"] = Effect.fn(
+    "SlotPoolLauncher.isThreadStopped",
+  )(function* (threadId) {
+    const thread = yield* projections
+      .getThread(threadId)
+      .pipe(Effect.mapError((error) => failure("orchestration_error", errorMessage(error))));
+    return thread.archivedAt !== null || thread.deletedAt !== null;
+  });
+
   return SlotPoolLauncher.of({
     preparePoolCreation,
     resolveAdmissionTarget,
     launchSlot,
     inspectSlot,
+    readEnding,
+    isThreadStopped,
   });
 });
 
 export const layerLauncher = Layer.effect(SlotPoolLauncher, makeLauncher);
 
-const wakeMessageForEvent = (
+export const wakeMessageForEvent = (
   event: SlotPoolWakeEvent,
 ): {
-  readonly key: string;
   readonly summary: string;
   readonly text: string;
   readonly outcome: "failed" | "updated" | "completed";
@@ -798,7 +811,6 @@ const wakeMessageForEvent = (
   switch (event.kind) {
     case "breaker_tripped":
       return {
-        key: `breaker:${event.poolId}:trip:${event.tripCount}`,
         summary: `Slot pool "${event.poolId}" paused by circuit breaker`,
         text: `Slot pool "${event.poolId}" entered paused_breaker: ${event.reason} (${event.countsSummary}). Inspect pool_status({ poolId: "${event.poolId}" }) and call pool_set_target with resumeBreaker: true after reviewing.`,
         outcome: "failed",
@@ -807,7 +819,6 @@ const wakeMessageForEvent = (
       };
     case "slot_failed":
       return {
-        key: `failed:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} failed`,
         text: `Slot pool "${event.poolId}" slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}${event.childThreadId ? `, thread ${event.childThreadId}` : ""}) failed: ${event.error}. Inspect pool_status({ poolId: "${event.poolId}" }) to review failures.`,
         outcome: "failed",
@@ -816,7 +827,6 @@ const wakeMessageForEvent = (
       };
     case "slot_needs_input":
       return {
-        key: `needs-input:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}:${event.dedupeKey}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} needs input`,
         text: `Slot pool "${event.poolId}" slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}${event.childThreadId ? `, thread ${event.childThreadId}` : ""}) is NEEDS_INPUT: ${event.detail}. Inspect pool_status({ poolId: "${event.poolId}" }).`,
         outcome: "updated",
@@ -825,16 +835,22 @@ const wakeMessageForEvent = (
       };
     case "slot_unknown":
       return {
-        key: `unknown:${event.poolId}:slot:${event.slotIndex}:gen:${event.generation}`,
         summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} fenced as UNKNOWN`,
         text: `Slot pool "${event.poolId}" fenced slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}) as UNKNOWN without blocking remaining slots: ${event.error}. Inspect pool_status({ poolId: "${event.poolId}" }).`,
         outcome: "updated",
         taskId: event.taskId,
         childThreadId: event.childThreadId,
       };
+    case "slot_quarantined":
+      return {
+        summary: `Slot pool "${event.poolId}" slot ${event.slotIndex} needs you to check it`,
+        text: `Slot pool "${event.poolId}" can't find out what became of the leaf in slot ${event.slotIndex} (gen ${event.generation}${event.taskId ? `, task ${event.taskId}` : ""}): ${event.error} The slot is now QUARANTINED and stays taken, because that leaf may still be running. Check it, stop it if needed, then free the slot with pool_set_target({ poolId: "${event.poolId}", releaseQuarantined: true, slotIndex: ${event.slotIndex}, generation: ${event.generation} }).`,
+        outcome: "failed",
+        taskId: event.taskId,
+        childThreadId: event.childThreadId,
+      };
     case "pool_drained":
       return {
-        key: `drained:${event.poolId}`,
         summary: `Slot pool "${event.poolId}" drained`,
         text: `Slot pool "${event.poolId}" finished draining (completed=${event.completed}, failed=${event.failed}).`,
         outcome: "completed",
@@ -847,23 +863,29 @@ const wakeMessageForEvent = (
 const makeNotifier = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  /** How many of a message's IDs were rejected, so that a repeat doesn't ask for them all again. */
+  const rejectedIds = new Map<string, number>();
 
   const wakeParent: SlotPoolNotifier["Service"]["wakeParent"] = Effect.fn(
     "SlotPoolNotifier.wakeParent",
   )(function* (event) {
+    const notSent = (error: unknown) => failure("orchestration_error", errorMessage(error));
     const parent = yield* projections
       .findThread(event.parentThreadId)
-      .pipe(Effect.orElseSucceed(() => null));
+      .pipe(Effect.mapError(notSent));
     if (parent === null || parent.archivedAt !== null || parent.deletedAt !== null) {
       return;
     }
+    const key = wakeEventKey(event);
     const payload = wakeMessageForEvent(event);
-    yield* engine
-      .dispatch({
+    const send = (rejections: number) =>
+      engine.dispatch({
         type: "message.dispatch",
-        commandId: CommandId.make(`server:slot-pool-wake:${payload.key}`),
+        commandId: CommandId.make(
+          `server:slot-pool-wake:${key}${rejections === 0 ? "" : `:retry:${rejections}`}`,
+        ),
         threadId: event.parentThreadId,
-        messageId: MessageId.make(`message:slot-pool-wake:${payload.key}`),
+        messageId: MessageId.make(`message:slot-pool-wake:${key}`),
         text: payload.text,
         notification: {
           source:
@@ -883,16 +905,25 @@ const makeNotifier = Effect.gen(function* () {
         dispatchMode: { type: "queue_after_active" },
         createdBy: "agent",
         creationSource: "server",
-      })
-      .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Slot pool parent wake dispatch failed", {
-            poolId: event.poolId,
-            kind: event.kind,
-            cause,
-          }),
-        ),
+      });
+    // A rejection is final for its command ID, so only then is the next ID safe to use. After any
+    // other failure the message may have arrived, and the same ID can't deliver it twice.
+    for (
+      let rejections = rejectedIds.get(key) ?? 0;
+      rejections < MAX_WAKE_REJECTIONS;
+      rejections += 1
+    ) {
+      const wasRejected = yield* send(rejections).pipe(
+        Effect.as(false),
+        Effect.catchTags({
+          OrchestratorCommandPreviouslyRejectedError: () => Effect.succeed(true),
+        }),
+        Effect.mapError(notSent),
       );
+      if (!wasRejected) return;
+      rejectedIds.set(key, rejections + 1);
+    }
+    return yield* notSent("The parent thread rejected this message every time.");
   });
 
   return SlotPoolNotifier.of({ wakeParent });

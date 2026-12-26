@@ -4,14 +4,13 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import {
+  dropScratchName,
   holdJonesNativeWriterFence,
   holdJonesDesktopOwner,
   asJonesNativeStartupRefusal,
   JonesNativeStartupRefusal,
   type JonesNativeWriterAdmission,
 } from "@t3tools/shared/jones/nativeWriterFence";
-import { isCompanionPackage } from "@t3tools/shared/jones/previewCompanionProduct";
-import { holdJonesColdStartup } from "./jonesColdBackendCustody.ts";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { resolveDesktopUserDataOverride } from "../../app/DesktopUserDataOverride.ts";
 
@@ -48,6 +47,12 @@ function materializeHelper(home: string): string {
     throw new Error("Native updater directory ownership is unknown.");
   const hash = NodeCrypto.createHash("sha256").update(jonesNativeHelperSource).digest("hex");
   const helper = NodePath.join(root, "activate-v1-" + hash + ".py");
+  dropScratchName(helper);
+  const found = NodeFS.lstatSync(helper, { throwIfNoEntry: false });
+  // Only an interrupted write of this exact source can have left just its beginning.
+  if (found?.isFile() && found.size < Buffer.byteLength(jonesNativeHelperSource))
+    if (jonesNativeHelperSource.startsWith(NodeFS.readFileSync(helper, "utf8")))
+      NodeFS.unlinkSync(helper);
   try {
     const fd = NodeFS.openSync(helper, "wx", 0o700);
     try {
@@ -83,21 +88,23 @@ function materializeHelper(home: string): string {
   return helper;
 }
 
-/** C1 remains the only journal writer and takes its own nonblocking activation lock. */
-export function settleInterruptedJonesActivation(
-  input: {
-    readonly home: string;
-    readonly transactionId: string;
-    readonly env: Record<string, string | undefined>;
-  },
-  run: StartupCommand = (command, args, options) =>
-    NodeChildProcess.spawnSync(command, [...args], options),
-): void {
+interface InterruptedUpdate {
+  readonly home: string;
+  readonly transactionId: string;
+  readonly env: Record<string, string | undefined>;
+}
+
+const spawnStartupCommand: StartupCommand = (command, args, options) =>
+  NodeChildProcess.spawnSync(command, [...args], options);
+
+function runHelper(
+  input: InterruptedUpdate,
+  args: readonly string[],
+  run: StartupCommand,
+): Record<string, unknown> {
   if (
     !/^[a-f0-9]{64}$/.test(input.transactionId) ||
-    input.env.T3CODE_JONES_TRIAL_DESCRIPTOR !== undefined ||
-    input.env.T3CODE_JONES_COLD_TRIAL_DESCRIPTOR !== undefined ||
-    input.env.T3CODE_JONES_COLD_CHANNEL_FD !== undefined
+    input.env.T3CODE_JONES_TRIAL_DESCRIPTOR !== undefined
   )
     throw new Error("Native startup settlement ownership is unknown.");
   const helper = materializeHelper(input.home);
@@ -107,8 +114,7 @@ export function settleInterruptedJonesActivation(
       helper,
       "--manifest",
       NodePath.join(input.home, "runtime", "jones-active-install.json"),
-      "--settle-interrupted-activation",
-      input.transactionId,
+      ...args,
     ],
     {
       env: input.env,
@@ -128,7 +134,15 @@ export function settleInterruptedJonesActivation(
   const decoded: unknown = JSON.parse(result.stdout);
   if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded))
     throw new Error("Native startup settlement returned invalid evidence.");
-  const value = decoded as Record<string, unknown>;
+  return decoded as Record<string, unknown>;
+}
+
+/** C1 remains the only journal writer and takes its own nonblocking activation lock. */
+export function settleInterruptedJonesActivation(
+  input: InterruptedUpdate,
+  run: StartupCommand = spawnStartupCommand,
+): void {
+  const value = runHelper(input, ["--settle-interrupted-activation", input.transactionId], run);
   if (
     value.protocol !== 1 ||
     !["settled", "refused", "uncertain"].includes(String(value.status)) ||
@@ -144,6 +158,89 @@ export function settleInterruptedJonesActivation(
     );
 }
 
+/**
+ * The primary desktop holds this lease while it runs, so a busy lease means it is still open.
+ * Keeping it until `act` is done stops another Jones Code from preparing the same update meanwhile.
+ */
+function whileNoDesktopRuns(home: string, act: () => void): void {
+  const path = NodePath.join(home, "runtime", "jones-desktop-owner.sqlite");
+  if (!NodeFS.existsSync(path)) return act();
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  const lease = new DatabaseSync(path);
+  try {
+    try {
+      lease.exec("PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;");
+    } catch (cause) {
+      throw new Error("Another Jones Code is preparing this update.", { cause });
+    }
+    act();
+  } finally {
+    // Also ends the transaction, so this app can take the lease itself once it is admitted.
+    lease.close();
+  }
+}
+
+/**
+ * An app that stopped while preparing an update leaves a claim without an activation intent, so
+ * nothing was replaced. The helper withdraws the claim first: no late reply can then use it.
+ */
+function retireInterruptedPreparation(input: InterruptedUpdate, claimPath: string): void {
+  const raw = NodeFS.readFileSync(claimPath, "utf8");
+  const claim = JSON.parse(raw) as Record<string, unknown>;
+  const step = (operation: string, args: readonly string[], ...accepted: readonly string[]) => {
+    const value = runHelper(
+      input,
+      ["--" + operation, input.transactionId, ...args],
+      spawnStartupCommand,
+    );
+    if (
+      value.protocol !== 1 ||
+      value.operation !== operation ||
+      value.transactionId !== input.transactionId ||
+      !accepted.includes(String(value.status))
+    )
+      throw new Error("Native preparation recovery refused: " + operation);
+    return value;
+  };
+  if (claim.preparationClaimProtocol === 3) {
+    const claimSha256 = NodeCrypto.createHash("sha256").update(raw).digest("hex");
+    const binding = {
+      "--staged-handle": claim.stagedHandle,
+      "--selection": claim.selectionPath,
+      "--selection-sha256": claim.selectionSha256,
+      "--claim-sha256": claimSha256,
+    };
+    step(
+      "withdraw-preparation",
+      Object.entries(binding).flatMap(([name, value]) => [name, String(value)]),
+      "withdrawn",
+    );
+  }
+  const plan = step("inspect-preparation", [], "ready", "retired");
+  if (plan.status === "ready")
+    step("retire-preparation", ["--plan-sha256", String(plan.planSha256)], "retired");
+}
+
+function settleInterruptedJonesUpdate(input: InterruptedUpdate): void {
+  const updates = NodePath.join(input.home, "runtime", "jones-updates");
+  const directory = NodePath.join(updates, "transactions", input.transactionId);
+  const names = NodeFS.readdirSync(directory);
+  if (names.includes("intent.json") || names.includes("journal.json"))
+    settleInterruptedJonesActivation(input);
+  else
+    whileNoDesktopRuns(input.home, () =>
+      retireInterruptedPreparation(input, NodePath.join(directory, "prepare-intent.json")),
+    );
+}
+
+/** Any of these can name an update that was cut off before it changed anything. */
+const provableRefusals: ReadonlySet<string> = new Set([
+  "transaction-settleable",
+  "transaction-unsettled",
+  "unstarted-activation",
+  "ownership-unknown",
+]);
+
 /** A successful settlement permits one fresh fence check, never a retry loop. */
 export function recoverJonesNativeStartup(
   admit: () => JonesNativeWriterAdmission | undefined,
@@ -153,11 +250,12 @@ export function recoverJonesNativeStartup(
     return admit();
   } catch (cause) {
     const refusal = asJonesNativeStartupRefusal(cause);
-    if (refusal.code !== "transaction-settleable" || refusal.transactionId === undefined)
-      throw refusal;
+    if (refusal.transactionId === undefined || !provableRefusals.has(refusal.code)) throw refusal;
     try {
       settle(refusal.transactionId);
     } catch (failure) {
+      // The helper proved nothing, so the original refusal still describes the update best.
+      if (refusal.code !== "transaction-settleable") throw refusal;
       const detail = failure instanceof Error ? failure.message : "Unknown settlement failure";
       throw new JonesNativeStartupRefusal(refusal.code, detail, refusal.transactionId, {
         cause: failure,
@@ -201,6 +299,28 @@ export function reportJonesNativeStartupRefusal(
   output.exit(1);
 }
 
+/** CLI file launches may have no app-root manifest; packaged metadata must always be readable. */
+export function readDesktopPackageMetadata(input: {
+  readonly isPackaged: boolean;
+  readonly readPackage: () => string;
+}): unknown {
+  let raw: string;
+  try {
+    raw = input.readPackage();
+  } catch (error) {
+    if (
+      !input.isPackaged &&
+      error !== null &&
+      typeof error === "object" &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    )
+      return {};
+    throw error;
+  }
+  return JSON.parse(raw);
+}
+
 export function holdJonesDesktopNativeWriterFence(input: {
   readonly platform: string;
   readonly env: Record<string, string | undefined>;
@@ -210,8 +330,7 @@ export function holdJonesDesktopNativeWriterFence(input: {
   readonly metadata: unknown;
 }): void {
   desktopOwnerRegistry[desktopOwnerSlot] = undefined;
-  holdJonesColdStartup(input.env);
-  if (input.platform !== "darwin" || isCompanionPackage(input.metadata)) return;
+  if (input.platform !== "darwin") return;
   const explicitHome = input.env.T3CODE_HOME?.trim();
   const home = explicitHome || NodePath.join(input.homeDirectory, ".t3");
   const development = Boolean(input.env.VITE_DEV_SERVER_URL?.trim());
@@ -235,7 +354,7 @@ export function holdJonesDesktopNativeWriterFence(input: {
   };
   const admission = recoverJonesNativeStartup(
     () => holdJonesNativeWriterFence(writerInput),
-    (transactionId) => settleInterruptedJonesActivation({ home, transactionId, env: input.env }),
+    (transactionId) => settleInterruptedJonesUpdate({ home, transactionId, env: input.env }),
   );
   if (admission === undefined && writerInput.descriptorPath === undefined) return;
   let owner: JonesNativeWriterAdmission | undefined;

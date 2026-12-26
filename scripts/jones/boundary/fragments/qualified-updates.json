@@ -113,10 +113,6 @@
     "apps/server/src/orchestration-v2/ServerUpdateContinuationPreparation.test.ts",
     "apps/desktop/src/jones/updates/jonesPairedStateSource.ts",
     "apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts",
-    "apps/desktop/src/jones/updates/jonesColdBackendCustody.ts",
-    "apps/desktop/src/jones/updates/jonesColdBackendCustody.test.ts",
-    "apps/desktop/src/jones/updates/jonesColdDarwinLayout.ts",
-    "apps/desktop/src/jones/updates/jonesColdDarwinLayout.test.ts",
     "apps/server/src/jones/cloud/capturedProcess.ts",
     "apps/server/src/jones/cloud/servicePreflightResult.ts",
     "apps/server/src/jones/cloud/stoppedServerOwnership.ts",
@@ -134,7 +130,6 @@
     "apps/web/src/jones/updates/installedSourceObservation.ts",
     "apps/web/src/jones/updates/installedSourceObservation.test.ts",
     "apps/desktop/src/jones/updates/updateChannels.test.ts",
-    "apps/desktop/src/jones/updates/jonesColdBackendCustody.testFixtures.ts",
     "apps/server/src/jones/updates/trialGate.testFixtures.ts",
     "apps/server/src/jones/cloud/qualifiedLauncher.testFixtures.ts",
     "apps/server/src/jones/updates/recoverQualifiedStage.ts",
@@ -273,7 +268,15 @@
     "apps/server/src/jones/cloud/qualifiedLinuxLease.ts",
     "apps/server/src/jones/cloud/qualifiedLinuxLease.test.ts",
     "apps/desktop/src/updates/updateChannels.test.ts",
-    "packages/contracts/src/ipc.test.ts"
+    "packages/contracts/src/ipc.test.ts",
+    "apps/desktop/src/jones/updates/jonesColdBackendCustody.test.ts",
+    "apps/desktop/src/jones/updates/jonesColdBackendCustody.testFixtures.ts",
+    "apps/desktop/src/jones/updates/jonesColdBackendCustody.ts",
+    "apps/desktop/src/jones/updates/jonesColdDarwinLayout.test.ts",
+    "apps/desktop/src/jones/updates/jonesColdDarwinLayout.ts",
+    "scripts/jones/updates/cold-darwin-native-fixture.mjs",
+    "scripts/jones/updates/cold-darwin-native-fixture.node-test.mjs",
+    "scripts/jones/updates/cold-darwin-sdk-oracle.c"
   ],
   "allowedImports": [
     {
@@ -489,6 +492,10 @@
       "to": "apps/server/src/jones/cloud/servicePreflightResult.ts"
     },
     {
+      "from": "apps/server/src/cloud/servicePreflight.ts",
+      "to": "apps/server/src/jones/cloud/qualifiedRollback.ts"
+    },
+    {
       "from": "apps/server/src/serviceLauncher.ts",
       "to": "apps/server/src/jones/cloud/servicePreflightResult.ts"
     },
@@ -519,22 +526,6 @@
     {
       "from": "apps/server/src/serviceLauncher.ts",
       "to": "apps/server/src/jones/cloud/launcherCapability.ts"
-    },
-    {
-      "from": "apps/desktop/src/backend/DesktopBackendConfiguration.ts",
-      "to": "apps/desktop/src/jones/updates/jonesColdBackendCustody.ts"
-    },
-    {
-      "from": "apps/desktop/src/backend/DesktopBackendManager.ts",
-      "to": "apps/desktop/src/jones/updates/jonesColdBackendCustody.ts"
-    },
-    {
-      "from": "apps/desktop/src/backend/DesktopBackendManager.test.ts",
-      "to": "apps/desktop/src/jones/updates/jonesColdBackendCustody.ts"
-    },
-    {
-      "from": "apps/desktop/src/backend/DesktopBackendManager.test.ts",
-      "to": "scripts/jones/updates/native-fixture-support.mjs"
     },
     {
       "from": "apps/server/src/cloud/selfUpdate.ts",

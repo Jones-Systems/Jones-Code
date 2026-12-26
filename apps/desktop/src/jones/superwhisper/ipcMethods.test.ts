@@ -6,7 +6,7 @@ import {
   type SuperwhisperDeliveryPayload,
   type SuperwhisperEvent,
   type SuperwhisperRootResolution,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/superwhisper";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -42,6 +42,11 @@ const delivery = {
   modeName: arm.modeName,
   languageModelName: null,
   durationMs: 250,
+  timeline: {
+    recordingStartedAtMs: 1_767_225_601_000,
+    segments: [{ text: "test", startMs: 0, endMs: 120 }],
+  },
+  recordingEndedAtMs: 1_767_225_601_250,
 } satisfies SuperwhisperDeliveryPayload;
 
 const root = {
@@ -53,7 +58,7 @@ const root = {
 } satisfies SuperwhisperRootResolution;
 
 describe("Superwhisper desktop IPC", () => {
-  it.effect("registers and scopes all seven methods, validates input and encodes results", () =>
+  it.effect("registers and scopes all eight methods, validates input and encodes results", () =>
     Effect.gen(function* () {
       const handlers = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
       const seen: unknown[] = [];
@@ -73,7 +78,12 @@ describe("Superwhisper desktop IPC", () => {
       );
 
       const service = Layer.mock(DesktopSuperwhisperService, {
-        getStatus: Effect.succeed({ supported: true, root, activeArms: [arm] }),
+        getStatus: Effect.succeed({
+          supported: true,
+          root,
+          activeArms: [arm],
+          questionTargets: true,
+        }),
         arm: (input) =>
           Effect.sync(() => {
             seen.push(input);
@@ -96,6 +106,7 @@ describe("Superwhisper desktop IPC", () => {
             seen.push(input);
             return root;
           }),
+        detectRecording: Effect.succeed({ available: true }),
       });
 
       const appEvent = { sender: { id: 1 }, senderFrame: mainFrame };
@@ -117,6 +128,7 @@ describe("Superwhisper desktop IPC", () => {
             supported: true,
             root,
             activeArms: [arm],
+            questionTargets: true,
           });
           const armInput = { target: arm.target, modeProfile: "auto" };
           assert.deepEqual(
@@ -140,6 +152,7 @@ describe("Superwhisper desktop IPC", () => {
           });
           const overrideInput = { recordingsDir: root.recordingsDir };
           assert.deepEqual(yield* invoke(channels.setRootOverride, overrideInput), root);
+          assert.deepEqual(yield* invoke(channels.detectRecording), { available: true });
           assert.deepEqual(seen, [armInput, ackInput, cancelInput, overrideInput]);
 
           const armMethod = methods.find((method) => method.channel === channels.arm);
@@ -155,6 +168,15 @@ describe("Superwhisper desktop IPC", () => {
             ),
           );
           assert.lengthOf(seen, 4);
+          const question = {
+            kind: "question",
+            environmentId: "env",
+            threadId: "thread",
+            requestId: "request",
+            questionId: "Which one?",
+          };
+          yield* invoke(channels.arm, { target: question });
+          assert.deepEqual(seen.at(-1), { target: question });
 
           const result = yield* Effect.promise(async () => {
             try {
@@ -201,6 +223,7 @@ describe("Superwhisper desktop IPC", () => {
         await bridge.listPendingDeliveries();
         await bridge.acknowledgeDelivery({ armId: arm.armId, deliveryId: delivery.deliveryId });
         await bridge.setRootOverride({ recordingsDir: null });
+        await bridge.detectRecording?.();
         assert.deepEqual(invocations, [
           [channels.getStatus],
           [channels.arm, { target: arm.target }],
@@ -209,6 +232,7 @@ describe("Superwhisper desktop IPC", () => {
           [channels.listPendingDeliveries],
           [channels.acknowledgeDelivery, { armId: arm.armId, deliveryId: delivery.deliveryId }],
           [channels.setRootOverride, { recordingsDir: null }],
+          [channels.detectRecording],
         ]);
 
         const seen: SuperwhisperEvent[] = [];
@@ -221,9 +245,22 @@ describe("Superwhisper desktop IPC", () => {
         receive(electronEvent, { type: "arm-updated", arm: { ...arm, state: "invalid" } });
         receive(electronEvent, { type: "arm-updated", arm });
         receive(electronEvent, { type: "delivery-ready", delivery });
-        assert.deepEqual(seen, [
+        const question = {
+          kind: "question",
+          environmentId: "env",
+          threadId: "thread",
+          requestId: "request",
+          questionId: "Which one?",
+        };
+        receive(electronEvent, {
+          type: "arm-updated",
+          arm: { ...arm, target: { ...question, requestId: "" } },
+        });
+        receive(electronEvent, { type: "arm-updated", arm: { ...arm, target: question } });
+        assert.deepEqual(seen as unknown[], [
           { type: "arm-updated", arm },
           { type: "delivery-ready", delivery },
+          { type: "arm-updated", arm: { ...arm, target: question } },
         ]);
         unsubscribe();
         assert.isFalse(listeners.has(channels.event));

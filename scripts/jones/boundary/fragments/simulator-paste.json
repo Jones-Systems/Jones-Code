@@ -1,0 +1,22 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "simulator-paste",
+  "jonesOwnedPaths": [
+    "packages/client-runtime/src/jones/device/simulatorPaste.ts",
+    "packages/client-runtime/src/jones/device/simulatorPaste.test.ts",
+    "apps/web/src/jones/device/pasteIntoDevice.ts",
+    "apps/web/src/jones/device/DeviceStreamView.paste.browser.test.tsx"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/client-runtime/src/device/stream.ts",
+      "to": "packages/client-runtime/src/jones/device/simulatorPaste.ts"
+    },
+    {
+      "from": "apps/web/src/components/device/DeviceStreamView.tsx",
+      "to": "apps/web/src/jones/device/pasteIntoDevice.ts"
+    }
+  ]
+}

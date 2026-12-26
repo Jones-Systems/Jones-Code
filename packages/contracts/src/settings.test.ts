@@ -17,6 +17,7 @@ import {
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
+  resolveReportedProviderEnabled,
   ServerSettings,
   ServerSettingsPatch,
   withIdleCompaction,
@@ -38,6 +39,9 @@ const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
+const encodeClaudeSettings = Schema.encodeSync(ClaudeSettings);
+const { launchOptions: _launchOptions, ...legacyClaudeFields } = ClaudeSettings.fields;
+const decodeLegacyClaudeSettings = Schema.decodeUnknownSync(Schema.Struct(legacyClaudeFields));
 
 it("defaults Dispatcher failure alerts on independently of general thread notifications", () => {
   expect(decodeClientSettings({})).toMatchObject({
@@ -199,6 +203,34 @@ describe("ServerSettings secret providers", () => {
   });
 });
 
+describe("Claude launch options", () => {
+  const launchOptions = {
+    chrome: false,
+    additionalDirectories: ["./shared files", "../tools"],
+    pluginDirectories: ["./plugins/review"],
+    appendSystemPrompt: "Preserve spacing.\n",
+    appendSystemPromptFile: "./prompt.md",
+    settingsFile: "./claude settings.json",
+  };
+
+  it("keeps legacy launch arguments verbatim and typed fields optional", () => {
+    const launchArgs = '  --unknown "value with spaces" --append-system-prompt "unclosed';
+    const stored = decodeClaudeSettings({ launchArgs, launchOptions });
+    expect(stored.launchArgs).toBe(launchArgs);
+    expect(decodeClaudeSettings(encodeClaudeSettings(stored))).toEqual(stored);
+    expect(decodeClaudeSettings({ launchArgs }).launchOptions).toBeUndefined();
+
+    expect(decodeLegacyClaudeSettings(stored)).toEqual(decodeClaudeSettings({ launchArgs }));
+  });
+
+  it("requires typed field values", () => {
+    expect(() => decodeClaudeSettings({ launchOptions: { chrome: "false" } })).toThrow();
+    expect(() =>
+      decodeClaudeSettings({ launchOptions: { pluginDirectories: "./plugins" } }),
+    ).toThrow();
+  });
+});
+
 describe("custom model settings", () => {
   const capabilities = {
     optionDescriptors: [
@@ -248,6 +280,13 @@ describe("resolveIdleCompaction", () => {
       expect(encoded.compactIdleThreads).toBe(mode === "beforeCacheExpires");
       expect(encoded.idleCompaction).toBe(mode);
     }
+  });
+});
+
+describe("ClientSettings file links", () => {
+  it("opens chat file links in the dialog unless the panel was chosen", () => {
+    expect(decodeClientSettings({}).fileLinkOpenTarget).toBe("dialog");
+    expect(decodeClientSettings({ fileLinkOpenTarget: "panel" }).fileLinkOpenTarget).toBe("panel");
   });
 });
 
@@ -349,6 +388,67 @@ describe("ServerSettings project overrides across versions", () => {
       defaultAutoPull: false,
       addedByNewerServer: { mode: "kept" },
     });
+  });
+});
+
+describe("resolveReportedProviderEnabled", () => {
+  const instanceId = ProviderInstanceId.make("grok");
+  const projectId = ProjectId.make("project-a");
+  const grok = { driver: ProviderDriverKind.make("grok"), enabled: true };
+  const settings: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    providerInstances: { [instanceId]: grok },
+  };
+  // Older servers omit `availability`.
+  const live = {
+    instanceId,
+    driver: "grok",
+    enabled: true,
+    installed: true,
+    auth: { status: "authenticated" },
+  };
+
+  it("keeps a legacy Grok an older server still runs selectable", () => {
+    expect(resolveReportedProviderEnabled(settings, null, live)).toBe(true);
+    expect(
+      resolveReportedProviderEnabled(settings, null, { ...live, auth: { status: "unknown" } }),
+    ).toBe(true);
+    expect(
+      resolveReportedProviderEnabled(settings, null, {
+        ...live,
+        auth: { status: "unauthenticated" },
+      }),
+    ).toBe(false);
+    expect(
+      resolveReportedProviderEnabled(settings, null, {
+        ...live,
+        installed: false,
+        availability: "unavailable",
+      }),
+    ).toBe(false);
+  });
+
+  it("still honors every off switch for a live legacy Grok", () => {
+    const off = (instance: ServerSettings["providerInstances"][ProviderInstanceId]) =>
+      resolveReportedProviderEnabled(
+        { ...settings, providerInstances: { [instanceId]: instance } },
+        null,
+        live,
+      );
+    expect(off({ ...grok, enabled: false })).toBe(false);
+    expect(off({ driver: grok.driver, config: { enabled: false } })).toBe(false);
+    expect(
+      resolveReportedProviderEnabled(
+        {
+          ...settings,
+          projectSettingsOverrides: {
+            [projectId]: { providerInstances: { [instanceId]: { enabled: false } } },
+          },
+        },
+        projectId,
+        live,
+      ),
+    ).toBe(false);
   });
 });
 

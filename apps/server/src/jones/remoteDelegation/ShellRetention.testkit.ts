@@ -1,18 +1,19 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { AuthSessionId, EnvironmentId, EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthSessionId,
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+} from "@t3tools/contracts/environment";
+import {
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
-  EnvironmentId,
-  EventId,
-  ORCHESTRATION_PROTOCOL_HEADER,
-  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+} from "@t3tools/contracts/environmentHttp";
+import {
   OrchestrationV2AppThread,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2Subagent,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { expect } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Context from "effect/Context";
@@ -35,7 +36,7 @@ import * as OrchestrationHttp from "../../orchestration-v2/http.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as OrchestrationEventStore from "../../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -128,16 +129,17 @@ export const createRetentionHarness = (
     );
     const services = yield* Layer.build(
       Layer.mergeAll(
-        runtime,
         ThreadManagementService.layer.pipe(
           Layer.provide(
-            Layer.mergeAll(runtime, CommandReceiptStore.layer, ServerSettings.layerTest({})),
+            Layer.mergeAll(CommandReceiptStore.layer, ServerSettings.layerTest({})).pipe(
+              Layer.provideMerge(runtime),
+            ),
           ),
         ),
         OrchestrationEventStore.layer,
         ProjectStore.layer,
         ProjectionStore.layer,
-      ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+      ).pipe(Layer.provideMerge(runtime), Layer.provideMerge(SqlitePersistence.layerMemory)),
     );
     const eventSink = Context.get(services, EventSinkV2);
     const middle = {

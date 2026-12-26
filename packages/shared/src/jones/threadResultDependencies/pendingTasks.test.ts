@@ -1,14 +1,16 @@
 import {
   ProviderThreadId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2PendingBackgroundTask,
-  type OrchestrationV2RunStatus,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2PendingBackgroundTask,
+  OrchestrationV2RunStatus,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import {
@@ -23,6 +25,16 @@ const dependency: OrchestrationV2PendingBackgroundTask = {
   awaited: true,
   description: "VPS analysis ended its turn without answering: waiting for the review",
 };
+const remoteTask = {
+  id: "turn-item:remote",
+  type: "subagent",
+  status: "waiting",
+  title: "Run the suite",
+  origin: "app_owned",
+  driver: "remote",
+  childThreadId: null,
+  subagentId: "task:remote",
+} as const;
 const run = (status: OrchestrationV2RunStatus) => ({ id: RunId.make("run"), ordinal: 1, status });
 const base = { providerThreads: [], turnItems: [], dependencies: [dependency] };
 
@@ -181,5 +193,23 @@ describe("result dependencies in pending background work", () => {
         awaited: true,
       }),
     );
+  });
+});
+
+describe("a task sent to a linked computer", () => {
+  it.each([
+    ["on hold", { progress: "Remote launch reconciliation in Box is on hold." }, true],
+    ["marked running with no thread there", { status: "running" }, true],
+    ["held for approval there", { progress: "Awaiting owner approval in Box." }, undefined],
+    ["matched", { remoteChild: { environmentId: "box", threadId: "there" } }, undefined],
+    ["running here", { driver: "codex", childThreadId: ThreadId.make("child") }, undefined],
+  ] as const)("says it waits to be matched only while it does (%s)", (_name, change, expected) => {
+    const [task] = derivePendingBackgroundWork({
+      latestRun: run("completed"),
+      providerThreads: [],
+      turnItems: [{ ...remoteTask, ...change }],
+    });
+    expect(task).toMatchObject({ taskId: "task:remote", kind: "subagent" });
+    expect(task?.kind === "subagent" && task.awaitingRemoteMatch).toBe(expected);
   });
 });

@@ -1,16 +1,19 @@
 import {
   CommandId,
   type MessageId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderTurn,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-  type OrchestrationV2RunAttempt,
-  type OrchestrationV2StoredEvent,
-  type OrchestrationV2ThreadProjection,
   type RunId,
   type TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
+  OrchestrationV2StoredEvent,
+  OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
@@ -20,6 +23,14 @@ import type { CommandReceiptV2 } from "../../orchestration-v2/CommandReceiptStor
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 
 type NativeSteerOutcome = "accepted" | "refused" | "legacy";
+
+/** A later turn on the same account cannot inherit a replay's right to observe delivery. */
+export const isCurrentReplayOwner = (shell: OrchestrationV2ThreadShell | null, runId: RunId) =>
+  shell !== null &&
+  shell.deletedAt === null &&
+  shell.archivedAt === null &&
+  shell.activeRunId === runId &&
+  !(shell.latestRunId === runId && shell.latestRunStopRequested);
 
 export const wakeSteerSettlementId = (effectId: string) =>
   CommandId.make(`command:mailbox-accepted:${effectId}`);

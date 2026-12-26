@@ -7,7 +7,7 @@ import {
 } from "./store";
 import { admissionFixture, admissionSnapshot } from "./testFixtures";
 import * as Cause from "effect/Cause";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { RemoteAdmissionError } from "@t3tools/client-runtime/jones/remote-admission";
 import { remoteAdmissionRequest } from "./runtime";
 import { attentionDismissals, receiverAttention } from "./attentionPersistence";
@@ -64,6 +64,19 @@ describe("owner request state", () => {
     const other = createAdmissionStore(vi.fn().mockResolvedValue(admissionSnapshot()));
     await other.refresh();
     expect(actionableAdmissions(other.getSnapshot())).toHaveLength(1);
+  });
+
+  it("settles an uncertain decision once the receiver no longer lists its request", async () => {
+    const held = admissionFixture();
+    const request = vi.fn().mockResolvedValue(admissionSnapshot());
+    const store = createAdmissionStore(request);
+    await store.refresh();
+    request.mockRejectedValueOnce(new Error("reply lost"));
+    await store.decide({ id: held.id, bindingDigest: held.bindingDigest, decision: "deny" });
+    expect(store.getSnapshot().error).toContain("Decision could not be confirmed.");
+    request.mockResolvedValue(admissionSnapshot([]));
+    await store.refresh();
+    expect(store.getSnapshot()).toMatchObject({ error: null, unconfirmed: new Set() });
   });
 
   it("removes a confirmed denial immediately even when server refresh fails", async () => {

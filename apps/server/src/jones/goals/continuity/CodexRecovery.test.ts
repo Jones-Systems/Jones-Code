@@ -9,7 +9,7 @@ import {
   type ContinuityWitness,
   type DeliveryGate,
   type RecoveryProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/goalContinuity";
 import type {
   GoalContinuityContext,
   RecoveryBoundary,

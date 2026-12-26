@@ -6,7 +6,7 @@ import { SidebarEnvironmentFilters } from "../../environmentFilters/SidebarEnvir
 import { requestConfirmDialog } from "../../../confirmDialog";
 import { StrictMode, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { APP_SOURCE_SHA, APP_VERSION } from "../../../branding";
 import { ComposerBannerStack } from "../../../components/chat/ComposerBannerStack";
 import { useClientUpdateBanners, type ClientUpdateBannerInput } from "../clientUpdateBanner";
@@ -19,7 +19,6 @@ import {
 import "../../../index.css";
 import { isElectron } from "../../../env";
 import { I18nProvider } from "../../../i18n/I18nProvider";
-import { initializeI18n } from "../../../i18n/initializeI18n";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useDesktopUpdateState } from "../../../state/desktopUpdate";
 import { AboutVersionSection } from "../../../components/settings/SettingsPanels";
@@ -443,7 +442,6 @@ function FixtureScreen({ fixture }: { readonly fixture: InstallPreviewFixture })
 }
 
 export async function mountInstallPreview(fixture: InstallPreviewFixture) {
-  initializeI18n();
   const routeTree = createRootRoute({ component: () => <FixtureScreen fixture={fixture} /> });
   const router = createRouter({
     routeTree,

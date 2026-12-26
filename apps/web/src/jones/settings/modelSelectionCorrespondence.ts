@@ -1,15 +1,15 @@
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
-  PROVIDER_DISPLAY_NAMES,
-  type EnvironmentId,
-  type ModelSelection,
-  type ProjectId,
-  type ProviderInstanceId,
-  type ServerProvider,
   type ServerSettings,
   type ServerSettingsPatch,
+  textGeneratorForSelection,
   type UnifiedSettings,
-} from "@t3tools/contracts";
-import type { ClientSettings } from "@t3tools/contracts/settings";
+  type ClientSettings,
+} from "@t3tools/contracts/settings";
 import { resolveModelPreferences } from "@t3tools/shared/serverSettings";
 import * as Equal from "effect/Equal";
 
@@ -34,6 +34,11 @@ export const MODEL_SELECTION_KEYS = [
 ] as const;
 
 type ModelSelectionKey = (typeof MODEL_SELECTION_KEYS)[number];
+
+/** Whether a save maps this model setting to each environment's own provider instance. */
+export const isCorrespondingModelKey = (key: string): key is ModelSelectionKey =>
+  (MODEL_SELECTION_KEYS as readonly string[]).includes(key);
+
 type CorrespondenceFailure =
   | "not-loaded"
   | "unknown-source"
@@ -255,6 +260,18 @@ export function modelSelectionReadiness(
     : "unavailable";
 }
 
+/** Null when the id names no text generator; those keep one id everywhere and must share an API. */
+function sharesTextGenerator(
+  source: Pick<ServerSettings, "textGenerators">,
+  destination: Pick<ServerSettings, "textGenerators">,
+  instanceId: ProviderInstanceId,
+): boolean | null {
+  const shown = textGeneratorForSelection(source, instanceId);
+  const found = textGeneratorForSelection(destination, instanceId);
+  if (shown === undefined && found === undefined) return null;
+  return found?.enabled === true && found.kind === shown?.kind && found.baseUrl === shown.baseUrl;
+}
+
 export function scopedModelDisabledReason(
   context: ModelSelectionContext,
   destination: ModelSelectionDestination,
@@ -264,6 +281,12 @@ export function scopedModelDisabledReason(
 ): string | null {
   const source = context.representative;
   if (!source) return modelSelectionFailureMessage("unknown-source", destination);
+  const sharesGenerator = textGeneration
+    ? sharesTextGenerator(source.settings, destination.settings, selection.instanceId)
+    : null;
+  if (sharesGenerator !== null) {
+    return sharesGenerator ? null : modelSelectionFailureMessage("unavailable", destination);
+  }
   const match = resolveProviderCorrespondence(
     catalog(context, source),
     catalog(context, destination),
@@ -300,6 +323,18 @@ export function createModelSelectionResolver(
       if (value === undefined || value === null) continue;
       if (!context.representative && !options.literalModelSelections) {
         return { refused: modelSelectionFailureMessage("unknown-source", destination) };
+      }
+      const sharesGenerator =
+        context.representative && key !== "defaultModelSelection" && value.instanceId !== undefined
+          ? sharesTextGenerator(
+              context.representative.settings,
+              destination.settings,
+              value.instanceId,
+            )
+          : null;
+      if (sharesGenerator === true) continue;
+      if (sharesGenerator === false) {
+        return { refused: modelSelectionFailureMessage("unavailable", destination) };
       }
       const base = destination.settings[key];
       let selection: ModelSelection;

@@ -167,6 +167,20 @@ export const AccountRoutingPreviewInput = Schema.Struct({
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
 });
 export type AccountRoutingPreviewInput = typeof AccountRoutingPreviewInput.Type;
+export const AccountRoutingDropReason = Schema.Literals([
+  "identityMissing",
+  "identityUnverified",
+  "settingsOverride",
+  "modelUnsupported",
+  "probeError",
+  "probeTimeout",
+  "modeUnsupported",
+  "providerUnavailable",
+  "billingSafetyUnverified",
+  "paidUsageEnabled",
+]);
+export type AccountRoutingDropReason = typeof AccountRoutingDropReason.Type;
+
 export const AccountRoutingPreview = Schema.Struct({
   eligible: Schema.Boolean,
   selectedInstanceId: Schema.NullOr(ProviderInstanceId),
@@ -174,6 +188,40 @@ export const AccountRoutingPreview = Schema.Struct({
   ...AccountRoutingProvenance.fields,
   reason: Schema.Literals(["selected", "noAllowance", "ruleComplete", "phaseStalled"]),
   nextReset: Schema.NullOr(Schema.Number),
+  billingSafety: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        instanceId: ProviderInstanceId,
+        accountKey: AccountKey,
+        status: Schema.Literals(["on", "verified_off", "unknown"]),
+        // Only a server that still needs an owner attestation sends true.
+        attestationAllowed: Schema.Boolean,
+        paidOnVeto: Schema.Boolean,
+        // What the server decided. Servers that required attestations omit it.
+        decision: Schema.optionalKey(
+          Schema.Literals([
+            "verified_off",
+            "reported_off",
+            "unreported",
+            "reported_limited",
+            "unknown",
+            "on",
+          ]),
+        ),
+      }),
+    ),
+  ),
+  // Keep legacy candidate rows readable by independently upgraded clients.
+  candidateDrops: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        instanceId: ProviderInstanceId,
+        reason: AccountRoutingDropReason,
+        // Says more than `reason`, whose list is closed. Clients ignore a value they do not know.
+        detail: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  ),
   candidates: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -204,7 +252,7 @@ const RuleAction = Schema.Struct({
   expiresAt: Schema.optionalKey(Schema.String),
   onComplete: Schema.optionalKey(OnComplete),
 });
-export const AccountRoutingUpdateInput = Schema.Struct({
+const routingUpdateFields = {
   family: AutoRoutingFamily,
   expectedRevision: AccountRoutingRearmInput.fields.expectedRevision,
   // Probe aliases against this project's provider and model configuration when supplied.
@@ -215,22 +263,40 @@ export const AccountRoutingUpdateInput = Schema.Struct({
       runtimeMode: Schema.optionalKey(RuntimeMode),
     }),
   ),
+};
+const routingActions = [
+  Schema.Struct({
+    type: Schema.Literal("replace"),
+    agentPins: AgentPinMode,
+    exclude: Schema.Array(AccountKey),
+    rules: Schema.Array(AccountRoutingRule),
+  }),
+  Schema.Struct({ type: Schema.Literal("burn"), ...RuleAction.fields, account: AccountKey }),
+  Schema.Struct({
+    type: Schema.Literal("phases"),
+    ...RuleAction.fields,
+    phases: Schema.Array(AccountRoutingPhase),
+  }),
+  Schema.Struct({ type: Schema.Literal("exclude"), accounts: Schema.Array(AccountKey) }),
+  Schema.Struct({ type: Schema.Literal("off") }),
+  Schema.Struct({ type: Schema.Literal("rearm"), ruleId: TrimmedNonEmptyString }),
+] as const;
+
+// The agent-facing update tool keeps its existing action set.
+export const AccountRoutingAgentUpdateInput = Schema.Struct({
+  ...routingUpdateFields,
+  action: Schema.Union(routingActions),
+});
+export const AccountRoutingUpdateInput = Schema.Struct({
+  ...routingUpdateFields,
   action: Schema.Union([
+    ...routingActions,
     Schema.Struct({
-      type: Schema.Literal("replace"),
-      agentPins: AgentPinMode,
-      exclude: Schema.Array(AccountKey),
-      rules: Schema.Array(AccountRoutingRule),
+      type: Schema.Literal("attest"),
+      accountKey: AccountKey,
+      expiresAt: TrimmedNonEmptyString,
     }),
-    Schema.Struct({ type: Schema.Literal("burn"), ...RuleAction.fields, account: AccountKey }),
-    Schema.Struct({
-      type: Schema.Literal("phases"),
-      ...RuleAction.fields,
-      phases: Schema.Array(AccountRoutingPhase),
-    }),
-    Schema.Struct({ type: Schema.Literal("exclude"), accounts: Schema.Array(AccountKey) }),
-    Schema.Struct({ type: Schema.Literal("off") }),
-    Schema.Struct({ type: Schema.Literal("rearm"), ruleId: TrimmedNonEmptyString }),
+    Schema.Struct({ type: Schema.Literal("revokeAttestation"), accountKey: AccountKey }),
   ]),
 });
 export type AccountRoutingUpdateInput = typeof AccountRoutingUpdateInput.Type;

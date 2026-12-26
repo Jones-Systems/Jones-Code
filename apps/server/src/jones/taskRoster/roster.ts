@@ -1,14 +1,14 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { DelegatedTaskLiveness } from "@t3tools/contracts/jones/delegatedTaskLiveness";
 import {
   ORCHESTRATOR_MCP_TASK_LIST_DEFAULT_LIMIT,
-  type DelegatedTaskLiveness,
-  type OrchestrationV2Subagent,
   type OrchestratorMcpTaskListCounts,
   type OrchestratorMcpTaskListInput,
   type OrchestratorMcpTaskListItem,
   type OrchestratorMcpTaskListResult,
   type OrchestratorMcpTaskListStatusFilter,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/jones/taskRoster";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
 
 /**
  * Classifies every task into one mutually exclusive bucket matching `runningAgents/model.ts`

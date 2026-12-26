@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // A real Ws.layer on a loopback port with the history mirror provided the way server.ts provides it:
 // to the route layers, not to HttpRouter.serve. A per-socket `Effect.serviceOption(HistoryMirror)`
 // cannot see a service that only the route layer's construction received. wsWiring.test.ts and the
@@ -12,31 +13,37 @@ import {
   AuthAccessWriteScope,
   AuthOrchestrationReadScope,
   type AuthEnvironmentScope,
-  AuthSessionId,
-  EnvironmentId,
+} from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
-  type PeerLinkName,
-  VcsProcessSpawnError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environment";
+import type { PeerLinkName } from "@t3tools/contracts/peerLink";
+import { VcsProcessSpawnError } from "@t3tools/contracts/vcs";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { FetchHttpClient, HttpRouter, HttpServer } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { AccountRoutingControlService } from "../accountRouting/AccountRoutingControlService.ts";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as AcpRegistrySessions from "../../provider/AcpRegistrySessions.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as AgentMcpServers from "../../mcp/AgentMcpServers.ts";
 import * as AgentSessionImporter from "../../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../../project/AgentSessionScanner.ts";
-import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
+import { layerTestAnalytics } from "../../../testkit/AnalyticsFixtures.ts";
 import * as AntigravityInstallation from "../../provider/AntigravityInstallation.ts";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as BuiltInDrivers from "../../sourceControl/builtInDrivers.ts";
 import * as CheckpointDiffQuery from "../../checkpointing/CheckpointDiffQuery.ts";
+import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
+import * as HomeWidgets from "../../homeWidgets.ts";
 import * as CodexInstallation from "../../provider/CodexInstallation.ts";
 import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
 import * as DatabaseStorage from "../../persistence/DatabaseStorage.ts";
@@ -164,6 +171,8 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(PeerLinks.PeerLinks)({}),
   Layer.mock(QueueCompatibility.QueueCompatibility)({}),
   Layer.mock(SettlementOrigins.SettlementOrigins)({}),
+  Layer.mock(CheckpointStore.CheckpointStore)({}),
+  Layer.mock(HomeWidgets.HomeWidgetService)({}),
   Layer.mock(TokenAccountingService.TokenAccountingService)({ isAvailable: Effect.succeed(false) }),
   Layer.mock(ServerSecretStore.ServerSecretStore)({}),
   Layer.mock(SecretCheck.SecretCheck)({}),
@@ -178,7 +187,7 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(AcpRegistrySessions.AcpRegistrySessions)({}),
   Layer.mock(AgentSessionImporter.AgentSessionImporter)({}),
   Layer.mock(AgentSessionScanner.AgentSessionScanner)({}),
-  Layer.mock(AnalyticsService.AnalyticsService)({}),
+  layerTestAnalytics,
   Layer.mock(AntigravityInstallation.AntigravityInstallation)({
     managedDirectory: "/unused",
     supported: true,
@@ -197,7 +206,10 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(McpSignIn.McpSignIn)({}),
   Layer.mock(AgentMcpServers.AgentMcpServers)({}),
   Layer.mock(ModelManifest.ModelManifest)({}),
-  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
+  Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+    eventLogId: "test",
+    holdsCursor: () => true,
+  }),
   Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts()),
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
@@ -223,7 +235,7 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(ProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
   Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
   Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-  Layer.mock(PullRequestService.PullRequestService)({}),
+  Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
   Layer.mock(IssueService.IssueService)({}),
   Layer.mock(ThreadIssueService.ThreadIssueService)({}),
   Layer.mock(IssueTrackerConnections.IssueTrackerConnections)({}),
@@ -233,7 +245,7 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
-  Workflows.layerDisabled,
+  Layer.succeed(Workflows.Workflows, Workflows.disabled),
   Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(FeedbackStore.FeedbackStore)({}),
@@ -340,10 +352,7 @@ const layerWsServices = (options: {
       markDisconnected: () => Effect.void,
       ...mockSessionInvalidation(),
     }),
-    Layer.mock(AnalyticsService.AnalyticsService)({
-      recordOwners: () => Effect.void,
-      record: () => Effect.succeed(true),
-    }),
+    layerTestAnalytics,
     Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: process.cwd() }),
     Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(ProviderRegistry.ProviderRegistry)({}),
@@ -400,12 +409,21 @@ export interface HistoryMirrorWsServer {
  */
 export const serveHistoryMirrorWs = (options: {
   readonly mirror: boolean;
+  readonly routingUpdate?: AccountRoutingControlService["Service"]["update"];
   readonly scopes?: () => ReadonlyArray<AuthEnvironmentScope>;
   readonly peerLinkNames?: ReadonlyArray<PeerLinkName>;
 }) =>
   Effect.gen(function* () {
     const base = yield* Layer.build(layerConfigSources());
-    const routes = options.mirror ? Ws.layer.pipe(Layer.provide(layerHistoryMirror)) : Ws.layer;
+    const routes = options.routingUpdate
+      ? Ws.layer.pipe(
+          Layer.provide(
+            Layer.mock(AccountRoutingControlService)({ update: options.routingUpdate }),
+          ),
+        )
+      : options.mirror
+        ? Ws.layer.pipe(Layer.provide(layerHistoryMirror))
+        : Ws.layer;
     const context = yield* Layer.build(
       HttpRouter.serve(routes, { disableListenLog: true }).pipe(
         Layer.provideMerge(

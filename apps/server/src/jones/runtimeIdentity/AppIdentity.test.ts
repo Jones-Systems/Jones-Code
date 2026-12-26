@@ -2,12 +2,11 @@ import * as NodeModule from "node:module";
 import * as NodeVM from "node:vm";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { APP_IDENTITY, readAppIdentity, buildAppIdentityInstructions } from "./AppIdentity.ts";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
-import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildCodexTurnStartParams } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { buildCodexTurnStartParams } from "../../orchestration-v2/Adapters/CodexAdapter.ts";
 import { PI_T3_MCP_EXTENSION_SOURCE } from "@t3tools/provider-pi/server/mcpExtensionSource";
 
 const source = {
@@ -59,7 +58,6 @@ describe("Jones agent app identity", () => {
         buildCodexAdditionalContext({ model: "gpt-5.4", reasoningEffort: "medium" }).t3_code_runtime
           ?.value,
       ).toContain("product ID: jones-code");
-      expect(T3_CODE_BROWSER_TOOL_INSTRUCTIONS).toContain("You are running inside Jones Code.");
     },
   );
 
@@ -92,7 +90,7 @@ describe("Jones agent app identity", () => {
       (event: { systemPrompt: string }) => { systemPrompt: string }
     >();
     const extension = NodeModule.stripTypeScriptTypes(
-      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import .*;$/gm, "").replace(
+      PI_T3_MCP_EXTENSION_SOURCE.replace(/^import [^;]*;$/gm, "").replace(
         "export default async function",
         "async function",
       ),
