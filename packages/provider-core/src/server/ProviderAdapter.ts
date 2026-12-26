@@ -967,6 +967,8 @@ export interface ProviderAdapterSteerInput {
   readonly modelSelection?: ModelSelection;
   /** The thread's MCP app notes. The adapter sends notes the agent has not seen yet. */
   readonly appContext?: ProviderAdapterTurnInput["appContext"];
+  /** Receipt-reporting adapters call this synchronously before a steer can reach the provider. */
+  readonly onOffer?: () => void;
   /** Reports native evidence for this exact offer, including after the caller returns. */
   readonly onNativeSteerOutcome?: ProviderAdapterSteerOutcomeCallback;
   /** Rechecks this steer’s control authority after asynchronous preparation. */
@@ -1372,7 +1374,10 @@ export interface ProviderAdapterSessionRuntime {
   readonly prefersMessageReferences?: boolean;
   /** Whether the running provider can confirm which restart prompt it recorded. */
   readonly supportsRestartSteerReceipts?: () => boolean;
-  /** Native steers stay pending from submission until this session reports a receipt. */
+  /**
+   * Native steers stay pending until a receipt. These sessions must call onOffer before
+   * dispatch so that a local validation error can safely return the input to the queue.
+   */
   readonly reportsSteerAcceptance?: boolean;
   readonly steerTurn: (
     input: ProviderAdapterSteerInput,

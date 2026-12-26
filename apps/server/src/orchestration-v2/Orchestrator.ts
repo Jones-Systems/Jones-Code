@@ -10206,6 +10206,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: input.command.threadId,
           request: {
             type: "provider-turn.steer",
+            ...(session.reportsSteerAcceptance || input.notification || input.delegatedCompletion
+              ? {}
+              : { noReadReceipt: true as const }),
             providerSessionId,
             providerThreadId: providerThread.id,
             providerTurnId: providerTurn.id,
@@ -17911,8 +17914,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     const ordinal = yield* nextTurnItemOrdinal(projection);
-    for (const event of queuedSteerBatchEvents(batch, command, now, ordinal, (messageId) =>
-      idAllocator.derive.userTurnItem({ messageId }),
+    const reportsReads = liveSession.value.reportsSteerAcceptance === true;
+    for (const event of queuedSteerBatchEvents(
+      batch,
+      command,
+      now,
+      ordinal,
+      reportsReads,
+      (messageId) => idAllocator.derive.userTurnItem({ messageId }),
     ))
       yield* emitEvent<OrchestrationV2DomainEvent>(event);
     yield* Ref.update(effects, (existing) => [
@@ -17923,6 +17932,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
         request: {
           type: "provider-turn.steer-batch",
+          ...(reportsReads ? {} : { noReadReceipt: true as const }),
           providerSessionId: batch.session.id,
           providerThreadId: batch.provider.id,
           providerTurnId: batch.turn.id,

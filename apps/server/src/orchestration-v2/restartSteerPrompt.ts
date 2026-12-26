@@ -9,6 +9,8 @@ import * as Effect from "effect/Effect";
 
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { withMessageReferences } from "./NotificationMailbox.ts";
+import type { EffectOutboxV2 } from "./EffectOutbox.ts";
+import { restartSteerMembers } from "../jones/orchestration/SteerRecovery.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isProviderCommand } from "./runOutput.ts";
 import {
@@ -18,6 +20,7 @@ import {
 
 export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSteerPrompt")(
   function* (input: {
+    readonly outbox: Pick<EffectOutboxV2["Service"], "listSteersByMessageIds">;
     readonly attempt: OrchestrationV2RunAttempt;
     readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
     readonly providerMessage: OrchestrationV2ConversationMessage;
@@ -28,7 +31,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
     const { attempt, providerMessage } = input;
     const store = yield* ProjectionStore.ProjectionStoreV2;
     // Read after the interrupt settles so late receipts from the previous turn are visible.
-    const carriedSteers =
+    const candidates =
       attempt.reason === "steering_restart" &&
       input.session.supportsRestartSteerReceipts?.() === true &&
       !input.manualResume &&
@@ -43,7 +46,7 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
       )
         ? (yield* store.getThreadRecords(providerMessage.threadId, ["turnItems"], {
             turnItemTypes: ["user_message"],
-            turnItemStatuses: ["pending"],
+            turnItemStatuses: ["pending", "completed"],
             turnItemRunIds: [attempt.runId],
           })).turnItems
             .flatMap((item) =>
@@ -53,11 +56,23 @@ export const restartSteerPrompt = Effect.fn("ProviderTurnStartService.restartSte
               !item.textOmitted &&
               !isSlashCommandMessage({ role: "user", text: item.text }) &&
               (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer")
-                ? [withMessageReferences(item, input.session, false)]
+                ? [item]
                 : [],
             )
             .toSorted((a, b) => a.ordinal - b.ordinal)
         : [];
+    const promotions = candidates.flatMap((item) =>
+      item.status === "pending" && item.inputIntent === "promoted_queued_to_steer"
+        ? [item.messageId]
+        : [],
+    );
+    const offers =
+      promotions.length === 0
+        ? []
+        : yield* input.outbox.listSteersByMessageIds(providerMessage.threadId, promotions);
+    const carriedSteers = restartSteerMembers(candidates, offers).map((item) =>
+      withMessageReferences(item, input.session, false),
+    );
     const promptMessages = [...carriedSteers, providerMessage];
     const promptParts: Array<string> = [];
     for (let index = 0; index < promptMessages.length; index += 1) {

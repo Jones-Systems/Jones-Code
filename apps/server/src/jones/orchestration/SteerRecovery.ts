@@ -118,6 +118,14 @@ export function makeDiscardedSteerBatchStore(
     return rows[0]?.native_offer_id;
   });
 
+  // With no read receipts the item starts completed. If the process died holding
+  // a claim, the persisted intent is our only evidence until a marker commits.
+  const lostUnreported = sql`effect.effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
+    AND effect.status = 'cancelled' AND effect.last_error = ${processLossCancellation}
+    AND effect.attempt_count > 0
+    AND CASE WHEN json_valid(effect.payload_json)
+      THEN json_extract(effect.payload_json, '$.noReadReceipt') = 1 ELSE 0 END`;
+
   const list = Effect.fnUntraced(function* (threadId: SteeringEffect["threadId"]) {
     if (!(yield* available)) return new Map<string, string>();
     const rows = yield* sql<{ readonly effect_id: string; readonly native_offer_id: string }>`
@@ -126,7 +134,13 @@ export function makeDiscardedSteerBatchStore(
     CROSS JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
       AND effect.attempt_count = discard.claim_attempt
     WHERE effect.thread_id = ${threadId}
-      AND effect.effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')`.pipe(
+      AND effect.effect_type IN ('provider-turn.steer-batch', 'provider-turn.steer')
+    UNION ALL
+    SELECT effect.effect_id, ${unreportedSteer}
+    FROM orchestration_v2_effect_outbox AS effect
+    WHERE effect.thread_id = ${threadId} AND ${lostUnreported}
+      AND NOT EXISTS (SELECT 1 FROM jones_discarded_steer_batches AS discard
+        WHERE discard.effect_id = effect.effect_id AND discard.claim_attempt = effect.attempt_count)`.pipe(
       NodeSqliteClient.readOnly,
     );
     return new Map(rows.map((row) => [row.effect_id, row.native_offer_id]));
@@ -140,7 +154,10 @@ export function makeDiscardedSteerBatchStore(
             JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
               AND (effect.effect_type = 'provider-turn.steer-batch'
                 OR (effect.effect_type = 'provider-turn.steer' AND discard.native_offer_id = ${unreportedSteer}))
-              AND effect.attempt_count = discard.claim_attempt`
+              AND effect.attempt_count = discard.claim_attempt
+            UNION
+            SELECT effect.thread_id FROM orchestration_v2_effect_outbox AS effect
+            WHERE ${lostUnreported}`
         : sql``,
     ),
   );
@@ -301,6 +318,45 @@ export function indexSteerEffects(effects: ReadonlyArray<OrchestrationEffectV2>)
     }
   }
   return byMessageId;
+}
+
+/** A replacement prompt can acknowledge a batch head only if it carries the whole offer. */
+export function restartSteerMembers(
+  items: ReadonlyArray<Extract<OrchestrationV2TurnItem, { type: "user_message" }>>,
+  effects: ReadonlyArray<OrchestrationEffectV2>,
+) {
+  const byMessage = new Map(items.map((item) => [item.messageId, item]));
+  const attempts = indexSteerEffects(effects);
+  return items.flatMap((item) => {
+    if (item.status !== "pending") return [];
+    if (item.inputIntent !== "promoted_queued_to_steer") return [item];
+    const request = attempts.get(item.messageId)?.at(-1)?.request;
+    // Missing or stale membership cannot authorize a partial carry.
+    if (
+      request === undefined ||
+      request.providerTurnId !== item.providerTurnId ||
+      request.providerThreadId !== item.providerThreadId ||
+      request.messageId !== item.messageId
+    )
+      return [];
+    if (request.type === "provider-turn.steer") return [item];
+    if (
+      request.messageIds[0] !== item.messageId ||
+      new Set(request.messageIds).size !== request.messageIds.length
+    )
+      return [];
+    const members = [];
+    for (const id of request.messageIds) {
+      const member = byMessage.get(id);
+      if (
+        member?.providerTurnId !== request.providerTurnId ||
+        member.inputIntent !== "promoted_queued_to_steer"
+      )
+        return [];
+      members.push(member);
+    }
+    return members;
+  });
 }
 
 export function retiredSteer(effect: OrchestrationEffectV2) {

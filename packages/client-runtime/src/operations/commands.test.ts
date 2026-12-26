@@ -1,3 +1,4 @@
+import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import * as DateTime from "effect/DateTime";
 import {
   CheckpointId,
@@ -65,6 +66,7 @@ import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFix
 import { isAtomCommandOutcomeUnknown } from "../state/runtime.ts";
 import {
   confirmSideChatTurn,
+  editQueuedRun,
   forkSideChat,
   interruptThreadTurn,
   promoteQueuedRun,
@@ -267,6 +269,60 @@ describe("V2 environment commands", () => {
             expect(command).not.toHaveProperty("modelSelectionExplicit");
         }
       }).pipe(Effect.provide(layerTestCrypto)),
+  );
+
+  it.effect("returns the persisted image and context used in an acknowledged queued edit", () =>
+    Effect.gen(function* () {
+      const commands: OrchestrationV2Command[] = [];
+      const image = {
+        type: "image" as const,
+        id: ChatAttachmentId.make("stored-image"),
+        name: "one.png",
+        mimeType: "image/png",
+        sizeBytes: 1,
+      };
+      const supervisor = yield* makeSupervisor({
+        commands,
+        projects: [],
+        persistAttachments: () => Effect.succeed({ attachments: [image] }),
+      });
+      const draft = {
+        ...image,
+        id: ChatAttachmentId.make("draft"),
+        dataUrl: "data:image/png;base64,AA==",
+      };
+      const result = yield* editQueuedRun({
+        threadId: v2ThreadId,
+        runId: RunId.make("queued"),
+        text: "changed",
+        edit: {
+          messageId: MessageId.make("message"),
+          attachments: [draft],
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "image",
+                label: image.name,
+                name: image.name,
+                mimeType: image.mimeType,
+                sizeBytes: image.sizeBytes,
+                contextId: ComposerContextId.make("image_draft"),
+                attachmentId: draft.id,
+              },
+            ],
+          },
+        },
+      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+      expect(result.attachments).toEqual([image]);
+      expect(result.context?.records[0]).toMatchObject({ attachmentId: image.id });
+      expect(commands[0]).toMatchObject({
+        type: "queued-run.edit",
+        attachments: result.attachments,
+        context: result.context,
+      });
+    }).pipe(Effect.provide(layerTestCrypto)),
   );
 
   it.effect("withholds start-one without its capability while explicit resume survives", () =>

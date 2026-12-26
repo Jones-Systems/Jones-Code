@@ -177,11 +177,14 @@ export function queuedSteerBatchEvents(
   command: QueuedSteerBatchCommand,
   now: DateTime.Utc,
   ordinal: number,
+  reportsReads: boolean,
   turnItemId: (messageId: MessageId) => TurnItemId,
 ): ReadonlyArray<BatchEvent> {
   const events: Array<BatchEvent> = [];
   for (const [index, entry] of batch.selected.entries()) {
     const { run, root, attempt, message } = entry;
+    // The provider sends one receipt for the entire offer, keyed by its first message.
+    const awaitingReceipt = reportsReads && index === 0;
     events.push({
       type: "run.updated",
       threadId: command.threadId,
@@ -241,10 +244,10 @@ export function queuedSteerBatchEvents(
         nativeItemRef: null,
         parentItemId: null,
         ordinal: ordinal + index,
-        status: "completed",
+        status: awaitingReceipt ? "pending" : "completed",
         title: null,
         startedAt: now,
-        completedAt: now,
+        completedAt: awaitingReceipt ? null : now,
         updatedAt: now,
         type: "user_message",
         messageId: message!.id,

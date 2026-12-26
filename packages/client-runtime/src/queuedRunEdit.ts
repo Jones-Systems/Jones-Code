@@ -7,6 +7,7 @@ import type { M } from "gt-i18n";
  * owns the edit's save, because a save outlives the view that started it.
  */
 import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationMessageContext } from "@t3tools/contracts/composerContext";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
@@ -72,11 +73,13 @@ export function movedQueuedEditSelection(input: {
 export interface QueuedEditBase {
   readonly text: string;
   readonly attachments: ReadonlyArray<{ readonly id?: string | undefined }>;
+  readonly context?: OrchestrationMessageContext | undefined;
   readonly updatedAt: DateTime.Utc;
 }
 
 const sameMessage = (left: QueuedEditBase, right: QueuedEditBase) =>
   left.text === right.text &&
+  Equal.equals(left.context, right.context) &&
   left.attachments.length === right.attachments.length &&
   left.attachments.every((attachment, index) => attachment.id === right.attachments[index]?.id);
 

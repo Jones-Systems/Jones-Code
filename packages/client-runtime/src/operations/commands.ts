@@ -1613,7 +1613,11 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
     input.edit === undefined
       ? undefined
       : yield* persistAttachments(input.threadId, input.edit.messageId, input.edit.attachments);
-  return yield* dispatch({
+  const context =
+    input.edit && attachments
+      ? remapComposerContextAttachments(input.edit.context, input.edit.attachments, attachments)
+      : undefined;
+  const receipt = yield* dispatch({
     type: "queued-run.edit",
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
@@ -1625,16 +1629,10 @@ export const editQueuedRun = Effect.fn("EnvironmentCommands.editQueuedRun")(func
       : { modelSelectionExplicit: input.modelSelectionExplicit }),
     ...(input.basedOnUpdatedAt ? { basedOnUpdatedAt: input.basedOnUpdatedAt } : {}),
     ...(attachments === undefined ? {} : { attachments }),
-    ...(input.edit?.context && attachments
-      ? {
-          context: remapComposerContextAttachments(
-            input.edit.context,
-            input.edit.attachments,
-            attachments,
-          ),
-        }
-      : {}),
+    ...(context === undefined ? {} : { context }),
   });
+  // A draft kept open during dispatch must compare the same attachment IDs we sent.
+  return { ...receipt, attachments, context };
 });
 
 export type LinkThreadPullRequestInput = Omit<

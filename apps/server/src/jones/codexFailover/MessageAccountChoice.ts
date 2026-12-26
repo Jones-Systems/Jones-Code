@@ -11,6 +11,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type { RecordedLifecycleEvent } from "../../orchestration-v2/RecordedTypes.ts";
@@ -41,12 +42,13 @@ export const leavesMessageWaiting = (events: ReadonlyArray<RecordedLifecycleEven
 type Edit = Command<"queued-run.edit">;
 type Message = OrchestrationV2ConversationMessage;
 
-/** Whether this edit replaces the message's words or files, not only its model or options. */
+/** Whether this edit replaces the message's words, context or files, not only its model or options. */
 export const changesContent = (
-  edit: Pick<Edit, "text" | "attachments">,
-  message: Pick<Message, "text" | "attachments">,
+  edit: Pick<Edit, "text" | "attachments" | "context">,
+  message: Pick<Message, "text" | "attachments" | "context">,
 ) =>
   edit.text !== message.text ||
+  (edit.context !== undefined && !Equal.equals(edit.context, message.context)) ||
   (edit.attachments !== undefined &&
     (edit.attachments.length !== message.attachments.length ||
       edit.attachments.some((file, index) => file.id !== message.attachments[index]!.id)));

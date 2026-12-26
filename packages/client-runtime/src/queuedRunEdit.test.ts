@@ -1,5 +1,6 @@
-import { RunId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -92,6 +93,22 @@ describe("queuedEditBasedOn", () => {
       base.updatedAt,
     );
     expect(queuedEditBasedOn({ modelSelection: on("next") }, shows("next"))).toBeUndefined();
+  });
+
+  it("does not rebase over a context-only change with the same text and attachments", () => {
+    const ref = { environmentId: EnvironmentId.make("env"), threadId: ThreadId.make("thread") };
+    const context = (title: string) => ({
+      version: 1 as const,
+      records: [threadContextRecord(ref, title)],
+    });
+    const edit = { base: { ...base, context: context("Original") } };
+    const seen = (title: string) =>
+      queuedEditBasedOn(edit, {
+        message: { ...newer, context: context(title) },
+        modelSelection: undefined,
+      });
+    expect(seen("Original")).toEqual(newer.updatedAt);
+    expect(seen("Edited elsewhere")).toEqual(base.updatedAt);
   });
 
   it("does not count an account saved elsewhere that this edit never took over", () => {

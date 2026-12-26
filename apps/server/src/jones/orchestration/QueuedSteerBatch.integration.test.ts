@@ -22,6 +22,7 @@ import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts/environmen
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderTurn,
   OrchestrationV2Command,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -59,6 +60,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import { queuedToolBoundaryTarget } from "../../orchestration-v2/QueuedToolBoundary.ts";
 import * as RuntimeStop from "../runtime/RuntimeStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
+import { ScopedTaskStop } from "../remoteDelegation/StopScope.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
 
 useReplayWorkspaceCopies();
@@ -71,6 +73,12 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
 );
 
 const failedOffers = [
+  "validation before offer",
+  "restart after refusal",
+  "ordinary Stop",
+  "scoped Stop",
+  "process loss during single write",
+  "process loss during batch write",
   "never reports",
   "not offered",
   "refused",
@@ -105,6 +113,11 @@ const makeQueuedProviderFixture = ({
     const started: ProviderAdapter.ProviderAdapterTurnInput[] = [];
     const steered: ProviderAdapter.ProviderAdapterTurnMessage[] = [];
     const interrupted: ProviderAdapter.ProviderAdapterInterruptInput[] = [];
+    const lost = failSteer?.startsWith("process loss") === true;
+    const reportsReads =
+      failSteer !== undefined && failSteer !== "never reports" && failSteer !== "single" && !lost;
+    const refused =
+      failSteer === "refused" || failSteer === "oom" || failSteer === "restart after refusal";
     const capabilities = CodexProviderCapabilities;
     const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
       instanceId,
@@ -124,6 +137,7 @@ const makeQueuedProviderFixture = ({
           const runtimeGeneration = yield* lifecycle.reserve(input.threadId);
           yield* lifecycle.admit({ runtimeGeneration, threadId: input.threadId });
           const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
+          let activeTurn: OrchestrationV2ProviderTurn;
           const bindThread = (providerThread: OrchestrationV2ProviderThread) =>
             lifecycle.bind({
               providerThread,
@@ -180,38 +194,38 @@ const makeQueuedProviderFixture = ({
                 eventsByThread.set(turn.threadId, events);
                 started.push(turn);
                 const now = yield* DateTime.now;
+                activeTurn = {
+                  id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+                  providerThreadId: turn.providerThread.id,
+                  nodeId: turn.rootNodeId,
+                  runAttemptId: turn.attemptId,
+                  nativeTurnRef: {
+                    driver,
+                    nativeId: `native:${turn.attemptId}`,
+                    strength: "strong",
+                  },
+                  ordinal: turn.providerTurnOrdinal,
+                  status: "running",
+                  startedAt: now,
+                  completedAt: null,
+                };
                 yield* Queue.offer(events, {
                   type: "provider_turn.updated",
                   driver,
-                  providerTurn: {
-                    id: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
-                    providerThreadId: turn.providerThread.id,
-                    nodeId: turn.rootNodeId,
-                    runAttemptId: turn.attemptId,
-                    nativeTurnRef: {
-                      driver,
-                      nativeId: `native:${turn.attemptId}`,
-                      strength: "strong",
-                    },
-                    ordinal: turn.providerTurnOrdinal,
-                    status: "running",
-                    startedAt: now,
-                    completedAt: null,
-                  },
+                  providerTurn: activeTurn,
                 });
               }),
-            ...(failSteer === undefined || failSteer === "never reports" || failSteer === "single"
-              ? {}
-              : { reportsSteerAcceptance: true }),
+            reportsSteerAcceptance: reportsReads,
+            supportsRestartSteerReceipts: () => failSteer === "restart after refusal",
             steerTurn: (turn) =>
               Effect.gen(function* () {
                 steered.push(turn.message);
                 if (
-                  failSteer === "refused" ||
-                  failSteer === "unconfirmed" ||
-                  failSteer === "write fails" ||
-                  failSteer === "oom"
+                  reportsReads &&
+                  failSteer !== "validation before offer" &&
+                  failSteer !== "not offered"
                 ) {
+                  turn.onOffer?.();
                   yield* Queue.offer(events, {
                     type: "steer.updated",
                     driver,
@@ -220,8 +234,7 @@ const makeQueuedProviderFixture = ({
                     messageId: turn.message.messageId,
                     status: "pending",
                   });
-                  if (failSteer === "refused" || failSteer === "oom")
-                    yield* turn.onRefused!("native-offer");
+                  if (refused) yield* turn.onRefused!("native-offer");
                   else if (!(yield* turn.onUnconfirmed!)) {
                     // Match Codex's cancellation when the worker cannot retain the pending steer.
                     yield* Queue.offer(events, {
@@ -252,8 +265,33 @@ const makeQueuedProviderFixture = ({
                   });
               }),
             interruptTurn: (turn) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 interrupted.push(turn);
+                if (
+                  failSteer !== "ordinary Stop" &&
+                  failSteer !== "scoped Stop" &&
+                  failSteer !== "restart after refusal"
+                )
+                  return;
+                assert.equal(turn.providerTurnId, activeTurn.id);
+                const providerTurn = {
+                  ...activeTurn,
+                  status: "interrupted" as const,
+                  completedAt: yield* DateTime.now,
+                };
+                yield* Queue.offer(events, { type: "provider_turn.updated", driver, providerTurn });
+                yield* Queue.offer(events, {
+                  type: "turn.terminal",
+                  driver,
+                  providerThreadId: providerTurn.providerThreadId,
+                  providerTurnId: turn.providerTurnId,
+                  providerTurn,
+                  runOrdinal: started[0]!.runOrdinal,
+                  status: "interrupted",
+                  failure: null,
+                  evidenceKind: "attributed_abort",
+                  threadDisposition: "reusable",
+                });
               }),
             respondToRuntimeRequest: () => Effect.void,
             readThreadSnapshot: () => Effect.die("unused"),
@@ -2060,11 +2098,12 @@ it.effect.each(failedOffers)(
           instanceId: ProviderInstanceId.make("codex"),
           model: "test-model",
         };
-        const { adapter, emitForThread, started, steered } = yield* makeQueuedProviderFixture({
-          driver,
-          modelSelection,
-          failSteer,
-        });
+        const { adapter, emitForThread, started, steered, interrupted } =
+          yield* makeQueuedProviderFixture({
+            driver,
+            modelSelection,
+            failSteer,
+          });
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
           const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
@@ -2093,9 +2132,11 @@ it.effect.each(failedOffers)(
           const running = yield* until(
             (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
           );
-          const members = (failSteer === "single" ? ["one"] : ["one", "two"]).map((id) =>
-            MessageId.make(id),
-          );
+          const lost = failSteer.startsWith("process loss");
+          const stopping = failSteer === "ordinary Stop" || failSteer === "scoped Stop";
+          const restart = failSteer === "restart after refusal";
+          const single = failSteer === "single" || failSteer === "process loss during single write";
+          const members = (single ? ["one"] : ["one", "two"]).map((id) => MessageId.make(id));
           for (const messageId of [MessageId.make("first"), ...members]) {
             yield* orchestrator.dispatch({
               type: "message.dispatch",
@@ -2103,7 +2144,18 @@ it.effect.each(failedOffers)(
               threadId,
               messageId,
               text: `Do ${messageId}`,
-              attachments: [],
+              attachments:
+                restart && members.includes(messageId)
+                  ? [
+                      {
+                        id: ChatAttachmentId.make(`file-${messageId}`),
+                        type: "file",
+                        name: `${messageId}.txt`,
+                        mimeType: "text/plain",
+                        sizeBytes: 1,
+                      },
+                    ]
+                  : [],
               dispatchMode: {
                 type: started.length === 0 ? "start_immediately" : "queue_after_active",
               },
@@ -2115,11 +2167,11 @@ it.effect.each(failedOffers)(
           yield* Fiber.join(running);
           const before = yield* orchestrator.getThreadProjection(threadId);
           const sql = yield* SqlClient.SqlClient;
-          if (failSteer === "write fails")
+          if (failSteer === "write fails" || stopping || lost)
             yield* sql`CREATE TEMP TRIGGER block_uncertainty BEFORE INSERT ON jones_discarded_steer_batches
               BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`;
           yield* orchestrator.dispatch(
-            failSteer === "single"
+            single
               ? {
                   type: "queued-message.promote-to-steer",
                   commandId: CommandId.make("single"),
@@ -2141,10 +2193,112 @@ it.effect.each(failedOffers)(
                   })),
                 },
           );
-          if (failSteer === "write fails") {
+          if (failSteer === "validation before offer") {
+            const promoted = yield* orchestrator.getThreadProjection(threadId);
+            assert.isTrue(
+              promoted.turnItems.some(
+                (item) =>
+                  item.type === "user_message" &&
+                  item.messageId === members[0] &&
+                  item.status === "pending",
+              ),
+            );
+          }
+          if (restart) {
+            yield* worker.drain();
+            assert.lengthOf(steered, 1);
+            yield* orchestrator
+              .dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make("restart"),
+                threadId,
+                messageId: MessageId.make("replacement"),
+                text: "Restart now",
+                attachments: [],
+                modelSelection,
+                dispatchMode: { type: "restart_active", targetRunId: started[0]!.runId },
+                createdBy: "user",
+                creationSource: "web",
+              })
+              .pipe(withOwnerSelectionIngress);
+            yield* worker.drain();
+            assert.lengthOf(started, 2);
+            const replacement = started[1]!.message;
+            assert.deepEqual(replacement.carriedSteerMessageIds, members);
+            assert.include(replacement.text, "Do one\n\nDo two\n\nRestart now");
+            assert.deepEqual(
+              replacement.attachments.map((file) => file.id),
+              ["file-one", "file-two"],
+            );
+            assert.lengthOf(steered, 1);
+            return;
+          }
+          if (failSteer === "write fails" || stopping || lost) {
             const draining = yield* worker.drain().pipe(Effect.forkScoped);
             yield* TestClock.adjust("2 seconds");
             assert.lengthOf(steered, 1);
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
+            const [claim] = yield* outbox.listByCommandId(
+              CommandId.make(single ? "single" : "batch"),
+            );
+            assert.equal(claim?.status, "running");
+            assert.equal(claim?.attemptCount, 1);
+            assert.isEmpty(yield* sql`SELECT 1 FROM jones_discarded_steer_batches`);
+            if (lost) {
+              yield* Fiber.interrupt(draining);
+              const recovery = yield* Recovery.make.pipe(
+                Effect.provide(layerIdAllocatorWithRandom),
+              );
+              yield* recovery.reconcile("startup");
+              yield* orchestrator.recoverDelegatedTasks;
+              yield* worker.drain();
+              yield* orchestrator.recoverDelegatedTasks;
+              const after = yield* orchestrator.getThreadProjection(threadId);
+              const notices = after.turnItems.flatMap((item) =>
+                item.type === "system_notice" && item.title === "Steer delivery not confirmed"
+                  ? [item.message]
+                  : [],
+              );
+              assert.lengthOf(notices, members.length);
+              for (const id of members)
+                assert.isTrue(notices.some((message) => message.includes(`Do ${id}`)));
+              assert.isEmpty(queuedRunsInDeliveryOrder(after));
+              assert.lengthOf(steered, 1);
+              return;
+            }
+            if (stopping) {
+              const commandId = CommandId.make("stop");
+              const runId = started[0]!.runId;
+              const scoped = failSteer === "scoped Stop";
+              if (scoped) {
+                yield* orchestrator.dispatch({ type: "thread.stop", threadId, commandId }).pipe(
+                  Effect.provideService(ScopedTaskStop, {
+                    kind: "linked",
+                    originalRunId: runId,
+                    verify: () => Effect.succeed(true),
+                  }),
+                );
+              } else {
+                yield* orchestrator.dispatch({
+                  type: "run.interrupt",
+                  threadId,
+                  commandId,
+                  runId,
+                  holdQueue: true,
+                });
+              }
+              assert.isTrue(yield* worker.runUrgentOnce());
+              assert.lengthOf(interrupted, 1);
+              const control = (yield* outbox.listByCommandId(commandId)).find(
+                (effect) =>
+                  effect.request.type ===
+                  (scoped ? "provider-turn.interrupt-owned" : "provider-turn.interrupt"),
+              );
+              assert.equal(control?.status, "succeeded");
+              assert.isEmpty(yield* sql`SELECT 1 FROM jones_discarded_steer_batches`);
+              assert.lengthOf(steered, 1);
+              return;
+            }
             yield* sql`DROP TRIGGER block_uncertainty`;
             yield* TestClock.adjust("2 seconds");
             yield* Fiber.join(draining);
@@ -2226,7 +2380,9 @@ it.effect.each(failedOffers)(
                 ),
               ),
             },
-            failSteer === "not offered" || failSteer === "refused"
+            failSteer === "not offered" ||
+              failSteer === "refused" ||
+              failSteer === "validation before offer"
               ? { queued: members, warned: [] }
               : { queued: [], warned: members },
           );

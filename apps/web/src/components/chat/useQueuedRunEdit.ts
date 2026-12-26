@@ -258,11 +258,16 @@ async function submitQueuedRunEdit(input: {
       // Dispatch acknowledges a sequence, not a timestamp. Match our submitted content
       // against the projection whether it arrived before the acknowledgement or follows it.
       const updatedAt = basedOnUpdatedAt ?? message?.updatedAt;
-      return updatedAt === undefined
+      return updatedAt === undefined || result.value?.attachments === undefined
         ? { error: null }
         : {
             error: null,
-            saved: { text, attachments: uploads.map(({ id }) => ({ id })), updatedAt },
+            saved: {
+              text,
+              attachments: result.value.attachments,
+              context: result.value.context,
+              updatedAt,
+            },
           };
     }
     const latest = queuedVersion(environmentId, editing);

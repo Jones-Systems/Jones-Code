@@ -22,7 +22,7 @@ import {
   type ComposerThreadTarget,
 } from "../../composerDraftStore";
 import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
-import { threadContextReference } from "../../lib/composerContextRecords";
+import { attachmentContextRecord, threadContextReference } from "../../lib/composerContextRecords";
 import { deriveComposerSendState } from "../ChatView.logic";
 import { ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
@@ -637,14 +637,42 @@ describe("useQueuedRunEdit", () => {
   const typeMore = ({ hook }: MidSave) =>
     act(() => useComposerDraftStore.getState().setPrompt(requireHook(hook).draftTarget, "newer"));
   it.each([
-    ["before", false],
-    ["after", false],
-    ["after", true],
+    ["before", false, false],
+    ["before", false, true],
+    ["after", false, false],
+    ["after", false, true],
+    ["after", true, false],
   ] as const)(
-    "saves text typed during a save when the projection arrives %s acknowledgement (account picked: %s)",
-    async (when, picked) => {
+    "saves text typed during a save when the projection arrives %s acknowledgement (account picked: %s, image: %s)",
+    async (when, picked, withImage) => {
       const { hook } = setup();
-      const { promise, resolve } = Promise.withResolvers<{ readonly _tag: "Success" }>();
+      const persisted = {
+        type: "image" as const,
+        id: ChatAttachmentId.make("server-image"),
+        name: "added.png",
+        mimeType: "image/png",
+        sizeBytes: 1,
+      };
+      const image = {
+        ...persisted,
+        id: ChatAttachmentId.make("draft-image"),
+        file: new File(["x"], persisted.name, { type: persisted.mimeType }),
+        previewUrl: "data:image/png;base64,eA==",
+      };
+      const images = withImage ? [image] : [];
+      const saved = {
+        attachments: withImage ? [persisted] : [],
+        context: {
+          version: 1 as const,
+          records: images.map((attachment) =>
+            attachmentContextRecord({ attachment, attachmentId: persisted.id }),
+          ),
+        },
+      };
+      const { promise, resolve } = Promise.withResolvers<{
+        readonly _tag: "Success";
+        readonly value: typeof saved;
+      }>();
       mocks.editQueuedRun.mockReturnValueOnce(promise).mockResolvedValue({ _tag: "Success" });
       const message = {
         id: MessageId.make("message-1"),
@@ -665,7 +693,7 @@ describe("useQueuedRunEdit", () => {
       if (picked) await act(() => requireHook(hook).markAccountPicked());
       const error = vi.fn();
       const first = requireHook(hook).saveEdit(
-        { ...savedContent("changed"), modelSelection },
+        { ...savedContent("changed"), images, modelSelection },
         error,
       );
       await vi.waitFor(() => expect(mocks.editQueuedRun).toHaveBeenCalledOnce());
@@ -676,16 +704,16 @@ describe("useQueuedRunEdit", () => {
             { id: RUN, status: "queued", modelSelection },
           ]);
           appAtomRegistry.set(mocks.threadMessages(key), [
-            { ...message, text: "changed", updatedAt: DateTime.makeUnsafe(2) },
+            { ...message, ...saved, text: "changed", updatedAt: DateTime.makeUnsafe(2) },
           ]);
         });
       if (when === "before") await publish();
-      resolve({ _tag: "Success" });
+      resolve({ _tag: "Success", value: saved });
       await act(() => first);
       if (when === "after") await publish();
       expect(promptOf(requireHook(hook).draftTarget)).toBe("newer");
       await act(() =>
-        requireHook(hook).saveEdit({ ...savedContent("newer"), modelSelection }, error),
+        requireHook(hook).saveEdit({ ...savedContent("newer"), images, modelSelection }, error),
       );
       expect(mocks.editQueuedRun).toHaveBeenLastCalledWith(
         expect.objectContaining({

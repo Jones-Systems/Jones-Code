@@ -45,7 +45,7 @@ export const withRevision = <Goal extends OrchestrationV2ProviderGoal>(
 };
 
 /** The revision behind a projected goal. */
-export const revisionBehind = (goal: OrchestrationV2ProviderGoal | null | undefined) =>
+const revisionBehind = (goal: OrchestrationV2ProviderGoal | null | undefined) =>
   goal == null ? undefined : revisions.get(goal);
 
 const sameGoal = (left: CodexGoalRevision, right: CodexGoalRevision) =>
@@ -53,7 +53,7 @@ const sameGoal = (left: CodexGoalRevision, right: CodexGoalRevision) =>
   left.objective === right.objective &&
   left.tokenBudget === right.tokenBudget;
 /** Whether Codex still has the goal exactly as the limit left it. */
-export const isStillLimited = (saved: CodexGoalRevision, current: CodexGoalRevision) =>
+const isStillLimited = (saved: CodexGoalRevision, current: CodexGoalRevision) =>
   sameGoal(saved, current) &&
   saved.status === "usageLimited" &&
   current.status === "usageLimited" &&

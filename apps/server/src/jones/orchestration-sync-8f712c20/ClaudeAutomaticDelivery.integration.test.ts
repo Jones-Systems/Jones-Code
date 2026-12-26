@@ -1416,6 +1416,8 @@ it.effect.each([
           (run) => run.userMessageId === steerId || run.userMessageId === "steer-tail",
         );
         assert.lengthOf(queuedMembers, 2);
+        // Promotion itself marks the head pending. The adapter's identical update is a no-op.
+        const unread = yield* pending(queuedMembers[0]!.userMessageId);
         yield* orchestrator.dispatch({
           type: "queued-message.promote-batch-to-steer",
           commandId: CommandId.make("promote-batch"),
@@ -1430,8 +1432,8 @@ it.effect.each([
             ),
           })),
         });
+        yield* Fiber.join(unread);
         if (discardedBatch || unknownBatch) {
-          const unread = yield* pending();
           const thirdId = MessageId.make("third");
           const thirdUnread = discardedMixed ? yield* pending(thirdId) : undefined;
           if (discardedMixed) {
@@ -1447,7 +1449,6 @@ it.effect.each([
             yield* send("after", { type: "queue_after_active" });
           }
           yield* worker.drain();
-          yield* Fiber.join(unread);
           if (thirdUnread !== undefined) yield* Fiber.join(thirdUnread);
           assert.lengthOf(offers, discardedMixed ? 3 : 2);
           assert.include(offeredText(offers[1]), "Message steer");

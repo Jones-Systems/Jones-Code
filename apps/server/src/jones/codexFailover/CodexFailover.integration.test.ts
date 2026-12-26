@@ -22,6 +22,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { CodexSettings } from "@t3tools/contracts/settings";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1756,6 +1757,42 @@ describe("messages waiting when Codex moves to another account", () => {
       const done = yield* server.run(resumed);
       assert.deepEqual(runOf(done, "SYNTHETIC_QUEUED")?.modelSelection, fewerOptions("C"));
       assert.deepEqual(yield* server.startedOn("SYNTHETIC_EDITED"), ["C"]);
+    }).pipe(provideFailoverTest),
+  );
+
+  it.live("protects a context-only edit from an unversioned overwrite", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("queued-context", holdingC);
+      yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { projection } = yield* moveToC(server, queueOne);
+          const message = projection.messages.find((row) => row.id === "SYNTHETIC_QUEUED")!;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const context = {
+            version: 1 as const,
+            records: [
+              threadContextRecord(
+                { threadId, environmentId: EnvironmentId.make("test") },
+                "Updated context",
+              ),
+            ],
+          };
+          yield* orchestrator.dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make("context-only"),
+            threadId,
+            runId: message.runId!,
+            text: message.text,
+            basedOnUpdatedAt: message.updatedAt,
+            context,
+          });
+          const refused = yield* Effect.exit(edit(projection, "older-client", {}));
+          assert.isTrue(Exit.isFailure(refused));
+          const current = yield* orchestrator.getThreadProjection(threadId);
+          assert.deepEqual(current.messages.find((row) => row.id === message.id)?.context, context);
+        }),
+      );
     }).pipe(provideFailoverTest),
   );
 
