@@ -196,6 +196,8 @@ function BrowserPreviewScreen({
                   environmentId={environmentId}
                   tab={tab}
                   streaming={streaming}
+                  control={control}
+                  onTakeControl={() => command({ type: "takeControl" })}
                   onPaste={ready ? () => streamRef.current?.paste() : undefined}
                   onReleaseControl={
                     owned && !releasing ? () => command({ type: "releaseControl" }) : undefined

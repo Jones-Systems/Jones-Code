@@ -47,7 +47,8 @@ const sameTarget = (entry: ClosedViewEntry, view: ClosedView): boolean => {
 };
 
 const isPersistentView = (entry: ClosedViewEntry) =>
-  entry.kind !== "browser" || entry.snapshot.profileId !== INCOGNITO_BROWSER_PROFILE_ID;
+  entry.kind !== "browser" ||
+  (!entry.snapshot.privateSignIn && entry.snapshot.profileId !== INCOGNITO_BROWSER_PROFILE_ID);
 
 const isThreadRef = Schema.is(ScopedThreadRef);
 const isSnapshot = Schema.is(PreviewSessionSnapshot);
@@ -170,7 +171,7 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
           return createMemoryStorage();
         }
       }),
-      version: 3,
+      version: 4,
       migrate: (persisted) => {
         const entries = (persisted as Partial<Pick<ClosedViewStoreState, "entries">> | null)
           ?.entries;

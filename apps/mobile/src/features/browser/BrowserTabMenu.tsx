@@ -1,7 +1,10 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import type { MenuAction } from "@react-native-menu/menu";
-import { previewEngineLabel } from "@t3tools/client-runtime/preview/server-browser-stream";
+import {
+  previewEngineLabel,
+  type PreviewStreamControl,
+} from "@t3tools/client-runtime/preview/server-browser-stream";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PREVIEW_ZOOM_FACTOR,
@@ -57,6 +60,8 @@ export function BrowserTabMenu({
   environmentId,
   tab,
   streaming,
+  control,
+  onTakeControl,
   onPaste,
   onReleaseControl,
   onEndPrivateSignIn,
@@ -65,6 +70,8 @@ export function BrowserTabMenu({
   readonly environmentId: EnvironmentId;
   readonly tab: PreviewSessionSnapshot;
   readonly streaming: boolean;
+  readonly control: PreviewStreamControl | null;
+  readonly onTakeControl: () => void;
   readonly onPaste?: () => void;
   readonly onReleaseControl?: (() => void) | undefined;
   readonly onEndPrivateSignIn?: (() => void) | undefined;
@@ -111,13 +118,26 @@ export function BrowserTabMenu({
     .filter(Boolean)
     .join(" · ");
   // Control arrives independently of paint. A paused page can still be handed back.
+  const ownsPrivate = tab.privateSignIn && control?.canOperate && control.controller === "you";
+  const canClaim = tab.privateSignIn && control?.canOperate && control.controller === "unclaimed";
+  const privateAction: MenuAction = ownsPrivate
+    ? { id: "end-private", title: gt`End private sign-in`, image: "lock.open" }
+    : canClaim
+      ? { id: "take-control", title: gt`Take control`, image: "hand.raised" }
+      : {
+          id: "private-blocked",
+          title: control
+            ? gt`Private sign-in is active in another viewer.`
+            : gt`Waiting for browser control…`,
+          attributes: { disabled: true },
+        };
   const sessionActions: MenuAction[] = [
     ...(identity ? [{ id: "identity", title: identity, attributes: { disabled: true } }] : []),
     ...openOnDevice,
     ...(onCancelRelease
       ? [{ id: "keep-control", title: gt`Keep control`, image: "hand.raised" }]
       : tab.privateSignIn
-        ? [{ id: "end-private", title: gt`End private sign-in`, image: "lock.open" }]
+        ? [privateAction]
         : onReleaseControl
           ? [{ id: "release-control", title: gt`Release control`, image: "hand.raised" }]
           : []),
@@ -189,7 +209,8 @@ export function BrowserTabMenu({
     }
     if (id === "paste") return onPaste?.();
     if (id === "keep-control") return onCancelRelease?.();
-    if (id === "end-private" && tab.privateSignIn) {
+    if (id === "take-control" && canClaim) return onTakeControl();
+    if (id === "end-private" && ownsPrivate) {
       if (onEndPrivateSignIn) return onEndPrivateSignIn();
       void setPrivate({ environmentId, input: { ...target, private: false } }).then((result) => {
         if (result._tag === "Failure")

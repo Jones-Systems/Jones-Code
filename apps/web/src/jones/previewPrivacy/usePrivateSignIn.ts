@@ -18,6 +18,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 export interface PrivateSignInControl {
   /** Agents are shut out of the tab. The server says so, so every client agrees. */
   readonly active: boolean;
+  readonly warning?: string | undefined;
   readonly unavailable?: string | undefined;
   readonly busy: boolean;
   readonly set: (active: boolean) => void;
@@ -70,6 +71,10 @@ export function usePrivateSignIn(
   };
   return {
     active: snapshot.privateSignIn === true,
+    warning:
+      snapshot.privateSignIn && !supported
+        ? gt`This server only blocks agents. Other viewers may see this page.`
+        : undefined,
     unavailable: snapshot.privateSignIn ? undefined : unavailable,
     busy,
     set: (active) => void set(active),

@@ -107,7 +107,9 @@ export class PreviewManager extends Context.Service<
     readonly registerBeforeClose: (
       handler: (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
-    readonly eventFor: (event: PreviewEvent, viewer: string) => Effect.Effect<PreviewEvent>;
+    readonly projectEventsFor: (
+      viewer: string,
+    ) => Effect.Effect<(event: PreviewEvent) => PreviewEvent>;
     readonly list: (
       input: PreviewListInput,
       viewerSessionId?: string,
@@ -639,8 +641,9 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     registerBeforeClose,
     registerRuntime,
     runtime: () => runtime,
-    eventFor: Effect.fn("PreviewManager.eventFor")((event: PreviewEvent, viewer: string) =>
-      Effect.sync(() => metadata.eventFor(event, viewer)),
+    // Bind once per subscription. The projection still checks current ownership on every delivery.
+    projectEventsFor: Effect.fn("PreviewManager.projectEventsFor")((viewer: string) =>
+      Effect.succeed((event: PreviewEvent) => metadata.eventFor(event, viewer)),
     ),
     list,
     events,

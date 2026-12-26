@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   crashed: false,
   reload: vi.fn(async () => true),
   endOnStream: vi.fn(() => false),
+  streamNavigate: vi.fn(async (_url: string) => true),
   surface: vi.fn<(props: { onControl: (control: PreviewStreamControl) => void }) => void>(),
   legacyServer: false,
   privateSignIn: false,
@@ -271,7 +272,11 @@ vi.mock(import("~/browser/ServerBrowserSurface"), async (original) => ({
   }) {
     useImperativeHandle(
       props.ref,
-      () => ({ reload: mocks.reload, endPrivateSignIn: mocks.endOnStream }),
+      () => ({
+        reload: mocks.reload,
+        endPrivateSignIn: mocks.endOnStream,
+        navigate: mocks.streamNavigate,
+      }),
       [],
     );
     mocks.surface(props);
@@ -435,6 +440,14 @@ describe("PreviewView", () => {
     await userEvent.keyboard("{Escape}");
   });
 
+  it("omits the separator for a crash with a hidden host", async () => {
+    const { PreviewUnreachable } = await import("./PreviewUnreachable");
+    await using screen = await render(
+      <PreviewUnreachable url="" code={-2} description="Page crashed" onReload={vi.fn()} />,
+    );
+    await expect.element(screen.getByText("Page crashed.", { exact: true })).toBeVisible();
+  });
+
   it("routes both reload buttons through the stream and explains protected actions", async () => {
     setup();
     mocks.streamedServerTab = mocks.crashed = true;
@@ -502,6 +515,62 @@ describe("PreviewView", () => {
     });
     expect(mocks.setPrivateSignIn).not.toHaveBeenCalled();
     expect(mocks.endOnStream).not.toHaveBeenCalled();
+  });
+
+  it("records public address submissions before and after private sign-in only", async () => {
+    setup();
+    mocks.streamedServerTab = true;
+    await using screen = await render(view());
+    await act(() =>
+      mocks.surface.mock.calls
+        .at(-1)![0]
+        .onControl({ controller: "you", canOperate: true, generation: 1, dialog: null }),
+    );
+    for (const part of ["before", "during", "after"]) {
+      mocks.privateSignIn = part === "during";
+      await screen.rerender(view());
+      const address = screen.getByLabelText("Search or enter URL");
+      await userEvent.click(address);
+      await userEvent.fill(address, "https://example.test/" + part);
+      await userEvent.keyboard("{Enter}");
+    }
+    expect(mocks.streamNavigate).toHaveBeenCalledTimes(3);
+    for (const recorded of [mocks.recordVisitForThread, mocks.rememberPreviewUrl]) {
+      expect(recorded.mock.calls.map((call) => call[1])).toEqual([
+        "https://example.test/before",
+        "https://example.test/after",
+      ]);
+    }
+  });
+
+  it("warns throughout a legacy handoff and still lets the operator end it", async () => {
+    setup();
+    mocks.legacyServer = mocks.streamedServerTab = mocks.privateSignIn = true;
+    mocks.setPrivateSignIn.mockResolvedValue({ _tag: "Success", value: undefined });
+    await using screen = await render(view());
+    await expect.element(screen.getByText(/other viewers may see this page/i)).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "End private sign-in" }));
+    expect(mocks.setPrivateSignIn).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ private: false }) }),
+    );
+    const { PrivateSignInBar } = await import("~/jones/previewPrivacy/PrivateSignInBar");
+    await using mini = await render(
+      <PrivateSignInBar
+        threadRef={TEST_THREAD_REF}
+        snapshot={{
+          threadId: TEST_THREAD_REF.threadId,
+          tabId: "tab-1",
+          runtime: "server",
+          privateSignIn: true,
+          navStatus: { _tag: "Idle" },
+          canGoBack: false,
+          canGoForward: false,
+          updatedAt: "2026-07-13T00:00:00.000Z",
+        }}
+      />,
+    );
+    await expect.element(mini.getByText(/other viewers may see this page/i)).toBeVisible();
+    await expect.element(mini.getByRole("button", { name: "End private sign-in" })).toBeEnabled();
   });
 
   it("ends a private sign-in over the ordered stream without a concurrent RPC", async () => {

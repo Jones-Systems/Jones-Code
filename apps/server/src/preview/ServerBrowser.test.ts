@@ -5334,6 +5334,7 @@ it.effect("redacts private navigation and delayed failures per viewer, including
       const manager = yield* Manager.PreviewManager;
       yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
       const subscription = yield* manager.subscribeEvents;
+      const project = yield* manager.projectEventsFor("reader");
       const reader = { ...viewerInput(tabId, true), viewerSessionId: "reader" };
       yield* browser.attachViewer({ ...viewerInput(tabId, true), viewerSessionId: "owner" });
       const connected = yield* Scope.make();
@@ -5383,18 +5384,14 @@ it.effect("redacts private navigation and delayed failures per viewer, including
       expect(JSON.stringify(replay)).not.toContain("private-marker");
       const queued = yield* PubSub.takeUpTo(subscription, 100);
       for (const event of queued)
-        expect(JSON.stringify(yield* manager.eventFor(event, "reader"))).not.toContain(
-          "private-marker",
-        );
+        expect(JSON.stringify(project(event))).not.toContain("private-marker");
       yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
       const privateEvents = queued.filter((e) => JSON.stringify(e).includes("private-marker"));
       expect(privateEvents.map((e) => e.type)).toEqual(
         expect.arrayContaining(["opened", "navigated", "failed"]),
       );
       for (const event of privateEvents) {
-        expect(JSON.stringify(yield* manager.eventFor(event, "reader"))).not.toContain(
-          "private-marker",
-        );
+        expect(JSON.stringify(project(event))).not.toContain("private-marker");
       }
     }),
   ).pipe(Effect.provide(layer)),
