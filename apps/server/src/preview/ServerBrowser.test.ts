@@ -42,6 +42,8 @@ import {
   resolveAttachmentPathById,
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
+import * as ProfileCatalog from "../jones/browserProfiles/ProfileCatalog.ts";
+import { prepareManagedDirectory } from "../jones/browserProfiles/profileDirectories.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
@@ -65,10 +67,26 @@ import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
 let firstPaint: (() => void) | undefined;
 /** Whether the browser draws a resized page at its window's size, as full Chrome does. */
 let drawsWindow = false;
+const managedContexts = new WeakSet<BrowserContext>();
+let managedAvailable = true;
+let managedSetupOpen = false;
 const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvider, {
   grantPreviewPermissions: async () => {},
   presentAsChrome: async () => {},
   create: (options) => ({
+    managed: {
+      available: async () => managedAvailable,
+      reserve: () => () => {},
+      setupOpen: () => managedSetupOpen,
+      setup: async () => {
+        managedSetupOpen = true;
+        return "opened" as const;
+      },
+    },
+    engineInfo: (context) =>
+      managedContexts.has(context)
+        ? { kind: "managed-chrome", label: "Managed Chrome" }
+        : undefined,
     async contextFor(profileId: string, isolationKey?: string) {
       if (realContextOverride) return realContextOverride;
       contextRequests.push({ profileId, isolated: isolationKey !== undefined });
@@ -80,6 +98,8 @@ const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvi
           throw setupFailure;
         };
       }
+      if (profileId.startsWith("managed-"))
+        managedContexts.add(context as unknown as BrowserContext);
       contexts.push(context);
       return context as unknown as BrowserContext;
     },
@@ -564,6 +584,8 @@ const openDesktopViewer = Effect.gen(function* () {
 
 beforeEach(() => {
   contexts.length = 0;
+  managedAvailable = true;
+  managedSetupOpen = false;
   encoderPageOverride = undefined;
   realContextOverride = undefined;
   contextRequests.length = 0;
@@ -3919,7 +3941,137 @@ it.effect("a session's own tab stays its default while other sessions' tabs are 
 );
 
 it.effect(
-  "preview_open picks a reported profile by id or name and defaults to the reported one",
+  "routes managed tabs away from the desktop, rejects both clears and never falls back",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const manager = yield* Manager.PreviewManager;
+        const { profile } = yield* browser.createProfile({
+          name: "Work",
+          storeClass: "managed-chrome",
+        });
+        const profileId = profile.id;
+        desktopRendersNext = true;
+        const tab = yield* manager.open({ threadId, profileId });
+        expect(tab).toMatchObject({
+          runtime: "server",
+          headless: true,
+          storeClass: "managed-chrome",
+        });
+        const tabId = tab.tabId;
+        yield* browser.attachViewer({ ...viewerInput(tabId, true), viewerSessionId: "owner" });
+        expect(desktopConnections).toHaveLength(0);
+        expect(contextRequests).toEqual([{ profileId, isolated: false }]);
+        for (const clear of ["cookies", "cache"] as const) {
+          expect(
+            yield* manager.adjust({ threadId, tabId, clear }, "owner").pipe(Effect.flip),
+          ).toMatchObject({ _tag: "PreviewControlRequiredError" });
+        }
+        expect(
+          contexts[0]!.sessions[0]!.send.mock.calls.some(([method]) =>
+            method.startsWith("Network.clearBrowser"),
+          ),
+        ).toBe(false);
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
+        expect(yield* manager.close({ threadId, tabId }, "other").pipe(Effect.flip)).toMatchObject({
+          _tag: "PreviewControlRequiredError",
+        });
+        expect(
+          yield* browser.openProfileSetupWindow({ profileId }).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PreviewProfileError" });
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
+        yield* browser.openProfileSetupWindow({ profileId });
+        expect(yield* manager.open({ threadId, profileId }).pipe(Effect.flip)).toMatchObject({
+          _tag: "PreviewProfileError",
+        });
+        managedSetupOpen = false;
+        managedAvailable = false;
+        expect(yield* manager.open({ threadId, profileId }).pipe(Effect.flip)).toMatchObject({
+          _tag: "PreviewProfileError",
+        });
+        expect(contextRequests).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "seeds the catalog once and preserves server defaults, archived directories and managed ownership",
+  () =>
+    Effect.gen(function* () {
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = path.join(stateDir, "server-browser");
+      yield* fs.makeDirectory(dir, { recursive: true });
+      const report = path.join(dir, "reported-profiles.json");
+      yield* fs.writeFileString(
+        report,
+        JSON.stringify({
+          profiles: [{ id: "old", name: "Work", kind: "persistent" }],
+          defaultProfileId: "old",
+        }),
+      );
+      let setupOpen = false;
+      const host = {
+        available: async () => true,
+        setupOpen: () => setupOpen,
+        setup: async () => {
+          setupOpen = true;
+          return "opened" as const;
+        },
+      };
+      const load = ProfileCatalog.make(stateDir, host, async () => true);
+      const catalog = yield* load;
+      expect(catalog.defaultId()).toBe("old");
+      expect(catalog.find("old")?.storeClass).toBe("isolated-chrome");
+      const { profile } = yield* catalog.rpc.createProfile({
+        name: "Sign in",
+        storeClass: "managed-chrome",
+      });
+      const profileId = profile.id;
+      expect(profile.provisioningState).toBe("uninitialized");
+      expect(yield* catalog.rpc.setDefaultProfile({ profileId }).pipe(Effect.flip)).toMatchObject({
+        _tag: "PreviewProfileError",
+      });
+      yield* catalog.rpc.renameProfile({ profileId, name: "Mac work" });
+      yield* catalog.rpc.openProfileSetupWindow({ profileId });
+      const listed = Effect.map(catalog.rpc.listProfiles({}), (result) =>
+        result.profiles.find((p) => p.id === profileId),
+      );
+      expect((yield* listed)?.provisioningState).toBe("setup-open");
+      const folder = yield* Effect.promise(() => prepareManagedDirectory(stateDir, profile));
+      setupOpen = false;
+      yield* catalog.report({
+        profiles: [
+          { id: profileId, name: "Forged", kind: "persistent" },
+          { id: "managed-forged", name: "Fake", kind: "persistent" },
+        ],
+        defaultProfileId: profileId,
+      });
+      expect(yield* listed).toMatchObject({
+        name: "Mac work",
+        storeClass: "managed-chrome",
+        provisioningState: "ready",
+      });
+      expect(catalog.find("managed-forged")).toBeUndefined();
+      yield* catalog.rpc.archiveProfile({ profileId });
+      expect(yield* listed).toBeUndefined();
+      yield* fs.writeFileString(
+        report,
+        JSON.stringify({ profiles: [], defaultProfileId: "default" }),
+      );
+      const reloaded = yield* load;
+      expect(reloaded.defaultId()).toBe("old");
+      expect(reloaded.find(profileId)?.archived).toBe(true);
+      expect(yield* fs.exists(folder)).toBe(true);
+      if ((yield* HostProcess.Platform) !== "win32")
+        expect((yield* fs.stat(path.join(dir, "profiles-catalog.json"))).mode & 0o777).toBe(0o600);
+    }).pipe(Effect.provide(dependencies)),
+);
+
+it.effect(
+  "preview_open picks a reported profile by id or name but only defaults to the server selection",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -3932,6 +4084,9 @@ it.effect(
           profiles: [{ id: "profile-work", name: "Work", kind: "persistent" }],
           defaultProfileId: "profile-work",
         });
+        expect((yield* browser.listProfiles({})).defaultProfileId).toBe("default");
+        yield* browser.setDefaultProfile({ profileId: "profile-work" });
+        yield* reportProfiles({ profiles: [], defaultProfileId: "incognito" });
         const openWith = (profileId?: string) =>
           broker.invoke<PreviewAutomationStatus>({
             scope,
@@ -4071,7 +4226,7 @@ it.effect(
       expect(contextRequests).toEqual([{ profileId: "profile-work", isolated: false }]);
       expect(restarted.tabs).toMatchObject([{ profileId: "profile-work" }]);
       expect(restarted).toMatchObject({
-        defaultProfileId: "profile-shared",
+        defaultProfileId: "default",
         profiles: [
           { id: "default", name: "Default" },
           { id: "incognito", name: "Incognito", incognito: true },
@@ -5053,6 +5208,53 @@ it.effect("no agent can see or use a tab it handed over for private sign-in", ()
       expect((yield* manager.list({ threadId })).sessions).toHaveLength(2);
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "only the authenticated private viewer receives frames, takes control or ends sign-in",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const attach = (viewerSessionId: string) =>
+          browser.attachViewer({ ...viewerInput(tabId, true), viewerSessionId });
+        const first = yield* attach("one");
+        const ownerSession = contexts[0]!.sessions.at(-1)!;
+        const second = yield* attach("two");
+        const otherSession = contexts[0]!.sessions.at(-1)!;
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "one");
+        yield* Queue.clear(first.output);
+        yield* Queue.clear(second.output);
+        const frame = {
+          data: Buffer.from("private frame").toString("base64"),
+          sessionId: 1,
+          metadata: {},
+        };
+        ownerSession.emit("Page.screencastFrame", frame);
+        otherSession.emit("Page.screencastFrame", frame);
+        expect(
+          (yield* Queue.clear(first.output)).some(
+            (item) => item._tag === "frame" && item.data.toString() === "private frame",
+          ),
+        ).toBe(true);
+        expect((yield* Queue.clear(second.output)).some((item) => item._tag === "frame")).toBe(
+          false,
+        );
+        yield* second.input({ type: "takeControl" });
+        expect(second.mayView?.()).toBe(false);
+        expect((yield* attach("two")).mayView?.()).toBe(false);
+        expect((yield* attach("one")).mayView?.()).toBe(true);
+        for (const enabled of [true, false]) {
+          expect(
+            yield* browser
+              .setPrivateSignIn({ threadId, tabId, private: enabled }, "two")
+              .pipe(Effect.flip),
+          ).toBeDefined();
+        }
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "one");
+        expect(second.mayView?.()).toBe(true);
+      }),
+    ).pipe(Effect.provide(layer)),
 );
 
 it.effect("private sign-in a person starts outlasts their connection, but not their release", () =>

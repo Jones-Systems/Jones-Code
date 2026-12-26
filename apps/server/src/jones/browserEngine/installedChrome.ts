@@ -45,6 +45,10 @@ export const findInstalledChrome = async (
   return null;
 };
 
+// Managed profiles always use the system install, even when a user-local copy exists.
+export const findManagedChrome = (platform: NodeJS.Platform) =>
+  findInstalledChrome(platform, ["/Applications/Google Chrome.app"]);
+
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /**
@@ -165,9 +169,33 @@ export const installedChromeLaunch = (
   env: { ...options.env, BREAKPAD_DUMP_LOCATION: crashDir } as Record<string, string>,
 });
 
+export const managedChromeLaunch = (
+  options: LaunchOptions,
+  chrome: InstalledChrome,
+  crashDir: string,
+) => {
+  const launch = installedChromeLaunch(options, chrome, crashDir);
+  return {
+    ...launch,
+    headless: false,
+    timeout: 15_000,
+    args: [...launch.args, "--headless=new"],
+    ignoreDefaultArgs: [
+      ...new Set([
+        ...launch.ignoreDefaultArgs,
+        "--enable-automation",
+        "--disable-extensions",
+        "--use-mock-keychain",
+        "--password-store=basic",
+      ]),
+    ],
+  };
+};
+
 export const installedChromeType = (
   find: () => Promise<InstalledChrome>,
   crashDir: string,
+  managed = false,
   chromium: () => LaunchType = () =>
     (requirePlaywright("playwright-core") as typeof import("playwright-core")).chromium,
 ): LaunchType => {
@@ -188,7 +216,7 @@ export const installedChromeType = (
       const chrome = await find();
       const context = await chromium().launchPersistentContext(directory, {
         ...options,
-        ...installedChromeLaunch(options, chrome, crashDir),
+        ...(managed ? managedChromeLaunch : installedChromeLaunch)(options, chrome, crashDir),
       });
       return learn(chrome.version, context);
     },

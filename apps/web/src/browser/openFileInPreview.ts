@@ -27,6 +27,7 @@ import {
   useRightPanelStore,
 } from "~/rightPanelStore";
 
+import { serverProfileSelection } from "~/jones/browserEngine/serverProfiles";
 import { resolveBrowserDefaults } from "./browserDefaults";
 import { getMessages, msg } from "gt-react";
 import { markedTextEnglish, type MarkedText } from "@t3tools/client-runtime/errors";
@@ -95,7 +96,7 @@ export async function openUrlInPreview<E>(input: {
       threadId: threadRef.threadId,
       url: input.url,
       viewport: defaults.viewport,
-      profileId,
+      ...serverProfileSelection(threadRef.environmentId, runtime, input.profileId, profileId),
       ...(input.openerTabId === undefined ? {} : { openerTabId: input.openerTabId }),
       ...(runtime === "server"
         ? { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }

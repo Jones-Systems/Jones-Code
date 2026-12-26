@@ -13,6 +13,7 @@ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
+import { serverProfileSelection } from "~/jones/browserEngine/serverProfiles";
 import { resolveBrowserDefaults } from "~/browser/browserDefaults";
 import { BrowserSettingsReadError, isBrowserSettingsReadError } from "~/browser/openFileInPreview";
 import { previewRuntimeFor } from "~/browser/previewRuntime";
@@ -55,7 +56,7 @@ export async function openPreviewSession<E>(
       threadId: input.threadRef.threadId,
       ...(input.url === undefined ? {} : { url: input.url }),
       viewport: input.viewport ?? defaults.viewport,
-      profileId,
+      ...serverProfileSelection(input.threadRef.environmentId, runtime, input.profileId, profileId),
       ...(runtime === undefined || runtime === "desktop"
         ? {}
         : {

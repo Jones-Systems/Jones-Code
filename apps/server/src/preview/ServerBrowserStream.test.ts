@@ -89,6 +89,15 @@ const makeWebHandler = (browser: ServerBrowser.ServerBrowser["Service"]) =>
     return { auth, handler };
   });
 
+const unusedProfileRpc = () => Effect.die("unexpected profile call");
+const profiles = {
+  listProfiles: unusedProfileRpc,
+  createProfile: unusedProfileRpc,
+  renameProfile: unusedProfileRpc,
+  archiveProfile: unusedProfileRpc,
+  setDefaultProfile: unusedProfileRpc,
+  openProfileSetupWindow: unusedProfileRpc,
+};
 const mutations = [
   { type: "resize", width: 390, height: 844 },
   { type: "mouse", action: "down", x: 10, y: 10, button: "left", buttons: 1 },
@@ -127,6 +136,7 @@ it.effect.each([
       { _tag: "frame", data: frame, ack: Effect.void },
     ]);
     const browser = ServerBrowser.ServerBrowser.of({
+      ...profiles,
       clearProfile: () => Effect.void,
       setPrivateSignIn: () => Effect.void,
       profileReporter: Effect.succeed(() => Effect.void),
@@ -157,7 +167,7 @@ it.effect.each([
     );
     const server = Context.get(services, HttpServer.HttpServer);
     const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
-    const { ticket } = yield* issueMediaTicket(auth, scopes);
+    const { ticket, sessionId } = yield* issueMediaTicket(auth, scopes);
     const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
     const resource = `/api/preview-stream/ws?threadId=thread&tabId=tab&wsTicket=${ticket}${interactive ? "" : "&interactive=false"}`;
     const received = Promise.withResolvers<void>();
@@ -195,6 +205,7 @@ it.effect.each([
     expect(inputs).toEqual(canOperate ? [...mutations, null] : []);
     expect(attachments).toEqual([
       {
+        viewerSessionId: sessionId,
         threadId: "thread",
         tabId: "tab",
         maxWidth: 1280,
@@ -210,6 +221,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
   Effect.gen(function* () {
     const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
     const released: number[] = [];
+    let visible = true;
     const frame = (id: number): ServerBrowser.ServerBrowserViewerOutput => ({
       _tag: "frame",
       data: new Uint8Array([id]),
@@ -231,6 +243,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
           }),
       );
     const browser = ServerBrowser.ServerBrowser.of({
+      ...profiles,
       clearProfile: () => Effect.void,
       setPrivateSignIn: () => Effect.void,
       profileReporter: Effect.succeed(() => Effect.void),
@@ -239,6 +252,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
       attachViewer: () =>
         Effect.succeed({
           output,
+          mayView: () => visible,
           setPaused: () => Effect.void,
           setFrameCap: () => Effect.void,
           input: () => Effect.void,
@@ -330,6 +344,14 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     ackProbeAndFrame();
     yield* receivedCount(11);
     expect(received).toEqual([1, "probe", 4, 5, 6, 7, 8, 9, 10, "probe", 12]);
+    // A different session began signing in. The stream must acknowledge a hidden frame
+    // without writing it to the socket, even when it still has send credit.
+    visible = false;
+    yield* Queue.offerAll(output, [frame(13), { _tag: "probe", x: 0, y: 0, editable: false }]);
+    yield* receivedCount(12);
+    expect(received.at(-1)).toBe("probe");
+    expect(received).not.toContain(13);
+    expect(released).toContain(13);
 
     const closed = new Promise<void>((resolve) =>
       socket.addEventListener("close", () => resolve(), { once: true }),
@@ -346,6 +368,7 @@ it.effect.each([
   Effect.gen(function* () {
     let attachments = 0;
     const browser = ServerBrowser.ServerBrowser.of({
+      ...profiles,
       clearProfile: () => Effect.void,
       setPrivateSignIn: () => Effect.void,
       profileReporter: Effect.succeed(() => Effect.void),
@@ -382,6 +405,7 @@ it.effect("serves a tab's download only to an authorized session", () =>
     yield* fs.writeFileString(path, "report contents");
     const requests: Array<unknown> = [];
     const browser = ServerBrowser.ServerBrowser.of({
+      ...profiles,
       clearProfile: () => Effect.void,
       setPrivateSignIn: () => Effect.void,
       profileReporter: Effect.succeed(() => Effect.void),
@@ -426,6 +450,7 @@ it.effect("passes uploaded files to the page's open picker and needs operate sco
       files: Array<{ name: string; mimeType: string; text: string }>;
     }> = [];
     const browser = ServerBrowser.ServerBrowser.of({
+      ...profiles,
       clearProfile: () => Effect.void,
       setPrivateSignIn: () => Effect.void,
       profileReporter: Effect.succeed(() => Effect.void),
@@ -514,6 +539,7 @@ it.effect.each([
 ])("tells viewers the command that sets up the host ($need)", ({ error, need, command }) =>
   Effect.gen(function* () {
     const browser = ServerBrowser.ServerBrowser.of({
+      ...profiles,
       clearProfile: () => Effect.void,
       setPrivateSignIn: () => Effect.void,
       profileReporter: Effect.succeed(() => Effect.void),
@@ -575,6 +601,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
       ack: Queue.offer(ackedFrames, id).pipe(Effect.asVoid),
     });
     const browser = ServerBrowser.ServerBrowser.of({
+      ...profiles,
       clearProfile: () => Effect.void,
       setPrivateSignIn: () => Effect.void,
       profileReporter: Effect.succeed(() => Effect.void),
@@ -605,7 +632,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
     );
     const server = Context.get(services, HttpServer.HttpServer);
     const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
-    const { ticket } = yield* issueMediaTicket(auth, [AuthOrchestrationReadScope]);
+    const { ticket, sessionId } = yield* issueMediaTicket(auth, [AuthOrchestrationReadScope]);
     const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
     const receivedFrames: number[] = [];
     const receivedControl: string[] = [];
@@ -642,6 +669,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
     yield* Effect.promise(() => opened.promise);
     expect(attachments).toEqual([
       {
+        viewerSessionId: sessionId,
         threadId: "thread",
         tabId: "tab",
         maxWidth: 1280,

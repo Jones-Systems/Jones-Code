@@ -11,9 +11,12 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { Browser, BrowserContext, BrowserType, CDPSession } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
+import { profilePresence } from "../jones/browserProfiles/profileDirectories.ts";
 import { EngineContexts } from "../jones/browserEngine/EngineContexts.ts";
 import {
   chromeMetadata,
+  managedChromeLaunch,
   findInstalledChrome,
   installedChromeLaunch,
   watchdogScript,
@@ -468,6 +471,172 @@ describe("installed Chrome", () => {
     directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "installed-chrome-"));
   });
   afterEach(() => NodeFSP.rm(directory, { recursive: true, force: true }));
+
+  const managedProfile = (index: number) => ({
+    id: "managed-00000000-0000-4000-a000-00000000000" + index,
+    name: "Profile " + index,
+    storeClass: "managed-chrome" as const,
+    createdAt: "2026-01-02T00:00:00.000Z",
+  });
+
+  it("keeps extensions and the login Keychain available only in managed headless Chrome", () => {
+    const launch = managedChromeLaunch(
+      { args: ["--disable-blink-features=AutomationControlled"] },
+      { executable: "/chrome", version: "161.0.3.4" },
+      "/crashes",
+    );
+    expect(launch).toMatchObject({
+      headless: false,
+      timeout: 15000,
+      env: { BREAKPAD_DUMP_LOCATION: "/crashes" },
+    });
+    expect(launch.args).toEqual(
+      expect.arrayContaining([
+        "--disable-updater-scheduler",
+        "--headless=new",
+        "--disable-blink-features=AutomationControlled",
+      ]),
+    );
+    expect(launch.ignoreDefaultArgs).toEqual(
+      expect.arrayContaining([
+        "--enable-automation",
+        "--disable-extensions",
+        "--use-mock-keychain",
+        "--password-store=basic",
+        "--enable-unsafe-swiftshader",
+      ]),
+    );
+  });
+
+  it("keeps recent profiles warm, evicts only idle Chrome and locks the directory during visible setup", async () => {
+    const opened: Array<ReturnType<typeof makeEngineContext>> = [];
+    const spawn = vi.fn(async (_executable: string, _folder: string, _exit: () => void) => {});
+    const pool = new ManagedChrome(
+      {
+        profilesDir: NodePath.join(directory, "server-browser", "profiles"),
+        executable: async () => "/shell",
+        chrome: { version: "159", platform: "darwin" },
+      },
+      () => ({
+        contextFor: async () => {
+          const context = makeEngineContext();
+          context.close.mockImplementation(async () => context.finishClosing());
+          opened.push(context);
+          return context as unknown as BrowserContext;
+        },
+        close: async () => {},
+      }),
+      async () => ({ executable: "/chrome", version: "159" }),
+      spawn,
+    );
+    const first = managedProfile(1);
+    await pool.contextFor(first);
+    const release = opened[0]!.openPage();
+    await pool.contextFor(managedProfile(2));
+    await pool.contextFor(managedProfile(3));
+    expect(opened[0]!.close).not.toHaveBeenCalled();
+    expect(opened[1]!.close).toHaveBeenCalledOnce();
+    release();
+    expect(await pool.contextFor(first)).toBe(opened[0]);
+    const opening = pool.setup(first);
+    await expect(pool.contextFor(first)).rejects.toThrow("setup window");
+    expect(await opening).toBe("opened");
+    expect(await pool.setup(first)).toBe("already-open");
+    expect(opened[0]!.close).toHaveBeenCalledOnce();
+    expect(spawn).toHaveBeenCalledOnce();
+    const [exe, folder, exited] = spawn.mock.calls[0]!;
+    expect(exe).toBe("/chrome");
+    expect(folder).toBe(
+      NodePath.join(directory, "server-browser", "managed-chrome", "profiles", first.id),
+    );
+    if (!windows) expect((await NodeFSP.stat(folder)).mode & 0o777).toBe(0o700);
+    expect(
+      JSON.parse(await NodeFSP.readFile(NodePath.join(folder, ".jones-managed-profile"), "utf8")),
+    ).toEqual({ version: 1, profileId: first.id, createdAt: first.createdAt });
+    expect((await profilePresence(directory, first)).detected1PasswordExtension).toBe(false);
+    await NodeFSP.mkdir(
+      NodePath.join(folder, "Default", "Extensions", "aeblfdkhhhdcdjpifhhbdiojplfjncoa"),
+      { recursive: true },
+    );
+    expect((await profilePresence(directory, first)).detected1PasswordExtension).toBe(true);
+    exited();
+    expect(pool.setupOpen(first.id)).toBe(false);
+    await pool.contextFor(first);
+    expect(opened).toHaveLength(4);
+    await pool.close();
+  });
+
+  it("refuses managed launches on Linux and never clears a managed ID", async () => {
+    const profile = managedProfile(1);
+    const executable = vi.fn(async () => "/shell");
+    const engines = new EngineContexts(
+      {
+        profilesDir: NodePath.join(directory, "server-browser", "profiles"),
+        executable,
+        chrome: { version: "159", platform: "linux" },
+      },
+      { profile: () => profile, useInstalledChrome: async () => false, find: async () => null },
+    );
+    await expect(engines.contextFor(profile.id)).rejects.toMatchObject({
+      _tag: "PreviewProfileError",
+    });
+    await expect(engines.managed.setup(profile)).rejects.toMatchObject({
+      _tag: "PreviewProfileError",
+    });
+    await expect(engines.clearProfile(profile.id)).rejects.toThrow("cannot be cleared");
+    expect(executable).not.toHaveBeenCalled();
+    await engines.close();
+  });
+
+  it.skipIf(windows)(
+    "leaves both stores intact when the installed Chrome root redirects",
+    async () => {
+      const root = NodePath.join(directory, "server-browser");
+      const profilesDir = NodePath.join(root, "profiles");
+      const work = NodePath.join(profilesDir, "work");
+      await NodeFSP.mkdir(work, { recursive: true });
+      await NodeFSP.symlink(directory, NodePath.join(root, "installed-chrome"));
+      const engines = new EngineContexts(
+        {
+          profilesDir,
+          executable: async () => "/shell",
+          chrome: { platform: "linux", version: "159" },
+        },
+        { useInstalledChrome: async () => false, find: async () => null },
+      );
+      await expect(engines.clearProfile("work")).rejects.toThrow("Unsafe");
+      expect((await NodeFSP.stat(work)).isDirectory()).toBe(true);
+      await engines.close();
+    },
+  );
+
+  it.skipIf(windows)(
+    "refuses redirected legacy clear paths and mismatched ownership markers",
+    async () => {
+      const profilesDir = NodePath.join(directory, "server-browser", "profiles");
+      const pool = new ServerBrowserContexts({
+        profilesDir,
+        executable: async () => "/shell",
+        chrome: { platform: "linux", version: "159" },
+      });
+      const target = NodePath.join(profilesDir, "work");
+      await NodeFSP.mkdir(profilesDir, { recursive: true });
+      await NodeFSP.symlink(directory, target);
+      await expect(pool.clearProfile("work")).rejects.toThrow("Unsafe");
+      await NodeFSP.unlink(target);
+      await NodeFSP.mkdir(target);
+      const marker = NodePath.join(target, ".jones-managed-profile");
+      await NodeFSP.writeFile(
+        marker,
+        JSON.stringify({ version: 1, profileId: "other", createdAt: "now" }),
+      );
+      await expect(pool.clearProfile("work")).rejects.toThrow("marker");
+      await NodeFSP.unlink(marker);
+      await pool.clearProfile("work");
+      await expect(NodeFSP.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+      await pool.close();
+    },
+  );
 
   it("keeps the automation masking and drops only what the headless shell needs", () => {
     const launch = installedChromeLaunch(

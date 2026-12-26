@@ -5,6 +5,7 @@ import {
   PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
   PreviewStreamHostSetup,
 } from "@t3tools/contracts/preview";
+import { PreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -114,6 +115,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
     Effect.gen(function* () {
       const attached = yield* browser
         .attachViewer({
+          viewerSessionId: session.sessionId,
           threadId,
           tabId,
           canOperate,
@@ -198,6 +200,8 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
       yield* write(FRAME_CAP_SUPPORTED);
       // Frames are frequent and share the session span.
       const sendFrame = Effect.fnUntraced(function* (frame: Frame, now: number) {
+        // A frame may have been waiting for credit when another session started signing in.
+        if (viewer.mayView?.() === false) return yield* frame.ack;
         // Viewers ack every binary message and cannot decode an empty one, so it paints
         // nothing and its ack times the link without an image on it.
         const probing = window.idle();
@@ -215,7 +219,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         Effect.flatMap(([output, now]) => {
           switch (output._tag) {
             case "frame": {
-              if (streamPaused) {
+              if (streamPaused || viewer.mayView?.() === false) {
                 return Effect.forkScoped(output.ack).pipe(Effect.asVoid);
               }
               // A waiting frame is older, so a newer one replaces it and never follows it.
@@ -334,6 +338,7 @@ const isSandboxError = Schema.is(PreviewBrowserHost.PreviewBrowserSandboxError);
 const isLibrariesError = Schema.is(PreviewBrowserHost.PreviewBrowserLibrariesError);
 const isBrowserUnavailable = Schema.is(
   Schema.Union([
+    PreviewProfileError,
     PreviewBrowser.PreviewBrowserInstallError,
     PreviewBrowser.PreviewBrowserInstallingError,
     PreviewBrowser.PreviewBrowserUnsupportedError,
@@ -354,8 +359,9 @@ const serveDownload = Effect.fnUntraced(function* (
   browser: ServerBrowser.ServerBrowser["Service"],
   params: URLSearchParams,
 ) {
-  yield* authenticateMediaRequest(AuthOrchestrationReadScope);
+  const session = yield* authenticateMediaRequest(AuthOrchestrationReadScope);
   const download = yield* browser.openDownload({
+    viewerSessionId: session.sessionId,
     threadId: params.get("threadId") ?? "",
     tabId: params.get("tabId") ?? "",
     downloadId: params.get("id") ?? "",
@@ -379,7 +385,7 @@ const UPLOAD_MAX_FILES = 20;
 // The request span already covers this upload route.
 const receiveUpload = Effect.fnUntraced(
   function* (browser: ServerBrowser.ServerBrowser["Service"], params: URLSearchParams) {
-    yield* authenticateMediaRequest(AuthPreviewOperateScope);
+    const session = yield* authenticateMediaRequest(AuthPreviewOperateScope);
     const request = yield* HttpServerRequest.HttpServerRequest;
     const fs = yield* FileSystem.FileSystem;
     const parts = yield* request.multipart.pipe(
@@ -407,6 +413,7 @@ const receiveUpload = Effect.fnUntraced(
         ),
     );
     const answered = yield* browser.answerFileChooser({
+      viewerSessionId: session.sessionId,
       threadId: params.get("threadId") ?? "",
       tabId: params.get("tabId") ?? "",
       chooserId: params.get("chooser") ?? "",

@@ -1,3 +1,4 @@
+import type { PreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
 import type { ServerBrowserOperationError } from "./ServerBrowserPage.ts";
 import type {
   PreviewCliOpenReceipt,
@@ -37,6 +38,13 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 interface ServerTabRuntime {
+  readonly mayOperate?: (threadId: string, tabId: string | undefined, sessionId: string) => boolean;
+  readonly resolveProfile?: (
+    input: PreviewOpenInput & { readonly automationOwner?: string },
+  ) => Effect.Effect<
+    Pick<PreviewSessionSnapshot, "profileId" | "runtime" | "headless" | "storeClass">,
+    PreviewProfileError
+  >;
   readonly reload: (input: PreviewAdjustInput) => Effect.Effect<void, PreviewError>;
   readonly open: (
     input: EnvironmentPreviewOpenRequest,
@@ -53,6 +61,7 @@ export class PreviewManager extends Context.Service<
         /** Runs before the `opened` event publishes, so subscribers find state keyed by the tab. */
         readonly beforePublish?: (snapshot: PreviewSessionSnapshot) => void;
       },
+      viewerSessionId?: string,
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
     readonly reportStatus: (
       input: PreviewReportStatusInput & { readonly serverControlled?: boolean },
@@ -81,11 +90,16 @@ export class PreviewManager extends Context.Service<
     ) => Effect.Effect<void, PreviewError>;
     readonly resize: (
       input: PreviewResizeInput,
+      viewerSessionId?: string,
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
     readonly adjust: (
       input: PreviewAdjustInput,
+      viewerSessionId?: string,
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
-    readonly close: (input: PreviewCloseInput) => Effect.Effect<void, PreviewError>;
+    readonly close: (
+      input: PreviewCloseInput,
+      viewerSessionId?: string,
+    ) => Effect.Effect<void, PreviewError>;
     readonly registerRuntime: (
       runtime: ServerTabRuntime,
     ) => Effect.Effect<void, never, Scope.Scope>;
@@ -214,10 +228,17 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     });
 
   const open: PreviewManager["Service"]["open"] = Effect.fn("PreviewManager.open")(
-    function* (input) {
-      const runtime = input.runtime;
+    function* (input, viewerSessionId) {
+      if (
+        input.openerTabId &&
+        viewerSessionId !== undefined &&
+        runtime?.mayOperate?.(input.threadId, input.openerTabId, viewerSessionId) === false
+      )
+        return yield* new PreviewControlRequiredError({ tabId: input.openerTabId });
+      const profile = runtime?.resolveProfile ? yield* runtime.resolveProfile(input) : undefined;
+      const targetRuntime = profile?.runtime ?? input.runtime;
       // Persisted client surfaces must not bind to a different tab after a server restart.
-      const tabId = `${newPreviewTabId()}${runtime === "server" ? `_${serverEpoch}` : ""}`;
+      const tabId = `${newPreviewTabId()}${targetRuntime === "server" ? `_${serverEpoch}` : ""}`;
       const updatedAt = yield* currentIsoTimestamp;
       const snapshot: PreviewSessionSnapshot = {
         threadId: input.threadId,
@@ -229,10 +250,11 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         canGoForward: false,
         viewport: input.viewport ?? FILL_PREVIEW_VIEWPORT,
         ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
-        ...(runtime === undefined ? {} : { runtime }),
+        ...(targetRuntime === undefined ? {} : { runtime: targetRuntime }),
+        ...profile,
         ...(input.colorScheme === undefined ? {} : { colorScheme: input.colorScheme }),
         ...(input.zoomFactor === undefined ? {} : { zoomFactor: input.zoomFactor }),
-        ...(runtime === "server" && input.automationOwner !== undefined
+        ...(targetRuntime === "server" && input.automationOwner !== undefined
           ? { automationOwner: input.automationOwner }
           : {}),
         ...(input.reveal === undefined ? {} : { reveal: input.reveal }),
@@ -404,7 +426,12 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   );
 
   const resize: PreviewManager["Service"]["resize"] = Effect.fn("PreviewManager.resize")(
-    function* (input) {
+    function* (input, viewerSessionId) {
+      if (
+        viewerSessionId !== undefined &&
+        runtime?.mayOperate?.(input.threadId, input.tabId, viewerSessionId) === false
+      )
+        return yield* new PreviewControlRequiredError({ tabId: input.tabId });
       return yield* mutateExistingSession(
         input.threadId,
         input.tabId,
@@ -432,7 +459,12 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   );
 
   const adjust: PreviewManager["Service"]["adjust"] = Effect.fn("PreviewManager.adjust")(
-    function* (input) {
+    function* (input, viewerSessionId) {
+      if (
+        viewerSessionId !== undefined &&
+        runtime?.mayOperate?.(input.threadId, input.tabId, viewerSessionId) === false
+      )
+        return yield* new PreviewControlRequiredError({ tabId: input.tabId });
       // A reload needs a synchronous admission decision from the live tab. A
       // published settings event alone cannot tell the caller it was refused.
       if (input.reload) {
@@ -444,6 +476,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         input.threadId,
         input.tabId,
         Effect.fn("PreviewManager.adjustSession")(function* (session) {
+          if (input.clear && session.storeClass === "managed-chrome")
+            return yield* new PreviewControlRequiredError({ tabId: input.tabId });
           const updatedAt = yield* currentIsoTimestamp;
           const snapshot: PreviewSessionSnapshot = {
             ...session,
@@ -478,7 +512,12 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   );
 
   const close: PreviewManager["Service"]["close"] = Effect.fn("PreviewManager.close")(
-    function* (input) {
+    function* (input, viewerSessionId) {
+      if (
+        viewerSessionId !== undefined &&
+        runtime?.mayOperate?.(input.threadId, input.tabId, viewerSessionId) === false
+      )
+        return yield* new PreviewControlRequiredError({ tabId: input.tabId ?? "" });
       // Unload runs outside the state lock; tabs opened meanwhile belong to a later close.
       const current = yield* SynchronizedRef.get(stateRef);
       const targets = input.tabId

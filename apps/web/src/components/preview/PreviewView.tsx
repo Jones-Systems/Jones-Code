@@ -82,6 +82,7 @@ import { previewBridge } from "./previewBridge";
 import { subscribePreviewAction } from "./previewActionBus";
 import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
+import { useBrowserProfiles } from "~/jones/browserEngine/serverProfiles";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
@@ -299,9 +300,16 @@ export function PreviewView({
     setServerAspectRatio(serverLockedAspectRatio);
   }
   const browserDefaults = useBrowserDefaults();
+  const { profiles, refresh } = useBrowserProfiles(
+    threadRef.environmentId,
+    browserDefaults.profiles,
+  );
+  const managed =
+    snapshot?.storeClass === "managed-chrome" ||
+    snapshot?.profileId?.startsWith("managed-") === true;
   // IPC interprets undefined profile ids as all profiles.
   const activeProfileId = snapshot?.profileId ?? DEFAULT_BROWSER_PROFILE_ID;
-  const identity = snapshot ? browserIdentity(snapshot, browserDefaults.profiles, messages) : null;
+  const identity = snapshot ? browserIdentity(snapshot, profiles, messages) : null;
   const environmentMachine = useEnvironmentMachine(threadRef.environmentId);
   const serverBrowserName = environmentLabel ?? gt`Server`;
   const remoteDesktop =
@@ -522,13 +530,15 @@ export function PreviewView({
   const privateSignIn = usePrivateSignIn(threadRef, snapshot, () =>
     serverSurfaceRef.current?.endPrivateSignIn(),
   );
-  const moveTarget = alternatePreviewRuntime(
-    threadRef.environmentId,
-    primaryEnvironmentId,
-    serverBrowser,
-    desktopLoadsLoopback,
-    snapshot,
-  );
+  const moveTarget = managed
+    ? null
+    : alternatePreviewRuntime(
+        threadRef.environmentId,
+        primaryEnvironmentId,
+        serverBrowser,
+        desktopLoadsLoopback,
+        snapshot,
+      );
   const moveLabel =
     moveTarget === "server"
       ? gt`Open on ${{ host: serverBrowserName }}`
@@ -1089,6 +1099,7 @@ export function PreviewView({
                 (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
               }
               actions={moreMenuActions}
+              managed={managed}
               protectedActionReason={
                 control?.controller === "agent" || controller === "agent"
                   ? gt`Take control before changing the agent's page.`
@@ -1127,7 +1138,8 @@ export function PreviewView({
           privateSignIn={snapshot.privateSignIn === true}
           busy={privateSignIn?.busy}
           profileHost={serverBrowser ? serverBrowserName : host}
-          profiles={browserDefaults.profiles.filter((profile) => profile.id !== activeProfileId)}
+          onRefreshProfiles={refresh}
+          profiles={profiles.filter((profile) => profile.id !== activeProfileId)}
           onOpenProfile={(id) => void openCopy(serverBrowser ? "server" : "desktop", id)}
           move={moveTarget ? { label: moveLabel, open: openOnOtherHost } : undefined}
           fit={

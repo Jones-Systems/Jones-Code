@@ -4,14 +4,8 @@
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  BrowserProfile,
-  BrowserProfileId,
-  BUILT_IN_BROWSER_PROFILES,
   DEFAULT_BROWSER_PROFILE_ID,
-  findBrowserProfile,
   INCOGNITO_BROWSER_PROFILE_ID,
-  isBuiltInBrowserProfileId,
-  resolveBrowserProfiles,
 } from "@t3tools/contracts/browserProfile";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import {
@@ -62,7 +56,12 @@ import {
   type PreviewAutomationWaitForInput,
 } from "@t3tools/contracts/previewAutomation";
 import { AgentScope, agentScopeLauncherScript } from "@t3tools/shared/AgentScope";
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import {
+  PreviewProfileError,
+  type ServerBrowserProfile,
+} from "@t3tools/contracts/jones/browserProfiles";
+import * as ProfileCatalog from "../jones/browserProfiles/ProfileCatalog.ts";
+import type { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
@@ -73,15 +72,12 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import type * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -133,6 +129,7 @@ type ServerBrowserContextsLike = Pick<
   ServerBrowserContexts,
   "contextFor" | "scratchPage" | "connectDesktopPage" | "clearProfile" | "close"
 > & {
+  readonly managed?: Pick<ManagedChrome, "setupOpen" | "setup" | "reserve" | "available">;
   /** Names the browser that holds a context, for people. */
   readonly engineLabel?: (context: BrowserContext) => string | undefined;
   readonly engineInfo?: (context: BrowserContext) => PreviewTabEngineInfo | undefined;
@@ -147,8 +144,10 @@ type ServerBrowserContextsLike = Pick<
 };
 
 interface ServerBrowserContextsFactory {
+  readonly useInstalledChrome?: () => Promise<boolean>;
   readonly create: (
     options: ConstructorParameters<typeof ServerBrowserContexts>[0],
+    profile: (id: string) => ServerBrowserProfile | undefined,
   ) => ServerBrowserContextsLike;
   readonly grantPreviewPermissions: typeof grantPreviewPermissions;
   readonly presentAsChrome: typeof presentAsChrome;
@@ -166,12 +165,7 @@ export const ServerBrowserContextsProvider = Context.Reference<ServerBrowserCont
 );
 
 const SERVER_HOST_CLIENT_ID = SERVER_BROWSER_AUTOMATION_CLIENT_ID;
-// Each client's report is capped, but the saved catalog is their union, so it has no cap.
-const SavedProfilesJson = Schema.fromJsonString(
-  Schema.Struct({ profiles: Schema.Array(BrowserProfile), defaultProfileId: BrowserProfileId }),
-);
-const decodeSavedProfiles = Schema.decodeUnknownEffect(SavedProfilesJson);
-const encodeSavedProfiles = Schema.encodeSync(SavedProfilesJson);
+
 const RENDER_SCALE = 2;
 // Chromium sends its next frame once one is acked, so the spacing of acks caps viewers near
 // 30 fps however many unacked frames the host allows (headless Chromium three, desktop one).
@@ -346,6 +340,7 @@ export type ServerBrowserViewerOutput =
 
 export interface ServerBrowserViewer {
   readonly output: Queue.Dequeue<ServerBrowserViewerOutput>;
+  readonly mayView?: () => boolean;
   readonly input: (message: unknown) => Effect.Effect<void>;
   readonly enqueueInput?: (message: unknown) => Promise<void>;
   readonly setPaused: (paused: boolean) => Effect.Effect<void>;
@@ -357,10 +352,11 @@ export type ProfileReporter = (input: PreviewReportProfilesInput) => Effect.Effe
 
 export class ServerBrowser extends Context.Service<
   ServerBrowser,
-  {
+  ProfileCatalog.ProfileCatalog["rpc"] & {
     readonly attachViewer: (input: {
       readonly threadId: string;
       readonly tabId: string;
+      readonly viewerSessionId?: string;
       readonly maxWidth: number;
       readonly maxHeight: number;
       readonly quality: number;
@@ -375,6 +371,7 @@ export class ServerBrowser extends Context.Service<
     readonly answerFileChooser: (input: {
       readonly threadId: string;
       readonly tabId: string;
+      readonly viewerSessionId?: string;
       readonly chooserId: string;
       readonly files: ReadonlyArray<{
         readonly name: string;
@@ -385,6 +382,7 @@ export class ServerBrowser extends Context.Service<
     readonly openDownload: (input: {
       readonly threadId: string;
       readonly tabId: string;
+      readonly viewerSessionId?: string;
       readonly downloadId: string;
     }) => Effect.Effect<Option.Option<{ readonly path: string; readonly fileName: string }>>;
 
@@ -395,11 +393,14 @@ export class ServerBrowser extends Context.Service<
     /** Jones: a person starts or ends private sign-in. No agent tool may call this. */
     readonly setPrivateSignIn: (
       input: PrivateSignInInput,
+      viewerSessionId?: string,
     ) => Effect.Effect<void, PreviewSessionLookupError | PreviewControlRequiredError>;
   }
 >()("t3/preview/ServerBrowser") {}
 
 interface ViewerState {
+  readonly sessionId: string;
+  readonly privacyChanged: () => void;
   readonly sequence: ViewerInputSequence;
   readonly id: string;
   readonly canOperate: boolean;
@@ -715,6 +716,8 @@ const make = Effect.gen(function* () {
   };
   const privacy = makePrivateSignIn<ServerTab>({
     tabs,
+    controllerSession: (tab) =>
+      [...tab.viewers].find((viewer) => viewer.id === tab.control.controller)?.sessionId,
     publish: (key, privateSignIn) => {
       const [threadId, tabId] = key.split("\u0000") as [string, string];
       return runPromise(
@@ -743,7 +746,10 @@ const make = Effect.gen(function* () {
       if (tab.control.controller !== null || tab.closing) throw new BrowserControlInterrupted();
     },
     changed: (tab, isPrivate) => {
-      if (isPrivate) for (const viewer of tab.viewers) viewer.sequence.beginPrivateSignIn();
+      for (const viewer of tab.viewers) {
+        if (isPrivate) viewer.sequence.beginPrivateSignIn();
+        viewer.privacyChanged();
+      }
       broadcastControl(tab);
     },
   });
@@ -768,39 +774,59 @@ const make = Effect.gen(function* () {
   let viewerResizeOrder = 0;
 
   const contextsProvider = yield* ServerBrowserContextsProvider;
-  const contexts = contextsProvider.create({
-    profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
-    idleBrowserMs: 5 * 60_000,
-    executable: () => runPromise(previewBrowser.executable),
-    chrome: { version: PreviewBrowser.VERSION, platform: host.platform },
-    // An agent scope keeps Chrome out of the server's memory protection and OOM score.
-    launcher: async (executable) => {
-      const launch = await runPromise(
-        agentScope.wrap({ command: executable, args: [], name: "preview-browser" }),
-      );
-      if (launch.command === executable) return undefined;
-      await NodeFSP.mkdir(launchersDir, { recursive: true });
-      const launcher = NodePath.join(launchersDir, NodeCrypto.randomUUID());
-      await NodeFSP.writeFile(launcher, agentScopeLauncherScript(launch), { mode: 0o700 });
-      return { path: launcher, release: () => NodeFSP.rm(launcher, { force: true }) };
+  const hasPrivateTab = (profileId: string) =>
+    [...tabs].some(([key, tab]) => tab.profileId === profileId && privacy.isPrivate(key));
+  const catalog: ProfileCatalog.ProfileCatalog = yield* ProfileCatalog.make(
+    config.stateDir,
+    {
+      available: async () => contexts.managed?.available() ?? false,
+      setupOpen: (id) => contexts.managed?.setupOpen(id) === true,
+      setup: async (profile) => {
+        if (hasPrivateTab(profile.id))
+          throw new PreviewProfileError({ message: "End private sign-in before opening setup." });
+        if (!contexts.managed)
+          throw new PreviewProfileError({ message: "Managed Chrome is unavailable." });
+        return contexts.managed.setup(profile);
+      },
     },
-    // Playwright's launch error drops Chrome's own output; its sandbox note survives.
-    diagnose: (executable, cause) =>
-      Effect.runPromiseWith(launchServices)(
-        PreviewBrowserHost.diagnoseLaunchFailure({
-          executable,
-          setupCommand,
-          output: /sandboxing failed/i.test(String(cause))
-            ? PreviewBrowserHost.NO_SANDBOX_SIGNATURE
-            : "",
-        }),
-      ),
-    onContextClose: (context) => {
-      for (const tab of tabs.values()) {
-        if (tab.page.context() === context) dropTab(tab, true);
-      }
+    contextsProvider.useInstalledChrome ?? (async () => false),
+  );
+  const contexts: ServerBrowserContextsLike = contextsProvider.create(
+    {
+      profilesDir: NodePath.join(config.stateDir, "server-browser", "profiles"),
+      idleBrowserMs: 5 * 60_000,
+      executable: () => runPromise(previewBrowser.executable),
+      chrome: { version: PreviewBrowser.VERSION, platform: host.platform },
+      // An agent scope keeps Chrome out of the server's memory protection and OOM score.
+      launcher: async (executable) => {
+        const launch = await runPromise(
+          agentScope.wrap({ command: executable, args: [], name: "preview-browser" }),
+        );
+        if (launch.command === executable) return undefined;
+        await NodeFSP.mkdir(launchersDir, { recursive: true });
+        const launcher = NodePath.join(launchersDir, NodeCrypto.randomUUID());
+        await NodeFSP.writeFile(launcher, agentScopeLauncherScript(launch), { mode: 0o700 });
+        return { path: launcher, release: () => NodeFSP.rm(launcher, { force: true }) };
+      },
+      // Playwright's launch error drops Chrome's own output; its sandbox note survives.
+      diagnose: (executable, cause) =>
+        Effect.runPromiseWith(launchServices)(
+          PreviewBrowserHost.diagnoseLaunchFailure({
+            executable,
+            setupCommand,
+            output: /sandboxing failed/i.test(String(cause))
+              ? PreviewBrowserHost.NO_SANDBOX_SIGNATURE
+              : "",
+          }),
+        ),
+      onContextClose: (context) => {
+        for (const tab of tabs.values()) {
+          if (tab.page.context() === context) dropTab(tab, true);
+        }
+      },
     },
-  });
+    catalog.find,
+  );
 
   // Playwright cannot reload a crashed page, so a fresh page takes over its tab.
   const reopenCrashedTab = async (tab: ServerTab) => {
@@ -1335,7 +1361,9 @@ const make = Effect.gen(function* () {
   };
 
   const desktopRenders = (snapshot: PreviewSessionSnapshot) =>
-    desktopChannel.available && !snapshot.headless
+    desktopChannel.available &&
+    !snapshot.headless &&
+    catalog.find(snapshot.profileId ?? "")?.storeClass !== "managed-chrome"
       ? runPromise(
           Effect.gen(function* () {
             const key = { threadId: snapshot.threadId, tabId: snapshot.tabId };
@@ -1377,6 +1405,10 @@ const make = Effect.gen(function* () {
     snapshot: PreviewSessionSnapshot,
     crashedUrl?: string,
   ): Promise<ServerTab> => {
+    const release =
+      snapshot.storeClass === "managed-chrome" && snapshot.profileId
+        ? contexts.managed?.reserve(snapshot.profileId)
+        : undefined;
     const opened: Array<() => Promise<void>> = [];
     try {
       return await setUpTab(snapshot, opened, crashedUrl);
@@ -1384,6 +1416,8 @@ const make = Effect.gen(function* () {
       // An unpublished tab is in no list, so nothing else would ever close it.
       for (const close of opened.reverse()) await close().catch(Function.constVoid);
       throw cause;
+    } finally {
+      release?.();
     }
   };
 
@@ -1438,8 +1472,7 @@ const make = Effect.gen(function* () {
         });
     const storeClass = desktop ? ("desktop" as const) : engine.kind;
     const profileName =
-      findBrowserProfile(
-        reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES,
+      catalog.find(
         snapshot.profileId ??
           (isolatedContext ? INCOGNITO_BROWSER_PROFILE_ID : DEFAULT_BROWSER_PROFILE_ID),
       )?.name ??
@@ -1510,7 +1543,9 @@ const make = Effect.gen(function* () {
       isolatedContext,
       releaseContext,
       desktop: desktop === null ? null : { close: desktop.close },
-      desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
+      desktopMissed:
+        adopted?.desktopMissed ??
+        (desktopChannel.available && desktop === null && !snapshot.headless),
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId ?? snapshot.openerTabId,
       downloads: [],
@@ -2034,6 +2069,7 @@ const make = Effect.gen(function* () {
     const open = tab?.fileChooser;
     if (
       !tab ||
+      !privacy.mayView(tabKey(input.threadId, input.tabId), input.viewerSessionId ?? "") ||
       !open ||
       open.id !== input.chooserId ||
       open.offeredTo === null ||
@@ -2081,6 +2117,8 @@ const make = Effect.gen(function* () {
 
   const openDownload: ServerBrowser["Service"]["openDownload"] = (input) =>
     Effect.sync(() => {
+      if (!privacy.mayView(tabKey(input.threadId, input.tabId), input.viewerSessionId ?? ""))
+        return Option.none();
       const download = tabs
         .get(tabKey(input.threadId, input.tabId))
         ?.downloads.find((candidate) => candidate.id === input.downloadId);
@@ -2256,6 +2294,7 @@ const make = Effect.gen(function* () {
 
   const unavailable = Schema.is(
     Schema.Union([
+      PreviewProfileError,
       PreviewBrowser.PreviewBrowserInstallError,
       PreviewBrowser.PreviewBrowserInstallingError,
       PreviewBrowser.PreviewBrowserUnsupportedError,
@@ -2464,141 +2503,35 @@ const make = Effect.gen(function* () {
         ? ("agent" as const)
         : ("unclaimed" as const);
 
-  const resolveReportedProfiles = (input: PreviewReportProfilesInput) => {
-    const profiles = resolveBrowserProfiles(input.profiles);
-    return {
-      profiles,
-      defaultProfileId:
-        findBrowserProfile(profiles, input.defaultProfileId)?.id ?? DEFAULT_BROWSER_PROFILE_ID,
-    };
-  };
-
-  // Clients report profiles only when they connect, so the catalog at the last report is
-  // kept on disk for agents and scheduled tasks that open a profile after a restart.
-  const savedProfilesPath = NodePath.join(
-    config.stateDir,
-    "server-browser",
-    "reported-profiles.json",
-  );
-  const fileServices = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
-  const saveProfilesLock = yield* Semaphore.make(1);
-  let savedProfiles = yield* (yield* FileSystem.FileSystem).readFileString(savedProfilesPath).pipe(
-    Effect.tapError((cause) =>
-      cause.reason._tag === "NotFound"
-        ? Effect.void
-        : Effect.logWarning("failed to read saved browser profiles", {
-            path: savedProfilesPath,
-            cause,
-          }),
-    ),
-    Effect.orElseSucceed(() => ""),
-  );
-  const reportsByClient = new Map<number, PreviewReportProfilesInput>();
-  let nextClient = 0;
-  let reportedProfiles: {
-    readonly profiles: ReadonlyArray<BrowserProfile>;
-    readonly defaultProfileId: string;
-  } | null = yield* decodeSavedProfiles(savedProfiles).pipe(
-    Effect.map(resolveReportedProfiles),
-    Effect.tapError((cause) =>
-      savedProfiles === ""
-        ? Effect.void
-        : Effect.logWarning("ignoring invalid saved browser profiles", {
-            path: savedProfilesPath,
-            cause,
-          }),
-    ),
-    Effect.orElseSucceed(() => null),
-  );
-  // Only reports change what is saved, so the order clients disconnect in at shutdown,
-  // even while a save waits for the lock, cannot shrink the saved catalog.
-  let catalogToSave = reportedProfiles;
-  // Agent recordings encode here, so they need the client's Browser recording frame rate. The
-  // last report outlives the client, which lets agents record while no client is connected.
+  // Recording preferences still travel on the legacy client report.
   let recordingFrameRate = DEFAULT_BROWSER_RECORDING_FRAME_RATE;
-
-  // Each client reports only the profiles in its own settings, so the catalog is
-  // their union while they stay connected. The last catalog stays usable after
-  // every client disconnects, as a single report did before.
-  const rebuildReportedProfiles = () => {
-    const byId = new Map<string, BrowserProfile>();
-    let latest: PreviewReportProfilesInput | undefined;
-    for (const report of reportsByClient.values()) {
-      for (const profile of report.profiles) byId.set(profile.id, profile);
-      latest = report;
-    }
-    if (latest === undefined) return;
-    reportedProfiles = resolveReportedProfiles({
-      profiles: [...byId.values()],
-      defaultProfileId: latest.defaultProfileId,
-    });
-  };
-
-  const saveReportedProfiles = Effect.fn("ServerBrowser.saveReportedProfiles")(function* () {
-    if (catalogToSave === null) return;
-    const contents = encodeSavedProfiles({
-      profiles: catalogToSave.profiles.filter((profile) => !isBuiltInBrowserProfileId(profile.id)),
-      defaultProfileId: catalogToSave.defaultProfileId,
-    });
-    if (contents === savedProfiles) return;
-    yield* writeFileStringAtomically({ filePath: savedProfilesPath, contents }).pipe(
-      Effect.provideContext(fileServices),
-      Effect.tap(() =>
-        Effect.sync(() => {
-          savedProfiles = contents;
-        }),
-      ),
-      Effect.catch((cause) =>
-        Effect.logWarning("failed to save reported browser profiles", { cause }),
-      ),
-    );
-  }, saveProfilesLock.withPermits(1));
-
-  const profileReporter: ServerBrowser["Service"]["profileReporter"] = Effect.acquireRelease(
-    Effect.sync(() => nextClient++),
-    (client) =>
-      Effect.sync(() => {
-        reportsByClient.delete(client);
-        rebuildReportedProfiles();
-      }),
-  ).pipe(
-    Effect.map(
-      (client): ProfileReporter =>
-        (input) =>
-          Effect.sync(() => {
-            if (input.recordingFrameRate !== undefined)
-              recordingFrameRate = input.recordingFrameRate;
-            reportsByClient.delete(client);
-            reportsByClient.set(client, input);
-            rebuildReportedProfiles();
-            catalogToSave = reportedProfiles;
-          }).pipe(
-            Effect.andThen(saveReportedProfiles),
-            // A disconnect, even while an earlier save holds the lock, must not drop this
-            // report's save or leave the saved-content cache stale.
-            Effect.uninterruptible,
-          ),
-    ),
+  const profileReporter: ServerBrowser["Service"]["profileReporter"] = Effect.succeed((input) =>
+    Effect.suspend(() => {
+      if (input.recordingFrameRate !== undefined) recordingFrameRate = input.recordingFrameRate;
+      return catalog.report(input);
+    }),
   );
 
   const profileStatus = () => {
-    const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
+    const profiles = catalog.active();
     return {
       profiles: profiles.map((profile) => ({
         id: profile.id,
         name: profile.name,
-        ...(profile.kind === "incognito" ? { incognito: true } : {}),
+        ...(profile.id === INCOGNITO_BROWSER_PROFILE_ID ? { incognito: true } : {}),
       })),
-      ...(reportedProfiles ? { defaultProfileId: reportedProfiles.defaultProfileId } : {}),
+      defaultProfileId: catalog.defaultId(),
     };
   };
 
   const resolveOpenProfile = (requested: string | undefined): string | undefined => {
-    if (requested === undefined) return reportedProfiles?.defaultProfileId;
-    const profiles = reportedProfiles?.profiles ?? BUILT_IN_BROWSER_PROFILES;
+    // Unnamed agent tabs stay ephemeral until a persistent server default is selected.
+    if (requested === undefined)
+      return catalog.defaultId() === DEFAULT_BROWSER_PROFILE_ID ? undefined : catalog.defaultId();
+    const profiles = catalog.active();
     const wanted = requested.toLowerCase();
     const match =
-      findBrowserProfile(profiles, requested) ??
+      profiles.find((profile) => profile.id === requested) ??
       profiles.find((profile) => profile.name.toLowerCase() === wanted);
     if (match) return match.id;
     throw new ServerBrowserPage.ServerBrowserOperationError({
@@ -3566,7 +3499,11 @@ const make = Effect.gen(function* () {
     if (request.operation === "privateSignIn") {
       if (tab.control.handoffStatus.handoffOutcome === "unknown")
         handoff.assertSeen(tab.control, agentSessionId);
-      await privacy.start(tabKey(tab.threadId, tab.tabId));
+      const operators = [...tab.viewers].filter((viewer) => viewer.canOperate && !viewer.paused);
+      await privacy.start(
+        tabKey(tab.threadId, tab.tabId),
+        operators.length === 1 ? operators[0]?.sessionId : undefined,
+      );
       await runPromise(
         manager.requestReveal({ threadId: tab.threadId, tabId: tab.tabId, force: true }),
       );
@@ -3929,6 +3866,8 @@ const make = Effect.gen(function* () {
             await applyRendering(tab, event.snapshot);
             if (!tab.control.isOpen) return;
             const request = event.request;
+            if (request?.clear && tab.storeClass === "managed-chrome")
+              throw new PreviewControlRequiredError({ tabId: tab.tabId });
             if (request?.clear === "cookies") await tab.cdp.send("Network.clearBrowserCookies");
             if (request?.clear === "cache") await tab.cdp.send("Network.clearBrowserCache");
             if (request?.hardReload) {
@@ -4280,6 +4219,9 @@ const make = Effect.gen(function* () {
     "ServerBrowser.attachViewer",
   )(function* (input) {
     const tab = yield* findTab(input.threadId, input.tabId);
+    const key = tabKey(tab.threadId, tab.tabId);
+    const viewerSessionId = input.viewerSessionId ?? "";
+    const mayView = () => privacy.mayView(key, viewerSessionId);
     const output = yield* Queue.make<ServerBrowserViewerOutput>({
       capacity: VIEWER_OUTPUT_LIMIT,
       strategy: "dropping",
@@ -4325,9 +4267,9 @@ const make = Effect.gen(function* () {
     const startScreencast = (scale: number) => {
       screencastScale = scale;
       screencastParams = screencastParams.then(async () => {
-        if (tab.capturing > 0 || streamPaused || viewerClosed) return;
+        if (!mayView() || tab.capturing > 0 || streamPaused || viewerClosed) return;
         await session.send("Page.stopScreencast").catch(Function.constVoid);
-        if (tab.capturing > 0 || streamPaused || viewerClosed) return;
+        if (!mayView() || tab.capturing > 0 || streamPaused || viewerClosed) return;
         await session
           .send("Page.startScreencast", {
             format: "jpeg",
@@ -4340,7 +4282,7 @@ const make = Effect.gen(function* () {
       return screencastParams;
     };
     const pushFrame = (data: Buffer, ack: Effect.Effect<void>) => {
-      if (isDuplicateFrame(data)) {
+      if (!mayView() || isDuplicateFrame(data)) {
         runFork(ack);
         return "duplicate" as const;
       }
@@ -4372,6 +4314,7 @@ const make = Effect.gen(function* () {
       let captureGeneration = requestedGeneration;
       const data = await withCaptureLock(tab, () => {
         if (
+          !mayView() ||
           viewerClosed ||
           streamPaused ||
           streamGeneration !== requestedStreamGeneration ||
@@ -4418,7 +4361,21 @@ const make = Effect.gen(function* () {
         await broadcastViewport(tab);
       }
     };
+    let hidden = !mayView();
     const viewer: ViewerState = {
+      sessionId: viewerSessionId,
+      privacyChanged: () => {
+        if (hidden === !mayView()) return;
+        hidden = !mayView();
+        streamGeneration++;
+        lastFrameData = null;
+        if (hidden) {
+          const dropped = runSyncExit(Queue.clear(output));
+          if (dropped._tag === "Success")
+            for (const item of dropped.value) if (item._tag === "frame") runFork(item.ack);
+          void viewer.pause();
+        } else if (!streamPaused) void viewer.resume().then(() => pushStill(false));
+      },
       sequence: new ViewerInputSequence(),
       id: NodeCrypto.randomUUID(),
       canOperate: input.canOperate,
@@ -4427,6 +4384,18 @@ const make = Effect.gen(function* () {
       selectPress: null,
       selectMenu: null,
       push: (next) => {
+        if (!mayView()) {
+          if (next._tag === "control")
+            next = {
+              ...next,
+              canOperate: input.canOperate && privacy.mayClaim(key, viewerSessionId),
+              dialog: null,
+            };
+          else if (next._tag !== "gone" && next._tag !== "reconnect") {
+            if (next._tag === "frame") runFork(next.ack);
+            return;
+          }
+        }
         // Dropped frames must still release Chromium.
         if (Queue.offerUnsafe(output, next)) return;
         if (next._tag === "frame") {
@@ -4521,6 +4490,8 @@ const make = Effect.gen(function* () {
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         tab.viewers.add(viewer);
+        if (input.canOperate && !input.paused && privacy.mayClaim(key, viewerSessionId))
+          privacy.claim(key, viewerSessionId);
         syncPainting(tab);
         if (!viewer.paused) tab.onViewerActive?.();
         reportLiveTabs();
@@ -4544,6 +4515,7 @@ const make = Effect.gen(function* () {
     );
     if (
       input.canOperate &&
+      mayView() &&
       handoff.takesControlOnAttach(tabKey(tab.threadId, tab.tabId), tab.control)
     ) {
       tab.submission.reset();
@@ -4559,7 +4531,7 @@ const make = Effect.gen(function* () {
       }),
     );
     session.on("Page.screencastFrame", (frame) => {
-      if (viewerClosed || streamPaused) {
+      if (!mayView() || viewerClosed || streamPaused) {
         void session
           .send("Page.screencastFrameAck", { sessionId: frame.sessionId })
           .catch(Function.constVoid);
@@ -4680,10 +4652,9 @@ const make = Effect.gen(function* () {
         }),
     );
     const enqueueInput = async (raw: unknown) => {
-      if (!viewer.canOperate) return;
+      if (!viewer.canOperate || !privacy.mayClaim(key, viewerSessionId)) return;
       const message = asRecord(raw);
-      if (!message) return;
-      const key = tabKey(tab.threadId, tab.tabId);
+      if (!message || (!mayView() && message.type !== "takeControl")) return;
       // Capture admission before the first await. An accepted dispatch can fail during Release.
       const accepting = tab.control.acceptsInput(viewer.id);
       let admitted = false;
@@ -4699,6 +4670,7 @@ const make = Effect.gen(function* () {
           }
         }
         if (message.type === "takeControl") {
+          privacy.claim(key, viewerSessionId);
           if (tab.control.controller === null) tab.submission.reset();
           const taking = tab.control.take(viewer.id);
           broadcastControl(tab);
@@ -4710,7 +4682,7 @@ const make = Effect.gen(function* () {
         } else if (ending) {
           if (tab.control.controller !== viewer.id) throw new BrowserControlInterrupted();
           // Clients that do not know private sign-in end it with their release button.
-          if (privacy.isPrivate(key)) await privacy.end(key);
+          if (privacy.isPrivate(key)) await privacy.end(key, viewerSessionId);
           else if (message.type === "releaseControl") await viewer.release();
         } else if (
           message.type === "dialog" &&
@@ -4775,6 +4747,7 @@ const make = Effect.gen(function* () {
     };
     return {
       output,
+      mayView,
       setPaused,
       setFrameCap,
       enqueueInput,
@@ -4832,6 +4805,41 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
   const environmentId = yield* environment.getEnvironmentId;
   yield* manager.registerRuntime({
+    mayOperate: (threadId, tabId, sessionId) =>
+      tabId
+        ? privacy.mayView(tabKey(threadId, tabId), sessionId)
+        : [...tabs.values()].every(
+            (tab) =>
+              tab.threadId !== threadId || privacy.mayView(tabKey(threadId, tab.tabId), sessionId),
+          ),
+    resolveProfile: Effect.fn("ServerBrowser.resolveProfile")(function* (input) {
+      const profileId =
+        input.profileId ??
+        (input.runtime === "server" && !input.automationOwner ? catalog.defaultId() : undefined);
+      if (!profileId) return {};
+      const profile = catalog.find(profileId);
+      const dedicated = profileId.startsWith("managed-") || profileId.startsWith("server-");
+      if (profile?.archived || (!profile && dedicated))
+        return yield* new PreviewProfileError({ message: "Choose an active browser profile." });
+      const managed = contexts.managed;
+      if (
+        profile?.storeClass === "managed-chrome" &&
+        (!managed || !(yield* Effect.promise(() => managed.available())))
+      )
+        return yield* new PreviewProfileError({
+          message: "Managed Chrome requires Google Chrome in Applications on a Mac.",
+        });
+      if (contexts.managed?.setupOpen(profileId))
+        return yield* new PreviewProfileError({
+          message: "Close the Chrome setup window before opening this profile.",
+        });
+      return {
+        profileId,
+        ...(dedicated && profile
+          ? { headless: true, runtime: "server" as const, storeClass: profile.storeClass }
+          : {}),
+      };
+    }),
     reload,
     open: Effect.fn("ServerBrowser.openForThread")(function* ({ threadId, url, profileId }) {
       const resolved = yield* Effect.try({
@@ -4859,7 +4867,6 @@ const make = Effect.gen(function* () {
     status: (threadId) => ({
       environmentId,
       ...(threadId ? { threadId } : {}),
-      defaultProfileId: DEFAULT_BROWSER_PROFILE_ID,
       ...profileStatus(),
       tabs: [...tabs.values()]
         .filter((tab) => tab.control.isOpen && tab.threadId === threadId)
@@ -4921,20 +4928,25 @@ const make = Effect.gen(function* () {
 
   const clearProfile = (profileId: string) =>
     Effect.tryPromise({
-      try: () => contexts.clearProfile(profileId),
+      try: async () => {
+        if (hasPrivateTab(profileId))
+          throw new Error("End private sign-in before clearing this profile.");
+        await contexts.clearProfile(profileId);
+      },
       catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
     });
 
   const setPrivateSignIn: ServerBrowser["Service"]["setPrivateSignIn"] = Effect.fn(
     "ServerBrowser.setPrivateSignIn",
-  )(function* ({ threadId, tabId, private: isPrivate, afterSeq }) {
+  )(function* ({ threadId, tabId, private: isPrivate, afterSeq }, viewerSessionId = "") {
     const { sessions } = yield* manager.list({ threadId });
     if (!sessions.some((session) => session.tabId === tabId && session.runtime === "server"))
       return yield* new PreviewSessionLookupError({ threadId, tabId });
     const key = tabKey(threadId, tabId);
     yield* Effect.tryPromise({
       try: async () => {
-        if (isPrivate) return privacy.start(key);
+        if (isPrivate) return privacy.start(key, viewerSessionId);
+        if (!privacy.mayClaim(key, viewerSessionId)) throw new BrowserControlInterrupted();
         if (afterSeq !== undefined && privacy.isPrivate(key)) {
           const tab = tabs.get(key);
           const viewer =
@@ -4946,7 +4958,7 @@ const make = Effect.gen(function* () {
           if (!stillPrivate() || generation !== tab.control.generation)
             throw new BrowserControlInterrupted();
         }
-        await privacy.end(key);
+        await privacy.end(key, viewerSessionId);
       },
       catch: () => new PreviewControlRequiredError({ tabId }),
     });
@@ -4954,6 +4966,7 @@ const make = Effect.gen(function* () {
 
   return ServerBrowser.of({
     attachViewer,
+    ...catalog.rpc,
     setPrivateSignIn,
     clearProfile,
     profileReporter,

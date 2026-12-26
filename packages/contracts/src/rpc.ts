@@ -68,6 +68,7 @@ import {
   UnlinkThreadsRpc,
   AcceptThreadHandoffRpc,
 } from "./jones/linkedThreadsRpc.ts";
+import * as BrowserProfiles from "./jones/browserProfiles.ts";
 import { SetPrivateSignInRpc } from "./jones/privateSignIn.ts";
 import { PutSidebarProfilesRpc, SubscribeSidebarProfilesRpc } from "./jones/sidebarProfilesRpc.ts";
 import {
@@ -744,6 +745,12 @@ export const WS_METHODS = {
   previewClose: "preview.close",
   previewList: "preview.list",
   previewClearProfile: "preview.clearProfile",
+  previewListProfiles: "preview.listProfiles",
+  previewCreateProfile: "preview.createProfile",
+  previewRenameProfile: "preview.renameProfile",
+  previewSetDefaultProfile: "preview.setDefaultProfile",
+  previewArchiveProfile: "preview.archiveProfile",
+  previewOpenProfileSetupWindow: "preview.openProfileSetupWindow",
   previewReportProfiles: "preview.reportProfiles",
   previewReportStatus: "preview.reportStatus",
   previewStopLocalServer: "preview.stopLocalServer",
@@ -2429,6 +2436,36 @@ const WsPreviewClearProfileRpc = Rpc.make(WS_METHODS.previewClearProfile, {
   error: Schema.Union([PreviewClearProfileError, EnvironmentAuthorizationError]),
 });
 
+const WsPreviewListProfilesRpc = Rpc.make(WS_METHODS.previewListProfiles, {
+  payload: BrowserProfiles.PreviewListProfilesInput,
+  success: BrowserProfiles.PreviewListProfilesResult,
+  error: Schema.Union([BrowserProfiles.PreviewProfileError, EnvironmentAuthorizationError]),
+});
+const WsPreviewCreateProfileRpc = Rpc.make(WS_METHODS.previewCreateProfile, {
+  payload: BrowserProfiles.PreviewCreateProfileInput,
+  success: BrowserProfiles.PreviewProfileResult,
+  error: Schema.Union([BrowserProfiles.PreviewProfileError, EnvironmentAuthorizationError]),
+});
+const WsPreviewRenameProfileRpc = Rpc.make(WS_METHODS.previewRenameProfile, {
+  payload: BrowserProfiles.PreviewRenameProfileInput,
+  success: BrowserProfiles.PreviewProfileResult,
+  error: Schema.Union([BrowserProfiles.PreviewProfileError, EnvironmentAuthorizationError]),
+});
+const WsPreviewSetDefaultProfileRpc = Rpc.make(WS_METHODS.previewSetDefaultProfile, {
+  payload: BrowserProfiles.PreviewProfileInput,
+  success: BrowserProfiles.PreviewSetDefaultProfileResult,
+  error: Schema.Union([BrowserProfiles.PreviewProfileError, EnvironmentAuthorizationError]),
+});
+const WsPreviewArchiveProfileRpc = Rpc.make(WS_METHODS.previewArchiveProfile, {
+  payload: BrowserProfiles.PreviewProfileInput,
+  success: BrowserProfiles.PreviewProfileResult,
+  error: Schema.Union([BrowserProfiles.PreviewProfileError, EnvironmentAuthorizationError]),
+});
+const WsPreviewOpenProfileSetupWindowRpc = Rpc.make(WS_METHODS.previewOpenProfileSetupWindow, {
+  payload: BrowserProfiles.PreviewProfileInput,
+  success: BrowserProfiles.PreviewOpenProfileSetupWindowResult,
+  error: Schema.Union([BrowserProfiles.PreviewProfileError, EnvironmentAuthorizationError]),
+});
 const WsPreviewReportProfilesRpc = Rpc.make(WS_METHODS.previewReportProfiles, {
   payload: PreviewReportProfilesInput,
   error: EnvironmentAuthorizationError,
@@ -3262,6 +3299,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewCloseRpc,
   WsPreviewListRpc,
   WsPreviewClearProfileRpc,
+  WsPreviewListProfilesRpc,
+  WsPreviewCreateProfileRpc,
+  WsPreviewRenameProfileRpc,
+  WsPreviewSetDefaultProfileRpc,
+  WsPreviewArchiveProfileRpc,
+  WsPreviewOpenProfileSetupWindowRpc,
   WsPreviewReportProfilesRpc,
   WsPreviewReportStatusRpc,
   WsSubscribePreviewEventsRpc,

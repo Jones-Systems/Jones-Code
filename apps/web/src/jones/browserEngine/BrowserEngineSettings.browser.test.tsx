@@ -1,4 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- same settings harness as the other Jones switches */
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ServerProfilesSettings } from "./ServerProfilesSettings";
+import { previewEnvironment } from "~/state/preview";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
@@ -44,4 +47,102 @@ it("goes back to the built-in browser", async () => {
   await expect.element(screen.getByRole("switch", { name })).toBeChecked();
   await screen.getByRole("button", { name: "Reset browser engine to default" }).click();
   expect(state.update).toHaveBeenCalledWith({ serverBrowserUseInstalledChrome: false });
+});
+
+const server = vi.hoisted(() => ({
+  available: true,
+  setupOpen: false,
+  refresh: vi.fn(),
+  command: vi.fn(async (_method: unknown, _args: unknown) => ({ _tag: "Success" })),
+}));
+vi.mock("~/state/query", async (original) => ({
+  ...(await original<typeof import("~/state/query")>()),
+  useEnvironmentQuery: () => ({
+    data: {
+      managedChromeAvailable: server.available,
+      defaultProfileId: "default",
+      profiles: [
+        { id: "default", name: "Default", storeClass: "built-in" },
+        {
+          id: "managed-1",
+          name: "Work",
+          storeClass: "managed-chrome",
+          provisioningState: server.setupOpen ? "setup-open" : "ready",
+          detected1PasswordExtension: true,
+        },
+      ],
+    },
+    error: null,
+    isPending: false,
+    refresh: server.refresh,
+  }),
+}));
+vi.mock("~/state/use-atom-command", async (original) => ({
+  ...(await original<typeof import("~/state/use-atom-command")>()),
+  useAtomCommand: (method: unknown) => (args: unknown) => server.command(method, args),
+}));
+
+it("operates on the selected server and keeps managed profiles out of default and clear actions", async () => {
+  const environmentId = EnvironmentId.make("mini");
+  server.available = true;
+  server.setupOpen = false;
+  await using screen = await render(
+    <div style={{ width: 360 }}>
+      <ServerProfilesSettings environmentId={environmentId} host="Mac mini" />
+    </div>,
+  );
+  await expect.element(screen.getByText("1Password detected")).toBeVisible();
+  await expect.element(screen.getByText("Managed Chrome")).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: /Set default|Clear/ }))
+    .not.toBeInTheDocument();
+  const target = { environmentId, input: { profileId: "managed-1" } };
+  await screen.getByRole("button", { name: "Open setup window on Mac mini" }).click();
+  expect(server.command).toHaveBeenCalledWith(previewEnvironment.openProfileSetupWindow, target);
+  await screen.getByRole("button", { name: "Rename" }).click();
+  await screen.getByRole("textbox", { name: "New profile name" }).fill("Office");
+  await screen.getByRole("button", { name: "Save" }).click();
+  expect(server.command).toHaveBeenCalledWith(previewEnvironment.renameProfile, {
+    environmentId,
+    input: { ...target.input, name: "Office" },
+  });
+  await screen.getByRole("button", { name: "Archive" }).click();
+  expect(server.command).toHaveBeenCalledWith(previewEnvironment.archiveProfile, target);
+  await screen.getByRole("textbox", { name: "Profile name" }).fill("  Home  ");
+  await screen.getByRole("button", { name: "Create profile" }).click();
+  expect(server.command).toHaveBeenCalledWith(previewEnvironment.createProfile, {
+    environmentId,
+    input: { name: "Home", storeClass: "built-in" },
+  });
+  expect(server.refresh).toHaveBeenCalledTimes(4);
+});
+
+it.each([true, false])(
+  "disables setup while unavailable or already open (available=%s)",
+  async (available) => {
+    server.available = available;
+    server.setupOpen = available;
+    await using screen = await render(
+      <ServerProfilesSettings environmentId={EnvironmentId.make("remote")} host="Remote" />,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Open setup window on Remote" }))
+      .toBeDisabled();
+    await expect
+      .element(screen.getByText(available ? "Setup open" : /Managed Chrome requires/))
+      .toBeVisible();
+  },
+);
+
+it("refuses to clear a managed profile before touching any desktop or server data", async () => {
+  const { clearBrowserProfileData } = await import("~/components/settings/IntegrationsSettings");
+  const ids = [EnvironmentId.make("mini")];
+  const bridge = { clearCookies: vi.fn(), clearCache: vi.fn() };
+  const clear = vi.fn();
+  await expect(
+    clearBrowserProfileData(bridge, ids, "managed-test", { environmentIds: ids, clear }),
+  ).rejects.toThrow("cannot be cleared");
+  expect(clear).not.toHaveBeenCalled();
+  expect(bridge.clearCookies).not.toHaveBeenCalled();
+  expect(bridge.clearCache).not.toHaveBeenCalled();
 });
