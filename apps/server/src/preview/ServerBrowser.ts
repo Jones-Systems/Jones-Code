@@ -593,6 +593,12 @@ const READ_OPERATIONS: ReadonlySet<PreviewAutomationRequest["operation"]> = new 
   "waitFor",
 ]);
 
+const tabSettled = (tab: ServerTab) =>
+  tab.control.controller === null &&
+  !tab.control.held &&
+  !tab.loading &&
+  tab.submission.pendingMutationCount === 0;
+
 const AGENT_TAB_LIMIT = 8;
 const SERVER_TAB_LIMIT = 32;
 const AGENT_TAB_IDLE_MS = 30 * 60 * 1000;
@@ -735,7 +741,10 @@ const make = Effect.gen(function* () {
       await viewer.release();
       if (tab.control.controller !== null || tab.closing) throw new BrowserControlInterrupted();
     },
-    changed: (tab) => broadcastControl(tab),
+    changed: (tab, isPrivate) => {
+      if (isPrivate) for (const viewer of tab.viewers) viewer.sequence.beginPrivateSignIn();
+      broadcastControl(tab);
+    },
   });
   const pendingTabs = new Map<
     string,
@@ -3364,7 +3373,7 @@ const make = Effect.gen(function* () {
           (tab) =>
             tab.threadId === request.threadId &&
             tab.control.agentId === request.agentSessionId &&
-            tab.profileId === profileId &&
+            (open.profileId === undefined || tab.profileId === profileId) &&
             tab.control.isOpen,
         );
         const selected =
@@ -3597,7 +3606,11 @@ const make = Effect.gen(function* () {
       return statusWithTitle(tab, agentSessionId, true);
     }
 
-    if (READ_OPERATIONS.has(request.operation) && !tab.control.agentCanActNow(agentSessionId)) {
+    // Waiting for a person's submission must leave the input and release queue free.
+    if (
+      request.operation === "waitFor" ||
+      (READ_OPERATIONS.has(request.operation) && !tab.control.agentCanActNow(agentSessionId))
+    ) {
       return tab.control.observe(async () => {
         if (tab.dialog)
           throw new BrowserControlInterrupted({
@@ -3766,6 +3779,8 @@ const make = Effect.gen(function* () {
           control: tab.control.generation,
           navigation: tab.navigationGeneration,
         };
+        const settledBefore = tabSettled(tab);
+        const mutationGeneration = tab.submission.mutationGeneration;
         const diagnosticsOnly = snapshotInput?.diagnosticsOnly === true;
         const snapshot = diagnosticsOnly
           ? {
@@ -3786,8 +3801,10 @@ const make = Effect.gen(function* () {
             );
         const qualifiesForAction =
           !diagnosticsOnly &&
-          tab.control.controller === null &&
-          !tab.control.held &&
+          !snapshot.loading &&
+          settledBefore &&
+          tabSettled(tab) &&
+          mutationGeneration === tab.submission.mutationGeneration &&
           observationGeneration.control === tab.control.generation &&
           observationGeneration.navigation === tab.navigationGeneration;
         if (qualifiesForAction)
@@ -3849,25 +3866,28 @@ const make = Effect.gen(function* () {
         );
       case "waitFor": {
         const wait = input as PreviewAutomationWaitForInput;
+        const key = tabKey(tab.threadId, tab.tabId);
         return ServerBrowserPage.waitFor(
           tab.page,
           wait,
-          () =>
-            (!wait.settled ||
-              (!tab.loading &&
-                !tab.submission.pendingMutationCount &&
-                tab.control.phase === "idle")) &&
-            (wait.afterNavigationGeneration === undefined ||
-              tab.navigationGeneration > wait.afterNavigationGeneration) &&
-            (!wait.popup ||
-              [...tabs.values()].some(
-                (other) =>
-                  other.threadId === tab.threadId &&
-                  other.openerTabId === tab.tabId &&
-                  other.control.isOpen &&
-                  !privacy.isPrivate(tabKey(other.threadId, other.tabId)),
-              )) &&
-            (!wait.download || tab.downloads.some((download) => !download.private)),
+          () => {
+            tab.control.assertOpen();
+            return (
+              (!wait.settled || tabSettled(tab)) &&
+              (wait.afterNavigationGeneration === undefined ||
+                tab.navigationGeneration > wait.afterNavigationGeneration) &&
+              (!wait.popup ||
+                [...tabs.values()].some(
+                  (other) =>
+                    other.threadId === tab.threadId &&
+                    other.openerTabId === tab.tabId &&
+                    other.control.isOpen &&
+                    !privacy.isPrivate(tabKey(other.threadId, other.tabId)),
+                )) &&
+              (!wait.download || tab.downloads.some((download) => !download.private))
+            );
+          },
+          privacy.waitSignal(key),
         );
       }
       case "recordingStart": {
@@ -4511,6 +4531,8 @@ const make = Effect.gen(function* () {
               signal,
               deadline,
             );
+            // Throw before SessionControl transfers ownership. Ordinary releases can report uncertainty.
+            privacy.assertInputComplete(tabKey(tab.threadId, tab.tabId));
             return viewer.sequence.dropped || tab.crash || tab.loadError ? "unknown" : outcome;
           },
           changed,
@@ -4694,13 +4716,17 @@ const make = Effect.gen(function* () {
       const message = asRecord(raw);
       if (!message) return;
       const key = tabKey(tab.threadId, tab.tabId);
+      const controlling = tab.control.controller === viewer.id;
+      const ending = message.type === "releaseControl" || message.type === "endPrivateSignIn";
       try {
         if (message.seq !== undefined) {
           const before = viewer.sequence.dropped;
           if (typeof message.seq !== "number" || !viewer.sequence.received(message.seq))
             throw new BrowserControlInterrupted();
-          if (tab.control.controller === viewer.id)
+          if (controlling && viewer.sequence.dropped > before) {
             tab.droppedInputs += viewer.sequence.dropped - before;
+            privacy.inputDropped(key);
+          }
         }
         if (message.type === "takeControl") {
           if (tab.control.controller === null) tab.submission.reset();
@@ -4711,7 +4737,7 @@ const make = Effect.gen(function* () {
         } else if (message.type === "cancelRelease") {
           if (tab.control.cancelRelease(viewer.id)) releasing = undefined;
           broadcastControl(tab);
-        } else if (message.type === "releaseControl" || message.type === "endPrivateSignIn") {
+        } else if (ending) {
           if (tab.control.controller !== viewer.id) throw new BrowserControlInterrupted();
           // Clients that do not know private sign-in end it with their release button.
           if (privacy.isPrivate(key)) await privacy.end(key);
@@ -4768,6 +4794,8 @@ const make = Effect.gen(function* () {
           }
         }
       } catch {
+        // A failed release (for example a key-up) is itself retryable. Failed input is not.
+        if (controlling && !ending) privacy.inputDropped(key);
         viewer.sequence.dropped++;
         if (tab.control.controller === viewer.id) tab.droppedInputs++;
         broadcastControl(tab);

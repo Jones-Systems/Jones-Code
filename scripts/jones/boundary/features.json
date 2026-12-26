@@ -5551,11 +5551,10 @@
     {
       "id": "browser-handoff-resilience",
       "tests": [
-        "apps/server/src/jones/browserCli/strictOpen.test.ts",
-        "apps/server/src/jones/previewHandoff/Handoff.test.ts",
+        "apps/server/src/cli/browser.test.ts",
         "apps/server/src/preview/ServerBrowser.test.ts"
       ],
-      "scope": "Server browser control drains interactive input and reports uncertain submissions. A disconnect hold protects active viewers. Thread and profile selection, diagnostic snapshots and strict browser CLI receipts keep actions on the intended tab. ServerBrowser tests use the shared fake browser."
+      "scope": "Server browser control drains interactive input and reports uncertain submissions. A disconnect hold protects active viewers. Thread and profile selection, diagnostic snapshots and strict browser CLI receipts keep actions on the intended tab. The shared browser CLI and ServerBrowser suites cover the command, HTTP, broker and viewer handoff paths."
     },
     {
       "id": "preview-tab-handoff",

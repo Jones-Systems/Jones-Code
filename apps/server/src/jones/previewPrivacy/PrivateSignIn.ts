@@ -13,6 +13,8 @@ interface Family {
   private: boolean;
   /** Counts how often private sign-in started, so work that ran across one is noticed. */
   starts: number;
+  waits?: AbortController;
+  inputDropped?: boolean;
   ending?: { readonly starts: number; readonly done: Promise<void> };
 }
 
@@ -31,7 +33,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
   /** Lets the person's input finish, then takes control back from their viewer. */
   readonly releaseViewer: (tab: Tab) => Promise<void>;
   /** Tells the tab's viewers who has it now. */
-  readonly changed: (tab: Tab) => void;
+  readonly changed: (tab: Tab, isPrivate: boolean) => void;
 }) => {
   const families = new Map<string, Family>();
   /** Requests a page made while it was private, whose answers can arrive later. */
@@ -44,6 +46,9 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     return family;
   };
   const isPrivate = (tabKey: string) => families.get(tabKey)?.private === true;
+  const assertInputComplete = (tabKey: string) => {
+    if (families.get(tabKey)?.inputDropped) throw new BrowserControlInterrupted();
+  };
   const openTabs = (family: Family) =>
     [...family.keys].flatMap((tabKey) => host.tabs.get(tabKey) ?? []);
   const publish = (family: Family) =>
@@ -53,7 +58,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
   const changedHands = (family: Family) => {
     for (const tab of openTabs(family)) {
       tab.control.interrupt();
-      host.changed(tab);
+      host.changed(tab, family.private);
     }
   };
 
@@ -82,7 +87,19 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
   return {
     isPrivate,
     assertAgentMayUse,
+    assertInputComplete,
+    // A missing keystroke cannot be recovered by retrying Release or changing viewers.
+    inputDropped: (tabKey: string) => {
+      const family = families.get(tabKey);
+      if (family?.private) family.inputDropped = true;
+    },
     watch,
+    /** Stop polling immediately, including when the page has stopped answering. */
+    waitSignal: (tabKey: string) => {
+      assertAgentMayUse(tabKey);
+      const family = familyOf(tabKey);
+      return (family.waits ??= new AbortController()).signal;
+    },
     currentSignIn: (tabKey: string) => {
       const family = familyOf(tabKey);
       const starts = family.starts;
@@ -138,6 +155,9 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       const family = familyOf(tabKey);
       family.private = true;
       family.starts += 1;
+      delete family.inputDropped;
+      family.waits?.abort();
+      delete family.waits;
       changedHands(family);
       await Promise.all([publish(family), ...openTabs(family).map(host.discardRecording)]);
     },
@@ -153,6 +173,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
         if (family.starts !== starts) return;
         await Promise.all(openTabs(family).map(host.releaseViewer));
         if (family.starts !== starts) return;
+        assertInputComplete(tabKey);
         family.private = false;
         changedHands(family);
         await publish(family);

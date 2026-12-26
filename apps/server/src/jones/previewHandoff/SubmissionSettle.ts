@@ -35,8 +35,13 @@ export const drainNavigations = async (
 export class SubmissionSettle {
   private readonly mutations = new WeakSet<object>();
   private pending = 0;
+  private mutationGeneration_ = 0;
   private lastInput = -Infinity;
   private failed = false;
+  /** A request can start and finish entirely inside a snapshot capture. */
+  get mutationGeneration() {
+    return this.mutationGeneration_;
+  }
   get pendingMutationCount() {
     return this.pending;
   }
@@ -54,6 +59,7 @@ export class SubmissionSettle {
   started(request: object, method: string) {
     if (method === "GET" || this.mutations.has(request)) return;
     this.mutations.add(request);
+    this.mutationGeneration_++;
     this.pending++;
   }
   finished(request: object, failed = false) {
@@ -88,8 +94,13 @@ export class ViewerInputSequence {
     return this.latest ?? 0;
   }
   dropped = 0;
+  private priorDrops = 0;
   private readonly listeners = new Set<() => void>();
   private failed = false;
+
+  beginPrivateSignIn() {
+    this.priorDrops = this.dropped;
+  }
 
   received(seq: number) {
     if (seq < 0 || !Number.isSafeInteger(seq)) return false;
@@ -111,7 +122,8 @@ export class ViewerInputSequence {
         if (!expired && !this.failed && this.last < seq) return;
         this.listeners.delete(check);
         clearTimeout(timer);
-        if (expired || this.failed || this.dropped) reject(new Error("Viewer input incomplete."));
+        if (expired || this.failed || this.dropped !== this.priorDrops)
+          reject(new Error("Viewer input incomplete."));
         else resolve();
       };
       const timer = setTimeout(() => check(true), 5000);

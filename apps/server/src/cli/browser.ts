@@ -376,16 +376,22 @@ const readCommand = <N extends "tabs" | "status">(name: N) =>
     thread: threadFlag,
     json: jsonFlag,
   }).pipe(
+    Command.withDescription(
+      name === "tabs"
+        ? "List the thread's browser tabs, profiles, engines and control state."
+        : "Show the thread's browser status.",
+    ),
     Command.withHandler(({ thread, json, ...flags }) =>
       inspectBrowser(name, flags, json, Option.getOrUndefined(thread)),
     ),
   );
 const profilesCommand = Command.make("profiles", { ...authLocationFlags, json: jsonFlag }).pipe(
+  Command.withDescription("List browser profiles and the default profile."),
   Command.withHandler(({ json, ...flags }) => inspectBrowser("profiles", flags, json)),
 );
 
 export const browserCommand = Command.make("browser").pipe(
-  Command.withDescription("Open pages, inspect browser tabs and profiles, or set up the browser."),
+  Command.withDescription("Open pages in T3's browser and set it up on this host."),
   Command.withSubcommands([
     browserSetupCommand,
     browserOpenCommand,

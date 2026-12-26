@@ -117,8 +117,7 @@ export class EngineContexts implements Pool {
     // A shared context may be older than an update Chrome installed since.
     if (!this.engines.has(context))
       this.engines.set(context, {
-        kind:
-          pool === this.builtIn ? "built-in" : persistent ? "managed-chrome" : "isolated-chrome",
+        kind: pool === this.builtIn ? "built-in" : "isolated-chrome",
         label,
         ...(fallbackReason ? { fallbackReason } : {}),
       });
