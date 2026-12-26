@@ -1379,6 +1379,12 @@
     {
       "id": "sidebar-profiles",
       "tests": [
+        "apps/server/src/cli/thread.test.ts",
+        "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
         "packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts",
         "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
