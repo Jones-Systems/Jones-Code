@@ -50,7 +50,7 @@
         },
         {
           "path": "apps/mobile/src/features/devices/device-stream.browser.ts",
-          "sha256": "bdcbc60384970d118f9c02ebfaab53194734334cb36b4878ea973175ffe633f7"
+          "sha256": "c896d152b1dbab9c1519141936fa329c9c1091bc5e088078c6d2c7a93cd640e1"
         }
       ],
       "targets": [

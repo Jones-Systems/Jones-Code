@@ -4,6 +4,20 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "simulator-apps",
+      "tests": [
+        "apps/server/src/jones/device/installedSimulatorApps.test.ts",
+        "packages/client-runtime/src/jones/device/installedApps.test.ts",
+        "apps/server/src/device/DeviceService.test.ts",
+        "apps/server/src/device/SshDeviceHost.test.ts",
+        "packages/client-runtime/src/device/stream.test.ts",
+        "packages/client-runtime/src/jones/device/mediaRoute.test.ts",
+        "apps/web/src/jones/device/SimulatorAppPicker.browser.test.tsx",
+        "apps/mobile/src/features/devices/device-stream.browser.test.ts"
+      ],
+      "scope": "List installed user apps on demand and launch them on the selected iOS simulator. Keep manual SSH control available after failed agent startup and recover interrupted input without replaying gestures."
+    },
+    {
       "id": "routing-index",
       "tests": [
         "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",

@@ -789,16 +789,24 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         connectionScope = null;
         if (previousScope) yield* retire(previousScope);
         if (!enabled) yield* provide(bootstrap(config, owner, "stop-agent"));
+        let canRestoreViewer = false;
         return yield* connect().pipe(
           Effect.onError(() =>
             Effect.gen(function* () {
               const failedScope = connectionScope;
               connectionScope = null;
               if (failedScope) yield* retire(failedScope);
-              if (enabled)
-                yield* provide(bootstrap(config, owner, "stop-agent")).pipe(Effect.ignore);
+              if (enabled) {
+                wantsAgent = false;
+                const stoppedAgent = yield* provide(bootstrap(config, owner, "stop-agent")).pipe(
+                  Effect.result,
+                );
+                canRestoreViewer = previousScope !== null && stoppedAgent._tag === "Success";
+              }
             }),
           ),
+          // Restore manual control after a failed promotion. The agent still receives its error.
+          Effect.tapError(() => (canRestoreViewer ? connect().pipe(Effect.ignore) : Effect.void)),
         );
       }),
     );

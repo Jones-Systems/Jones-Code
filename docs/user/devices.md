@@ -12,6 +12,12 @@ Open the right panel in a project thread and choose **Device** (first-time setup
 - **Tools drawer**: Inspect the foreground app, toggle dark mode, text size, accessibility overlays, mock location, app permissions, iOS VoiceOver / test push notifications, and Android orientation / network toggles. For an iOS Simulator, **Video size → Smaller** sends a lower-resolution picture to everyone viewing it.
 - Closing a tab stops streaming without powering off the device. Turn off **Settings → Devices → Use devices** to stop helper processes.
 
+## Switch apps on an iOS Simulator
+
+Choose the Mac that hosts the simulator, then open the simulator. In **Tools → App**, open the app picker and search by name or bundle ID. On mobile, choose **Device options → Open app**. Pick another app to switch without closing the simulator.
+
+The list refreshes each time you open it. It shows user apps installed on that simulator. Install a simulator build on the host Mac first. TestFlight builds run on physical devices. To keep several builds installed side by side, give each one a different bundle ID.
+
 ## Host prerequisites
 
 Devices run on the environment's server machine (or an SSH/Simlock device host):
