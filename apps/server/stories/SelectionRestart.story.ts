@@ -203,54 +203,73 @@ describe("Spec: Selection Restart & Account Switches", () => {
     },
   );
 
-  it.effect("[#54516] retries the release after the old account keeps a steered thread", () => {
-    const primarySelection = { instanceId: primaryId, model: "gpt-5.4" };
-    const shadowSelection = { instanceId: shadowId, model: "gpt-5.4" };
-    const account = {
-      driver: "codex",
-      scriptResumeThread: true,
-      continuationKey: "codex:home:/shared",
-    } as const;
-    const story = Story.make({
-      name: "account-switch-unreleased",
-      defaultModel: primarySelection,
-      providers: { codex_primary: account, codex_shadow: account },
-    });
-    const { codex_primary: primary, codex_shadow: shadow } = story.providers;
-    const t1 = Thread.ref("switch-unreleased");
-    return story(
-      Story.when(Thread.create(t1)),
-      Story.when(Thread.send(t1, "first")),
-      Story.turnStarts(t1, "first", { provider: primary }),
-      Story.when(Thread.restart(t1, "second", { modelSelection: shadowSelection })),
-      Story.turnInterrupts(t1, { provider: primary }),
-      Story.call(primary.unloadThread, { threadId: t1 }),
-      Story.fail(
-        primary.unloadThread,
-        (call) =>
-          new ProviderAdapterProtocolError({ driver: call.driver, detail: "thread not closed" }),
-      ),
-      Story.runs(t1, ["failed"]),
+  it.effect(
+    "[#54516] keeps the fence after the old account fails to release a steered thread",
+    () => {
+      const primarySelection = { instanceId: primaryId, model: "gpt-5.4" };
+      const shadowSelection = { instanceId: shadowId, model: "gpt-5.4" };
+      const account = {
+        driver: "codex",
+        scriptResumeThread: true,
+        continuationKey: "codex:home:/shared",
+      } as const;
+      const story = Story.make({
+        name: "account-switch-unreleased",
+        defaultModel: primarySelection,
+        providers: { codex_primary: account, codex_shadow: account },
+        expectedFailedEffects: ["provider-turn.restart"],
+      });
+      const { codex_primary: primary } = story.providers;
+      const t1 = Thread.ref("switch-unreleased");
+      let unloadCalls = 0;
+      // Jones keeps the writer-retirement fence until exact retirement is proved instead of
+      // retrying an unverified release or resuming the replacement account without proof.
+      return story(
+        Story.when(Thread.create(t1)),
+        Story.when(Thread.send(t1, "first")),
+        Story.turnStarts(t1, "first", { provider: primary }),
+        Story.when(Thread.restart(t1, "second", { modelSelection: shadowSelection })),
+        Story.turnInterrupts(t1, { provider: primary }),
+        Story.call(primary.unloadThread, { threadId: t1 }),
+        Story.fail(primary.unloadThread, (call) => {
+          unloadCalls += 1;
+          return new ProviderAdapterProtocolError({
+            driver: call.driver,
+            detail: "thread not closed",
+          });
+        }),
+        Story.advance("2 minutes"),
+        Story.runs(t1, ["failed"]),
 
-      Story.when(Thread.send(t1, "third", { modelSelection: shadowSelection })),
-      Story.call(primary.unloadThread, { threadId: t1 }),
-      Story.succeed(primary.unloadThread),
-      Story.call(shadow.resumeThread, { threadId: t1 }),
-      Story.succeed(shadow.resumeThread),
-      // The failed run's message never reached a provider, so it goes along with this one.
-      Story.turnStarts(t1, /second[\s\S]*third/, { provider: shadow }),
-      Story.emit(Provider.turnCompleted(t1)),
-      Story.runs(t1, ["failed", "completed"]),
-      Story.projection(t1, (p) => {
-        // Jones: each account owns its runtime binding to the shared native conversation.
-        assert.lengthOf(p.providerThreads, 2);
-        const active = p.providerThreads.find((pt) => pt.id === p.thread.activeProviderThreadId);
-        assert.equal(active?.providerInstanceId, shadowId);
-        const primaryThread = p.providerThreads.find((pt) => pt.providerInstanceId === primaryId);
-        assert.deepEqual(active?.nativeThreadRef, primaryThread?.nativeThreadRef);
-      }),
-    );
-  });
+        Story.when(Thread.send(t1, "third", { modelSelection: shadowSelection })),
+        Story.runs(t1, ["failed", "failed"]),
+        Story.projection(t1, (p) => {
+          assert.equal(unloadCalls, 1);
+          assert.deepEqual(
+            p.turnItems.filter((item) => item.type === "user_message").map((item) => item.text),
+            ["first", "second", "third"],
+          );
+          const errors = p.turnItems.filter((item) => item.type === "error");
+          assert.lengthOf(errors, 2);
+          assert.include(errors[0]?.failure.message, "during detach");
+          assert.equal(errors[1]?.title, "Provider restart is held");
+          assert.deepEqual(
+            p.attempts.map((attempt) => attempt.status),
+            ["superseded", "failed", "failed"],
+          );
+          const primaryThread = p.providerThreads.find((pt) => pt.providerInstanceId === primaryId);
+          const shadowThread = p.providerThreads.find((pt) => pt.providerInstanceId === shadowId);
+          assert.isDefined(primaryThread);
+          assert.isDefined(shadowThread);
+          assert.equal(shadowThread.status, "not_loaded");
+          assert.isUndefined(shadowThread.runtimeIdentity);
+          assert.isEmpty(
+            p.providerTurns.filter((turn) => turn.providerThreadId === shadowThread.id),
+          );
+        }),
+      );
+    },
+  );
 });
 
 describe("Regressions: Selection Restart & Workspace Handoff", () => {
