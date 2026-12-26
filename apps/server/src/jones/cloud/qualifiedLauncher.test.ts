@@ -3946,3 +3946,198 @@ it("promotes a captured healthy pending launcher and bounds a child that never a
     );
   }
 });
+
+serialIt(
+  "checks room before a qualified rollback copies (even when blocks is 0) and leaves backup and live database untouched until space returns",
+  async () => {
+    const rawRoot = await NodeFSP.mkdtemp(
+      NodePath.join(NodeOS.tmpdir(), "t3-qualified-restore-full-"),
+    );
+    const root = await NodeFSP.realpath(rawRoot);
+    const statePath = NodePath.join(root, "runtime", "service-state.json");
+    const dbPath = NodePath.join(root, "userdata", "statev2.sqlite");
+    const updateId = "12345678-1234-4234-8234-123456789abc";
+    const backupDir = NodePath.join(root, "runtime", "db-backup", updateId);
+    let launcher: Launcher | undefined;
+    let ended: Promise<string> | undefined;
+    let statSpy: ReturnType<typeof vi.spyOn> | undefined;
+    try {
+      await NodeFSP.mkdir(NodePath.dirname(dbPath), { recursive: true, mode: 0o700 });
+      await NodeFSP.mkdir(backupDir, { recursive: true, mode: 0o700 });
+
+      const initDb = (file: string, value: string) => {
+        const db = new NodeSqlite.DatabaseSync(file);
+        try {
+          db.exec("CREATE TABLE marker (value TEXT)");
+          db.exec(`INSERT INTO marker VALUES ('${value}')`);
+        } finally {
+          db.close();
+        }
+      };
+      const backupDb = NodePath.join(backupDir, "database");
+      initDb(backupDb, "before trial");
+      initDb(dbPath, "trial write");
+
+      // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher fixture matches the host architecture.
+      const arch = NodeOS.arch() === "arm64" ? "arm64" : "x64";
+      const workflow =
+        fixturePlatform === "darwin"
+          ? ".github/workflows/artifact-cli-mac.yml"
+          : ".github/workflows/artifact-cli-linux.yml";
+      const script = `#!/usr/bin/env node
+const context = JSON.parse(process.env.T3_SERVICE_LAUNCHER_CONTEXT);
+if (context.update?.status === "pending") process.exit(1);
+process.on("message", () => {});
+process.send("ready");
+`;
+      const writeEnrolled = async (version: string, sourceSha: string) => {
+        const dir = NodePath.join(root, "runtime", "versions", version);
+        await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
+        await NodeFSP.writeFile(NodePath.join(dir, "t3"), script, { mode: 0o755 });
+        const payloadSha256 = await qualifiedPayloadDigest(dir, fixturePlatform, workflow);
+        const receipt = {
+          protocol: 1 as const,
+          repository: "Jones-Systems/Jones-Code" as const,
+          channel: "jones-main" as const,
+          version,
+          sourceSha,
+          sourceTree: "b".repeat(40),
+          installedSourceSha: "0".repeat(40),
+          runId: 1,
+          runAttempt: 1,
+          artifactId: 1,
+          workflow,
+          artifactDigest: `sha256:${"c".repeat(64)}`,
+          archiveSha256: "d".repeat(64),
+          payloadSha256,
+          platform: fixturePlatform,
+          architecture: arch,
+        } as const;
+        await NodeFSP.writeFile(
+          NodePath.join(dir, QUALIFIED_RUNTIME_RECEIPT),
+          JSON.stringify(receipt),
+          { mode: 0o600 },
+        );
+        await NodeFSP.writeFile(NodePath.join(dir, ".install-complete"), version);
+        return receipt;
+      };
+      await writeEnrolled(baseline, "0".repeat(40));
+      const targetReceipt = await writeEnrolled(target, "a".repeat(40));
+
+      const qualified: StagedQualifiedRuntime = {
+        protocol: 1,
+        stagedHandle: "abcdef12-1234-4234-8234-123456789abc",
+        binding: {
+          baseDir: root,
+          dbPath,
+          environmentId: "env-qualified-restore-full",
+          activeVersion: baseline,
+          activeSourceSha: "0".repeat(40),
+        },
+        receipt: targetReceipt,
+      };
+      await NodeFSP.writeFile(
+        NodePath.join(backupDir, "paired-binding.json"),
+        JSON.stringify({ transactionId: updateId, qualified }),
+      );
+      await NodeFSP.writeFile(NodePath.join(backupDir, "paired-settings.json"), JSON.stringify([]));
+
+      const pending: ServiceState = {
+        protocol: 4,
+        activeVersion: baseline,
+        update: {
+          id: updateId,
+          fromVersion: baseline,
+          targetVersion: target,
+          dbPath,
+          status: "pending",
+          phase: "trial-ready",
+          qualified,
+        },
+      };
+      await writeServiceState(statePath, pending);
+
+      // Report blocks: 0 on the backup database so allocatedBytes must fall back to size.
+      const realStat = NodeFSP.stat;
+      statSpy = vi.spyOn(NodeFS.promises, "stat").mockImplementation(async (...args) => {
+        const stats = await realStat(...args);
+        if (String(args[0]) === backupDb) {
+          return Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, {
+            blocks: 0,
+          }) as typeof stats;
+        }
+        return stats;
+      });
+      NodeModule.syncBuiltinESMExports();
+
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      let freeBytes = 1;
+      let waitLogs = 0;
+      const firstWait = Promise.withResolvers<void>();
+      const secondWait = Promise.withResolvers<void>();
+      const ready = Promise.withResolvers<"ready">();
+      launcher = new Launcher(root, pending, {
+        readStartFreeBytes: async () => 1024 ** 4,
+        backupSpaceProbe: {
+          canClone: async () => false,
+          readFreeBytes: async () => freeBytes,
+        },
+        writeLog: (line) => {
+          if (line.includes("No room to restore the database")) {
+            waitLogs += 1;
+            if (waitLogs === 1) firstWait.resolve();
+            if (waitLogs === 2) secondWait.resolve();
+          }
+        },
+        onChildSpawn: (child) => {
+          child.on("message", (message) => {
+            if (message === "ready") ready.resolve("ready");
+          });
+        },
+      });
+      ended = launcher.run().then(
+        () => "launcher ended",
+        (error: unknown) => `launcher ended: ${String(error)}`,
+      );
+
+      await Promise.race([firstWait.promise, ended]);
+      // Neither backup nor live database was touched, and no .restore-* file was created.
+      assert.isFalse(NodeFS.existsSync(NodePath.join(backupDir, ".restore-pending")));
+      assert.isFalse(NodeFS.existsSync(NodePath.join(backupDir, "advanced-state")));
+      assert.deepEqual(
+        (await NodeFSP.readdir(NodePath.dirname(dbPath))).filter((name) =>
+          name.includes(".restore-"),
+        ),
+        [],
+      );
+      assert.equal(readMarker(dbPath), "trial write");
+
+      // Retrying while still full fails the space check without copying or leaving partial files.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await Promise.race([secondWait.promise, ended]);
+      assert.isFalse(NodeFS.existsSync(NodePath.join(backupDir, "advanced-state")));
+      assert.deepEqual(
+        (await NodeFSP.readdir(NodePath.dirname(dbPath))).filter((name) =>
+          name.includes(".restore-"),
+        ),
+        [],
+      );
+
+      // Once disk space returns, the next retry completes the qualified rollback cleanly.
+      freeBytes = 1024 ** 4;
+      await vi.advanceTimersByTimeAsync(30_000);
+      assert.equal(await Promise.race([ready.promise, ended]), "ready");
+      const state = await readServiceState(statePath);
+      assert.equal(state.activeVersion, baseline);
+      assert.equal(state.update?.status, "rolled-back");
+      assert.equal(readMarker(dbPath), "before trial");
+    } finally {
+      vi.useRealTimers();
+      statSpy?.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+      if (launcher !== undefined) await launcher.stop("SIGTERM");
+      if (ended !== undefined) await ended;
+      await NodeFSP.rm(rawRoot, { recursive: true, force: true });
+    }
+  },
+);

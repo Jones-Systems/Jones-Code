@@ -5361,6 +5361,10 @@ describe("CodexAdapter post-settle continuation", () => {
               name: "switched",
               transport: { type: "http", url: "https://example.com/mcp", headers: [] },
             },
+            {
+              name: "hosted",
+              transport: { type: "http", url: "https://hosted.example.com/mcp", headers: [] },
+            },
           ],
           disabledSkills: [],
           // Only a server Codex's config defines takes the switch; another name would fail it.
@@ -5441,7 +5445,12 @@ describe("CodexAdapter post-settle continuation", () => {
               args: [],
               env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
             },
-            "mcp_servers.switched": { url: "https://example.com/mcp", http_headers: {} },
+            // Codex merges entries of one name and refuses command + url, so config.toml's stdio
+            // `switched` stays stdio (receiving thread env), while a non-clashing HTTP session
+            // server (`hosted`) reaches Codex.
+            "mcp_servers.switched.env.T3CODE_MCP_SERVER": "1",
+            "mcp_servers.switched.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+            "mcp_servers.hosted": { url: "https://hosted.example.com/mcp", http_headers: {} },
             "mcp_servers.remote.enabled": false,
             "mcp_servers.t3-code": {
               url: "http://127.0.0.1:43123/mcp",
@@ -7178,7 +7187,23 @@ describe("CodexAdapter post-settle continuation", () => {
                   },
                 },
               }
-            : entry,
+            : entry.type === "expect_outbound" && entry.label === "thread/start"
+              ? {
+                  ...entry,
+                  frame: {
+                    id: 2,
+                    method: "thread/start",
+                    params: {
+                      config: {
+                        ...CodexAdapter.CODEX_THREAD_CONFIG,
+                        // Codex >= 0.164.0 enables MCP tool list refresh on thread/start.
+                        "features.mcp_tool_list_changed": true,
+                        suppress_unstable_features_warning: true,
+                      },
+                    },
+                  },
+                }
+              : entry,
       );
       const transcript = makeCodexReplayTranscript({
         scenario: "kept-context",

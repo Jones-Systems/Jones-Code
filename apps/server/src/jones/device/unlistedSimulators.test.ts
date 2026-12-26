@@ -718,6 +718,32 @@ describe("starting an iOS simulator on a Mac with a build queue", () => {
       yield* mac.until("released");
     }).pipe(Effect.scoped, Effect.provide(live)),
   );
+
+  it.live(
+    "does not advertise fixedIdPlatforms for ios or boot via attach outside the build queue",
+    () =>
+      Effect.gen(function* () {
+        const mac = yield* makeMac();
+        const { operations, requests } = yield* makeOperations(mac, { waitSeconds: 1 });
+        // With nodePath set, iOS simulators refresh live state instead of trusting stale booted: true.
+        expect(operations.fixedIdPlatforms).toBeUndefined();
+
+        // Even if attach() is called directly with stale booted: true while the simulator is actually
+        // off and the build queue is busy, attach() must not call serve-sim's start outside the queue.
+        const waiting = yield* operations.attach({ ...phone, booted: true }).pipe(Effect.flip);
+        expect(waiting).toMatchObject({
+          _tag: "DeviceBootWaitingError",
+          deviceId: PHONE,
+          started: false,
+        });
+        expect(requests).toEqual([]);
+
+        // Once the simulator is genuinely booted, attach() prepares its stream without queueing.
+        mac.simulators("Booted");
+        yield* operations.attach({ ...phone, booted: true });
+        expect(requests).toEqual([ATTACH]);
+      }).pipe(Effect.scoped, Effect.provide(live)),
+  );
 });
 
 describe("the outcome callers see", () => {

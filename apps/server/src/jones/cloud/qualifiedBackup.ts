@@ -252,6 +252,10 @@ const nativeAdapter: QualifiedBackupAdapter = {
 };
 
 const isMissing = (cause: unknown) => (cause as NodeJS.ErrnoException)?.code === "ENOENT";
+const isOutOfSpace = (cause: unknown) => {
+  const code = (cause as NodeJS.ErrnoException)?.code;
+  return code === "ENOSPC" || code === "EDQUOT";
+};
 const cloneUnavailable = (cause: unknown) =>
   ["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV", "EINVAL"].includes(
     (cause as NodeJS.ErrnoException)?.code ?? "",
@@ -286,8 +290,11 @@ async function requireCapacity(
     !Number.isFinite(available) ||
     available < bytes + METADATA_RESERVE_BYTES
   )
-    throw new Error(
-      "recovery-capacity: Insufficient free space for the recovery copy; retained generations were preserved.",
+    throw Object.assign(
+      new Error(
+        "recovery-capacity: Insufficient free space for the recovery copy; retained generations were preserved.",
+      ),
+      { code: "ENOSPC" },
     );
 }
 
@@ -749,7 +756,11 @@ export async function discardQualifiedSnapshotStaging(
 }
 
 /** Durable intent owns the one restore buffer; completed copies resume by inode without recopying. */
-export async function restoreQualifiedBackupFile(source: string, target: string): Promise<void> {
+export async function restoreQualifiedBackupFile(
+  source: string,
+  target: string,
+  adapter: QualifiedBackupAdapter = nativeAdapter,
+): Promise<void> {
   const { temporary, intentPath, completedPath, intent } = restoreFileJournal(source, target);
   const readJson = async (file: string): Promise<unknown> => {
     await fileSize(file);
@@ -782,17 +793,36 @@ export async function restoreQualifiedBackupFile(source: string, target: string)
       await NodeFSP.rm(temporary);
       await syncDirectory(NodePath.dirname(target));
     }
-    await copyQualifiedBackupFile(source, temporary);
-    const handle = await NodeFSP.open(temporary, "r+");
     try {
-      await handle.sync();
-    } finally {
-      await handle.close();
+      await copyQualifiedBackupFile(source, temporary, adapter);
+      const handle = await NodeFSP.open(temporary, "r+");
+      try {
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      const stat = await NodeFSP.stat(temporary, { bigint: true });
+      completed = { device: stat.dev.toString(), inode: stat.ino.toString() };
+      await syncDirectory(NodePath.dirname(target));
+    } catch (cause) {
+      if (isOutOfSpace(cause)) {
+        await NodeFSP.rm(temporary, { force: true }).catch(() => undefined);
+        await syncDirectory(NodePath.dirname(target)).catch(() => undefined);
+      }
+      throw cause;
     }
-    const stat = await NodeFSP.stat(temporary, { bigint: true });
-    completed = { device: stat.dev.toString(), inode: stat.ino.toString() };
-    await syncDirectory(NodePath.dirname(target));
-    await writeJournal(completedPath, completed);
+    try {
+      await writeJournal(completedPath, completed);
+    } catch (cause) {
+      if (
+        isOutOfSpace(cause) &&
+        (await fileSize(completedPath, true).catch(() => undefined)) === undefined
+      ) {
+        await NodeFSP.rm(temporary, { force: true }).catch(() => undefined);
+        await syncDirectory(NodePath.dirname(target)).catch(() => undefined);
+      }
+      throw cause;
+    }
   }
   if (!isRestoreCompletion(completed))
     throw new Error("Restore completion receipt is invalid; recovery held.");

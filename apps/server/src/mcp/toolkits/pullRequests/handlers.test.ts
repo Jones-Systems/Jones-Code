@@ -45,7 +45,9 @@ import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../../../../testkit/PullRequestFixtures.ts";
+import * as ServerConfig from "../../../config.ts";
 import * as GitManager from "../../../git/GitManager.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -172,6 +174,8 @@ interface HarnessOptions {
   readonly git?: Partial<GitManager.GitManager["Service"]>;
   readonly watches?: Partial<PullRequestWatchService.PullRequestWatchService["Service"]>;
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
+  readonly peerForwarding?: PeerForwarding.PeerForwarding["Service"];
+  readonly stateDir?: string;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -322,6 +326,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
     ),
     NodeServices.layer,
     ServerSettings.layerTest({}, options.managedPolicy),
+    ...(options.peerForwarding === undefined
+      ? []
+      : [Layer.succeed(PeerForwarding.PeerForwarding, options.peerForwarding)]),
     Layer.succeed(
       ThreadManagement.ThreadManagementService,
       ThreadManagement.ThreadManagementService.of({
@@ -339,10 +346,16 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       }),
     ),
   );
+  const fullDependencies =
+    options.stateDir === undefined
+      ? layerDependencies
+      : ServerConfig.layerTest(options.stateDir, options.stateDir).pipe(
+          Layer.provideMerge(layerDependencies),
+        );
   const toolkit = yield* PullRequestsToolkit.pipe(
     Effect.provide(
       McpToolAccess.HandlersLayer.layer(PullRequestsHandlers.layer).pipe(
-        Layer.provide(layerDependencies),
+        Layer.provide(fullDependencies),
       ),
     ),
   );
@@ -1337,19 +1350,14 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
             host: "github.com",
             number: 42,
             body: detail.body,
-            checkRuns: [
-              { name: "Lint", status: "failure", description: "2 errors", url: null },
-              { name: "E2E", status: "cancelled", url: null },
-              { name: "Deploy", status: "pending", url: null },
-              { name: "Approval", status: "action-required", url: null, placeholder: true },
-            ],
-            passedAndSkippedRunsCursor: expect.any(String),
+            checkRuns: detail.checks,
             conversation: {
               reviewThreads: [{ id: "open-thread" }],
               comments: [{ id: "comment", body: "A PR comment" }],
             },
             diff: { patch: "+const value = 1;" },
           });
+          expect(result.passedAndSkippedRunsCursor).toBeUndefined();
           expect(yield* harness.call("pull_request_read", { threadId: THREAD_ID })).toMatchObject({
             number: 42,
           });
@@ -2447,6 +2455,260 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         const last = yield* harness.call("pull_request_read", { cursor: second.nextCursor! });
         expect(last.diff).toEqual({ patch: small, truncated: false, nextCursor: null });
       }),
+    );
+
+    it.effect(
+      "returns large diffs inline and full checks and bot comments to outside callers",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const stateDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-mcp-pr-outside-",
+          });
+          const attachmentsDir = `${stateDir}/userdata/attachments`;
+          const small =
+            "diff --git a/small.ts b/small.ts\n--- a/small.ts\n+++ b/small.ts\n@@ -1 +1 @@\n-a\n+b\n";
+          const large = `${small}diff --git a/gen.ts b/gen.ts\n--- a/gen.ts\n+++ b/gen.ts\n@@ -0,0 +1,900 @@\n${"+export const generated = 1;\n".repeat(900)}`;
+          const collapsed = `Over budget.<!-- run:1 -->\n<details><summary><img alt="Failed"> 2 checks</summary>${"row\n".repeat(200)}</details>`;
+          const bot = { login: "reporter", name: null, avatarUrl: null, isBot: true };
+          const project = makeProject();
+          const outsideScope: McpInvocationContext.McpInvocationScope = {
+            ...invocation(["pull-requests"], false),
+            requestNamespace: "client:outside",
+            client: {
+              sessionId: "outside-client",
+              label: "CLI",
+              access: "read-only",
+            },
+          };
+          const pages: Record<string, PullRequestDiffResult> = {
+            first: { patch: large, truncated: true, nextCursor: "2" },
+            "2": { patch: small, truncated: false, nextCursor: null },
+          };
+          const harness = yield* makeHarness({
+            scope: outsideScope,
+            stateDir,
+            thread: branchThread,
+            pullRequests: {
+              addressedRepository: () => Effect.succeed({ project, host: "github.com" }),
+              detail: () => Effect.succeed(detail),
+              activity: () =>
+                Effect.succeed({
+                  ...activity,
+                  commentCount: 1,
+                  comments: [
+                    {
+                      id: "status",
+                      kind: "issue-comment",
+                      author: bot,
+                      body: collapsed,
+                      createdAt: "2026-11-01T00:00:00Z",
+                      url: null,
+                      path: null,
+                      reviewState: null,
+                    },
+                  ],
+                }),
+              diff: (input) => Effect.succeed(pages[input.cursor ?? "first"]!),
+            },
+          });
+
+          const first = yield* harness.call("pull_request_read", {
+            repository: "t3tools/t3code",
+            number: 42,
+            include: ["checks", "comments", "diff"],
+          });
+          expect(first.diff).toEqual({
+            patch: large,
+            truncated: true,
+            nextCursor: expect.any(String),
+          });
+          expect(first.checkRuns).toEqual(detail.checks);
+          expect(first.passedAndSkippedRunsCursor).toBeUndefined();
+          expect(first.conversation?.comments).toMatchObject([{ id: "status", body: collapsed }]);
+          expect(first.conversation?.comments?.[0]?.fullTextCursor).toBeUndefined();
+          expect(yield* fs.exists(`${attachmentsDir}/pull-request-diffs`)).toBe(false);
+
+          const second = yield* harness.call("pull_request_read", {
+            repository: "t3tools/t3code",
+            number: 42,
+            cursor: first.diff!.nextCursor!,
+          });
+          expect(second.diff).toEqual({ patch: small, truncated: false, nextCursor: null });
+        }),
+    );
+
+    it.effect(
+      "returns inline diffs over peer links and saves them locally for a forwarding agent",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const peerStateDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-mcp-pr-peer-",
+          });
+          const callerStateDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-mcp-pr-caller-",
+          });
+          const peerAttachmentsDir = `${peerStateDir}/userdata/attachments`;
+          const callerAttachmentsDir = `${callerStateDir}/userdata/attachments`;
+          const small =
+            "diff --git a/small.ts b/small.ts\n--- a/small.ts\n+++ b/small.ts\n@@ -1 +1 @@\n-a\n+b\n";
+          const large = `${small}diff --git a/gen.ts b/gen.ts\n--- a/gen.ts\n+++ b/gen.ts\n@@ -0,0 +1,900 @@\n${"+export const generated = 1;\n".repeat(900)}`;
+          const collapsed = `Over budget.<!-- run:1 -->\n<details><summary><img alt="Failed"> 2 checks</summary>${"row\n".repeat(200)}</details>`;
+          const bot = { login: "reporter", name: null, avatarUrl: null, isBot: true };
+          const project = makeProject();
+          const peerEnvId = EnvironmentId.make("peer-env-2");
+          const peerScope: McpInvocationContext.McpInvocationScope = {
+            ...invocation(["pull-requests"], false),
+            environmentId: peerEnvId,
+            requestNamespace: "client:linked-peer",
+            client: {
+              sessionId: "linked-peer",
+              label: "Caller Machine",
+              access: "read-only",
+              linked: true,
+            },
+          };
+          const pages: Record<string, PullRequestDiffResult> = {
+            first: { patch: large, truncated: true, nextCursor: "2" },
+            "2": { patch: large, truncated: false, nextCursor: "3" },
+            "3": { patch: small, truncated: false, nextCursor: null },
+          };
+          const peer = yield* makeHarness({
+            scope: peerScope,
+            stateDir: peerStateDir,
+            thread: branchThread,
+            pullRequests: {
+              addressedRepository: () => Effect.succeed({ project, host: "github.com" }),
+              detail: () => Effect.succeed(detail),
+              activity: () =>
+                Effect.succeed({
+                  ...activity,
+                  commentCount: 1,
+                  comments: [
+                    {
+                      id: "status",
+                      kind: "issue-comment",
+                      author: bot,
+                      body: collapsed,
+                      createdAt: "2026-11-01T00:00:00Z",
+                      url: null,
+                      path: null,
+                      reviewState: null,
+                    },
+                  ],
+                }),
+              diff: (input) => Effect.succeed(pages[input.cursor ?? "first"]!),
+            },
+          });
+
+          const wireResponses: Array<unknown> = [];
+          const peerForwarding: PeerForwarding.PeerForwarding["Service"] = {
+            call: (_scope, tool, target, params) => {
+              expect(target).toBe(peerEnvId);
+              expect(tool.name).toBe("pull_request_read");
+              return peer
+                .call(
+                  "pull_request_read",
+                  params as Parameters<typeof peer.call<"pull_request_read">>[1],
+                )
+                .pipe(
+                  Effect.tap((result) => Effect.sync(() => void wireResponses.push(result))),
+                  Effect.orDie,
+                ) as never;
+            },
+            lookupSendReceipt: () => Effect.die("unused"),
+            readThread: () => Effect.die("unused"),
+            interruptThread: () => Effect.die("unused"),
+            waitForThread: () => Effect.die("unused"),
+            links: () => Effect.die("unused"),
+          };
+
+          const callerAgent = yield* makeHarness({
+            stateDir: callerStateDir,
+            thread: branchThread,
+            peerForwarding,
+          });
+          const first = yield* callerAgent.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            include: ["checks", "comments", "diff"],
+          });
+          // Peer returned the large diff inline and full checks/comments without writing to its disk.
+          expect(wireResponses[0]).toMatchObject({
+            checkRuns: detail.checks,
+            conversation: { comments: [{ id: "status", body: collapsed }] },
+            diff: { patch: large, truncated: true },
+          });
+          expect(yield* fs.exists(`${peerAttachmentsDir}/pull-request-diffs`)).toBe(false);
+
+          // Calling server saved the large diff on the agent's own machine and filtered open checks.
+          expect(first.diff?.patch).toBeUndefined();
+          expect(
+            first.diff?.patchFile?.startsWith(`${callerAttachmentsDir}/pull-request-diffs/`),
+          ).toBe(true);
+          expect(first.diff?.patchFile).toMatch(/t3tools-t3code-42-abc123\.patch$/);
+          expect(yield* fs.readFileString(first.diff!.patchFile!)).toBe(large);
+          expect(first.diff?.files).toBe("1\t1\tsmall.ts\n900\t0\tgen.ts");
+          expect(first.checkRuns?.map((check) => check.name)).toEqual([
+            "Lint",
+            "E2E",
+            "Deploy",
+            "Approval",
+          ]);
+          expect(first.passedAndSkippedRunsCursor).toEqual(expect.any(String));
+
+          const allChecks = yield* callerAgent.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            cursor: first.passedAndSkippedRunsCursor!,
+          });
+          expect(allChecks.checkRuns).toHaveLength(detail.checks.length);
+          expect(allChecks.checkRuns?.[0]).toEqual({ name: "CI", status: "success", url: null });
+          expect(allChecks.passedAndSkippedRunsCursor).toBeUndefined();
+
+          const second = yield* callerAgent.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            cursor: first.diff!.nextCursor!,
+          });
+          expect(second.diff?.patchFile).toMatch(/t3tools-t3code-42-abc123-from-2\.patch$/);
+          const third = yield* callerAgent.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            cursor: second.diff!.nextCursor!,
+          });
+          expect(third.diff).toEqual({ patch: small, truncated: false, nextCursor: null });
+
+          // An outside caller forwarding through this server still receives inline diffs and full checks.
+          const callerOutside = yield* makeHarness({
+            scope: {
+              ...invocation(["pull-requests"], false),
+              requestNamespace: "client:outside-forward",
+              client: { sessionId: "outside-forward", label: "CLI", access: "read-only" },
+            },
+            stateDir: callerStateDir,
+            thread: branchThread,
+            peerForwarding,
+          });
+          const outsideForwarded = yield* callerOutside.call("pull_request_read", {
+            environmentId: peerEnvId,
+            repository: "t3tools/t3code",
+            number: 42,
+            include: ["checks", "diff"],
+          });
+          expect(outsideForwarded.diff).toEqual({
+            patch: large,
+            truncated: true,
+            nextCursor: expect.any(String),
+          });
+          expect(outsideForwarded.checkRuns).toEqual(detail.checks);
+          expect(outsideForwarded.passedAndSkippedRunsCursor).toBeUndefined();
+        }),
     );
 
     it.effect("places review comments by the diff page that shows their line", () =>

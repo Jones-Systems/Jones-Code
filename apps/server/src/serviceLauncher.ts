@@ -1491,7 +1491,8 @@ async function applyStagedWal(staged: string): Promise<void> {
   }
 }
 
-const allocatedBytes = ({ size, blocks }: NodeFS.Stats) => Math.min(size, blocks * 512);
+const allocatedBytes = ({ size, blocks }: NodeFS.Stats) =>
+  blocks > 0 ? Math.min(size, blocks * 512) : size;
 
 function isOutOfSpace(error: unknown): boolean {
   const { code, errcode } = error as { readonly code?: unknown; readonly errcode?: unknown };
@@ -1509,8 +1510,9 @@ async function assertRoomToRestore(
   mainBackup: string,
   mainTarget: string,
   reclaimed = 0,
+  probe: Partial<BackupSpaceProbe> = {},
 ): Promise<void> {
-  const { canClone, readFreeBytes } = filesystemBackupSpaceProbe;
+  const { canClone, readFreeBytes } = { ...filesystemBackupSpaceProbe, ...probe };
   const directory = NodePath.dirname(mainTarget);
   const files = await statDatabaseFiles(mainBackup);
   const needed = files.reduce((total, file) => total + allocatedBytes(file), 0) - reclaimed;
@@ -1528,6 +1530,7 @@ async function assertRoomToRestore(
 async function restoreDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
+  probe: Partial<BackupSpaceProbe> = {},
 ): Promise<void> {
   validateDatabasePathForBaseDir(baseDir, pending.dbPath);
   const backupDir = databaseBackupDir(baseDir, pending.id);
@@ -1540,13 +1543,18 @@ async function restoreDatabaseBackup(
   if (pending.qualified !== undefined) {
     await validatePairedBackup(baseDir, pending, backupDir);
   }
+  // SQLite keeps -wal and -shm beside the resolved database file, not beside a symlink to it.
+  const mainTarget = await restoreTarget(pending.dbPath);
+  const mainBackup = databaseBackupFile(backupDir, "");
+  if (pending.qualified !== undefined) {
+    // Check room before marking restore pending, fencing authority, moving live files, or copying,
+    // so a full disk leaves both the backup and the live database untouched while retrying.
+    await assertRoomToRestore(mainBackup, mainTarget, 0, probe);
+  }
   await markDatabaseRestorePending(backupDir);
   fenceNativeStoreAuthorityForBaseDir(baseDir);
   if (pending.qualified !== undefined)
     await retainQualifiedAdvancedState(baseDir, pending.dbPath, backupDir);
-  // SQLite keeps -wal and -shm beside the resolved database file, not beside a symlink to it.
-  const mainTarget = await restoreTarget(pending.dbPath);
-  const mainBackup = databaseBackupFile(backupDir, "");
   if (!(await pathExists(mainBackup))) {
     throw new Error(
       `Cannot restore ${mainTarget}. The main database is missing from ${backupDir}. Stop the service and preserve that folder, ${mainTarget}, and its -wal and -shm files. Recover the matching backup before restarting.`,
@@ -1602,6 +1610,7 @@ async function restoreDatabaseBackup(
         mainBackup,
         mainTarget,
         replaced === undefined ? 0 : allocatedBytes(replaced),
+        probe,
       );
       if (lock === undefined) {
         // SQLite could not take a lock (not a database, a full disk), and nothing shows another
@@ -1627,7 +1636,7 @@ async function restoreDatabaseBackup(
     return;
   }
 
-  await assertRoomToRestore(mainBackup, mainTarget);
+  await assertRoomToRestore(mainBackup, mainTarget, 0, probe);
   // Match the live file's mode and btrfs No_COW flag, which a copy in place keeps.
   const { mode } = await NodeFSP.stat(mainTarget);
   await NodeFSP.writeFile(staged, "", { flag: "wx", mode: mode & 0o777 });
@@ -4351,7 +4360,7 @@ export class Launcher {
           if (guarded.changed !== undefined) return;
         }
         try {
-          await restoreDatabaseBackup(this.#baseDir, pending);
+          await restoreDatabaseBackup(this.#baseDir, pending, this.#backupSpaceProbe);
         } catch (error) {
           if (!isOutOfSpace(error)) throw error;
           guarded.outOfSpace = error;

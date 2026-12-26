@@ -1560,3 +1560,44 @@ it("recovery inspection counts only the database pair and required settings, wit
     assert.equal(first.clone.status, "unknown");
   });
 });
+
+it("removes only its partial .restore-<hash> file on ENOSPC without touching backup or live database", async () => {
+  await fixture(async (base, database) => {
+    const backup = NodePath.join(base, "runtime", "db-backup", "test-update");
+    await NodeFSP.mkdir(backup, { recursive: true, mode: 0o700 });
+    const source = NodePath.join(backup, "database");
+    await NodeFSP.writeFile(source, "previous-database");
+    await NodeFSP.writeFile(database, "trial-database");
+    const sibling = `${database}.keep`;
+    await NodeFSP.writeFile(sibling, "unrelated");
+    const identity = NodeCrypto.createHash("sha256").update(source).digest("hex").slice(0, 16);
+    const temporary = `${database}.restore-${identity}`;
+
+    const fullDiskAdapter: QualifiedBackupAdapter = {
+      availableBytes: async () => 1024 * 1024 * 1024,
+      copyFile: async (_from, to, flags) => {
+        if (flags & NodeFS.constants.COPYFILE_FICLONE_FORCE) {
+          throw Object.assign(new Error("clone unsupported"), { code: "ENOTSUP" });
+        }
+        // Simulate a non-Linux copyFile that writes partial bytes before hitting ENOSPC.
+        await NodeFSP.writeFile(to, "partial-", { flag: "wx" });
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      },
+    };
+
+    await NodeAssert.rejects(restoreQualifiedBackupFile(source, database, fullDiskAdapter), {
+      code: "ENOSPC",
+    });
+    await NodeAssert.rejects(NodeFSP.access(temporary));
+    assert.equal(await NodeFSP.readFile(source, "utf8"), "previous-database");
+    assert.equal(await NodeFSP.readFile(database, "utf8"), "trial-database");
+    assert.equal(await NodeFSP.readFile(sibling, "utf8"), "unrelated");
+
+    // Once space returns, retrying the same restore succeeds cleanly.
+    await restoreQualifiedBackupFile(source, database);
+    await NodeAssert.rejects(NodeFSP.access(temporary));
+    assert.equal(await NodeFSP.readFile(database, "utf8"), "previous-database");
+    assert.equal(await NodeFSP.readFile(source, "utf8"), "previous-database");
+    assert.equal(await NodeFSP.readFile(sibling, "utf8"), "unrelated");
+  });
+});

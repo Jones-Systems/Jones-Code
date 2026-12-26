@@ -13,6 +13,7 @@ import {
   type PullRequestActivity,
   type PullRequestDetail,
   type PullRequestDiffResult,
+  type PullRequestOmittedFileStat,
   type PullRequestRef,
   type PullRequestReviewCommentDraft,
   type PullRequestCheck,
@@ -191,6 +192,7 @@ function conversationPage(
   activity: PullRequestActivity,
   start: { readonly threads: number | null; readonly comments: number | null },
   includeResolved: boolean,
+  shortenBotComments: boolean,
 ) {
   // Offsets index the unfiltered lists, whose order resolving a thread does not change.
   const { reviewThreads, comments } = activity;
@@ -219,7 +221,7 @@ function conversationPage(
   const threadsDone = thread === null || thread === reviewThreads.length;
   if (threadsDone) {
     while (comment !== null && comment < comments.length) {
-      const next = readComment(comments[comment]!, false);
+      const next = readComment(comments[comment]!, !shortenBotComments);
       if (!fits(next)) break;
       pageComments.push(next);
       comment += 1;
@@ -995,25 +997,32 @@ const make = Effect.gen(function* () {
     };
   });
 
-  // Only a thread on this machine gets here (see `locate`), so its agent can open the file.
-  const readDiff = Effect.fn("PullRequestsToolkit.readDiff")(function* (
-    ref: PullRequestRef,
-    headSha: string | null,
-    cursor: string | undefined,
-    diff: PullRequestDiffResult,
-  ) {
-    const page = {
-      truncated: diff.truncated,
-      nextCursor: diff.nextCursor === null ? null : readCursors.encode({ diff: diff.nextCursor }),
-    };
-    const inline = { patch: diff.patch, ...page };
-    if (diff.patch.length <= INLINE_PATCH_MAX_CHARS) return inline;
-    const name = patchFileName({ repository: ref.repository, number: ref.number, headSha, cursor });
-    return yield* savePatch(attachmentsDir, name, diff.patch).pipe(
+  // Only a thread on this machine can open a saved patch file; outside callers and linked
+  // peers receive the patch inline with the existing paging fields.
+  const saveLargeDiff = Effect.fn("PullRequestsToolkit.saveLargeDiff")(function* (input: {
+    readonly repository: string;
+    readonly number: number;
+    readonly headSha: string | null;
+    readonly cursor: string | undefined;
+    readonly patch: string;
+    readonly omittedFileStats?: ReadonlyArray<PullRequestOmittedFileStat> | undefined;
+    readonly truncated: boolean;
+    readonly nextCursor: string | null;
+  }) {
+    const page = { truncated: input.truncated, nextCursor: input.nextCursor };
+    const inline = { patch: input.patch, ...page };
+    if (input.patch.length <= INLINE_PATCH_MAX_CHARS) return inline;
+    const name = patchFileName({
+      repository: input.repository,
+      number: input.number,
+      headSha: input.headSha,
+      cursor: input.cursor,
+    });
+    return yield* savePatch(attachmentsDir, name, input.patch).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.map((patchFile) => ({
-        files: patchFiles(diff.patch, diff.omittedFileStats),
+        files: patchFiles(input.patch, input.omittedFileStats),
         patchFile,
         ...page,
       })),
@@ -1021,6 +1030,30 @@ const make = Effect.gen(function* () {
         Effect.logWarning("failed to save a pull request patch", { cause }).pipe(Effect.as(inline)),
       ),
     );
+  });
+
+  const readDiff = Effect.fn("PullRequestsToolkit.readDiff")(function* (
+    ref: PullRequestRef,
+    headSha: string | null,
+    cursor: string | undefined,
+    diff: PullRequestDiffResult,
+    saveToFile: boolean,
+  ) {
+    const nextCursor =
+      diff.nextCursor === null ? null : readCursors.encode({ diff: diff.nextCursor });
+    if (!saveToFile || diff.patch.length <= INLINE_PATCH_MAX_CHARS) {
+      return { patch: diff.patch, truncated: diff.truncated, nextCursor };
+    }
+    return yield* saveLargeDiff({
+      repository: ref.repository,
+      number: ref.number,
+      headSha,
+      cursor,
+      patch: diff.patch,
+      omittedFileStats: diff.omittedFileStats,
+      truncated: diff.truncated,
+      nextCursor,
+    });
   });
 
   const readSections = Effect.fn("PullRequestsToolkit.readSections")(function* (
@@ -1031,6 +1064,8 @@ const make = Effect.gen(function* () {
     cursor: ReadCursor | undefined,
     artifact: typeof PullRequestArtifactSelector.Type | undefined,
   ) {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const forAgent = scope.thread !== undefined;
     const wants = (section: PullRequestReadSection) => sections.includes(section);
     const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
     const { detail, activity, diff } = yield* git
@@ -1074,6 +1109,7 @@ const make = Effect.gen(function* () {
                   ? cursor
                   : { threads: wantsThreads ? 0 : null, comments: wantsComments ? 0 : null },
                 includeResolved,
+                forAgent,
               ),
             )
           : Option.none();
@@ -1083,7 +1119,7 @@ const make = Effect.gen(function* () {
         })
       : [];
     const checkRuns =
-      cursor !== undefined && "checks" in cursor
+      !forAgent || (cursor !== undefined && "checks" in cursor)
         ? detail.checks
         : detail.checks.filter(isOpenCheck);
     const result: Omit<ReadPullRequestResult, "host" | "repository" | "number" | "url"> = {
@@ -1104,9 +1140,11 @@ const make = Effect.gen(function* () {
       ...(wants("body") ? { body: detail.body } : {}),
       ...(wants("checks")
         ? {
-            checkRuns: checkRuns.map(({ description, ...check }) =>
-              description === null ? check : { ...check, description },
-            ),
+            checkRuns: forAgent
+              ? checkRuns.map(({ description, ...check }) =>
+                  description === null ? check : { ...check, description },
+                )
+              : checkRuns,
             ...(checkRuns.length === detail.checks.length
               ? {}
               : { passedAndSkippedRunsCursor: readCursors.encode({ checks: "all" }) }),
@@ -1154,7 +1192,7 @@ const make = Effect.gen(function* () {
           }
         : {}),
       ...(Option.isSome(diff)
-        ? { diff: yield* readDiff(ref, detail.headSha ?? null, diffCursor, diff.value) }
+        ? { diff: yield* readDiff(ref, detail.headSha ?? null, diffCursor, diff.value, forAgent) }
         : {}),
     };
     return result;
@@ -1456,43 +1494,91 @@ const make = Effect.gen(function* () {
         };
       }),
     ),
-    pull_request_read: McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const cursor =
-          input.cursor === undefined ? undefined : yield* readCursors.decode(input.cursor);
-        const { cwd, target, ref } = yield* locateForRead(input);
-        // A cursor continues the one section it came from, with that read's options.
-        const sections: ReadonlyArray<PullRequestReadSection> =
-          cursor === undefined
-            ? (input.include ?? [])
-            : "diff" in cursor
-              ? ["diff"]
-              : "artifacts" in cursor
-                ? ["artifacts"]
-                : "checks" in cursor
-                  ? ["checks"]
-                  : "fullComment" in cursor
-                    ? ["comments"]
-                    : [
-                        ...(cursor.threads === null ? [] : (["threads"] as const)),
-                        ...(cursor.comments === null ? [] : (["comments"] as const)),
-                      ];
-        const includeResolved =
-          cursor !== undefined && "includeResolved" in cursor
-            ? cursor.includeResolved
-            : input.includeResolved === true;
-        return {
-          ...identityOf(target),
-          ...(yield* readSections(
-            ref,
-            cwd,
-            sections,
-            includeResolved,
-            cursor,
-            cursor === undefined ? input.artifact : undefined,
-          )),
-        };
-      }).pipe(pullRequests.withSharedProjectReads),
+    pull_request_read: McpToolAccess.afterForwarding(
+      McpToolAccess.reads((input) =>
+        Effect.gen(function* () {
+          const cursor =
+            input.cursor === undefined ? undefined : yield* readCursors.decode(input.cursor);
+          const { cwd, target, ref } = yield* locateForRead(input);
+          // A cursor continues the one section it came from, with that read's options.
+          const sections: ReadonlyArray<PullRequestReadSection> =
+            cursor === undefined
+              ? (input.include ?? [])
+              : "diff" in cursor
+                ? ["diff"]
+                : "artifacts" in cursor
+                  ? ["artifacts"]
+                  : "checks" in cursor
+                    ? ["checks"]
+                    : "fullComment" in cursor
+                      ? ["comments"]
+                      : [
+                          ...(cursor.threads === null ? [] : (["threads"] as const)),
+                          ...(cursor.comments === null ? [] : (["comments"] as const)),
+                        ];
+          const includeResolved =
+            cursor !== undefined && "includeResolved" in cursor
+              ? cursor.includeResolved
+              : input.includeResolved === true;
+          return {
+            ...identityOf(target),
+            ...(yield* readSections(
+              ref,
+              cwd,
+              sections,
+              includeResolved,
+              cursor,
+              cursor === undefined ? input.artifact : undefined,
+            )),
+          };
+        }).pipe(pullRequests.withSharedProjectReads),
+      ),
+      (input, _environmentId, read) =>
+        Effect.gen(function* () {
+          const scope = yield* McpInvocationContext.McpInvocationContext;
+          if (scope.thread === undefined) return read;
+          const cursor =
+            input.cursor === undefined
+              ? undefined
+              : yield* readCursors.decode(input.cursor).pipe(Effect.orElseSucceed(() => undefined));
+          let next = read;
+          if (next.checkRuns !== undefined) {
+            const allChecks =
+              next.passedAndSkippedRunsCursor !== undefined ||
+              (cursor !== undefined && "checks" in cursor);
+            const filtered = allChecks
+              ? next.checkRuns
+              : next.checkRuns.filter((check) =>
+                  isOpenCheck({ ...check, description: check.description ?? null }),
+                );
+            const compactChecks = filtered.map(({ description, ...check }) =>
+              description === null || description === undefined ? check : { ...check, description },
+            );
+            next = {
+              ...next,
+              checkRuns: compactChecks,
+              ...(allChecks || filtered.length === next.checkRuns.length
+                ? {}
+                : { passedAndSkippedRunsCursor: readCursors.encode({ checks: "all" }) }),
+            };
+          }
+          if (next.diff?.patch !== undefined && next.diff.patch.length > INLINE_PATCH_MAX_CHARS) {
+            const diffCursor = cursor !== undefined && "diff" in cursor ? cursor.diff : undefined;
+            next = {
+              ...next,
+              diff: yield* saveLargeDiff({
+                repository: next.repository,
+                number: next.number,
+                headSha: next.headSha,
+                cursor: diffCursor,
+                patch: next.diff.patch,
+                truncated: next.diff.truncated,
+                nextCursor: next.diff.nextCursor,
+              }),
+            };
+          }
+          return next;
+        }),
     ),
     pull_request_list: McpToolAccess.reads((input) =>
       Effect.gen(function* () {
