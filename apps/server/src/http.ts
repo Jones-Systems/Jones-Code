@@ -920,7 +920,13 @@ export const layerAssetRoute = HttpRouter.add(
     ).pipe(
       Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
     );
-  }),
+  }).pipe(
+    // The signature is valid but the session no longer grants this read.
+    Effect.catchTags({
+      AssetGrantRevokedError: () =>
+        Effect.succeed(HttpServerResponse.text("Forbidden", { status: 403 })),
+    }),
+  ),
   SIGNED_URL_ROUTE_OPTIONS,
 );
 

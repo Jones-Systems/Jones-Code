@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
+import * as NodeHttpPlatform from "@effect/platform-node/NodeHttpPlatform";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind an isolated WebSocket negotiation fixture.
@@ -14,6 +15,7 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
+  AuthFilesystemReadScope,
   AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -90,6 +92,8 @@ import {
 } from "@t3tools/shared/keybindings";
 import { SqliteReaderAdmissionError } from "@t3tools/shared/jones/sqliteReaders/admissionFailure";
 import * as Deferred from "effect/Deferred";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -201,6 +205,10 @@ import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRe
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
+import { issueAssetUrl } from "./assets/AssetAccess.ts";
+import * as NativeAppIconResolver from "./assets/NativeAppIconResolver.ts";
+import { layerAssetRoute } from "./http.ts";
+import * as AssetSessionGrants from "./jones/assets/AssetSessionGrants.ts";
 import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as AuthSessions from "./persistence/AuthSessions.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
@@ -6567,6 +6575,105 @@ const layerLaunchThreadRpcTest = Layer.mergeAll(
   Layer.fresh(layerConfigSources),
   Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
   Layer.mock(ServerBrowser.ServerBrowser)({}),
+);
+
+// Share the real session store and signer between RPC clients and HTTP requests.
+it.effect("checks the issuing client's read grant on every file asset request", () =>
+  Effect.gen(function* () {
+    const shared = yield* Layer.build(
+      Layer.mergeAll(
+        NodeHttpPlatform.layer,
+        Layer.succeed(Clock.Clock, yield* Clock.Clock),
+        ThreadWorkspaceService.layer,
+        NativeAppIconResolver.layer,
+        AssetSigner.layer,
+        AssetSessionGrants.layer,
+        WorkspacePreviewRevisions.layer,
+        FetchHttpClient.layer,
+      ).pipe(
+        Layer.provideMerge(Layer.merge(layerUnusedConfigRpcServices, layerLaunchThreadRpcTest)),
+      ),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      layerAssetRoute.pipe(Layer.provideMerge(Layer.succeedContext(shared))),
+      { disableLogger: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const read = (relativeUrl: string) =>
+      Effect.promise(async () => {
+        const response = await handler(new Request(new URL(relativeUrl, "http://localhost")));
+        return { status: response.status, body: await response.text() };
+      });
+    yield* Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const sql = yield* SqlClient.SqlClient;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-file-grant-" });
+      const file = path.join(directory, "report.txt");
+      yield* fs.writeFileString(file, "attachment contents");
+      const resource = {
+        _tag: "media-file",
+        path: file,
+        threadId: ThreadId.make("asset-test"),
+        disposition: "attachment",
+      } as const;
+      const clientFor = (issued: SessionStore.IssuedSession) =>
+        Effect.gen(function* () {
+          const session = yield* sessions.verify(issued.token);
+          return yield* RpcTest.makeClient(pickWsRpcs([WS_METHODS.assetsCreateUrl])).pipe(
+            Effect.provide(
+              layerWsRpc(session, {}, browser, () => Effect.void, { secretReferences: true }).pipe(
+                Layer.merge(RpcAuthorization.layer(session.scopes)),
+              ),
+            ),
+          );
+        });
+      const reader = yield* sessions.issue({ scopes: [AuthFilesystemReadScope] });
+      const other = yield* sessions.issue();
+      const limited = yield* sessions.issue({ scopes: [AuthOrchestrationReadScope] });
+      const limitedClient = yield* clientFor(limited);
+      const error = yield* limitedClient[WS_METHODS.assetsCreateUrl]({ resource }).pipe(
+        Effect.flip,
+      );
+      assert.include(error, { requiredPermission: AuthFilesystemReadScope });
+      // A chat attachment still uses orchestration:read, even when it contains file bytes.
+      const { attachmentsDir } = yield* ServerConfigModule.ServerConfig;
+      const attachmentId = "asset-test-00000000-0000-4000-8000-000000000001-txt";
+      yield* fs.makeDirectory(attachmentsDir, { recursive: true });
+      yield* fs.writeFileString(path.join(attachmentsDir, attachmentId + ".txt"), "chat file");
+      const attachment = yield* limitedClient[WS_METHODS.assetsCreateUrl]({
+        resource: { _tag: "attachment", attachmentId },
+      });
+      assert.deepEqual(yield* read(attachment.relativeUrl), { status: 200, body: "chat file" });
+      yield* sessions.revoke(limited.sessionId);
+      assert.equal((yield* read(attachment.relativeUrl)).status, 403);
+      const mint = (session: SessionStore.IssuedSession) =>
+        Effect.gen(function* () {
+          const client = yield* clientFor(session);
+          return (yield* client[WS_METHODS.assetsCreateUrl]({ resource })).relativeUrl;
+        });
+      const readerUrl = yield* mint(reader);
+      const shortUrl = yield* mint(yield* sessions.issue({ ttl: Duration.minutes(1) }));
+      const otherUrl = yield* mint(other);
+      const legacyUrl = (yield* issueAssetUrl({ resource })).relativeUrl;
+      assert.deepEqual(yield* read(readerUrl), { status: 200, body: "attachment contents" });
+      // Model a narrowed grant without expiring or revoking the synthetic session.
+      yield* sql`UPDATE auth_sessions SET scopes='["orchestration:read"]' WHERE session_id=${reader.sessionId}`;
+      yield* sessions.verifyActive(reader.sessionId);
+      assert.equal((yield* read(readerUrl)).status, 403);
+      assert.equal((yield* read(shortUrl)).status, 200);
+      yield* TestClock.adjust("1 minute");
+      assert.equal((yield* read(shortUrl)).status, 403);
+      assert.equal((yield* read(otherUrl)).status, 200);
+      yield* sessions.revoke(other.sessionId);
+      assert.equal((yield* read(otherUrl)).status, 403);
+      assert.equal((yield* read(legacyUrl)).status, 200);
+      yield* TestClock.adjust("1 hour");
+      assert.equal((yield* read(legacyUrl)).status, 404);
+    }).pipe(Effect.provide(shared));
+  }).pipe(Effect.scoped),
 );
 
 const launchThreadRpcs = WsRpcGroup.omit(

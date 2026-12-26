@@ -5281,6 +5281,10 @@ export const layerWsRpc = (
           [WS_METHODS.assetsCreateUrl]:
             /* Request instrumentation already owns the span; keep this helper in that context. */
             Effect.fnUntraced(function* (input) {
+              const sessionGrant = {
+                sessionId: currentSessionId,
+                scope: RpcAuthorization.requiredScopeForAsset(input.resource),
+              };
               const path = yield* Path.Path;
               if (
                 input.resource._tag === "attachment" ||
@@ -5293,10 +5297,11 @@ export const layerWsRpc = (
                   path.isAbsolute(input.resource.path) &&
                   !isNetworkPath(input.resource.path))
               ) {
-                return yield* issueAssetUrl({ resource: input.resource });
+                return yield* issueAssetUrl({ resource: input.resource, sessionGrant });
               }
               if (input.resource._tag === "draft-workspace-file") {
                 return yield* issueAssetUrl({
+                  sessionGrant,
                   resource: input.resource,
                   workspaceRoot: input.resource.cwd,
                 });
@@ -5321,6 +5326,7 @@ export const layerWsRpc = (
                 // Clone projects precede their files; clients retry asset URLs after clone completion.
                 const clone = yield* projectCloneTracker.get(project.value.projectId);
                 return yield* issueAssetUrl({
+                  sessionGrant,
                   resource: input.resource,
                   ...(project.value.faviconPath
                     ? { projectFaviconPath: project.value.faviconPath }
@@ -5356,6 +5362,7 @@ export const layerWsRpc = (
                 });
               }
               return yield* issueAssetUrl({
+                sessionGrant,
                 resource: input.resource,
                 workspaceRoot: thread.thread.worktreePath ?? project.value.workspaceRoot,
               });

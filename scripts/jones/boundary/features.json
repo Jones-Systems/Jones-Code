@@ -5610,6 +5610,16 @@
         "apps/server/src/jones/codexFailover/CodexFailover.test.ts"
       ],
       "scope": "The repeated provider-start check reads only the thread, run, attempt and provider thread it compares, and the Codex failover owner lookup reads the thread row and its one task before any provider threads. Authority decisions and failover ownership rules are unchanged. Tests count statements and returned rows on short and long histories."
+    },
+    {
+      "id": "asset-url-session-binding",
+      "tests": [
+        "apps/server/src/assets/AssetAccess.test.ts",
+        "apps/server/src/ws.test.ts",
+        "apps/server/src/auth/RpcAuthorization.test.ts",
+        "apps/server/src/auth/SessionStore.test.ts"
+      ],
+      "scope": "Each signed asset URL issued over RPC binds its session and the existing read permission selected by RpcAuthorization. AssetAccess checks the signed grant before serving an asset. SessionStore checks the current permission on its admission chain, including renewals. The Jones service rejects unavailable sessions and replaced development credentials. HTTP returns 403 for lost grants. Legacy URLs retain their original expiry. The asset and WS integration suites reuse the real signer, session store and route."
     }
   ]
 }

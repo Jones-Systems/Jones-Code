@@ -8,7 +8,9 @@ import {
   AssetPreviewTypeValidationError,
   SOURCE_CONTROL_MEDIA_ASSET,
 } from "@t3tools/contracts/assets";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import {
+  AuthSessionId,
   CommandId,
   EventId,
   ProjectId,
@@ -26,6 +28,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -36,6 +40,10 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as AssetSigner from "./AssetSigner.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
+import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as AssetSessionGrants from "../jones/assets/AssetSessionGrants.ts";
 import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -149,6 +157,25 @@ const stubCodexAdapter = {
   openSession: () => Effect.die("No provider process needed for asset access tests"),
 } satisfies ProviderAdapter.ProviderAdapter["Service"];
 
+const devToken = "synthetic-dev-token";
+const layerSessionConfig = Layer.effect(
+  ServerConfig.ServerConfig,
+  Effect.map(ServerConfig.ServerConfig, (config) => ({
+    ...config,
+    mode: "web" as const,
+    devUrl: new URL("http://localhost:5733"),
+    devAuthToken: Redacted.make(devToken),
+  })),
+).pipe(Layer.provide(layerConfig));
+
+const layerSessions = SessionStore.layer.pipe(
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(ServerSecretStore.layer),
+  Layer.provide(ServerEnvironment.layerIdentity),
+  Layer.provide(layerSessionConfig),
+  Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
 const layerOrchestrator = Layer.effectDiscard(
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -210,6 +237,7 @@ const layerNoRepositoryIdentities = Layer.succeed(
 
 const layerTest = Layer.mergeAll(
   TestClock.layer(),
+  AssetSessionGrants.layer.pipe(Layer.provide(layerSessionConfig)),
   NodeHttpPlatform.layer,
   gitHubMediaDriver(() => new Response(null, { status: 404 })),
   layerNoRepositoryIdentities,
@@ -226,7 +254,9 @@ const layerTest = Layer.mergeAll(
   WorkspacePreviewRevisions.layer,
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
-it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) => {
+const layerAssetTests = Layer.merge(layerOrchestrator, layerSessions);
+
+it.layer(layerAssetTests, { excludeTestServices: true })("AssetAccess", (it) => {
   describe("readMcpAppHtml", () => {
     it.effect("rejects snapshots one byte past the limit and much larger files", () =>
       Effect.gen(function* () {
@@ -2114,4 +2144,80 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  describe("URLs bound to the client session that minted them", () => {
+    const urlParts = (relativeUrl: string) => {
+      const suffix = relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separator = suffix.indexOf("/");
+      return { token: suffix.slice(0, separator), name: suffix.slice(separator + 1) };
+    };
+    const writeScreenshot = Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-session-asset-" });
+      const filePath = path.join(directory, "screenshot.png");
+      yield* fs.writeFile(filePath, screenshotPng);
+      return { _tag: "media-file" as const, threadId: ThreadId.make("thread-1"), path: filePath };
+    });
+
+    it.effect("rejects an expired URL and a URL with its signed grant removed", () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const session = yield* sessions.issue();
+        const sessionGrant = {
+          sessionId: session.sessionId,
+          scope: AuthFilesystemReadScope,
+        } as const;
+        const { relativeUrl } = yield* issueAssetUrl({
+          resource: yield* writeScreenshot,
+          sessionGrant,
+        });
+        const { token, name } = urlParts(relativeUrl);
+        expect(yield* resolveAsset(token, name)).toMatchObject({ kind: "file" });
+
+        // The session is signed with the other claims, so removing it breaks the signature.
+        const [payload, signature] = token.split(".");
+        const { sessionGrant: boundSession, ...unbound } = JSON.parse(
+          base64UrlDecodeUtf8(payload!),
+        );
+        expect(boundSession).toEqual(sessionGrant);
+        const stripped = `${base64UrlEncode(JSON.stringify(unbound))}.${signature}`;
+        expect(yield* resolveAsset(stripped, name)).toBeNull();
+
+        yield* TestClock.adjust("1 hour");
+        expect(yield* resolveAsset(token, name)).toBeNull();
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
+    );
+
+    it.effect("refuses a replaced dev credential, a missing session and an unreadable record", () =>
+      Effect.gen(function* () {
+        const sessions = yield* SessionStore.SessionStore;
+        const { sessionId } = yield* sessions.verify(devToken);
+        const grant = { sessionId, scope: AuthFilesystemReadScope } as const;
+        const grants = yield* AssetSessionGrants.AssetSessionGrants;
+        yield* grants.requireLive(grant);
+        const rotated = yield* Effect.flatMap(AssetSessionGrants.AssetSessionGrants, (service) =>
+          service.requireLive(grant),
+        ).pipe(
+          Effect.provide(Layer.fresh(AssetSessionGrants.layer.pipe(Layer.provide(layerConfig)))),
+          Effect.flip,
+        );
+        expect(rotated).toBeInstanceOf(AssetSessionGrants.AssetGrantRevokedError);
+        const missing = { ...grant, sessionId: AuthSessionId.make("never-issued") };
+        expect(yield* grants.requireLive(missing).pipe(Effect.flip)).toBeInstanceOf(
+          AssetSessionGrants.AssetGrantRevokedError,
+        );
+        // A record that fails decoding must never be treated as an unbound URL.
+        const broken = yield* sessions.issue();
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE auth_sessions SET scopes='["unknown"]' WHERE session_id=${broken.sessionId}`;
+        expect(yield* sessions.verifyActive(broken.sessionId).pipe(Effect.flip)).toBeInstanceOf(
+          SessionStore.SessionCredentialVerificationError,
+        );
+        expect(
+          yield* grants.requireLive({ ...grant, sessionId: broken.sessionId }).pipe(Effect.flip),
+        ).toBeInstanceOf(AssetSessionGrants.AssetGrantRevokedError);
+      }).pipe(Effect.provide(layerTest)),
+    );
+  });
 });

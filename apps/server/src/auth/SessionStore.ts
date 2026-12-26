@@ -483,6 +483,8 @@ export class SessionStore extends Context.Service<
     readonly watchInvalidation: (
       sessionId: AuthSessionId,
       proofKeyThumbprint?: string,
+      /** A signed asset still needs this grant on the current session rows. */
+      requiredScope?: AuthEnvironmentScope,
     ) => Effect.Effect<
       {
         readonly admit: Effect.Effect<boolean, SessionCredentialVerificationError>;
@@ -1367,6 +1369,7 @@ export const make = Effect.gen(function* () {
   const watchInvalidation = Effect.fn("SessionStore.watchInvalidation")(function* (
     sessionId: AuthSessionId,
     proofKeyThumbprint?: string,
+    requiredScope?: AuthEnvironmentScope,
   ) {
     // Subscribe before reading: revocation can race with the WebSocket upgrade.
     const subscription = yield* PubSub.subscribe(changesPubSub);
@@ -1407,7 +1410,15 @@ export const make = Effect.gen(function* () {
     const check = Effect.gen(function* () {
       while (true) {
         const rows = yield* Effect.forEach(chain, readRow);
-        if (rows.some((row) => Option.isNone(row) || row.value.revokedAt !== null)) return false;
+        if (
+          rows.some(
+            (row) =>
+              Option.isNone(row) ||
+              row.value.revokedAt !== null ||
+              (requiredScope !== undefined && !row.value.scopes.includes(requiredScope)),
+          )
+        )
+          return false;
         // A removal published while a reader was in flight may postdate its snapshot.
         // Resolve it here, before the socket can dispatch, on the same committed reader path.
         const queued = yield* PubSub.takeUpTo(subscription, Number.POSITIVE_INFINITY);

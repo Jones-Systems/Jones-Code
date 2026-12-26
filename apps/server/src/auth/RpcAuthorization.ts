@@ -1,4 +1,4 @@
-import { AssetCreateUrlInput } from "@t3tools/contracts/assets";
+import { AssetCreateUrlInput, type AssetResource } from "@t3tools/contracts/assets";
 import {
   authScopeRequiredResponse,
   AuthAccessReadScope,
@@ -372,6 +372,15 @@ const sendsProviderSignOutPrompt = (method: string, payload: unknown): boolean =
   }
 };
 
+// Sign the same permission into the URL that authorizes its creation.
+export const requiredScopeForAsset = (resource: AssetResource) =>
+  resource._tag === "workspace-file" ||
+  resource._tag === "media-file" ||
+  resource._tag === "draft-workspace-file" ||
+  (resource._tag === "native-app-icon" && resource.app._tag === "app-path")
+    ? AuthFilesystemReadScope
+    : AuthOrchestrationReadScope;
+
 const requiredScopesForRpcCall = (
   method: string,
   payload: unknown,
@@ -381,14 +390,7 @@ const requiredScopesForRpcCall = (
   }
   if (method === WS_METHODS.assetsCreateUrl) {
     const { resource } = decodeAssetCreateUrlInput(payload);
-    return [
-      resource._tag === "workspace-file" ||
-      resource._tag === "media-file" ||
-      resource._tag === "draft-workspace-file" ||
-      (resource._tag === "native-app-icon" && resource.app._tag === "app-path")
-        ? AuthFilesystemReadScope
-        : AuthOrchestrationReadScope,
-    ];
+    return [requiredScopeForAsset(resource)];
   }
   if (method === WS_METHODS.serverUpdateSettings) return requiredScopesForSettingsUpdate(payload);
   if (method === WS_METHODS.serverUpdateAccountRoutingPolicy) {

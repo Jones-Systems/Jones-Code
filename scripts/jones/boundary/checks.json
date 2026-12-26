@@ -8556,6 +8556,19 @@
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-asset-url-session-binding",
+      "tests": [
+        "apps/server/src/assets/AssetAccess.test.ts",
+        "apps/server/src/ws.test.ts",
+        "apps/server/src/auth/RpcAuthorization.test.ts",
+        "apps/server/src/auth/SessionStore.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/assets/AssetAccess.test.ts apps/server/src/ws.test.ts apps/server/src/auth/RpcAuthorization.test.ts apps/server/src/auth/SessionStore.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }
