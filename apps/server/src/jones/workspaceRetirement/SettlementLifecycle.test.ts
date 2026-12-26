@@ -2,7 +2,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
@@ -15,6 +19,7 @@ import {
 } from "../workspaceLifecycle/ManagedConsumer.testkit.ts";
 import { command } from "./Conformance.testkit.ts";
 import { ClaimAbsence } from "./ClaimReconciliation.ts";
+import * as RetirementOutcome from "./Outcome.ts";
 import { Receipts, layer } from "./Receipts.ts";
 import * as Recovery from "./SettlementRecovery.ts";
 import { TargetObservation } from "./TargetPresence.ts";
@@ -368,6 +373,96 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+describe("retirement outcome lookup", () => {
+  const outcome = {
+    state: "retired",
+    reasonCodes: [],
+    receiptId: "retirement-receipt",
+    fingerprint: null,
+    paths: ["/synthetic/work"],
+    details: [],
+    outputObligations: [],
+  } satisfies WorkspaceRetirementOutcome;
+
+  const insertOutcome = (eventId: string, retirement: WorkspaceRetirementOutcome) =>
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql`
+      INSERT INTO jones_workspace_retirement_intents (event_id, thread_id, worktree, settled_at, outcome_json)
+      VALUES (${eventId}, ${threadId}, '/synthetic/work', '2026-01-01T00:00:00.000Z', ${JSON.stringify(retirement)})
+    `,
+    );
+
+  it.effect("reads the committed outcome while a writer holds an uncommitted outcome", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const lookup = yield* RetirementOutcome.lookup;
+      yield* insertOutcome("committed", outcome);
+      const next = { ...outcome, state: "held", reasonCodes: ["observation_failed"] } as const;
+      const held = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const writer = yield* Effect.forkChild(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* insertOutcome("uncommitted", next);
+            yield* Deferred.succeed(held, undefined);
+            yield* Deferred.await(release);
+          }),
+        ),
+        { startImmediately: true },
+      );
+      yield* Effect.gen(function* () {
+        yield* Deferred.await(held);
+        const reader = yield* Effect.forkChild(lookup(threadId), { startImmediately: true });
+        // The fixture's single WAL reader finishes its earlier reads before this fence.
+        yield* sql`SELECT 1`.pipe(NodeSqliteClient.readOnly);
+        yield* Effect.yieldNow;
+        expect(reader.pollUnsafe(), "lookup is still waiting for the held writer").toBeDefined();
+        expect(yield* Fiber.join(reader)).toEqual({
+          retirementObservation: "recorded",
+          retirement: outcome,
+        });
+      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)));
+      yield* Fiber.join(writer);
+      expect(yield* lookup(threadId)).toEqual({
+        retirementObservation: "recorded",
+        retirement: next,
+      });
+    }).pipe(Effect.provide(layerReaderDatabase)),
+  );
+
+  it.effect("reads its own uncommitted outcome inside a write transaction", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const lookup = yield* RetirementOutcome.lookup;
+      expect(yield* lookup(threadId)).toEqual({ retirementObservation: "none" });
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* insertOutcome("uncommitted", outcome);
+          expect(yield* lookup(threadId)).toEqual({
+            retirementObservation: "recorded",
+            retirement: outcome,
+          });
+        }),
+      );
+    }).pipe(Effect.provide(layerReaderDatabase)),
+  );
+
+  it.effect("reports an unavailable outcome without a SQL client", () =>
+    Effect.gen(function* () {
+      const lookup = yield* RetirementOutcome.lookup;
+      expect(yield* lookup(threadId)).toEqual({ retirementObservation: "unavailable" });
+    }),
+  );
+
+  it.effect("reports an unavailable outcome when the query fails", () =>
+    Effect.gen(function* () {
+      const lookup = yield* RetirementOutcome.lookup;
+      expect(yield* lookup(threadId)).toEqual({ retirementObservation: "unavailable" });
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+});
 
 describe("checkout lookups", () => {
   const probe = () => ({
