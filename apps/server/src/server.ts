@@ -924,7 +924,6 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
-  layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, ThreadCommandExecutor.layer)),
@@ -1719,6 +1718,8 @@ export const layerApplication = Layer.unwrap(
       Layer.tap(() => Deferred.succeed(routesReady, undefined).pipe(Effect.orDie)),
     );
     const layerServerApplication = Layer.mergeAll(
+      // Settlement needs the guard service provided by AttentionRegistration above the core.
+      layerThreadSettlementWorker,
       // Discard unused forks before runtime shutdown closes the provider connections.
       layerBackgroundCompactionWorker,
       layerRoutes,

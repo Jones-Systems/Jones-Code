@@ -16,6 +16,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { GuardHoldService } from "../../destructiveGuardHold/GuardHoldService.ts";
+import { DestructiveGuardHoldId } from "@t3tools/contracts/jones/destructiveGuardHold";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type {
@@ -964,9 +966,15 @@ it.effect(
             ...(run.ordinal === 1 ? { model: "native-model" } : {}),
           })),
         };
+        const pending = ["one", "two", "three", "four"].map((id) =>
+          DestructiveGuardHoldId.make(id),
+        );
         const dependencies = Layer.mergeAll(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           ServerSettings.layerTest(),
+          Layer.mock(GuardHoldService)({
+            pendingIds: (id) => Effect.succeed(id === threadId ? pending : []),
+          }),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             recoveredQuestionPending: () => Effect.succeed(false),
             getThreadRecords: (source, _fields, filter) =>
@@ -1036,6 +1044,9 @@ it.effect(
           assert.equal(detail.thread.threadId, threadId);
           assert.equal(listed.threads[0]?.title, "Serializer fixture");
           assert.equal(detail.thread.title, "Serializer fixture");
+          assert.equal(detail.thread.pendingRequestCount, 0);
+          assert.equal(detail.thread.pendingGuardHoldCount, 4);
+          assert.deepStrictEqual(detail.thread.pendingGuardHoldIds, pending);
           assert.deepEqual(
             detail.recentRuns.map(({ model, executedModel }) => [model, executedModel]),
             [

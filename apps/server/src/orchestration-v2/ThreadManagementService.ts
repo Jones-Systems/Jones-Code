@@ -17,6 +17,7 @@ import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts"
 import { markDispatchStage } from "../jones/scheduledTasks/dispatchTimeout.ts";
 import type { RecordedServerCommand as OrchestrationV2ServerCommand } from "./RecordedTypes.ts";
 import * as SelfSettlementCaller from "../jones/mcp/SelfSettlementCaller.ts";
+import { agentSettlement } from "../jones/destructiveGuardHold/store.ts";
 import type { SendIngressPorts } from "../jones/remoteDelegation/SendIngress.ts";
 import * as SendPreparation from "../jones/remoteDelegation/SendPreparation.ts";
 import type { ObservationPorts } from "../jones/remoteDelegation/ObservationHooks.ts";
@@ -692,6 +693,7 @@ export interface ThreadManagementServiceShape
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly byOwnAgent: boolean;
+    readonly ownerSelected?: true;
     readonly selfSettlementCaller?: SelfSettlementCaller.CapturedCaller;
   }) => Effect.Effect<
     | { readonly sequence: number }
@@ -2311,6 +2313,7 @@ const make = Effect.gen(function* () {
       type: `thread.${input.action}`,
       commandId: input.commandId,
       threadId: input.threadId,
+      ...(input.action === "settle" && !input.ownerSelected ? { [agentSettlement]: true } : {}),
     });
     return { sequence: result.sequence };
   });

@@ -104,6 +104,7 @@ import {
   type ExpectedCheckout,
 } from "../jones/workspaceRecreation/BindingCommit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
+import * as GuardHolds from "../jones/destructiveGuardHold/store.ts";
 import { makeCancellationStore } from "../jones/mcp/userResponseRequest/CancellationStore.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
@@ -2691,6 +2692,18 @@ const layerBase: Layer.Layer<
                   })).turnItems.some(WorkspaceInterrupt.isStopRequest)))
             );
           });
+          if (
+            (input.automaticSettlement === true ||
+              input.selfSettlementRevalidate !== undefined ||
+              (ordinaryCommand?.type === "thread.settle" &&
+                GuardHolds.agentSettlement in ordinaryCommand)) &&
+            (yield* GuardHolds.blocksSettlement(tables, input.threadId))
+          )
+            return yield* new EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: input.events.length,
+              cause: "The thread is waiting for a destructive approval.",
+            });
           const prDecision =
             input.automaticSettlement === true && input.commandType === "thread.auto-settle"
               ? input.pullRequestSettlement

@@ -95,6 +95,11 @@ offer. Registration only stores tool definitions; no tool handler runs.
 The manifest holds tool names, digests and predicate names only. It holds no
 credential, private data or user state.
 
+Regenerated on 2026-12-26 EST in write mode while merging `main` at
+`6eb91bb752` into `64baee449a`. All 195 entries from `main` are unchanged.
+The two thread-only tools `t3_list_destructive_batch_approvals` and
+`t3_cancel_destructive_batch_approval` bring the total to 197.
+
 ## Verification
 
 `vp test run apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts`
