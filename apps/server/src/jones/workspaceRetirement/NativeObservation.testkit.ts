@@ -4,7 +4,8 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
-import { nativeProcessIO } from "./ConsumerProbe.ts";
+import { completeConsumers } from "./Conformance.testkit.ts";
+import { consumerDecision, nativeProcessIO, type Probe } from "./ConsumerProbe.ts";
 import { nativeProcesses } from "./NativeObservations.ts";
 import { policyIO } from "./LinuxInfrastructureEvidence.testkit.ts";
 import { git } from "./Filesystem.ts";
@@ -62,7 +63,13 @@ export const nativeObservationCases: Record<string, () => Promise<void>> = {
     fixture(async ({ base }) => {
       const path = NodePath.join(base, "cmdline");
       const splitCharacter = "x".repeat(16 * 1024 - 1) + "🚀\0tail";
-      for (const text of ["", "tool\0--root=/fixture/é\0", splitCharacter]) {
+      for (const text of [
+        "",
+        "x",
+        "tool\0--root=/fixture/é\0",
+        "x".repeat(16 * 1024),
+        splitCharacter,
+      ]) {
         await NodeFSP.writeFile(path, text);
         const size = Buffer.byteLength(text);
         NodeAssert.equal(await nativeProcessIO.read(path, 1024 * 1024), text);
@@ -519,6 +526,35 @@ export const nativeObservationCases: Record<string, () => Promise<void>> = {
         NodeAssert.equal(incomplete.limits[0], "native_service_projection_malformed");
       }
     },
+  "Linux service batches reject truncated final properties and evict failed captures": async () => {
+    const prefix =
+      "Id=other.service\nLoadState=loaded\nWorkingDirectory=\nRootDirectory=\nExecStart=\nFragmentPath=\n\n" +
+      "Id=running.service\nLoadState=loaded\nWorkingDirectory=\nRootDirectory=\nExecStart=\nFragmentPath=";
+    const valid = `${prefix}${serviceTarget}/running.service\n`;
+    const now = 1234;
+    const decide = (services: Probe) =>
+      consumerDecision(serviceTarget, { ...completeConsumers(now), services }, now);
+    for (const malformed of [prefix, prefix + "/fixture/chec", valid + "\n"]) {
+      let output = malformed;
+      const io: ServiceIO = {
+        now: () => now,
+        uid: () => 501,
+        command: async (_file, args) =>
+          args.includes("list-units") ? "other.service loaded\nrunning.service loaded\n" : output,
+      };
+      const cached = cachedNativeServices("linux", io);
+      const fresh = await nativeServices(serviceTarget, "linux", io, "/fixture/admin");
+      for (const probe of [fresh, await cached(serviceTarget)]) {
+        NodeAssert.notEqual(probe.status, "complete");
+        NodeAssert.equal(probe.limits[0], "native_service_projection_malformed");
+        NodeAssert.deepEqual(decide(probe).unknown, ["consumer_evidence_unavailable"]);
+      }
+      output = valid;
+      const recovered = await cached(serviceTarget);
+      NodeAssert.equal(recovered.status, "complete");
+      NodeAssert.deepEqual(decide(recovered).holds, ["active_consumer"]);
+    }
+  },
   "service projection is captured once across targets and expires": async () => {
     let clock = 1_000_000,
       calls = 0,

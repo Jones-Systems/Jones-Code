@@ -172,7 +172,8 @@ async function captureServices(
           "--",
           ...batch.map(({ unit }) => unit),
         ]);
-        const blocks = output.replace(/\n$/, "").split("\n\n");
+        if (!output.endsWith("\n")) throw new Error("native_service_projection_malformed");
+        const blocks = output.slice(0, -1).split("\n\n");
         for (const [index, { unit, loadState }] of batch.entries()) {
           const projection = blocks[index];
           if (projection === undefined) throw new Error("native_service_projection_malformed");
