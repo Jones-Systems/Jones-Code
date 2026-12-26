@@ -20,7 +20,7 @@ import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
-import { getProviderUpdateRunOutcome } from "~/components/ProviderUpdateLaunchNotification.logic";
+import { getJonesProviderUpdateRunOutcome } from "./providerRunOutcomes";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import {
   providerUpdatePresentationAttempt,
@@ -53,7 +53,7 @@ interface LatchedSuccess {
 
 function hasRestartInstructions(attempt: ProviderUpdateAttempt) {
   return attempt.runs.some((run) => {
-    const outcome = getProviderUpdateRunOutcome(run);
+    const outcome = getJonesProviderUpdateRunOutcome(run);
     return outcome.status === "updated" && outcome.message !== null;
   });
 }
@@ -223,7 +223,7 @@ export function ProviderUpdateEnvironmentRows({
               <ul className="space-y-1 text-xs">
                 {targets.map((target) => {
                   const run = attempt?.runs.find((entry) => entry.instanceId === target.instanceId);
-                  const outcome = run ? getProviderUpdateRunOutcome(run) : null;
+                  const outcome = run ? getJonesProviderUpdateRunOutcome(run) : null;
                   const issue = groupIssues.find(
                     (entry) => entry.provider.instanceId === target.instanceId,
                   );

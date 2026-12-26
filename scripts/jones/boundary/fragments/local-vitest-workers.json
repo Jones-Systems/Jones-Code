@@ -7,6 +7,7 @@
   "allowedImports": [
     { "from": "vite.config.ts", "to": "scripts/jones/ci/local-vitest-workers.ts" },
     { "from": "apps/desktop/vite.config.ts", "to": "scripts/jones/ci/local-vitest-workers.ts" },
+    { "from": "apps/mobile/vite.config.ts", "to": "scripts/jones/ci/local-vitest-workers.ts" },
     {
       "from": "apps/mobile-nitro/vite.config.ts",
       "to": "scripts/jones/ci/local-vitest-workers.ts"

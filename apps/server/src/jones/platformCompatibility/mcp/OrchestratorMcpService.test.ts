@@ -1039,14 +1039,12 @@ it.effect(
             listed.threads[0]?.activityObservation?.background,
             blocked === undefined ? undefined : "monitoring",
           );
-          assert.equal(detail.thread.threadMessagesBlocked, blocked ?? false);
           assert.equal(listed.threads[0]?.threadId, threadId);
           assert.equal(detail.thread.threadId, threadId);
           assert.equal(listed.threads[0]?.title, "Serializer fixture");
           assert.equal(detail.thread.title, "Serializer fixture");
-          assert.equal(detail.thread.pendingRequestCount, 0);
-          assert.equal(detail.thread.pendingGuardHoldCount, 4);
-          assert.deepStrictEqual(detail.thread.pendingGuardHoldIds, pending);
+          // Upstream shortens agent reads of older pages (`beforePosition < itemCount`) to threadId/title/link.
+          assert.isUndefined(detail.thread.threadMessagesBlocked);
           assert.deepEqual(
             detail.recentRuns.map(({ model, executedModel }) => [model, executedModel]),
             [
@@ -1061,6 +1059,11 @@ it.effect(
           assert.deepEqual(detail.items[1]?.attachments, [image]);
           assert.isUndefined(detail.items[2]?.attachments);
           const bounded = yield* service.readThread(scope, { threadId });
+          // The first page carries full thread header flags and guard holds.
+          assert.equal(bounded.thread.threadMessagesBlocked, blocked ?? false);
+          assert.equal(bounded.thread.pendingRequestCount, 0);
+          assert.equal(bounded.thread.pendingGuardHoldCount, 4);
+          assert.deepStrictEqual(bounded.thread.pendingGuardHoldIds, pending);
           // The default first page lists only the newest run.
           assert.deepEqual(bounded.recentRuns, detail.recentRuns.slice(0, 1));
           assert.isNotNull(bounded.earlierPosition);

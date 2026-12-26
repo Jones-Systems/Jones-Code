@@ -73,6 +73,7 @@ export type EnvironmentSubscriptionRpcTag =
   | "messageOrigins.subscribe"
   | "threadChecklist.subscribe"
   | "sidebarProfiles.subscribe"
+  | "workstreamsPersonal.subscribe"
   | typeof WS_METHODS.providerAuthSubscribe
   | typeof WS_METHODS.providerInstallSubscribe
   | typeof ORCHESTRATION_V2_WS_METHODS.subscribeShell
@@ -244,6 +245,14 @@ const authorizeRequest = Effect.fn("EnvironmentRpc.authorize")(function* (
   yield* guard.authorize(supervisor.target.environmentId, method, input);
 });
 
+// Indexing this with a generic tag gives one method. Casting `session.client[tag]` instead makes the
+// type-aware lint rules resolve the union of every unary method, which takes seconds.
+type UnaryRpcMethods = {
+  readonly [TTag in EnvironmentUnaryRpcTag]: (
+    input: EnvironmentRpcInput<TTag>,
+  ) => Effect.Effect<EnvironmentRpcSuccess<TTag>, EnvironmentRpcFailure<TTag>>;
+};
+
 export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes: routineSpan })(
   function* <TTag extends EnvironmentUnaryRpcTag, E = never, R = never>(
     session: RpcSession,
@@ -279,9 +288,8 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
     yield* authorizeRequest(tag, input);
     yield* requireCurrentSession;
     const observer = yield* EnvironmentRpcRequestObserver;
-    const method = session.client[tag] as (
-      input: EnvironmentRpcInput<TTag>,
-    ) => Effect.Effect<EnvironmentRpcSuccess<TTag>, EnvironmentRpcFailure<TTag>>;
+    const methods: UnaryRpcMethods = session.client;
+    const method = methods[tag];
     const completeObservation = yield* observer.observe({
       environmentId: supervisor.target.environmentId,
       environmentLabel: supervisor.target.label,
@@ -774,7 +782,26 @@ export const refreshVcsBranch = Effect.fn("EnvironmentRpc.refreshVcsBranch")(fun
   // Older hosts retain their existing status stream without adding per-row wake scans.
 });
 
-export const request = <
+export function request<TTag extends Exclude<EnvironmentUnaryRpcTag, ClientGuardedRpcTag>>(
+  tag: TTag,
+  input: EnvironmentRpcInput<TTag>,
+): Effect.Effect<
+  EnvironmentRpcSuccess<TTag>,
+  EnvironmentRpcFailure<TTag> | EnvironmentRpcUnavailableError | EnvironmentAuthorizationError,
+  EnvironmentSupervisor.EnvironmentSupervisor
+>;
+export function request<TTag extends Exclude<EnvironmentUnaryRpcTag, ClientGuardedRpcTag>, E, R>(
+  tag: TTag,
+  input: EnvironmentRpcInput<TTag>,
+  options: {
+    readonly validateSession: (session: RpcSession) => Effect.Effect<void, E, R>;
+  },
+): Effect.Effect<
+  EnvironmentRpcSuccess<TTag>,
+  EnvironmentRpcFailure<TTag> | EnvironmentRpcUnavailableError | EnvironmentAuthorizationError | E,
+  EnvironmentSupervisor.EnvironmentSupervisor | R
+>;
+export function request<
   TTag extends Exclude<EnvironmentUnaryRpcTag, ClientGuardedRpcTag>,
   E = never,
   R = never,
@@ -784,7 +811,9 @@ export const request = <
   options?: {
     readonly validateSession: (session: RpcSession) => Effect.Effect<void, E, R>;
   },
-) => requestGuarded(tag, input, options);
+) {
+  return requestGuarded(tag, input, options);
+}
 
 export const runStream = <
   TTag extends Exclude<EnvironmentStreamCommandRpcTag, ClientGuardedRpcTag>,

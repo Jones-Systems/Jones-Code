@@ -69,8 +69,8 @@ export function queueEntry(
 // Jones content guard stays local while threadAccess follows the upstream read API.
 const readMessageWritableThread = Effect.fn("mcp.readMessageWritableThread")(function* <
   K extends ProjectionRecordField = never,
->(threadId?: ThreadId, fields: ReadonlyArray<K> = []) {
-  const context = yield* readThread(threadId, fields);
+>(threadId?: ThreadId, fields: ReadonlyArray<K> = [], filter?: Parameters<typeof readThread>[2]) {
+  const context = yield* readThread(threadId, fields, filter);
   if (
     (context.scope.client?.linked === true ||
       (context.caller !== undefined && context.caller.id !== context.projection.thread.id)) &&
@@ -165,9 +165,10 @@ const readQuestion = Effect.fn("mcp.readQuestion")(function* (
   },
   writable = false,
 ) {
+  const filter = { turnItemRequestIds: [input.requestId] } as const;
   const context = yield* writable
-    ? readMessageWritableThread(input.threadId, ["runtimeRequests", "turnItems"])
-    : readThread(input.threadId, ["runtimeRequests", "turnItems"]);
+    ? readMessageWritableThread(input.threadId, ["runtimeRequests", "turnItems"], filter)
+    : readThread(input.threadId, ["runtimeRequests", "turnItems"], filter);
   const request = context.projection.runtimeRequests.find(
     (request) => request.id === input.requestId && request.kind === "user_input",
   );
@@ -420,7 +421,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
         if (input.action === "list") {
-          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"]);
+          const { projection } = yield* readThread(input.threadId, ["runtimeRequests"], {
+            runtimeRequestStatuses: ["pending"],
+          });
           return {
             requestIds: projection.runtimeRequests
               .filter((request) => request.kind === "user_input" && request.status === "pending")

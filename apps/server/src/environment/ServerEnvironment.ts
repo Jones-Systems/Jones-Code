@@ -327,6 +327,7 @@ export const make = Effect.gen(function* () {
       settledWorktreeRetirement: true,
       checkoutRecreation: true,
       worktreesDirectory: true,
+      // Jones: keep early worktree creation behind Jones admission and custody until qualified.
       ...(hostPlatform === "darwin" ? { fastWorktreeCheckout: true } : {}),
       threadAutoSettlementScope: true,
       threadRestartContinuation: true,
@@ -371,6 +372,7 @@ export const make = Effect.gen(function* () {
       projectOrganization: true,
       ignoredFileListing: true,
       ignoredFileSearch: true,
+      base64FileTransfer: true,
       windowsDrivePaths,
       triage: true,
       oneTimeSchedules: true,
@@ -409,6 +411,7 @@ export const make = Effect.gen(function* () {
       mcpHostedApproval: true,
       shellThreadFamilies: true,
       shellOlderSettled: true,
+      wrappedHistory: true,
       htmlPreviewTheme: true,
       agentFeedback: true,
       cloudMintKeyManifests: true,

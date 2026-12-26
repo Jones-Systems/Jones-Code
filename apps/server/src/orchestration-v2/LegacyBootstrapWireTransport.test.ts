@@ -25,6 +25,7 @@ import * as WsServerBrowser from "../preview/ServerBrowser.ts";
 import * as OrchestrationHttpApi from "./http.ts";
 import * as EnvironmentAuth from "../auth/http.ts";
 import * as WebSocketRpc from "../ws.ts";
+import * as WsWrappedService from "../wrapped/WrappedService.ts";
 import { WorkstreamFleetWorker } from "../jones/workstreams/personal/fleetWorker.ts";
 import * as WsGuestShareService from "../guest/GuestShareService.ts";
 import * as ShellMaterialization from "../jones/orchestration/shellMaterialization.ts";
@@ -799,6 +800,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.succeed(HostProcess.Environment, {}),
     Layer.succeed(HostProcess.Platform, "linux"),
     Layer.mock(McpProviderSessions.McpProviderSessions)({}),
+    Layer.mock(WsWrappedService.WrappedService)({}),
   );
   const dependencies = Layer.mergeAll(auth, deniedRpcOwners).pipe(
     Layer.provideMerge(config),
@@ -1843,6 +1845,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.succeed(HostProcess.Environment, {}),
           Layer.succeed(HostProcess.Platform, "linux"),
           Layer.mock(McpProviderSessions.McpProviderSessions)({}),
+          Layer.mock(WsWrappedService.WrappedService)({}),
         );
 
         const baseDependencies = Layer.mergeAll(auth, rpcOwners, receivingOwners).pipe(

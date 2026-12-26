@@ -491,31 +491,47 @@ it.effect.each([
 it.effect.each([
   {
     name: "gained items before the answer",
-    change: (entries: ReadonlyArray<Entry>) => [
-      ...entries.slice(0, 10),
-      ...work(3, { runId: laterRunId }),
-      ...entries.slice(10),
-    ],
-    forward: true,
+    change: (timelineReads: number, entries: ReadonlyArray<Entry>) =>
+      timelineReads === 1
+        ? [...entries.slice(0, 10), ...work(3, { runId: laterRunId }), ...entries.slice(10)]
+        : undefined,
+    restarts: 2,
+    forward: false,
   },
   {
     name: "lost its newest items",
-    change: (entries: ReadonlyArray<Entry>) => entries.slice(0, 152),
-    forward: true,
+    change: (timelineReads: number, entries: ReadonlyArray<Entry>) =>
+      timelineReads === 1 ? entries.slice(0, 152) : undefined,
+    restarts: 2,
+    forward: false,
   },
   {
     name: "gained newer items",
-    change: (entries: ReadonlyArray<Entry>) => [...entries, ...work(40, { runId: laterRunId })],
+    change: (timelineReads: number, entries: ReadonlyArray<Entry>) =>
+      timelineReads === 1 ? [...entries, ...work(40, { runId: laterRunId })] : undefined,
+    restarts: 1,
     forward: false,
   },
-])("keeps the right answer when the thread $name between reads", ({ change, forward }) =>
+  {
+    name: "keeps shifting before the answer",
+    change: (timelineReads: number, entries: ReadonlyArray<Entry>) =>
+      timelineReads === 1 || timelineReads === 3
+        ? [...entries.slice(0, 10), ...work(3, { runId: laterRunId }), ...entries.slice(10)]
+        : undefined,
+    restarts: 2,
+    forward: true,
+  },
+])("keeps the right answer when the thread $name between reads", ({ change, restarts, forward }) =>
   Effect.gen(function* () {
     // The answer is the first item past the newest page.
     const served = servedThread({
       entries: [...work(150), own("The answer."), ...work(100, { runId: laterRunId })],
-      change: (timelineReads, entries) => (timelineReads === 1 ? change(entries) : undefined),
+      change,
     });
     expect(yield* lastReply(served.read, threadId, runId, false, true)).toBe("The answer.");
+    expect(
+      served.reads.filter((read) => read.beforePosition === Number.MAX_SAFE_INTEGER),
+    ).toHaveLength(restarts);
     expect(served.reads.some((read) => read.afterPosition !== undefined)).toBe(forward);
   }),
 );

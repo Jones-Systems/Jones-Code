@@ -735,7 +735,10 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     // The newest pick wins in any answer order; it also outdates every report asked before it landed.
     const rememberCurrentTab = (tabId: PreviewTabId | null) =>
       updateAssignment((assignment, nextSequence) => {
-        const isPick = tabId !== null && (input.operation === "open" || input.tabId !== undefined);
+        const isPick =
+          tabId !== null &&
+          (input.operation === "open" ||
+            (input.tabId !== undefined && input.operation !== "status"));
         const newest = isPick ? assignment.pickSequence : assignment.tabSequence;
         const goneAt = tabId === null ? undefined : assignment.goneTabs?.get(tabId);
         if (Math.max(newest ?? 0, goneAt ?? 0) > requestSequence) return assignment;

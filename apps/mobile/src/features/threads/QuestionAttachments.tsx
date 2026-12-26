@@ -1,5 +1,6 @@
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type { AttachmentAddition } from "@t3tools/client-runtime/state/attachments";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Dialog from "../../components/ui/Dialog";
 import { TextInputWrapper } from "expo-paste-input";
@@ -98,6 +99,7 @@ function QuestionAnswerInput(props: QuestionAttachmentsProps) {
   const append = (
     key: string,
     attachments: Parameters<typeof appendComposerDraftAttachments>[1],
+    addition: AttachmentAddition,
   ) => {
     if (!selectedThread) return 0;
     const current = appAtomRegistry.get(composerDraftsAtom);
@@ -112,6 +114,7 @@ function QuestionAnswerInput(props: QuestionAttachmentsProps) {
     }, 0);
     return appendComposerDraftAttachments(key, attachments, {
       maxAttachments: Math.max(0, PROVIDER_SEND_TURN_MAX_ATTACHMENTS - otherCount),
+      addition,
     });
   };
   const paste = useNativePaste((uris) => {
@@ -129,7 +132,7 @@ function QuestionAnswerInput(props: QuestionAttachmentsProps) {
       .then((result) =>
         preparation.complete(result, {
           isActive: () => scope.active,
-          append: (attachments) => append(key, attachments),
+          append: (attachments, addition) => append(key, attachments, addition),
         }),
       )
       .then(({ error, rejected }) => {
@@ -164,7 +167,7 @@ function QuestionAnswerInput(props: QuestionAttachmentsProps) {
         maxUploadBytes: capabilities?.fileAttachments?.maxUploadBytes,
         resizeImages: await loadResizeImageAttachments(),
         isActive: () => scope.active,
-        append: (attachments) => append(key, attachments),
+        append: (attachments, addition) => append(key, attachments, addition),
       });
       if (result.error || result.rejected > 0)
         Dialog.alert(gt`Could not attach file`, result.error ?? gt`Too many attachments.`);

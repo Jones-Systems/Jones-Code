@@ -31,6 +31,7 @@ import {
   ThreadTriageOutboxStore,
 } from "../../platform/threadTriageOutboxStore.ts";
 import * as EnvironmentShells from "../../state/environmentShells.ts";
+import * as EnvironmentThreads from "../../state/environmentThreads.ts";
 import { createEnvironmentShellAtoms } from "../../state/shell.ts";
 import * as ThreadCommandQueue from "../../state/threadCommandQueue.ts";
 import { createEnvironmentSnapshotAtom } from "../../state/snapshots.ts";
@@ -236,6 +237,24 @@ export const makeShellPublicationHarness = Effect.fn("TestShellPublication.make"
             Layer.succeed(
               SecureRandom.SecureRandom,
               SecureRandom.make((size) => new Uint8Array(size)),
+            ),
+            Layer.succeed(
+              EnvironmentThreads.EnvironmentThreads,
+              EnvironmentThreads.EnvironmentThreads.of({
+                changes: () => Stream.never,
+                loadEarlier: Effect.fn("EnvironmentThreads.EnvironmentThreads.loadEarlier")(() =>
+                  Effect.die("unused"),
+                ),
+                reconcilePendingWork: Effect.fn(
+                  "EnvironmentThreads.EnvironmentThreads.reconcilePendingWork",
+                )(() => Effect.void),
+                saveLatestPage: Effect.fn("EnvironmentThreads.EnvironmentThreads.saveLatestPage")(
+                  () => Effect.void,
+                ),
+                forget: Effect.fn("EnvironmentThreads.EnvironmentThreads.forget")(
+                  () => Effect.void,
+                ),
+              }),
             ),
             Layer.succeed(
               ThreadTriageOutboxStore,

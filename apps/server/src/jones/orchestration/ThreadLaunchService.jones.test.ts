@@ -101,6 +101,7 @@ const adapter = {
 interface HarnessOptions {
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   readonly createWorktree?: GitWorkflow.GitWorkflowService["Service"]["createWorktree"];
+  readonly prepareWorktreeCheckout?: GitWorkflow.GitWorkflowService["Service"]["prepareWorktreeCheckout"];
   readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
   readonly resolveWorktreeBaseRemote?: GitWorkflow.GitWorkflowService["Service"]["resolveWorktreeBaseRemote"];
   readonly fetchWorktreeBaseCommit?: GitWorkflow.GitWorkflowService["Service"]["fetchWorktreeBaseCommit"];
@@ -202,6 +203,8 @@ function makeHarness(options: HarnessOptions = {}) {
       repositoryRoot: options.repositoryRoot ?? (() => Effect.succeed(activeProject.workspaceRoot)),
       currentBranch: (cwd) => Effect.succeed(branches.get(cwd) ?? null),
       listLocalBranchNames: () => Effect.succeed([]),
+      prepareWorktreeCheckout:
+        options.prepareWorktreeCheckout ?? (() => Effect.succeed(Effect.succeed(null))),
       createWorktree: (input, options) =>
         createWorktree(input, options).pipe(
           Effect.tap(({ worktree }) =>
@@ -490,6 +493,36 @@ it.effect("recreates a deleted project root before a worktree launch creates its
     }).pipe(Effect.provide(harness.layer));
   }),
 );
+
+it.effect("skips prepareWorktreeCheckout when launching into a managed worktree", () => {
+  const prepareWorktreeCheckout = vi.fn(() => Effect.succeed(Effect.succeed(null)));
+  const harness = makeHarness({ prepareWorktreeCheckout });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const launched = yield* launches.launch(
+      launchInput({
+        command: "command:skip-prepare-checkout",
+        thread: "thread:skip-prepare-checkout",
+        message: "Start",
+        workspace: {
+          type: "worktree",
+          baseRef: "main",
+          branch: "feature/skip-prepare",
+          startFromOrigin: true,
+        },
+      }),
+    );
+    yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+      Stream.filter(
+        (stored) =>
+          stored.event.type === "run.updated" && stored.event.payload.status === "starting",
+      ),
+      Stream.runHead,
+    );
+    assert.equal(prepareWorktreeCheckout.mock.calls.length, 0);
+  }).pipe(Effect.provide(harness.layer));
+});
 
 it.effect("defers an omitted worktree base to launch without reading Git refs", () => {
   const hasCommit = vi.fn(() => Effect.die("Preflight must not substitute HEAD"));

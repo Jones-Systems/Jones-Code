@@ -11,7 +11,6 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
-import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts/orchestratorMcp";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -61,7 +60,6 @@ import {
   seedParent,
   delegateToBox,
   taskResult,
-  captureOlderBoxReads,
   captureThreadReads,
   setupDelegation,
 } from "../jones/remoteDelegation/RemoteDelegationHarness.testkit.ts";
@@ -341,10 +339,16 @@ it.effect.each([
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a task naming another driver there never runs its model on the parent's instance", () =>
+it.effect("a task naming another driver there runs on it with the options saved there", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { thread, a } = yield* setupDelegation();
+      const { thread, a, b } = yield* setupDelegation();
+      const saved = {
+        instanceId: boxClaude.instanceId,
+        model: "claude-sonnet-4-6",
+        options: [{ id: "effort", value: "high" }],
+      };
+      yield* b.settings.updateSettings({ defaultModelSelection: saved });
 
       const result = yield* a.call("delegate_task", {
         task: "Run the suite on the box.",
@@ -355,9 +359,7 @@ it.effect("a task naming another driver there never runs its model on the parent
         },
       });
       expect(result.isError).toBe(false);
-      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.instanceId).toBe(
-        boxClaude.instanceId,
-      );
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual(saved);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -602,7 +604,7 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
   "reads a failed task through full activity pages (%s)",
   (scenario) =>
     Effect.gen(function* () {
-      const { reads, fetch } = captureOlderBoxReads(yield* FetchHttpClient.Fetch);
+      const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const { thread, a } = yield* setupDelegation();
@@ -650,20 +652,13 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
             });
           }
           const pages = reads.filter((read) => read.itemId === undefined && read.limit === 100);
-          // A page moves on by however many items the response budget left it.
-          const remaining = (read: OrchestratorMcpThreadReadInput) =>
-            timeline.length - (read.afterPosition ?? 0);
-          expect(pages[0]).toMatchObject({
-            view: "activity",
-            limit: 100,
-            maxCharsPerItem: 20_000,
-          });
-          expect(pages.slice(1).some((read) => remaining(read) > 100)).toBe(true);
-          for (const read of pages.slice(1))
-            expect(read.maxCharsPerItem).toBe(remaining(read) > 100 ? 1 : 20_000);
-          const forwards = pages.slice(1).map((read) => read.afterPosition ?? -1);
-          expect(forwards).toEqual([...forwards].sort((left, right) => left - right));
-          expect(new Set(forwards).size).toBe(forwards.length);
+          expect(pages[0]).toMatchObject({ view: "activity", maxCharsPerItem: 20_000 });
+          // Only the newest page carries whole texts; a result further back is read on its own.
+          for (const read of pages.slice(1)) expect(read.maxCharsPerItem).toBe(1);
+          const cursors = pages.map((read) => read.beforePosition ?? -1);
+          expect(cursors[0]).toBe(Number.MAX_SAFE_INTEGER);
+          expect(cursors).toEqual([...new Set(cursors)].sort((left, right) => right - left));
+          if (scenario === "tail-error") expect(pages).toHaveLength(1);
           const refills = reads.filter((read) => read.itemId !== undefined);
           expect(refills[0]).toMatchObject({ itemId: "selected", textOffset: middle ? 1 : 20_000 });
           if (scenario !== "cancel-refill") expect(refills).toHaveLength(middle ? 3 : 2);
@@ -675,20 +670,32 @@ it.effect.each(["tail-error", "middle-error", "reply-fallback", "cancel-refill"]
     }),
 );
 
+const refusals = {
+  "older-peer":
+    "Invalid parameters for tool 't3_thread_read': Unknown argument \"beforePosition\". Accepted arguments: threadId, afterPosition.",
+  "oldest-peer":
+    "Invalid parameters for tool 't3_thread_read': Expected no excess property\n  at [\"beforePosition\"]",
+};
+
 it.effect.each([
   "terminal",
   "long",
   "later-run",
-  "sparse",
+  "late-item",
   "growing",
   "shrinking",
   "cancel",
   "no-run",
-  "cancelled",
   "interrupted",
-] as const)("reads a successful task with an aligned tail probe (%s)", (scenario) =>
+  "older-peer",
+  "oldest-peer",
+] as const)("reads a task's reply from the newest page back (%s)", (scenario) =>
   Effect.gen(function* () {
-    const { reads, fetch } = captureOlderBoxReads(yield* FetchHttpClient.Fetch);
+    const refusal =
+      scenario === "older-peer" || scenario === "oldest-peer" ? refusals[scenario] : undefined;
+    const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch, (input) =>
+      input.beforePosition === undefined ? undefined : refusal,
+    );
     return yield* Effect.scoped(
       Effect.gen(function* () {
         const { thread, a } = yield* setupDelegation();
@@ -696,38 +703,41 @@ it.effect.each([
           scenario === "long"
             ? `Complete ${"detail ".repeat(12_000)}end.`
             : "Authoritative result.";
-        const middle = scenario === "later-run" || scenario === "shrinking";
         const history = (count: number, runId: RunId, prefix: string): Array<TimelineEntry> =>
           Array.from({ length: count }, (_, index) => ({
             id: TurnItemId.make(`${prefix}:${index}`),
             runId,
             text: "History",
-            type: scenario === "sparse" && index % 2 === 0 ? "error" : "assistant_message",
+            type: "assistant_message",
           }));
+        const last = ["terminal", "long", "no-run", "interrupted"].includes(scenario);
         const timeline: Array<TimelineEntry> = [
-          ...history(middle ? 150 : 300, boxRunId, "before"),
+          ...history(150, boxRunId, "before"),
           {
             id: TurnItemId.make("selected"),
             runId: scenario === "no-run" ? boxLaterRunId : boxRunId,
             text: result,
             type: "assistant_message",
           },
-          ...(middle ? history(200, boxLaterRunId, "later") : []),
+          // One full page, so the reply is the first item of the next.
+          ...(last ? [] : history(scenario === "late-item" ? 10 : 200, boxLaterRunId, "later")),
         ];
         yield* Ref.set(thread.timeline, timeline);
-        yield* Ref.set(thread.pageSize, 100);
-        if (scenario === "growing") {
-          yield* Ref.set(
-            thread.beforeTail,
-            Ref.set(thread.timeline, [...timeline, ...history(101, boxLaterRunId, "growth")]),
-          );
-        }
-        if (scenario === "shrinking") {
-          yield* Ref.set(thread.beforeTail, Ref.set(thread.timeline, timeline.slice(0, 151)));
+        yield* Ref.set(thread.pageSize, scenario === "late-item" ? 10 : 100);
+        const changed =
+          scenario === "growing"
+            ? [...timeline, ...history(101, boxLaterRunId, "growth")]
+            : scenario === "shrinking"
+              ? timeline.slice(0, 151)
+              : scenario === "late-item"
+                ? [...history(1, boxRunId, "late"), ...timeline]
+                : undefined;
+        if (changed !== undefined) {
+          yield* Ref.set(thread.beforeNextPage, Ref.set(thread.timeline, changed));
         }
         if (scenario === "cancel") {
           yield* Ref.set(
-            thread.beforeTail,
+            thread.beforeNextPage,
             Effect.gen(function* () {
               yield* Deferred.succeed(thread.readStarted, undefined);
               yield* Deferred.await(thread.releaseRead);
@@ -747,8 +757,7 @@ it.effect.each([
           expect(reads).toEqual([]);
           return;
         }
-        const status =
-          scenario === "cancelled" || scenario === "interrupted" ? scenario : "completed";
+        const status = scenario === "interrupted" ? scenario : "completed";
         const modelNote = scenario === "terminal" || scenario === "long";
         if (modelNote) yield* Ref.set(thread.executedModel, "gpt-5.4-mini");
         yield* Ref.set(thread.status, status);
@@ -757,7 +766,7 @@ it.effect.each([
           yield* Deferred.await(thread.readStarted);
           yield* a.threads.stopDelegatedTasks({
             threadId: parentThreadId,
-            commandId: CommandId.make("command:stop:tail-probe"),
+            commandId: CommandId.make("command:stop:next-page"),
           });
           yield* Deferred.succeed(thread.releaseRead, undefined);
           expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "interrupted" });
@@ -772,38 +781,18 @@ it.effect.each([
           });
         }
         const pages = reads.filter((read) => read.itemId === undefined && read.limit === 100);
-        // The thread's final page starts at its canonical 100-item boundary.
-        const tailPosition = Math.floor(timeline.length / 100) * 100 - 1;
-        // Starts after the prompt, a cursor every peer accepts.
-        expect(pages.at(0)?.afterPosition).toBe(0);
-        expect(
-          pages.every(
-            (read) =>
-              read.view === "messages" && read.limit === 100 && read.maxCharsPerItem === 20_000,
-          ),
-        ).toBe(true);
-        if (scenario === "cancelled" || scenario === "interrupted") {
-          // A run that did not complete keeps the established scan, without the probe.
-          expect(pages.map((read) => read.afterPosition)).not.toContain(tailPosition);
-          const forwards = pages.slice(1).map((read) => read.afterPosition ?? -1);
-          expect(forwards.length).toBeGreaterThan(0);
-          expect(forwards).toEqual([...forwards].sort((left, right) => left - right));
-        } else {
-          expect(pages.at(1)?.afterPosition).toBe(tailPosition);
-          const rest = pages.slice(2);
-          if (scenario === "later-run" || scenario === "shrinking" || scenario === "growing") {
-            // An inconclusive tail falls back to scanning from where the first page ended.
-            expect(rest.length).toBeGreaterThan(0);
-            const resumed = rest.map((read) => read.afterPosition ?? -1);
-            expect(resumed[0]).toBeLessThan(tailPosition);
-            expect(resumed).toEqual([...resumed].sort((left, right) => left - right));
-          } else {
-            // A terminal page holding the run's last reply ends the read there.
-            expect(rest).toHaveLength(0);
-          }
+        const cursors = pages.map((read) => read.beforePosition);
+        expect(cursors[0]).toBe(Number.MAX_SAFE_INTEGER);
+        if (last) expect(pages).toHaveLength(1);
+        if (refusal !== undefined) {
+          // Asked once, then scanned from the start with the cursor every peer accepts.
+          expect(cursors.slice(1).every((cursor) => cursor === undefined)).toBe(true);
+          expect(pages.at(1)?.afterPosition).toBe(0);
         }
+        // Positions that moved between two pages start the read over.
+        const restarts = cursors.filter((cursor) => cursor === Number.MAX_SAFE_INTEGER).length;
+        expect(restarts).toBe(scenario === "late-item" || scenario === "shrinking" ? 2 : 1);
         const refills = reads.filter((read) => read.itemId !== undefined);
-        expect(refills).toHaveLength(scenario === "long" ? 4 : 0);
         if (scenario === "long")
           expect(refills.map((read) => read.textOffset)).toEqual([20_000, 40_000, 60_000, 80_000]);
       }),

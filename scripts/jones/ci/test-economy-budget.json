@@ -85,7 +85,7 @@
       "maxRuntimeSeconds": 1080
     },
     "apps/web": {
-      "maxJonesTestFiles": 413,
+      "maxJonesTestFiles": 415,
       "maxJonesTinyTestFiles": 50,
       "maxJonesTestToProdLocRatio": 1.64,
       "maxRuntimeSeconds": 600

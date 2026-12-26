@@ -41,6 +41,7 @@
       "entry": [
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
+        "generate-mobile-wrapped.ts",
         "knip-schemas.ts",
         // Companion declarations for the shared native/source scenario's .mjs modules.
         "jones/updates/packaged-picker-memory-ipc.d.mts",
@@ -150,9 +151,12 @@
       ],
       // The generated operations export every selection's class. Upstream's ProviderAutoUpdate
       // layer stays unwired: the Jones provider updater owns `autoUpdateProviders` (server.ts).
+      // Upstream's rebuildable-folder removal helper is retained while Jones uses its own
+      // storageCleanup retirement flow.
       "ignoreIssues": {
         "**/*.graphql.ts": ["exports", "types", "namespaceMembers"],
         "src/provider/ProviderAutoUpdate.ts": ["exports"],
+        "src/vcs/worktreeRemoval.ts": ["exports"],
       },
       // Keep the transitive Effect runtime pinned for standalone npm installs.
       // The Vite+ web build prerequisite.
@@ -218,13 +222,13 @@
       "ignoreDependencies": ["playwright-core", "electron-builder"],
     },
     "apps/web": {
-      // Vitest loads this through the per-file @vitest-environment directive.
-      "ignoreDependencies": ["jsdom"],
       "entry": [
         "playwright.config.ts",
         // Worktree setup (scripts/setup-worktree.ts) runs this directly.
         "scripts/warm-dep-cache.ts",
         "src/epubPreviewMain.tsx!",
+        "src/components/wrapped/mobileWrappedEntry.tsx!",
+        "src/components/wrapped/mobileWrappedUtilsShim.ts!",
         // Qualification invokes the config by CLI and the fixture entry through HTML.
         "vite.install-preview.config.ts",
         "src/jones/updates/fixtures/install-preview-entry.ts",
@@ -258,6 +262,12 @@
         "src/components/sidebar/SidebarProjectScopeMenu.tsx",
         "src/components/sidebar/SidebarEnvironmentFilter.tsx",
         "src/components/sidebar/SidebarThreadHostPressure.tsx",
+        // Upstream split-pane provider settings files retained for sync; Jones Code keeps its
+        // sortable account cards and Account Routing layout pending owner review.
+        "src/components/settings/InlineCodeText.tsx",
+        "src/components/settings/ProviderInstanceDetail.tsx",
+        "src/components/settings/ProviderInstanceRow.tsx",
+        "src/components/settings/ProviderInstanceParts.tsx",
       ],
     },
     "apps/docs": {
@@ -351,8 +361,13 @@
     "packages/client-runtime": {
       "includeEntryExports": true,
       "entry": ["src/jones/*.bench.ts"],
-      // Upstream's numbered thread shortcuts are retained for sync; the Jones mobile apps do not offer them.
-      "ignoreIssues": { "src/threadJumpHints.ts": ["exports"] },
+      // Upstream's numbered thread shortcuts, new-provider form helpers, and provider-update
+      // candidate helpers are retained for sync; Jones Code uses its own modules for those paths.
+      "ignoreIssues": {
+        "src/threadJumpHints.ts": ["exports"],
+        "src/newProvider.ts": ["exports"],
+        "src/providerUpdateAll.ts": ["exports"],
+      },
     },
     "packages/contracts": {
       "includeEntryExports": true,
@@ -365,8 +380,12 @@
     },
     "packages/shared": {
       "includeEntryExports": true,
+      // Upstream Vitest worker-limit helper retained for sync; Jones uses scripts/jones/ci/local-vitest-workers.ts.
+      "ignore": ["src/testing/workerLimit.ts"],
       // The HTML render generator bundles these entries by path.
-      "entry": ["src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage}.js!"],
+      "entry": [
+        "src/htmlRender/{bootstrap,escape,filePreviewScroll,nativeOpenImage,selection}.js!",
+      ],
     },
     "packages/effect-acp": {
       "includeEntryExports": true,
