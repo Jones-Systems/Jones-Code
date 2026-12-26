@@ -12,10 +12,11 @@ import {
   type ComputeObservation,
   type ComputeRequestTiming,
 } from "../serverParallelism/observations.ts";
-import { computeFailure, isComputeFailure } from "./failure.ts";
+import { computeFailure, isComputeFailure, isWorkerNeverStarted } from "./failure.ts";
 import {
   isKey,
   LIMITS,
+  record,
   sameToken,
   validInput,
   type Bootstrap,
@@ -86,7 +87,8 @@ type Drain = {
 type Reservation = { readonly slot: Slot; readonly demand: Job };
 export interface JournalPort {
   readonly claim: { readonly authorityId: string };
-  reserve(slot: number, generation: number, nonce: string): Promise<void>;
+  // A journal may return a cancellation for this exact reservation before a child is registered.
+  reserve(slot: number, generation: number, nonce: string): Promise<void | (() => Promise<void>)>;
   registered(slot: number, generation: number, nonce: string, pid: number): Promise<void>;
   retired(slot: number, generation: number, nonce: string, pid: number): Promise<void>;
   release(): Promise<void>;
@@ -613,8 +615,9 @@ export class ComputeSupervisor {
       nonce: NodeCrypto.randomUUID(),
     };
     slot.boot = boot;
+    let discardReservation: void | (() => Promise<void>) = undefined;
     try {
-      await this.options.journal.reserve(slot.id, slot.generation, boot.nonce);
+      discardReservation = await this.options.journal.reserve(slot.id, slot.generation, boot.nonce);
       slot.child = await this.options.start(
         boot,
         async (pid) => {
@@ -643,31 +646,32 @@ export class ComputeSupervisor {
         queueDepth: this.queue.length,
         outcome: "unavailable",
       });
-      // ProcessSlot.start only returns unavailable after it has observed captured exit.
-      const knownRetired =
+      // A failed start can release capacity after captured exit or proof no child started.
+      const neverStarted = isWorkerNeverStarted(cause);
+      const retiredPid =
         isComputeFailure(cause) &&
         cause.reason === "unavailable" &&
-        typeof cause.cause === "object" &&
-        cause.cause !== null &&
-        "retiredPid" in cause.cause &&
-        typeof cause.cause.retiredPid === "number";
-      if (knownRetired) {
-        const pid = (cause.cause as { retiredPid: number }).retiredPid;
-        try {
-          await this.options.journal.retired(slot.id, slot.generation, boot.nonce, pid);
-          slot.state = "empty";
-          this.cooldown(slot);
-        } catch (retirementCause) {
-          slot.state = "unresolved";
-          this.blocked = retirementCause;
+        record(cause.cause) &&
+        typeof cause.cause.retiredPid === "number"
+          ? cause.cause.retiredPid
+          : undefined;
+      try {
+        if (neverStarted && discardReservation) {
+          await discardReservation();
+        } else if (retiredPid !== undefined) {
+          await this.options.journal.retired(slot.id, slot.generation, boot.nonce, retiredPid);
+        } else {
+          // Missing registration or unknown spawn effect must hold the entire generation closed.
+          throw cause;
         }
-      } else {
-        // Missing registration or unknown spawn effect must hold the entire generation closed.
+        slot.state = "empty";
+        this.cooldown(slot);
+      } catch (retirementCause) {
         slot.state = "unresolved";
-        this.blocked = cause;
+        this.blocked = retirementCause;
+        throw computeFailure("retirement-unknown", retirementCause);
       }
-      if (this.blocked !== undefined) throw computeFailure("retirement-unknown", this.blocked);
-      throw cause;
+      throw neverStarted ? computeFailure("unavailable", cause) : cause;
     }
     if (this.stopped) {
       // Shutdown may have exhausted its grace before this handle became available.
@@ -817,6 +821,7 @@ export class ComputeSupervisor {
         return;
       }
       const result = await this.request(slot, key, job.operation, job.input, job.controller.signal);
+      if (!job.controller.signal.aborted) slot.failures = 0;
       const output =
         job.operation === "refresh" || job.operation === "refreshContent"
           ? undefined

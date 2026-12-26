@@ -492,6 +492,7 @@ export const sidebarProviderEntriesAtom = Atom.make((get) => {
 
 // Most sidebar renders, such as each environment's reconnect, leave a row's props unchanged.
 const MemoSortableThreadRow = memo(SortableThreadRow);
+const MemoNonSortableThreadRow = memo(NonSortableThreadRow);
 
 // Rows call the strategy only while dragging, so between drags one fixed strategy keeps them still.
 const IDLE_SORTING_STRATEGY = () => null;
@@ -5290,7 +5291,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 ? "card"
                                 : "slim";
                           const ThreadRow = ownedByWorkstream
-                            ? NonSortableThreadRow
+                            ? MemoNonSortableThreadRow
                             : MemoSortableThreadRow;
                           return (
                             <ThreadRow

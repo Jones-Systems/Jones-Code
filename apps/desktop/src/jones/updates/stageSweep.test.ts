@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { listJonesStageSweepHandles } from "./stageSweep.ts";
+import { hasJonesPartialDownloadSweepCandidate, listJonesStageSweepHandles } from "./stageSweep.ts";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -81,4 +81,16 @@ describe("listJonesStageSweepHandles", () => {
     await NodeFSP.mkdir(NodePath.join(journal, "plan.json"), { recursive: true });
     expect(await listJonesStageSweepHandles(updates)).toEqual([]);
   });
+});
+
+it("dispatches partial cleanup only when an incomplete download has a worker record", async () => {
+  const { updates } = await runtime();
+  const attempt = NodePath.join(updates, "artifacts", "attempts", "stage-One234");
+  expect(await hasJonesPartialDownloadSweepCandidate(updates)).toBe(false);
+  await NodeFSP.mkdir(attempt, { recursive: true });
+  expect(await hasJonesPartialDownloadSweepCandidate(updates)).toBe(false);
+  await NodeFSP.writeFile(NodePath.join(attempt, "download-worker.json"), "{}");
+  expect(await hasJonesPartialDownloadSweepCandidate(updates)).toBe(true);
+  await NodeFSP.writeFile(NodePath.join(attempt, "completion.json"), "{}");
+  expect(await hasJonesPartialDownloadSweepCandidate(updates)).toBe(false);
 });

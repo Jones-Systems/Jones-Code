@@ -202,7 +202,7 @@ const SPECIFIERS = [
   new RegExp(String.raw`\bimport\s*\(\s*(?:\/\*[^]*?\*\/\s*)?${LITERAL}`, "g"),
   new RegExp(String.raw`\brequire(?:\.resolve)?\s*\(\s*${LITERAL}`, "g"),
   new RegExp(
-    String.raw`\b(?:vi|vitest|jest)\.(?:mock|doMock|unmock|importActual|importMock)\s*\(\s*${LITERAL}`,
+    String.raw`\b(?:vi|vitest|jest)\.(?:mock|doMock|unmock|importActual|importMock)\s*(?:<[^]{0,4000}?>\s*)?\(\s*${LITERAL}`,
     "g",
   ),
   new RegExp(String.raw`\bimport\.meta\.resolve\s*\(\s*${LITERAL}`, "g"),
@@ -598,6 +598,7 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends 
       "export * from './reexport';",
       "await import(/* @vite-ignore */ './dynamic');",
       "vi.mock('./mocked');",
+      "vi.importActual<{ omit: Omit<Shape, 'type'> }>('./typed');",
       "new URL('../asset.json', import.meta.url);",
     ].join("\n"),
   ).map(({ specifier }) => specifier);
@@ -607,6 +608,7 @@ NodeTest.test("the import scanner keeps finding the edges the selection depends 
     "./mocked",
     "./real",
     "./reexport",
+    "./typed",
   ]);
   // Resolution stays near complete, so an empty graph cannot pass vacuously.
   const resolvedShare = 1 - graph.unresolved.length / graph.relativeReferences;

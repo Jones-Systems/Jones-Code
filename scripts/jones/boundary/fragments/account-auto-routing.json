@@ -48,6 +48,18 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+      "to": "apps/server/src/jones/accountRouting/claudeBilling.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+      "to": "apps/server/src/jones/accountRouting/claudeFleetIdentity.ts"
+    },
+    {
+      "from": "apps/server/src/provider/ClaudeProvider.ts",
+      "to": "apps/server/src/jones/accountRouting/claudeFleetIdentity.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
       "to": "apps/server/src/jones/accountRouting/reactiveAccountLimits.ts"
     },
     {

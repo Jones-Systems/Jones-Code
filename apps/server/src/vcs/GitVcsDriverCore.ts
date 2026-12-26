@@ -7510,6 +7510,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     GIT_ATTR_NOSYSTEM: "1",
     GIT_NO_REPLACE_OBJECTS: "1",
     GIT_NO_LAZY_FETCH: "1",
+    GIT_ALLOW_PROTOCOL: "",
   };
   const reviewIndexCopies = new Map<
     string,
@@ -8332,7 +8333,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "GitVcsDriver.reviewCommit.parents",
       cwd,
       ["cat-file", "commit", sha],
-      { allowNonZeroExit: true, env: { GIT_NO_LAZY_FETCH: "1" } },
+      { allowNonZeroExit: true, env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } },
     );
     if (object.exitCode !== 0) {
       return yield* reviewCommitError(cwd, "Selected commit is invalid or no longer available.");
@@ -8345,7 +8346,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "GitVcsDriver.reviewCommit.parent",
         cwd,
         ["cat-file", "-e", `${firstParent}^{commit}`],
-        { allowNonZeroExit: true, env: { GIT_NO_LAZY_FETCH: "1" } },
+        { allowNonZeroExit: true, env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } },
       );
       if (parent.exitCode !== 0) {
         return yield* reviewCommitError(cwd, "Selected commit's parent is not available locally.");
@@ -8845,7 +8846,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               allowNonZeroExit: true,
               maxOutputBytes: REVIEW_METADATA_MAX_OUTPUT_BYTES,
               // `--eol` reads the index blob; a missing one must not fetch it, just fail the proof.
-              env: eol ? { ...env, GIT_NO_LAZY_FETCH: "1" } : env,
+              env: eol ? { ...env, GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" } : env,
             },
           ),
         { concurrency: 4 },
@@ -11925,7 +11926,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           detail: "Remote tracking ref or commit observation is invalid or unavailable.",
         });
       if (input.remoteName === "" || input.branchName === "") return yield* invalid();
-      const options = { env: { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1" } };
+      const options = {
+        env: { GIT_OPTIONAL_LOCKS: "0", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+      };
       yield* executeGit(operation, input.cwd, ["check-ref-format", ref], options);
       const exists = yield* executeGit(
         operation,

@@ -22,7 +22,7 @@ export const tapError=f=>e=>effect(async c=>{try{return await e.run(c)}catch(x){
 export const mapError=f=>e=>effect(async c=>{try{return await e.run(c)}catch(x){throw f(x)}});
 export const result=e=>effect(async c=>{try{return {_tag:'Success',success:await e.run(c)}}catch(failure){return {_tag:'Failure',failure}}});
 export const ensuring=n=>e=>effect(async c=>{try{return await e.run(c)}finally{await n.run(c)}});
-export const uninterruptibleMask=f=>f(e=>e), orDie=e=>e;
+export const uninterruptible=e=>e, uninterruptibleMask=f=>f(e=>e), orDie=e=>e;
 export const provideService=(tag,v)=>e=>effect(c=>e.run(new Map([...c,[tag,v]])));
 export const provide=layer=>e=>effect(async c=>{if(layer instanceof Map)return e.run(new Map([...c,...layer]));const v=await layer.value.run(c);return e.run(new Map([...c,[layer.tag,v]]))});
 export const context=()=>effect(async c=>c), serviceOption=tag=>effect(async c=>c.has(tag)?{_tag:'Some',value:c.get(tag)}:{_tag:'None'});

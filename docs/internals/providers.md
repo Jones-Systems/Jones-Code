@@ -76,7 +76,7 @@ clients show the account it will use and an edit that never saw the move is refu
 `jones_message_account_choices` records whether a message's account was picked or inherited when
 it was sent or edited, keyed by message, because a steered or returned message has no queued run.
 Each run of a returned batch takes the choice of its own message. Cleanup after 30 days skips
-messages that still wait. Migration 208 fills it from the inherited markers earlier builds kept for
+messages that still wait. Migration 215 fills it from the inherited markers earlier builds kept for
 queued runs.
 `queued-run.edit` carries that fact as `modelSelectionExplicit` and its base version as
 `basedOnUpdatedAt`. Never derive the choice by comparing selections. Clients that omit both keep

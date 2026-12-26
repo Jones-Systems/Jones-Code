@@ -203,7 +203,11 @@ const server = http.createServer(async (req, res) => {
   if (streamSize === null) req.pipe(upstream);
   else upstream.end(streamSize);
 });
-server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
+server.on('connection', socket => {
+  socket.on('error', () => socket.destroy());
+  sockets.add(socket);
+  socket.once('close', () => sockets.delete(socket));
+});
 server.on('upgrade', async (req, socket, head) => {
   let input;
   try { input = parse(req, true); } catch {}

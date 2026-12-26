@@ -3,12 +3,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeStream from "node:stream";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import {
   diagnosticTrace,
   type DiagnosticEvent,
 } from "../serverParallelism/diagnosticObservation.ts";
 import { guardianSource } from "./guardian.ts";
+import { GenerationJournal } from "./journal.ts";
 import { ProcessSlot, withComputeChildOperations, type ComputeChild } from "./processSlot.ts";
+import { ComputeSupervisor } from "./supervisor.ts";
 import type {
   ComputeObservation,
   ComputeRequestTiming,
@@ -612,6 +617,55 @@ vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
 });
+
+it.each(["ENOENT", "ETXTBSY", "EIO"])(
+  "discards a reservation only when spawn proves it never started (%s)",
+  async (code) => {
+    const home = await NodeFSP.realpath(
+      await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-compute-spawn-")),
+    );
+    const directory = NodePath.join(home, "pool");
+    const journal = await GenerationJournal.acquire(directory, 2);
+    const command = {
+      file: NodePath.join(home, "missing"),
+      args: [],
+      env: {},
+      build: bootstrap.build,
+    };
+    if (code !== "ENOENT")
+      vi.mocked(NodeChildProcess.spawn).mockImplementationOnce(() => {
+        throw Object.assign(new Error("Synthetic spawn failure"), { code, syscall: "spawn" });
+      });
+    const pool = new ComputeSupervisor({
+      count: 2,
+      build: command.build,
+      journal,
+      start: (boot, register, onExit) => ProcessSlot.start(command, boot, register, onExit),
+    });
+    try {
+      const handle = pool.register({ cwd: home, variant: "paths" });
+      const recordPath = NodePath.join(directory, "slot-0.json");
+      if (code === "EIO") {
+        await expect(pool.ensure(handle)).rejects.toMatchObject({ reason: "retirement-unknown" });
+        await expect(pool.shutdown()).rejects.toMatchObject({ reason: "retirement-unknown" });
+        expect(JSON.parse(await NodeFSP.readFile(recordPath, "utf8"))).toMatchObject({
+          state: "starting",
+        });
+      } else {
+        await expect(pool.ensure(handle)).rejects.toMatchObject({ reason: "unavailable" });
+        await expect(NodeFSP.stat(recordPath)).rejects.toMatchObject({ code: "ENOENT" });
+        const another = pool.register({ cwd: NodePath.join(home, "another"), variant: "paths" });
+        await expect(pool.ensure(another)).rejects.toMatchObject({ reason: "unavailable" });
+        await pool.shutdown();
+        const next = await GenerationJournal.acquire(directory, 2);
+        await next.release();
+      }
+    } finally {
+      await pool.shutdown().catch(() => {});
+      await NodeFSP.rm(home, { recursive: true, force: true });
+    }
+  },
+);
 function diagnosticPeer(
   patch: Record<string, unknown> = {},
   boot: Bootstrap = bootstrap,

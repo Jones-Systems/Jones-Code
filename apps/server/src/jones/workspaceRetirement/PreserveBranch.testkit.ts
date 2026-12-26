@@ -11,7 +11,12 @@ import { command, fixture } from "./Conformance.testkit.ts";
 import { RetirementReceiptJson } from "./DurableCodecs.ts";
 import { exists } from "./Filesystem.ts";
 import { incarnation } from "./OutputAttestation.ts";
-import { preserveBranchBase, restoreCommand, type NativeGitDriver } from "./PreserveBranch.ts";
+import {
+  preserveBranchBase,
+  preserveCommit,
+  restoreCommand,
+  type NativeGitDriver,
+} from "./PreserveBranch.ts";
 import { qualify, type QualificationInput } from "./Qualification.ts";
 import {
   layer,
@@ -192,6 +197,31 @@ export const preserveCases: Record<string, () => Promise<void>> = {
         "git -C /repo worktree add '/a b/it'\\''s' preserve/x",
       );
     }),
+  "preservation keeps selected files when the Git writer has a personal ignore file": () =>
+    fixture(async ({ base, worktree, input }) => {
+      await write(worktree, "draft.md", "# keep this draft\n");
+      await write(base, "ignore", "draft.md\n");
+      await write(
+        base,
+        "gitconfig",
+        "[core]\nexcludesFile = " + NodePath.join(base, "ignore") + "\n",
+      );
+      const proposal = await qualify(input);
+      NodeAssert.deepEqual(proposal.preservePlan?.selected, ["draft.md"]);
+      const { driver } = fixtureGit(base, (input) => ({
+        ...input,
+        env: { ...input.env, GIT_CONFIG_GLOBAL: NodePath.join(base, "gitconfig") },
+      }));
+      const { sha } = await Effect.runPromise(
+        preserveCommit(driver, {
+          worktree,
+          head: proposal.head!,
+          plan: proposal.preservePlan!,
+          message: "preserve draft",
+        }),
+      );
+      NodeAssert.equal(await command(worktree, ["show", `${sha}:draft.md`]), "# keep this draft");
+    }),
   "owner Retire preserves edits to a verified branch, removes the checkout, and the branch restores it byte for byte":
     () =>
       fixture(async ({ base, repo, worktree, input }) => {
@@ -302,6 +332,55 @@ export const preserveCases: Record<string, () => Promise<void>> = {
               await command(remote, ["rev-parse", `refs/heads/${expected}`]),
               result.preserve?.sha,
             );
+          } finally {
+            f.close();
+          }
+        });
+    },
+  "a remote with its own push addresses is checked where the push arrives, not where it is read":
+    async () => {
+      for (const route of ["fork", "both", "one refuses"] as const)
+        await fixture(async ({ base, repo, worktree, input }) => {
+          const f = await fixtureSql(NodePath.join(base, "push-address.sqlite3"));
+          try {
+            const remote = await bareRemote(base, repo);
+            const fork = NodePath.join(base, "fork.git");
+            await command(base, ["clone", "-q", "--bare", remote, fork]);
+            const main = await command(repo, ["rev-parse", "main"]);
+            await command(fork, ["update-ref", `refs/heads/${BRANCH}`, main]);
+            await command(repo, ["remote", "set-url", "--push", "origin", fork]);
+            if (route !== "fork")
+              await command(repo, ["remote", "set-url", "--push", "--add", "origin", remote]);
+            if (route === "one refuses") {
+              const hook = NodePath.join(remote, "hooks/pre-receive");
+              await NodeFSP.writeFile(hook, "#!/bin/sh\nexit 1\n");
+              await NodeFSP.chmod(hook, 0o755);
+            }
+            await dirty(worktree);
+            const git = fixtureGit(base);
+            const result = executed(
+              await runRetire(f, {
+                projectRoot: repo,
+                worktree,
+                observe: Effect.succeed(input),
+                preserve: { git: git.driver, host: HOST, at: AT },
+              }),
+            );
+            NodeAssert.equal(result.state, "retired");
+            const kept = result.preserve!;
+            // The name taken in the fork is left alone, and the saved work is found there.
+            NodeAssert.equal(kept.branch, `${BRANCH}-2`);
+            NodeAssert.equal(await command(fork, ["rev-parse", `refs/heads/${BRANCH}`]), main);
+            NodeAssert.equal(
+              await command(fork, ["rev-parse", `refs/heads/${kept.branch}`]),
+              kept.sha,
+            );
+            const everywhere = route !== "one refuses";
+            NodeAssert.equal(kept.verification, everywhere ? "remote_verified" : "local_only");
+            NodeAssert.deepEqual(kept.readback, {
+              local: "verified",
+              remote: everywhere ? "verified" : "not_applicable",
+            });
           } finally {
             f.close();
           }

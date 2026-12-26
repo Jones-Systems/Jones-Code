@@ -598,6 +598,55 @@ describe("production web review authority", () => {
     expect(h.native).not.toHaveBeenCalled();
   });
 
+  it("alarms about a request that failed, not about accepted or cancelled ones", async () => {
+    await using _fixture = await fixture();
+    const { a, b } = hosts();
+    const alerts = () =>
+      [...container.querySelectorAll('[role="alert"]')].map((node) => node.textContent);
+    await draw("connections", b);
+    await click("Install");
+    await act(async () => h.confirmations[0]!(false));
+    expect(container.textContent).toContain("Nothing was sent.");
+    expect(alerts()).toEqual([]);
+
+    const { stagedHandle: _stage, ...unstaged } = state(a, true);
+    h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
+    await draw("connections", a);
+    await click("Download");
+    expect(h.operation).toHaveBeenCalledOnce();
+    const { operationId } = h.operation.mock.calls[0]![0].input.input as JonesOperationStartInput;
+    h.observations.set(a, { state: { ...unstaged, phase: "downloading" }, freshness: "fresh" });
+    await draw("connections", a);
+    expect(alerts()).toEqual([]);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe("downloading");
+
+    const unavailable = ["The exact outcome is unavailable. Nothing will be resent."];
+    await click("Read operation status");
+    expect(alerts()).toEqual(unavailable);
+    h.canRead.add(a);
+    h.operation.mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("offline")) });
+    await click("Read operation status");
+    expect(alerts()).toEqual(unavailable);
+    h.operation.mockResolvedValue(success({ receipts: [{ operationId, receipt: null }] }));
+    await click("Read operation status");
+    expect(alerts()).toEqual(unavailable);
+    const { receipt } = webJonesJournal.getSnapshot().duties.find((d) => d.id === operationId)!;
+    h.operation.mockResolvedValue(success({ receipts: [{ operationId, receipt }] }));
+    await click("Read operation status");
+    expect(alerts()).toEqual([]);
+
+    h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
+    await draw("connections", a);
+    h.stop.mockImplementation(async ({ input }) => {
+      await input.beforeSend?.();
+      const stop = { stopId: input.input.stopId, requestedAt: receipt!.updatedAt };
+      return success({ ...receipt, phase: "stopped", stop: { ...stop, result: "stopped" } });
+    });
+    await click("Stop download");
+    expect(container.textContent).toContain("Download stopped. Nothing was installed.");
+    expect(alerts()).toEqual([]);
+  });
+
   it.each(["running", "already settled"] as const)(
     "reconciles legacy unsupported in Connections with a %s download",
     async (outcome) => {

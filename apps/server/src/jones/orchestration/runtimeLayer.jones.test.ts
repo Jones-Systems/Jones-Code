@@ -844,6 +844,19 @@ const makeGoalWatchReplay = Effect.fnUntraced(function* (input: {
       runEffectWorker: false,
       wrapProjectionStore: (store) => ({
         ...store,
+        getThreadRecords: (...args) =>
+          Effect.gen(function* () {
+            if (
+              (yield* CurrentStartedTurnContinuation) !== undefined &&
+              args[1].some((field) => field === "runs")
+            ) {
+              yield* Deferred.succeed(admitting, undefined);
+              yield* Deferred.await(steering);
+              if (end === "refusal")
+                return yield* new ProjectionStore.ProjectionStoreReadError({ threadId: args[0] });
+            }
+            return yield* store.getThreadRecords(...args);
+          }),
         getTurnStartContext: (...args) =>
           Effect.gen(function* () {
             if ((yield* CurrentStartedTurnContinuation) !== undefined) {

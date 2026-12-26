@@ -118,9 +118,12 @@ import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding
 import {
   claudeAutoAllowanceRefusal,
   claudeAutoOfferRefusal,
+  checkClaudeAutoAccount,
   hasNativeClaudeRoute,
   verifyClaudeAutoIdentity,
 } from "../../jones/accountRouting/claudeEvidence.ts";
+import { makeClaudeBillingLearner } from "../../jones/accountRouting/claudeBilling.ts";
+import { claudeFleetSignInMessage } from "../../jones/accountRouting/claudeFleetIdentity.ts";
 import {
   recordReactiveAccountLimit,
   rejection,
@@ -7220,20 +7223,24 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     environment = adapterOptions.environment,
   ): NonNullable<ClaudeAgentSdkQueryOpenInput["verifyAutoAccount"]> =>
     Effect.fn("ClaudeAdapter.verifyAutoAccount")(function* (account) {
-      if (cwd === null || !account || !(yield* usageAccess)) return false;
+      if (cwd === null) return false;
       const files = yield* autoAccountFiles(cwd, environment);
-      const identity = yield* verifyClaudeAutoIdentity({
+      const checked = yield* checkClaudeAutoAccount({
         ...files,
         usageAccess,
         binaryPath: adapterOptions.settings.binaryPath,
         environment,
         account,
+        digest,
+        links: routingPolicyStore?.links,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
-      return identity !== undefined && accountIdentityDigest(CLAUDE_PROVIDER, identity) === digest;
+      return typeof checked === "boolean"
+        ? checked
+        : yield* queryRunnerError(checked, "verifyAutoAccount");
     });
   const requireAutoRoute = Effect.fn("ClaudeAdapter.requireAutoRoute")(function* (
     policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
@@ -7258,9 +7265,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         nativeOutcome: "not_spawned",
       });
   });
-  const verifyRejectedAccount = Effect.fn("ClaudeAdapter.verifyRejectedAccount")(
-    function* (live: ClaudeLiveQueryContext, context: ActiveClaudeTurnContext) {
-      const cwd = context.input.runtimePolicy.cwd;
+  const verifyNativeAccount = Effect.fn("ClaudeAdapter.verifyNativeAccount")(
+    function* (live: ClaudeLiveQueryContext, cwd: string | null) {
       const account = yield* live.query.initialAccount ?? Effect.undefined;
       if (!cwd || !account) return;
       const environment = live.options.env ?? adapterOptions.environment;
@@ -7275,15 +7281,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         binaryPath: adapterOptions.settings.binaryPath,
         environment,
         account,
+        links: routingPolicyStore?.links,
       });
       return identity && accountIdentityDigest(CLAUDE_PROVIDER, identity);
     },
     Effect.provideService(FileSystem.FileSystem, fileSystem),
     Effect.provideService(Path.Path, path),
     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    Effect.timeout("5 seconds"),
     Effect.orElseSucceed(() => undefined),
   );
+  const claudeBilling = makeClaudeBillingLearner<ClaudeLiveQueryContext>({
+    store: routingPolicyStore?.billing,
+    usageAccess,
+    settings: adapterOptions.settings,
+    openedAs: (live) => live.runtimePolicy.autoAccountDigest,
+    verify: (live) => verifyNativeAccount(live, live.settingsCwd),
+  });
 
   const learnRejection = Effect.fn("ClaudeAdapter.learnRejection")(function* (
     live: ClaudeLiveQueryContext,
@@ -7295,7 +7308,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     if (!(yield* usageAccess)) return;
     const digest =
       context.input.runtimePolicy.autoAccountDigest ??
-      (yield* verifyRejectedAccount(live, context));
+      (yield* verifyNativeAccount(live, context.input.runtimePolicy.cwd).pipe(
+        Effect.timeout("5 seconds"),
+        Effect.orElseSucceed(() => undefined),
+      ));
     // The registry can revoke access while saved sign-in or fleet identity is being verified.
     if (!digest || !(yield* usageAccess)) return;
     yield* recordReactiveAccountLimit(
@@ -14616,10 +14632,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 }
               }
               if (message.error === "authentication_failed") {
-                context.authenticationFailureMessage = claudeSignedOutMessage({
-                  configDir: adapterOptions.environment.CLAUDE_CONFIG_DIR,
-                  cwd: path.resolve(context.input.runtimePolicy.cwd ?? "."),
-                });
+                context.authenticationFailureMessage =
+                  claudeFleetSignInMessage(adapterOptions.settings.binaryPath) ??
+                  claudeSignedOutMessage({
+                    configDir: adapterOptions.environment.CLAUDE_CONFIG_DIR,
+                    cwd: path.resolve(context.input.runtimePolicy.cwd ?? "."),
+                  });
               }
             }
           }
@@ -17273,10 +17291,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 (yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages ?? [],
               ))
             ) {
-              return yield* queryRunnerError(
-                "The Claude subscription cannot be reverified while native work is active.",
-                "verifyAutoAccount",
-              );
+              return yield* queryRunnerError("busy", "verifyAutoAccount");
             }
             yield* requireAutoRoute(turnInput.runtimePolicy, adapterOptions.environment);
             yield* turnInput.revalidateStartAdmission ?? Effect.void;
@@ -17940,6 +17955,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           };
           liveContext = context;
           boundQueriesByNativeThread.set(nativeThreadId, context);
+          yield* claudeBilling.bind(context);
           const binding = ProviderAdapter.runtimeBinding(boundThread, runtimeGeneration);
           if (binding !== undefined) {
             const previous = sourceRegistration;
@@ -18035,6 +18051,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   )
                     return;
                   messageSources.set(message, context);
+                  // Turn handling skips an event between turns, and can replay a buffered one
+                  // under a later process.
+                  if (message.type === "rate_limit_event" && message.rate_limit_info)
+                    yield* claudeBilling.learn(context, message.rate_limit_info);
                   const proof =
                     context.lastTurn === null
                       ? context.openingNativeSessionProof
@@ -18505,10 +18525,21 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               { concurrency: "unbounded" },
             );
             const digest = turnInput.runtimePolicy.autoAccountDigest;
+            const autoCwd = turnInput.runtimePolicy.cwd;
+            const autoEnvironment = querySession.options.env ?? adapterOptions.environment;
             const autoGuard =
               digest === undefined
                 ? undefined
                 : {
+                    launch:
+                      autoCwd === null
+                        ? undefined
+                        : {
+                            ...(yield* autoAccountFiles(autoCwd, autoEnvironment)),
+                            cwd: autoCwd,
+                            environment: autoEnvironment,
+                            settings: adapterOptions.settings,
+                          },
                     digest,
                     model: turnInput.modelSelection.model,
                     usageAccess,
@@ -18516,18 +18547,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   };
             const verifyAutoAllowance = Effect.gen(function* () {
               if (!autoGuard) return;
-              const cwd = turnInput.runtimePolicy.cwd;
-              const environment = querySession.options.env ?? adapterOptions.environment;
               const refusal = yield* claudeAutoAllowanceRefusal({
-                launch:
-                  cwd === null
-                    ? undefined
-                    : {
-                        ...(yield* autoAccountFiles(cwd, environment)),
-                        cwd,
-                        environment,
-                        settings: adapterOptions.settings,
-                      },
                 ...autoGuard,
                 readUsage: querySession.query.readUsage,
               }).pipe(
@@ -18803,6 +18823,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 // Keep all asynchronous admission work ahead of this final read.
                 yield* revalidateAttached;
                 const refusal = yield* claudeAutoOfferRefusal(autoGuard).pipe(
+                  Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.onError(detachUnsentTurn),
                 );
                 if (refusal) {

@@ -25,9 +25,11 @@ import {
   blockingQuestions,
   questionsChanged,
 } from "../jones/remoteDelegation/BlockingQuestions.ts";
-import type {
-  LinkedDelegatedSend,
-  LinkedDelegatedSendResult,
+import {
+  type LinkedDelegatedSend,
+  type LinkedDelegatedSendResult,
+  movedTaskRun,
+  readNamedTask,
 } from "../jones/remoteDelegation/SendProof.ts";
 import {
   CommandId,
@@ -64,6 +66,7 @@ import {
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadReference,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTranscript,
@@ -513,6 +516,7 @@ export interface ThreadManagementServiceShape
   extends ObservationPorts, SendIngressPorts, SelfSettlementCaller.Ports {
   readonly observeThreadActivity?: (
     threadId: ThreadId,
+    options?: { readonly preloadedShell?: OrchestrationV2ThreadShell },
   ) => Effect.Effect<RuntimeObservation.ProviderThreadActivityObservation>;
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -881,9 +885,12 @@ const make = Effect.gen(function* () {
       })
     : undefined;
   const observeThreadActivity = Effect.fn("ThreadManagementService.observeThreadActivity")(
-    (threadId: ThreadId) =>
+    (threadId: ThreadId, options?: { readonly preloadedShell?: OrchestrationV2ThreadShell }) =>
       Effect.gen(function* () {
-        const shell = yield* orchestrator.getThreadShell(threadId);
+        const shell =
+          options?.preloadedShell !== undefined && options.preloadedShell.id === threadId
+            ? options.preloadedShell
+            : yield* orchestrator.getThreadShell(threadId);
         if (shell === null)
           return {
             foreground: null,
@@ -900,7 +907,12 @@ const make = Effect.gen(function* () {
           activitySessions.observeThreadActivity !== undefined
             ? yield* activitySessions.observeThreadActivity(threadId)
             : null;
-        const current = yield* orchestrator.getThreadShell(threadId);
+        // Re-read the shell only when a live native probe returned an observation so
+        // binding-change and staleness checks compare against the post-probe projection.
+        const current =
+          native === null || native.status === "unknown"
+            ? shell
+            : yield* orchestrator.getThreadShell(threadId);
         if (current === null)
           return {
             foreground: null,
@@ -1908,13 +1920,34 @@ const make = Effect.gen(function* () {
       const selectResult = current.settled && untilDelegatedWorkSettled;
       const observeBlockingQuestions = input.observeBlockingQuestions === true;
       if (resultForRunId !== undefined) {
-        const { resultRun, questions, acceptedSend } = yield* orchestrator
-          .linkedDelegatedTaskState(input.threadId, resultForRunId, {
-            selectResult,
-            observeBlockingQuestions: true,
-            send: input.delegatedResultForSend,
-          })
-          .pipe(Effect.mapError(loadError));
+        // Jones: Send now can move a task's queued message, and its answer, to another run.
+        const messageId = selectedRun.userMessageId;
+        const moved =
+          input.delegatedResultForSend === undefined && anchorRun.id !== resultForRunId
+            ? movedTaskRun(
+                yield* getProjectThreadRecords(input, ["attempts", "messages"], {
+                  attemptRunIds: [anchorRun.id],
+                  messageIds: [messageId],
+                }),
+                anchorRun,
+                messageId,
+              )
+            : undefined;
+        const send = moved === undefined ? input.delegatedResultForSend : moved.send;
+        const { resultRun, questions, acceptedSend } = yield* readNamedTask(
+          {
+            state: orchestrator
+              .linkedDelegatedTaskState(input.threadId, moved?.runId ?? resultForRunId, {
+                selectResult,
+                observeBlockingQuestions: true,
+                send,
+              })
+              .pipe(Effect.mapError(loadError)),
+            read: (fields, filter) =>
+              getProjectThreadRecords(input, fields, filter).pipe(Effect.mapError(loadError)),
+          },
+          { run: moved === undefined ? selectedRun : anchorRun, ended: selectResult, send },
+        );
         return {
           ...current,
           settled: current.settled && (!untilDelegatedWorkSettled || resultRun !== undefined),
@@ -2036,6 +2069,8 @@ const make = Effect.gen(function* () {
             ...(untilDelegatedWorkSettled
               ? (["subagent.updated", "provider-thread.updated"] as const)
               : []),
+            // Jones: settling the thread ends what a linked task still awaits.
+            ...(resultForRunId === undefined ? [] : (["thread.settled"] as const)),
           ] as const
         ).map((eventType) =>
           orchestrator.streamStoredEventsFrom({

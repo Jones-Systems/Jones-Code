@@ -302,8 +302,13 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 201, name: "ReactiveAccountLimits" },
           { id: 202, name: "SidebarProfiles" },
           { id: 205, name: "RemoteDelegationKeyIndexes" },
-          { id: 207, name: "CodexGoalRestarts" },
-          { id: 208, name: "MessageAccountChoices" },
+          { id: 206, name: "DispatcherRecoveries" },
+          { id: 207, name: "DispatcherRuns" },
+          { id: 208, name: "ScheduledTaskMainStatus" },
+          { id: 212, name: "ClaudeBillingReadings" },
+          { id: 213, name: "ClaudeAccountLinks" },
+          { id: 214, name: "CodexGoalRestarts" },
+          { id: 215, name: "MessageAccountChoices" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

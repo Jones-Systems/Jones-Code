@@ -174,6 +174,18 @@ type AnswerProjection = {
   >;
 };
 
+// A streamed update keeps the objects of the other messages, so their answers need no new parse.
+const answerSections = new WeakMap<Message, ReturnType<typeof answerSection>>();
+
+function messageAnswerSection(message: Message) {
+  let section = answerSections.get(message);
+  if (section === undefined) {
+    section = answerSection(message.text);
+    answerSections.set(message, section);
+  }
+  return section;
+}
+
 function completedResultWake(trigger: Message | undefined, requestedAt: number) {
   const notification = trigger?.notification;
   if (
@@ -307,7 +319,7 @@ export function reconcileAnswerRecords(
     if (run.threadId !== threadId || run.status !== "completed") continue;
     const reply = finalReplies.get(run.id);
     if (!reply || reply.streaming) continue;
-    const section = answerSection(reply.text);
+    const section = messageAnswerSection(reply);
     if (!section) continue;
     const request = changes.get(section.requestId) ?? scoped.get(section.requestId);
     if (!request || request.kind === "dismissed") continue;

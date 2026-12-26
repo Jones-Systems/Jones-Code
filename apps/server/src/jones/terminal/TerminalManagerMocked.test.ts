@@ -2278,6 +2278,9 @@ it.layer(
                 ),
               );
           },
+          // A full rewrite is written beside the file and lands with a rename.
+          rename: (from, to) =>
+            fs.rename(from, to).pipe(Effect.tap(() => Queue.offer(writes, undefined))),
         }),
       );
       logPath = yield* historyLogPath(logsDir);

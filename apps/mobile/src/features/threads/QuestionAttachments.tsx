@@ -28,6 +28,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import {
   appendComposerDraftAttachments,
   composerDraftsAtom,
+  composerDraftsLoadedAtom,
   removeComposerDraftAttachment,
 } from "../../state/use-composer-drafts";
 import { questionAttachmentDraftKey } from "../../state/question-attachments";
@@ -36,7 +37,7 @@ import {
   startQuestionImagePreparation,
 } from "../../state/question-attachment-preparation";
 
-export function QuestionAttachments(props: {
+interface QuestionAttachmentsProps {
   messageMode?: boolean;
   hasChoice?: boolean;
   requestId: string;
@@ -46,7 +47,15 @@ export function QuestionAttachments(props: {
   value: string;
   onChangeText: (value: string) => void;
   onInputFocusChange?: ((focused: boolean) => void) | undefined;
-}) {
+}
+
+export function QuestionAttachments(props: QuestionAttachmentsProps) {
+  // The input reads its text once, so it starts over when the saved drafts arrive.
+  const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
+  return <QuestionAnswerInput key={String(draftsLoaded)} {...props} />;
+}
+
+function QuestionAnswerInput(props: QuestionAttachmentsProps) {
   const m = useMessages();
   const gt = useGT();
   const { selectedThread } = useThreadSelection();

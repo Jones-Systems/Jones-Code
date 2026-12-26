@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+import type { MainRow, Mains } from "@t3tools/client-runtime/jones/mains";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   CommonActions,
@@ -78,7 +79,12 @@ import { dismissAnswerNotice, type AnswerNotice, type AnswerRecord } from "./ans
 import type { DispatcherRecovery } from "./dispatcherFailure";
 import type { DispatcherNoticeDismissal } from "./dispatcherNoticePresentation";
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
-import { MobileOrchestratorScreen } from "./MobileOrchestratorScreen";
+import {
+  MobileOrchestratorScreen,
+  orchestratorDraftSummaryAtom,
+  summarizeOrchestratorDrafts,
+} from "./MobileOrchestratorScreen";
+import { OrchestratorMainsSheet } from "./OrchestratorMainsSheet";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
 import {
   OrchestratorDirectThreadScreen,
@@ -153,6 +159,7 @@ const mocks = vi.hoisted(() => ({
   recoveries: [] as readonly DispatcherRecovery[],
   noticeDismissals: [] as readonly DispatcherNoticeDismissal[],
   statusSwipeEnabled: true,
+  mains: null as Mains | null,
   dismissAnswer: vi.fn(),
   dispatcherSlot: undefined as DispatcherSlotState | undefined,
   answers: [] as readonly AnswerNotice[],
@@ -166,6 +173,11 @@ const mocks = vi.hoisted(() => ({
   swipeEnd: undefined as SwipeEnd | undefined,
   dismissModal: undefined as (() => void) | undefined,
   copyText: vi.fn<typeof import("../../lib/copyTextWithHaptic").tryCopyTextWithHaptic>(),
+  composerDraftsAtom: undefined as Atom.Writable<Record<string, ComposerDraft>> | undefined,
+  keyboardFrameHeight: null as number | null,
+  keyboardFrameListeners: new Set<() => void>(),
+  screenRenders: 0,
+  footerRenders: 0,
 }));
 const screenState = createContext({
   keyboardShowing: false,
@@ -381,7 +393,17 @@ vi.mock("react-native-gesture-handler", () => ({
 }));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: Host,
-  useKeyboardState: () => (useContext(screenState).keyboardShowing ? 320 : 0),
+  useKeyboardState: () => {
+    const fallback = useContext(screenState).keyboardShowing ? 320 : 0;
+    const frameHeight = useSyncExternalStore(
+      (listener) => {
+        mocks.keyboardFrameListeners.add(listener);
+        return () => void mocks.keyboardFrameListeners.delete(listener);
+      },
+      () => mocks.keyboardFrameHeight,
+    );
+    return frameHeight ?? fallback;
+  },
   useReanimatedKeyboardAnimation: () => ({
     height: { value: useContext(screenState).keyboardTranslation },
   }),
@@ -599,7 +621,10 @@ vi.mock("../../features/home/thread-swipe-actions", () => ({
 }));
 vi.mock("../../features/layout/workspace/WorkspaceTabsContext", () => ({
   // Native retained tabs intentionally report their own pinned tab as the selected tab.
-  useWorkspaceTabs: () => ({ state: { selectedTab: "orchestrator" }, bottomClearance: 110 }),
+  useWorkspaceTabs: () => {
+    mocks.footerRenders += 1;
+    return { state: { selectedTab: "orchestrator" }, bottomClearance: 110 };
+  },
 }));
 vi.mock("../../features/voice-input/ComposerDictationControl", () => ({
   ComposerDictationError: () => null,
@@ -728,6 +753,10 @@ function threadDetail() {
 
 const testRegistry = AtomRegistry.make();
 
+function syncDraftsAtom() {
+  if (mocks.composerDraftsAtom) testRegistry.set(mocks.composerDraftsAtom, { ...drafts });
+}
+
 function readPreferences(recoveries = mocks.recoveries): Preferences {
   return {
     manualThreadOverride: mocks.manualOverride,
@@ -753,6 +782,7 @@ vi.mock("../../state/atom-registry", () => ({
             connectionState: mocks.connected ? "connected" : "disconnected",
           },
         ];
+      if (atom === mocks.composerDraftsAtom) return drafts;
       return atom === structuredSubmissionsAtom ? testRegistry.get(atom) : thread;
     },
     set: <A,>(atom: Atom.Writable<A>, value: A) => testRegistry.set(atom, value),
@@ -861,46 +891,55 @@ vi.mock("../../state/threads", () => ({
       : { ...threadDetail(), data: Option.none(), status: "empty" },
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: (fn: unknown) => fn }));
-vi.mock("../../state/use-composer-drafts", () => ({
-  assignOrchestratorDraft: mocks.assignDraft,
-  flushComposerDrafts: async () => {},
-  composerDraftsAtom: () => drafts,
-  composerDraftsLoadedAtom: () => true,
-  getComposerDraftSnapshot: readDraft,
-  dismissOrchestratorFailure: (key: string, messageId: MessageId, clearContent = false) => {
-    const draft = drafts[key];
-    if (draft?.orchestratorFailure?.messageId !== messageId) return;
-    drafts[key] = clearContent ? emptyDraft : { ...draft, orchestratorFailure: undefined };
-    for (const listener of draftListeners) listener();
-  },
-  restoreComposerDraftSnapshotState: (
-    current: Record<string, ComposerDraft>,
-    key: string,
-    draft: ComposerDraft,
-  ) => ({ ...current, [key]: draft }),
-  updateComposerDrafts: (
-    update: (current: Record<string, ComposerDraft>) => Record<string, ComposerDraft>,
-  ) => {
-    drafts = update(drafts);
-    for (const listener of draftListeners) listener();
-  },
-  clearComposerDraft: (key: string) => {
-    delete drafts[key];
-    for (const listener of draftListeners) listener();
-  },
-  setComposerDraftText: (key: string, value: string) => {
-    drafts[key] = { ...readDraft(key), text: value };
-    for (const listener of draftListeners) listener();
-  },
-  useComposerDraft: (key: string | null) =>
-    useSyncExternalStore(subscribeDrafts, () => readDraft(key)),
-  useComposerDraftResetGeneration: () => () => 0,
-  useComposerDraftSelection: () => undefined,
-  useComposerDraftSettings: () => mocks.modelSettings,
-  updateComposerDraftSettings: (_key: string, settings: typeof mocks.modelSettings) => {
-    mocks.modelSettings = settings;
-  },
-}));
+vi.mock("../../state/use-composer-drafts", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const composerDraftsAtom = Atom.make<Record<string, ComposerDraft>>({});
+  mocks.composerDraftsAtom = composerDraftsAtom;
+  return {
+    assignOrchestratorDraft: mocks.assignDraft,
+    flushComposerDrafts: async () => {},
+    composerDraftsAtom,
+    composerDraftsLoadedAtom: () => true,
+    getComposerDraftSnapshot: readDraft,
+    dismissOrchestratorFailure: (key: string, messageId: MessageId, clearContent = false) => {
+      const draft = drafts[key];
+      if (draft?.orchestratorFailure?.messageId !== messageId) return;
+      drafts[key] = clearContent ? emptyDraft : { ...draft, orchestratorFailure: undefined };
+      syncDraftsAtom();
+      for (const listener of draftListeners) listener();
+    },
+    restoreComposerDraftSnapshotState: (
+      current: Record<string, ComposerDraft>,
+      key: string,
+      draft: ComposerDraft,
+    ) => ({ ...current, [key]: draft }),
+    updateComposerDrafts: (
+      update: (current: Record<string, ComposerDraft>) => Record<string, ComposerDraft>,
+    ) => {
+      drafts = update(drafts);
+      syncDraftsAtom();
+      for (const listener of draftListeners) listener();
+    },
+    clearComposerDraft: (key: string) => {
+      delete drafts[key];
+      syncDraftsAtom();
+      for (const listener of draftListeners) listener();
+    },
+    setComposerDraftText: (key: string, value: string) => {
+      drafts[key] = { ...readDraft(key), text: value };
+      syncDraftsAtom();
+      for (const listener of draftListeners) listener();
+    },
+    useComposerDraft: (key: string | null) =>
+      useSyncExternalStore(subscribeDrafts, () => readDraft(key)),
+    useComposerDraftResetGeneration: () => () => 0,
+    useComposerDraftSelection: () => undefined,
+    useComposerDraftSettings: () => mocks.modelSettings,
+    updateComposerDraftSettings: (_key: string, settings: typeof mocks.modelSettings) => {
+      mocks.modelSettings = settings;
+    },
+  };
+});
 vi.mock("../../state/use-remote-environment-registry", () => ({
   useSavedRemoteConnections: () => ({ savedConnectionsById: {} }),
   useRemoteEnvironmentRuntime: () => ({
@@ -962,6 +1001,8 @@ vi.mock("./clarificationReplyStore", () => ({
   dismissClarificationReply: async () => {},
 }));
 vi.mock("./dispatcherRecoveryStore", () => ({
+  // The dispatcherFailure tests cover how saved requests follow a replacement.
+  useFollowRecoveredRequests: () => {},
   updateDispatcherRecoveries: async (
     update: (records: readonly DispatcherRecovery[]) => readonly DispatcherRecovery[],
   ) => {
@@ -996,6 +1037,18 @@ vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnIt
 vi.mock("../../features/threads/useOpenLinkedThread", () => ({
   useOpenLinkedThread: () => vi.fn(),
   useOpenLinkedThreadRead: () => vi.fn(),
+}));
+vi.mock("./useMains", () => ({ useMains: () => mocks.mains }));
+vi.mock("../../components/ui/FitSheet", () => ({
+  FitSheet: ({ header, children }: { header: ReactNode; children: ReactNode }) => (
+    <section role="dialog">
+      {header}
+      {children}
+    </section>
+  ),
+}));
+vi.mock("../../components/ui/SheetHeader", () => ({
+  SheetHeader: ({ title }: { title: string }) => <h2>{title}</h2>,
 }));
 vi.mock("./NewDispatcherProjectPicker", () => ({
   NewDispatcherProjectPicker: ({
@@ -1036,24 +1089,27 @@ vi.mock("./draftSubmission", () => ({
 vi.mock("./pastedImages", () => ({ attachOrchestratorPastedImages: vi.fn() }));
 vi.mock("./useOrchestratorQueues", () => ({
   orchestratorViewAtom: {},
-  useOrchestratorQueues: () => ({
-    threads: [thread, manualThread],
-    hideThread: mocks.hideThread,
-    queues: {
-      done: { visible: mocks.completedThread ? [mocks.completedThread] : [], hidden: [] },
-      input: {
-        visible: mocks.pendingInput
-          ? [
-              presentThreadShell(
-                mocks.pendingInput.environmentId,
-                makeRawThreadShell({ id: mocks.pendingInput.threadId }),
-              ),
-            ]
-          : [],
-        hidden: [],
+  useOrchestratorQueues: () => {
+    mocks.screenRenders += 1;
+    return {
+      threads: [thread, manualThread],
+      hideThread: mocks.hideThread,
+      queues: {
+        done: { visible: mocks.completedThread ? [mocks.completedThread] : [], hidden: [] },
+        input: {
+          visible: mocks.pendingInput
+            ? [
+                presentThreadShell(
+                  mocks.pendingInput.environmentId,
+                  makeRawThreadShell({ id: mocks.pendingInput.threadId }),
+                ),
+              ]
+            : [],
+          hidden: [],
+        },
       },
-    },
-  }),
+    };
+  },
 }));
 
 beforeEach(() => {
@@ -1063,6 +1119,7 @@ beforeEach(() => {
   mocks.keyboardTranslation = 0;
   mocks.screenFocused = true;
   mocks.pendingInput = null;
+  mocks.mains = null;
   mocks.completedThread = null;
   mocks.linkedReader = false;
   mocks.blocked = false;
@@ -1134,7 +1191,11 @@ beforeEach(() => {
   mocks.drag = undefined;
   mocks.swipeEnd = undefined;
   mocks.dismissModal = undefined;
+  mocks.keyboardFrameHeight = null;
+  mocks.screenRenders = 0;
+  mocks.footerRenders = 0;
   for (const key of Object.keys(drafts)) delete drafts[key];
+  syncDraftsAtom();
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -1143,6 +1204,7 @@ function mountScreen() {
   document.body.append(container);
   const root = createRoot(container);
   const render = (active = true, state?: NavigationState) => {
+    syncDraftsAtom();
     const top = state?.routes[state.index];
     root.render(
       <RegistryContext value={testRegistry}>
@@ -1854,6 +1916,59 @@ function mountNavigationScreen() {
     },
   };
 }
+
+describe("watched mains", () => {
+  it("shows one icon beside the Dispatcher and replaces its list with the chosen thread", () => {
+    const row = (name: string, fields: Partial<MainRow>): MainRow => ({
+      key: name,
+      name,
+      state: "green",
+      doubt: null,
+      lastSeenRed: false,
+      action: null,
+      threadRef: routedTarget,
+      runUrl: null,
+      failure: null,
+      redSince: null,
+      asOf: "2026-12-01T00:00:00Z",
+      checkedAt: "2026-12-01T00:00:00Z",
+      ...fields,
+    });
+    {
+      using screen = mountScreen();
+      expect(screen.container.querySelector('[aria-label^="Mains"]')).toBeNull();
+    }
+    mocks.mains = {
+      tone: "red",
+      red: [row("atlas", { state: "red", action: "needs_you", failure: "Server tests" })],
+      unknown: [row("comet", { state: "unknown", doubt: "stale", threadRef: null })],
+      green: [],
+      oldestAsOf: null,
+      lastCheckedAt: "2026-12-01T00:00:00Z",
+    };
+    using screen = mountScreen();
+    screen.click("Mains: 1 broken, 1 can't be checked");
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("OrchestratorMains");
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    act(() => root.render(<OrchestratorMainsSheet />));
+    expect(container.querySelector("h2")?.textContent).toBe("1 broken");
+    const [atlas, comet] = Array.from(container.querySelectorAll("button"));
+    expect(atlas!.getAttribute("aria-label")).toMatch(
+      /^atlas, Server tests · red · .*, Needs you$/,
+    );
+    expect(comet!.getAttribute("aria-label")).toMatch(/^comet, Can't check · checks stopped/);
+    expect(comet!.disabled).toBe(true);
+    act(() => atlas!.click());
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+      StackActions.replace(ORCHESTRATOR_DIRECT_THREAD_ROUTE, routedTarget),
+    );
+    act(() => root.unmount());
+    container.remove();
+  });
+});
 
 describe("direct Orchestrator thread navigation", () => {
   it.each([
@@ -3738,6 +3853,201 @@ describe("Dispatcher failure and selection", () => {
     },
   );
 
+  describe("sending a started request again", () => {
+    const sendAgainId = "dispatcher-retry:started-run";
+    const runId = RunId.make("started-run");
+    const nodeId = NodeId.make("started-root");
+    const now = DateTime.makeUnsafe("2026-12-02T09:00:00Z");
+    const slot = {
+      slot: "primary",
+      revision: 2,
+      binding: {
+        threadId: target.threadId,
+        projectId: thread.projectId,
+        threadCreatedAt: thread.createdAt,
+        updatedAt: thread.updatedAt,
+      },
+      status: "needs_reset",
+      issueReason: "run_failed",
+      previousThreadId: null,
+      modelSummary: null,
+    } satisfies DispatcherSlotState;
+    const envelope = orchestratorRequest(
+      originalFailure.text,
+      originalFailure.routingRequestId,
+      undefined,
+      "short",
+    );
+    const item = {
+      threadId: target.threadId,
+      runId,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+    };
+    const startedRun = {
+      id: runId,
+      threadId: target.threadId,
+      userMessageId: originalFailure.messageId,
+      ordinal: 1,
+      rootNodeId: nodeId,
+      status: "failed",
+      providerInstanceId: thread.providerInstanceId,
+      modelSelection: thread.modelSelection,
+      providerThreadId: null,
+      activeAttemptId: null,
+      requestedAt: now,
+      startedAt: now,
+      completedAt: now,
+      checkpointId: null,
+      contextHandoffId: null,
+    } satisfies OrchestrationV2Run;
+
+    function failAfterStart(routed = false) {
+      mocks.dispatcherSlot = slot;
+      mocks.origin = {
+        messages: [{ ...ownerMessage(1, envelope), id: originalFailure.messageId, runId }],
+        runtimeRequests: [],
+        runs: [startedRun],
+        turnItems: [
+          {
+            ...item,
+            id: TurnItemId.make("sign-in-expired"),
+            type: "error",
+            status: "failed",
+            failure: {
+              code: null,
+              class: "permission_error",
+              message: "Claude could not authenticate.",
+              retryable: false,
+            },
+          },
+          ...(routed
+            ? [
+                {
+                  ...item,
+                  id: TurnItemId.make("routed"),
+                  ordinal: 2,
+                  type: "dynamic_tool" as const,
+                  status: "failed" as const,
+                  toolName: "t3-code.t3_thread_send",
+                  input: {},
+                },
+              ]
+            : []),
+        ],
+      };
+    }
+
+    it.each([true, false])(
+      "sends once under the fixed identity and keeps the failed receipt (on this phone: %s)",
+      async (local) => {
+        failAfterStart();
+        if (local) mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+        const prepared = { fixture: "prepared-turn" };
+        mocks.prepare.mockResolvedValue(AsyncResult.success(prepared));
+        mocks.dispatchPrepared.mockResolvedValue(AsyncResult.success(undefined));
+        using screen = mountScreen();
+        expect(screen.container.textContent).toContain("The first attempt reached the agent");
+        expect(button(screen.container, "Retry")).toBeUndefined();
+        expect(button(screen.container, "Retry prompt")).toBeUndefined();
+        expect(mocks.prepare).not.toHaveBeenCalled();
+
+        const send = button(screen.container, "Send again")!;
+        await act(async () => {
+          send.click();
+          send.click();
+        });
+        expect(mocks.prepare).toHaveBeenCalledExactlyOnceWith({
+          environmentId: target.environmentId,
+          input: expect.objectContaining({
+            threadId: target.threadId,
+            commandId: sendAgainId,
+            message: expect.objectContaining({ messageId: sendAgainId, text: envelope }),
+          }),
+        });
+        expect(mocks.dispatchPrepared).toHaveBeenCalledExactlyOnceWith({
+          environmentId: target.environmentId,
+          input: prepared,
+        });
+        screen.render();
+        expect(screen.container.textContent).toContain("Claude could not authenticate.");
+        expect(screen.container.textContent).toContain("Sent again.");
+        if (!local) return;
+        expect(button(screen.container, "Send again")).toBeUndefined();
+        expect(mocks.recoveries).toMatchObject([
+          { messageId: originalFailure.messageId, sentAgain: true, text: originalFailure.text },
+          { messageId: sendAgainId, text: originalFailure.text },
+        ]);
+        expect(mocks.recoveries[0]?.dismissed).toBeUndefined();
+        expect(mocks.recoveries[0]?.retry).toBeUndefined();
+      },
+    );
+
+    it.each([true, false])(
+      "never offers it once a routing call was made (on this phone: %s)",
+      (local) => {
+        failAfterStart(true);
+        if (local) mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+        using screen = mountScreen();
+        expect(screen.container.textContent).toContain("Claude could not authenticate.");
+        expect(button(screen.container, "Send again")).toBeUndefined();
+      },
+    );
+
+    it.each([false, true])(
+      "offers it on a replaced Dispatcher unless the server moved the request (moved: %s)",
+      (moved) => {
+        failAfterStart();
+        mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+        const threadId = ThreadId.make("replacement-dispatcher");
+        const { issueReason: _issueReason, ...settled } = slot;
+        mocks.dispatcherSlot = {
+          ...settled,
+          revision: 3,
+          status: "ready",
+          binding: { ...slot.binding, threadId },
+          previousThreadId: target.threadId,
+          ...(moved
+            ? {
+                recoveredRequests: [
+                  {
+                    fromThreadId: target.threadId,
+                    fromMessageId: originalFailure.messageId,
+                    threadId,
+                    messageId: MessageId.make("dispatcher-recovered:started-run"),
+                  },
+                ],
+              }
+            : {}),
+        };
+        using screen = mountScreen();
+        expect(screen.container.textContent).toContain("Claude could not authenticate.");
+        expect(button(screen.container, "Send again") !== undefined).toBe(!moved);
+      },
+    );
+
+    it("holds an attempt whose delivery is unknown instead of offering a third", async () => {
+      failAfterStart();
+      mocks.recoveries = [{ ...originalFailure, runId, attachmentNames: [] }];
+      mocks.prepare.mockResolvedValue(AsyncResult.success({ fixture: "prepared-turn" }));
+      mocks.dispatchPrepared.mockRejectedValue(new Error("socket closed"));
+      using screen = mountScreen();
+      await act(async () => button(screen.container, "Send again")!.click());
+      screen.render();
+      expect(button(screen.container, "Send again")).toBeUndefined();
+      expect(screen.container.textContent).toContain("Retry delivery is unconfirmed.");
+      expect(mocks.recoveries).toMatchObject([{ retry: { messageId: sendAgainId } }]);
+    });
+  });
+
   it("keeps the existing dispatcher and retries selection of the confirmed new thread", async () => {
     mocks.recoveries = [originalFailure];
     mocks.savePreferences.mockResolvedValueOnce({ _tag: "Failure" });
@@ -3922,4 +4232,117 @@ describe("Dispatcher failure and selection", () => {
       expect(input.modelSelection).toEqual(hostChoosesModel ? undefined : thread.modelSelection);
     },
   );
+
+  it("keeps orchestratorDraftSummaryAtom stable on ordinary keystrokes and updates on structural draft transitions", () => {
+    const otherKey = orchestratorDraftKey(routedTarget);
+    const replyBinding = {
+      ...target,
+      requestId: "ans-1",
+      originTitle: "Dispatcher",
+      excerpt: "Build passed",
+    };
+    const replyKey = answerReplyDraftKey(replyBinding);
+
+    const initial = summarizeOrchestratorDrafts({});
+    expect(
+      summarizeOrchestratorDrafts({ [draftKey]: { text: "   ", attachments: [] } }, initial),
+    ).toBe(initial);
+
+    // Empty -> non-empty emits a new summary; ordinary keystrokes keep exact reference.
+    const typedOne = summarizeOrchestratorDrafts(
+      { [draftKey]: { text: "H", attachments: [] } },
+      initial,
+    );
+    expect(typedOne).not.toBe(initial);
+    expect(typedOne.nonEmptyDraftKeys).toEqual([draftKey]);
+    const typedMore = summarizeOrchestratorDrafts(
+      { [draftKey]: { text: "Hello world", attachments: [] } },
+      typedOne,
+    );
+    expect(typedMore).toBe(typedOne);
+
+    // Attachment, orchestratorSubmission, and orchestratorAnswerReply transitions update immediately.
+    const withAttachment = summarizeOrchestratorDrafts(
+      {
+        [draftKey]: { text: "Hello world", attachments: [] },
+        [otherKey]: { text: "", attachments: [image] },
+      },
+      typedMore,
+    );
+    expect(withAttachment).not.toBe(typedMore);
+    expect(withAttachment.nonEmptyDraftKeys).toEqual([draftKey, otherKey]);
+
+    const withSubmission = summarizeOrchestratorDrafts(
+      {
+        [draftKey]: { text: "Hello world", attachments: [] },
+        [otherKey]: {
+          text: "",
+          attachments: [],
+          orchestratorSubmission: { messageId: MessageId.make("sub-1"), text: "Hello" },
+        },
+      },
+      withAttachment,
+    );
+    expect(withSubmission).toBe(withAttachment);
+
+    const clearedOther = summarizeOrchestratorDrafts(
+      { [draftKey]: { text: "Hello world", attachments: [] } },
+      withSubmission,
+    );
+    expect(clearedOther).not.toBe(withSubmission);
+    expect(clearedOther.nonEmptyDraftKeys).toEqual([draftKey]);
+
+    const withReply = summarizeOrchestratorDrafts(
+      {
+        [draftKey]: { text: "Hello world", attachments: [] },
+        [replyKey]: {
+          text: "",
+          attachments: [],
+          orchestratorAnswerReply: { binding: replyBinding, selected: true },
+        },
+      },
+      clearedOther,
+    );
+    expect(withReply).not.toBe(clearedOther);
+    expect(withReply.replyDraftKey).toBe(replyKey);
+    expect(withReply.answerReplyBindings.get(replyKey)).toEqual(replyBinding);
+
+    // Verify the live derived atom notifies zero times across ordinary keystrokes.
+    const notifications = vi.fn();
+    const stop = testRegistry.subscribe(orchestratorDraftSummaryAtom, notifications);
+    testRegistry.set(mocks.composerDraftsAtom!, {
+      [draftKey]: { text: "A", attachments: [] },
+    });
+    expect(notifications).toHaveBeenCalledTimes(1);
+    const summaryBefore = testRegistry.get(orchestratorDraftSummaryAtom);
+    testRegistry.set(mocks.composerDraftsAtom!, {
+      [draftKey]: { text: "AB", attachments: [] },
+    });
+    testRegistry.set(mocks.composerDraftsAtom!, {
+      [draftKey]: { text: "ABC", attachments: [] },
+    });
+    expect(testRegistry.get(orchestratorDraftSummaryAtom)).toBe(summaryBefore);
+    expect(notifications).toHaveBeenCalledTimes(1);
+    testRegistry.set(mocks.composerDraftsAtom!, {
+      [draftKey]: { text: "", attachments: [] },
+    });
+    expect(notifications).toHaveBeenCalledTimes(2);
+    stop();
+  });
+
+  it("isolates keyboard animation frame updates to the tab footer without re-rendering MobileOrchestratorScreen", () => {
+    using _screen = mountScreen();
+    const screenBefore = mocks.screenRenders;
+    const footerBefore = mocks.footerRenders;
+
+    for (const height of [80, 160, 240, 320, 0]) {
+      act(() => {
+        mocks.keyboardFrameHeight = height;
+        for (const listener of mocks.keyboardFrameListeners) listener();
+      });
+    }
+
+    expect(mocks.footerRenders).toBeGreaterThanOrEqual(footerBefore + 5);
+    expect(mocks.screenRenders).toBe(screenBefore);
+  });
 });

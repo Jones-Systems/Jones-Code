@@ -12,12 +12,15 @@ export const reconcileLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     yield* bootWorkerStarted("worktree-publish-reconcile");
     const service = yield* WorktreePublish.WorktreePublish;
+    // A push can outlive the server that started it.
     yield* service.reconcileInterrupted().pipe(
+      Effect.delay(WorktreePublish.RECOVERY_DELAY),
       Effect.catch((error) =>
         Effect.logWarning("WorktreePublish startup reconciliation skipped", {
           reason: error.reason,
         }),
       ),
+      Effect.forkScoped,
     );
   }),
 ).pipe(Layer.provide(WorktreePublish.layer));

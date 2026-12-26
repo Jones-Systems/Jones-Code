@@ -536,8 +536,13 @@ it.effect(
           [201, "ReactiveAccountLimits"],
           [202, "SidebarProfiles"],
           [205, "RemoteDelegationKeyIndexes"],
-          [207, "CodexGoalRestarts"],
-          [208, "MessageAccountChoices"],
+          [206, "DispatcherRecoveries"],
+          [207, "DispatcherRuns"],
+          [208, "ScheduledTaskMainStatus"],
+          [212, "ClaudeBillingReadings"],
+          [213, "ClaudeAccountLinks"],
+          [214, "CodexGoalRestarts"],
+          [215, "MessageAccountChoices"],
         ],
       );
       assert.deepStrictEqual(
@@ -578,17 +583,12 @@ it.effect("rejects a future ledger gap instead of skipping a pending lower regis
   }).pipe(Effect.provide(memory)),
 );
 
-it.effect("a database that already ran 205 starts and adds each later migration in order", () =>
+it.effect("a database at 213 adds goal restarts and then backfills message account choices", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const added = new Map<string, string>([
-      ["CodexGoalRestarts", "jones_codex_goal_restarts"],
-      ["MessageAccountChoices", "jones_message_account_choices"],
-    ]);
+    const through = (limit: number) => jonesMigrationEntries.filter(([id]) => id <= limit);
     yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
-    // Whatever their numbers, these two were not there when 205 was released.
-    const released = jonesMigrationEntries.filter(([id, name]) => id <= 205 && !added.has(name));
-    yield* runJonesMigrations(released);
+    yield* runJonesMigrations(through(213));
     // That release already knew which queued messages had inherited their account.
     yield* sql`INSERT INTO orchestration_v2_projection_runs (run_id, thread_id, ordinal, provider,
         status, requested_at, payload_json)
@@ -599,15 +599,15 @@ it.effect("a database that already ran 205 starts and adds each later migration 
     yield* sql`INSERT INTO jones_codex_failover_queued_runs
       (run_id, thread_id, inherited_at, updated_at) VALUES ('run-inherited', 'thread',
         '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z')`;
-    const later = jonesMigrationEntries.filter((entry) => !released.includes(entry));
-    assert.isNotEmpty(later);
-    for (const [id, name] of later) {
-      const known = jonesMigrationEntries.filter(([candidate]) => candidate <= id);
-      assert.deepStrictEqual(yield* runJonesMigrations(known), [[id, name]]);
-      const table = added.get(name);
-      if (table !== undefined)
-        assert.lengthOf(yield* sql`SELECT name FROM sqlite_master WHERE name = ${table}`, 1);
-    }
+    assert.deepStrictEqual(yield* runJonesMigrations(through(214)), [[214, "CodexGoalRestarts"]]);
+    assert.deepStrictEqual(
+      yield* sql`SELECT name FROM sqlite_master
+        WHERE name IN ('jones_codex_goal_restarts', 'jones_message_account_choices')`,
+      [{ name: "jones_codex_goal_restarts" }],
+    );
+    assert.deepStrictEqual(yield* runJonesMigrations(through(215)), [
+      [215, "MessageAccountChoices"],
+    ]);
     assert.deepStrictEqual(
       yield* sql`SELECT message_id, thread_id, choice, updated_at FROM jones_message_account_choices`,
       [
@@ -619,6 +619,7 @@ it.effect("a database that already ran 205 starts and adds each later migration 
         },
       ],
     );
+    assert.deepStrictEqual(yield* runJonesMigrations(through(215)), []);
     assert.deepStrictEqual(yield* runMigrations(), []);
   }).pipe(Effect.provide(memory)),
 );
@@ -868,8 +869,13 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [201, "ReactiveAccountLimits"],
       [202, "SidebarProfiles"],
       [205, "RemoteDelegationKeyIndexes"],
-      [207, "CodexGoalRestarts"],
-      [208, "MessageAccountChoices"],
+      [206, "DispatcherRecoveries"],
+      [207, "DispatcherRuns"],
+      [208, "ScheduledTaskMainStatus"],
+      [212, "ClaudeBillingReadings"],
+      [213, "ClaudeAccountLinks"],
+      [214, "CodexGoalRestarts"],
+      [215, "MessageAccountChoices"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
