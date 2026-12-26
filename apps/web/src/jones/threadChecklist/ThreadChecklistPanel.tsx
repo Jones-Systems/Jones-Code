@@ -144,17 +144,27 @@ interface ItemEditSnapshot {
 interface ItemEdit {
   readonly checklistId: string | null;
   readonly itemId: string;
+  readonly createdAt: ThreadChecklistItem["createdAt"];
   readonly baseline: ItemEditSnapshot;
   readonly draft: ItemEditSnapshot;
   readonly saving: boolean;
 }
 
-interface ItemEditPatch {
-  readonly text?: string;
-  readonly status?: ThreadChecklistItemStatus;
-  readonly section?: string | null;
-  readonly note?: string | null;
-  readonly details?: string | null;
+type ItemEditPatch = Partial<ItemEditSnapshot>;
+
+// Compare against the original baseline so concurrent agent updates survive a save.
+function itemEditPatch({ draft, baseline }: ItemEdit): ItemEditPatch {
+  const text = draft.text.trim();
+  const section = draft.section?.trim() || null;
+  const note = draft.note?.trim() || null;
+  const details = draft.details?.trim() || null;
+  return {
+    ...(text !== baseline.text ? { text } : {}),
+    ...(draft.status !== baseline.status ? { status: draft.status } : {}),
+    ...(section !== baseline.section ? { section } : {}),
+    ...(note !== baseline.note ? { note } : {}),
+    ...(details !== baseline.details ? { details } : {}),
+  };
 }
 
 interface SortableChecklistItemRowProps {
@@ -198,35 +208,13 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
     restoreCheckboxFocus();
   };
 
+  const patch = edit && itemEditPatch(edit);
+  const unsupportedEdit =
+    !props.enhancedSupported && (patch?.status === "needs_you" || patch?.details !== undefined);
+
   const handleSave = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!edit || edit.saving) return;
-    const { draft, baseline } = edit;
-    const trimmed = draft.text.trim();
-    if (!trimmed) return;
-    const nextSection = draft.section?.trim() || null;
-    const nextNote = draft.note?.trim() || null;
-
-    // Send only fields modified since editing began so concurrent agent updates are preserved.
-    const patch: {
-      text?: string;
-      status?: ThreadChecklistItemStatus;
-      section?: string | null;
-      note?: string | null;
-      details?: string | null;
-    } = {};
-    if (trimmed !== baseline.text) patch.text = trimmed;
-    if (
-      draft.status !== baseline.status &&
-      (props.enhancedSupported || draft.status !== "needs_you")
-    )
-      patch.status = draft.status;
-    if (nextSection !== baseline.section) patch.section = nextSection;
-    if (nextNote !== baseline.note) patch.note = nextNote;
-
-    const details = draft.details?.trim() || null;
-    if (props.enhancedSupported && details !== baseline.details) patch.details = details;
-
+    if (!edit || edit.saving || !patch || unsupportedEdit || !edit.draft.text.trim()) return;
     if (Object.keys(patch).length === 0) {
       cancelEditing();
       return;
@@ -297,13 +285,20 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
               rows={2}
               className="min-h-14"
             />
-            {props.enhancedSupported ? (
+            {props.enhancedSupported || patch?.details !== undefined ? (
               <DetailsInput
                 value={edit.draft.details ?? ""}
                 onChange={(details) => props.onChangeDraft({ ...edit.draft, details })}
               />
             ) : null}
           </div>
+          {unsupportedEdit ? (
+            <p role="alert" className="text-xs text-destructive-foreground">
+              {patch?.status === "needs_you"
+                ? gt`This server doesn’t support Needs you. Reconnect or choose another status.`
+                : gt`This server doesn’t support Details. Reconnect or undo your changes to Details.`}
+            </p>
+          ) : null}
           <div className="flex items-center justify-between gap-2 pt-0.5">
             <div className="flex items-center gap-1">
               <Button
@@ -340,7 +335,7 @@ function SortableChecklistItemRow(props: SortableChecklistItemRowProps) {
               <Button
                 type="submit"
                 size="xs"
-                disabled={edit.saving || edit.draft.text.trim().length === 0}
+                disabled={edit.saving || unsupportedEdit || edit.draft.text.trim().length === 0}
               >
                 {gt`Save`}
               </Button>
@@ -485,11 +480,20 @@ export function ThreadChecklistPanelView(props: {
   const checklist = selectThreadChecklist(state.checklists, props.selectedChecklistId);
   const targetChecklistId = checklist?.checklistId ?? null;
   const checklistKey = targetChecklistId ?? "";
-  const activeEdit = edit?.checklistId === targetChecklistId ? edit : null;
   const { rawItems, items, toggle } = useOptimisticChecklistItems(
     checklist,
     callbacks.onUpdateItem,
   );
+  const editedItem =
+    edit?.checklistId === targetChecklistId
+      ? items.find((item) => item.id === edit.itemId && item.createdAt === edit.createdAt)
+      : undefined;
+  const activeEdit = editedItem ? edit : null;
+  // A capability change can switch subscriptions. Only a snapshot can confirm deletion.
+  const awaitingSnapshot =
+    checklist === null &&
+    (!state.capabilityKnown || state.loading || state.reconnecting || state.failed);
+  if (edit && !editedItem && !awaitingSnapshot) setEdit(null);
 
   if (!state.capabilityKnown) {
     return (
@@ -544,7 +548,6 @@ export function ThreadChecklistPanelView(props: {
   const canCreateChecklist = state.canEdit && state.multipleSupported;
   const showSwitcher = state.checklists.length > 1;
 
-  const editedItem = activeEdit && items.find((item) => item.id === activeEdit.itemId);
   const effectiveFilter =
     filter !== "all" && (counts[filter] === 0 || (editedItem && editedItem.status !== filter))
       ? "all"
@@ -645,6 +648,7 @@ export function ThreadChecklistPanelView(props: {
     setEdit({
       checklistId: targetChecklistId,
       itemId: item.id,
+      createdAt: item.createdAt,
       baseline,
       draft: baseline,
       saving: false,
@@ -652,7 +656,7 @@ export function ThreadChecklistPanelView(props: {
   };
 
   const handleSaveItem = async (original: ItemEdit, patch: ItemEditPatch): Promise<boolean> => {
-    if (!state.canEdit || original !== activeEdit || original.checklistId !== targetChecklistId)
+    if (!state.canEdit || original !== activeEdit || original.createdAt !== editedItem?.createdAt)
       return false;
     const pending = { ...original, saving: true };
     setEdit(pending);
@@ -697,7 +701,11 @@ export function ThreadChecklistPanelView(props: {
     const ok = await callbacks.onRemoveItem({ checklistId, itemId: item.id });
     if (!ok) return;
     setEdit((current) =>
-      current?.checklistId === checklistId && current.itemId === item.id ? null : current,
+      current?.checklistId === checklistId &&
+      current.itemId === item.id &&
+      current.createdAt === item.createdAt
+        ? null
+        : current,
     );
     toastManager.add({
       type: "info",
@@ -1205,7 +1213,7 @@ export function ThreadChecklistPanelView(props: {
                           <ul className="flex flex-col gap-0.5">
                             {visible.map((item) => (
                               <SortableChecklistItemRow
-                                key={`${checklistKey}:${item.id}`}
+                                key={`${checklistKey}:${item.id}:${item.createdAt}`}
                                 item={item}
                                 canEdit={state.canEdit}
                                 canDrag={canDrag}

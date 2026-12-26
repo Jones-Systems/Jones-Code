@@ -78,7 +78,9 @@ export const threadChecklistRpcHandlers = Effect.fn("threadChecklistRpcHandlers"
     [THREAD_CHECKLIST_RPC_METHODS.updateItem]: (input: ThreadChecklistUpdateItemInput) =>
       service?.updateItem(input).pipe(Effect.map(checklistForClient(input))) ?? unavailable,
     [THREAD_CHECKLIST_RPC_METHODS.removeItem]: (input: ThreadChecklistRemoveItemInput) =>
-      service?.removeItem(input).pipe(Effect.map(checklistForClient(input))) ?? unavailable,
+      service
+        ?.removeItem(input, { legacyUndo: !input.acceptsEnhancedChecklist })
+        .pipe(Effect.map(checklistForClient(input))) ?? unavailable,
     [THREAD_CHECKLIST_RPC_METHODS.reorderItems]: (input: ThreadChecklistReorderItemsInput) =>
       service?.reorderItems(input).pipe(Effect.map(checklistForClient(input))) ?? unavailable,
     [THREAD_CHECKLIST_RPC_METHODS.setTitle]: (input: ThreadChecklistSetTitleInput) =>

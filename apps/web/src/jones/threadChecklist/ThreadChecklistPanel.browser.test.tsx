@@ -482,6 +482,99 @@ describe("ThreadChecklist web components", () => {
     });
   });
 
+  it("discards a deleted item's draft even when its ID is reused between snapshots", async () => {
+    const onUpdateItem = vi.fn(async () => true);
+    const panel = (...items: ThreadChecklistItem[]) => (
+      <ThreadChecklistPanelView
+        state={viewState([makeChecklist("qa", "QA", items)])}
+        callbacks={noopCallbacks({ onUpdateItem })}
+        selectedChecklistId={null}
+        onSelectChecklist={() => {}}
+      />
+    );
+    const item = makeItem("a", "Review", "open", null, 0);
+    await using screen = await render(panel(item));
+    const edit = screen.getByRole("button", { name: "Edit item" });
+    const details = screen.getByRole("textbox", { name: "Details" });
+    await edit.click();
+    await userEvent.fill(details, "Deleted draft");
+    await screen.rerender(panel());
+    await screen.rerender(panel({ ...item, text: "Recreated" }));
+    expect(details.all()).toHaveLength(0);
+
+    await edit.click();
+    await userEvent.fill(details, "Another draft");
+    const replacement = {
+      ...item,
+      createdAt: IsoDateTime.make("2026-12-14T19:01:00.000Z"),
+      details: "Replacement details",
+    };
+    await screen.rerender(panel(replacement));
+    expect(details.all()).toHaveLength(0);
+    await edit.click();
+    await expect.element(details).toHaveValue("Replacement details");
+    await screen.getByRole("button", { name: "Save", exact: true }).click();
+    expect(onUpdateItem).not.toHaveBeenCalled();
+  });
+
+  it("blocks partial saves of existing edits after capability loss and retains the draft", async () => {
+    const onUpdateItem = vi.fn(async () => true);
+    const list = makeChecklist("qa", "QA", [
+      { ...makeItem("a", "Review", "open", null, 0), details: "Initial" },
+    ]);
+    const panel = (enhancedSupported: boolean, loading = false) => (
+      <ThreadChecklistPanelView
+        state={viewState(loading ? [] : [list], { enhancedSupported, loading })}
+        callbacks={noopCallbacks({ onUpdateItem })}
+        selectedChecklistId={null}
+        onSelectChecklist={() => {}}
+      />
+    );
+    await using screen = await render(panel(true));
+    await screen.getByRole("button", { name: "Edit item" }).click();
+    const save = screen.getByRole("button", { name: "Save", exact: true });
+    const details = screen.getByRole("textbox", { name: "Details" });
+    const alert = screen.getByRole("alert");
+    await userEvent.fill(screen.getByRole("textbox", { name: "Item text" }), "Edited");
+    await screen.getByRole("button", { name: "Needs you", exact: true }).click();
+    // Changing capability switches subscription keys before the first new snapshot arrives.
+    await screen.rerender(panel(false, true));
+    await screen.rerender(panel(false));
+    expect(save.all()).toHaveLength(1);
+    await expect.element(save).toBeDisabled();
+    await expect
+      .element(alert)
+      .toHaveTextContent(
+        "This server doesn’t support Needs you. Reconnect or choose another status.",
+      );
+    save.element().closest("form")!.requestSubmit();
+    expect(onUpdateItem).not.toHaveBeenCalled();
+    await screen.rerender(panel(true));
+    await expect
+      .element(screen.getByRole("button", { name: "Needs you", exact: true }))
+      .toHaveAttribute("aria-pressed", "true");
+    await userEvent.fill(details, "");
+    await screen.getByRole("button", { name: "To do", exact: true }).click();
+    await screen.rerender(panel(false));
+    await expect.element(save).toBeDisabled();
+    await expect
+      .element(alert)
+      .toHaveTextContent(
+        "This server doesn’t support Details. Reconnect or undo your changes to Details.",
+      );
+    await expect.element(details).toHaveValue("");
+    save.element().closest("form")!.requestSubmit();
+    expect(onUpdateItem).not.toHaveBeenCalled();
+    await screen.rerender(panel(true));
+    await save.click();
+    expect(onUpdateItem).toHaveBeenCalledExactlyOnceWith({
+      checklistId: "qa",
+      itemId: "a",
+      text: "Edited",
+      details: null,
+    });
+  });
+
   it("blocks a pending addition after capability loss until restored or explicitly simplified", async () => {
     const onAddItem = vi.fn(async () => true);
     const panel = (enhancedSupported: boolean) => (

@@ -4,6 +4,7 @@ import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSch
 import {
   summarizeThreadChecklist,
   THREAD_CHECKLIST_MAX_CHECKLISTS,
+  THREAD_CHECKLIST_MAX_ITEMS,
   type ThreadChecklist,
   type ThreadChecklistEvent,
 } from "@t3tools/contracts/jones/threadChecklist";
@@ -487,6 +488,51 @@ describe("ThreadChecklistService", () => {
     }).pipe(Effect.provide(makeSqliteHarness())),
   );
 
+  it.effect(
+    "preserves legacy Undo across a full batch removal and ignores non-legacy removals",
+    () =>
+      Effect.gen(function* () {
+        const handlers = yield* threadChecklistRpcHandlers();
+        const service = yield* ThreadChecklistService.ThreadChecklistService;
+        const threadId = ThreadId.make("thread-undo-pressure");
+        yield* seedThread(threadId);
+        const add = handlers[THREAD_CHECKLIST_RPC_METHODS.addItem];
+        const remove = handlers[THREAD_CHECKLIST_RPC_METHODS.removeItem];
+        const draft = { id: "a", text: "Review" };
+        const original = { ...draft, status: "needs_you", details: "Compare both plans" } as const;
+        const primary = { threadId, checklistId: "primary" };
+        const other = { threadId, checklistId: "other" };
+        yield* service.addItem({ ...primary, ...original });
+        yield* remove({ ...primary, itemId: draft.id });
+
+        const items = Array.from({ length: THREAD_CHECKLIST_MAX_ITEMS }, (_, index) => ({
+          ...original,
+          id: String(index),
+        }));
+        yield* service.addItems({ ...other, items });
+        // MCP removes through the batch service, enhanced clients through the single-item RPC.
+        yield* service.removeItems({ ...other, itemIds: items.map((item) => item.id) });
+        yield* service.addItem({ ...other, ...original });
+        yield* remove({ ...other, itemId: draft.id, acceptsEnhancedChecklist: true });
+        yield* add({ ...primary, ...draft });
+        const restored = (yield* service.get(threadId, primary.checklistId))!.items[0]!;
+        assert.strictEqual(restored.status, original.status);
+        assert.strictEqual(restored.details, original.details);
+        for (const id of ["0", draft.id]) {
+          yield* add({ ...other, ...draft, id });
+        }
+        const replacements = (yield* service.get(threadId, other.checklistId))!.items;
+        assert.deepStrictEqual(
+          replacements.map((item) => item.details),
+          [null, null],
+        );
+        assert.deepStrictEqual(
+          replacements.map((item) => item.status),
+          ["open", "open"],
+        );
+      }).pipe(Effect.provide(makeSqliteHarness())),
+  );
+
   it.effect("limits legacy recovery to a recent matching removal on the same list", () =>
     Effect.gen(function* () {
       const handlers = yield* threadChecklistRpcHandlers();
@@ -533,7 +579,11 @@ describe("ThreadChecklistService", () => {
         yield* add(original);
         yield* remove(target);
       }
-      yield* TestClock.adjust("5 minutes");
+      yield* TestClock.adjust("14 minutes");
+      yield* add(draft);
+      assert.strictEqual((yield* service.get(threadId))!.items[0]!.details, "Private");
+      yield* remove(target);
+      yield* TestClock.adjust("15 minutes");
       yield* add(draft);
       assert.isNull((yield* service.get(threadId))!.items[0]!.details);
     }).pipe(Effect.provide(makeSqliteHarness())),

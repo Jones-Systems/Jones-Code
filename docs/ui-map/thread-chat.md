@@ -46,9 +46,12 @@ to **By section** and **All** for reordering. Check the item in chat and verify 
 panel and Thread Details progress agree. While editing **Details** under **By status**,
 change the item's status from another client. Save the draft and check that the
 other client's status survives. Open a second list with the same item ID from
-its chat card and verify it has its own details. If a reconnect loses support
-for **Needs you** or **Details**, check that **Add** stays disabled until support
-returns or the draft uses only supported fields. Delete the synthetic lists when finished.
+its chat card and verify it has its own details. While editing, have another
+client remove the item and reuse its ID. Verify the editor closes and reopening
+it shows the replacement's details. If a reconnect loses support for **Needs you**
+or **Details**, check that **Add** and **Save** retain affected drafts and stay
+disabled until support returns or the unsupported changes are undone. Delete
+the synthetic lists when finished.
 
 Known shared consumers:
 
