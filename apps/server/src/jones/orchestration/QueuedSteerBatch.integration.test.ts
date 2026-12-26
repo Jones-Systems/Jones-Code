@@ -46,6 +46,7 @@ import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import { Provider, Story, Thread } from "../../../testkit/story/Story.ts";
 import * as ProviderTurnStartService from "../../orchestration-v2/ProviderTurnStartService.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Recovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
@@ -1969,6 +1970,54 @@ it.effect.each(batchScenarios)(
         );
       }),
     ),
+);
+
+it.effect(
+  "holds the queue but never replays an accepted steer when the Codex stream ends without a terminal",
+  () => {
+    const thread = Thread.ref("codex-steer-stream-exit");
+    const story = Story.make({
+      name: "codex-steer-stream-exit",
+      providers: { codex: { reportsSteerAcceptance: true } },
+    });
+    return story(
+      Story.runningTurn(thread, "first"),
+      Story.when(Thread.queue(thread, "before")),
+      Story.when(Thread.steer(thread, "check the invoice")),
+      Story.call(Provider.steerTurn, { threadId: thread, text: "check the invoice" }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.steerUpdated(thread, { status: "pending" })),
+      Story.when(Thread.queue(thread, "after")),
+      Story.emit(Provider.streamEnded(thread)),
+      Story.projection(thread, (projection) => {
+        const steer = projection.messages.find((message) => message.text === "check the invoice");
+        assert.isDefined(steer);
+        assert.deepEqual(
+          queuedRunsInDeliveryOrder(projection).map((run) => [
+            projection.messages.find((message) => message.id === run.userMessageId)?.text,
+            run.queueHeld,
+          ]),
+          [
+            ["before", true],
+            ["after", true],
+          ],
+        );
+        assert.deepEqual(
+          projection.turnItems.flatMap((item) =>
+            item.type === "user_message" && item.messageId === steer.id ? [item.status] : [],
+          ),
+          ["cancelled"],
+        );
+        const notices = projection.turnItems.flatMap((item) =>
+          item.type === "system_notice" && item.title === "Steer delivery not confirmed"
+            ? [item.message]
+            : [],
+        );
+        assert.lengthOf(notices, 1);
+        assert.include(notices[0]!, steer.text);
+      }),
+    );
+  },
 );
 
 it.effect.each(["never reports", "not offered", "refused", "unconfirmed"] as const)(

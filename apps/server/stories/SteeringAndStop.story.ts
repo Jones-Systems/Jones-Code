@@ -1038,9 +1038,11 @@ describe("Regressions: Steering & Stop Safety", () => {
     "holds queued messages including an unread steer in order when the provider stream ends",
     () => {
       const t1 = Thread.ref("unread-steer-stream-exit");
-      const codex = ProviderInstanceId.make("codex");
-      const altModel = { instanceId: codex, model: "alt-model" };
-      return story(
+      // Jones: Pi reports pending when it confirms the steer is queued. Codex reports it
+      // before submission and can lose the read receipt with the stream.
+      const pi = Story.make({ name: "unread-steer-stream-exit", providers: { pi: {} } });
+      const altModel = { instanceId: ProviderInstanceId.make("pi"), model: "alt-model" };
+      return pi(
         Story.runningTurn(t1, "first"),
         Story.when(Thread.queue(t1, "before")),
         Story.when(Thread.steer(t1, "steer")),
