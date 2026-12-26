@@ -21,7 +21,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { AgentScope } from "@t3tools/shared/AgentScope";
+import { AgentScope, AgentScopeStopError } from "@t3tools/shared/AgentScope";
 import { ProviderEventLoggers } from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
@@ -691,6 +691,67 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       yield* TestClock.adjust("2 seconds");
       yield* Effect.promise(() => stopped);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each([true, false])(
+    "launcher exit waits for proof of writer scope retirement (verified: %s)",
+    (verified) =>
+      Effect.gen(function* () {
+        const cli = fakeClaudeCli("cat >/dev/null");
+        const started = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const unit = "captured-claude.scope";
+        yield* Effect.addFinalizer(() =>
+          Deferred.succeed(release, undefined).pipe(
+            Effect.andThen(
+              Effect.sync(() =>
+                NodeFS.rmSync(NodePath.dirname(cli), { recursive: true, force: true }),
+              ),
+            ),
+          ),
+        );
+        const session = yield* openFakeCli(cli).pipe(
+          Effect.provide(
+            realQueryRunner.pipe(
+              Layer.provide(
+                Layer.succeed(AgentScope, {
+                  ...AgentScope.defaultValue(),
+                  wrap: ({ command, args }) =>
+                    Effect.succeed({
+                      command,
+                      args,
+                      unit,
+                      stop: Deferred.await(release).pipe(
+                        Effect.andThen(
+                          verified
+                            ? Effect.void
+                            : Effect.fail(
+                                new AgentScopeStopError({ unit, detail: "Writer still present" }),
+                              ),
+                        ),
+                      ),
+                    }),
+                  stop: () => Deferred.succeed(started, undefined).pipe(Effect.asVoid),
+                }),
+              ),
+            ),
+          ),
+        );
+        yield* session.close;
+        yield* session.exited!;
+        yield* Deferred.await(started);
+        const proof = yield* session.termination.pipe(
+          Effect.exit,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* TestClock.adjust("1 second");
+        assert.isUndefined(
+          proof.pollUnsafe(),
+          "launcher exit and stop dispatch cannot prove the writer tree ended",
+        );
+        yield* Deferred.succeed(release, undefined);
+        assert.equal(Exit.isSuccess(yield* Fiber.join(proof)), verified);
+      }),
   );
 
   // The leftover child holds a FIFO open; its death produces EOF without polling.

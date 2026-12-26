@@ -2184,6 +2184,20 @@ export const makeClaudeQueryRunner = (
           discard: true,
         }),
       );
+      // A launcher can leave a detached transcript writer behind. Join the same scope stop
+      // as the exit handler, then verify this launch, once, even with several exit observers.
+      const verifyTree =
+        unit && !options.spawnClaudeCodeProcess ? (launch?.awaitEmpty ?? launch?.stop) : undefined;
+      const termination = yield* Effect.cached(
+        Deferred.await(spawnObserved).pipe(
+          Effect.andThen(awaitCapturedExits),
+          Effect.andThen(Effect.suspend(() => stopper.stop())),
+          Effect.andThen(
+            verifyTree?.pipe(Effect.mapError((cause) => queryRunnerError(cause, "termination"))) ??
+              Effect.void,
+          ),
+        ),
+      );
       let spawnedProcess: ClaudeSpawnedProcess | undefined;
       const processExited = () => capturedChildren.every((owner) => owner.hasExited);
       let processExit: Promise<void> | undefined;
@@ -2479,7 +2493,8 @@ export const makeClaudeQueryRunner = (
       const failedStdio = () =>
         Array.from(routes?.values() ?? []).flatMap((route) => (route.failed() ? [route.name] : []));
       return {
-        termination: Deferred.await(spawnObserved).pipe(Effect.andThen(awaitCapturedExits)),
+        confirmsWriterTreeExit: verifyTree !== undefined,
+        termination,
         // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
         reinitializeAccount: Effect.tryPromise(() => queryRuntime.reinitialize()).pipe(
           Effect.map((init) => init.account ?? {}),
@@ -7925,6 +7940,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           ProviderEventOrigin.ProviderEventProducer
         >();
         const launchedGenerations = new Set<string>();
+        let confirmsWriterTreeExit = true;
         const queryEventProducers = new Map<string, ProviderEventOrigin.ProviderEventProducer>();
         const attemptedAbandonments = new Set<string>();
         // A stream can end before its queued terminal commits. Keep successful
@@ -18312,6 +18328,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 : Effect.void,
             ),
           );
+          confirmsWriterTreeExit &&= querySession.confirmsWriterTreeExit === true;
           // A new session's spawn applied this turn's title. A resume keeps the session's stored
           // title, so the last applied one stays authoritative until a turn compares again.
           if (!shouldResume) {
@@ -20776,8 +20793,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             Effect.map((live) => live !== null && !hasClaudeQueryEnded(live) && live.hasSkillHooks),
           ),
           hasPendingBackgroundWorkForThread,
-          // Jones: a session serves one conversation from one process, so ending that exact process
-          // proves the writer ended. Every refusal below leaves the process running.
+          // Jones: an unscoped CLI exit is not proof that a detached writer exited.
+          confirmsWriterTreeExit: () => confirmsWriterTreeExit && !queryBindingUnknown,
           retireThreadForTransfer: Effect.fn("ClaudeAdapter.retireThreadForTransfer")(function* ({
             providerThread,
             allowProducerRetirement,
@@ -20807,20 +20824,32 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               providerThread.providerInstanceId !== adapterOptions.instanceId
             )
               return yield* refuse("Cannot retire an unconfirmed captured Claude conversation.");
+            const beforeClose = (detail: string) =>
+              captured.stopping || captured.retirement !== undefined || queryBindingUnknown
+                ? refuse(detail)
+                : new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    reason: "retirement_refused_before_close",
+                    detail,
+                  });
             if (!allowProducerRetirement || boundQueriesByNativeThread.size !== 1)
-              return yield* refuse("Another conversation still uses this Claude session.");
+              return yield* beforeClose("Another conversation still uses this Claude session.");
             if (
               (yield* Ref.get(activeTurn)) !== null ||
               (yield* sessionHasPendingBackgroundWork) ||
               (yield* liveProcessRunsBackgroundWork(captured))
             )
-              return yield* refuse("The Claude session still has work running.");
+              return yield* beforeClose("The Claude session still has work running.");
+            if (!confirmsWriterTreeExit || queryBindingUnknown)
+              return yield* beforeClose(
+                "Cannot verify the complete Claude writer tree for this launch.",
+              );
             // A close that outlives its budget reports failure, but its observer still completes
             // on the real exit. Lost proof never completes, so the caller's own deadline ends it.
             yield* closeCapturedQuery(captured).pipe(
               Effect.catch((cause) => captured.retirement?.retired ?? Effect.fail(cause)),
             );
-            yield* Queue.offer(events, {
+            yield* emitProviderEvent({
               type: "provider_session.updated",
               driver: CLAUDE_PROVIDER,
               providerSession: {

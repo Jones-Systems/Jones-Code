@@ -566,6 +566,35 @@ describe("AgentScope service", () => {
     }),
   );
 
+  it.effect(
+    "Claude writer proof waits past stop dispatch and failed probes until the original scope empties",
+    () =>
+      withFakeSystemd(({ scope, units, cgroupRoot, failingVerbs }) =>
+        Effect.gen(function* () {
+          const launch = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "claude",
+            threadId: "a",
+          });
+          const unit = unitOf(launch);
+          exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 0 });
+          yield* scope.stop(unit);
+          assert.isDefined(launch.awaitEmpty);
+          const proof = yield* launch.awaitEmpty.pipe(Effect.forkChild({ startImmediately: true }));
+          yield* TestClock.adjust("100 millis");
+          assert.isUndefined(proof.pollUnsafe());
+          failingVerbs.add("show");
+          yield* TestClock.adjust("100 millis");
+          assert.isUndefined(proof.pollUnsafe());
+          failingVerbs.delete("show");
+          exitedAgent(units, cgroupRoot, unit, { populated: false, oomKills: 0 });
+          yield* TestClock.adjust("100 millis");
+          yield* Fiber.join(proof);
+        }),
+      ),
+  );
+
   it.effect("stops leftover processes only in an active agent scope", () =>
     withFakeSystemd(({ scope, units, calls, cgroupRoot }) =>
       Effect.gen(function* () {

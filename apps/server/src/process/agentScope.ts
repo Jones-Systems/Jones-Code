@@ -5,6 +5,7 @@ import {
   type AgentControlGroups,
   type AgentProcess,
   AgentScope,
+  AgentScopeStopError,
   agentScopeCommand,
   type AgentScopeShape,
   type AgentSystemdScope,
@@ -593,6 +594,44 @@ export const make = Effect.gen(function* () {
     }).pipe(Effect.forkIn(layerScope));
   });
 
+  // Jones: a successful --no-block stop only queues the job. Observe the exact launch unit,
+  // never the current thread's unit. A missing or failed probe cannot certify an empty tree.
+  const awaitEmpty = Effect.fn("agentScope.awaitEmpty")(function* (
+    systemctl: string,
+    unit: string,
+  ) {
+    for (let attempt = 0; attempt < 150; attempt++) {
+      const shown = yield* run(systemctl, [
+        "--user",
+        "show",
+        unit,
+        "--property=LoadState,ActiveState,ControlGroup",
+      ]);
+      if (shown._tag === "Some" && !shown.value.timedOut && !shown.value.stdoutTruncated) {
+        const values = parseKeyValues(shown.value.stdout);
+        const group = values.get("ControlGroup");
+        if (
+          (shown.value.code === 0 || shown.value.code === 4) &&
+          values.get("LoadState") === "not-found" &&
+          values.get("ActiveState") === "inactive" &&
+          !group
+        )
+          return;
+        if (
+          shown.value.code === 0 &&
+          group &&
+          parseCgroupCounter(yield* readCgroupFile(group, "cgroup.events"), "populated") === 0
+        )
+          return;
+      }
+      yield* Effect.sleep("100 millis");
+    }
+    return yield* new AgentScopeStopError({
+      unit,
+      detail: "Could not confirm that the captured writer scope emptied.",
+    });
+  });
+
   const kill: AgentScopeShape["kill"] = Effect.fn("AgentScope.kill")(function* (threadId) {
     const tracked = scopeByThread.get(threadId);
     if (tracked === undefined || tracked.shared) return false;
@@ -718,6 +757,7 @@ export const make = Effect.gen(function* () {
           shell,
         }),
         unit,
+        ...(name === "claude" ? { awaitEmpty: awaitEmpty(scope.systemctl, unit) } : {}),
       };
     }),
     oomKilled,

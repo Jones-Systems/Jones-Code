@@ -143,6 +143,8 @@ export class AgentScopeStopError extends Schema.TaggedError<AgentScopeStopError>
 ) {}
 
 export interface AgentScopeCommand {
+  /** Observes this launch after the normal exit handler requested scope shutdown. */
+  readonly awaitEmpty?: Effect.Effect<void, AgentScopeStopError>;
   /** Stops this captured scope and verifies it is empty; failure leaves retirement unknown. */
   readonly stop?: Effect.Effect<void, AgentScopeStopError>;
   readonly command: string;

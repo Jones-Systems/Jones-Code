@@ -574,6 +574,7 @@ type TransferRetirementUpdate = readonly [
     | { readonly pending: RetirementLedger.Retirement }
     | {
         readonly record: RetirementLedger.Retirement;
+        readonly restoreLoad: () => void;
         readonly idleUnloadFibers: ReadonlyArray<Fiber.Fiber<void, never>>;
       }
     | "ordinary"
@@ -7333,7 +7334,13 @@ export const layerWithOptions = (
               } else if (currentLoadedKey !== loadedKey) return [undefined, current];
               const attachedThreadIds = new Set(latest.attachedThreadIds);
               attachedThreadIds.delete(input.threadId);
-              originalThreadLoads.get(entry.runtime)?.delete(input.threadId);
+              const loads = originalThreadLoads.get(entry.runtime);
+              const original = loads?.get(input.threadId);
+              loads?.delete(input.threadId);
+              const restoreLoad = () => {
+                if (original !== undefined && !loads?.has(input.threadId))
+                  loads?.set(input.threadId, original);
+              };
               const record = retirements.retain({
                 source: latest.runtime,
                 scope: latest.scope,
@@ -7355,7 +7362,7 @@ export const layerWithOptions = (
                 input.threadId,
               );
               return [
-                { record, idleUnloadFibers },
+                { record, idleUnloadFibers, restoreLoad },
                 new Map(current).set(sessionKey(input.providerSessionId), {
                   ...latest,
                   attachedThreadIds,
@@ -7437,8 +7444,56 @@ export const layerWithOptions = (
                 }),
             ),
           );
-          for (const binding of record.bindings)
-            recoveryRetirements.retain(binding, finishRetirement);
+          const observers = record.bindings.map((binding) => {
+            const existing = recoveryRetirements.capture(binding);
+            return existing === null
+              ? recoveryRetirements.retain(binding, finishRetirement)
+              : undefined;
+          });
+          // Only an untouched single Claude writer may be reattached. A partial close, unknown
+          // outcome or changed owner must keep its fence and its original recovery observer.
+          const restoreRefusedTransfer = (failure: ProviderAdapter.ProviderAdapterError) => {
+            const observer = observers[0];
+            if (
+              failure._tag !== "ProviderAdapterProtocolError" ||
+              failure.reason !== "retirement_refused_before_close" ||
+              entry.runtime.driver !== "claudeAgent" ||
+              entry.supportsMultipleProviderThreads ||
+              !record.sessionWide ||
+              record.bindings.length !== 1 ||
+              receipts.length !== 0 ||
+              observer === undefined
+            )
+              return Effect.void;
+            return threadAttachment.withLock(
+              threadAttachmentKey(input),
+              Ref.update(sessions, (current) => {
+                const key = sessionKey(input.providerSessionId);
+                const latest = current.get(key);
+                if (
+                  latest?.runtime !== entry.runtime ||
+                  latest.scope !== entry.scope ||
+                  latest.attachedThreadIds.size !== 0 ||
+                  latest.loadedProviderThreadKeyByThread.has(input.threadId) ||
+                  recoveryRetirements.capture(observer.binding) !== observer ||
+                  !retirements.withdrawTransfer(record)
+                )
+                  return current;
+                recoveryRetirements.refuse(observer, failure);
+                captured.restoreLoad();
+                const loadedProviderThreadKeyByThread = new Map(
+                  latest.loadedProviderThreadKeyByThread,
+                );
+                if (loadedKey !== undefined)
+                  loadedProviderThreadKeyByThread.set(input.threadId, loadedKey);
+                return new Map(current).set(key, {
+                  ...latest,
+                  attachedThreadIds: new Set([input.threadId]),
+                  loadedProviderThreadKeyByThread,
+                });
+              }),
+            );
+          };
           yield* Effect.uninterruptible(
             Effect.gen(function* () {
               const retire = entry.runtime.retireThreadForTransfer;
@@ -7451,6 +7506,7 @@ export const layerWithOptions = (
                 // confirms every process exited completes this record.
                 if (
                   retire !== undefined &&
+                  entry.runtime.confirmsWriterTreeExit?.() === true &&
                   record.sessionWide &&
                   !entry.supportsMultipleProviderThreads &&
                   providerThreads.length > 0 &&
@@ -7470,7 +7526,9 @@ export const layerWithOptions = (
                   !complete ||
                   record.bindings.length !== providerThreads.length
                 )
-                  return yield* Effect.fail("The captured Codex writer cannot prove retirement.");
+                  return yield* Effect.fail(
+                    "The captured provider writer cannot prove retirement.",
+                  );
                 for (const providerThread of providerThreads) {
                   const expected = record.bindings.find(
                     (binding) => binding.providerThreadId === providerThread.id,
@@ -7480,7 +7538,7 @@ export const layerWithOptions = (
                   const receipt = yield* retire({
                     providerThread,
                     allowProducerRetirement: record.sessionWide,
-                  });
+                  }).pipe(Effect.tapError(restoreRefusedTransfer));
                   if (!RetirementLedger.receiptMatches(expected, receipt.binding))
                     return yield* Effect.fail(
                       "The writer retirement receipt does not match the captured source.",

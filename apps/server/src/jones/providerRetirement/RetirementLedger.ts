@@ -72,6 +72,12 @@ export function makeRetirementLedger() {
   return {
     retain,
     complete,
+    // A definite pre-close refusal did not retire this writer. Existing waiters still fail.
+    withdrawTransfer: (record: Retirement) => {
+      if (record.kind !== "transfer" || !pending.delete(record)) return false;
+      for (const threadId of record.threadIds) retiredWriters.get(record.source)?.delete(threadId);
+      return true;
+    },
     retiredWriter: (source: object, threadId: ThreadId) =>
       retiredWriters.get(source)?.has(threadId) === true,
     pendingConversation: (threadId: ThreadId, destinationKey: string | undefined) =>

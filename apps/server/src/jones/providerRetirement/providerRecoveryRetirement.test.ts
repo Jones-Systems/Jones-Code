@@ -51,3 +51,25 @@ it.effect("retains exact native proof across cleanup failure and pending-ledger 
     assert.equal(attempts, 2);
   }),
 );
+
+it.effect(
+  "a refusal fails captured waiters and cannot discard a later retirement of the same writer",
+  () =>
+    Effect.gen(function* () {
+      const owner = makeProviderRecoveryRetirements();
+      const first = owner.retain(binding, Effect.die("refusal cannot complete cleanup"));
+      const waiting = yield* first.awaitRetired.pipe(
+        Effect.flip,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      const busy = new ProviderRuntimeBindingError({ driver: binding.driver, detail: "busy" });
+      owner.refuse(first, busy);
+      assert.strictEqual(yield* Fiber.join(waiting), busy);
+      assert.isNull(owner.capture(binding));
+      const retry = owner.retain(binding, Effect.void);
+      owner.refuse(first, busy);
+      assert.strictEqual(owner.capture(binding), retry);
+      yield* owner.complete({ binding, evidence: "producer_exited" });
+      assert.equal((yield* retry.awaitRetired).evidence, "producer_exited");
+    }),
+);

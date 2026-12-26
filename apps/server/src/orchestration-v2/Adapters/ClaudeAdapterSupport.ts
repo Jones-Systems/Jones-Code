@@ -264,6 +264,8 @@ export interface ClaudeAgentSdkQuerySession {
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly close: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  /** True only when termination also verifies the complete captured writer scope. */
+  readonly confirmsWriterTreeExit?: boolean;
   /** Owned process exit (or a proved failure before spawn), independent of SDK close and stream drain. */
   readonly termination: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   /** Completes once the CLI process has exited, after its last transcript write. */
