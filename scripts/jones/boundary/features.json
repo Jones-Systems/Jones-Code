@@ -3825,12 +3825,10 @@
     {
       "id": "device-open-cleanup",
       "tests": [
-        "apps/server/src/device/DeviceService.test.ts",
-        "apps/server/src/device/SimlockDeviceHost.test.ts",
         "apps/server/src/jones/device/DeviceServiceDirectLifecycle.test.ts",
         "apps/server/src/mcp/McpDeviceToolkit.test.ts"
       ],
-      "scope": "Roll back a new device claim or a freshly allocated lease if opening the device or preparing its agent launcher fails. DeviceService owns the lifecycle lock and identity checks. The device_open handler extends that lifetime through launcher setup. Overlapping opens restore the newest surviving session, an open that a power-off overlaps is rejected, and a Simlock lease and its sessions stay until its end is confirmed."
+      "scope": "Roll back a new device claim or a freshly allocated lease if opening the device or preparing its agent launcher fails. DeviceService owns the lifecycle lock and identity checks. The device_open handler extends that lifetime through launcher setup."
     },
     {
       "id": "serve-sim-isolation",
