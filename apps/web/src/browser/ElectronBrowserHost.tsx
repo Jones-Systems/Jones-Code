@@ -103,6 +103,7 @@ function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEve
     url,
     openPreview: (input) => runAtomCommand(appAtomRegistry, previewEnvironment.open, input),
     profileId: source.snapshot.profileId,
+    runtime: source.snapshot.runtime ?? "desktop",
     background,
     openerTabId: source.snapshot.privateSignIn ? source.snapshot.tabId : undefined,
   });

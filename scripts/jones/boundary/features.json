@@ -4,6 +4,20 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "simulator-apps",
+      "tests": [
+        "apps/server/src/jones/device/installedSimulatorApps.test.ts",
+        "packages/client-runtime/src/jones/device/installedApps.test.ts",
+        "apps/server/src/device/DeviceService.test.ts",
+        "apps/server/src/device/SshDeviceHost.test.ts",
+        "packages/client-runtime/src/device/stream.test.ts",
+        "packages/client-runtime/src/jones/device/mediaRoute.test.ts",
+        "apps/web/src/jones/device/SimulatorAppPicker.browser.test.tsx",
+        "apps/mobile/src/features/devices/device-stream.browser.test.ts"
+      ],
+      "scope": "List installed user apps on demand and launch them on the selected iOS simulator. Keep manual SSH control available after failed agent startup and recover interrupted input without replaying gestures."
+    },
+    {
       "id": "routing-index",
       "tests": [
         "apps/server/src/jones/mcp/routingIndex/RoutingIndexMcpService.test.ts",
@@ -3798,9 +3812,17 @@
       "scope": "Use native XCTest pixels for Simlock iOS simulator screenshots. The device toolkit gives the CLI density flags and reports the PNG's pixel dimensions. The shared host adapter and MCP toolkit own capture and response formatting. The existing integration fixtures cover platform-specific arguments and invalid dimensions."
     },
     {
+      "id": "device-open-cleanup",
+      "tests": [
+        "apps/server/src/jones/device/DeviceServiceDirectLifecycle.test.ts",
+        "apps/server/src/mcp/McpDeviceToolkit.test.ts"
+      ],
+      "scope": "Roll back a new device claim or a freshly allocated lease if opening the device or preparing its agent launcher fails. DeviceService owns the lifecycle lock and identity checks. The device_open handler extends that lifetime through launcher setup."
+    },
+    {
       "id": "serve-sim-isolation",
       "tests": ["apps/server/src/jones/device/serveSimIsolation.test.ts"],
-      "scope": "Give each server's device hub a private serve-sim state folder and turn off serve-sim's clipboard-reader injection, so hubs of two servers on one Mac cannot stop each other or remove each other's simulator-wide settings. LocalDeviceHost.ts and sshDeviceScript.ts add the settings where they already spawn the hub. No change to hub reuse, hub records or hubs already running."
+      "scope": "Give each server's device hub a private serve-sim state folder and turn off serve-sim's clipboard-reader injection, so hubs of two servers on one Mac cannot stop each other or remove each other's simulator-wide settings. Local and SSH Mac hubs preload a per-simulator gesture guard and pose synchronization and retain each hub’s video size across captures. SshDeviceHost replaces an iOS-only hub when Android tools become available."
     },
     {
       "id": "ssh-recorded-process-identity",
@@ -5515,7 +5537,7 @@
         "packages/client-runtime/src/jones/device/streamDiagnostics.test.ts",
         "apps/web/src/jones/device/DeviceStreamView.reconnect.browser.test.tsx"
       ],
-      "scope": "Recovers the AVCC video at once from a client decoder overload, with a bounded rate and without reporting a lost connection, and drops drag positions a newer one replaced. The shared stream client keeps small hooks into both modules; its network backoff, transports and input formats are unchanged. An opt-in overlay, switched in the device Tools panel, shows local stream counters."
+      "scope": "Recovers AVCC and SEMU video at once from a client decoder overload, with a bounded rate and without reporting a lost connection, and drops drag positions a newer one replaced. The shared stream client keeps small hooks into both modules; its network backoff, transports and input formats are unchanged. An opt-in overlay, switched in the device Tools panel, shows local stream counters."
     },
     {
       "id": "simulator-paste",
@@ -5536,7 +5558,20 @@
         "apps/web/src/jones/device/SimulatorVideoSize.browser.test.tsx",
         "apps/web/src/jones/device/DeviceStreamView.touch.browser.test.tsx"
       ],
-      "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
+      "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel and refreshes the current choice while open. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
+    },
+    {
+      "id": "browser-session-ui",
+      "tests": [
+        "apps/web/src/browser/ElectronBrowserHost.browser.test.tsx",
+        "apps/web/src/browser/ServerBrowserSurface.browser.test.tsx",
+        "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+        "apps/web/src/components/preview/agentOpenedPreviews.test.ts",
+        "apps/web/src/components/preview/openPreviewSession.test.ts",
+        "apps/web/src/reopenClosedView.test.ts",
+        "packages/client-runtime/src/preview/serverBrowserStream.test.ts"
+      ],
+      "scope": "Remote tabs open on their owning host. Desktop loopback tunnels identify the local browser and offer a copy on the server. The session bar combines host, profile, privacy and control. The stream surface gates input on a fresh frame and waits for control before navigation. Mobile menus receive ownership before paint. Additive stream fields keep older servers usable. Link, popup and reopen tests exercise desktop routing. Session and stream tests share the existing preview, renderer and socket fixtures to stay within the test file budget."
     },
     {
       "id": "preview-private-sign-in",

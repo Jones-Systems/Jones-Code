@@ -248,15 +248,16 @@ export function createDeviceMediaRouteManager(input: {
     }, 5_000);
     try {
       const query = new URLSearchParams({
+        ...input.proxy.query,
         hostId: input.hostId,
         deviceId: input.deviceId,
         platform: input.platform,
         clientOrigin: input.clientOrigin,
       });
-      const response = await input.fetch(
-        withDeviceHubQuery(`${input.proxy.httpBase}/direct-access?${query}`, input.proxy),
-        { credentials: input.proxy.credentials ? "include" : "omit", signal: controller.signal },
-      );
+      const response = await input.fetch(`${input.proxy.httpBase}/direct-access?${query}`, {
+        credentials: input.proxy.credentials ? "include" : "omit",
+        signal: controller.signal,
+      });
       if (stopped || attempt !== current) return;
       if (response.status === 401 || response.status === 403) throw new AccessDenied();
       if (response.status === 204) {
