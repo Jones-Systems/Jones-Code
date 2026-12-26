@@ -1579,6 +1579,33 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("a publication warning escapes workflow command data", async (t) => {
+  const directory = scratch(t);
+  writeReceipts(NodePath.join(directory, "receipts"), twoShards(directory));
+  const env = runEnvironment(directory, {
+    JONES_TASK_CACHE_URL: "https://cache.invalid/projects/t3code",
+    ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.invalid/token",
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
+  });
+  const lines = [];
+  t.mock.method(console, "log", (line) => lines.push(line));
+  await publish(env, {
+    root: directory,
+    expectedShards: 2,
+    inputs: publisherInputs,
+    runtime,
+    fetchImpl: async () => {
+      throw new CacheFallback("denied-403", "blocked%0A\r\n::error::extra");
+    },
+  });
+  NodeAssert.deepEqual(
+    lines.filter((line) => line.startsWith("::warning")),
+    [
+      "::warning title=Server result cache::Manifest not published (denied-403). Stage oidc (blocked%250A%0D%0A::error::extra).",
+    ],
+  );
+});
+
 NodeTest.test("a manifest is built only from complete, fresh, matching main receipts", (t) => {
   const build = (directory, change = {}, environment = {}) =>
     buildRunManifest({

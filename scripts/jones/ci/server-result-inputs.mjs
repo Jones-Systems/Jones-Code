@@ -644,6 +644,17 @@ export function createServerInputs(options) {
     }
     const knownString = (node) =>
       node?.type === "Identifier" ? constantStrings.get(binding(node)) : literal(node);
+    function constInitializer(node) {
+      if (node?.type !== "Identifier") return;
+      const id = binding(node);
+      const declaration = parents.get(id);
+      if (
+        declaration?.type === "VariableDeclarator" &&
+        declaration.id === id &&
+        parents.get(declaration)?.kind === "const"
+      )
+        return declaration.init;
+    }
     const property = (node) =>
       node?.computed
         ? knownString(node.property ?? node.key)
@@ -843,6 +854,67 @@ export function createServerInputs(options) {
       /^(?:join|resolve|dirname|relative|basename|extname|normalize|isAbsolute|parse|fileURLToPath|pathToFileURL|fromFileUrl|toFileUrl)$/;
     const wrappers =
       /^(?:AwaitExpression|YieldExpression|ChainExpression|ParenthesizedExpression|TSAsExpression|TSSatisfiesExpression|TSNonNullExpression|TSTypeAssertion)$/;
+
+    // Evaluate only at an I/O sink. A relative join stays relative until resolve
+    // or the filesystem uses the server working directory.
+    const ioPaths = new Map();
+    function staticIoPath(node) {
+      if (!node) return;
+      const text = knownString(node);
+      if (text !== undefined) return text;
+      if (node.type === "Identifier") {
+        const init = constInitializer(node);
+        if (!init) return;
+        if (!ioPaths.has(init)) {
+          ioPaths.set(init, undefined);
+          ioPaths.set(init, staticIoPath(init));
+        }
+        return ioPaths.get(init);
+      }
+      if (wrappers.test(node.type)) return staticIoPath(node.argument ?? node.expression);
+      if (node.type !== "CallExpression") return;
+      const operation = pathOperation(node.callee);
+      if (operation !== "resolve" && operation !== "join") return;
+      const segments = node.arguments.map(staticIoPath);
+      if (segments.includes(undefined)) return;
+      return operation === "resolve"
+        ? NodePath.resolve(server, ...segments)
+        : NodePath.join(...segments);
+    }
+
+    // The pinned config always creates a new scoped directory for a prefix
+    // object. Strings instead select an existing base, so prove their origin.
+    function prefixOptions(node) {
+      if (node?.type !== "ObjectExpression" || node.properties.length !== 1) return false;
+      const [entry] = node.properties;
+      return (
+        entry.type === "Property" &&
+        !entry.computed &&
+        entry.kind === "init" &&
+        property(entry) === "prefix"
+      );
+    }
+    function scratchBase(node, allowRealPath = true) {
+      if (allowRealPath && prefixOptions(node)) return true;
+      const init = constInitializer(node);
+      if (init?.type !== "YieldExpression" || !init.delegate) return false;
+      const call = init.argument;
+      if (call?.type !== "CallExpression" || call.callee.type !== "MemberExpression") return false;
+      const service = constInitializer(call.callee.object);
+      if (
+        service?.type !== "YieldExpression" ||
+        !service.delegate ||
+        !namespace(service, filesystemNamespaces)
+      )
+        return false;
+      const [options] = call.arguments;
+      if (allowRealPath && method(call.callee) === "realPath" && call.arguments.length === 1)
+        return scratchBase(options, false);
+      return (
+        method(call.callee) === "makeTempDirectoryScoped" &&
+        (!call.arguments.length || (call.arguments.length === 1 && prefixOptions(options)))
+      );
+    }
 
     function pathChildren(node) {
       if (wrappers.test(node.type)) return [node.argument ?? node.expression];
@@ -1338,8 +1410,7 @@ export function createServerInputs(options) {
         info.hash === "b37f1eebf497422bef547304aaa91eee240a658bbc707ee07d4af27bb4e642f7" &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
           "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
-      // The verified test config uses this ambient cwd as a setting and provisions its
-      // own scratch directory. Explicit checkout-derived path arguments still escape.
+      // The verified test config uses this ambient cwd only as a setting.
       const vettedTestConfig =
         testCode &&
         name === "layerTest" &&
@@ -1352,6 +1423,7 @@ export function createServerInputs(options) {
             info.hash === "db9b46aa14960b174f5e6e9469ec790f5d871bde59577883647c99d311bfdd7f" &&
             sourceText(first) === "options?.baseDir ?? process.cwd()")) &&
         anchor(node.arguments[1]) === undefined &&
+        scratchBase(node.arguments[1]) &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
           "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
       if (
@@ -1378,8 +1450,12 @@ export function createServerInputs(options) {
         for (const path of paths) {
           const input = anchor(path);
           if (input !== undefined) track(input, { navigation: realPath.test(fileMethodName) });
-          const text = knownString(path);
-          if (text && gitMetadata(NodePath.resolve(server, text))) fail("git-metadata");
+          const text = staticIoPath(path);
+          if (text !== undefined) {
+            const target = NodePath.resolve(server, text);
+            if (gitMetadata(target) || (inside(target) && gitMetadata(canonical(target) ?? target)))
+              fail("git-metadata");
+          }
         }
         // An ambient cwd in a production runtime descriptor is not a module-relative
         // path. An explicit cwd lookup in I/O, path construction, tests or a local

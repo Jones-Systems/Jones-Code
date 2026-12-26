@@ -31,6 +31,9 @@ const commitPattern = /^[a-f0-9]{40}$/;
 
 export const sha256 = (bytes) => NodeCrypto.createHash("sha256").update(bytes).digest("hex");
 
+export const escapeWorkflowMessage = (message) =>
+  message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+
 /** A reason the shard runs fresh. Never a test failure. */
 export class CacheFallback extends Error {
   constructor(reason, detail) {
@@ -1218,9 +1221,8 @@ export async function publish(
   } catch (error) {
     if (!(error instanceof CacheFallback)) throw error;
     const detail = error.detail ? ` (${error.detail})` : "";
-    console.log(
-      `::warning title=Server result cache::Manifest not published (${error.reason}). Stage ${stage}${detail}.`,
-    );
+    const message = `Manifest not published (${error.reason}). Stage ${stage}${detail}.`;
+    console.log(`::warning title=Server result cache::${escapeWorkflowMessage(message)}`);
     append(env.GITHUB_OUTPUT, "published=false\n");
     append(
       env.GITHUB_STEP_SUMMARY,

@@ -7,6 +7,7 @@ import {
   cacheEscapeAlarm,
   caseOutcomes,
   childEnvironment,
+  escapeWorkflowMessage,
   failedAudit,
   freshPlan,
   planShard,
@@ -55,7 +56,7 @@ function report(plan, planned, shard, summary) {
   );
   if (plan.mode === "fallback" && plan.reason !== "main-fresh-baseline") {
     const message = [plan.stage, plan.reason, plan.detail].filter(Boolean).join(": ");
-    const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+    const escaped = escapeWorkflowMessage(message);
     console.log(`::notice title=Server result cache::Running the full shard (${escaped}).`);
   }
 }
@@ -161,7 +162,7 @@ export async function runHostedShard({
     const json = JSON.stringify(alarm);
     const message = `Fresh audit disagreed with the cached result for ${audit.file} (${audit.differing.join(", ")}).`;
     console.log(json);
-    const escaped = message.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A");
+    const escaped = escapeWorkflowMessage(message);
     console.log(`::error title=Server result cache audit::${escaped}`);
     NodeFS.writeFileSync(NodePath.join(env.RUNNER_TEMP, "server-cache-escape.json"), json + "\n", {
       flag: "wx",

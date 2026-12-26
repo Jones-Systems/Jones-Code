@@ -347,6 +347,35 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("composed and symlinked checkout metadata reads run fresh", (t) => {
+  const root = repository(t, { ".git/HEAD": "ref: refs/heads/main\n" });
+  NodeFS.symlinkSync("../../.git", NodePath.join(root, "apps/server/metadata"), "dir");
+  const prelude = `
+    import * as fs from "node:fs";
+    import * as path from "node:path";
+    import { createRequire } from "node:module";
+    const require = createRequire(import.meta.url);
+    const root = "../..";
+    const head = path.join(root, ".git", "HEAD");
+  `;
+  for (const target of [
+    'path.resolve("../..", ".git/HEAD")',
+    'path.join("../..", ".git/HEAD")',
+    'path.join(path.resolve(root), ".git", "HEAD")',
+    "head",
+    '"metadata/HEAD"',
+    'path.resolve("metadata", "HEAD")',
+    'path.join("metadata", "HEAD")',
+  ]) {
+    write(root, "apps/server/src/feature.ts", prelude + `fs.readFileSync(${target});`);
+    const result = inspector(root).inspect("src/feature.test.ts");
+    NodeAssert.equal(result.eligible, false, target);
+    NodeAssert.match(result.reason, /^git-metadata:/, target);
+  }
+  write(root, "apps/server/src/feature.ts", prelude + "export const fixture = head;");
+  digest(root);
+});
+
 NodeTest.test("only the pinned migration scan limits shared inputs to non-test TypeScript", (t) => {
   const setup = startup + "migrationTemplateStore.globalSetup.ts";
   const store = "apps/server/src/jones/persistence/migrationTemplateStore.ts";
@@ -468,6 +497,60 @@ NodeTest.test("unreviewed ServerConfig receivers and Bun imports run fresh", (t)
       /^anchored-path-escape:/,
       call,
     );
+  }
+});
+
+NodeTest.test("layerTest never treats a checkout or unproven base directory as scratch", (t) => {
+  const root = repository(t, {
+    "pnpm-lock.yaml": "  effect@1.0.0: {}\n  '@t3tools/shared@1.0.0': {}\n",
+    "node_modules/effect/package.json": '{"name":"effect","version":"1.0.0"}',
+    "node_modules/@t3tools/shared/package.json": '{"name":"@t3tools/shared","version":"1.0.0"}',
+    "apps/server/src/config.ts": NodeFS.readFileSync(
+      new URL("../../../apps/server/src/config.ts", import.meta.url),
+    ),
+    "apps/server/src/attachmentStore.ts": "export {};",
+    "apps/server/src/noCopyOnWrite.ts": "export {};",
+    "apps/server/src/jones/serverParallelism/config.ts": "export {};",
+    "apps/server/src/jones/updates/configComposition.ts": "export {};",
+    "apps/server/testkit/fixtures/example/data.txt": "fixture",
+  });
+  for (const receiver of ["C", "C.ServerConfig"]) {
+    const caller = (base) => `
+      import * as C from "./config.ts";
+      import * as path from "node:path";
+      import * as FileSystem from "effect/FileSystem";
+      const relative = "testkit/fixtures/example";
+      function* use(options, other) {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ directory: relative });
+        const fake = yield* other.makeTempDirectoryScoped();
+        const temp = yield* fs.makeTempDirectoryScoped({ prefix: "scratch-" });
+        const real = yield* fs.realPath(temp);
+        ${receiver}.layerTest(process.cwd(), ${base});
+      }`;
+    for (const base of ['{ prefix: "scratch-" }', "temp", "real"]) {
+      write(root, "apps/server/src/feature.test.ts", caller(base));
+      digest(root);
+    }
+    for (const base of [
+      '"testkit/fixtures/example"',
+      'path.resolve("testkit/fixtures/example")',
+      'path.join("testkit", "fixtures", "example")',
+      "relative",
+      "options.baseDir",
+      'options.baseDir ?? { prefix: "scratch-" }',
+      "directory",
+      "fake",
+    ]) {
+      write(root, "apps/server/src/feature.test.ts", caller(base));
+      const result = inspector(root).inspect("src/feature.test.ts");
+      NodeAssert.equal(result.eligible, false, base);
+      NodeAssert.match(
+        result.reason,
+        /^anchored-path-escape:apps\/server\/src\/feature\.test\.ts:/,
+        base,
+      );
+    }
   }
 });
 
