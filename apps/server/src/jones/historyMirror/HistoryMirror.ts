@@ -332,8 +332,11 @@ export const make = Effect.gen(function* () {
         (error) =>
           Effect.gen(function* () {
             yield* Effect.logWarning("History mirror replica was corrupt; rebuilding it.");
-            replica.destroy();
             replicas.delete(source);
+            yield* Effect.try({
+              try: () => replica.destroy(),
+              catch: (cause) => new ReplicaFailure({ corrupt: false, cause }),
+            });
             yield* resetCursor(source, yield* openReplica(source));
             return yield* error;
           }),
@@ -453,12 +456,16 @@ export const make = Effect.gen(function* () {
       })),
     );
     const stats = opened._tag === "Success" ? opened.success : undefined;
-    // Opening an empty or replaced file resets the row; a missing file has no copy to call fresh.
+    // Opening an empty or replaced file resets the row; a missing or unreadable one is no copy.
     const current =
       (yield* control.getSubscription(source).pipe(Effect.orElseSucceed(() => null))) ?? stored;
     const row =
-      opened._tag === "Success" && stats === undefined && current.sync_state === "fresh"
-        ? { ...current, sync_state: "idle", last_synced_at: null }
+      stats === undefined
+        ? {
+            ...current,
+            sync_state: current.sync_state === "fresh" ? "idle" : current.sync_state,
+            last_synced_at: null,
+          }
         : current;
     const recent = recentSyncs.get(source) ?? [];
     const lastSync = recent.at(-1);

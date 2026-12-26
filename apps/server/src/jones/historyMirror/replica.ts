@@ -435,8 +435,9 @@ export class Replica {
     }
   }
 
+  /** The main file goes last: while it is there, a deletion that failed partway is retried. */
   static removeFiles(path: string) {
-    for (const suffix of ["", "-wal", "-shm", "-journal"])
+    for (const suffix of ["-wal", "-shm", "-journal", ""])
       NodeFS.rmSync(path + suffix, { force: true });
   }
 

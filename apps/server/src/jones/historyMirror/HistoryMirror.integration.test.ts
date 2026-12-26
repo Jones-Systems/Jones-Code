@@ -64,7 +64,7 @@ import * as HistoryMirror from "./HistoryMirror.ts";
 import { routeLayer } from "./http.ts";
 import { isMirrorReadTool, routeRead } from "./mcp.ts";
 import { postPeer } from "./peerHttp.ts";
-import { replicaPath } from "./replica.ts";
+import { Replica, ReplicaCorruptError, replicaPath } from "./replica.ts";
 import * as Signals from "./signals.ts";
 import { inventoryDigest } from "./sourceExport.ts";
 import { mirrorKeyName, SOURCE_EPOCH_NAME } from "./tickets.ts";
@@ -1309,12 +1309,53 @@ describe("thread history mirror across synthetic environments", () => {
       expect((yield* subscription(mirror, laptop))?.syncState).toBe("fresh");
       expect((yield* subscription(mirror, mini))?.lastError).toContain("could not be deleted");
       expect(NodeFS.existsSync(stuck)).toBe(true);
-      // Once it can be deleted, a later pass does.
+      // The same with only a file beside it stuck: the copy itself stays, so a later pass retries.
       NodeFS.rmdirSync(stuck);
       NodeFS.writeFileSync(stuck, "");
+      NodeFS.mkdirSync(`${stuck}-journal`);
+      yield* TestClock.adjust("10 minutes");
+      for (let turn = 0; turn < 20; turn++) yield* settle;
+      expect(NodeFS.existsSync(stuck)).toBe(true);
+      NodeFS.rmdirSync(`${stuck}-journal`);
       yield* TestClock.adjust("10 minutes");
       yield* eventually(() => !NodeFS.existsSync(stuck), "left-over copy deleted");
       yield* Fiber.interrupt(worker);
+    }),
+  );
+
+  it.effect("syncs the other sources when a corrupt copy cannot be deleted", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mini, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      // Listed first, and without a lease, so the worker reads this copy before any sync.
+      yield* sourceSql(mirror, (sql) =>
+        makeHistoryMirrorControl(sql).setSubscription({
+          sourceEnvironmentId: mini.id,
+          enabled: true,
+        }),
+      );
+      yield* subscribe();
+      const path = replicaPath(mirror.stateDir, mini.id);
+      const { replica } = Replica.open(mirror.stateDir, mini.id);
+      const failing = Object.assign(Object.create(Replica.prototype) as Replica, {
+        path: replica.path,
+        meta: () => {
+          throw new ReplicaCorruptError("synthetic");
+        },
+        destroy: () => {
+          throw new Error("EPERM");
+        },
+      });
+      replica.close();
+      const open = Replica.open;
+      Replica.open = (stateDir, source) =>
+        source === mini.id ? { replica: failing, rebuilt: false } : open(stateDir, source);
+      yield* Effect.addFinalizer(() => Effect.sync(() => void (Replica.open = open)));
+      const listed = yield* subscription(mirror, mini);
+      expect(listed).toMatchObject({ lastSyncedAt: null, threadCount: 0 });
+      expect(yield* mirror.mirror.syncOnce(mini.id)).toBe("error");
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      expect(NodeFS.existsSync(path)).toBe(true);
     }),
   );
 
