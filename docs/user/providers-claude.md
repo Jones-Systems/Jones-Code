@@ -28,16 +28,11 @@ Add a second Claude instance with **Add provider** in **Settings → Providers**
 
 ## Check extra usage for automatic routing
 
-In **Settings → Providers → Automatic account routing**, select a project and Claude model and choose **Run preview**. If Claude cannot report billing status, confirm that extra usage is off in Claude before choosing **Attest extra usage off**. Choose 1, 7 or 30 days. A paid-on report from any verified alias blocks the whole account. An attestation does not change billing settings.
+Claude Auto never starts an account while Claude reports paid extra usage on. You do not need to confirm anything: Claude reports the setting as it works, and the server remembers the latest report for each account. A report that extra usage is off stands until a newer one replaces it. A report that it is on stops applying after 24 hours, or as soon as a newer check of that account finds it off. An account that cannot report the setting before its first message can still start. If one email address belongs to two organizations and the server cannot tell which one an account is in, a report that extra usage is on for either stops Auto from using that account.
 
-Use **Revoke attestation** to withdraw a saved confirmation, even if the account is missing from the preview. Both actions require settings write and provider management access.
+To see what the server knows, open **Settings → Providers → Automatic account routing**, select a project and Claude model and choose **Run preview**. If one alias reports paid extra usage on, Auto skips every alias of that account. You can still select a specific account yourself.
 
-The local owner CLI accepts the account key from the preview, the project ID, and the current policy revision. Use a timestamp with a time zone within 30 days. After a conflict, review the latest status and preview before retrying.
-
-```text
-t3 routing attest claudeAgent <account-key> --project <project-id> --model <model> --expires-at <timestamp> --expected-revision <revision>
-t3 routing revoke-attestation claudeAgent <account-key> --expected-revision <revision>
-```
+Attestations saved by earlier versions no longer affect routing. Use **Revoke attestation** to remove one. An older server you connect to can still ask for one.
 
 ## Compact long conversations
 
@@ -54,6 +49,7 @@ t3 routing revoke-attestation claudeAgent <account-key> --expected-revision <rev
 
 - **Steering**: When you steer, T3 immediately asks Claude to move eligible shell commands and subagents to the background. Claude can then read your message while the work continues. Other tools may need to finish first. If Claude exits or drops the message, T3 queues it for the next turn.
 - **Usage limits**: Mid-turn limit hits display the window and reset time; Claude holds the turn until reset, or you can stop and resume later.
+- **Outages**: If Claude ends a turn because its service was unavailable or the connection was lost, T3 Code continues the thread after 1 minute, then after 5 and 15 minutes if it fails again. After that it stays stopped until you write. Stopping, settling, snoozing or archiving the thread, or sending a message, cancels the wait. A turn started with `/goal` does not continue by itself.
 - **Task lists**: Add `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` in the instance's **Environment → Variables** to show Claude's task list progress in web and desktop threads.
 - **Auto mode**: Uses Claude Code's native auto mode (disabled if `disableAutoMode` is set in Claude's managed, user, or project settings). See [Permission modes](./permission-modes.md).
 

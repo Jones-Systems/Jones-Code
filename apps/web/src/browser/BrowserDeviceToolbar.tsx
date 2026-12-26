@@ -187,7 +187,7 @@ export function BrowserDeviceToolbar({
       className="sticky left-0 top-0 z-50 flex items-center gap-0.5 overflow-x-auto border-b border-border/70 bg-background/95 px-1.5 shadow-xs backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       style={{ width, height: BROWSER_DEVICE_TOOLBAR_HEIGHT }}
       role="toolbar"
-      aria-label={gt`Browser device toolbar`}
+      aria-label={gt`Browser viewport toolbar`}
       data-browser-device-toolbar
       onBlur={(event) => {
         const nextTarget = event.relatedTarget;
@@ -326,7 +326,7 @@ export function BrowserDeviceToolbar({
           variant="ghost"
           size="icon-xs"
           type="button"
-          aria-label={gt`Close device toolbar`}
+          aria-label={gt`Close viewport toolbar`}
           disabled={pending}
           onClick={() => {
             apply({ _tag: "fill" }, null);

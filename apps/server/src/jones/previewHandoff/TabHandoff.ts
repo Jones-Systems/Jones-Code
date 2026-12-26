@@ -58,6 +58,14 @@ export const makeTabHandoff = () => {
     return state;
   };
 
+  const needsSnapshot = (control: SessionControl, agentId: string | undefined) => {
+    const { inherited, seen } = stateOf(control);
+    return (
+      (inherited || control.generation > 0) &&
+      (!agentId || seen.get(agentId) !== control.generation)
+    );
+  };
+
   return {
     /** Updates `ownerEnded` for the tabs a caller is about to be told about. */
     refresh: Effect.fn("TabHandoff.refresh")(function* (
@@ -89,12 +97,11 @@ export const makeTabHandoff = () => {
       if (agentId !== undefined) stateOf(control).seen.set(agentId, generation);
     },
 
+    needsSnapshot,
+
     /** Refuses an agent that has not looked at the page since a person or another agent had it. */
     assertSeen: (control: SessionControl, agentId: string) => {
-      const { inherited, seen } = stateOf(control);
-      const changedHands = inherited || control.generation > 0;
-      if (changedHands && seen.get(agentId) !== control.generation)
-        throw new BrowserControlInterrupted();
+      if (needsSnapshot(control, agentId)) throw new BrowserControlInterrupted();
     },
 
     /** Records that a person's own click opened this tab, even when an agent owns it. */
@@ -112,9 +119,8 @@ export const makeTabHandoff = () => {
       const first = !started.has(tabKey);
       started.add(tabKey);
       return (
-        first &&
         control.controller === null &&
-        (control.agentId === null || personOpened.has(tabKey))
+        (control.held || (first && (control.agentId === null || personOpened.has(tabKey))))
       );
     },
 
@@ -125,3 +131,24 @@ export const makeTabHandoff = () => {
     },
   };
 };
+
+/** Adopted popups reserve their share synchronously, before publication can
+ * suspend. A failed adoption returns that share just like a closed page. */
+export class IsolatedContext {
+  private pages = 0;
+  private readonly close: () => Promise<void>;
+
+  constructor(close: () => Promise<void>) {
+    this.close = close;
+  }
+
+  retain() {
+    this.pages++;
+    let returned = false;
+    return async () => {
+      if (returned) return;
+      returned = true;
+      if (--this.pages === 0) await this.close();
+    };
+  }
+}

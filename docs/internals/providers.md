@@ -259,6 +259,13 @@ identity rejection or ended query can also end a turn already under way. Only th
 a refusal that clears within seconds gets [one start retry](../../apps/server/src/jones/provider/prePromptStartRetry.ts)
 in the same attempt. Never set the mark once a prompt offer may have begun.
 
+A failed turn continues by itself only with proof that it ended and why. The
+[policy](../../apps/server/src/jones/provider/silenceContinuation/policy.ts) accepts a confirmed
+silence stop, or Claude's own result naming a temporary outage. The continuation is a new prompt
+that warns about finished actions, never a replay. Its limit counts failures in the recorded run
+history, so a restart does not reset it. A process that exited mid-turn stays stopped, because its
+exit does not say whether a person ended it. Codex outages belong to account failover.
+
 Native `/goal` state belongs to the provider and is mirrored on the provider thread. Codex starts
 the next goal turn on its own milliseconds after the last one completes, so the
 [adapter](../../apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts) keeps the run open

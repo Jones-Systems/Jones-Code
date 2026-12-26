@@ -40,10 +40,11 @@ are declared in [SettingsScopeSentence](../../apps/web/src/components/settings/S
 
 In **Providers → Automatic account routing**, use a synthetic Claude account to
 [preview billing safety](../../apps/web/src/jones/accountRouting/ClaudeBillingSafety.tsx).
-Check verified, paid-on and unverified aliases. With both write permissions,
-attest for one day, verify the expiry and revoke after removing the alias from
-the preview. A revision conflict should refresh the policy and preview before
-offering a retry. See the [Settings scenarios](../../apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx).
+Check verified, reported, not yet reported and paid-on aliases. None may ask for
+an attestation. Only a preview from an older server, without a `decision` on its
+rows, offers one: with both write permissions, attest for one day, verify the
+expiry and revoke after removing the alias from the preview. A revision conflict
+should refresh the policy and preview before offering a retry. See the [Settings scenarios](../../apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx).
 
 ## Shared layout and consumers
 

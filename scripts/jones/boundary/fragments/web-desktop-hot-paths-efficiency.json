@@ -1,0 +1,8 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "web-desktop-hot-paths-efficiency",
+  "jonesOwnedPaths": [],
+  "hookPaths": ["apps/web/src/appInit.tsx", "apps/web/src/hooks/useLocalStorage.ts"],
+  "tombstones": [],
+  "allowedImports": []
+}

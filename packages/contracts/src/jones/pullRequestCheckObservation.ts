@@ -12,3 +12,9 @@ export const PullRequestCheckObservation = Schema.Struct({
   requiredChecks: Schema.Array(TrimmedNonEmptyString),
 });
 export type PullRequestCheckObservation = typeof PullRequestCheckObservation.Type;
+
+export const PullRequestWatchUnavailableIssue = Schema.Struct({
+  kind: Schema.Literal("pull-request-watch.unavailable"),
+  message: TrimmedNonEmptyString,
+});
+export type PullRequestWatchUnavailableIssue = typeof PullRequestWatchUnavailableIssue.Type;

@@ -117,6 +117,8 @@ vi.mock("~/state/environments", () => ({
   }),
   useEnvironmentProviders: () =>
     new Map(testState.groups.map((group) => [group.environmentId, group.providers])),
+  useEnvironmentProvidersIgnoringCheckedAt: () =>
+    new Map(testState.groups.map((group) => [group.environmentId, group.providers])),
 }));
 vi.mock("~/state/presentation", () => ({
   environmentPresentations: {

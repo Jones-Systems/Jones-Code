@@ -14,9 +14,14 @@ import * as Effect from "effect/Effect";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
+import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Client from "./WorktreePublishClient.ts";
 
-const dependencies = [McpInvocationContext.McpInvocationContext, Client.WorktreePublishClient];
+const dependencies = [
+  McpInvocationContext.McpInvocationContext,
+  Threads.ThreadManagementService,
+  Client.WorktreePublishClient,
+];
 
 export const toolkit = Toolkit.make(
   Tool.make("t3_worktree_publish_request", {
@@ -72,13 +77,17 @@ export const toolkit = Toolkit.make(
     .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff),
 );
 
+const writeOptions = { linkedCallers: { refused: "use this environment's links" } };
+
 const handlers = {
-  t3_worktree_publish_request: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const client = yield* Client.WorktreePublishClient;
-      return yield* client.requestPublish(scope, input);
-    }),
+  t3_worktree_publish_request: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const client = yield* Client.WorktreePublishClient;
+        return yield* client.requestPublish(scope, input);
+      }),
+    writeOptions,
   ),
   t3_worktree_publish_status: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
@@ -87,19 +96,23 @@ const handlers = {
       return yield* client.getStatus(scope, input);
     }),
   ),
-  t3_worktree_publish_cancel: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const client = yield* Client.WorktreePublishClient;
-      return yield* client.cancel(scope, input);
-    }),
+  t3_worktree_publish_cancel: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const client = yield* Client.WorktreePublishClient;
+        return yield* client.cancel(scope, input);
+      }),
+    writeOptions,
   ),
-  t3_worktree_takeover_release: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const client = yield* Client.WorktreePublishClient;
-      return yield* client.releaseTakeover(scope, input);
-    }),
+  t3_worktree_takeover_release: McpToolAccess.writes(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const client = yield* Client.WorktreePublishClient;
+        return yield* client.releaseTakeover(scope, input);
+      }),
+    writeOptions,
   ),
 } satisfies McpToolAccess.Handlers<typeof toolkit.tools>;
 

@@ -32,7 +32,7 @@ export function threadLinkCandidates<
 }
 
 /** What a thread link picker with no candidates says instead of rows. */
-export type ThreadLinkPickerNotice = "searching" | "failed" | "elsewhere" | "none";
+export type ThreadLinkPickerNotice = "searching" | "failed" | "elsewhere" | "incomplete" | "none";
 
 /**
  * Searching or failing here comes first. An older match on another environment only reaches the
@@ -42,10 +42,13 @@ export function threadLinkPickerNotice(input: {
   readonly localPending: boolean;
   readonly localFailed: boolean;
   readonly otherPending: boolean;
+  /** Another environment's search failed, so a match there would go unseen. */
+  readonly otherUnanswered: boolean;
   readonly matchesElsewhere: boolean;
 }): ThreadLinkPickerNotice {
   if (input.localPending) return "searching";
   if (input.localFailed) return "failed";
   if (input.matchesElsewhere) return "elsewhere";
-  return input.otherPending ? "searching" : "none";
+  if (input.otherPending) return "searching";
+  return input.otherUnanswered ? "incomplete" : "none";
 }

@@ -2,9 +2,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Digest from "effect/crypto/Digest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { expect } from "vite-plus/test";
@@ -14,7 +17,10 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as CloudSpeech from "./CloudSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
 
-const setup = (respond: (body: Record<string, string>) => Response) => {
+const setup = (
+  respond: (body: Record<string, string>) => Response,
+  answered: Effect.Effect<void> = Effect.void,
+) => {
   const exchanges: Array<{ url: string; body: Record<string, string> }> = [];
   const httpLayer = Layer.succeed(
     HttpClient.HttpClient,
@@ -26,7 +32,7 @@ const setup = (respond: (body: Record<string, string>) => Response) => {
             : {};
         exchanges.push({ url: request.url, body });
         return HttpClientResponse.fromWeb(request, respond(body));
-      }),
+      }).pipe(Effect.tap(() => answered)),
     ),
   );
   const settingsLayer = ServerSettings.ServerSettingsService.layerTest();
@@ -107,3 +113,40 @@ it.effect("asks for a code to paste without a callback, and reports a refused co
     );
   }).pipe(Effect.provide(fake.layer));
 });
+
+it.effect("a sign-in stays pending until OpenRouter answers its code", () =>
+  Effect.gen(function* () {
+    const asked = yield* Queue.unbounded<void>();
+    const answer = yield* Deferred.make<void>();
+    const fake = setup(
+      () => Response.json({ key: "sk-or-v1-signed-in" }),
+      Queue.offer(asked, undefined).pipe(Effect.andThen(Deferred.await(answer))),
+    );
+    yield* Effect.gen(function* () {
+      const signIn = yield* OpenRouterSignIn.OpenRouterSignIn;
+      const returnCode = Effect.fnUntraced(function* () {
+        const { state } = yield* signIn.start({ callbackUrl: null, label: "T3" });
+        const finishing = yield* signIn.finish(state, "returned-code").pipe(Effect.forkChild);
+        yield* Queue.take(asked);
+        return { state, finishing };
+      });
+
+      const slow = yield* returnCode();
+      expect(yield* signIn.status(slow.state)).toBe("pending");
+      // The code still works once.
+      const replay = yield* signIn.finish(slow.state, "returned-code").pipe(Effect.flip);
+      expect(replay.reason).toBe("expired");
+      expect(yield* signIn.status(slow.state)).toBe("pending");
+
+      // Closing the browser tab first ends the sign-in.
+      const closed = yield* returnCode();
+      yield* Fiber.interrupt(closed.finishing);
+      expect(yield* signIn.status(closed.state)).toBe("expired");
+
+      yield* Deferred.succeed(answer, undefined);
+      yield* Fiber.join(slow.finishing);
+      expect(yield* signIn.status(slow.state)).toBe("signed-in");
+      expect(fake.exchanges).toHaveLength(2);
+    }).pipe(Effect.provide(fake.layer));
+  }),
+);

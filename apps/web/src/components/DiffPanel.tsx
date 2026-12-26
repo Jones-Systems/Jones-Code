@@ -563,13 +563,26 @@ export default function DiffPanel({
       : (orderedTurnDiffSummaries.find((summary) => summary.runId === selectedRunId) ??
         orderedTurnDiffSummaries[0]);
   const selectedCheckpointTurnCount = selectedTurn?.checkpointTurnCount;
+  const gitSectionId =
+    selectedCommitSha !== null ? `commit:${selectedCommitSha}` : selectedGitScope;
   const reviewSectionId = toolCallSelection
     ? `tool-call:${toolCallSelection.threadId}:${toolCallSelection.itemId}`
     : selectedTurn
       ? `turn:${selectedTurn.runId}`
-      : selectedCommitSha !== null
-        ? `commit:${selectedCommitSha}`
-        : selectedGitScope;
+      : // Two repositories can change the same path, so each keeps its own comments and folds.
+        gitRepository === null
+        ? gitSectionId
+        : `${gitSectionId}:${gitRepository.repositoryPath}`;
+  const isGitSection = !toolCallSelection && !selectedTurn;
+  // Comments used to name no repository. Those are only placed once this is the thread's only one;
+  // otherwise they stay in the composer, where they cannot point at another repository's file.
+  const repositoriesKnown =
+    (threadRef === null || retainedRepositoryStructure !== null) &&
+    (!tracksFolders || taskFolderData !== null || projectFoldersData !== null);
+  const isOnlyRepository =
+    repositoriesKnown && (threadFolderIsRepo ? 1 : 0) + gitRepositories.length === 1;
+  const commentSectionId =
+    isGitSection && gitRepository === null ? `${reviewSectionId}:.` : reviewSectionId;
   const collapseScopeKey = panelThreadRef
     ? `${panelThreadRef.environmentId}:${panelThreadRef.threadId}:${reviewSectionId}`
     : null;
@@ -1161,6 +1174,13 @@ export default function DiffPanel({
         (repository) => repository.repositoryPath === match.section.repositoryPath,
       )?.cwd,
     };
+  };
+  // The agent reads a comment's path from the thread's folder, or from the root when outside it.
+  const commentFilePath = (filePath: string) => {
+    if (!isGitSelection || gitRepository === null) return filePath;
+    return (
+      repositoryFileTarget(filePath)?.threadPath ?? joinDiffFilePath(gitRepository.cwd, filePath)
+    );
   };
   // Only uncommitted and branch changes end at the working tree, the one version that can be shown.
   const workingTreeImagePath = (filePath: string) => {
@@ -2100,8 +2120,10 @@ export default function DiffPanel({
                     files={codeViewFiles}
                     pendingFiles={pendingFiles}
                     renderCodeViewFooter={renderLoadingBoundary}
-                    sectionId={reviewSectionId}
+                    sectionId={commentSectionId}
+                    unplacedSectionId={isGitSection && isOnlyRepository ? gitSectionId : undefined}
                     sectionTitle={reviewSectionTitle}
+                    commentFilePath={commentFilePath}
                     composerDraftTarget={composerDraftTarget}
                     renderHeaderFilenameSuffix={(fileDiff) => {
                       const path = resolveFileDiffPath(fileDiff);

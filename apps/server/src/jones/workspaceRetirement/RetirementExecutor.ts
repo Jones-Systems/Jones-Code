@@ -247,7 +247,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
     };
   return yield* withWorkspaceLease(
     request.worktree,
-    Effect.uninterruptibleMask((restore) =>
+    Effect.uninterruptible(
       Effect.gen(function* () {
         yield* request.revalidate;
         const bound = input.expected,
@@ -559,7 +559,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           // Qualification already classified these ignored roots as discardable. Git can delete a read-only
           // tree (a Go module cache is 0555 throughout) only once its directories are writable.
           if (request.exact) yield* beforeExactEffect;
-          else
+          else {
             yield* Effect.tryPromise({
               try: () =>
                 makeRootsWritable(
@@ -573,20 +573,26 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
                   cause,
                 }),
             });
+            // The observations above can take a while, and a pin, question or pull request watch
+            // takes no reservation, so the owner's Retire looks once more before removing.
+            if (request.cause === "owner_action") yield* revalidate;
+          }
           if (preserve && kept) {
             kept.forced = true;
             yield* store.finish({ ...receipt, state: "intent" });
           }
           // The common-store row and Jones retiring state still exclude every participant here.
           effected = true;
-          const removed = yield* restore(
+          // Not interruptible: a stopped removal would be recorded as partial, which nothing clears.
+          // Its own timeout still ends it.
+          const removed = yield* (
             preserve && kept
               ? nativeWorktreeRemoval(preserve.git, {
                   projectRoot: request.projectRoot,
                   worktree: bound.path,
                   force: true,
                 })
-              : (request.remove ?? defaultWorktreeRemoval(request.projectRoot, bound.path)),
+              : (request.remove ?? defaultWorktreeRemoval(request.projectRoot, bound.path))
           ).pipe(Effect.result);
           if (removed._tag === "Failure") {
             const native = removed.failure.cause;

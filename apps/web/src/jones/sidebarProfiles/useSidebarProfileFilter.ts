@@ -32,17 +32,23 @@ export function useSidebarProfileFilter(input: {
   const { roster, workstreams, visibleWorkstreams } = input;
   const profiles = useSidebarProfiles();
   const profileId = useActiveSidebarProfile()?.id ?? null;
+  const hasProfiles = profiles.profiles.length > 0;
   const draftProfiles = useComposerDraftStore(
-    useShallow((store) => draftThreadProfiles(profiles, store.draftThreadsByThreadKey)),
+    useShallow((store) =>
+      hasProfiles
+        ? draftThreadProfiles(profiles, store.draftThreadsByThreadKey)
+        : NO_DRAFT_PROFILES,
+    ),
   );
   const profileOf = (thread: EnvironmentThreadShell) =>
     listedThreadProfileId(profiles, workstreams, draftProfiles, thread);
-  const hasProfiles = profiles.profiles.length > 0;
   const markRoster = hasProfiles ? roster : NO_THREADS;
   const input_ = useThreadStatusSelection(markRoster, "input", "current", input.now);
   const done = useThreadStatusSelection(markRoster, "done", "current", input.now);
   // A string, so the footer only renders again when a mark changes and not on every thread event.
-  const marksKey = JSON.stringify(profileMarks(profileOf, input_.threads, done.threads));
+  const marksKey = hasProfiles
+    ? JSON.stringify(profileMarks(profileOf, input_.threads, done.threads))
+    : "{}";
 
   if (profileId === null)
     return {
@@ -87,6 +93,7 @@ export function useSidebarProfileFilter(input: {
 
 const NO_THREADS: readonly EnvironmentThreadShell[] = [];
 const NO_IDS: ReadonlySet<string> = new Set();
+const NO_DRAFT_PROFILES: Readonly<Record<string, string>> = {};
 
 export function useDraftIdsInActiveProfile(draftIds: readonly DraftId[]): readonly DraftId[] {
   const profiles = useSidebarProfiles();

@@ -1682,6 +1682,49 @@ describe("composerDraftStore modelSelection", () => {
     },
   );
 
+  it("does not wake moved-draft or model-reconciliation subscribers on steady-state typing and still clears confirmed picks", () => {
+    const moveRef = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-typing-perf"));
+    const moveShellRead = vi.fn(() => null);
+    const moveRegistry = AtomRegistry.make({
+      scheduleTask: (task) => {
+        task();
+        return () => {};
+      },
+    });
+    onTestFinished(() => moveRegistry.dispose());
+    onTestFinished(
+      subscribeMovedComposerDrafts({
+        registry: moveRegistry,
+        threadRefsAtom: Atom.make<ReadonlyArray<ScopedThreadRef>>([moveRef]),
+        threadShellAtom: () => Atom.readable(moveShellRead),
+        catalogValueAtom: Atom.make({ isReady: true, entries: new Map() }),
+      }),
+    );
+
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(moveRef, "first keystroke");
+    moveShellRead.mockClear();
+    store.setPrompt(moveRef, "first keystroke + more");
+    store.setPrompt(moveRef, "first keystroke + more text");
+    // Draft key set did not change, so moved-draft reconciliation did not re-read shells.
+    expect(moveShellRead).not.toHaveBeenCalled();
+
+    // Model reconciliation: confirming a non-explicit pick still clears it without clobbering
+    // prompt text typed while waiting for live confirmation.
+    const h = modelReconciliationHarness(TEST_ENVIRONMENT_ID, threadId, "cached");
+    const pick = h.model();
+    store.setModelSelection(threadRef, pick);
+    store.setPrompt(threadRef, "typing while confirming");
+    h.flush();
+    store.setPrompt(threadRef, "typing while confirming more");
+    h.flush();
+    h.setStatus("live");
+    const after = draftFor(threadId, TEST_ENVIRONMENT_ID);
+    expect(after?.prompt).toBe("typing while confirming more");
+    expect(after?.modelSelectionByProvider).toEqual({});
+    expect(after?.activeProvider).toBeNull();
+  });
+
   it("releases an inactive thread pick only after its queued model becomes durable", () => {
     const store = useComposerDraftStore.getState();
     const pick = modelSelection(CODEX_DRIVER, "gpt-5.5", { fastMode: false });

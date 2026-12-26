@@ -122,7 +122,7 @@ it("reconciles a transfer cancellation only after the captured whole group is go
     expect(await preparationLifecycle(base, jobId).release(() => true)).toBe("released");
   }));
 
-it("distinguishes never spawned from a missing identity or missing native phase", async () =>
+it("distinguishes never spawned from a missing or foreign worker identity", async () =>
   fixture(async (base) => {
     const lifecycle = preparationLifecycle(base, jobId);
     expect(await lifecycle.release(() => true)).toBe("unknown");
@@ -131,9 +131,18 @@ it("distinguishes never spawned from a missing identity or missing native phase"
     await launch.spawning();
     expect(await lifecycle.release(() => true)).toBe("unknown");
     await launch.started(worker);
-    expect(await lifecycle.release(() => true)).toBe("cleanup-unconfirmed");
     await lifecycle.effects(worker.pid + 1, "clean");
     expect(await lifecycle.release(() => true)).toBe("unknown");
+  }));
+
+it("releases a worker that ended before its first journal entry, once it is gone", async () =>
+  fixture(async (base) => {
+    const lifecycle = preparationLifecycle(base, jobId);
+    const launch = await lifecycle.reserve("stage");
+    await launch.spawning();
+    await launch.started(worker);
+    expect(await lifecycle.release(() => false)).toBe("unreaped");
+    expect(await lifecycle.release(() => true)).toBe("released");
   }));
 
 it("holds a never-started record contradicted by worker effect evidence", async () =>

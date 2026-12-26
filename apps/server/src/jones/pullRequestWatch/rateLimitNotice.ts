@@ -13,6 +13,16 @@ interface Pause {
   readonly told: Set<string>;
 }
 
+/** One watch's notice about one pause. */
+export interface DelayNotice {
+  /** Call as it is sent, so no later pass sends a second one. */
+  readonly sent: () => void;
+  /** Call when it was not stored, so a later pass tells the watch after all. */
+  readonly refused: () => void;
+  /** Whether the pause it reports is still on. */
+  readonly current: () => boolean;
+}
+
 /** The host's stated reset time, when the failure carries one. */
 export function rateLimitRetryAt(cause: Cause.Cause<unknown>): number | undefined {
   const error = Option.getOrUndefined(Cause.findErrorOption(cause));
@@ -43,7 +53,7 @@ export function makeRateLimitNotices(noticeAfterMs = RATE_LIMIT_NOTICE_AFTER_MS)
     resumed(groupKey: string): void {
       pauses.delete(groupKey);
     },
-    /** The watches of a group not yet told about a pause old enough to report; marks them told. */
+    /** The notices for a group's watches not yet told about a pause old enough to report. */
     due(
       groupKey: string,
       watchKeys: ReadonlyArray<string>,
@@ -52,15 +62,26 @@ export function makeRateLimitNotices(noticeAfterMs = RATE_LIMIT_NOTICE_AFTER_MS)
       | {
           readonly since: number;
           readonly retryAt: number | null;
-          readonly watches: ReadonlySet<string>;
+          readonly notices: ReadonlyMap<string, DelayNotice>;
         }
       | undefined {
       const pause = pauses.get(groupKey);
       if (pause === undefined || now - pause.since < noticeAfterMs) return undefined;
-      const watches = new Set(watchKeys.filter((key) => !pause.told.has(key)));
-      if (watches.size === 0) return undefined;
-      for (const key of watches) pause.told.add(key);
-      return { since: pause.since, retryAt: pause.retryAt, watches };
+      const untold = watchKeys.filter((key) => !pause.told.has(key));
+      if (untold.length === 0) return undefined;
+      const { since, retryAt, told } = pause;
+      const notices = new Map(
+        untold.map((key): readonly [string, DelayNotice] => [
+          key,
+          {
+            sent: () => void told.add(key),
+            refused: () => void told.delete(key),
+            // Each read during a pause replaces its record but keeps this set.
+            current: () => pauses.get(groupKey)?.told === told,
+          },
+        ]),
+      );
+      return { since, retryAt, notices };
     },
     retain(present: { readonly has: (groupKey: string) => boolean }): void {
       for (const key of pauses.keys()) if (!present.has(key)) pauses.delete(key);

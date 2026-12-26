@@ -73,6 +73,9 @@ const makeFixture = Effect.gen(function* () {
   let shellOnly = false;
   let shellCancellation: "closed" | "unknown" | undefined;
   let blockLaunch = false;
+  let settledAt: DateTime.Utc | null = null;
+  let receipt: "absent" | "other" | undefined;
+  let lookups = 0;
   let withdrawals = 0;
   const withdrew = yield* Deferred.make<void>();
   const keys: Array<string | undefined> = [];
@@ -152,7 +155,10 @@ const makeFixture = Effect.gen(function* () {
           return { sequence: 2, storedEvents: [] } as never;
         }),
       getThreadRecords: () =>
-        Effect.succeed({ subagents: task === undefined ? [] : [task] } as never),
+        Effect.succeed({
+          thread: { settledAt },
+          subagents: task === undefined ? [] : [task],
+        } as never),
       getCommandReceipt: () => Effect.succeedNone,
     }),
     Layer.mock(Links.PeerLinks)({
@@ -249,12 +255,20 @@ const makeFixture = Effect.gen(function* () {
               yield* Deferred.succeed(lookupEntered, undefined);
               yield* Deferred.await(releaseLookup);
             }
-            if (shellCancellation !== undefined)
+            lookups++;
+            if (shellCancellation !== undefined || receipt === "absent")
               return {
                 state: "created",
                 projectId: result.projectId,
                 threadId: result.threadId,
                 runId: null,
+              } as never;
+            if (receipt === "other")
+              return {
+                state: "created",
+                projectId: result.projectId,
+                threadId: ThreadId.make("remote:another-request"),
+                runId: RunId.make("remote:another-run"),
               } as never;
             return {
               state: remoteExecutions > 0 ? "created" : "unknown",
@@ -380,6 +394,13 @@ const makeFixture = Effect.gen(function* () {
     releaseLookup,
     shellOnly: () => {
       shellOnly = true;
+    },
+    receipt: (value: typeof receipt) => {
+      receipt = value;
+    },
+    getLookups: () => lookups,
+    settleParent: () => {
+      settledAt = DateTime.makeUnsafe("2026-10-22T00:00:00.000Z");
     },
     shellCancellation: (state: NonNullable<typeof shellCancellation>) => {
       shellCancellation = state;
@@ -1444,6 +1465,45 @@ it.effect.each(["closed", "closed offline", "unresolved"] as const)(
       assert.equal(fixture.getCounts().launches, launches);
       assert.equal(fixture.getObservations(), 1);
       yield* rebuilt.close;
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  ["absent", "active"],
+  ["other", "active"],
+  ["absent", "settled"],
+] as const)(
+  "a launch with its receipt %s stays open however long it takes, then binds its own (%s parent)",
+  ([receipt, parent]) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      fixture.shellOnly();
+      fixture.receipt(receipt);
+      if (parent === "settled") fixture.settleParent();
+      const active = yield* fixture.create();
+      yield* active.lifecycle.submit(commandId, {}, envelope);
+      yield* TestClock.adjust("1 day");
+      const before = fixture.getLookups();
+      yield* TestClock.adjust("1 day");
+      // Still asking, but slowly, and time alone never ends the task.
+      assertSlowDay(fixture.getLookups() - before);
+      assert.equal(fixture.getTask().status, "waiting");
+      assert.equal(fixture.getTask().result, null);
+      assert.isUndefined(fixture.getTask().remoteChild);
+      assert.equal((yield* fixture.store.get(commandId))?.status, "pending");
+      // A settled parent is not reopened to be told about the wait.
+      assert.equal(fixture.getCounts().notices, parent === "settled" ? 0 : 1);
+
+      fixture.receipt(undefined);
+      yield* TestClock.adjust("10 minutes");
+      yield* Deferred.await(fixture.bound);
+      assert.equal(fixture.getTask().remoteChild?.runId, RunId.make("remote:run"));
+      assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
+      assert.equal(fixture.getCounts().launches, 1);
+      const bound = fixture.getLookups();
+      yield* TestClock.adjust("1 day");
+      assert.equal(fixture.getLookups(), bound);
+      yield* active.close;
     }).pipe(Effect.provide(layer)),
 );
 

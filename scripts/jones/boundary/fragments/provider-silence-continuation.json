@@ -47,6 +47,10 @@
     {
       "from": "packages/provider-acp/src/server/adapter.ts",
       "to": "packages/provider-acp/src/jones/inactivityRetirement.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+      "to": "apps/server/src/jones/provider/silenceContinuation/policy.ts"
     }
   ]
 }

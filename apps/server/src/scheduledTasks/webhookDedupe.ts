@@ -6,11 +6,17 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { renderWebhookPrompt, type WebhookRequest } from "./webhookTemplate.ts";
 
-function key(template: string | undefined, request: WebhookRequest): string {
-  if (template === undefined) return "";
+/** An omitted expression disables the key. A configured expression that fails returns null. */
+export function resolveWebhookKey(
+  kind: "replay" | "coalesce",
+  template: string | undefined,
+  request: WebhookRequest,
+): string | null | undefined {
+  if (template === undefined) return undefined;
   const rendered = renderWebhookPrompt(template, request, "", true);
-  return rendered.missing.length > 0 || rendered.prompt === ""
-    ? ""
+  const empty = kind === "replay" ? rendered.prompt.trim() === "" : rendered.prompt === "";
+  return rendered.missing.length > 0 || empty
+    ? null
     : NodeCrypto.createHash("sha256").update(rendered.prompt).digest("hex");
 }
 
@@ -21,21 +27,25 @@ export const releaseWebhookReplay = Effect.fn("ScheduledTaskService.releaseWebho
   },
 );
 
-const hasReplayKey = Effect.fn(function* (taskId: string, replayKey: string, now: number) {
+const hasReplayKey = Effect.fn(function* (
+  taskId: string,
+  replayKey: string | undefined,
+  now: number,
+) {
   const sql = yield* SqlClient.SqlClient;
   return (
-    replayKey !== "" &&
+    replayKey !== undefined &&
     (yield* sql`SELECT 1 FROM scheduled_task_webhook_replay_keys
     WHERE task_id = ${taskId} AND replay_key = ${replayKey} AND expires_at > ${now}`).length > 0
   );
 });
 const claimReplayKey = Effect.fn(function* (
   taskId: string,
-  replayKey: string,
+  replayKey: string | undefined,
   deliveryId: string,
   now: number,
 ) {
-  if (replayKey === "") return;
+  if (replayKey === undefined) return;
   const sql = yield* SqlClient.SqlClient;
   yield* sql`DELETE FROM scheduled_task_webhook_replay_keys WHERE expires_at <= ${now}`;
   yield* sql`INSERT INTO scheduled_task_webhook_replay_keys (task_id, replay_key, delivery_id, expires_at)
@@ -45,6 +55,7 @@ const claimReplayKey = Effect.fn(function* (
 export const acceptWebhookDedupe = Effect.fn("ScheduledTaskService.acceptWebhookDedupe")(function* (
   task: ScheduledTask,
   request: WebhookRequest,
+  replayKey: string | undefined,
   deliveryId: string,
   now: number,
   reserve: Effect.Effect<void, "first_rejected" | "rejected">,
@@ -55,10 +66,9 @@ export const acceptWebhookDedupe = Effect.fn("ScheduledTaskService.acceptWebhook
   const sql = yield* SqlClient.SqlClient;
   const dedupe = task.schedule.type === "webhook" ? task.schedule.dedupe : undefined;
   if (dedupe === undefined) return "run" as const;
-  const replayKey = key(dedupe.replayKey, request);
   if (yield* hasReplayKey(task.id, replayKey, now)) return "duplicate" as const;
-  const coalesceKey = key(dedupe.coalesceKey, request);
-  if (coalesceKey === "") return "run" as const;
+  const coalesceKey = resolveWebhookKey("coalesce", dedupe.coalesceKey, request);
+  if (coalesceKey === undefined || coalesceKey === null) return "run" as const;
   const pending = yield* sql<{
     delivery_id: string;
   }>`SELECT delivery_id FROM scheduled_task_webhook_pending
@@ -95,15 +105,11 @@ export const acceptImmediateWebhookDedupe = Effect.fn(
   "ScheduledTaskService.acceptImmediateWebhookDedupe",
 )(function* (
   task: ScheduledTask,
-  request: WebhookRequest,
+  replayKey: string | undefined,
   deliveryId: string,
   now: number,
   reserve: Effect.Effect<void, "first_rejected" | "rejected" | "queue_full" | ScheduledTaskError>,
 ) {
-  const replayKey = key(
-    task.schedule.type === "webhook" ? task.schedule.dedupe?.replayKey : undefined,
-    request,
-  );
   if (yield* hasReplayKey(task.id, replayKey, now)) return "duplicate" as const;
   yield* reserve;
   yield* claimReplayKey(task.id, replayKey, deliveryId, now);

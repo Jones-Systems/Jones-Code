@@ -9,6 +9,7 @@ import {
   latestRootProviderFailureItem,
   usageLimitRecoveryResetAt,
 } from "@t3tools/shared/orchestrationV2ThreadError";
+import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -530,6 +531,12 @@ export function makeUsageLimitRecoveryTransaction(
     for (const threadId of ended) yield* closeOvertaken(threadId);
   });
 
+  /** One unreadable thread keeps its records; it must not stop the server from starting. */
+  const keepStarting = (threadId: ThreadId, message: string) =>
+    Effect.catchCause((cause: Cause.Cause<unknown>) =>
+      Effect.logWarning(message, { threadId, cause }),
+    );
+
   const recover = Effect.fn("UsageLimitRecovery.reconstructLegacy")(function* () {
     // Seed only the latest executed failure of a live thread. The partial error index
     // bounds this one-time scan to threads that contain normalized exhaustion evidence.
@@ -543,7 +550,8 @@ export function makeUsageLimitRecoveryTransaction(
       ) AS run_id
       FROM orchestration_v2_projection_threads t
       WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
-        AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+        AND CASE WHEN json_valid(t.payload_json)
+          THEN json_extract(t.payload_json, '$.settledOverride') END IS NOT 'settled'
         AND t.thread_id IN (
           SELECT item.thread_id FROM orchestration_v2_projection_turn_items item
           WHERE item.type = 'error' AND item.status = 'failed'
@@ -554,53 +562,49 @@ export function makeUsageLimitRecoveryTransaction(
     `;
     for (const { thread_id: threadId, run_id: runId } of candidates) {
       if (runId === null) continue;
-      yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const run = yield* projections.getRun(threadId, runId);
-          if (run?.status !== "failed") return;
-          yield* recordFailure(run);
-          const thread = (yield* projections.getThreadRecords(threadId, [])).thread;
-          const row = yield* store.getForRun(threadId, runId);
-          const recovery = thread.limitRecovery;
-          if (
-            row == null ||
-            row.successorRunId !== null ||
-            row.stoppedAt !== null ||
-            recovery?.runId !== runId ||
-            Date.parse(recovery.resetAt) !== Date.parse(row.resetAt ?? "")
-          )
-            return;
-          const basis = {
-            threadId,
-            runId,
-            attemptId: row.attemptId,
-            generation: row.generation,
-            at: DateTime.formatIso(yield* DateTime.now),
-          };
-          if (recovery.autoResume) yield* store.arm({ ...basis, nextEligibleAt: recovery.resetAt });
-          else yield* store.hold({ ...basis, reason: "disarmed" });
-        }),
-      );
+      const restore = Effect.gen(function* () {
+        const run = yield* projections.getRun(threadId, runId);
+        if (run?.status !== "failed") return;
+        yield* recordFailure(run);
+        const thread = (yield* projections.getThreadRecords(threadId, [])).thread;
+        const row = yield* store.getForRun(threadId, runId);
+        const recovery = thread.limitRecovery;
+        if (
+          row == null ||
+          row.successorRunId !== null ||
+          row.stoppedAt !== null ||
+          recovery?.runId !== runId ||
+          Date.parse(recovery.resetAt) !== Date.parse(row.resetAt ?? "")
+        )
+          return;
+        const basis = {
+          threadId,
+          runId,
+          attemptId: row.attemptId,
+          generation: row.generation,
+          at: DateTime.formatIso(yield* DateTime.now),
+        };
+        if (recovery.autoResume) yield* store.arm({ ...basis, nextEligibleAt: recovery.resetAt });
+        else yield* store.hold({ ...basis, reason: "disarmed" });
+      });
+      yield* sql
+        .withTransaction(restore)
+        .pipe(keepStarting(threadId, "A usage limit from an earlier build was not restored"));
     }
   });
   /** Startup repair for recoveries an earlier build left open behind a later completed run. */
   const recoverOvertaken = Effect.fn("UsageLimitRecovery.recoverOvertaken")(function* () {
     for (const threadId of yield* store.listOpenThreads())
-      yield* sql.withTransaction(closeOvertaken(threadId)).pipe(
-        // One unreadable thread keeps its record; it must not stop the server from starting.
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Usage-limit recovery behind a later run remains open", {
-            threadId,
-            cause,
-          }),
-        ),
-      );
+      yield* sql
+        .withTransaction(closeOvertaken(threadId))
+        .pipe(keepStarting(threadId, "Usage-limit recovery behind a later run remains open"));
   });
   return {
     events,
     recover,
     recoverOvertaken,
     claim,
+    keepStarting,
     applyChoice,
     observeSuccessor,
     startBlocker,

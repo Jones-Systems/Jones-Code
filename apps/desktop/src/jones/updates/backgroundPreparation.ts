@@ -129,6 +129,7 @@ export interface JonesBackgroundPreparationOptions {
   readonly reclaim: (handle: string) => Promise<JonesReclaimResult>;
   /** Unledgered historical stage handles; the reclaim job's reference proof still decides. */
   readonly historicalHandles?: () => Promise<ReadonlyArray<string>>;
+  readonly sweepPartialDownloads?: () => Promise<unknown>;
   readonly now?: () => number;
   readonly settleMs?: number;
   readonly backoffMs?: number;
@@ -143,6 +144,7 @@ export class JonesBackgroundPreparation {
   readonly #options: JonesBackgroundPreparationOptions;
   readonly #controller: BackgroundPreparationController;
   #record: BackgroundPreparationRecord = { enabled: false, unreclaimed: [] };
+  #saved: Promise<void> = Promise.resolve();
   /** False after an unreadable ledger: replaced payloads may exist that this process cannot see. */
   #ledgerKnown = true;
   #latestSince: { readonly source: string; readonly since: number } | undefined;
@@ -190,7 +192,7 @@ export class JonesBackgroundPreparation {
 
   /** Turning off does not cancel a running download; it stops every later action. */
   async setEnabled(enabled: boolean): Promise<void> {
-    if (this.#record.enabled !== enabled) await this.#persist({ ...this.#record, enabled });
+    await this.#persist((record) => (record.enabled === enabled ? record : { ...record, enabled }));
     // A running action can hold the next decision for minutes; the switch reflects the change now.
     await this.#controller.setPreparationStatus(this.#decide().status);
     this.#kick();
@@ -201,7 +203,7 @@ export class JonesBackgroundPreparation {
     const staged = this.#controller.stagedBuild;
     const result = await this.#controller.discard(handle);
     if (result.completed && staged?.handle === handle)
-      await this.#persist({ ...this.#record, declinedSource: staged.source }).catch(
+      await this.#persist((record) => ({ ...record, declinedSource: staged.source })).catch(
         () => undefined,
       );
     this.#kick();
@@ -251,20 +253,29 @@ export class JonesBackgroundPreparation {
     return running;
   }
 
-  async #persist(record: BackgroundPreparationRecord): Promise<void> {
-    // Never replace settings this process could not read: they may record replaced payloads.
-    if (!this.#ledgerKnown) throw new Error(UNREADABLE);
-    await this.#options.store.write(record);
-    this.#record = record;
+  /** One save at a time, each changing what the last one stored: a switch and a tick overlap. */
+  #persist(
+    change: (record: BackgroundPreparationRecord) => BackgroundPreparationRecord,
+  ): Promise<void> {
+    const saving = this.#saved.then(async () => {
+      const record = change(this.#record);
+      if (record === this.#record) return;
+      // Never replace settings this process could not read: they may record replaced payloads.
+      if (!this.#ledgerKnown) throw new Error(UNREADABLE);
+      await this.#options.store.write(record);
+      this.#record = record;
+    });
+    this.#saved = saving.catch(() => undefined);
+    return saving;
   }
 
   async #forget(handle: string): Promise<void> {
     this.#reclaimRetryAt.delete(handle);
     if (!this.#record.unreclaimed.includes(handle)) return;
-    await this.#persist({
-      ...this.#record,
-      unreclaimed: this.#record.unreclaimed.filter((entry) => entry !== handle),
-    });
+    await this.#persist((record) => ({
+      ...record,
+      unreclaimed: record.unreclaimed.filter((entry) => entry !== handle),
+    }));
   }
 
   /** Only a proved terminal cleanup releases the durable ledger entry. */
@@ -290,6 +301,13 @@ export class JonesBackgroundPreparation {
       if ((this.#reclaimRetryAt.get(handle) ?? 0) > this.#now()) continue;
       await this.#controller.reclaimExclusive(() => this.#reclaim(handle)).catch(() => undefined);
     }
+    const sweep = this.#options.sweepPartialDownloads;
+    if (sweep !== undefined && !this.#closed && !this.#laptopWorkActive())
+      await this.#controller
+        .reclaimExclusive(async () => {
+          await sweep();
+        })
+        .catch(() => undefined);
     // Bounded sweep of older stages no selection, attempt, plan or retained install names.
     const historical = await (this.#options.historicalHandles?.() ?? Promise.resolve([])).catch(
       (): ReadonlyArray<string> => [],
@@ -379,10 +397,10 @@ export class JonesBackgroundPreparation {
       if (staged === undefined) return;
       // Record the replaced handle before its selection can disappear.
       try {
-        await this.#persist({
-          ...this.#record,
-          unreclaimed: [...this.#record.unreclaimed, staged.handle],
-        });
+        await this.#persist((record) => ({
+          ...record,
+          unreclaimed: [...record.unreclaimed, staged.handle],
+        }));
       } catch {
         await this.#controller.setPreparationStatus({
           enabled: true,

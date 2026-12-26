@@ -200,7 +200,7 @@ export function ScheduledTaskThreadPickerRouteScreen() {
   };
   const searchToolbarInset = useSearchToolbarInset(search);
   // Mounts older settled threads matching the query, which shells may leave out.
-  useThreadSearch(
+  const threadSearch = useThreadSearch(
     environmentId !== null && projectId !== null ? [environmentId] : [],
     query,
     environmentId === null || projectId === null
@@ -242,8 +242,19 @@ export function ScheduledTaskThreadPickerRouteScreen() {
         }}
         ListEmptyComponent={
           <Text className="p-5 text-center text-sm text-foreground-muted">
-            <T>No matching threads</T>
+            {threadSearch.isPending
+              ? gt`Searching…`
+              : threadSearch.failed
+                ? gt`Search failed`
+                : gt`No matching threads`}
           </Text>
+        }
+        ListFooterComponent={
+          rows.length > 0 && threadSearch.failed ? (
+            <Text className="px-5 pt-2 text-center text-xs text-foreground-muted">
+              {gt`Search failed`}
+            </Text>
+          ) : undefined
         }
         renderItem={({ item, index }) => (
           <SelectionRow

@@ -1,4 +1,6 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { DestructiveDecision } from "@t3tools/client-runtime/jones/attention-notifications";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { T, useGT } from "gt-react";
 import { XIcon } from "lucide-react";
 import { useState } from "react";
@@ -6,14 +8,16 @@ import { useState } from "react";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
+import { useEnvironmentScope } from "../../state/session";
 import {
   AttentionMinimizedBar,
   AttentionQueueBar,
   AttentionRequestHeader,
 } from "./AttentionCardChrome";
+import { AttentionContextToggle } from "./AttentionContextDrawer";
 import { AttentionInputBody } from "./AttentionInputBody";
 import { DestructiveGuardHoldCard } from "./DestructiveGuardHoldCard";
-import { selectAttentionEntry, type AttentionEntry } from "./attentionStack";
+import { draftKeyOf, selectAttentionEntry, type AttentionEntry } from "./attentionStack";
 import { useAttentionShortcutScope } from "./attentionStores";
 
 /** A request that was answered somewhere else while this window held an unsent draft for it. */
@@ -136,6 +140,12 @@ function AttentionCard({
   destructive: DestructiveHandlers | undefined;
 }) {
   const { shortcutsEnabled, scopeProps } = useAttentionShortcutScope(surface);
+  const canOperate = useEnvironmentScope(
+    entry.kind === "destructive" ? entry.environmentId : null,
+    AuthOrchestrationOperateScope,
+  );
+  // The pill sits in the header and its text in the body, so the card they share holds the state.
+  const [contextOpen, setContextOpen] = useState(false);
   const header = (
     <AttentionRequestHeader
       entry={entry}
@@ -147,6 +157,16 @@ function AttentionCard({
       onHide={() => onHide(entry)}
       onMinimize={onMinimize}
       onOpenThread={() => onOpenThread(entry)}
+      contextToggle={
+        entry.kind === "input" ? (
+          <AttentionContextToggle
+            threadRef={scopeThreadRef(entry.environmentId, entry.threadId)}
+            requestId={entry.requestId}
+            open={contextOpen}
+            onOpenChange={setContextOpen}
+          />
+        ) : null
+      }
     />
   );
   if (entry.kind === "destructive") {
@@ -156,8 +176,11 @@ function AttentionCard({
           // A new revision of the hold starts the checklist over, so no stale ticks carry across.
           key={entry.hold?.revision ?? 0}
           batch={entry.batch}
+          draftKey={entry.hold === undefined ? undefined : draftKeyOf(entry)}
           header={header}
-          disabled={destructive === undefined || destructive.isResolving?.(entry) === true}
+          disabled={
+            !canOperate || destructive === undefined || destructive.isResolving?.(entry) === true
+          }
           onApprove={(decision, files) => destructive?.onApprove(entry, decision, files)}
           onDenyAll={(note, files) => destructive?.onDenyAll(entry, note, files)}
         />
@@ -179,7 +202,12 @@ function AttentionCard({
       <ComposerBanner.Root detached className="flex flex-col">
         {header}
         <div className="max-h-[min(36rem,calc(100dvh-10rem))] overflow-y-auto overscroll-contain">
-          <AttentionInputBody key={entry.key} entry={entry} shortcutsEnabled={shortcutsEnabled} />
+          <AttentionInputBody
+            key={entry.key}
+            entry={entry}
+            contextOpen={contextOpen}
+            shortcutsEnabled={shortcutsEnabled}
+          />
         </div>
       </ComposerBanner.Root>
     </div>
@@ -275,6 +303,7 @@ export function AttentionNotificationDock({
         <AttentionMinimizedBar
           entry={current}
           additionalWaitingCount={Math.max(0, entries.length - 1)}
+          hasDestructive={entries.some((entry) => entry.kind === "destructive")}
           onExpand={() => setMinimized(false)}
           onOpenThread={() => onOpenThread(current)}
         />

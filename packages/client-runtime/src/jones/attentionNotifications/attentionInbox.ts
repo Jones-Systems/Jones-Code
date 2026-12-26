@@ -7,8 +7,12 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   attentionInboxItemKey,
   type AttentionInboxEvent,
+  type AttentionInboxInput,
   type AttentionInboxItem,
 } from "@t3tools/contracts/jones/attentionInbox";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { subscribeDynamicMapped } from "../../rpc/client.ts";
 
 export interface AttentionInboxState {
   readonly environmentId: EnvironmentId;
@@ -16,6 +20,21 @@ export interface AttentionInboxState {
   /** In the server's order: guard holds first, then the oldest request first. */
   readonly items: ReadonlyArray<AttentionInboxItem>;
 }
+
+/** Fold each attempt separately. A stopped producer has no current snapshot during backoff. */
+export const subscribeAttentionInbox = (input: AttentionInboxInput) =>
+  subscribeDynamicMapped(
+    "attentionInbox.subscribe",
+    () => Effect.succeed(input),
+    (_session, _input, events) =>
+      events.pipe(
+        Stream.scan((): AttentionInboxState | null => null, applyAttentionInboxEvent),
+        Stream.filter((state): state is AttentionInboxState => state !== null),
+        Stream.concat(Stream.succeed(null)),
+        Stream.catchCause((cause) => Stream.concat(Stream.succeed(null), Stream.failCause(cause))),
+      ),
+    { resubscribeWhileSessionCurrent: "1 second" },
+  );
 
 /** The server's order, for placing an item a delta adds. */
 function compareInboxItems(left: AttentionInboxItem, right: AttentionInboxItem): number {
