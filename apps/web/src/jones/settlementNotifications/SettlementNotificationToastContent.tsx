@@ -33,6 +33,11 @@ import { requestWorkstreamSidebarFocus } from "../workstreams/workstreamSidebarF
 const interactiveSelector =
   'a, button, input, textarea, select, summary, label, [role="button"], [role="link"], [tabindex], [contenteditable], [data-slot="markdown-file-link"], [data-slot="context-chip"]';
 
+/** Whether a row has an answer or remaining work to show or hide. */
+export function hasSettlementDetails(entry: SettlementEntry | undefined): boolean {
+  return entry?.answer !== undefined || Boolean(entry?.projectRemaining?.length);
+}
+
 const settlementProjectIdsAtom = Atom.family((key: string) => {
   const entries = JSON.parse(key) as [EnvironmentId, ThreadId][];
   return Atom.make((get) => {
@@ -198,7 +203,7 @@ export function SingleSettlementToastBody({
   )?.workstreamId;
   const workstream = state.workstreams.find((item) => item.id === workstreamId);
   const title = entry.title || "Untitled thread";
-  const hasNotes = Boolean(entry.projectRemaining?.length);
+  const hasNotes = hasSettlementDetails(entry);
   const [rowElement, setRowElement] = useState<HTMLDivElement | null>(null);
   const [rowMetrics, setRowMetrics] = useState<SingleRowMeasureMetrics | null>(null);
 
@@ -293,7 +298,7 @@ export function SettlementNotificationToastContent({
     onCollapsedChange(next);
     setCollapsed(next);
   };
-  const singleWithNotes = entries.length === 1 && Boolean(entries[0]?.projectRemaining?.length);
+  const singleWithNotes = entries.length === 1 && hasSettlementDetails(entries[0]);
 
   return (
     <ul
@@ -365,17 +370,19 @@ function SettlementRow({
     threadFamilies.mount(appAtomRegistry, entry.environmentId, entry.threadId),
   );
   const hasNotes = Boolean(entry.projectRemaining?.length);
+  const hasDetails = hasSettlementDetails(entry);
+  const cwd = shell?.worktreePath ?? project?.workspaceRoot ?? undefined;
 
   return (
     <li
       data-slot="settlement-row"
       className={cn(
         "group/settlement-row min-w-0 shrink-0",
-        (hasNotes || onDismiss) && "rounded-sm hover:bg-muted/40",
-        hasNotes && "cursor-pointer",
+        (hasDetails || onDismiss) && "rounded-sm hover:bg-muted/40",
+        hasDetails && "cursor-pointer",
       )}
       onClick={
-        hasNotes
+        hasDetails
           ? (event) => {
               if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target))
                 return;
@@ -423,7 +430,7 @@ function SettlementRow({
             slot="settlement-row-workstream"
           />
         ) : null}
-        {hasNotes ? (
+        {hasDetails ? (
           <button
             type="button"
             className={cn(
@@ -432,9 +439,13 @@ function SettlementRow({
             )}
             aria-expanded={!collapsed}
             aria-label={
-              collapsed
-                ? gt`Show remaining work for ${{ title }}`
-                : gt`Hide remaining work for ${{ title }}`
+              entry.answer !== undefined
+                ? collapsed
+                  ? gt`Show answer from ${{ title }}`
+                  : gt`Hide answer from ${{ title }}`
+                : collapsed
+                  ? gt`Show remaining work for ${{ title }}`
+                  : gt`Hide remaining work for ${{ title }}`
             }
             onClick={(event) => {
               event.stopPropagation();
@@ -453,10 +464,16 @@ function SettlementRow({
             type="button"
             data-slot="settlement-row-dismiss"
             className={cn(
-              "shrink-0 rounded-sm p-0.5 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring group-hover/settlement-row:opacity-100 pointer-coarse:opacity-100",
-              !workstream && !hasNotes && "ml-auto",
+              "shrink-0 rounded-sm p-0.5 text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              entry.answer === undefined &&
+                "opacity-0 focus-visible:opacity-100 group-hover/settlement-row:opacity-100 pointer-coarse:opacity-100",
+              !workstream && !hasDetails && "ml-auto",
             )}
-            aria-label={gt`Clear ${{ title }} from settled threads`}
+            aria-label={
+              entry.answer !== undefined
+                ? gt`Dismiss answer from ${{ title }}`
+                : gt`Clear ${{ title }} from settled threads`
+            }
             onClick={(event) => {
               event.stopPropagation();
               onDismiss();
@@ -466,6 +483,18 @@ function SettlementRow({
           </button>
         ) : null}
       </div>
+      {entry.answer !== undefined && !collapsed ? (
+        <div data-slot="settlement-answer" className="mt-1 min-w-0">
+          <ChatMarkdown
+            text={entry.answer}
+            parseRawHtml={false}
+            cwd={cwd}
+            threadRef={threadRef}
+            onOpenFilePanel={onOpenFilePanel}
+            className="text-sm leading-relaxed text-foreground"
+          />
+        </div>
+      ) : null}
       {hasNotes && !collapsed ? (
         <ul
           data-slot="settlement-remaining"
@@ -476,7 +505,7 @@ function SettlementRow({
               <ChatMarkdown
                 text={item.label}
                 parseRawHtml={false}
-                cwd={shell?.worktreePath ?? project?.workspaceRoot ?? undefined}
+                cwd={cwd}
                 threadRef={threadRef}
                 onOpenFilePanel={onOpenFilePanel}
                 className="text-xs leading-relaxed text-muted-foreground [&_p]:my-0.5"

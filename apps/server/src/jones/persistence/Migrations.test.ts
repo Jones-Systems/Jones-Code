@@ -541,6 +541,7 @@ it.effect(
           [208, "ScheduledTaskMainStatus"],
           [212, "ClaudeBillingReadings"],
           [213, "ClaudeAccountLinks"],
+          [216, "SelfSettlementAnswers"],
         ],
       );
       assert.deepStrictEqual(
@@ -831,6 +832,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [208, "ScheduledTaskMainStatus"],
       [212, "ClaudeBillingReadings"],
       [213, "ClaudeAccountLinks"],
+      [216, "SelfSettlementAnswers"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

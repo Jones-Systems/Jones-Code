@@ -619,6 +619,10 @@ keeps the row's current state. Reopen the list and publish another synthetic
 entry to check that row choices survive. Check an ordinary expandable toast's
 height, then dismiss the synthetic notice.
 
+Add an `answer` to a seeded entry to see the separate **Thread answer** notice. Check
+that a second answer collapses both into one list, that each row's **X** is visible
+without hovering, and that clearing settled threads leaves the answers.
+
 In the native overlay, check the viewport-limited scroll area, project icons,
 saved Workstream labels and multiline Markdown. Tap exposed card space or the
 chevron to toggle notes. Thread links open through mobile navigation and web

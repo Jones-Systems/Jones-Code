@@ -28,12 +28,12 @@ class MemoryStorage implements Storage {
   }
 }
 const events = new EventTarget() as unknown as Window;
-const entry = (id: string): SettlementEntry => ({
-  id: `env:${id}:1`,
+const entry = (id: string, settledAtMs = 1): SettlementEntry => ({
+  id: `env:${id}:${settledAtMs}`,
   environmentId: EnvironmentId.make("env"),
   threadId: ThreadId.make(id),
   title: id,
-  settledAtMs: 1,
+  settledAtMs,
   detectedAtMs: 2,
   threadGone: false,
 });
@@ -67,6 +67,50 @@ describe("settlement localStorage persistence", () => {
     });
     await afterDismissal.hydrate();
     expect(afterDismissal.getSnapshot().visible).toEqual([]);
+  });
+
+  it("retains an answer after an old tab overwrites the entry, and frees it once dismissed", async () => {
+    const storage = new MemoryStorage();
+    const answered = { ...entry("a"), answer: "Yes.\n\nBoth hosts are covered." };
+    const store = createLocalStorageSettlementStore(() => storage, events);
+    await store.saveInbox(inbox([answered]));
+    storage.setItem(
+      `${SETTLEMENT_STORAGE_PREFIX}entry.${encodeURIComponent(answered.id)}`,
+      JSON.stringify({ version: 1, entry: entry("a") }),
+    );
+    const reopened = createSettlementNotificationController({ store });
+    await reopened.hydrate();
+    expect(reopened.getSnapshot().visible).toEqual([answered]);
+    reopened.dismiss([answered.id]);
+    await reopened.flush();
+    const stored = Array.from({ length: storage.length }, (_, index) =>
+      storage.getItem(storage.key(index)!),
+    ).join();
+    expect(stored).not.toContain("Both hosts");
+    expect(JSON.parse((await store.loadInbox())!).acknowledged).toEqual([answered.id]);
+  });
+
+  it("keeps an unread answer when a later settlement of its thread is dismissed", async () => {
+    const storage = new MemoryStorage();
+    const store = createLocalStorageSettlementStore(() => storage, events);
+    const answered = { ...entry("a", 1), answer: "Both hosts are covered." };
+    const later = entry("a", 2);
+    await store.saveInbox(inbox([answered, later]));
+    await createLocalStorageSettlementStore(() => storage, events).saveInbox(
+      inbox([answered, later], [later.id]),
+    );
+    const reopened = createSettlementNotificationController({
+      store: createLocalStorageSettlementStore(() => storage, events),
+    });
+    await reopened.hydrate();
+    expect(reopened.getSnapshot().visible).toEqual([answered]);
+    reopened.dismiss([answered.id]);
+    await reopened.flush();
+    expect(JSON.parse((await store.loadInbox())!).acknowledged.toSorted()).toEqual([
+      answered.id,
+      later.id,
+    ]);
+    expect(reopened.getSnapshot().visible).toEqual([]);
   });
 
   it("ignores orphaned, mismatched, invalid, and future project records", async () => {

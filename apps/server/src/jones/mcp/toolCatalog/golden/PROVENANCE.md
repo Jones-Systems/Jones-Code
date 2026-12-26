@@ -100,6 +100,9 @@ Regenerated on 2026-12-26 EST in write mode while merging `main` at
 The two thread-only tools `t3_list_destructive_batch_approvals` and
 `t3_cancel_destructive_batch_approval` bring the total to 197.
 
+Regenerated on 2026-12-26 EST in write mode while merging `main` at
+`553ad1b5c4`. `t3_thread_settle` gained `answer`. Only its line changed.
+
 ## Verification
 
 `vp test run apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts`

@@ -861,6 +861,7 @@ export interface OrchestratorV2Shape extends Required<RemoteObservationHooks.Obs
   >;
   readonly requestSelfSettlement: (input: {
     readonly projectRemaining?: readonly string[];
+    readonly answer?: string;
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly mcpCredentialId: string;
@@ -26758,13 +26759,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             acceptedAt: now,
             events: yield* Ref.get(events),
             effects: [],
-            ...(input.projectRemaining === undefined
+            ...(input.projectRemaining === undefined && input.answer === undefined
               ? {}
               : {
                   selfSettlementProjectRemaining: {
                     commandId: input.commandId,
                     threadId: input.threadId,
-                    items: input.projectRemaining,
+                    items: input.projectRemaining ?? [],
+                    ...(input.answer === undefined ? {} : { answer: input.answer }),
                   },
                 }),
           })

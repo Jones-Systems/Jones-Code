@@ -12,6 +12,22 @@ export const SettlementProjectRemaining = Schema.Array(
   ),
 ).check(Schema.isMaxLength(64));
 
+/**
+ * Markdown the owner asked for, kept in their notice after the thread settles. The description
+ * sits before the check because JSON Schema output drops an annotation placed after it.
+ */
+export const SettlementAnswer = Schema.String.annotate({
+  description:
+    "Complete, self-contained Markdown answer to the owner's question, at most 8192 UTF-8 bytes.",
+}).check(
+  Schema.makeFilter(
+    (answer) =>
+      answer.trim().length > 0 &&
+      !/[^\P{Cc}\t\n\r]/u.test(answer) &&
+      new TextEncoder().encode(answer).length <= 8192,
+  ),
+);
+
 export const SETTLEMENT_ORIGINS_CAPABILITY = {
   schemaVersion: "jones.settlement-origins/v1",
 } as const;
@@ -43,6 +59,7 @@ export const SettlementOriginsResult = Schema.Struct({
       ...SettlementOriginQuery.fields,
       origin: SettlementOrigin,
       projectRemaining: Schema.optional(SettlementProjectRemaining),
+      answer: Schema.optional(SettlementAnswer),
     }),
   ).check(Schema.isMaxLength(100)),
 });

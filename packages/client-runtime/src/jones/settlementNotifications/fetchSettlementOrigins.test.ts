@@ -55,7 +55,9 @@ it.effect("batches at 100, keeps identity order and selects each environment's a
         items: body.items.map((item) => ({
           ...item,
           origin: item.settledAtMs % 2 ? "other" : "client",
-          ...(item.settledAtMs === 101 ? { projectRemaining: ["Follow-up project work"] } : {}),
+          ...(item.settledAtMs === 101
+            ? { projectRemaining: ["Follow-up project work"], answer: "Yes." }
+            : {}),
         })),
       });
     });
@@ -68,7 +70,9 @@ it.effect("batches at 100, keeps identity order and selects each environment's a
       expect(result).toEqual(
         items(201).map((item) => ({
           origin: item.settledAtMs % 2 ? "other" : "client",
-          ...(item.settledAtMs === 101 ? { projectRemaining: ["Follow-up project work"] } : {}),
+          ...(item.settledAtMs === 101
+            ? { projectRemaining: ["Follow-up project work"], answer: "Yes." }
+            : {}),
         })),
       );
     }

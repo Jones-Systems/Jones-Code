@@ -16,6 +16,7 @@ it.effect(
         commandId,
         ...captured,
         projectRemaining: ["Remaining work"],
+        answer: "Yes.",
       };
       let received: Caller.Request | undefined;
       const nativeSessionId = ProviderSessionId.make("verified-native-session-not-the-credential");
@@ -38,6 +39,7 @@ it.effect(
       assert.notEqual(intent.providerSessionId, received?.mcpCredentialId);
       assert.isFalse("providerSessionId" in received!);
       assert.deepEqual(received?.projectRemaining, ["Remaining work"]);
+      assert.equal(received?.answer, "Yes.");
     }),
 );
 
