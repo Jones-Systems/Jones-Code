@@ -73,6 +73,7 @@ export interface NativeThreadExternalDrop {
 }
 
 export function WorkstreamNativeSidebar({
+  profileId,
   controller,
   nameIconProjects,
   newThreadAction,
@@ -99,6 +100,7 @@ export function WorkstreamNativeSidebar({
   onShowRecent,
 }: {
   controller: PersonalWorkstreamsController;
+  profileId?: string | null;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   newThreadAction?: ((workstream: PersonalWorkstreamView) => WorkstreamThreadAction) | undefined;
   drafts?: ReactNode;
@@ -761,6 +763,7 @@ export function WorkstreamNativeSidebar({
   return (
     <div ref={root}>
       <WorkstreamSidebarSection
+        profileId={profileId ?? null}
         controller={controller}
         nameIconProjects={nameIconProjects}
         newThreadAction={newThreadAction}

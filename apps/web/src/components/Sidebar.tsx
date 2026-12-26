@@ -190,6 +190,7 @@ import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/th
 import { ChevronDownIcon, ListFilterIcon, PlusIcon, XIcon } from "lucide-react";
 import {
   memo,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -653,6 +654,7 @@ function routeThreadOnly(
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
 function useSidebarThreads(input: {
+  readonly profileId: string | null;
   readonly excludedEnvironmentIds: ReadonlySet<string>;
   readonly excludedEnvironmentKey: string;
   readonly projectScopeKey: string | null;
@@ -717,6 +719,7 @@ function useSidebarThreads(input: {
   const unprofiledThreads = applyWorkstreamSnoozes(scopedThreads);
   // Jones: the selected profile limits every section below; with All selected it changes nothing.
   const profileFilter = useSidebarProfileFilter({
+    profileId: input.profileId,
     roster: unprofiledThreads,
     currentRoster: scopedThreads,
     heldThreads: threads,
@@ -1296,6 +1299,19 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
+  // Let the circle respond immediately. Keep the entire roster, its drafts and the empty
+  // state on one interruptible render, without rendering the old roster again on selection.
+  const activeProfile = useDeferredValue(useActiveSidebarProfile());
+  return <ProfiledSidebar routeReveal={routeReveal} activeProfile={activeProfile} />;
+}
+
+const ProfiledSidebar = memo(function ProfiledSidebar({
+  routeReveal,
+  activeProfile,
+}: {
+  routeReveal: SidebarRouteReveal;
+  activeProfile: ReturnType<typeof useActiveSidebarProfile>;
+}) {
   const gt = useGT();
   const messages = useMessages();
   const sidebarAppearance = useSidebarAppearanceHost();
@@ -1865,6 +1881,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     statusCounts,
     currentThreadCount,
   } = useSidebarThreads({
+    profileId: activeProfile?.id ?? null,
     excludedEnvironmentIds: jonesExcludedEnvironmentIds,
     excludedEnvironmentKey: jonesExcludedEnvironmentKey,
     projectScopeKey,
@@ -2147,8 +2164,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draftTerminalLabels,
     draftExcludedEnvironmentIds,
   );
-  const activeProfile = useActiveSidebarProfile();
-  const profileDraftIds = useDraftIdsInActiveProfile(draftIds);
+  const profileDraftIds = useDraftIdsInActiveProfile(draftIds, activeProfile?.id ?? null);
   const listedDraftIds = showThreadList ? profileDraftIds : EMPTY_DRAFT_IDS;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
   const draftRowKeys = [...draftIdByRowKey.keys()];
@@ -5499,6 +5515,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           workstreamLayout ? (
                             <li key="native-workstream-groups" className="list-none">
                               <WorkstreamNativeSidebar
+                                profileId={activeProfile?.id ?? null}
                                 controller={workstreamController.controller}
                                 retainedPeek={workstreamActiveThreads.retainedPeek}
                                 clearRetainedPeek={workstreamActiveThreads.clearRetainedPeek}
@@ -5889,7 +5906,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       </SidebarFolderDrop>
     </SidebarAppearanceProvider>
   );
-}
+});
 
 function scheduleSnoozeWake(wakeAt: string | null, onWake: () => void): (() => void) | undefined {
   const wakeAtMs = wakeAt === null ? Number.NaN : Date.parse(wakeAt);

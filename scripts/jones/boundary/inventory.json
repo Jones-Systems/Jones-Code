@@ -253,6 +253,7 @@
     "docs/internals/testing.md": "hook",
     "packages/client-runtime/src/handoff.ts": "accepted-shared",
     "packages/client-runtime/src/handoff.test.ts": "accepted-shared",
+    "apps/web/src/jones/workstreams/WorkstreamGroupMount.tsx": "jones-owned",
     "apps/web/src/jones/workstreams/WorkstreamNameIconPicker.tsx": "jones-owned",
     "apps/web/src/components/chat/RightPanelSurfaceContent.tsx": "hook",
     "apps/web/src/rightPanelStore.ts": "hook",

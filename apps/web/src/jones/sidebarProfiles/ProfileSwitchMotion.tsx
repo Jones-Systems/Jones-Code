@@ -1,12 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useDeferredValue, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { sidebarProfileSwitchAtom, stepSidebarProfile, type SwitchDirection } from "./state";
 import { registerSidebarSwipe } from "./swipe";
 
-const FOLLOW_PX = 20;
-const SLIDE_PX = 32;
-const SLIDE_MS = 240;
+const FOLLOW_PX = 36;
+const SLIDE_PX = 16;
+const SLIDE_MS = 140;
 const LABEL_MS = 750;
 const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
 
@@ -27,8 +27,9 @@ export function ProfileSwitchMotion({
   readonly color: string | null;
   readonly swipeEnabled: boolean;
 }) {
+  const slide = useRef<Animation | undefined>(undefined);
   const markerRef = useRef<HTMLSpanElement>(null);
-  const latest = useAtomValue(sidebarProfileSwitchAtom);
+  const latest = useDeferredValue(useAtomValue(sidebarProfileSwitchAtom));
   const [shown, setShown] = useState(latest.sequence);
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
 
@@ -37,32 +38,38 @@ export function ProfileSwitchMotion({
     const root = markerRef.current?.closest<HTMLElement>('[data-slot="sidebar"]') ?? null;
     setSidebar(root);
     if (!root || !swipeEnabled) return;
-    return registerSidebarSwipe(root, {
+    const unregister = registerSidebarSwipe(root, {
       step: stepSidebarProfile,
       follow: (direction, progress) => {
         const list = listOf(root);
         if (!list) return;
+        if (progress !== null) slide.current?.cancel();
         list.style.translate =
           progress === null || reducesMotion()
             ? ""
             : `${-side(direction) * progress * FOLLOW_PX}px`;
       },
     });
+    return () => {
+      unregister();
+      const list = listOf(root);
+      if (list) list.style.translate = "";
+    };
   }, [swipeEnabled]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the slide once per switch, then retires the label
   useLayoutEffect(() => {
     if (latest.sequence === shown) return;
     if (sidebar && !reducesMotion())
-      listOf(sidebar)?.animate(
-        [
-          { translate: `${side(latest.direction) * SLIDE_PX}px`, opacity: 0.2 },
-          { translate: "0px", opacity: 1 },
-        ],
+      slide.current = listOf(sidebar)?.animate(
+        [{ translate: `${side(latest.direction) * SLIDE_PX}px` }, { translate: "0px" }],
         { duration: SLIDE_MS, easing: EASE_OUT },
       );
     const timer = setTimeout(() => setShown(latest.sequence), LABEL_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      slide.current?.cancel();
+    };
   }, [latest, shown, sidebar]);
 
   const container = sidebar?.querySelector<HTMLElement>('[data-slot="sidebar-container"]');

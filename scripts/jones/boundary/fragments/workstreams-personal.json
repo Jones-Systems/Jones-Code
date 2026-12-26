@@ -55,6 +55,7 @@
     "apps/web/src/jones/workstreams/PersonalWorkstreamColorMenu.tsx",
     "apps/web/src/jones/workstreams/PersonalWorkstreamTitleEditor.tsx",
     "apps/web/src/jones/workstreams/RecentWorkstreamLabel.tsx",
+    "apps/web/src/jones/workstreams/WorkstreamGroupMount.tsx",
     "apps/web/src/jones/workstreams/WorkstreamNameIconPicker.tsx",
     "apps/web/src/jones/workstreams/workstreamNameIconList.ts",
     "apps/web/src/jones/workstreams/workstreamNameIconList.test.ts",

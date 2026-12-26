@@ -126,6 +126,10 @@ import {
 } from "../../jones/workstreams/workstreamReferenceDrop";
 import { useRegisterNamedWorkstreamsReveal } from "../../jones/workstreams/workstreamSidebarFocus";
 import { useRegisterWorkstreamThreadReveal } from "../../jones/threadSidebarFocus/threadSidebarFocus";
+import {
+  useGroupMountQueue,
+  WorkstreamGroupSlot,
+} from "../../jones/workstreams/WorkstreamGroupMount";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
 import {
   createWorkstreamInsertionStore,
@@ -867,6 +871,7 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
   );
 }
 export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
+  profileId = null,
   controller,
   nameIconProjects = [],
   newThreadAction,
@@ -885,6 +890,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   snoozedIds = new Set<string>(),
 }: {
   controller: PersonalWorkstreamsController;
+  profileId?: string | null;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   newThreadAction?: ((workstream: PersonalWorkstreamView) => WorkstreamThreadAction) | undefined;
   drafts?: ReactNode;
@@ -928,12 +934,17 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
     false,
     collapsedSchema,
   );
-  useRegisterNamedWorkstreamsReveal(() => setNamedHidden(false));
+  const mounts = useGroupMountQueue(profileId);
+  useRegisterNamedWorkstreamsReveal(() => {
+    mounts?.flush();
+    setNamedHidden(false);
+  });
   const gt = useGT();
   const namedGroupsId = useId();
   const allOpenWorkstreams = openPersonalWorkstreams(state);
   const openWorkstreams = allOpenWorkstreams.filter((entry) => !snoozedIds.has(entry.id));
   useRegisterWorkstreamThreadReveal((threadKey) => {
+    mounts?.flush();
     const matchesThread = (member: T) =>
       scopedThreadKey(scopeThreadRef(member.environmentId, member.id)) === threadKey;
     const unassignedMembers = membersByGroup.get(null) ?? [];
@@ -962,6 +973,8 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
     }
   });
   const automaticColors = personalWorkstreamAutomaticColors(allOpenWorkstreams);
+  // Prioritize more headers when there are few loose threads above the groups.
+  const eagerGroups = unassigned.visibleThreads.length >= 5 ? 1 : 3;
   const namedIds = openWorkstreams.map((entry) => entry.id);
   const dismissRoutedPeeks = (
     ids: readonly string[],
@@ -1287,9 +1300,10 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
       {/* The container stays mounted so the disclosure's aria-controls always resolves. */}
       <div id={namedGroupsId} hidden={namedHidden} className="relative">
         {!namedHidden
-          ? openWorkstreams.map((item) => (
-              <div
+          ? openWorkstreams.map((item, index) => (
+              <WorkstreamGroupSlot
                 key={item.id}
+                queue={index < eagerGroups || openWorkstreams.length <= 3 ? null : mounts}
                 data-workstream-group-slot={item.id}
                 className="relative py-1"
                 onDragOver={(event) => dragOver(event, item.id)}
@@ -1338,7 +1352,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
                 >
                   {(members, collapsed) => renderMembers(item.id, members, collapsed)}
                 </WorkstreamGroup>
-              </div>
+              </WorkstreamGroupSlot>
             ))
           : null}
         <WorkstreamInsertionLine store={insertion} afterId={null} />

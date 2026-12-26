@@ -14,10 +14,11 @@ import {
   profileMarks,
   unheldProfileThreadCount,
 } from "./filter";
-import { useActiveSidebarProfile, useSidebarProfiles } from "./state";
+import { useSidebarProfiles } from "./state";
 
 /** Limits the sidebar's roster to the selected profile. With All selected, nothing changes. */
 export function useSidebarProfileFilter(input: {
+  readonly profileId: string | null;
   /** Threads the other sidebar filters allow, before any status filter. */
   readonly roster: readonly EnvironmentThreadShell[];
   /** The roster plus threads a snoozed Workstream hides, for the total count. */
@@ -29,9 +30,8 @@ export function useSidebarProfileFilter(input: {
   readonly snoozedWorkstreams: readonly PersonalWorkstreamView[];
   readonly now: string;
 }) {
-  const { roster, workstreams, visibleWorkstreams } = input;
+  const { roster, workstreams, visibleWorkstreams, profileId } = input;
   const profiles = useSidebarProfiles();
-  const profileId = useActiveSidebarProfile()?.id ?? null;
   const hasProfiles = profiles.profiles.length > 0;
   const draftProfiles = useComposerDraftStore(
     useShallow((store) =>
@@ -95,9 +95,11 @@ const NO_THREADS: readonly EnvironmentThreadShell[] = [];
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_DRAFT_PROFILES: Readonly<Record<string, string>> = {};
 
-export function useDraftIdsInActiveProfile(draftIds: readonly DraftId[]): readonly DraftId[] {
+export function useDraftIdsInActiveProfile(
+  draftIds: readonly DraftId[],
+  profileId: string | null,
+): readonly DraftId[] {
   const profiles = useSidebarProfiles();
-  const profileId = useActiveSidebarProfile()?.id ?? null;
   return useComposerDraftStore(
     useShallow((store) =>
       draftIdsInProfile(profiles, profileId, store.draftThreadsByThreadKey, draftIds),

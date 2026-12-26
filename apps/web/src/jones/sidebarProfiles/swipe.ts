@@ -20,3 +20,8 @@ export function registerSidebarSwipe(root: Element, target: SidebarSwipeTarget):
 export function sidebarSwipeTarget(path: readonly EventTarget[]): SidebarSwipeTarget | null {
   return registered && path.includes(registered.root) ? registered.target : null;
 }
+
+/** The pointer can leave the row while a circle is being dragged. */
+export function isDraggingSidebarProfile(): boolean {
+  return !!registered?.root.querySelector("[data-sidebar-profile-dragging]");
+}

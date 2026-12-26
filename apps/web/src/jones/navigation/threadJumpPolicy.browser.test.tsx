@@ -38,7 +38,7 @@ import {
   fakeProfileServer,
   fakeWorkstreams,
 } from "../sidebarProfiles/fakeProfiles.test-support";
-import { selectSidebarProfile } from "../sidebarProfiles/state";
+import { readActiveSidebarProfile, selectSidebarProfile } from "../sidebarProfiles/state";
 
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
@@ -163,6 +163,7 @@ const SEED = {
 async function openApp(options: {
   readonly server: ReturnType<typeof fakeProfileServer>;
   readonly threads?: readonly FakeThread[];
+  readonly workstreams?: Parameters<typeof fakeWorkstreams>[1];
   readonly supported?: boolean;
 }) {
   const threads = options.threads ?? ROSTER;
@@ -177,10 +178,13 @@ async function openApp(options: {
     answerRpc("workstreamsPersonal.subscribe", () =>
       Stream.concat(
         Stream.succeed(
-          fakeWorkstreams(ENVIRONMENT_ID, [
-            { id: "release", name: "Release", threads: ["t-release"] },
-            { id: "garden", name: "Garden", threads: ["t-garden"] },
-          ]),
+          fakeWorkstreams(
+            ENVIRONMENT_ID,
+            options.workstreams ?? [
+              { id: "release", name: "Release", threads: ["t-release"] },
+              { id: "garden", name: "Garden", threads: ["t-garden"] },
+            ],
+          ),
         ),
         Stream.never,
       ),
@@ -290,6 +294,8 @@ function trackpad() {
   const momentum = Array.from({ length: 24 }, (_, index) => 48 * 0.85 ** index);
   return {
     bridge,
+    begin: () => begin(),
+    end: () => end(),
     gesture,
     swipe: (target: Element, sign: 1 | -1) =>
       gesture(
@@ -348,6 +354,41 @@ describe("sidebar profiles", () => {
     await showsOnly([...work, ...home, "Loose open thread"], []);
   });
 
+  it("finishes only the latest roster when another profile interrupts a large switch", async () => {
+    const groups = Array.from({ length: 16 }, (_, index) => ({
+      id: `group-${index}`,
+      name: `Group [${index}]`,
+      threads: [`member-${index}`],
+    }));
+    const work = groups.slice(0, 8);
+    const home = groups.slice(8);
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      profiles: PROFILES,
+      workstreams: Object.fromEntries(
+        groups.map(({ id }, index) => [id, index < 8 ? "work" : "home"]),
+      ),
+    });
+    await using _app = await openApp({
+      server,
+      threads: [OPEN, ...groups.map(({ threads, id }) => named(threads[0]!, `Member of ${id}`))],
+      workstreams: groups,
+    });
+    const titles = (items: typeof groups) => items.map(({ name }) => name);
+    await showsOnly(titles(groups), []);
+    await userEvent.click(circle("Work"));
+    await showsOnly(titles(work), titles(home));
+    await userEvent.click(circle("Home"));
+    await vi.waitFor(() => expect(listed(home[0]!.name)).toBe(true));
+    await userEvent.click(circle("Work"));
+    await showsOnly(titles(work), titles(home));
+    await userEvent.click(circle("All"));
+    await showsOnly(titles(groups), []);
+    const slots = [...sidebar()!.querySelectorAll("[data-workstream-group-slot]")];
+    expect(slots.map((slot) => slot.getAttribute("data-workstream-group-slot")).sort()).toEqual(
+      ["", ...groups.map(({ id }) => id)].sort(),
+    );
+  });
+
   it("keeps the selected profile when a thread of another one opens", async () => {
     await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
     await userEvent.click(circle("Work"));
@@ -397,6 +438,74 @@ describe("sidebar profiles", () => {
     await vi.waitFor(() => expect(server.names()).toEqual(["Work"]));
     expect(selected()).toBe("Show All");
     await showsOnly(["Work loose", "Garden", "Loose open thread"], []);
+  });
+
+  it("drags across circles without selecting or swiping, then allows a click and keyboard move", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      profiles: [...PROFILES, fakeProfile("other", "Other", "a2")],
+    });
+    await using _app = await openApp({ server });
+    await expect.element(circle("Other")).toBeVisible();
+    const { bridge, swipe } = trackpad();
+    await using swipes = await renderSwipes(bridge);
+    const order = () => [...bar()!.querySelectorAll("[aria-pressed]")].map((el) => el.textContent);
+    const start = circle("Other").element() as HTMLElement;
+    const target = circle("Work").element();
+    const from = start.getBoundingClientRect();
+    const to = target.getBoundingClientRect();
+    const pointer = (type: string, x: number) =>
+      start.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+          button: 0,
+          buttons: type === "pointerup" ? 0 : 1,
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: from.y + from.height / 2,
+        }),
+      );
+    pointer("pointerdown", from.x + from.width / 2);
+    pointer("pointermove", from.x);
+    await vi.waitFor(() =>
+      expect(bar()!.querySelector("[data-sidebar-profile-dragging]")).not.toBeNull(),
+    );
+    swipe(listRow(), 1);
+    expect(readActiveSidebarProfile()).toBeNull();
+    pointer("pointermove", to.x + to.width / 2);
+    await vi.waitFor(() => expect(target.getBoundingClientRect().x).toBeGreaterThan(to.x + 4));
+    pointer("pointerup", to.x + to.width / 2);
+    start.click();
+    await vi.waitFor(() => expect(order()).toEqual(["All", "O", "W", "H"]));
+    expect(selected()).toBe("Show All");
+    expect(swipes.history()).toEqual({ back: 0, forward: 0 });
+    expect(server.snapshot().profiles.find(({ id }) => id === "other")?.rev).toBe(2);
+    await userEvent.click(circle("Other"));
+    await vi.waitFor(() => expect(selected()).toBe("Show Other"));
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    await userEvent.click(page.getByRole("menuitem", { name: "Move right" }));
+    await vi.waitFor(() => expect(order()).toEqual(["All", "W", "O", "H"]));
+    expect(selected()).toBe("Show Other");
+  });
+
+  it("leaves an overflowing circle row available for horizontal scrolling", async () => {
+    const profiles = Array.from({ length: 16 }, (_, index) =>
+      fakeProfile(`id-${index}`, `Profile ${index}`, `a${index.toString(36)}`),
+    );
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, { profiles }) });
+    await expect.element(circle("All")).toBeVisible();
+    const { bridge, swipe } = trackpad();
+    await using swipes = await renderSwipes(bridge);
+    const row = bar()!.querySelector<HTMLElement>('[role="group"]')!;
+    expect(row.scrollWidth).toBeGreaterThan(row.clientWidth);
+    swipe(circle("All").element(), 1);
+    expect(readActiveSidebarProfile()).toBeNull();
+    expect(swipes.history()).toEqual({ back: 0, forward: 0 });
+    swipe(listRow(), -1);
+    await vi.waitFor(() => expect(row.scrollLeft).toBeGreaterThan(0));
+    expect(selected()).toBe("Show Profile 15");
   });
 
   it("marks a profile whose thread needs an answer until that profile is open", async () => {
@@ -567,6 +676,61 @@ describe("sidebar profiles", () => {
     swipe(thread, -1);
     expect(swipes.history()).toEqual({ back: 1, forward: 0 });
     expect(selected()).toBe("Show Work");
+  });
+
+  it("switches at the threshold once per gesture, even on a fast second swipe, and defers history to release", async () => {
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await expect.element(circle("Home")).toBeVisible();
+    const { bridge, begin, end } = trackpad();
+    await using swipes = await renderSwipes(bridge);
+    const viewport = sidebar()!.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    const track = () => {
+      begin();
+      wheel(viewport, 20);
+      expect(viewport.style.translate).not.toBe("");
+      wheel(viewport, 99);
+    };
+    track();
+    expect(readActiveSidebarProfile()).toBeNull();
+    wheel(viewport, 1);
+    expect(readActiveSidebarProfile()?.id).toBe("work");
+    for (const delta of [150, 130, 95, 80, 68, 57, 48, 0]) wheel(viewport, delta);
+    end();
+    expect(readActiveSidebarProfile()?.id).toBe("work");
+    track();
+    wheel(viewport, 12);
+    expect(readActiveSidebarProfile()?.id).toBe("home");
+    end();
+    await vi.waitFor(() => expect(selected()).toBe("Show Home"));
+    begin();
+    wheel(document.querySelector('[data-slot="sidebar-inset"]')!, -131);
+    expect(swipes.history()).toEqual({ back: 0, forward: 0 });
+    end();
+    expect(swipes.history()).toEqual({ back: 1, forward: 0 });
+  });
+
+  it("keeps the profile label but skips finger tracking and slides with reduced motion", async () => {
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await expect.element(circle("Home")).toBeVisible();
+    const { bridge, begin, end } = trackpad();
+    await using _swipes = await renderSwipes(bridge);
+    const original = window.matchMedia.bind(window);
+    using _query = vi
+      .spyOn(window, "matchMedia")
+      .mockImplementation((query) =>
+        original(query === "(prefers-reduced-motion: reduce)" ? "all" : query),
+      );
+    const viewport = sidebar()!.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    using animate = vi.spyOn(viewport, "animate");
+    begin();
+    wheel(viewport, 25);
+    expect(viewport.style.translate).toBe("");
+    wheel(viewport, 100);
+    end();
+    await vi.waitFor(() =>
+      expect(sidebar()!.querySelector("[data-sidebar-profile-label]")?.textContent).toBe("Work"),
+    );
+    expect(animate).not.toHaveBeenCalled();
   });
 
   it("ignores vertical scrolling and short swipes over the sidebar", async () => {
