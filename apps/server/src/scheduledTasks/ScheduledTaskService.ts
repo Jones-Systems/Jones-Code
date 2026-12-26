@@ -142,6 +142,7 @@ import {
   type WebhookRequest,
 } from "./webhookTemplate.ts";
 import {
+  resolveWebhookKey,
   acceptWebhookDedupe,
   acceptImmediateWebhookDedupe,
   releaseWebhookReplay,
@@ -260,6 +261,7 @@ export type WebhookDeliveryOutcome =
   | "rate_limited"
   | "disabled"
   | "rejected_signature"
+  | "invalid_replay_key"
   | "expired"
   | "filtered"
   | "not_found"
@@ -275,6 +277,7 @@ export type WebhookTriggerResult =
     }
   | { readonly _tag: "not_found" }
   | { readonly _tag: "rejected_signature" }
+  | { readonly _tag: "invalid_replay_key" }
   | { readonly _tag: "disabled" }
   | { readonly _tag: "blocked_by_policy" }
   | {
@@ -3625,6 +3628,16 @@ export const layer = Layer.effect(
             });
           }
 
+          const replayKey = resolveWebhookKey("replay", schedule.dedupe?.replayKey, request);
+          if (replayKey === null) {
+            yield* log("dispatch_failed", {
+              signatureVerified: signature !== null,
+              error: "The configured webhook replay key was missing or empty.",
+            });
+            yield* observe("invalid_replay_key");
+            return { _tag: "invalid_replay_key" as const };
+          }
+
           const runWindow = (yield* Ref.get(webhookRateWindows)).get(task.id);
           if (
             schedule.dedupe === undefined &&
@@ -3675,6 +3688,7 @@ export const layer = Layer.effect(
                     const outcome = yield* acceptWebhookDedupe(
                       task,
                       request,
+                      replayKey,
                       deliveryId,
                       DateTime.toEpochMillis(now),
                       reserve,
@@ -3765,7 +3779,7 @@ export const layer = Layer.effect(
             Effect.gen(function* () {
               const outcome = yield* acceptImmediateWebhookDedupe(
                 task,
-                request,
+                replayKey,
                 deliveryId,
                 DateTime.toEpochMillis(now),
                 reserveImmediate,
