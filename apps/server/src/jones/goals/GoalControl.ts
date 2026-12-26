@@ -24,6 +24,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { readEventLogPrunedThrough } from "../persistence/EventLogPruneBoundary.ts";
 import * as ThreadManagement from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Sessions from "../../orchestration-v2/ProviderSessionManager.ts";
+import { assertSameLink } from "../../mcp/linkOrigin.ts";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import {
   assertLiveCaller,
@@ -234,6 +235,7 @@ const make = Effect.gen(function* () {
               message: "This MCP client has read-only access.",
             });
           yield* assertLiveCaller(context);
+          yield* assertSameLink(context, thread);
           yield* assertTargetWithinLimits(context.limits, thread);
           if (
             !input.clientRequestId ||
@@ -362,6 +364,7 @@ const make = Effect.gen(function* () {
             if (mutation) {
               // Only the captured self-intent may outlive its run. All other gates remain.
               if (!deferred) yield* assertLiveCaller(fresh);
+              yield* assertSameLink(fresh, fresh.projection.thread);
               yield* assertTargetWithinLimits(context.limits, fresh.projection.thread);
               if (scope.thread !== undefined) {
                 const callerRecords = yield* threads.getThreadRecords(scope.thread.threadId, [
