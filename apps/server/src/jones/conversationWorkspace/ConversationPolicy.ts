@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/worktreeMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Path from "effect/Path";
 import * as Context from "effect/Context";
@@ -326,7 +327,7 @@ const make = Effect.gen(function* () {
       }>`SELECT binding FROM jones_conversation_bindings WHERE thread_id = ${threadId}`;
       return rows[0] === undefined ? null : yield* decodeBinding(rows[0].binding);
     },
-    (effect, threadId) => effect.pipe(wrap(threadId)),
+    (effect, threadId) => effect.pipe(NodeSqliteClient.readOnly, wrap(threadId)),
   );
   const assertOwner = Effect.fn("ConversationPolicy.assertOwner")(function* (input: {
     readonly threadId: string;
