@@ -1174,6 +1174,7 @@ describe("remembered chat cursor delivery", () => {
     recordDeliveryStep(delivery, "drafted", {
       insertedRange: { start: 8, end: 8 + delivery.text.length },
     });
+    expect(storage.getItem("jones.superwhisper.captures.v1")).not.toContain(delivery.text);
 
     await dispatchSuperwhisperTranscript(delivery, options);
 
@@ -1184,7 +1185,7 @@ describe("remembered chat cursor delivery", () => {
         }),
       }),
     );
-    expect(storage.getItem("jones.superwhisper.captures.v1")).not.toContain(delivery.text);
+    expect(storage.getItem("jones.superwhisper.captures.v1")).toBeNull();
   });
 
   it("treats a mid-draft transcript edited before reload as already taken", async () => {

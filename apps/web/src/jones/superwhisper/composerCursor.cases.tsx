@@ -48,8 +48,11 @@ describe("Superwhisper remembered chat cursor in the real composer", () => {
       armId: "cursor-away",
       text: "kind",
     };
+    using sends = fake.deferFakeSends();
     await act(() => desktop.emit({ type: "delivery-ready", delivery }));
 
+    await vi.waitFor(() => expect(sends.requests).toHaveLength(1));
+    sends.requests[0]!.acknowledge();
     await vi.waitFor(() => expect(desktop.bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
     expect(dispatchedMessageTexts(first.id)).toEqual(["Hello kind world."]);
   });
@@ -86,8 +89,11 @@ describe("Superwhisper remembered chat cursor in the real composer", () => {
       armId: "cursor-return",
       text: "middle",
     };
+    using sends = fake.deferFakeSends();
     await act(() => desktop.emit({ type: "delivery-ready", delivery }));
 
+    await vi.waitFor(() => expect(sends.requests).toHaveLength(1));
+    sends.requests[0]!.acknowledge();
     await vi.waitFor(() => expect(desktop.bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
     expect(dispatchedMessageTexts(first.id)).toEqual(["Start middle end."]);
   });
@@ -125,8 +131,11 @@ describe("Superwhisper remembered chat cursor in the real composer", () => {
       armId: "cursor-select",
       text: "login",
     };
+    using sends = fake.deferFakeSends();
     await act(() => desktop.emit({ type: "delivery-ready", delivery }));
 
+    await vi.waitFor(() => expect(sends.requests).toHaveLength(1));
+    sends.requests[0]!.acknowledge();
     await vi.waitFor(() => expect(desktop.bridge.acknowledgeDelivery).toHaveBeenCalledOnce());
     expect(dispatchedMessageTexts(first.id)).toEqual(["Fix login bug."]);
   });
