@@ -1,3 +1,4 @@
+import { failedSteerCancellation } from "../jones/orchestration/SteerRecovery.ts";
 import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
 import {
   isRecoverableTerminal,
@@ -1403,7 +1404,7 @@ export const layer: Layer.Layer<
               ? {
                   cancelUnsettledEffects: {
                     effectTypes: ["provider-turn.steer" as const],
-                    reason: `Run ${input.run.id} failed during steer delivery.`,
+                    reason: failedSteerCancellation(input.run.id),
                   },
                 }
               : {}),

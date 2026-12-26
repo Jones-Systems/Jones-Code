@@ -14991,7 +14991,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                                 ]),
                               ),
                             }));
-                      turnInput.onOffer?.();
                       // Register before sending: Codex can record the steer before it answers the request.
                       const clientUserMessageId = turnInput.message.messageId;
                       const pendingSteers = (capturedTurn.pendingSteers ??= new Map());

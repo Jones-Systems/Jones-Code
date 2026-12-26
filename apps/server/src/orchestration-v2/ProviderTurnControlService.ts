@@ -789,12 +789,8 @@ export const layer: Layer.Layer<
               ingressProvenance: Option.getOrUndefined(ingressProvenance),
             }));
           const reportsReads = loaded.session.value.reportsSteerAcceptance === true;
-          let offered = false;
           return yield* loaded.session.value
             .steerTurn({
-              onOffer: () => {
-                offered = true;
-              },
               threadId: input.threadId,
               runId: run.id,
               providerThread: loaded.providerThread,
@@ -851,24 +847,9 @@ export const layer: Layer.Layer<
               Effect.catch((cause) =>
                 Effect.gen(function* () {
                   if (isProviderTurnControlError(cause)) return yield* cause;
-                  // Claude and Codex validate the live query and binding before registering an
-                  // offer. A failure there is safe to restore, even without a pending event.
+                  // A provider can accept a steer and lose its reply. Only an explicit
+                  // decline or a typed pre-dispatch failure proves it was never sent.
                   const steerFailure = findSteerFailure(cause);
-                  if (
-                    reportsReads &&
-                    !offered &&
-                    steerFailure === undefined &&
-                    message.notification === undefined &&
-                    ownership === undefined
-                  ) {
-                    return yield* new ProviderTurnControlError({
-                      threadId: input.threadId,
-                      operation: "steer",
-                      providerTurnId: input.providerTurnId,
-                      steerDeclined: true,
-                      cause,
-                    });
-                  }
                   const explicitlyNotDelivered = isGoalNotificationNotDelivered(cause);
                   // A completed turn cannot prove that it missed a user's steer. Only
                   // notifications have a separate delivery protocol for this race.

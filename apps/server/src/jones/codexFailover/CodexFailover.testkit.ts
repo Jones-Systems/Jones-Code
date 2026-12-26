@@ -200,6 +200,7 @@ export const makeServer = Effect.fn("CodexFailoverTestkit.makeServer")(function*
   name: string,
   peerArgs: Partial<Record<Account, string>>,
   enabled: ReadonlyArray<Account> = accounts,
+  delayCancellation?: Effect.Effect<void>,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -294,6 +295,21 @@ export const makeServer = Effect.fn("CodexFailoverTestkit.makeServer")(function*
         serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd }),
         databaseLayer: database,
         runEffectWorker: true,
+        wrapEventSink: (sink) => ({
+          ...sink,
+          stream: (input) => {
+            const events = sink.stream(input);
+            if (delayCancellation === undefined || restarted || input?.eventType !== "run.updated")
+              return events;
+            return events.pipe(
+              Stream.tap(({ event }) =>
+                event.type === "run.updated" && event.payload.status === "cancelled"
+                  ? delayCancellation
+                  : Effect.void,
+              ),
+            );
+          },
+        }),
         runContinuationWorker: true,
         recoverOnStartup: restarted,
       },

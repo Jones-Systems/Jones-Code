@@ -19926,7 +19926,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 // Its item is still pending, so it becomes the next turn even after a restart.
                 return yield* decline();
               }
-              turnInput.onOffer?.();
               // Register before offering: Claude can start the steer and end the turn before offer returns.
               currentTurn.steerUuids.add(steerUuid);
               currentTurn.pendingSteers.set(steerUuid, {

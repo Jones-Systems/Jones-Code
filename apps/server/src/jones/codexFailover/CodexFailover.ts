@@ -91,6 +91,11 @@ export interface CodexFailoverCommitContext {
   readonly accept?: (input: Envelope) => Effect.Effect<void, CodexFailoverError>;
 }
 export interface CodexFailoverHooks {
+  /** The failure reactor still owns this run's account and queue decision. */
+  readonly pendingDecision: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<boolean, CodexFailoverError>;
   readonly afterFailedRun: (
     threadId: ThreadId,
     runId: RunId,
@@ -900,6 +905,13 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
     ),
   );
   const hooks: CodexFailoverHooks = {
+    pendingDecision: (threadId, runId) =>
+      !enabled
+        ? Effect.succeed(false)
+        : store.listOpenEvidenceForThread(threadId).pipe(
+            Effect.map((rows) => rows.some((row) => row.runId === runId)),
+            Effect.mapError(unavailable),
+          ),
     afterFailedRun: (threadId, runId) =>
       afterFailedRun(threadId, runId).pipe(Effect.mapError(unavailable)),
     afterChildWorkSettled: (threadId) =>

@@ -27,6 +27,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -1560,6 +1561,101 @@ describe("messages waiting when Codex moves to another account", () => {
       });
       yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
     });
+
+  it.live.each(["continue", "Stop, restart and Send now"] as const)(
+    "a queued cancellation reacts after a 503 and before failover (%s)",
+    (action) =>
+      Effect.gen(function* () {
+        const release = yield* Deferred.make<void>();
+        const server = yield* makeServer(
+          "cancel-before-switch",
+          {
+            B: "--hold",
+            C: "--hold-marker SYNTHETIC_CONTINUATION",
+          },
+          undefined,
+          Deferred.await(release),
+        );
+        const first = "SYNTHETIC_BEHIND";
+        const second = "SYNTHETIC_SECOND";
+        yield* server.run(
+          Effect.gen(function* () {
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            yield* send("SYNTHETIC_ORIGINAL");
+            const b = yield* awaitHeldOn("B");
+            for (const id of [first, second, "SYNTHETIC_CANCEL"])
+              yield* send(id, { dispatchMode: queued });
+            const projection = yield* orchestrator.getThreadProjection(threadId);
+            yield* orchestrator.dispatch({
+              type: "queued-run.cancel",
+              commandId: CommandId.make("cancel"),
+              threadId,
+              runId: runOf(projection, "SYNTHETIC_CANCEL")!.id,
+            });
+            yield* server.release(b.nativeTurnId);
+            yield* awaitThread((current) =>
+              current.runs.some((run) => run.id === b.run.id && run.status === "failed"),
+            );
+            yield* Deferred.succeed(release, undefined);
+            const c = yield* awaitHeldOn("C");
+            for (const id of [first, second]) {
+              const waiting = runOf(c.projection, id)!;
+              assert.deepEqual(waiting.modelSelection, selectionOn("C"));
+              assert.isFalse(waiting.queueHeld === true, JSON.stringify(waiting));
+            }
+            if (action === "continue") {
+              yield* server.release(c.nativeTurnId);
+              yield* awaitThread(finished(second));
+            } else {
+              yield* orchestrator.dispatch({
+                type: "run.interrupt",
+                commandId: CommandId.make("stop"),
+                threadId,
+                runId: c.run.id,
+                holdQueue: true,
+              });
+              yield* awaitThread((p) =>
+                p.runs.some((run) => run.id === c.run.id && run.status === "interrupted"),
+              );
+            }
+          }),
+        );
+        if (action !== "continue") {
+          yield* server.run(
+            Effect.gen(function* () {
+              const orchestrator = yield* Orchestrator.OrchestratorV2;
+              const held = yield* orchestrator.getThreadProjection(threadId);
+              for (const id of [first, second]) assert.isTrue(runOf(held, id)?.queueHeld);
+              yield* orchestrator.dispatch({
+                type: "queued-run.start",
+                commandId: CommandId.make("send-now"),
+                threadId,
+                runId: runOf(held, second)!.id,
+              });
+              // Send now explicitly resumes the queue with the selected message first.
+              yield* awaitThread(finished(first));
+            }),
+          );
+        }
+        const starts = (yield* server.traces).filter(
+          (row) =>
+            row.method === "turn/start" &&
+            (row.inputMarker === first || row.inputMarker === second),
+        );
+        assert.deepEqual(
+          starts.map((row) => [row.instance, row.inputMarker]),
+          action === "continue"
+            ? [
+                ["C", first],
+                ["C", second],
+              ]
+            : [
+                ["C", second],
+                ["C", first],
+              ],
+        );
+      }).pipe(provideFailoverTest),
+  );
 
   it.live.each(["unknown", "known"] as const)(
     "an unread steer follows the thread, first in line (reset time %s)",

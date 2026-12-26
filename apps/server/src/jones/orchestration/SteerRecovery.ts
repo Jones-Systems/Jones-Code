@@ -24,6 +24,9 @@ export const processLossCancellation =
 /** No worker had claimed the steer when its turn ended, so it was never offered. */
 export const endedTurnCancellation = "Cancelled unclaimed because its turn ended.";
 
+export const failedSteerCancellation = (runId: string) =>
+  `Run ${runId} failed during steer delivery.`;
+
 export const restoreSteerBatchRetry = "Restore accepted steer batch: ";
 export const restoreSteerBatchAfterProcessLoss =
   restoreSteerBatchRetry + "Recovered after process loss: ";
@@ -49,16 +52,26 @@ export function hasSteerBatchRestoration(effect: OrchestrationEffectV2) {
   );
 }
 
-/**
- * Whether the worker can still deliver or restore this batch. Its first message is `pending` from
- * promotion, before any offer, so until the outcome is known an ended run must not report it lost.
- */
-export function steerBatchOutcomeOpen(
+/** The delivery claim tells us whether a send was possible even for a completed item. */
+export function unclaimedSteer(effect: OrchestrationEffectV2) {
+  return (
+    (effect.status === "pending" || effect.status === "cancelled") &&
+    effect.attemptCount === 0 &&
+    effect.leaseOwner === null &&
+    effect.nativeCreationExecutionReference === undefined
+  );
+}
+
+/** A worker can still deliver or restore a claimed batch. Singles with no claim can also
+ * wait behind an earlier failure forever, even when they already look complete. */
+export function steerOutcomeOpen(
   effect: OrchestrationEffectV2 | undefined,
   discarded: ReadonlyMap<string, string>,
 ): effect is OrchestrationEffectV2 {
   return (
-    effect?.request.type === "provider-turn.steer-batch" &&
+    effect !== undefined &&
+    (effect.request.type === "provider-turn.steer-batch" ||
+      (effect.request.type === "provider-turn.steer" && unclaimedSteer(effect))) &&
     (effect.status === "pending" || effect.status === "running") &&
     !hasSteerBatchRestoration(effect) &&
     !discarded.has(effect.id)
@@ -137,10 +150,11 @@ export function makeDiscardedSteerBatchStore(
     return rows[0]?.native_offer_id;
   });
 
-  // With no read receipts the item starts completed. If the process died holding
-  // a claim, the persisted intent is our only evidence until a marker commits.
+  // Without read receipts the item starts completed. A failed turn or a lost
+  // process can interrupt a claim before the worker saves its answer.
   const lostUnreported = sql`effect.effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
-    AND effect.status = 'cancelled' AND effect.last_error = ${processLossCancellation}
+    AND effect.status = 'cancelled'
+    AND (effect.last_error = ${processLossCancellation} OR effect.last_error GLOB ${failedSteerCancellation("*")})
     AND effect.attempt_count > 0
     AND CASE WHEN json_valid(effect.payload_json)
       THEN json_extract(effect.payload_json, '$.noReadReceipt') = 1 ELSE 0 END`;
@@ -382,17 +396,14 @@ export function retiredSteer(effect: OrchestrationEffectV2) {
   return effect.status === "cancelled" && effect.lastError === processLossCancellation;
 }
 
-export function neverOfferedSteer(effect: OrchestrationEffectV2) {
-  return effect.status === "cancelled" && effect.lastError === endedTurnCancellation;
-}
-
-export function unclaimedRetiredSteer(effect: OrchestrationEffectV2) {
+export function unclaimedRetiredSteer(effect: OrchestrationEffectV2, run?: OrchestrationV2Run) {
   return (
-    (retiredSteer(effect) || neverOfferedSteer(effect)) &&
-    effect.attemptCount === 0 &&
-    effect.leaseOwner === null &&
+    unclaimedSteer(effect) &&
+    effect.status === "cancelled" &&
     effect.completedAt !== null &&
-    effect.nativeCreationExecutionReference === undefined
+    (retiredSteer(effect) ||
+      effect.lastError === endedTurnCancellation ||
+      (run?.status === "failed" && effect.lastError === failedSteerCancellation(run.id)))
   );
 }
 
@@ -468,7 +479,7 @@ export function provesRecoverableSteer(
 ) {
   const { request } = effect;
   return (
-    (unclaimedRetiredSteer(effect) || (refused && effect.attemptCount > 0)) &&
+    (unclaimedRetiredSteer(effect, run) || (refused && effect.attemptCount > 0)) &&
     effect.threadId === run.threadId &&
     effect.id === `effect:${effect.commandId}:${request.type}:${request.providerTurnId}` &&
     receipt?.threadId === effect.threadId &&

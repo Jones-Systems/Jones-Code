@@ -266,17 +266,22 @@ the end of the turn, because it or the server stopped, a steer it was offered is
 "Steer delivery not confirmed" notice instead of returning to the queue. A failed turn
 counts as reported only when its saved error came from Codex.
 
-An offer that may have been taken is saved as unconfirmed and gets the same notice: the provider
-answered with an error that does not reject it, never answered, or its turn failed or was stopped
-before Claude read it. A later read or refusal still wins until the run ends. **Steer all** follows
-its first message, so a same-account restart that carries it must include every message and
-attachment. A batch no worker has claimed when the run ends was never offered, so it is cancelled
-and returns to the queue. A claimed one is left alone: the worker restores it, or it is reconciled
-once its effect settles. Stop can interrupt the turn while the
-worker retries saving the outcome, and Claude waits at most two seconds for that save when a turn
-ends before it reports the steers itself. For providers
-without read receipts the message already looks complete, so the outbox records this distinction
-before dispatch. Losing a claimed offer before its outcome is saved also produces a notice.
+An offer that may have been taken is saved as unconfirmed and gets the same notice. This includes
+a lost reply, an error that does not reject the input, and a turn that failed or was stopped before
+Claude read it. A missing callback cannot prove that the provider declined a message. A later
+read or refusal still wins until the run ends. **Steer all** follows its first message, so a
+same-account restart that carries it must include every message and attachment.
+
+At turn end, an unclaimed single steer or batch returns to the queue even if a failed
+predecessor blocked delivery. The server checks the outbox claim and the original command receipt.
+Providers without read receipts can already show those messages as complete. A claimed batch waits
+for the worker to restore it or settle its outcome. Losing a claimed offer before its outcome is
+saved also produces a notice. Stop can interrupt the turn while the worker retries saving the
+outcome. Claude waits at most two seconds for that save before reporting the steers itself.
+
+Startup holds restored messages. Live pull request watch changes let them follow the ordinary
+queue rules. While Codex decides whether to move a failed turn to another account, automatic queue
+advancement waits for that decision. An existing Stop hold survives the account change.
 
 A linked task Stop follows the original run and its attributable automatic
 successors. The receiver records the scoped acceptance before dispatching

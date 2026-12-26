@@ -290,9 +290,9 @@ import {
   recoveredSteerPromotions,
   retiredSteer,
   restoreSteerBatchAfterProcessLoss,
-  steerBatchOutcomeOpen,
+  steerOutcomeOpen,
+  unclaimedSteer,
   endedTurnCancellation,
-  neverOfferedSteer,
   SteerBatchFollowUps,
   SteerBatchQueuePredecessors,
   SteerFollowUpQueuePlacement,
@@ -4214,6 +4214,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? failedRun.id
           : options?.failedRunId;
       const handlingFailure = failedRunId !== undefined && failedRun?.id === failedRunId;
+      // A delayed cancellation can beat the failure reactor. Let it switch accounts or
+      // decide to hold the queue, without introducing a hold we could mistake for Stop.
+      if (
+        handlingFailure &&
+        (yield* codexFailover
+          .pendingDecision(threadId, failedRunId)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))))
+      )
+        return;
       // Any automatic start can see checkout loss before the run-end subscriber commits the hold.
       const failure =
         options?.userStarted === true || options?.reviewed !== undefined
@@ -4236,6 +4245,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         handlingFailure &&
         failure !== null &&
         failure.class !== "validation_error" &&
+        // A failed preflight read did not contact the provider or prove checkout loss.
+        !(failedRun?.startedAt === null && failure.code === "workspace_preflight_failed") &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
       if (workspaceUnavailable || instanceDisabled || providerFailed) {
         if (options?.reviewed !== undefined)
@@ -5628,10 +5639,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const requeueUnreadSteers = Effect.fn("Orchestrator.requeueUnreadSteers")(function* (
     threadId: ThreadId,
     runIds?: ReadonlyArray<RunId>,
-    mode: "all" | "ordered" | "validate" = "all",
+    mode: "all" | "ordered" | "validate" | "recovery" = "all",
   ) {
-    const recovering = runIds === undefined;
-    const orderedOnly = mode !== "all";
+    // A live PR watch update also scans the whole thread. Only startup holds restored input.
+    const recovering = mode === "recovery";
+    const orderedOnly = mode === "ordered" || mode === "validate";
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["user_message", "notification"],
       turnItemStatuses: ["pending", "completed"],
@@ -5689,7 +5701,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             .get(item.messageId)
             ?.some(
               (effect) =>
-                unclaimedRetiredSteer(effect) ||
+                unclaimedSteer(effect) ||
                 hasSteerBatchRestoration(effect) ||
                 discarded.has(effect.id) ||
                 pendingIds.has(effect.request.messageId),
@@ -5754,15 +5766,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const attempts = steersByMessage.get(message.id) ?? [];
       const promoted = attempts.at(-1);
       if (message.delegatedCompletion !== undefined) continue;
-      // Jones: an unclaimed batch returns to the queue now. Its worker may never get to it, because
-      // a failed steer blocks the later ones of its turn. A claimed one is looked at again once its
-      // effect settles, unless the worker restores it first.
+      // A failed steer blocks later offers on this turn. Retire unclaimed singles and
+      // batches before restoring them. A worker that won the claim owns the outcome.
       const open =
-        steerBatchOutcomeOpen(promoted, discarded) && !(yield* hasRunStop(threadId, run.id))
+        message.notification === undefined &&
+        steerOutcomeOpen(promoted, discarded) &&
+        !(yield* hasRunStop(threadId, run.id))
           ? promoted
           : undefined;
       if (open !== undefined && !neverOffered.has(open.id)) {
-        if (mode === "validate" || !(yield* effectOutbox.retireUnclaimedSteerBatch(open.id))) {
+        if (mode === "validate" || !(yield* effectOutbox.retireUnclaimedSteer(open.id))) {
           if (!orderedOnly) yield* requeueAfterSteerBatch(threadId, run.id, open.id);
           continue;
         }
@@ -5812,7 +5825,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         !systemDelivery &&
         item.type === "user_message" &&
         latest !== undefined &&
-        (((lostProcess || neverOfferedSteer(latest)) && unclaimedRetiredSteer(latest)) || refused)
+        (unclaimedRetiredSteer(latest, run) || refused)
       ) {
         const { receipt, events } = yield* readSteerReceipt(latest.commandId);
         if (
@@ -28135,14 +28148,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         Effect.forEach(
           threadIds,
           (threadId) =>
-            threadDispatch.withLock(threadId, requeueUnreadSteers(threadId)).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Failed to requeue an unread steer during recovery", {
-                  threadId,
-                  cause,
-                }),
+            threadDispatch
+              .withLock(threadId, requeueUnreadSteers(threadId, undefined, "recovery"))
+              .pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Failed to requeue an unread steer during recovery", {
+                    threadId,
+                    cause,
+                  }),
+                ),
               ),
-            ),
           { discard: true },
         ),
       ),

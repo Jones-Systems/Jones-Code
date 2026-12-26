@@ -303,10 +303,8 @@ export interface EffectOutboxV2Shape {
     readonly hasWitness: (claim: OrchestrationEffectV2) => boolean;
     readonly begin: (claim: OrchestrationEffectV2) => Effect.Effect<boolean, EffectOutboxError>;
   };
-  /** Jones: cancels a batch no worker has claimed. False when one has, or it already settled. */
-  readonly retireUnclaimedSteerBatch: (
-    effectId: string,
-  ) => Effect.Effect<boolean, EffectOutboxError>;
+  /** Jones: cancels a steer no worker has claimed. False when one has, or it already settled. */
+  readonly retireUnclaimedSteer: (effectId: string) => Effect.Effect<boolean, EffectOutboxError>;
   readonly markSteerBatchRestoration: (
     claim: OrchestrationEffectV2,
   ) => Effect.Effect<boolean, EffectOutboxError>;
@@ -839,9 +837,8 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               ? sql``
               : sql`, evidence AS MATERIALIZED (
             SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
-            WHERE thread_id = ${threadId} AND status = 'cancelled' AND attempt_count = 0
+            WHERE thread_id = ${threadId} AND status IN ('pending', 'cancelled') AND attempt_count = 0
               AND effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
-              AND last_error = ${processLossCancellation}
             UNION
             SELECT rowid AS effect_rowid FROM orchestration_v2_effect_outbox
             WHERE thread_id = ${threadId} AND ${recordedSteerBatchRestoration(sql)}
@@ -1531,7 +1528,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             ),
           ),
       ),
-      retireUnclaimedSteerBatch: Effect.fn("EffectOutbox.retireUnclaimedSteerBatch")(
+      retireUnclaimedSteer: Effect.fn("EffectOutbox.retireUnclaimedSteer")(
         function* (effectId) {
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* guardedRows(
@@ -1540,7 +1537,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               UPDATE orchestration_v2_effect_outbox
               SET status = 'cancelled', completed_at = ${now}, updated_at = ${now},
                 last_error = ${endedTurnCancellation}
-              WHERE effect_id = ${effectId} AND effect_type = 'provider-turn.steer-batch'
+              WHERE effect_id = ${effectId} AND effect_type IN ('provider-turn.steer', 'provider-turn.steer-batch')
                 AND status = 'pending' AND attempt_count = 0 AND lease_owner IS NULL
                 AND ${allowed}
               RETURNING effect_id
@@ -1554,8 +1551,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         (effect, effectId) =>
           effect.pipe(
             Effect.mapError(
-              (cause) =>
-                new EffectOutboxError({ operation: "retire-steer-batch", effectId, cause }),
+              (cause) => new EffectOutboxError({ operation: "retire-steer", effectId, cause }),
             ),
           ),
       ),
