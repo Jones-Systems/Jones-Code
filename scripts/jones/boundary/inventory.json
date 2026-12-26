@@ -7,6 +7,9 @@
   },
   "baseline": "ba148309d809c967c8050bbec9b152bcfac0a32c",
   "paths": {
+    "scripts/jones/boundary/fragments/simulator-apps.json": "jones-owned",
+    "apps/mobile/src/features/devices/device-stream.browser.ts": "accepted-shared",
+    "apps/mobile/src/features/devices/device-stream.browser.test.ts": "jones-tests-in-upstream",
     "apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts": "jones-owned",
     "packages/provider-core/src/server/usageLimits.ts": "accepted-shared",
     "packages/provider-core/src/server/usageLimits.test.ts": "jones-tests-in-upstream",
@@ -911,6 +914,7 @@
     "apps/server/src/jones/device/simulatorBootQueue.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.test.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.ts": "jones-owned",
+    "apps/server/src/jones/device/simulatorSession.raw.mjs": "jones-owned",
     "apps/server/src/jones/device/serveSimIsolation.test.ts": "jones-owned",
     "apps/server/src/jones/device/serveSimIsolation.ts": "jones-owned",
     "apps/server/src/jones/device/xcodeReadiness.test.ts": "jones-owned",
@@ -1733,6 +1737,7 @@
     "apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts": "jones-tests-in-upstream",
     "apps/server/src/scheduledTasks/ScheduledTaskService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/scheduledTasks/ScheduledTaskService.webhook.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/scheduledTasks/webhookDedupe.ts": "accepted-shared",
     "apps/server/src/scheduledTasks/webhookRoute.test.ts": "jones-tests-in-upstream",
     "apps/server/src/server.ts": "hook",
     "apps/server/src/serverActivation.test.ts": "upstream-deleted",
@@ -4692,6 +4697,10 @@
     "scripts/jones/boundary/fragments/experimental-typecheck.json"
   ],
   "allowedImports": [
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/destructiveGuardHold.ts"
+    },
     {
       "from": "apps/server/src/provider/providerMaintenanceRunner.ts",
       "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"

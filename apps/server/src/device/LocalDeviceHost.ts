@@ -5,7 +5,7 @@ import {
   unavailablePlatformReason,
 } from "../jones/device/xcodeReadiness.ts";
 import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
-import { serveSimIsolation } from "../jones/device/serveSimIsolation.ts";
+import { serveSimIsolation, simulatorSessionArgs } from "../jones/device/serveSimIsolation.ts";
 import { pruneLocalDeviceTools } from "./deviceToolMaintenance.ts";
 import {
   deviceToolInstallMessage,
@@ -488,6 +488,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
           ChildProcess.make(
             nodePath,
             [
+              ...(hostPlatform === "darwin" ? simulatorSessionArgs : []),
               ...deviceHubNodeArgs(hubTool.entryPath, hostPlatform),
               "--port",
               String(port),

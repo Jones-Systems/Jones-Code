@@ -194,7 +194,7 @@ export const preserveCases: Record<string, () => Promise<void>> = {
       }
       NodeAssert.equal(
         restoreCommand("/repo", "/a b/it's", "preserve/x"),
-        "git -C /repo worktree add '/a b/it'\\''s' preserve/x",
+        "git -C /repo worktree add -- '/a b/it'\\''s' preserve/x",
       );
     }),
   "preservation keeps selected files when the Git writer has a personal ignore file": () =>
@@ -259,7 +259,7 @@ export const preserveCases: Record<string, () => Promise<void>> = {
             remote: "origin",
             verification: "remote_verified",
             excluded: [],
-            restore: `git -C ${repo} worktree add ${worktree} ${BRANCH}`,
+            restore: `git -C ${repo} worktree add -- ${worktree} ${BRANCH}`,
             forced: true,
             readback: { local: "verified", remote: "verified" },
           } satisfies RetirementPreserve);
@@ -276,10 +276,15 @@ export const preserveCases: Record<string, () => Promise<void>> = {
           NodeAssert.deepEqual(await treeNames(remote, kept.sha), PRESERVED);
           NodeAssert.equal(await exists(worktree), false);
           NodeAssert.equal(await readReservation(input.expected), null);
+          for (const args of git.calls.filter(
+            ([cmd, action]) => cmd === "ls-remote" || (cmd === "remote" && action === "get-url"),
+          )) {
+            NodeAssert.equal(args[args.indexOf("origin") - 1], "--");
+          }
           // One unforced push, one forced removal; nothing deletes a ref.
           NodeAssert.deepEqual(
             git.calls.filter((args) => args[0] === "push"),
-            [["push", "--porcelain", "origin", `${kept.sha}:refs/heads/${BRANCH}`]],
+            [["push", "--porcelain", "--", "origin", `${kept.sha}:refs/heads/${BRANCH}`]],
           );
           NodeAssert.deepEqual(
             git.calls.filter((args) => args[0] === "worktree"),
@@ -289,7 +294,7 @@ export const preserveCases: Record<string, () => Promise<void>> = {
             !git.calls.some((args) => args.some((arg) => ["-d", "-D", "--delete"].includes(arg))),
           );
           // The receipt's restore command recreates the checkout from the branch.
-          await command(repo, ["worktree", "add", "-q", worktree, BRANCH]);
+          await command(repo, ["worktree", "add", "-q", "--", worktree, BRANCH]);
           NodeAssert.deepEqual(await snapshot(worktree, PRESERVED), before);
           NodeAssert.equal(await exists(NodePath.join(worktree, "gone.txt")), false);
           NodeAssert.equal(await command(worktree, ["status", "--porcelain"]), "");
@@ -837,7 +842,10 @@ export const preserveRuntimeCases = (
             NodeAssert.deepEqual(automatic.reasons, ["dirty_tracked", "untracked"]);
           }
           // The proposal reads the branch's remote to name it; that lookup is the only Git call before Retire.
-          NodeAssert.deepEqual(git.calls, [["config", "--get", "branch.task.remote"], ["remote"]]);
+          NodeAssert.deepEqual(git.calls, [
+            ["config", "--get", "--", "branch.task.remote"],
+            ["remote"],
+          ]);
           NodeAssert.equal(await refs(remote, "refs/heads/preserve/"), "");
           NodeAssert.equal(await exists(worktree), true);
           const retired = await evaluate({

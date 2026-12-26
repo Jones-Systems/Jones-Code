@@ -50,7 +50,7 @@
         },
         {
           "path": "apps/mobile/src/features/devices/device-stream.browser.ts",
-          "sha256": "bdcbc60384970d118f9c02ebfaab53194734334cb36b4878ea973175ffe633f7"
+          "sha256": "c896d152b1dbab9c1519141936fa329c9c1091bc5e088078c6d2c7a93cd640e1"
         }
       ],
       "targets": [
@@ -224,7 +224,7 @@
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "be066d02b20101557504aae5b9e60e588417cd35d426456747b40c10cde0a9b6"
+          "sha256": "888366259b106cf78ffc7f76b32ec1c6fc672df9a6a47fbac95ad22103766b68"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",

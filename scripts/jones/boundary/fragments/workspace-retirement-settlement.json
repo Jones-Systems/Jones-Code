@@ -108,6 +108,10 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/ThreadSettlementService.ts",
+      "to": "apps/server/src/jones/liveness/keepRunning.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadSettlementService.ts",
       "to": "apps/server/src/jones/workspaceRetirement/Receipts.ts"
     },
     {

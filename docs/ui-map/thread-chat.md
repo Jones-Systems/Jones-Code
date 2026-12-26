@@ -288,6 +288,10 @@ an earlier recording is still being transcribed.
 After a cancelled or expired capture, starting another one takes the same recording
 again until it has words.
 An empty retained draft should remain in the sidebar after cancellation.
+When a draft already has text, the arriving transcript inserts at the chat's last
+[recorded composer cursor or selection](../../apps/web/src/jones/superwhisper/composerCursor.ts)
+(remembered even after leaving and returning to the thread) and sends the full merged
+message, falling back to appending after a blank line when no cursor was recorded.
 
 If Jones Code closes before a transcript arrives, the next start shows a notice
 that links to the thread and stays until it is dismissed. It also says when the

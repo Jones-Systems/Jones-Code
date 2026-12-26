@@ -2,6 +2,10 @@ import { SheetCloseButton } from "../../components/ui/SheetHeader";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import {
+  createInstalledAppMenu,
+  installedAppTarget,
+} from "@t3tools/client-runtime/jones/device/installed-apps";
+import {
   deviceToolVersionLabels,
   deviceToolUpdateOwnership,
   deviceToolUpdatePolicy,
@@ -10,7 +14,7 @@ import { useIsFocused, useNavigation, type StaticScreenProps } from "@react-navi
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import { useMessages, msg, T, useGT } from "gt-react-native";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import * as Haptics from "expo-haptics";
 import { Accelerometer } from "expo-sensors";
 import { Pressable, View } from "react-native";
@@ -111,6 +115,27 @@ export function DevicePreviewScreen({
   const state = useEnvironmentSubscription(deviceEnvironment.state({ environmentId, input: {} }));
   const previews = threadDevicePreviews(state.data, threadId);
   const preview = selectedThreadDevicePreview(previews, selectedKey);
+  const detail = useAtomCommand(deviceEnvironment.detail, { reportFailure: false });
+  const action = useAtomCommand(deviceEnvironment.action, { reportFailure: false });
+  const [appProgress, setAppProgress] = useState<string | null>(null);
+  const [appMenu] = useState(() =>
+    createInstalledAppMenu({
+      detail,
+      action,
+      progress: setAppProgress,
+      alert: Dialog.alert,
+      choose: (title, apps, select) =>
+        Dialog.choose(
+          title,
+          apps.map((app, index) => ({ text: app.title, onPress: () => void select(index) })),
+        ),
+    }),
+  );
+  const appTarget = installedAppTarget(environmentId, preview?.session, state.data);
+  const activeAppKey = focused && foreground && !shuttingDown ? (appTarget?.key ?? null) : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Invalidate native chooser callbacks when this preview loses its target or focus.
+  useLayoutEffect(() => appMenu.bind(activeAppKey), [appMenu, activeAppKey]);
+  const deviceTitle = appProgress ?? preview?.name ?? gt({ context: "screen title" })`Devices`;
   const onInputConnected = async (connected: boolean) => {
     setInputConnected(connected);
     if (!connected) setControlsVisible(true);
@@ -224,6 +249,18 @@ export function DevicePreviewScreen({
           },
         ]
       : []),
+    ...(appTarget
+      ? [
+          {
+            id: appTarget.key,
+            title: gt`Open app`,
+            icon: "square.grid.2x2",
+            disabled: !activeAppKey || appProgress !== null,
+            subtitle: shuttingDown ? gt`Shutting down…` : (appProgress ?? undefined),
+            onPress: () => void appMenu.open(appTarget, m),
+          },
+        ]
+      : []),
     {
       id: "app-switcher",
       title: gt`App switcher`,
@@ -275,7 +312,7 @@ export function DevicePreviewScreen({
       {embedded ? (
         <>
           <AppBar
-            title={preview?.name ?? gt({ context: "screen title" })`Devices`}
+            title={deviceTitle}
             actions={[
               {
                 accessibilityLabel: gt({ context: "device home button" })`Home`,
@@ -336,7 +373,7 @@ export function DevicePreviewScreen({
             <GlassSurface className="flex-row items-center gap-1 p-1">
               <SheetCloseButton accessibilityLabel={gt`Close device preview`} onClose={onClose} />
               <AppText numberOfLines={1} className="flex-1 text-center font-t3-medium text-base">
-                {preview?.name ?? gt({ context: "screen title" })`Devices`}
+                {deviceTitle}
               </AppText>
               <ControlPill
                 accessibilityLabel={gt({ context: "device home button" })`Home`}

@@ -352,11 +352,13 @@ export function AttentionRequestHeader({
 export function AttentionMinimizedBar({
   entry,
   additionalWaitingCount,
+  hasDestructive,
   onExpand,
   onOpenThread,
 }: {
   entry: AttentionEntry;
   additionalWaitingCount: number;
+  hasDestructive: boolean;
   onExpand: () => void;
   onOpenThread: () => void;
 }) {
@@ -367,6 +369,14 @@ export function AttentionMinimizedBar({
       data-slot="attention-minimized"
       className="flex min-w-0 items-center gap-2 rounded-2xl border border-border/70 bg-card px-3 py-1.5 shadow-lg/10"
     >
+      {hasDestructive ? (
+        <TriangleAlertIcon
+          role="img"
+          aria-label={gt`Destructive approval pending`}
+          data-slot="attention-minimized-warning"
+          className="size-4 shrink-0 text-error-foreground"
+        />
+      ) : null}
       <ProjectIcon project={project} />
       <ThreadTitle entry={entry} title={title} onOpenThread={onOpenThread} />
       {workstream ? <WorkstreamButton workstream={workstream} className="shrink" /> : null}
@@ -416,11 +426,13 @@ export function AttentionQueueBar({
   selectedKey,
   onSelect,
   onHide,
+  inline = false,
 }: {
   entries: ReadonlyArray<AttentionEntry>;
   selectedKey: string;
   onSelect: (key: string) => void;
-  onHide: (entry: AttentionEntry) => void;
+  onHide?: (entry: AttentionEntry) => void;
+  inline?: boolean;
 }) {
   const gt = useGT();
   const index = Math.max(
@@ -431,15 +443,27 @@ export function AttentionQueueBar({
     <nav
       data-slot="attention-queue"
       aria-label={gt`Waiting requests`}
-      className="flex min-w-0 items-center gap-1.5 rounded-xl border border-border/70 bg-card/95 px-2 py-1 shadow-lg/10"
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 px-2 py-1",
+        inline ? "flex-1" : "rounded-xl border border-border/70 bg-card/95 shadow-lg/10",
+      )}
     >
       <span
         data-slot="attention-queue-counter"
         className="shrink-0 text-2xs font-medium text-muted-foreground tabular-nums"
       >
-        {index + 1}/{entries.length}
+        {inline
+          ? gt`${{ current: index + 1 }} of ${{ total: entries.length }}`
+          : `${index + 1}/${entries.length}`}
       </span>
-      <ul className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <ul
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-1",
+          inline
+            ? "max-h-14 flex-wrap overflow-y-auto"
+            : "overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
+        )}
+      >
         {entries.map((entry) => {
           const destructive = entry.kind === "destructive";
           const dismissible = entry.kind === "start_failure";
@@ -470,9 +494,11 @@ export function AttentionQueueBar({
                 ) : (
                   <PillProjectIcon entry={entry} />
                 )}
-                <span className="truncate">{entry.title}</span>
+                <span className="truncate">
+                  {destructive ? entry.batch.shortTitle : entry.title}
+                </span>
               </button>
-              {destructive ? null : (
+              {destructive || !onHide ? null : (
                 <Tooltip>
                   <TooltipTrigger
                     render={

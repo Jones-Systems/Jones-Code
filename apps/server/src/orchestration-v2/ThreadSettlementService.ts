@@ -1,3 +1,4 @@
+import { pendingGuardHolds } from "../jones/destructiveGuardHold/threadState.ts";
 import * as RetirementReceipts from "../jones/workspaceRetirement/Receipts.ts";
 import * as RetirementRuntime from "../jones/workspaceRetirement/Runtime.ts";
 import * as SettlementRecovery from "../jones/workspaceRetirement/SettlementRecovery.ts";
@@ -6,6 +7,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as Scope from "effect/Scope";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import { backgroundRead } from "../jones/serverParallelism/readClassification.ts";
+import { keepRunning } from "../jones/liveness/keepRunning.ts";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
 import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.ts";
 import { LifecycleError } from "../jones/workspaceLifecycle/Protocol.ts";
@@ -451,6 +453,7 @@ function autoSettlementSettingsKey(
 }
 
 export const make = Effect.gen(function* () {
+  const guardState = yield* pendingGuardHolds;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -765,6 +768,7 @@ export const make = Effect.gen(function* () {
         if (settlement === null) return null;
         // Terminal activity during a forge read need not advance the thread event sequence.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        if ((yield* guardState(thread.id).pipe(backgroundRead)).pendingGuardHoldCount) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
@@ -1663,11 +1667,12 @@ export const make = Effect.gen(function* () {
     const settingsChanges = yield* settingsService.subscribeChanges;
     const mergedPullRequests = yield* pullRequests.subscribeMerges;
     // Capture the replay baseline before admitting sweep side effects or delayed subscription.
-    const events = yield* orchestrator.acquireDomainEvents.pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("Settlement event baseline unavailable; durable sweeps retain recovery", {
+    const liveEvents = Stream.unwrap(orchestrator.acquireDomainEvents);
+    let events = yield* orchestrator.acquireDomainEvents.pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Settlement event baseline unavailable, retrying on activation", {
           cause,
-        }).pipe(Effect.as(Stream.empty)),
+        }).pipe(Effect.as(liveEvents)),
       ),
     );
     const initialSettings = yield* settingsService.getSettings.pipe(Effect.orDie);
@@ -1694,14 +1699,28 @@ export const make = Effect.gen(function* () {
         return enqueueFullSweep();
       }),
     );
-    yield* forkParked(Stream.runForEach(mergedPullRequests, (event) => runSweep(event)));
+    yield* keepRunning(
+      "thread-settlement.merges",
+      Stream.runForEach(mergedPullRequests, (event) => runSweep(event)),
+      forkParked,
+    );
     yield* forkParked(Stream.runForEach(pullRequests.subscribeRefreshes, pauseQuietReads));
-    yield* forkParked(
-      Stream.runForEach(events, processEvent).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Thread settlement event stream failed", { cause }),
-        ),
+    yield* keepRunning(
+      "thread-settlement.events",
+      Stream.runForEach(
+        Stream.suspend(() => events),
+        (event) => {
+          // Keep the startup baseline until delivery begins. Replaying it on a later restart
+          // could run cleanup again for settlements we already handled.
+          events = liveEvents;
+          return processEvent(event).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Thread settlement event failed", { eventId: event.id, cause }),
+            ),
+          );
+        },
       ),
+      forkParked,
     );
   });
 

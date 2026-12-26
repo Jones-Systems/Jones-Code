@@ -1,6 +1,7 @@
 import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
 import { sideChatRunsSinceContextBoundary } from "../jones/linkedThreads/sideChatBoundary.ts";
 import {
+  isOutageFailure,
   isSilenceFailure,
   silenceCommandId,
 } from "../jones/provider/silenceContinuation/policy.ts";
@@ -11082,21 +11083,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.restartContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.restartContinuationOfRunId);
       const now = yield* DateTime.now;
-      const silence = source !== undefined && isSilenceFailure(source, projection.turnItems);
-      if (silence) {
+      const failedTurn =
+        source !== undefined &&
+        (isSilenceFailure(source, projection.turnItems) ||
+          isOutageFailure(source, projection.turnItems));
+      if (failedTurn) {
         const intent = yield* getRestartContinuation(source).pipe(mapDispatchError(command));
         if (
           Option.isNone(intent) ||
           intent.value.commandId !== silenceCommandId(source.id) ||
           intent.value.status !== "running" ||
-          !(yield* admitSilence(source, "dispatch"))
+          (yield* admitSilence(source, "dispatch")) === undefined
         )
           return;
       }
       if (
         !source ||
         !(
-          silence ||
+          failedTurn ||
           isRestartContinuationSource(source, projection.providerTurns) ||
           continuationFailedBeforePrompt(source, projection.providerTurns)
         ) ||
@@ -11123,8 +11127,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           source,
           now,
-          // Jones: a confirmed silence stop ends its own provider turn before it continues.
-          silence || isRestartNoteSource(source, projection.providerTurns),
+          // Jones: a confirmed silence or an outage ended its own provider turn before it continues.
+          failedTurn || isRestartNoteSource(source, projection.providerTurns),
         ) !== undefined ||
         (yield* stopReachedRun(command, command.threadId, source.id))
       ) {

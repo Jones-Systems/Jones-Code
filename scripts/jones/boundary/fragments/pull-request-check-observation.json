@@ -21,6 +21,14 @@
       "to": "packages/contracts/src/jones/pullRequestCheckObservation.ts"
     },
     {
+      "from": "packages/contracts/src/server.ts",
+      "to": "packages/contracts/src/jones/pullRequestCheckObservation.ts"
+    },
+    {
+      "from": "apps/server/src/serverSettings.ts",
+      "to": "packages/contracts/src/jones/pullRequestCheckObservation.ts"
+    },
+    {
       "from": "packages/source-control-github/src/server/GitHubPullRequestApi.ts",
       "to": "packages/source-control-github/src/jones/pullRequestCheckObservation.ts"
     },

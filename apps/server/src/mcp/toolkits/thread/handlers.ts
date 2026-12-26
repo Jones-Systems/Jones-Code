@@ -647,6 +647,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               ...common,
               action: input.action,
               byOwnAgent,
+              ...(input.ownerSelected === true ? { ownerSelected: true } : {}),
               ...(selfSettlementCaller === undefined ? {} : { selfSettlementCaller }),
             })
             .pipe(Effect.mapError(dispatchFailure));

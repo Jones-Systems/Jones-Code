@@ -12,6 +12,7 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { usePendingTurn } from "../pendingSends/usePendingTurn";
 import { cancelSuperwhisperArm, receiveSuperwhisperArm } from "./armSuperwhisperTarget";
 import { readCaptureRecords } from "./captureRecords";
+import { clearComposerCursor, migrateComposerCursor } from "./composerCursor";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
 import { trackTyping } from "./finishQuestionFill";
 import { startQuestionCaptureLeader } from "./questionCaptureRelay";
@@ -79,10 +80,27 @@ export function SuperwhisperCoordinator() {
       if (active) handleEvent(bridge, event);
     });
     const unsubscribeDrafts = useComposerDraftStore.subscribe((next, previous) => {
-      if (
-        next.draftThreadsByThreadKey === previous.draftThreadsByThreadKey ||
-        !useComposerDraftStore.persist.hasHydrated()
-      ) {
+      if (!useComposerDraftStore.persist.hasHydrated()) return;
+      if (next.draftsByThreadKey !== previous.draftsByThreadKey) {
+        for (const [key, prevDraft] of Object.entries(previous.draftsByThreadKey)) {
+          if (!prevDraft?.prompt) continue;
+          if (next.draftsByThreadKey[key]?.prompt) continue;
+          const promoted =
+            next.promotedDraftRedirects[key] ??
+            next.promotedRetainedDrafts[key] ??
+            next.draftThreadsByThreadKey[key]?.promotedTo;
+          if (promoted) {
+            const promotedKey = `${promoted.environmentId}:${promoted.threadId}`;
+            if (next.draftsByThreadKey[promotedKey]?.prompt) {
+              migrateComposerCursor(`draft:${key}`, promoted);
+              continue;
+            }
+          }
+          const isDraftKey = key in previous.draftThreadsByThreadKey || !key.includes(":");
+          clearComposerCursor(isDraftKey ? `draft:${key}` : `thread:${key}`);
+        }
+      }
+      if (next.draftThreadsByThreadKey === previous.draftThreadsByThreadKey) {
         return;
       }
       const { armsById, pendingByTarget } = useSuperwhisperStore.getState();
