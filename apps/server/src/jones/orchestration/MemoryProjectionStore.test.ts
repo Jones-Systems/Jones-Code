@@ -9,13 +9,20 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2AppThread,
+  OrchestrationV2ProviderThread,
   OrchestrationV2Run,
+  OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  backgroundWorkHoldsCompletion,
+  hasPendingBackgroundSubagent,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -406,5 +413,187 @@ it.effect.each(cases)(
         assert.isUndefined(
           (yield* store.legacyRecords.run(stored)).legacyPreparationFailureDecision,
         );
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(cases)(
+  "$backend: app-owned running subagent omits owning providerInstanceId while provider-native keeps it",
+  ({ layer }) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const now = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
+      const driver = ProviderDriverKind.make("codex");
+      const thread = makeThread(ThreadId.make("memory-subagent-owner-thread"), now);
+      const providerThreadId = ProviderThreadId.make("memory-subagent-owner-provider-thread");
+      const runId = RunId.make("memory-subagent-owner-run");
+      yield* store.apply({
+        id: EventId.make("memory-subagent-owner-create"),
+        type: "thread.created",
+        threadId: thread.id,
+        occurredAt: now,
+        payload: { ...thread, activeProviderThreadId: providerThreadId },
+      });
+      const providerThread: OrchestrationV2ProviderThread = {
+        id: providerThreadId,
+        driver,
+        providerInstanceId,
+        providerSessionId: null,
+        appThreadId: thread.id,
+        ownerNodeId: null,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "idle",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      yield* store.apply({
+        id: EventId.make("memory-subagent-owner-provider"),
+        type: "provider-thread.updated",
+        threadId: thread.id,
+        occurredAt: now,
+        payload: providerThread,
+      });
+      const interruptedRun: OrchestrationV2Run = {
+        id: runId,
+        threadId: thread.id,
+        ordinal: 1,
+        status: "interrupted",
+        providerInstanceId,
+        modelSelection,
+        providerThreadId,
+        userMessageId: MessageId.make("memory-subagent-owner-message"),
+        rootNodeId: NodeId.make("memory-subagent-owner-root"),
+        activeAttemptId: null,
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      yield* store.apply({
+        id: EventId.make("memory-subagent-owner-run"),
+        type: "run.created",
+        threadId: thread.id,
+        runId,
+        occurredAt: now,
+        payload: interruptedRun,
+      });
+
+      const appOwnedSubagentId = NodeId.make("node:app-owned-child");
+      const appOwnedItem: OrchestrationV2TurnItem = {
+        id: TurnItemId.make("item:app-owned-child"),
+        threadId: thread.id,
+        runId,
+        nodeId: appOwnedSubagentId,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: "App-owned child",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "subagent",
+        subagentId: appOwnedSubagentId,
+        origin: "app_owned",
+        driver,
+        providerInstanceId,
+        childThreadId: ThreadId.make("thread:app-owned-child"),
+        prompt: "Do app-owned work",
+        result: null,
+      };
+      yield* store.apply({
+        id: EventId.make("memory-subagent-owner-app-item"),
+        type: "turn-item.updated",
+        threadId: thread.id,
+        runId,
+        occurredAt: now,
+        payload: appOwnedItem,
+      });
+
+      const readAllPendingTasks = Effect.gen(function* () {
+        const fromGet = (yield* store.getThreadShell(thread.id))?.pendingBackgroundTasks ?? [];
+        const fromSnapshot =
+          (yield* store.getShellSnapshot()).threads.find((entry) => entry.id === thread.id)
+            ?.pendingBackgroundTasks ?? [];
+        assert.deepEqual(fromSnapshot, fromGet);
+        return fromGet;
+      });
+
+      const appOwnedOnly = yield* readAllPendingTasks;
+      assert.deepEqual(appOwnedOnly, [
+        {
+          taskId: appOwnedSubagentId,
+          runId,
+          description: "App-owned child",
+          nativeItemId: appOwnedItem.id,
+          kind: "subagent",
+          childThreadId: ThreadId.make("thread:app-owned-child"),
+        },
+      ]);
+      assert.isTrue(backgroundWorkHoldsCompletion(appOwnedOnly));
+      assert.isFalse(hasPendingBackgroundSubagent(appOwnedOnly, providerInstanceId));
+
+      const nativeSubagentId = NodeId.make("node:provider-native-child");
+      const nativeItem: OrchestrationV2TurnItem = {
+        id: TurnItemId.make("item:provider-native-child"),
+        threadId: thread.id,
+        runId,
+        nodeId: nativeSubagentId,
+        providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "running",
+        title: "Provider-native child",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "subagent",
+        subagentId: nativeSubagentId,
+        origin: "provider_native",
+        driver,
+        providerInstanceId,
+        childThreadId: ThreadId.make("thread:provider-native-child"),
+        prompt: "Do native work",
+        result: null,
+      };
+      yield* store.apply({
+        id: EventId.make("memory-subagent-owner-native-item"),
+        type: "turn-item.updated",
+        threadId: thread.id,
+        runId,
+        occurredAt: now,
+        payload: nativeItem,
+      });
+
+      const bothTasks = yield* readAllPendingTasks;
+      assert.deepEqual(bothTasks, [
+        {
+          taskId: appOwnedSubagentId,
+          runId,
+          description: "App-owned child",
+          nativeItemId: appOwnedItem.id,
+          kind: "subagent",
+          childThreadId: ThreadId.make("thread:app-owned-child"),
+        },
+        {
+          taskId: nativeItem.id,
+          runId,
+          description: "Provider-native child",
+          kind: "subagent",
+          providerInstanceId,
+          childThreadId: ThreadId.make("thread:provider-native-child"),
+        },
+      ]);
+      assert.isTrue(backgroundWorkHoldsCompletion(bothTasks));
+      assert.isTrue(hasPendingBackgroundSubagent(bothTasks, providerInstanceId));
     }).pipe(Effect.provide(layer)),
 );

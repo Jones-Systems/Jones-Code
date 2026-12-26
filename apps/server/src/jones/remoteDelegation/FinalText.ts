@@ -158,7 +158,7 @@ const incomplete = new OrchestratorMcpFailure({
 /**
  * Pages back until `runId`'s final item is certain. A failed run's error outranks a reply wherever
  * it sits, so without one the whole thread is read. Pages share one item to prove nothing moved
- * between them; otherwise, or from a peer that only reads forward, the result is not `complete`.
+ * between them; if positions shift, restart once from the newest page before falling back forward.
  */
 const readNewestFirst = Effect.fnUntraced(function* (
   readThread: (
@@ -171,31 +171,40 @@ const readNewestFirst = Effect.fnUntraced(function* (
   let run: OrchestratorMcpThreadRun | undefined;
   let reply: OrchestratorMcpThreadTimelineItem | undefined;
   let oldest: OrchestratorMcpThreadTimelineItem | undefined;
+  let beforePosition = Number.MAX_SAFE_INTEGER;
+  let restarts = 0;
   const forward = () => ({ complete: false, run, reply: undefined });
   while (true) {
     const read: OrchestratorMcpThreadReadResult | undefined = yield* readThread({
       threadId,
       view: failed ? "activity" : "messages",
       limit: 100,
-      runLimit: run === undefined ? 50 : 1,
       // Older pages only locate the item; its text is then read on its own.
-      maxCharsPerItem: oldest === undefined ? 20_000 : 1,
-      beforePosition: oldest === undefined ? Number.MAX_SAFE_INTEGER : oldest.position + 1,
+      ...(oldest === undefined
+        ? { runLimit: 50, maxCharsPerItem: 20_000 }
+        : { maxCharsPerItem: 1 }),
+      beforePosition,
     }).pipe(Effect.catchIf(refusesBeforePosition, () => Effect.undefined));
     if (read === undefined) return forward();
     if (read.thread.threadId !== threadId) return yield* incomplete;
     run ??= read.recentRuns.find((candidate) => candidate.runId === runId);
-    if (oldest === undefined) {
+    if (beforePosition === Number.MAX_SAFE_INTEGER) {
       // Nothing is newer than the newest page, so this peer ignored the cursor.
       if (read.hasMore) return forward();
-    } else {
+    } else if (oldest !== undefined) {
       const meeting = read.items.at(-1);
       if (
         meeting?.itemId !== oldest.itemId ||
         meeting.sourceThreadId !== oldest.sourceThreadId ||
         meeting.position !== oldest.position
-      )
-        return forward();
+      ) {
+        if (restarts >= 1) return forward();
+        restarts += 1;
+        reply = undefined;
+        oldest = undefined;
+        beforePosition = Number.MAX_SAFE_INTEGER;
+        continue;
+      }
     }
     const last = (type: OrchestratorMcpThreadTimelineItem["type"]) =>
       read.items.findLast((item) => item.type === type && item.runId === runId);
@@ -206,12 +215,16 @@ const readNewestFirst = Effect.fnUntraced(function* (
     if (read.earlierPosition === undefined || read.earlierPosition === null)
       return { complete: true, run, reply };
     const first: OrchestratorMcpThreadTimelineItem | undefined = read.items[0];
-    if (
-      first === undefined ||
-      first.position !== read.earlierPosition ||
-      (oldest !== undefined && first.position >= oldest.position)
-    )
+    if (first === undefined || first.position !== read.earlierPosition) return forward();
+    // An item too large to share a page with the next one is stepped over instead.
+    if (first.position + 1 < beforePosition) {
+      beforePosition = first.position + 1;
+      oldest = first;
+    } else if (first.position < beforePosition) {
+      beforePosition = first.position;
+      oldest = undefined;
+    } else {
       return forward();
-    oldest = first;
+    }
   }
 });

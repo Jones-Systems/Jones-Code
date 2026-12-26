@@ -12,6 +12,16 @@
       "runner": ".github/workflows/ci.yml"
     },
     {
+      "glob": ".github/scripts/publish-release.test.cjs",
+      "kind": "ci",
+      "runner": ".github/workflows/ci.yml"
+    },
+    {
+      "glob": ".github/scripts/release-version.test.cjs",
+      "kind": "ci",
+      "runner": ".github/workflows/ci.yml"
+    },
+    {
       "glob": ".github/scripts/relay-state-output.test.cjs",
       "kind": "manual",
       "reason": "It extracts a step from .github/workflows/release.yml, which Jones defers. scripts/release-smoke.ts runs it only when that workflow exists."

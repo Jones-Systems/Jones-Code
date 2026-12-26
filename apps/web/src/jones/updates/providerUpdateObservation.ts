@@ -4,7 +4,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { isProviderUpdateActive } from "@t3tools/client-runtime/jones/provider-updates";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { getProviderRestartNotice } from "@t3tools/client-runtime/provider-update";
-import { getProviderUpdateRunOutcome } from "~/components/ProviderUpdateLaunchNotification.logic";
+import { getJonesProviderUpdateRunOutcome } from "./providerRunOutcomes";
 import { providerUpdatePresentationAttempt } from "./providerUpdateController";
 import type { useJonesProviderUpdates } from "./useProviderUpdates";
 
@@ -95,7 +95,7 @@ function manualIssues(group: Group) {
   if (!attempt || attempt.phase === "running") return [];
   const runKey = ["manual", attempt.startedAt ?? attempt.generation];
   const issues = attempt.runs.flatMap((run) => {
-    const outcome = getProviderUpdateRunOutcome(run);
+    const outcome = getJonesProviderUpdateRunOutcome(run);
     const snapshot =
       run.result._tag === "Success"
         ? run.result.value.providers.find((provider) => provider.instanceId === run.instanceId)
@@ -214,7 +214,7 @@ export function createProviderUpdateObservation() {
         const manualResult = manualAttempt?.runs.find(
           (entry) => entry.instanceId === run.provider.instanceId,
         );
-        if (manualResult && getProviderUpdateRunOutcome(manualResult).status === "updated")
+        if (manualResult && getJonesProviderUpdateRunOutcome(manualResult).status === "updated")
           continue;
         batchHadIssue = true;
         retainedIssues.set(
@@ -249,7 +249,7 @@ export function createProviderUpdateObservation() {
         if (
           group.attempt.phase !== "succeeded" ||
           group.attempt.runs.some((run) => {
-            const outcome = getProviderUpdateRunOutcome(run);
+            const outcome = getJonesProviderUpdateRunOutcome(run);
             return outcome.status !== "updated" || outcome.message !== null;
           })
         ) {

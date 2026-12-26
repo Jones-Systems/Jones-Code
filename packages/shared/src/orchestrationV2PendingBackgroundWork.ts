@@ -84,9 +84,11 @@ export function hasPendingBackgroundSubagent(
   providerInstanceId: OrchestrationV2ProviderThread["providerInstanceId"] | undefined,
 ): boolean {
   return (
-    tasks?.some(
+    providerInstanceId !== undefined &&
+    (tasks?.some(
       (task) => task.kind === "subagent" && task.providerInstanceId === providerInstanceId,
-    ) ?? false
+    ) ??
+      false)
   );
 }
 
@@ -228,7 +230,7 @@ function pendingTaskFromTurnItem(
       return {
         ...named,
         kind: "subagent",
-        ...(item.owningProviderInstanceId === undefined
+        ...(item.origin === "app_owned" || item.owningProviderInstanceId === undefined
           ? {}
           : { providerInstanceId: item.owningProviderInstanceId }),
         ...(item.childThreadId == null ? {} : { childThreadId: item.childThreadId }),

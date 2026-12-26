@@ -31,24 +31,3 @@ export function threadHasWaitingGoal(records: {
   // The first read can finish before the goal releases its turn or after it has yielded.
   return goal?.status === "active" || goal?.status === "paused";
 }
-
-export function pullRequestWatchWillWake(
-  thread: Pick<
-    OrchestrationV2AppThread,
-    "archivedAt" | "deletedAt" | "settledAt" | "settledOverride" | "pullRequests"
-  >,
-): boolean {
-  return (
-    thread.archivedAt === null &&
-    thread.deletedAt === null &&
-    thread.settledAt === null &&
-    thread.settledOverride !== "settled" &&
-    (thread.pullRequests ?? []).some(
-      (link) =>
-        link.source !== "stack-dismissed" &&
-        link.snapshot?.state !== "merged" &&
-        link.watch !== undefined &&
-        watchAwaitsChecks(link.watch),
-    )
-  );
-}

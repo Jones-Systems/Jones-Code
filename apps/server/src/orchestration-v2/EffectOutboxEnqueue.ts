@@ -78,6 +78,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
     subagent: Schema.optional(Schema.Struct({ id: NodeId, nativeTaskId: Schema.String })),
+    keepDelegatedTasks: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     request: Schema.optional(Schema.Never),
@@ -132,6 +133,7 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
         Schema.Struct({
           type: Schema.Literal("replace"),
           replacementProviderSessionId: ProviderSessionId,
+          handoffProviderThread: Schema.optional(Schema.toCodecJson(OrchestrationV2ProviderThread)),
         }),
         Schema.Struct({ type: Schema.Literal("detach") }),
       ]),
@@ -293,6 +295,27 @@ export const enqueue: (
       `),
           ),
         { concurrency: 1, discard: true },
+      ).pipe(
+        // A purge runs only after the thread's earlier jobs, so the mark holds until they are done.
+        Effect.andThen(
+          Effect.forEach(
+            effects.filter((effect) => effect.request.type === "thread-content.purge"),
+            (purge) =>
+              deletionWriterFence.assertMutation({ threadIds: [purge.threadId] }).pipe(
+                Effect.andThen(sql`
+                  UPDATE orchestration_v2_effect_outbox
+                  SET deleted_thread_cleanup = 1
+                  WHERE thread_id = ${purge.threadId}
+                    AND status IN ('pending', 'running')
+                    AND effect_type IN (
+                      'scheduled-tasks.cleanup', 'terminal.cleanup', 'preview.cleanup',
+                      'attachment.cleanup', 'thread-content.purge'
+                    )
+                `),
+              ),
+            { concurrency: 1, discard: true },
+          ),
+        ),
       ),
     );
     // Do not signal here: callers enqueue inside a larger transaction,

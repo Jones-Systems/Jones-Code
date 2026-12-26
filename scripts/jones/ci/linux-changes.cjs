@@ -71,6 +71,11 @@ const UNDECLARED_READS = {
 const UNDECLARED_PATH_READS = [
   // The mobile app config test checks the universal-link files web serves.
   [/^apps\/web\/public\/\.well-known\//, ["@t3tools/mobile"]],
+  // Nitro's Wrapped story loads the generated web bundle checked into apps/mobile.
+  [
+    /^apps\/mobile\/src\/features\/wrapped\/wrappedWebBundle\.generated\.json$/,
+    ["@t3tools/mobile-nitro"],
+  ],
   // The web Vite config reads device tool versions for third-party notices.
   [/^apps\/server\/src\/device\/deviceToolVersions\.json$/, ["@t3tools/web"]],
   // Desktop native helper, retention and Electron archive tests load these

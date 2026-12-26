@@ -1358,6 +1358,7 @@
     {
       "id": "provider-order",
       "tests": [
+        "apps/web/src/jones/settings/AddProviderInstanceDialog.test.ts",
         "apps/web/src/jones/settings/providerOrder.test.ts",
         "apps/web/src/jones/settings/SortableProviderRows.browser.test.tsx",
         "packages/client-runtime/src/state/serverConfigProjection.test.ts",

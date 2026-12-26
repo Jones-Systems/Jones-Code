@@ -29,6 +29,7 @@ import * as Persistence from "../../platform/persistence.ts";
 import * as RpcSession from "../../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../../rpc/protocol.ts";
 import { makeEnvironmentShellState } from "../../state/environmentShells.ts";
+import * as EnvironmentThreads from "../../state/environmentThreads.ts";
 import * as ShellSnapshotLoader from "../../state/shellSnapshotHttp.ts";
 import { threadFamilyRowsMissingFromShell } from "../../state/threadFamilies.ts";
 import { v2ShellSnapshot, v2ThreadShell } from "../../state/orchestrationV2TestFixtures.ts";
@@ -122,9 +123,17 @@ const makePersistenceHarness = Effect.fn("test.makeShellPersistenceHarness")(fun
     retryNow: Effect.void,
   });
   const cache = shellCache(saveShell, cachedShell);
+  const threads = EnvironmentThreads.EnvironmentThreads.of({
+    changes: () => Stream.never,
+    loadEarlier: () => Effect.die("unused"),
+    reconcilePendingWork: () => Effect.void,
+    saveLatestPage: () => Effect.void,
+    forget: () => Effect.void,
+  });
   const state = yield* makeEnvironmentShellState().pipe(
     Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+    Effect.provideService(EnvironmentThreads.EnvironmentThreads, threads),
     Effect.provideService(ShellSnapshotLoader.ShellSnapshotLoader, {
       load: loadSnapshot ?? (() => Effect.succeedNone),
     }),
@@ -308,6 +317,16 @@ describe("Jones environment shell synchronization", () => {
         const shellState = yield* makeEnvironmentShellState().pipe(
           Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
           Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+          Effect.provideService(
+            EnvironmentThreads.EnvironmentThreads,
+            EnvironmentThreads.EnvironmentThreads.of({
+              changes: () => Stream.never,
+              loadEarlier: () => Effect.die("unused"),
+              reconcilePendingWork: () => Effect.void,
+              saveLatestPage: () => Effect.void,
+              forget: () => Effect.void,
+            }),
+          ),
           Effect.provideService(ShellSnapshotLoader.ShellSnapshotLoader, {
             load: () =>
               Effect.sync(() => (++loads === 1 ? Option.none() : Option.some(currentSnapshot))),
@@ -423,6 +442,16 @@ describe("Jones environment shell synchronization", () => {
       const shellState = yield* makeEnvironmentShellState().pipe(
         Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
         Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+        Effect.provideService(
+          EnvironmentThreads.EnvironmentThreads,
+          EnvironmentThreads.EnvironmentThreads.of({
+            changes: () => Stream.never,
+            loadEarlier: () => Effect.die("unused"),
+            reconcilePendingWork: () => Effect.void,
+            saveLatestPage: () => Effect.void,
+            forget: () => Effect.void,
+          }),
+        ),
         Effect.provideService(ShellSnapshotLoader.ShellSnapshotLoader, snapshotLoader),
       );
       yield* Deferred.await(firstFillStarted);
@@ -500,6 +529,16 @@ describe("Jones environment shell synchronization", () => {
       const shellState = yield* makeEnvironmentShellState().pipe(
         Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
         Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+        Effect.provideService(
+          EnvironmentThreads.EnvironmentThreads,
+          EnvironmentThreads.EnvironmentThreads.of({
+            changes: () => Stream.never,
+            loadEarlier: () => Effect.die("unused"),
+            reconcilePendingWork: () => Effect.void,
+            saveLatestPage: () => Effect.void,
+            forget: () => Effect.void,
+          }),
+        ),
         Effect.provideService(ShellSnapshotLoader.ShellSnapshotLoader, {
           load: () => Effect.succeedNone,
         }),

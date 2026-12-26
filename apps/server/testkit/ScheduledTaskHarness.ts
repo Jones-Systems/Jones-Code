@@ -212,6 +212,7 @@ export function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {
         layerGit,
         layerGitWorkflow,
         layerNode,
+        layerDatabase,
       ),
     ),
   );

@@ -145,54 +145,115 @@ const malformed = () =>
     message: "The linked environment answered in an unexpected shape.",
   });
 
-const NOTHING_SENT =
-  "The call did not run there. Retry once in a moment. If it fails again, tell the user.";
-const OUTCOME_UNKNOWN =
-  "The call was not replayed and may still have run there. Retry a read once. Reconcile a send or launch with the linked environment. If it confirms the operation did not run, retry with the same operation key. If the outcome remains unknown, tell the user.";
+/** What is known about a lost transport. `unreachable` names the peer and the addresses that stayed silent. */
+const TransportLoss = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("unreachable"),
+    label: Schema.String,
+    urls: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("unreachableDetail"),
+    detail: Schema.String,
+  }),
+  Schema.Struct({ kind: Schema.Literal("sessionNotStarted") }),
+  Schema.Struct({ kind: Schema.Literal("replyLost") }),
+  Schema.Struct({ kind: Schema.Literal("timeout") }),
+  Schema.Struct({
+    kind: Schema.Literal("gateway"),
+    status: Schema.Number,
+    toolRequestSent: Schema.Boolean,
+  }),
+]);
+type TransportLoss = typeof TransportLoss.Type;
 
-// Failures where the call never got a usable answer from the peer: offline, asleep, timed out.
-const transportFailures = new WeakSet<object>();
-const transportFailure = (
-  message: string,
-  details?: Pick<OrchestratorMcpFailure, "deliveryDisposition">,
-) => {
-  const failure = new OrchestratorMcpFailure({ code: "orchestration_error", message, ...details });
-  transportFailures.add(failure);
-  return failure;
+const NOT_RUN = "The call did not run there.";
+const MAY_HAVE_RUN = "The call was not replayed and may still have run there.";
+const RETRY_NOT_RUN = "Retry once in a moment. If it fails again, tell the user.";
+const RETRY_OUTCOME_UNKNOWN =
+  "Retry a read once. Reconcile a send or launch with the linked environment. If it confirms the operation did not run, retry with the same operation key. If the outcome remains unknown, tell the user.";
+
+/** What happened and whether the call can have run there, in words a user reads too. */
+const diagnose = (loss: TransportLoss) => {
+  switch (loss.kind) {
+    case "unreachable":
+      return `${PeerLinks.didNotAnswer(loss)} It may be offline or asleep, or its address may have changed, and the call did not run there.`;
+    case "unreachableDetail":
+      return `${loss.detail} It may be offline or asleep, or its address may have changed, and the call did not run there.`;
+    case "sessionNotStarted":
+      return `The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. ${NOT_RUN}`;
+    case "replyLost":
+      return `The connection to the linked environment dropped before its reply arrived. ${MAY_HAVE_RUN}`;
+    case "timeout":
+      return `The linked environment timed out. ${MAY_HAVE_RUN}`;
+    case "gateway":
+      return `The linked environment's address answered HTTP ${loss.status} instead of T3 Code. That is usually a tunnel or proxy reporting that T3 Code there is down, restarting, or took too long. ${loss.toolRequestSent ? MAY_HAVE_RUN : NOT_RUN}`;
+  }
 };
-/** Whether `failure` means the peer could not be reached, as opposed to the peer refusing. */
-export const isPeerTransportFailure = (failure: unknown) =>
-  typeof failure === "object" && failure !== null && transportFailures.has(failure);
+
+/** What the agent that asked should do next. A user is never shown this. */
+const advise = (loss: TransportLoss) => {
+  if (loss.kind === "unreachable" || loss.kind === "unreachableDetail") {
+    return "Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.";
+  }
+  return loss.kind === "replyLost" ||
+    loss.kind === "timeout" ||
+    (loss.kind === "gateway" && loss.toolRequestSent)
+    ? RETRY_OUTCOME_UNKNOWN
+    : RETRY_NOT_RUN;
+};
+
+/**
+ * A lost transport. Its `message` is for the agent that asked: what kind of failure it was,
+ * whether the call can have run there, and how to proceed without blindly replaying mutations.
+ * `diagnosis` is the same without the agent advice, for a user.
+ */
+export class PeerTransportFailure extends OrchestratorMcpFailure.extend<PeerTransportFailure>(
+  "PeerTransportFailure",
+)({ loss: TransportLoss, cause: Schema.optionalKey(Schema.Defect()) }) {
+  static from(loss: TransportLoss, cause?: PeerLinkError) {
+    const unreachable = loss.kind === "unreachable" || loss.kind === "unreachableDetail";
+    return new PeerTransportFailure({
+      code: "orchestration_error",
+      message: `${diagnose(loss)} ${advise(loss)}`,
+      ...(unreachable ? { deliveryDisposition: "destination_unreachable" as const } : {}),
+      loss,
+      ...(cause === undefined ? {} : { cause }),
+    });
+  }
+  get diagnosis() {
+    return diagnose(this.loss);
+  }
+}
+
+/** Whether `failure` means the peer could not be reached or answered no usable reply, as opposed to the peer refusing. */
+export const isPeerTransportFailure = Schema.is(PeerTransportFailure);
+
 /** Shared by live peer calls and the linked-environment eval fixtures. */
 export const peerTransportFailures = {
-  unreachable: (detail: string) =>
-    transportFailure(
-      `${detail} It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.`,
-      { deliveryDisposition: "destination_unreachable" },
-    ),
-  sessionNotStarted: () =>
-    transportFailure(
-      `The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. ${NOTHING_SENT}`,
-    ),
-  replyLost: () =>
-    transportFailure(
-      `The connection to the linked environment dropped before its reply arrived. ${OUTCOME_UNKNOWN}`,
-    ),
+  unreachable: (detail: string) => PeerTransportFailure.from({ kind: "unreachableDetail", detail }),
+  sessionNotStarted: () => PeerTransportFailure.from({ kind: "sessionNotStarted" }),
+  replyLost: () => PeerTransportFailure.from({ kind: "replyLost" }),
 };
 
 /** A peer link problem, as the agent that asked hears it. */
 const fromLinkError = (error: PeerLinkError) =>
-  error.reason === "unreachable"
-    ? peerTransportFailures.unreachable(error.message)
-    : new OrchestratorMcpFailure({
-        code:
-          error.reason === "unknown_link"
-            ? "invalid_request"
-            : error.reason === "expired" || error.reason === "incompatible"
-              ? "capability_denied"
-              : "orchestration_error",
-        message: error.message,
-      });
+  PeerLinks.isLinkedPeerSilent(error)
+    ? PeerTransportFailure.from(
+        { kind: "unreachable", label: error.label, urls: error.urls },
+        error,
+      )
+    : error.reason === "unreachable"
+      ? PeerTransportFailure.from({ kind: "unreachableDetail", detail: error.message }, error)
+      : new OrchestratorMcpFailure({
+          code:
+            error.reason === "unknown_link"
+              ? "invalid_request"
+              : error.reason === "expired" || error.reason === "incompatible"
+                ? "capability_denied"
+                : "orchestration_error",
+          message: error.message,
+        });
 
 const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
   code: "orchestration_error",
@@ -361,7 +422,7 @@ export const make = Effect.gen(function* () {
             Effect.fail(
               phase === "handshake"
                 ? peerTransportFailures.sessionNotStarted()
-                : transportFailure(`The linked environment timed out. ${OUTCOME_UNKNOWN}`),
+                : PeerTransportFailure.from({ kind: "timeout" }),
             ),
         }),
         Effect.flatMap((response) => {
@@ -384,9 +445,11 @@ export const make = Effect.gen(function* () {
             );
           if (response.status >= 500)
             return Effect.fail(
-              transportFailure(
-                `The linked environment's address answered HTTP ${response.status} instead of T3 Code. That is usually a tunnel or proxy reporting that T3 Code there is down, restarting, or took too long. ${phase === "tool" ? OUTCOME_UNKNOWN : NOTHING_SENT}`,
-              ),
+              PeerTransportFailure.from({
+                kind: "gateway",
+                status: response.status,
+                toolRequestSent: phase === "tool",
+              }),
             );
           return Effect.succeed(response);
         }),

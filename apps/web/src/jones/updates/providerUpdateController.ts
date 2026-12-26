@@ -6,10 +6,8 @@ import {
   canOneClickUpdateProviderCandidate,
   type ProviderUpdateCandidate,
 } from "@t3tools/client-runtime/jones/provider-updates";
-import {
-  getProviderUpdateRunOutcome,
-  type ProviderUpdateRun,
-} from "../../components/ProviderUpdateLaunchNotification.logic";
+import type { ProviderUpdateRun } from "@t3tools/client-runtime/provider-update-all";
+import { getJonesProviderUpdateRunOutcome } from "./providerRunOutcomes";
 
 export interface ProviderUpdateMachine {
   readonly environmentId: EnvironmentId;
@@ -167,7 +165,7 @@ export function createProviderUpdateController(deps: {
     };
     const finish = (runs: ReadonlyArray<ProviderUpdateRun>, timedOut = false) => {
       if (!isCurrent()) return;
-      const outcomes = runs.map((run) => getProviderUpdateRunOutcome(run));
+      const outcomes = runs.map((run) => getJonesProviderUpdateRunOutcome(run));
       const errors = outcomes.flatMap((outcome) =>
         outcome.status === "failed" || outcome.status === "unchanged" ? [outcome.line] : [],
       );

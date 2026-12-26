@@ -1,4 +1,3 @@
-import { namedClipboardTarget, writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { withMessageContext } from "../../jones/composer/messageContext";
 import {
   acknowledgeAccountRouting,
@@ -26,7 +25,10 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { pendingSends } from "../../jones/pendingSends/store";
 import { usePendingTurn } from "../../jones/pendingSends/usePendingTurn";
-import { createPendingComposerRecovery } from "../../jones/pendingSends/composerRecovery";
+import {
+  createPendingComposerRecovery,
+  notifyFailedSendKeptDraft,
+} from "../../jones/pendingSends/composerRecovery";
 import {
   isClearComposerCommand,
   isForkComposerCommand,
@@ -101,6 +103,8 @@ import {
   checkoutPullRequestUrlToLink,
   composerDraftHasUserContent,
   composerTargetKey,
+  isFollowUpDraft,
+  markFollowUpDraft,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   type DraftThreadEnvMode,
@@ -489,8 +493,31 @@ export function useComposerSend(input: ComposerSendInput) {
     respondingRequestIdsRef.current = respondingRequestIds;
   }, [pendingApprovals, respondingRequestIds]);
 
+  const notSentToastId = `chat-send-draft-not-sent:${draftId}`;
+  // Auto balance can move a draft to another machine, and so to another key, while it stays open.
+  const isStillOpen = () => currentRouteThreadKeyRef.current !== null;
   const reportDraftChangedBeforeSend = () => {
-    if (currentRouteThreadKeyRef.current !== routeThreadKey || !activeThread) return;
+    const draft = draftId && useComposerDraftStore.getState().getDraftSession(draftId);
+    // A second send can start the thread while the first one still waits.
+    if (!draft || draft.promotedTo) return;
+    if (!isStillOpen() || !activeThread) {
+      toastManager.add({
+        id: notSentToastId,
+        ...stackedThreadToast({
+          type: "warning",
+          title: m(msg("Message not sent")),
+          description: m(msg("Your new draft was kept.")),
+          timeout: 0,
+          actionProps: {
+            children: m(msg("Open draft")),
+            onClick: () => {
+              void navigate({ to: "/draft/$draftId", params: { draftId } });
+            },
+          },
+        }),
+      });
+      return;
+    }
     setThreadError(
       activeThread.id,
       m(msg("Draft changed while preparing this message. Review it and send again.")),
@@ -816,6 +843,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const sendsDraft = hasSendableContent && !sendCtx.answeringPendingUserInput;
       sendInFlightRef.current = true;
       if (capabilities.supportsAttachmentUploads) startDraftAttachmentUploads(snapshot.attachments);
+      const wasFollowUpDraft = sendsDraft && isFollowUpDraft(composerDraftTarget);
       // Cleared at send, like a regular message, so nothing in it can change or vanish mid-start.
       if (sendsDraft) {
         clearComposerDraftContent(composerDraftTarget);
@@ -866,8 +894,13 @@ export function useComposerSend(input: ComposerSendInput) {
           releaseDraftAttachments(snapshot.attachments);
         }
         // A restore clones the images first, so the sent previews can go either way.
-        if (!startedOk)
+        if (!startedOk) {
+          const hadNewDraft = composerDraftHasUserContent(
+            useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+          );
           restoreComposerDraft(composerDraftTarget, { ...snapshot, draftText: promptAtSend });
+          if (wasFollowUpDraft && !hadNewDraft) markFollowUpDraft(composerDraftTarget);
+        }
         for (const image of snapshot.images) {
           if (image.previewUrl.startsWith("blob:")) URL.revokeObjectURL(image.previewUrl);
         }
@@ -1116,9 +1149,11 @@ export function useComposerSend(input: ComposerSendInput) {
             createdAt: new Date().toISOString(),
           },
           clearDraft: () => {
+            const wasFollowUpDraft = isFollowUpDraft(composerDraftTarget);
             clearComposerDraftContent(composerDraftTarget);
             // The reply waits in the bar for the next message.
             if (replyTo) useComposerDraftStore.getState().setReplyTo(composerDraftTarget, replyTo);
+            if (wasFollowUpDraft) markFollowUpDraft(composerDraftTarget);
             writeToEditor("");
           },
           onUpdate: (submission) => {
@@ -1888,6 +1923,7 @@ export function useComposerSend(input: ComposerSendInput) {
       : null;
     // Auto drafts stay visible until their prepared launch is durably reserved.
     if (sentDraftThreadRef && !accountRouting) markPromotedDraftThreadByRef(sentDraftThreadRef);
+    const wasFollowUpDraft = isFollowUpDraft(composerDraftTarget);
     // Until the message leaves, only this client has its text, so the saved draft stays.
     const messageSent = Promise.withResolvers<void>();
     let clearedComposer = accountRouting ? null : clearSendingComposer(messageSent.promise);
@@ -1931,6 +1967,9 @@ export function useComposerSend(input: ComposerSendInput) {
               workstreamContexts: composerWorkstreamContextsSnapshot,
               environmentContexts: composerEnvironmentContextsSnapshot,
             },
+            onRestore: () => {
+              if (wasFollowUpDraft) markFollowUpDraft(recoveryTarget());
+            },
             resetCursor: (options) => composerRef.current?.resetCursorState(options),
           }
         : null,
@@ -1959,37 +1998,22 @@ export function useComposerSend(input: ComposerSendInput) {
       if (draftId && savedAutoLaunch)
         settleAutoDraftLaunch(draftId, savedAutoLaunch, creationAccepted, savedEditableAutoDraft);
       if (
+        !savedAutoLaunch &&
         !restored &&
         recoverInForeground &&
-        !isLocalDraftThread &&
-        entry.deliveryEvidence?.kind === "dispatch" &&
-        entry.deliveryEvidence.status === "rejected" &&
-        !entry.message.attachments?.length &&
-        !entry.message.context &&
-        sendSnapshot.draftText.trim().length > 0 &&
         composerDraftHasUserContent(
           useComposerDraftStore.getState().getComposerDraft(recoveryTarget()),
         )
       ) {
         pendingSends.dismiss(entry.key);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Message not sent",
-            description: "Your new draft was kept. Copy the failed message to send it again.",
-            timeout: 0,
-            data: { hideCopyButton: true },
-            actionProps: {
-              children: "Copy message",
-              onClick: () => {
-                void writeTextToClipboard(
-                  sendSnapshot.draftText,
-                  namedClipboardTarget("failed message"),
-                ).catch(() => undefined);
-              },
-            },
-          }),
-        );
+        notifyFailedSendKeptDraft({
+          environmentId,
+          threadId: threadIdForSend,
+          draftText: sendSnapshot.draftText,
+          outgoingMessageContext,
+          attachments: composerAttachmentsSnapshot,
+          m,
+        });
       }
       if (
         isLocalDraftThread &&
@@ -2462,13 +2486,15 @@ export function useComposerSend(input: ComposerSendInput) {
             useComposerDraftStore.getState().getComposerDraft(recoveryTarget()),
           )
         ) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "warning",
-              title: "Message may not have been sent",
-              description: "Your new draft was kept.",
-            }),
-          );
+          notifyFailedSendKeptDraft({
+            environmentId,
+            threadId: threadIdForSend,
+            draftText: sendSnapshot.draftText,
+            outgoingMessageContext,
+            attachments: composerAttachmentsSnapshot,
+            m,
+            uncertain: true,
+          });
         }
       } else if (!isAtomCommandInterrupted(failure)) {
         const error = squashAtomCommandFailure(failure);
@@ -2557,18 +2583,20 @@ export function useComposerSend(input: ComposerSendInput) {
     if (refresh === null) return onSend(...args);
     const { result, draftReady } = await waitBeforeSend(refresh);
     if (!draftReady) return;
-    if (result === "changed") return reportDraftChangedBeforeSend();
+    if (result === "changed" || !isStillOpen()) return reportDraftChangedBeforeSend();
     if (result) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
+    toastManager.close(notSentToastId);
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
     const { result, draftReady, sameRoute } = await waitBeforeSend(workspaceDefault);
     if (result === "moved") reportDraftChangedBeforeSend();
-    if (result === false || result === "moved" || !draftReady || !sameRoute) return;
+    if (result === false || result === "moved" || !draftReady) return;
+    if (!sameRoute) return reportDraftChangedBeforeSend();
     return sendWithEnvironmentRefreshLatest(...args);
   };
   return {

@@ -12,10 +12,10 @@ import { readEnvironmentScope, useEnvironmentsWithScope } from "~/state/session"
 import { useEnvironmentProvidersIgnoringCheckedAt, useEnvironments } from "~/state/environments";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import type { ProviderUpdateRun } from "@t3tools/client-runtime/provider-update-all";
 import {
   buildLocalEnvironmentUpdateGroups,
   environmentGroupsWithUpdates,
-  type ProviderUpdateRun,
 } from "~/components/ProviderUpdateLaunchNotification.logic";
 import {
   createProviderUpdateController,

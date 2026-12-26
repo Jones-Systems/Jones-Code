@@ -55,6 +55,7 @@ const UsageBucket = Schema.Struct({
 
 const UsageGroup = Schema.Struct({
   name: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.Unknown),
   buckets: Schema.optional(Schema.Array(Schema.Unknown)),
 });
 
@@ -95,12 +96,36 @@ function antigravityUsageOutputToLimits(
       message: FAILED_MESSAGE,
     });
   }
+  const rawGroups = decoded.value.command.data.groups;
+  const decodedGroups = rawGroups.flatMap((rawGroup) => Option.toArray(decodeUsageGroup(rawGroup)));
+  // Managed accounts can return SUCCESS with instructions instead of quota readings.
+  // An unexplained empty result is still a failed probe, so it preserves the last good limits.
+  if (
+    decodedGroups.length === rawGroups.length &&
+    decodedGroups.every((group) => group.buckets?.length === 0) &&
+    decodedGroups.some(
+      ({ description }) =>
+        typeof description === "string" &&
+        /contact your administrator for usage details/i.test(description),
+    )
+  ) {
+    return {
+      ...makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message:
+          "Google does not report remaining quota for this account. Ask your administrator for usage details.",
+      }),
+      externalUsage: {
+        label: "Antigravity quota",
+        url: "https://docs.cloud.google.com/gemini-enterprise/client/team/admin/manage-antigravity",
+      },
+    };
+  }
   const windows: ServerProviderUsageWindow[] = [];
-  for (const rawGroup of decoded.value.command.data.groups) {
-    const group = decodeUsageGroup(rawGroup);
-    if (Option.isNone(group)) continue;
-    const name = group.value.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
-    for (const rawBucket of group.value.buckets ?? []) {
+  for (const group of decodedGroups) {
+    const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
+    for (const rawBucket of group.buckets ?? []) {
       const decodedBucket = decodeUsageBucket(rawBucket);
       if (Option.isNone(decodedBucket)) continue;
       const bucket = decodedBucket.value;

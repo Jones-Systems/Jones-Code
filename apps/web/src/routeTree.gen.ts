@@ -9,6 +9,7 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as WrappedRouteImport } from './routes/wrapped'
 import { Route as WorkQueueRouteImport } from './routes/work-queue'
 import { Route as WelcomeRouteImport } from './routes/welcome'
 import { Route as VoiceReviewRouteImport } from './routes/voice-review'
@@ -64,6 +65,11 @@ import { Route as ChatEnvironmentIdThreadIdRouteImport } from './routes/_chat.$e
 import { Route as ChatSettingsJonesCodeAppearanceRouteImport } from './routes/_chat.settings.jones-code_.appearance'
 import { Route as ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRouteImport } from './routes/_chat.linked.$viaEnvironmentId.$linkedEnvironmentId.$linkedThreadId'
 
+const WrappedRoute = WrappedRouteImport.update({
+  id: '/wrapped',
+  path: '/wrapped',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const WorkQueueRoute = WorkQueueRouteImport.update({
   id: '/work-queue',
   path: '/work-queue',
@@ -357,6 +363,7 @@ export interface FileRoutesByFullPath {
   '/voice-review': typeof VoiceReviewRoute
   '/welcome': typeof WelcomeRoute
   '/work-queue': typeof WorkQueueRoute
+  '/wrapped': typeof WrappedRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
   '/pull-requests': typeof ChatPullRequestsRoute
@@ -411,6 +418,7 @@ export interface FileRoutesByTo {
   '/voice-review': typeof VoiceReviewRoute
   '/welcome': typeof WelcomeRoute
   '/work-queue': typeof WorkQueueRoute
+  '/wrapped': typeof WrappedRoute
   '/issues': typeof ChatIssuesRoute
   '/new': typeof ChatNewRoute
   '/pull-requests': typeof ChatPullRequestsRoute
@@ -468,6 +476,7 @@ export interface FileRoutesById {
   '/voice-review': typeof VoiceReviewRoute
   '/welcome': typeof WelcomeRoute
   '/work-queue': typeof WorkQueueRoute
+  '/wrapped': typeof WrappedRoute
   '/_chat/issues': typeof ChatIssuesRoute
   '/_chat/new': typeof ChatNewRoute
   '/_chat/pull-requests': typeof ChatPullRequestsRoute
@@ -526,6 +535,7 @@ export interface FileRouteTypes {
     | '/voice-review'
     | '/welcome'
     | '/work-queue'
+    | '/wrapped'
     | '/issues'
     | '/new'
     | '/pull-requests'
@@ -580,6 +590,7 @@ export interface FileRouteTypes {
     | '/voice-review'
     | '/welcome'
     | '/work-queue'
+    | '/wrapped'
     | '/issues'
     | '/new'
     | '/pull-requests'
@@ -636,6 +647,7 @@ export interface FileRouteTypes {
     | '/voice-review'
     | '/welcome'
     | '/work-queue'
+    | '/wrapped'
     | '/_chat/issues'
     | '/_chat/new'
     | '/_chat/pull-requests'
@@ -693,12 +705,20 @@ export interface RootRouteChildren {
   VoiceReviewRoute: typeof VoiceReviewRoute
   WelcomeRoute: typeof WelcomeRoute
   WorkQueueRoute: typeof WorkQueueRoute
+  WrappedRoute: typeof WrappedRoute
   ProjectsProjectKeyRoute: typeof ProjectsProjectKeyRoute
   ThreadsEnvironmentIdThreadIdRoute: typeof ThreadsEnvironmentIdThreadIdRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/wrapped': {
+      id: '/wrapped'
+      path: '/wrapped'
+      fullPath: '/wrapped'
+      preLoaderRoute: typeof WrappedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/work-queue': {
       id: '/work-queue'
       path: '/work-queue'
@@ -1192,6 +1212,7 @@ const rootRouteChildren: RootRouteChildren = {
   VoiceReviewRoute: VoiceReviewRoute,
   WelcomeRoute: WelcomeRoute,
   WorkQueueRoute: WorkQueueRoute,
+  WrappedRoute: WrappedRoute,
   ProjectsProjectKeyRoute: ProjectsProjectKeyRoute,
   ThreadsEnvironmentIdThreadIdRoute: ThreadsEnvironmentIdThreadIdRoute,
 }

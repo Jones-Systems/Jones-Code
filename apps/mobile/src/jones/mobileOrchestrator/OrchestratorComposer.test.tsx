@@ -591,7 +591,12 @@ vi.mock("../../features/home/thread-swipe-actions", () => ({
     secondaryAction,
   }: ComponentProps<typeof ThreadSwipeable>) => (
     <div data-secondary-action={secondaryAction === null ? "none" : "present"}>
-      {children(() => {})}
+      {children(() => {}, {
+        accessibilityActions: [{ name: "swipePrimary", label: primaryAction.accessibilityLabel }],
+        onAccessibilityAction: ({ nativeEvent }) => {
+          if (nativeEvent.actionName === "swipePrimary") primaryAction.onPress();
+        },
+      })}
       <button aria-label={`Simulate partial left swipe: ${primaryAction.accessibilityLabel}`} />
       <button aria-label={`Simulate cancelled left swipe: ${primaryAction.accessibilityLabel}`} />
       <button

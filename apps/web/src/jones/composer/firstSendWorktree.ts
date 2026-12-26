@@ -68,3 +68,55 @@ export function resolveFirstSendWorktreePreparation(input: {
     startFromOrigin: input.startFromOrigin,
   };
 }
+
+/**
+ * Decides whether typing in a new-thread composer may prewarm a single-repo worktree checkout.
+ * Delegates to `resolveFirstSendWorktreePreparation` so verified-default, multi-repo, plain-folder
+ * and custom-layout checkouts remain governed exclusively by first-send resolution and Send never
+ * creates a second checkout with different parameters.
+ */
+export function resolveWorktreePrewarmOnEdit(input: {
+  isLocalDraftThread: boolean;
+  sendEnvMode: DraftThreadEnvMode;
+  worktreePath: string | null;
+  projectCwd: string | null | undefined;
+  projectIsGitRepo: boolean | undefined;
+  tracksGitRepositories: boolean;
+  hasCustomLayout?: boolean;
+  repositories?: ReadonlyArray<{ readonly path: string }> | undefined;
+  baseBranch: string | null | undefined;
+  startFromOrigin: boolean;
+  verifiedDefault?: boolean;
+}): { readonly refName: string; readonly startFromOrigin: boolean } | null {
+  if (
+    !input.isLocalDraftThread ||
+    !input.projectCwd ||
+    input.projectIsGitRepo !== true ||
+    input.tracksGitRepositories ||
+    input.hasCustomLayout ||
+    (input.repositories?.length ?? 0) > 0 ||
+    input.verifiedDefault
+  ) {
+    return null;
+  }
+  const preparation = resolveFirstSendWorktreePreparation({
+    isFirstMessage: true,
+    sendEnvMode: input.sendEnvMode,
+    worktreePath: input.worktreePath,
+    projectCwd: input.projectCwd,
+    projectIsGitRepo: input.projectIsGitRepo,
+    tracksGitRepositories: input.tracksGitRepositories,
+    ...(input.hasCustomLayout !== undefined ? { hasCustomLayout: input.hasCustomLayout } : {}),
+    ...(input.repositories !== undefined ? { repositories: input.repositories } : {}),
+    baseBranch: input.baseBranch,
+    startFromOrigin: input.startFromOrigin,
+    ...(input.verifiedDefault !== undefined ? { verifiedDefault: input.verifiedDefault } : {}),
+  });
+  if (!preparation || !("baseBranch" in preparation) || !preparation.baseBranch) {
+    return null;
+  }
+  return {
+    refName: preparation.baseBranch,
+    startFromOrigin: preparation.startFromOrigin === true,
+  };
+}

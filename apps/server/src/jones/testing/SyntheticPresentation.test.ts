@@ -36,6 +36,7 @@ import * as Settings from "../../serverSettings.ts";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Launcher from "../../cloud/serviceLauncherClient.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
+import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ThreadMetadata from "../orchestration/threadMetadataReads.ts";
 import * as Analytics from "../../telemetry/AnalyticsService.ts";
 import * as Secrets from "../../auth/ServerSecretStore.ts";
@@ -755,6 +756,10 @@ it.effect.each([
             }),
             Layer.mock(ProjectService.ProjectService)({
               snapshot: Effect.succeed({ projects: [], updatedAt: "2026-11-04T12:00:00Z" }),
+            }),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              relocateScratchProject: Effect.void,
             }),
             Layer.mock(ThreadMetadata.ThreadMetadataReads)({ count: Effect.succeed(5) }),
             Layer.mock(Analytics.AnalyticsService)({

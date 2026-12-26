@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "ba148309d809c967c8050bbec9b152bcfac0a32c"
+    "commit": "d36eb1d8eb6f3f857a624b91b8f48ee5363ba7e3"
   },
-  "baseline": "ba148309d809c967c8050bbec9b152bcfac0a32c",
+  "baseline": "d36eb1d8eb6f3f857a624b91b8f48ee5363ba7e3",
   "paths": {
     "scripts/jones/boundary/fragments/simulator-apps.json": "jones-owned",
     "apps/mobile/src/features/devices/device-stream.browser.ts": "accepted-shared",
@@ -4060,6 +4060,7 @@
     "apps/server/src/orchestration-v2/assistantStreaming.ts": "hook",
     "apps/server/src/httpCors.ts": "hook",
     "packages/shared/src/orchestrationV2PendingBackgroundWork.ts": "hook",
+    "packages/shared/src/orchestrationV2PendingBackgroundWork.test.ts": "jones-tests-in-upstream",
     "apps/server/src/persistence/DatabaseMaintenance.ts": "hook",
     "packages/ssh/package.json": "hook",
     "apps/desktop/src/app/DesktopApp.ts": "hook",
@@ -4605,7 +4606,30 @@
     "evals/globals.d.ts": "jones-owned",
     "apps/web/src/components/chat/threadSelections.ts": "accepted-shared",
     "apps/server/testkit/story/Story.ts": "accepted-shared",
-    "apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx": "jones-tests-in-upstream"
+    "apps/web/src/components/pullRequest/PullRequestGuideTab.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/mobile-nitro/src/features/wrapped/WrappedScreen.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/features/wrapped/WrappedStoryView.tsx": "accepted-shared",
+    "apps/mobile/src/features/wrapped/WrappedRouteScreen.tsx": "accepted-shared",
+    "apps/mobile/src/features/wrapped/wrappedWebBundle.generated.json": "generated",
+    "apps/web/src/components/chat/ThreadProjectPicker.tsx": "accepted-shared",
+    "apps/web/src/components/chat/queuedMessageEdit.test.ts": "jones-tests-in-upstream",
+    "apps/web/src/components/chat/queuedMessageEdit.ts": "accepted-shared",
+    "apps/web/src/components/settings/AddProviderInstanceDialog.environment.browser.test.tsx": "jones-tests-in-upstream",
+    "apps/web/src/components/t3WordmarkPath.ts": "accepted-shared",
+    "apps/web/src/components/wrapped/WrappedPage.tsx": "accepted-shared",
+    "apps/web/src/components/wrapped/scene.ts": "accepted-shared",
+    "apps/web/src/components/wrapped/slides.tsx": "accepted-shared",
+    "apps/web/src/components/wrapped/stage.tsx": "accepted-shared",
+    "apps/web/src/environments/primary/auth.ts": "accepted-shared",
+    "apps/web/src/environments/primary/httpLayer.ts": "accepted-shared",
+    "packages/client-runtime/src/composerEditor/triggerContinuation.ts": "accepted-shared",
+    "packages/client-runtime/src/state/wrapped.ts": "accepted-shared",
+    "patches/effect@4.2.2.patch": "accepted-shared",
+    "apps/web/src/components/chat/markdownUrlTransform.ts": "hook",
+    "packages/provider-copilot/package.json": "hook",
+    "packages/provider-copilot/vite.config.ts": "hook",
+    "packages/source-control-bitbucket-data-center/package.json": "hook",
+    "packages/source-control-bitbucket-data-center/vite.config.ts": "hook"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

@@ -14,7 +14,11 @@ import {
   setActivePreviewTab,
   type ThreadPreviewState,
 } from "../../previewStateStore";
-import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import {
+  selectThreadRightPanelState,
+  startPanelOpen,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readEnvironmentSupportsServerBrowser } from "../../state/entities";
 import { previewEnvironment } from "../../state/preview";
@@ -52,6 +56,7 @@ export async function showBackgroundAgentTabOr(
   threadRef: ScopedThreadRef,
   openBlank: () => void,
 ): Promise<void> {
+  const openPanel = startPanelOpen();
   let unavailable = false;
   if (readEnvironmentSupportsServerBrowser(threadRef.environmentId)) {
     // A mounted list can predate the agent's tab. Reconcile by epoch and revision, just as live sync does.
@@ -88,8 +93,11 @@ export async function showBackgroundAgentTabOr(
     });
     return;
   }
-  if (tabId === null) return openBlank();
-  useRightPanelStore.getState().openBrowser(threadRef, tabId);
+  if (tabId === null) {
+    openPanel(openBlank);
+    return;
+  }
+  openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, tabId));
   setActivePreviewTab(threadRef, tabId);
   dockFloatingPreviewInPanel(threadRef);
 }

@@ -23,6 +23,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as MutableRef from "effect/MutableRef";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
@@ -65,6 +66,7 @@ import {
   latestProviderVersionCacheKeys,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import type { ProviderSnapshotSource } from "./builtInProviderCatalog.ts";
+import { runUnlessUpdating } from "./providerMaintenanceCommandCoordinator.ts";
 
 export type ProviderMaintenanceActionKind = "update";
 
@@ -360,6 +362,9 @@ const mergeProviderModels = (
   }
 
   const previousBySlug = new Map(previousModels.map((model) => [model.slug, model] as const));
+  // Copilot loads models and their options together, so a ready model without options has none.
+  const optionsAreComplete =
+    provider.driver === ProviderDriverKind.make("githubCopilot") && provider.status === "ready";
   const preserveDefault =
     nextModels.length > 0 && !nextModels.some((model) => model.isDefault === true);
   const mergedModels = nextModels.map((model) => {
@@ -368,6 +373,7 @@ const mergeProviderModels = (
       return model;
     }
     const capabilities =
+      !optionsAreComplete &&
       !hasModelCapabilities(model) &&
       hasModelCapabilities(previousModel) &&
       !hasAuthoritativeEmptyModelOptions(provider, model)
@@ -686,7 +692,8 @@ export const layer = Layer.effect(
       readonly instance: ProviderInstance;
       readonly cwd: string;
     }>();
-    const maintenanceActionStatesRef = yield* Ref.make<
+    // Mutable so a provider commit can read and clear it in the same synchronous step.
+    const maintenanceActionStatesRef = MutableRef.make<
       ReadonlyMap<
         ProviderInstanceId,
         { readonly update?: ServerProviderUpdateState; readonly targetVersion?: string | undefined }
@@ -739,8 +746,9 @@ export const layer = Layer.effect(
     });
 
     const applyProviderUpdateState = (provider: ServerProvider): ServerProvider => {
-      const maintenanceActionStates = Ref.getUnsafe(maintenanceActionStatesRef);
-      const updateState = maintenanceActionStates.get(provider.instanceId)?.update;
+      const updateState = MutableRef.get(maintenanceActionStatesRef).get(
+        provider.instanceId,
+      )?.update;
       if (!updateState) {
         const { updateState: _updateState, ...providerWithoutUpdateState } = provider;
         return providerWithoutUpdateState;
@@ -750,6 +758,36 @@ export const layer = Layer.effect(
         updateState,
       };
     };
+    // Latest-version status cannot resolve a failed recommended-version install.
+    const clearResolvedUpdateState = (provider: ServerProvider) => {
+      if (provider.versionAdvisory?.status !== "current") return;
+      const previous = MutableRef.get(maintenanceActionStatesRef);
+      const action = previous.get(provider.instanceId);
+      if (
+        action?.targetVersion !== undefined ||
+        (action?.update?.status !== "unchanged" && action?.update?.status !== "failed")
+      ) {
+        return;
+      }
+      const next = new Map(previous);
+      next.delete(provider.instanceId);
+      MutableRef.set(maintenanceActionStatesRef, next);
+    };
+
+    // Orders an instance's snapshots by arrival; `checkedAt` cannot, because the clock can move back.
+    type SnapshotSource = { readonly instance: ProviderInstance; readonly seq: number };
+    let lastSnapshotSeq = 0;
+    const committedSnapshotSeqs = new WeakMap<ProviderInstance, number>();
+    const nextSnapshotSource = (instance: ProviderInstance): SnapshotSource => ({
+      instance,
+      seq: ++lastSnapshotSeq,
+    });
+    // Stamped before the read, so a snapshot streamed in meanwhile counts as newer.
+    const readInstanceSnapshot = (instance: ProviderInstance) =>
+      Effect.suspend(() => {
+        const source = nextSnapshotSource(instance);
+        return instance.snapshot.getSnapshot.pipe(Effect.map((provider) => ({ provider, source })));
+      });
 
     const upsertProviders = Effect.fn("upsertProviders")(function* (
       nextProviders: ReadonlyArray<ServerProvider>,
@@ -759,61 +797,76 @@ export const layer = Layer.effect(
         readonly persistUnchanged?: boolean;
         readonly replace?: boolean;
         readonly isCurrent?: (provider: ServerProvider) => boolean;
+        readonly source?: SnapshotSource;
       },
     ) {
       const manifest = yield* manifestService.current;
-      const [previousProviders, providers, publications] = yield* Ref.modify(
-        providersRef,
-        (previousProviders) => {
-          const mergedProviders = new Map(
-            previousProviders.map((provider) => [snapshotInstanceKey(provider), provider] as const),
-          );
-          const updatedKeys = new Set<ProviderInstanceId>();
-
-          for (const nextProvider of nextProviders) {
-            if (options?.isCurrent && !options.isCurrent(nextProvider)) continue;
-            const provider = applyProviderUpdateState(nextProvider);
-            const key = snapshotInstanceKey(provider);
-            updatedKeys.add(key);
-            mergedProviders.set(
-              key,
-              options?.replace === true
-                ? provider
-                : mergeProviderSnapshot(mergedProviders.get(key), provider),
-            );
+      const { changed, publications } = yield* Ref.modify(providersRef, (previousProviders) => {
+        const source = options?.source;
+        if (source !== undefined) {
+          if (source.seq < (committedSnapshotSeqs.get(source.instance) ?? 0)) {
+            return [
+              {
+                changed: false,
+                publications: [] as ReadonlyArray<{
+                  readonly provider: ServerProvider;
+                  readonly publication: CachePublication;
+                }>,
+              },
+              previousProviders,
+            ];
           }
+          committedSnapshotSeqs.set(source.instance, source.seq);
+        }
+        const mergedProviders = new Map(
+          previousProviders.map((provider) => [snapshotInstanceKey(provider), provider] as const),
+        );
+        const updatedKeys = new Set<ProviderInstanceId>();
 
-          const providers =
-            nextProviders.length > 0 && updatedKeys.size === 0
-              ? previousProviders
-              : orderProviderSnapshots(
-                  [...mergedProviders.values()].map((provider) =>
-                    classifyCompatibility(provider, manifest),
+        for (const nextProvider of nextProviders) {
+          if (options?.isCurrent && !options.isCurrent(nextProvider)) continue;
+          if (source !== undefined) clearResolvedUpdateState(nextProvider);
+          const provider = applyProviderUpdateState(nextProvider);
+          const key = snapshotInstanceKey(provider);
+          updatedKeys.add(key);
+          mergedProviders.set(
+            key,
+            options?.replace === true
+              ? provider
+              : mergeProviderSnapshot(mergedProviders.get(key), provider),
+          );
+        }
+
+        const providers =
+          nextProviders.length > 0 && updatedKeys.size === 0
+            ? previousProviders
+            : orderProviderSnapshots(
+                [...mergedProviders.values()].map((provider) =>
+                  classifyCompatibility(provider, manifest),
+                ),
+              );
+        const changed = haveProvidersChanged(previousProviders, providers);
+        const publications =
+          options?.persist === false || (!options?.persistUnchanged && !changed)
+            ? []
+            : providers
+                .filter((provider) => updatedKeys.has(snapshotInstanceKey(provider)))
+                .map((provider) => ({
+                  provider,
+                  publication: claimCachePublication(
+                    provider.instanceId,
+                    () => options?.isCurrent?.(provider) ?? true,
                   ),
-                );
-          const publications =
-            options?.persist === false ||
-            (!options?.persistUnchanged && !haveProvidersChanged(previousProviders, providers))
-              ? []
-              : providers
-                  .filter((provider) => updatedKeys.has(snapshotInstanceKey(provider)))
-                  .map((provider) => ({
-                    provider,
-                    publication: claimCachePublication(
-                      provider.instanceId,
-                      () => options?.isCurrent?.(provider) ?? true,
-                    ),
-                  }));
-          return [[previousProviders, providers, publications] as const, providers];
-        },
-      );
+                }));
+        return [{ changed, publications }, providers];
+      });
 
       yield* Effect.forEach(
         publications,
         ({ provider, publication }) => persistProvider(provider, publication),
         { concurrency: "unbounded", discard: true },
       );
-      if (options?.publish !== false && haveProvidersChanged(previousProviders, providers)) {
+      if (options?.publish !== false && changed) {
         yield* publishCurrentProviders;
       }
 
@@ -834,29 +887,14 @@ export const layer = Layer.effect(
     const syncProvider = Effect.fn("syncProvider")(function* (
       instance: ProviderInstance,
       provider: ServerProvider,
+      source: SnapshotSource,
       options?: {
         readonly publish?: boolean;
         readonly persistUnchanged?: boolean;
       },
     ) {
       const isCurrent = () => instanceRegistry.getCatalogSource(instance.instanceId) === instance;
-      // Latest-version status cannot resolve a failed recommended-version install.
-      // A replaced source cannot clear the current owner's maintenance result.
-      if (provider.versionAdvisory?.status === "current" && isCurrent()) {
-        yield* Ref.update(maintenanceActionStatesRef, (previous) => {
-          const action = previous.get(provider.instanceId);
-          if (
-            action?.targetVersion !== undefined ||
-            (action?.update?.status !== "unchanged" && action?.update?.status !== "failed")
-          ) {
-            return previous;
-          }
-          const next = new Map(previous);
-          next.delete(provider.instanceId);
-          return next;
-        });
-      }
-      yield* upsertProviders([provider], { ...options, isCurrent });
+      yield* upsertProviders([provider], { ...options, isCurrent, source });
       yield* refreshCompatibility;
       return yield* Ref.get(providersRef);
     });
@@ -872,7 +910,7 @@ export const layer = Layer.effect(
         if (targetIds.size === 0) {
           return yield* Ref.get(providersRef);
         }
-        yield* Ref.update(maintenanceActionStatesRef, (previous) => {
+        MutableRef.update(maintenanceActionStatesRef, (previous) => {
           const next = new Map(previous);
           for (const instanceId of targetIds) {
             if (input.state === null || input.state.status === "idle") {
@@ -885,14 +923,9 @@ export const layer = Layer.effect(
         });
 
         return yield* updateProviders((providers) =>
-          providers.map((provider) => {
-            if (!targetIds.has(provider.instanceId)) return provider;
-            const updateState = Ref.getUnsafe(maintenanceActionStatesRef).get(
-              provider.instanceId,
-            )?.update;
-            const { updateState: _previousUpdateState, ...withoutUpdateState } = provider;
-            return updateState ? { ...provider, updateState } : withoutUpdateState;
-          }),
+          providers.map((provider) =>
+            targetIds.has(provider.instanceId) ? applyProviderUpdateState(provider) : provider,
+          ),
         );
       },
     );
@@ -908,16 +941,16 @@ export const layer = Layer.effect(
       const providerSource = buildSnapshotSource(instance);
       // Enrichment can publish a newer snapshot before refresh returns its pre-enrichment probe.
       const probe = yield* providerSource.refresh.pipe(
-        Effect.andThen(providerSource.getSnapshot),
+        Effect.andThen(readInstanceSnapshot(instance)),
         Effect.exit,
       );
       // Settings can replace or remove the instance mid-probe; its late result or failure is stale.
       if (!(yield* isCurrentInstance(instance))) {
         return yield* Ref.get(providersRef);
       }
-      const nextProvider = yield* probe;
-      return yield* correlateSnapshotWithSource(providerSource, nextProvider).pipe(
-        Effect.flatMap((provider) => syncProvider(instance, provider)),
+      const { provider, source } = yield* probe;
+      return yield* correlateSnapshotWithSource(providerSource, provider).pipe(
+        Effect.flatMap((next) => syncProvider(instance, next, source)),
       );
     });
 
@@ -1308,10 +1341,20 @@ export const layer = Layer.effect(
           // Subscribe before reading so a probe completing mid-sync is observed by at least one path.
           for (const instance of newlyAdded) {
             const source = buildSnapshotSource(instance);
-            yield* Stream.runForEach(source.streamChanges, (provider) =>
-              correlateSnapshotWithSource(source, provider).pipe(
-                Effect.flatMap((snapshot) => syncProvider(instance, snapshot)),
+            // Stamped on arrival: a slow cache write holds up the consumer, not the order.
+            const updates = yield* Scope.provide(serviceScope)(
+              source.streamChanges.pipe(
+                Stream.map((provider) => ({ provider, source: nextSnapshotSource(instance) })),
+                Stream.toQueue({ capacity: "unbounded" }),
               ),
+            );
+            yield* Stream.runForEach(Stream.fromQueue(updates), (update) =>
+              Effect.gen(function* () {
+                if (!(yield* isCurrentInstance(instance))) return;
+                yield* correlateSnapshotWithSource(source, update.provider).pipe(
+                  Effect.flatMap((snapshot) => syncProvider(instance, snapshot, update.source)),
+                );
+              }),
             ).pipe(Effect.forkIn(serviceScope, { startImmediately: true }));
             if (instance.workspaceRescans) {
               yield* Stream.runForEach(instance.workspaceRescans, (cwd) =>
@@ -1319,6 +1362,7 @@ export const layer = Layer.effect(
               ).pipe(Effect.forkIn(serviceScope, { startImmediately: true }));
             }
           }
+          if (newlyAdded.length > 0) yield* Effect.yieldNow;
           yield* updateProviders((providers) =>
             providers
               .filter(
@@ -1335,7 +1379,7 @@ export const layer = Layer.effect(
                 return machineSnapshot;
               }),
           );
-          yield* Ref.update(
+          MutableRef.update(
             maintenanceActionStatesRef,
             (previous) =>
               new Map(
@@ -1354,8 +1398,8 @@ export const layer = Layer.effect(
             const invalidation = invalidations.get(instance.instanceId);
             if (invalidation) yield* clearProviderCache(instance.instanceId, invalidation);
             if (instanceRegistry.getCatalogSource(instance.instanceId) !== instance) return;
-            const source = buildSnapshotSource(instance);
-            const provider = yield* source.getSnapshot;
+            const providerSource = buildSnapshotSource(instance);
+            const { provider, source } = yield* readInstanceSnapshot(instance);
             // Boot shows the cached status until this instance's first check publishes a result.
             if (
               awaitingBootInstances.has(instance) &&
@@ -1363,9 +1407,9 @@ export const layer = Layer.effect(
             ) {
               return yield* refreshCompatibility;
             }
-            yield* correlateSnapshotWithSource(source, provider).pipe(
+            yield* correlateSnapshotWithSource(providerSource, provider).pipe(
               Effect.flatMap((snapshot) =>
-                syncProvider(instance, snapshot, {
+                syncProvider(instance, snapshot, source, {
                   persistUnchanged: invalidation !== undefined,
                 }),
               ),
@@ -1387,8 +1431,8 @@ export const layer = Layer.effect(
           Effect.gen(function* () {
             if (instanceRegistry.getCatalogSource(instance.instanceId) !== instance) return;
             if (yield* instance.snapshot.isAwaitingFirstCheck ?? Effect.succeed(false)) return;
-            const source = buildSnapshotSource(instance);
-            const provider = yield* source.getSnapshot;
+            const providerSource = buildSnapshotSource(instance);
+            const { provider, source } = yield* readInstanceSnapshot(instance);
             const previous = (yield* Ref.get(providersRef)).find(
               (snapshot) => snapshot.instanceId === instance.instanceId,
             );
@@ -1397,8 +1441,8 @@ export const layer = Layer.effect(
               previous?.accentColor === provider.accentColor
             )
               return;
-            yield* correlateSnapshotWithSource(source, provider).pipe(
-              Effect.flatMap((snapshot) => syncProvider(instance, snapshot)),
+            yield* correlateSnapshotWithSource(providerSource, provider).pipe(
+              Effect.flatMap((snapshot) => syncProvider(instance, snapshot, source)),
             );
           }).pipe(Effect.ignoreCause({ log: true })),
         { concurrency: "unbounded", discard: true },
@@ -1711,14 +1755,23 @@ export const layer = Layer.effect(
                 ? [
                     [
                       maintenance.refreshLatestVersionSource.key,
-                      maintenance.refreshLatestVersionSource.run,
+                      maintenance.refreshLatestVersionSource,
                     ] as const,
                   ]
                 : [],
             ),
           ),
-          ([key, run]) => latestVersions.cached(key, Effect.as(run, null)),
-          { concurrency: "unbounded", discard: true },
+          ([key, { lockKey, run }]) =>
+            latestVersions.cached(
+              key,
+              runUnlessUpdating(lockKey, run).pipe(
+                // A skipped refresh must not count as done, or the next check would skip it too.
+                Effect.flatMap((ran) => (ran ? Effect.void : latestVersions.invalidate(key))),
+                Effect.as(null),
+              ),
+            ),
+          // One at a time: two Homebrews share a lock, and the second would skip its refresh.
+          { discard: true },
         );
       }
       yield* Effect.forEach(
@@ -1749,7 +1802,7 @@ export const layer = Layer.effect(
       const providerSource = buildSnapshotSource(instance);
       const result = yield* instance.snapshot
         .refreshUsage({ fresh })
-        .pipe(Effect.andThen(providerSource.getSnapshot), Effect.exit);
+        .pipe(Effect.andThen(readInstanceSnapshot(instance)), Effect.exit);
       if (!(yield* isCurrentInstance(instance))) return;
       if (Exit.isFailure(result)) {
         if (Cause.hasInterruptsOnly(result.cause)) return yield* Effect.interrupt;
@@ -1761,8 +1814,9 @@ export const layer = Layer.effect(
         );
         return;
       }
-      yield* correlateSnapshotWithSource(providerSource, result.value).pipe(
-        Effect.flatMap((provider) => syncProvider(instance, provider)),
+      const { provider, source } = result.value;
+      yield* correlateSnapshotWithSource(providerSource, provider).pipe(
+        Effect.flatMap((next) => syncProvider(instance, next, source)),
       );
     });
 

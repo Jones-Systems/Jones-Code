@@ -1,4 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { nativePlatform } from "../workspaceRetirement/Filesystem.ts";
 import { NativeObservations } from "../workspaceRetirement/NativeObservations.ts";
@@ -605,6 +606,7 @@ it.effect.each(["matching", "missing", "head-changed", "native-policy"] as const
           }).pipe(
             Effect.provide(
               Storage.layer.pipe(
+                Layer.provide(IdAllocator.layer),
                 Layer.provide(PendingSettleScripts.layer),
                 Layer.provide(f.configured),
                 Layer.provide(Layer.succeed(Git.GitVcsDriver, f.git)),

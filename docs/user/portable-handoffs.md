@@ -9,6 +9,7 @@ offer or accept responsibility for work in another thread.
 
 - Short conversations transfer intact.
 - Longer conversations prioritize the original request, recent user/assistant turns (including partial work from interrupted turns), and key activity like command outcomes.
+- Line comments, page annotations, picked elements, and terminal excerpts transfer with the message they were attached to, ahead of older tool activity. Your comments come first; the captured diffs, terminal output, HTML, and styles follow and may be shortened.
 - Your new prompt is never shortened to make history fit.
 - Codex receives historical messages directly when supported; other providers receive attributed conversation context.
 - Reasoning traces, raw tool-call state, and attachments are not copied.

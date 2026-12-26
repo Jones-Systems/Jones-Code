@@ -1,8 +1,33 @@
-import { useComposerDraftStore, type ComposerThreadDraftState } from "../../composerDraftStore";
+import {
+  collectInlineContextIds,
+  formatInlineContextReference,
+} from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ComposerContextRecord } from "@t3tools/contracts/composerContext";
+import {
+  COMPOSER_CONTEXT_CLIPBOARD_MIME,
+  encodeComposerContextFragment,
+} from "@t3tools/shared/composerContextClipboard";
+import { type M, msg } from "gt-react";
+
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
+import { readAttachmentUpload } from "../../lib/attachmentUploadQueue";
+import {
+  asKnownContextRecord,
+  copyableAttachmentContextRecord,
+} from "../../lib/composerContextRecords";
+import {
+  useComposerDraftStore,
+  type ComposerFileAttachment,
+  type ComposerImageAttachment,
+  type ComposerThreadDraftState,
+} from "../../composerDraftStore";
 import {
   clearSubmittedComposer,
   restoreFailedComposerSend,
 } from "../../components/chat/composerSendRecovery";
+import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 
 // A launch may promote its draft while the first message is still unconfirmed.
 export function createPendingComposerRecovery(
@@ -42,4 +67,110 @@ export function createPendingComposerRecovery(
       restored = undefined;
     },
   };
+}
+
+export function notifyFailedSendKeptDraft(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly draftText: string;
+  readonly outgoingMessageContext:
+    | { readonly records?: ReadonlyArray<ComposerContextRecord> }
+    | undefined;
+  readonly attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>;
+  readonly m: M;
+  readonly uncertain?: boolean;
+}) {
+  const { environmentId, threadId, draftText, outgoingMessageContext, attachments, m, uncertain } =
+    input;
+  const hasText = draftText.trim().length > 0;
+  const inlineContextIds = new Set(collectInlineContextIds(draftText));
+  const failedRecords: ComposerContextRecord[] = [];
+  const screenshotContextIds = new Set<string>();
+  for (const candidate of outgoingMessageContext?.records ?? []) {
+    const record = asKnownContextRecord(candidate);
+    if (record?.kind === "image" || record?.kind === "file") continue;
+    if (!inlineContextIds.has(candidate.contextId)) continue;
+    failedRecords.push(candidate);
+    if (record?.kind === "preview-annotation" && record.screenshotContextId) {
+      screenshotContextIds.add(record.screenshotContextId);
+    }
+  }
+  const failedFiles = new Map<string, File>();
+  const standaloneReferences: string[] = [];
+  for (const attachment of attachments) {
+    const record = copyableAttachmentContextRecord(attachment, readAttachmentUpload(attachment.id));
+    if (!record) continue;
+    failedRecords.push(record);
+    if (attachment.file) failedFiles.set(record.attachmentId, attachment.file);
+    if (!inlineContextIds.has(record.contextId) && !screenshotContextIds.has(record.contextId)) {
+      standaloneReferences.push(
+        formatInlineContextReference({
+          kind: record.kind,
+          contextId: record.contextId,
+          label: record.label,
+        }),
+      );
+    }
+  }
+  // Attachments sent beside the text get a chip, so the copy carries every one of them.
+  const failedText =
+    standaloneReferences.length === 0
+      ? draftText
+      : `${draftText}\n${standaloneReferences.join(" ")}`;
+  const failedFragment =
+    failedRecords.length === 0
+      ? null
+      : encodeComposerContextFragment({
+          version: 1,
+          source: { environmentId, threadId },
+          records: failedRecords,
+        });
+  toastManager.add(
+    stackedThreadToast({
+      type: uncertain ? "warning" : "error",
+      title: uncertain ? m(msg("Message may not have been sent")) : m(msg("Message not sent")),
+      description: hasText
+        ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
+        : m(msg("Your new draft was kept.")),
+      timeout: 0,
+      data: { hideCopyButton: true },
+      ...(hasText
+        ? {
+            actionProps: {
+              children: m(msg("Copy message")),
+              onClick: () => {
+                if (failedFragment) {
+                  rememberCopiedComposerAttachments(environmentId, failedFiles);
+                }
+                // Text alone would paste chips with no attachment behind them.
+                void writeTextToClipboard(
+                  failedText,
+                  {
+                    target: "failed message",
+                    unavailableMessage: msg(
+                      "Clipboard API is unavailable while copying failed message.",
+                    ),
+                    failureMessage: msg("Failed to copy failed message to the clipboard."),
+                  },
+                  failedFragment
+                    ? { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: failedFragment }
+                    : undefined,
+                  { requireHtml: failedFragment !== null },
+                ).catch((error: unknown) => {
+                  toastManager.add(
+                    stackedThreadToast({
+                      type: "error",
+                      title:
+                        error instanceof Error
+                          ? error.message
+                          : m(msg("Failed to copy failed message to the clipboard.")),
+                    }),
+                  );
+                });
+              },
+            },
+          }
+        : {}),
+    }),
+  );
 }

@@ -81,6 +81,7 @@ assert.equal(config.pack.sourcemap,true);
 assert.deepEqual(config.pack.plugins.map(p=>p.name),[
   "t3code:source-build-version",
   "jones-server-compute-build-identity",
+  "t3code:copilot-in-process-runtime",
   "t3code:office-engines",
 ]);
 const root=path.resolve("dist");

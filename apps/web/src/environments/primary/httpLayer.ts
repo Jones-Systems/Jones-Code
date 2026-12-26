@@ -25,7 +25,7 @@ function withPrimaryBearerToken(client: HttpClient.HttpClient): HttpClient.HttpC
   return client.pipe(
     HttpClient.mapRequestEffect((request) =>
       Effect.tryPromise({
-        try: readDesktopPrimaryBearerToken,
+        try: () => readDesktopPrimaryBearerToken(),
         catch: (cause) =>
           new HttpClientError.HttpClientError({
             reason: new HttpClientError.TransportError({ request, cause }),

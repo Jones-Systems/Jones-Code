@@ -558,9 +558,9 @@ export function createServerInputs(options) {
     // reviewed `.pipe(Effect.orDie)` only unwraps the conversion error.
     const workerPipeHash = {
       "src/vcs/worktreeRemoval.ts":
-        "4582623380efb137e034cd70e3596adaf12db3d55a01e582980cb841a0493962",
+        "1c28f028ea6878d48f16dde86fe4ce28fec56bfadbb063de38db21a61f772e1a",
       "src/provider/ProviderOrchestrationAdapterInfrastructure.ts":
-        "2b4e37a4cd7656aba5f4889a32c44188610d337faa4fc6a93a5026fec04285b6",
+        "d41fb7f53c3b05ef75368a6de2ed445e9baa1de5b3e9531c7f2010d81a03648c",
     }[posix(NodePath.relative(server, file))];
     const vettedWorkerPipe = info.hash === workerPipeHash;
     const scanApi = /^(?:readdir|opendir|glob|readDirectory)(?:Sync)?$/;
@@ -1260,7 +1260,7 @@ export function createServerInputs(options) {
       const vettedTerminalCwd =
         name === "makeAcpClientTerminals" &&
         fileName === "packages/provider-acp/src/server/adapter.ts" &&
-        info.hash === "1ea44071d72b621881be08860018102c299ddfc56e0feffdb5e016370d5ce396" &&
+        info.hash === "e6db189bd05630193d9cb5bb177cf7b51aaec1903749606f64dc83fff4e6a74f" &&
         rawFile(NodePath.join(dir, "clientTerminals.ts")).hash ===
           "00ca0f494721f441af774979def5ec3ece7f48a00d86b8c5db637bf8c975cf37";
       // The standalone pairing client builds a descriptor with automatic
@@ -1268,7 +1268,7 @@ export function createServerInputs(options) {
       const vettedPairCwd =
         name === "make" &&
         fileName === relative(NodePath.join(server, "src/cli/pair.ts")) &&
-        info.hash === "bbb53eba27c2e18bfac89b1b3d2dc775d7c85511795e7cc7e36020cd8f1fa683" &&
+        info.hash === "b37f1eebf497422bef547304aaa91eee240a658bbc707ee07d4af27bb4e642f7" &&
         rawFile(NodePath.join(server, "src/config.ts")).hash ===
           "1c003f0999a842f28db2bebef5ac173496d485614d117bff52770ba3a538c631";
       // The verified test config uses this ambient cwd as a setting and provisions its
@@ -1331,7 +1331,7 @@ export function createServerInputs(options) {
         name === "withCodexAppServerClient" &&
         imported.includes(codexProvider) &&
         rawFile(codexProvider).hash ===
-          "caf04bf3c72c7b7d5ddf5d0c80a9d91b7b84646b0ca1340de53714b5d3e4de6e";
+          "fac95231b9da8f13759433abf68ffae78922321448f6602721b99a83f59cda74";
       const checkoutArgument = (arg) =>
         vettedCodexCwd && arg.type === "ObjectExpression"
           ? arg.properties.some(

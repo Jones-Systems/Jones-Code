@@ -1,6 +1,7 @@
-import { Notice } from "../../components/ui/Notice";
+import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
+import { Notice } from "../../components/ui/Notice";
 import { RequestPager } from "../../jones/questionAnswer/RequestPager";
 import type { InputRequestPager } from "../../jones/questionAnswer/requestSelection";
 import { QuestionProgress } from "../../jones/questionAnswer/QuestionProgress";
@@ -123,7 +124,7 @@ function QuestionText(props: {
       environmentId: String(props.environmentId),
       threadId: String(props.threadId),
       path: fileRoutePathSegments(
-        resolveWorkspaceRelativeFilePath(props.workspaceRoot, path) ?? path,
+        projectPanelPath(resolveWorkspaceRelativeFilePath(props.workspaceRoot, path) ?? path),
       ),
       ...(link.line ? { line: String(link.line) } : {}),
     });

@@ -161,8 +161,19 @@ export function updateUnsavedProjectFile(
   });
 }
 
-/** Whether any file holds text that is not on disk yet. */
-export const hasUnsavedProjectFile = (): boolean => unsavedFileMounts.size > 0;
+/** Whether a file has typed text that is not on disk, going by the finished saves. */
+export const hasUnsavedProjectFile = (): boolean =>
+  [...unsavedFileMounts.keys()].some((atom) => {
+    const file = appAtomRegistry.get(atom);
+    if (file?.saved !== false) return false;
+    // An edit taken back leaves the text the file already holds.
+    const revision = fileContentRevision(file.data.contents);
+    const isFileText =
+      !file.changedOnDisk &&
+      !!file.replaces?.length &&
+      file.replaces.every((replaced) => replaced === revision);
+    return !isFileText;
+  });
 
 export function confirmProjectFileQueryData(
   environmentId: EnvironmentId,

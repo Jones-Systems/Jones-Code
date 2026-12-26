@@ -143,6 +143,7 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
     readonly has_users: number;
   }>`${hidden} SELECT (SELECT COUNT(*) FROM hidden) AS hidden_count, EXISTS (
       SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        INDEXED BY orchestration_v2_projection_turn_items_user_message_idx
       WHERE item.thread_id = ${threadId} AND item.type = 'user_message'
         AND (item.ordinal, item.turn_item_id) < (${anchor.ordinal}, ${anchor.turn_item_id})
         AND json_extract(item.payload_json, '$.inputIntent') IN ('turn_start', 'queued_turn')
@@ -302,8 +303,13 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
     const before = sql`item.thread_id = ${threadId}
       AND (item.ordinal, item.turn_item_id) < (${oldest.item.ordinal}, ${oldest.sourceItemId})
       AND item.rowid NOT IN (SELECT item_rowid FROM hidden)`;
-    const pageRuns = [
-      ...new Set(selected.flatMap((row) => (row.item.runId === null ? [] : [row.item.runId]))),
+    // Only notification turn starts depend on whether their run had an earlier input.
+    const notificationRuns = [
+      ...new Set(
+        selected.flatMap((row) =>
+          row.item.type === "notification" && row.item.runId !== null ? [row.item.runId] : [],
+        ),
+      ),
     ];
     const earlier = yield* sql<{
       readonly kind: "user_turn" | "human" | "run";
@@ -311,6 +317,7 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
     }>`${hidden}
       SELECT 'user_turn' AS kind, NULL AS run_id WHERE EXISTS (
         SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_user_message_idx
         WHERE ${before} AND item.type = 'user_message'
           AND json_extract(item.payload_json, '$.createdBy') = 'user'
           AND json_extract(item.payload_json, '$.inputIntent') IN ('turn_start', 'queued_turn')
@@ -318,15 +325,18 @@ export const readLocalHistoryPage = Effect.fn("ProjectionStore.readLocalHistoryP
       UNION ALL
       SELECT 'human', NULL WHERE EXISTS (
         SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_user_message_idx
         WHERE ${before} AND item.type = 'user_message'
           AND json_extract(item.payload_json, '$.createdBy') = 'user'
       )
       UNION ALL
       SELECT 'run', started.run_id FROM (
         SELECT DISTINCT item.run_id AS run_id
-        FROM orchestration_v2_projection_turn_items AS item
+        FROM json_each(${encodeIdList(notificationRuns)}) AS wanted
+        CROSS JOIN orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+          ON item.thread_id = ${threadId} AND item.run_id = wanted.value
         WHERE ${before} AND item.type IN ('user_message', 'notification')
-          AND item.run_id IN (SELECT value FROM json_each(${encodeIdList(pageRuns)}))
       ) AS started`;
     for (const row of earlier) {
       if (row.kind === "user_turn") prefix.hasUserTurn = true;

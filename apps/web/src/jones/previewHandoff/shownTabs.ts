@@ -8,7 +8,11 @@ import {
   usePreviewMiniPlayerStore,
 } from "../../previewMiniPlayerStore";
 import { readThreadPreviewState, setActivePreviewTab } from "../../previewStateStore";
-import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
+import {
+  openPanelInPlace,
+  selectActiveRightPanelSurface,
+  useRightPanelStore,
+} from "../../rightPanelStore";
 
 /** The chats that float one of this thread's browser tabs: its own, a side chat's host, a parent. */
 export function floatHostsOf(threadRef: ScopedThreadRef): ReadonlyArray<ScopedThreadRef> {
@@ -43,7 +47,7 @@ export function showPopupWhereOpenerIs(
     threadRef,
   );
   if (active?.kind === "preview" && active.resourceId === popup.openerTabId) {
-    useRightPanelStore.getState().openBrowser(threadRef, popup.tabId);
+    openPanelInPlace(() => useRightPanelStore.getState().openBrowser(threadRef, popup.tabId));
     setActivePreviewTab(threadRef, popup.tabId);
     shown = true;
   }

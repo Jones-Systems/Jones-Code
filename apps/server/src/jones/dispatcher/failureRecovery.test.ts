@@ -125,6 +125,7 @@ const dependencies = Layer.mergeAll(
     ManagedProjectFolders.of({
       scratchRoot: Effect.succeedNone,
       settledScratchRoot: Effect.succeedNone,
+      relocateScratchProject: Effect.void,
       ensureScratchProject: Effect.succeed({ projectId }),
       isScratchProject: () => Effect.succeed(false),
       folderForThread: () => Effect.succeedNone,
@@ -1029,6 +1030,7 @@ const layerFor = (accounts: ReadonlyArray<Account>, routed: boolean) => {
           ManagedProjectFolders.of({
             scratchRoot: Effect.succeedNone,
             settledScratchRoot: Effect.succeedNone,
+            relocateScratchProject: Effect.void,
             ensureScratchProject: Effect.succeed({ projectId }),
             isScratchProject: () => Effect.succeed(false),
             folderForThread: () => Effect.succeedNone,

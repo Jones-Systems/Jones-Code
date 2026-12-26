@@ -41,6 +41,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as McpSessionRegistry from "../../mcp/McpSessionRegistry.ts";
 import * as CommandOutputHub from "../../orchestration-v2/CommandOutputHub.ts";
+import * as AgentPullRequestEnds from "../../orchestration-v2/AgentPullRequestEnds.ts";
 import * as BackgroundCompactionService from "../../orchestration-v2/BackgroundCompactionService.ts";
 import * as ThreadViewers from "../../orchestration-v2/ThreadViewers.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -429,6 +430,7 @@ const fixture = <A, E>(
             )
           : Layer.empty;
         const dependencies = Layer.mergeAll(
+          AgentPullRequestEnds.layer,
           ProviderInstallationGate.layer,
           conversations,
           sink,

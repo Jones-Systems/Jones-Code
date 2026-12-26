@@ -10,7 +10,9 @@ import * as Schema from "effect/Schema";
 import * as PeerMcpTransport from "../jones/peerTransport/PeerMcpTransport.ts";
 import type { LinkedMessageOrigin } from "../jones/peerTransport/LinkedMessageOrigin.ts";
 export {
+  isPeerTransportFailure,
   lookupSendReceipt,
+  PeerTransportFailure,
   type SendReceiptLookupInput,
 } from "../jones/peerTransport/PeerMcpTransport.ts";
 export interface PeerCallLimits {

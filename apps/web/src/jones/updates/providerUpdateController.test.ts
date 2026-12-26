@@ -5,11 +5,12 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { collectProviderUpdateCandidates } from "@t3tools/client-runtime/jones/provider-updates";
+import type { ProviderUpdateRun } from "@t3tools/client-runtime/provider-update-all";
 import {
-  getProviderUpdateRunOutcome,
-  type ProviderUpdateRun,
-} from "~/components/ProviderUpdateLaunchNotification.logic";
-import { jonesMachineProviderFailure, jonesProviderRunOutcomes } from "./providerRunOutcomes";
+  getJonesProviderUpdateRunOutcome as getProviderUpdateRunOutcome,
+  jonesMachineProviderFailure,
+  jonesProviderRunOutcomes,
+} from "./providerRunOutcomes";
 import {
   createProviderUpdateController,
   PROVIDER_UPDATE_CLIENT_TIMEOUT_MS,

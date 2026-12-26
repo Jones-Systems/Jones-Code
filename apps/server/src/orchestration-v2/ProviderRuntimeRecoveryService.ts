@@ -27,6 +27,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  isDelegatedAppThread,
   isProviderNativeSubagentThread,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
@@ -43,6 +44,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -53,6 +55,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as OrphanedRunRecords from "../jones/orchestration/OrphanedRunRecords.ts";
 import { recoverLiveAnswerDelivery } from "../jones/orchestration/LiveAnswerRecovery.ts";
 import { OrchestratorV2 } from "./Orchestrator.ts";
+import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
   restartContinuationBlocked,
   restartContinuationRun,
@@ -87,6 +90,20 @@ export class ProviderRuntimeRecoveryError extends Schema.TaggedError<ProviderRun
 }
 
 const isProviderRuntimeRecoveryError = Schema.is(ProviderRuntimeRecoveryError);
+const isProjectionStoreError = Schema.is(ProjectionStore.ProjectionStoreV2Error);
+
+function isUnreadableThread(error: unknown): error is ProviderRuntimeRecoveryError {
+  if (
+    !isProviderRuntimeRecoveryError(error) ||
+    error.operation !== "read-projections" ||
+    !isProjectionStoreError(error.cause)
+  )
+    return false;
+  // Some reads wrap their failure in more than one projection error.
+  let cause: unknown = error.cause;
+  while (isProjectionStoreError(cause)) cause = cause.cause;
+  return !SqlError.isSqlError(cause);
+}
 
 export interface ProviderRuntimeRecoverySummary {
   readonly terminalizedRuns: number;
@@ -125,6 +142,15 @@ function nonterminalRuns(projection: ProjectionStore.ProjectionRuntimeRecoverySt
       run.status === "waiting"
     );
   });
+}
+
+/** A new worktree is left out: its message must wait for the worktree, so its setup is retried. */
+function preparesExistingWorkspace(run: OrchestrationV2ThreadProjection["runs"][number]): boolean {
+  return (
+    run.status === "preparing" &&
+    (run.workspacePreparation?.type === "root" ||
+      run.workspacePreparation?.type === "existing_worktree")
+  );
 }
 
 function isBackgroundCapableTurnItemType(type: string): boolean {
@@ -340,6 +366,75 @@ export const make = Effect.gen(function* () {
       () => Effect.succeed(false),
     ),
   );
+  const certifiedUnprepared = Effect.fn("ProviderRuntimeRecoveryService.certifiedUnprepared")(
+    function* (
+      projection: ProjectionStore.ProjectionRuntimeRecoveryState,
+      run: OrchestrationV2ThreadProjection["runs"][number],
+    ) {
+      const admission = Option.orElse(existingAdmission, () => unattendedAdmission);
+      if (
+        run.status !== "preparing" ||
+        !preparesExistingWorkspace(run) ||
+        !neverStarted(run) ||
+        run.activeAttemptId === null ||
+        Option.isNone(admission)
+      )
+        return false;
+      const attempt = projection.attempts.find(
+        (row) => row.id === run.activeAttemptId && row.runId === run.id,
+      );
+      if (
+        attempt === undefined ||
+        attempt.reason !== "initial" ||
+        attempt.attemptOrdinal !== 1 ||
+        attempt.status !== "pending" ||
+        attempt.startedAt !== null ||
+        attempt.providerTurnId !== null ||
+        projection.attempts.filter((row) => row.runId === run.id).length !== 1
+      )
+        return false;
+      const startRows = (yield* outbox.listByThreadId(run.threadId)).filter(
+        (row) =>
+          (row.request.type === "provider-turn.start" ||
+            row.request.type === "provider-turn.restart") &&
+          row.request.runId === run.id,
+      );
+      if (startRows.length > 0) return false;
+      const { restart } = admission.value;
+      yield* restart.assertThreadOpen(projection.thread.id);
+      yield* eventSink.assertRuntimeStopStartAllowed({
+        threadId: projection.thread.id,
+        runId: run.id,
+      });
+      const fresh = yield* projections.getThreadRecords(projection.thread.id, ["runs", "attempts"]);
+      const currentRun = fresh.runs.find((row) => row.id === run.id);
+      const currentAttempt = fresh.attempts.find((row) => row.id === attempt.id);
+      if (
+        currentRun?.activeAttemptId !== attempt.id ||
+        currentRun.status !== "preparing" ||
+        !preparesExistingWorkspace(currentRun) ||
+        !neverStarted(currentRun) ||
+        !modelSelectionsEqual(currentRun.modelSelection, run.modelSelection) ||
+        currentAttempt?.runId !== run.id ||
+        currentAttempt.status !== "pending" ||
+        currentAttempt.startedAt !== null ||
+        currentAttempt.providerTurnId !== null ||
+        fresh.thread.archivedAt !== null ||
+        fresh.thread.deletedAt !== null ||
+        fresh.thread.settledAt != null
+      )
+        return false;
+      yield* eventSink.assertRuntimeStopStartAllowed({
+        threadId: projection.thread.id,
+        runId: run.id,
+      });
+      return true;
+    },
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      () => Effect.succeed(false),
+    ),
+  );
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
@@ -503,7 +598,7 @@ export const make = Effect.gen(function* () {
       };
       const unstartedRuns = runs.filter(
         (run) =>
-          run.status === "starting" &&
+          (run.status === "starting" || preparesExistingWorkspace(run)) &&
           neverStarted(run) &&
           !projection.providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId) &&
           !projection.runtimeRequests.some(
@@ -549,11 +644,21 @@ export const make = Effect.gen(function* () {
       const bufferedMessageIds = new Set(
         queuedMessages.filter(isBufferedProviderNotification).map((message) => message.id),
       );
+      // The CLI and agents launch threads for the user too. A delegated task or a workflow step
+      // reports its cancelled run to whoever waits for it instead.
+      const launchedForUser =
+        !isDelegatedAppThread(projection.thread) && projection.thread.workflowRun == null;
+      const preparingMessageIds = new Set(
+        unstartedRuns.flatMap((run) => (run.status === "preparing" ? [run.userMessageId] : [])),
+      );
       const retryableMessageIds = new Set(
         queuedMessages
           .filter(
             (message) =>
-              message.createdBy === "user" &&
+              (message.createdBy === "user" ||
+                (launchedForUser &&
+                  message.createdBy === "agent" &&
+                  preparingMessageIds.has(message.id))) &&
               message.scheduledTaskId === undefined &&
               message.notification === undefined &&
               message.delegatedCompletion === undefined,
@@ -568,6 +673,16 @@ export const make = Effect.gen(function* () {
           if (owner !== null) durableRecoverySuccessors.add(run.id);
         }
       }
+      const systemMessageIds = new Set(
+        queuedMessages
+          .filter(
+            (message) =>
+              message.createdBy === "system" &&
+              message.creationSource === "server" &&
+              message.scheduledTaskId === undefined,
+          )
+          .map((message) => message.id),
+      );
       const resendsOf = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
         outbox.listByCommandId(resendCommandId(run)).pipe(
           Effect.mapError(
@@ -582,9 +697,12 @@ export const make = Effect.gen(function* () {
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of startCandidates) {
+        if (run.status === "preparing") continue;
         const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
         const durable = durableRecoverySuccessors.has(run.id);
         const userPrompt = !durable && retryableMessageIds.has(run.userMessageId);
+        const systemWorkflowPrompt =
+          !durable && !userPrompt && systemMessageIds.has(run.userMessageId);
         if (
           (durable && trigger !== "startup") ||
           (!continueAfterRestart && !durable) ||
@@ -602,6 +720,7 @@ export const make = Effect.gen(function* () {
           message.delegatedCompletion !== undefined ||
           (!durable &&
             !userPrompt &&
+            !systemWorkflowPrompt &&
             message.scheduledTaskId === undefined &&
             message.creationSource !== "mcp") ||
           restartContinuationBlocked(projection, run, now, false) ||
@@ -618,6 +737,27 @@ export const make = Effect.gen(function* () {
                 }),
             ),
           ))
+        )
+          continue;
+        // Adopt a proved unstarted workflow prompt only after durable unsent-start proof succeeds.
+        if (
+          systemWorkflowPrompt &&
+          (Option.isNone(sql) ||
+            !(yield* adoptStepTurn({
+              messageId: run.userMessageId,
+              threadId: projection.thread.id,
+              turnId: run.id,
+            }).pipe(
+              Effect.provideService(SqlClient.SqlClient, sql.value),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "reconcile",
+                    threadId: projection.thread.id,
+                    cause,
+                  }),
+              ),
+            )))
         )
           continue;
         resentRuns.push(run);
@@ -641,6 +781,7 @@ export const make = Effect.gen(function* () {
         ),
         (run) =>
           Effect.gen(function* () {
+            if (preparesExistingWorkspace(run)) return yield* certifiedUnprepared(projection, run);
             if (yield* certifiedUnsent(projection, run)) return true;
             // A resend prepared at shutdown adds a start row, which ends the original certificate.
             // The recovery certificate covers that chain, so the message stays held as it was.
@@ -684,6 +825,25 @@ export const make = Effect.gen(function* () {
             payload: { ...node, status: "pending", startedAt: null },
           });
         }
+      }
+      for (const run of retryableRuns) {
+        const workspace = run.workspacePreparation;
+        if (run.status !== "preparing" || workspace === undefined) continue;
+        const worktreePath = workspace.type === "existing_worktree" ? workspace.worktreePath : null;
+        if (projection.thread.worktreePath === worktreePath) continue;
+        // A launch into an existing empty thread binds its workspace only while preparing.
+        events.push({
+          id: yield* allocateEventId(),
+          type: "thread.metadata-updated",
+          threadId: projection.thread.id,
+          occurredAt: now,
+          payload: {
+            ...projection.thread,
+            worktreePath,
+            branch: workspace.branch ?? null,
+            updatedAt: now,
+          },
+        });
       }
       const retryableItems =
         retryableRuns.length === 0
@@ -1083,7 +1243,11 @@ export const make = Effect.gen(function* () {
           continue;
         }
         const providerInstanceId = resolveStaleBackgroundItemProviderInstanceId(item, projection);
-        recordCancelledBackgroundItem(item);
+        // The step of a held message's preparation: not agent work, and its node starts later.
+        const heldPreparation = retryableRuns.some(
+          (run) => run.id === item.runId && run.status === "preparing",
+        );
+        if (!heldPreparation) recordCancelledBackgroundItem(item);
         events.push({
           id: yield* allocateEventId(),
           type: "turn-item.updated",
@@ -1094,7 +1258,7 @@ export const make = Effect.gen(function* () {
           occurredAt: now,
           payload: cancelledItem(item, now),
         });
-        if (item.nodeId !== null && item.nodeId !== undefined) {
+        if (!heldPreparation && item.nodeId !== null && item.nodeId !== undefined) {
           const staleItemNode = projection.nodes.find(
             (candidate) =>
               candidate.id === item.nodeId && isNonterminalTurnItemStatus(candidate.status),
@@ -1409,42 +1573,56 @@ export const make = Effect.gen(function* () {
       // Read and decide on the writer so shared sessions see earlier updates in this group.
       const reconcileGroup = Effect.gen(function* () {
         for (const threadId of group) {
-          const readProjection = projections.getRuntimeRecoveryProjection(threadId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderRuntimeRecoveryError({
-                  operation: "read-projections",
-                  threadId,
-                  cause,
-                }),
+          const reconciled = yield* Effect.gen(function* () {
+            const readProjection = projections.getRuntimeRecoveryProjection(threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "read-projections",
+                    threadId,
+                    cause,
+                  }),
+              ),
+            );
+            let projection = yield* readProjection;
+            const enabled =
+              continueAfterRestart !== null &&
+              resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
+                .continueThreadsAfterServerUpdate;
+            const reconcileCurrent = () =>
+              reconcileProjection(
+                projection,
+                trigger,
+                enabled,
+                stoppedThisPass,
+                checkedCheckouts.get(threadId),
+              );
+            const needsProofSnapshot =
+              !grouped &&
+              Option.isSome(sql) &&
+              projection.runs.some((run) => run.status === "starting" && neverStarted(run));
+            // Read retained evidence and publish its replacement on the same SQL snapshot.
+            const result = yield* needsProofSnapshot
+              ? eventSink.withProviderBatch(
+                  Effect.gen(function* () {
+                    projection = yield* readProjection;
+                    return yield* reconcileCurrent();
+                  }),
+                )
+              : reconcileCurrent();
+            return { projection, result };
+          }).pipe(
+            // One undecodable row must not stop the other threads, or the server, from starting.
+            // A failing database still does. A thread's events are written after its last read.
+            Effect.catchIf(isUnreadableThread, (cause) =>
+              Effect.logWarning("Skipped an unreadable thread during runtime recovery", {
+                threadId,
+                cause,
+              }).pipe(Effect.as(undefined)),
             ),
           );
-          let projection = yield* readProjection;
-          const enabled =
-            continueAfterRestart !== null &&
-            resolveProjectSettings(continueAfterRestart, projection.thread.projectId).settings
-              .continueThreadsAfterServerUpdate;
-          const reconcileCurrent = () =>
-            reconcileProjection(
-              projection,
-              trigger,
-              enabled,
-              stoppedThisPass,
-              checkedCheckouts.get(threadId),
-            );
-          const needsProofSnapshot =
-            !grouped &&
-            Option.isSome(sql) &&
-            projection.runs.some((run) => run.status === "starting" && neverStarted(run));
-          // Read retained evidence and publish its replacement on the same SQL snapshot.
-          const result = yield* needsProofSnapshot
-            ? eventSink.withProviderBatch(
-                Effect.gen(function* () {
-                  projection = yield* readProjection;
-                  return yield* reconcileCurrent();
-                }),
-              )
-            : reconcileCurrent();
+          if (reconciled === undefined) continue;
+          const { projection, result } = reconciled;
           for (const session of projection.providerSessions) {
             if (session.status !== "stopped" && session.status !== "error") {
               stoppedThisPass.set(session.id, session);

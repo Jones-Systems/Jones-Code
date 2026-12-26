@@ -74,7 +74,7 @@ export function MarkdownTableExpansion({
       <ScrollArea
         radius="none"
         chainVerticalScroll
-        scrollFade
+        scrollFade="horizontal"
         className="w-full max-w-full"
         data-markdown-table-scroll="true"
       >

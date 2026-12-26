@@ -32,7 +32,11 @@ import {
 } from "../jones/workspaceLifecycle/ActiveEffectClaim.ts";
 import * as RuntimeStop from "../jones/runtime/RuntimeStop.ts";
 import { executeNativeProviderEffect } from "../jones/nativeCreation/NativeCreationProviderExecution.ts";
-import { CommandId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import { findProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
@@ -47,6 +51,8 @@ import * as SqlError from "effect/sql/SqlError";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -298,6 +304,31 @@ export const layerExecutor: Layer.Layer<
         });
       });
     });
+    const failUnreleasedHandoff = Effect.fn("OrchestrationEffectExecutorV2.failUnreleasedHandoff")(
+      function* (
+        threadId: ThreadId,
+        run: OrchestrationV2Run | undefined,
+        cause: unknown,
+        unreleasedProviderThread?: OrchestrationV2ProviderThread,
+      ) {
+        const attemptId = run?.activeAttemptId;
+        const rootNodeId = run?.rootNodeId;
+        if (run?.status !== "starting" || attemptId == null || rootNodeId == null) return;
+        yield* Effect.logWarning("Provider account handoff could not release the source thread", {
+          runId: run.id,
+          cause,
+        });
+        yield* providerTurnStart.failStartingRun({
+          threadId,
+          runId: run.id,
+          attemptId,
+          rootNodeId,
+          message:
+            "The previous provider did not release this conversation. Wait a moment and try again.",
+          ...(unreleasedProviderThread === undefined ? {} : { unreleasedProviderThread }),
+        });
+      },
+    );
     return OrchestrationEffectExecutorV2.of({
       recordNonRetryableFailure: restartPreparation.recordSteerFailure,
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
@@ -395,31 +426,9 @@ export const layerExecutor: Layer.Layer<
             if (handoffRunId === undefined) return detach;
             return Effect.gen(function* () {
               const run = yield* projectionStore.getRun(effect.threadId, handoffRunId);
-              if (
-                run?.status !== "starting" ||
-                run.activeAttemptId == null ||
-                run.rootNodeId == null
-              )
-                return;
-              const { activeAttemptId: attemptId, rootNodeId } = run;
+              if (run?.status !== "starting") return;
               yield* detach.pipe(
-                Effect.catch((cause) =>
-                  Effect.logWarning("Provider handoff could not release the source", {
-                    runId: handoffRunId,
-                    cause,
-                  }).pipe(
-                    Effect.andThen(
-                      providerTurnStart.failStartingRun({
-                        threadId: effect.threadId,
-                        runId: handoffRunId,
-                        attemptId,
-                        rootNodeId,
-                        message:
-                          "The previous provider did not confirm releasing this conversation.",
-                      }),
-                    ),
-                  ),
-                ),
+                Effect.catch((cause) => failUnreleasedHandoff(effect.threadId, run, cause)),
               );
             }).pipe(
               Effect.mapError(
@@ -681,6 +690,9 @@ export const layerExecutor: Layer.Layer<
                               threadId: effect.threadId,
                               providerThreadId: request.providerThreadId,
                               providerTurnId: request.providerTurnId,
+                              ...(request.keepDelegatedTasks === undefined
+                                ? {}
+                                : { keepDelegatedTasks: request.keepDelegatedTasks }),
                             }),
                     ),
                     Effect.mapError(
@@ -1047,6 +1059,10 @@ export const layerExecutor: Layer.Layer<
           }
           case "provider-turn.restart": {
             const request = effect.request;
+            const transition = request.sessionTransition;
+            const handoff =
+              transition?.type === "replace" ? transition.handoffProviderThread : undefined;
+            let unreleasedHandoffFailed = false;
             return restartPreparation
               .run({
                 effect: { ...effect, request },
@@ -1068,33 +1084,72 @@ export const layerExecutor: Layer.Layer<
                   providerThreadId: request.providerThreadId,
                   providerTurnId: request.providerTurnId,
                   interruptedAttemptId: request.interruptedAttemptId,
-                  ...(request.sessionTransition?.type === "replace"
+                  ...(transition?.type === "replace"
                     ? {
-                        replacementProviderSessionId:
-                          request.sessionTransition.replacementProviderSessionId,
+                        replacementProviderSessionId: transition.replacementProviderSessionId,
                       }
                     : {}),
                 }),
                 detach:
-                  request.sessionTransition === undefined
+                  transition === undefined
                     ? Effect.void
-                    : providerSessions.detach({
-                        providerSessionId: request.providerSessionId,
-                        threadId: effect.threadId,
-                        requireWriterRetirement: true,
-                        providerThreadId: request.providerThreadId,
-                        ...(request.sessionTransition.type === "replace"
-                          ? {
-                              replacementProviderSessionId:
-                                request.sessionTransition.replacementProviderSessionId,
-                            }
-                          : {}),
-                        detail:
-                          request.sessionTransition.type === "replace"
-                            ? "Selection change requires a provider session restart."
-                            : "Provider thread handoff replaced this session binding.",
-                      }),
-                start: startRun(effect, request.runId, willRetry),
+                    : transition.type === "replace" && handoff !== undefined
+                      ? Effect.gen(function* () {
+                          const released = yield* Effect.result(
+                            providerSessions.detach({
+                              providerSessionId: request.providerSessionId,
+                              threadId: effect.threadId,
+                              requireWriterRetirement: true,
+                              providerThreadId: request.providerThreadId,
+                              replacementProviderSessionId: transition.replacementProviderSessionId,
+                              handoffProviderThread: handoff,
+                              detail: "Selection change requires a provider session restart.",
+                            }),
+                          );
+                          if (Result.isFailure(released)) {
+                            unreleasedHandoffFailed = true;
+                            const run = yield* projectionStore.getRun(
+                              effect.threadId,
+                              request.runId,
+                            );
+                            yield* failUnreleasedHandoff(
+                              effect.threadId,
+                              run,
+                              released.failure,
+                              handoff,
+                            );
+                          }
+                        }).pipe(
+                          Effect.mapError(
+                            (cause) =>
+                              new RestartPreparation.RestartPreparationError({
+                                threadId: effect.threadId,
+                                stage: "detach",
+                                cause,
+                              }),
+                          ),
+                        )
+                      : providerSessions.detach({
+                          providerSessionId: request.providerSessionId,
+                          threadId: effect.threadId,
+                          requireWriterRetirement: true,
+                          providerThreadId: request.providerThreadId,
+                          ...(transition.type === "replace"
+                            ? {
+                                replacementProviderSessionId:
+                                  transition.replacementProviderSessionId,
+                              }
+                            : {}),
+                          detail:
+                            transition.type === "replace"
+                              ? "Selection change requires a provider session restart."
+                              : "Provider thread handoff replaced this session binding.",
+                        }),
+                start: Effect.suspend(() =>
+                  unreleasedHandoffFailed
+                    ? Effect.void
+                    : startRun(effect, request.runId, willRetry, options?.launchSlot),
+                ),
               })
               .pipe(
                 Effect.mapError(
@@ -1424,20 +1479,31 @@ export class OrchestrationEffectWorkerError extends Schema.TaggedError<Orchestra
 
 const isOrchestrationEffectWorkerError = Schema.is(OrchestrationEffectWorkerError);
 
+const SQLITE_FULL = 13;
+
 // Only the claiming worker settles its row, and a running row blocks every later effect on its
 // thread until the server restarts. onError masks interruption, so retries must restore it.
-const isLockTimeout = (error: EffectOutbox.EffectOutboxError) =>
-  SqlError.isSqlError(error.cause) && error.cause.reason._tag === "LockTimeoutError";
-const lockRetrySchedule = Schedule.spaced(Duration.millis(100));
 const isOutboxError = Schema.is(EffectOutbox.EffectOutboxError);
-const retryWhileLocked = <A, E, R>(settlement: Effect.Effect<A, E, R>) =>
-  Effect.interruptible(
-    // oxlint-disable-next-line t3code/no-unbounded-retry -- an unsettled row blocks its thread until restart, so this waits out the lock
-    Effect.retry(settlement, {
-      schedule: lockRetrySchedule,
-      while: (error) => isOutboxError(error) && isLockTimeout(error),
-    }),
-  );
+const isLocked = ({ cause }: EffectOutbox.EffectOutboxError) =>
+  SqlError.isSqlError(cause) && cause.reason._tag === "LockTimeoutError";
+const isLockedOrFull = (error: EffectOutbox.EffectOutboxError) =>
+  isLocked(error) ||
+  (SqlError.isSqlError(error.cause) &&
+    Predicate.hasProperty(error.cause.reason.cause, "errcode") &&
+    error.cause.reason.cause.errcode === SQLITE_FULL);
+const settlementRetrySchedule = Schedule.spaced(Duration.millis(100));
+const retryWhile =
+  (waitsOut: (error: EffectOutbox.EffectOutboxError) => boolean) =>
+  <A, E, R>(settlement: Effect.Effect<A, E, R>) =>
+    Effect.interruptible(
+      // oxlint-disable-next-line t3code/no-unbounded-retry -- an unsettled row blocks its thread until restart, so this waits out the lock or the full disk
+      Effect.retry(settlement, {
+        schedule: settlementRetrySchedule,
+        while: (error) => isOutboxError(error) && waitsOut(error),
+      }),
+    );
+const retryWhileLocked = retryWhile(isLocked);
+const retryWhileLockedOrFull = retryWhile(isLockedOrFull);
 
 type ClaimFilter = Omit<
   Parameters<EffectOutbox.EffectOutboxV2Shape["claimNext"]>[0],
@@ -1546,7 +1612,7 @@ export const layerWithOptions = (
                 delayMs: 0,
               }),
             ).pipe(
-              retryWhileLocked,
+              retryWhileLockedOrFull,
               Effect.flatMap((requeued) =>
                 requeued
                   ? Effect.logWarning("Requeued effect after unexpected worker failure", {
@@ -1582,7 +1648,7 @@ export const layerWithOptions = (
             }),
           true,
         ).pipe(
-          retryWhileLocked,
+          retryWhileLockedOrFull,
           Effect.flatMap((failed) =>
             failed
               ? Effect.logError("Terminalized process-bound effect after settlement failure", {

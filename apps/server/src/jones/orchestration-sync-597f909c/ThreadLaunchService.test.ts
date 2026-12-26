@@ -328,6 +328,7 @@ function makeHarness(options: HarnessOptions = {}) {
       fetchWorktreeBaseCommit:
         options.fetchWorktreeBaseCommit ??
         (() => Effect.succeed({ commitSha: "remote-main-sha", remoteRefName: "origin/main" })),
+      prepareWorktreeCheckout: () => Effect.succeed(Effect.succeed(null)),
       hasCommit: options.hasCommit ?? (() => Effect.succeed(false)),
       currentBranch: (cwd) => Effect.succeed(branches.get(cwd) ?? null),
       resolveWorktreeBaseRemote: () => Effect.succeed({ remoteName: "origin", branchName: "main" }),
