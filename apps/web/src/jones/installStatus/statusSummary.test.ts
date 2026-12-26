@@ -142,6 +142,24 @@ describe("device status summary", () => {
       }),
     ).toMatchObject({ tone: "warning", kind: "skipped", headline: "Didn't run" });
   });
+
+  it("says a host on a newer build waits, and still reports a real download failure", () => {
+    const failed = {
+      phase: "not-updated",
+      text: "Download request did not start",
+      progress: { active: false, kind: "download", phase: "failed" },
+    } as const;
+    expect(deviceStatusSummary({ ...failed, runsNewerBuild: true })).toEqual({
+      tone: "neutral",
+      headline: "Waiting",
+      detail: "Already on a newer build than this plan",
+    });
+    expect(deviceStatusSummary(failed)).toMatchObject({
+      tone: "destructive",
+      headline: "Didn't update",
+      detail: "Download request did not start",
+    });
+  });
 });
 
 describe("Laptop status summary", () => {
