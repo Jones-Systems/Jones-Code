@@ -1047,6 +1047,198 @@ describe("EventSinkV2 batching and isolation", () => {
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect(
+    "uses withAtomicBatches for decoded provider progress writes and matches guarded state",
+    () =>
+      Effect.gen(function* () {
+        const atomicBatches: Array<Set<unknown>> = [];
+        const originalPostMessage = NodeWorkerThreads.Worker.prototype.postMessage;
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            vi
+              .spyOn(NodeWorkerThreads.Worker.prototype, "postMessage")
+              .mockImplementation(function (this: NodeWorkerThreads.Worker, ...args) {
+                const [message] = args as [
+                  {
+                    readonly atomic?: boolean;
+                    readonly batch?: ReadonlyArray<{ readonly params: unknown[] }>;
+                  },
+                ];
+                if (message?.atomic === true && message.batch) {
+                  atomicBatches.push(new Set(message.batch.flatMap((stmt) => stmt.params)));
+                }
+                return originalPostMessage.apply(this, args);
+              }),
+          ),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        );
+
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "progress-decoded-" });
+        const stores = Layer.merge(EventStore.layer, ProjectionStore.layer).pipe(
+          Layer.provide(NodeCrypto.layerDigest),
+          Layer.provideMerge(SqlitePersistence.layerFromPath(path.join(dir, "statev2.sqlite"))),
+        );
+
+        yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const sql = yield* SqlClient.SqlClient;
+          const now = yield* DateTime.now;
+          const fastThreadId = ThreadId.make("decoded-fast");
+          const guardedThreadId = ThreadId.make("decoded-guarded");
+          yield* sink.write({
+            events: [
+              threadCreatedEvent("created:fast", makeThread(fastThreadId, now)),
+              threadCreatedEvent("created:guarded", makeThread(guardedThreadId, now)),
+            ],
+          });
+
+          const buildProgressEvents = (threadId: ThreadId, prefix: string) => {
+            const nodeId = NodeId.make(`${prefix}:node`);
+            const runId = RunId.make(`${prefix}:run`);
+            return {
+              node: nodeUpdatedEvent(
+                `${prefix}:ev:node`,
+                makeNode(threadId, nodeId, now, { runId, kind: "tool_call", status: "running" }),
+                now,
+              ),
+              message: messageUpdatedEvent(
+                `${prefix}:ev:message`,
+                makeMessage(threadId, MessageId.make(`${prefix}:message`), now, {
+                  runId,
+                  nodeId,
+                  role: "assistant",
+                  text: "streaming chunk",
+                  streaming: true,
+                }),
+                now,
+              ),
+              toolItem: turnItemUpdatedEvent(
+                `${prefix}:ev:tool`,
+                makeDynamicToolItem(threadId, TurnItemId.make(`${prefix}:tool`), now, {
+                  runId,
+                  nodeId,
+                  status: "running",
+                }),
+                now,
+              ),
+              providerThread: providerThreadUpdatedEvent(
+                `${prefix}:ev:provider-thread`,
+                makeProviderThread(threadId, ProviderThreadId.make(`${prefix}:pt`), now),
+                now,
+              ),
+            };
+          };
+
+          const fast = buildProgressEvents(fastThreadId, "fast");
+          const guarded = buildProgressEvents(guardedThreadId, "guarded");
+          atomicBatches.length = 0;
+
+          const [fastNodeStored] = yield* sink.write({
+            events: [fast.node],
+            decoded: true,
+            skipUnchangedProviderNodes: true,
+          });
+          const [fastMsgStored] = yield* sink.write({
+            events: [fast.message],
+            decoded: true,
+          });
+          const [fastToolStored] = yield* sink.write({
+            events: [fast.toolItem],
+            decoded: true,
+          });
+          yield* sink.write({
+            events: [fast.providerThread],
+            decoded: true,
+          });
+
+          const [guardedNodeStored] = yield* sink.write({
+            events: [guarded.node],
+            decoded: true,
+            skipUnchangedProviderNodes: true,
+            guardPendingRequestCancellations: true,
+          });
+          const [guardedMsgStored] = yield* sink.write({
+            events: [guarded.message],
+            decoded: true,
+            guardPendingRequestCancellations: true,
+          });
+          const [guardedToolStored] = yield* sink.write({
+            events: [guarded.toolItem],
+            decoded: true,
+            guardPendingRequestCancellations: true,
+          });
+
+          const sawInAtomicBatch = (eventId: EventId) =>
+            atomicBatches.some((params) => params.has(eventId));
+          assert.isTrue(sawInAtomicBatch(fast.node.id));
+          assert.isTrue(sawInAtomicBatch(fast.message.id));
+          assert.isTrue(sawInAtomicBatch(fast.toolItem.id));
+          assert.isFalse(sawInAtomicBatch(fast.providerThread.id));
+          assert.isFalse(sawInAtomicBatch(guarded.node.id));
+          assert.isFalse(sawInAtomicBatch(guarded.message.id));
+          assert.isFalse(sawInAtomicBatch(guarded.toolItem.id));
+
+          const normalize = (value: unknown, from: string, to: string): unknown =>
+            JSON.parse(JSON.stringify(value).replaceAll(from, to));
+
+          const readPayload = (sequence: number) =>
+            sql<{ readonly event_type: string; readonly payload_json: string }>`
+              SELECT event_type, payload_json
+              FROM orchestration_events
+              WHERE sequence = ${sequence}
+            `.pipe(Effect.map((rows) => rows[0]!));
+
+          for (const [a, b] of [
+            [fastNodeStored!, guardedNodeStored!],
+            [fastMsgStored!, guardedMsgStored!],
+            [fastToolStored!, guardedToolStored!],
+          ] as const) {
+            const fastRow = yield* readPayload(a.sequence);
+            const guardedRow = yield* readPayload(b.sequence);
+            assert.equal(fastRow.event_type, guardedRow.event_type);
+            assert.deepEqual(
+              normalize(JSON.parse(fastRow.payload_json), "fast", "same"),
+              normalize(JSON.parse(guardedRow.payload_json), "guarded", "same"),
+            );
+          }
+
+          const fastRecords = yield* projections.getThreadRecords(fastThreadId, [
+            "nodes",
+            "messages",
+            "turnItems",
+          ]);
+          const guardedRecords = yield* projections.getThreadRecords(guardedThreadId, [
+            "nodes",
+            "messages",
+            "turnItems",
+          ]);
+          assert.deepEqual(
+            normalize(
+              {
+                nodes: fastRecords.nodes,
+                messages: fastRecords.messages,
+                turnItems: fastRecords.turnItems,
+              },
+              "fast",
+              "same",
+            ),
+            normalize(
+              {
+                nodes: guardedRecords.nodes,
+                messages: guardedRecords.messages,
+                turnItems: guardedRecords.turnItems,
+              },
+              "guarded",
+              "same",
+            ),
+          );
+        }).pipe(Effect.provide(EventSink.layer.pipe(Layer.provideMerge(stores))));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("commits other threads' writes ahead of a thread's queued provider snapshots", () =>
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;

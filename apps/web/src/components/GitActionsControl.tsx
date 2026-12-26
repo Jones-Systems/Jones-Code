@@ -87,6 +87,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Textarea } from "~/components/ui/textarea";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
+import { requestConfirmDialog } from "~/confirmDialog";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
@@ -592,7 +593,22 @@ function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
         protocol: publishProtocol,
       });
       // A dismissed attempt must not leak its outcome into the next opening.
-      if (opening !== openingRef.current) return;
+      if (opening !== openingRef.current) {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Action failed`,
+              description:
+                thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
+                gt`An error occurred.`,
+              timeout: resolveGitActionResultToastTiming("error").timeout,
+              data: { threadRef: props.threadRef },
+            }),
+          );
+        }
+        return;
+      }
 
       if (result._tag === "Failure") {
         if (!isAtomCommandInterrupted(result)) {
@@ -1064,6 +1080,14 @@ function CheckoutGitActionsControl({
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
     useState<PendingDefaultBranchAction | null>(null);
+  const mountedRef = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a toast can outlive this control; its actions need to know whether it is still shown
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   const vcsActionState = useAtomValue(vcsActionManager.stateAtom(sourceControlScope));
   const inlineSuccessExpired = useDeadlinePassed(inlineSuccess?.expiresAtMs ?? null);
@@ -1277,6 +1301,8 @@ function CheckoutGitActionsControl({
       return false;
     const actionStatus = statusOverride ?? gitStatusForActions;
     const actionBranch = actionStatus?.refName ?? null;
+    // The server refuses when the checkout moved on from the branch the person sees here.
+    const targetBranch = expectedBranch ?? actionBranch;
     const actionIsDefaultBranch = featureBranch ? false : (actionStatus?.isDefaultRef ?? false);
     const actionCanCommit =
       action === "commit" || action === "commit_push" || action === "commit_push_pr";
@@ -1296,15 +1322,28 @@ function CheckoutGitActionsControl({
       ) {
         return false;
       }
-      setPendingDefaultBranchAction({
-        action,
-        branchName: actionBranch,
-        includesCommit,
-        ...(commitMessage ? { commitMessage } : {}),
-        ...(onConfirmed ? { onConfirmed } : {}),
-        ...(filePaths ? { filePaths } : {}),
-      });
-      return false;
+      if (mountedRef.current) {
+        setPendingDefaultBranchAction({
+          action,
+          branchName: actionBranch,
+          includesCommit,
+          ...(commitMessage ? { commitMessage } : {}),
+          ...(onConfirmed ? { onConfirmed } : {}),
+          ...(filePaths ? { filePaths } : {}),
+        });
+        return false;
+      }
+      // A result pop-up outlives this control, whose own question nobody would see any more.
+      const { title, continueLabel } = resolveDefaultBranchActionDialogCopy(
+        {
+          action,
+          branchName: actionBranch,
+          includesCommit,
+          terminology: changeRequestTerminology,
+        },
+        messages,
+      );
+      if (!(await requestConfirmDialog(`${title}\n${continueLabel}`))) return false;
     }
     onConfirmed?.();
     setInlineSuccess(null);
@@ -1321,7 +1360,7 @@ function CheckoutGitActionsControl({
       action,
       ...(commitMessage ? { commitMessage } : {}),
       ...(featureBranch ? { featureBranch } : {}),
-      ...(expectedBranch !== undefined ? { expectedBranch } : {}),
+      ...(targetBranch !== null ? { expectedBranch: targetBranch } : {}),
       ...(filePaths ? { filePaths } : {}),
       ...(owner?.threadId ? { threadId: owner.threadId } : {}),
       ...(owner?.projectId ? { projectId: owner.projectId } : {}),
@@ -1377,13 +1416,28 @@ function CheckoutGitActionsControl({
     const actionResult = result.value;
     const branchUpdate = resolveThreadBranchUpdate(actionResult);
     if (branchUpdate && branchFollower?.canFollow()) branchFollower.follow(branchUpdate.branch);
+    // The toast outlives this checkout, so its follow-ups stay with the branch this result is about.
+    const createdBranchName =
+      actionResult.branch.status === "created" ? actionResult.branch.name : undefined;
+    const resultBranch = createdBranchName ?? targetBranch;
+    const resultStatus =
+      actionStatus && createdBranchName
+        ? { ...actionStatus, refName: createdBranchName, isDefaultRef: false }
+        : actionStatus;
     showScopedGitActionResult({
       result: actionResult,
       threadRef: activeThreadRef,
       // The CTA only starts the follow-up action; that run reports its own outcome.
-      run: async (action) => {
-        await runGitActionWithToast({ action });
-      },
+      run:
+        resultBranch === null
+          ? null
+          : async (action) => {
+              await runGitActionWithToast({
+                action,
+                expectedBranch: resultBranch,
+                statusOverride: resultStatus,
+              });
+            },
       openPullRequest: openResultPullRequest,
     });
     const createdPullRequest = actionResult.pr.status === "created";

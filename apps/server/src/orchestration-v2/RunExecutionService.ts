@@ -15,7 +15,7 @@ import { routedCodexUsageFailure } from "../jones/accountRouting/codexEvidence.t
 import type { NativeProviderExecutionGuard } from "../jones/nativeCreation/NativeCreationProviderGuard.ts";
 import { findEffectClaimLost, guardClaim } from "../jones/workspaceLifecycle/ActiveEffectClaim.ts";
 import type { GoalContinuityContext } from "@t3tools/provider-core/server/jones/GoalContinuityContext";
-import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
+import { interruptedMessage, makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -2502,6 +2502,21 @@ export const layer: Layer.Layer<
           idleFlushWake = undefined;
           return wake === undefined ? Effect.void : Fiber.interrupt(wake.fiber);
         });
+        const ingestSnapshots = Effect.fnUntraced(function* (
+          snapshots: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+        ) {
+          const rootSettled = yield* Ref.get(rootRunFinalized);
+          for (const event of snapshots) {
+            // Settling the root run closed its messages; only children may still stream.
+            if (rootSettled && streamedThreadId(event) === input.run.threadId) continue;
+            // The held text's child may have been handed to another run since it arrived.
+            if (!routeProviderEvent(event, routeIdentity, yield* Ref.get(eventRouting))[0])
+              continue;
+            // A failed write fails ingestion like any provider write.
+            yield* ingestDelivered(event, event);
+            yield* trackChildLifecycle(event, true);
+          }
+        });
         // Per-tick ingestion avoids adding a span for every idle wake.
         const flushIdleSnapshots = Effect.fnUntraced(function* (wokeAt: number | "view") {
           // A tick means its timer slept until `wokeAt`, but the wall clock can still read up
@@ -2519,17 +2534,7 @@ export const layer: Layer.Layer<
               ? usage.finish()
               : usage.takeDue(now);
           if (pending) yield* flushUsage(pending);
-          const rootSettled = yield* Ref.get(rootRunFinalized);
-          for (const event of assistantStreaming.takeIdleFlushes(now)) {
-            // Settling the root run closed its messages; only children may still stream.
-            if (rootSettled && streamedThreadId(event) === input.run.threadId) continue;
-            // The held text's child may have been handed to another run since it arrived.
-            if (!routeProviderEvent(event, routeIdentity, yield* Ref.get(eventRouting))[0])
-              continue;
-            // A failed write fails ingestion like any provider write.
-            yield* ingestDelivered(event, event);
-            yield* trackChildLifecycle(event, true);
-          }
+          yield* ingestSnapshots(assistantStreaming.takeIdleFlushes(now));
           yield* scheduleIdleFlush;
         });
         const ingestEvent = Effect.fnUntraced(function* ({
@@ -2873,6 +2878,28 @@ export const layer: Layer.Layer<
                     isProviderEventStreamError(squashed.cause)
                       ? squashed.cause
                       : undefined;
+                  // Jones: a session T3 closes mid-answer reports nothing more, so the text still
+                  // held back is saved here. Child messages stay open for the closer to settle.
+                  if (streamFailure !== undefined) {
+                    yield* ingestSnapshots(
+                      assistantStreaming
+                        .takeOpen()
+                        .map((event) =>
+                          streamedThreadId(event) === input.run.threadId
+                            ? interruptedMessage(event, completedAt)
+                            : event,
+                        ),
+                    ).pipe(
+                      Effect.catchCauseIf(
+                        (textCause) => !Cause.hasInterruptsOnly(textCause),
+                        (textCause) =>
+                          Effect.logWarning(
+                            "orchestration V2 failed to save the text of an answer cut off mid-stream",
+                            { runId: input.run.id, cause: textCause },
+                          ),
+                      ),
+                    );
+                  }
                   // Detach, manual close and sign-out fail subscribers before teardown. Only
                   // the closer can confirm process exit and recheck ownership of native work.
                   const detached = streamFailure?.detachedThreadId === input.run.threadId;

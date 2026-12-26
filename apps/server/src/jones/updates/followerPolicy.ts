@@ -21,6 +21,7 @@ export interface HostWorkSnapshot {
   /** Pending provider process effects such as a turn start or an approval reply. */
   readonly processEffects: number;
   readonly activeProviderUpdates?: number;
+  readonly activeClones?: number;
   /** Provider threads reporting native background tasks (subagents, monitors, shells). */
   readonly backgroundTasks: number;
   readonly pendingRequests: ReadonlyArray<{
@@ -51,7 +52,7 @@ export function pendingRequestObligation(request: HostWorkSnapshot["pendingReque
 
 type HostWorkBlocker =
   | FleetFollowerBlocker
-  | { readonly kind: "provider-update"; readonly count: number };
+  | { readonly kind: "provider-update" | "clone"; readonly count: number };
 
 /** Blockers in a stable order; scheduled registrations and held queues never appear here. */
 export function workBlockers(
@@ -70,6 +71,7 @@ export function workBlockers(
     { kind: "background-task", count: work.backgroundTasks },
     { kind: "process-effect", count: work.processEffects },
     { kind: "provider-update", count: work.activeProviderUpdates ?? 0 },
+    { kind: "clone", count: work.activeClones ?? 0 },
     { kind: "approval", count: requests.approval },
     { kind: "tool-call", count: requests["tool-call"] },
     { kind: "unknown", count: requests.unknown },
@@ -84,6 +86,7 @@ const BLOCKER_TEXT: Record<HostWorkBlocker["kind"], string> = {
   "background-task": "provider background tasks",
   "process-effect": "provider requests in flight",
   "provider-update": "provider installations in progress",
+  clone: "repositories being cloned",
   approval: "approvals waiting in a live provider session",
   "tool-call": "tool calls in progress",
   unknown: "requests whose restart behaviour is unknown",
@@ -99,7 +102,10 @@ function wireBlockers(
 ): ReadonlyArray<FleetFollowerBlocker> {
   const counts = new Map<FleetFollowerBlocker["kind"], number>();
   for (const blocker of blockers) {
-    const kind = blocker.kind === "provider-update" ? "process-effect" : blocker.kind;
+    const kind =
+      blocker.kind === "provider-update" || blocker.kind === "clone"
+        ? "process-effect"
+        : blocker.kind;
     counts.set(kind, (counts.get(kind) ?? 0) + blocker.count);
   }
   return [...counts].map(([kind, count]) => ({ kind, count }));

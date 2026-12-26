@@ -53,6 +53,26 @@ type NitroCatalog = typeof NitroCatalog.Type;
 const CatalogJson = Schema.fromJsonString(NitroCatalog);
 const decodeCatalog = Schema.decodeEffect(CatalogJson);
 const encodeCatalog = Schema.encodeEffect(CatalogJson);
+const decodeSavedCatalog = Schema.decodeUnknownOption(CatalogJson);
+
+/** The catalog as last read from or written to the Keychain, where one was. */
+let savedCatalog: NitroCatalog | undefined;
+
+/**
+ * The computers the saved catalog lists, also before the connection runtime starts. A removal is
+ * saved there before anything the computer owned is cleared. Null when no catalog can be read,
+ * which is no proof that a computer was removed.
+ */
+export function readSavedComputers(): ReadonlySet<EnvironmentId> | null {
+  try {
+    savedCatalog ??= Option.getOrUndefined(
+      decodeSavedCatalog(t3Platform().getSecureItem(CONNECTION_CATALOG_KEY)),
+    );
+  } catch {
+    return null;
+  }
+  return savedCatalog ? new Set(savedCatalog.targets.map((target) => target.environmentId)) : null;
+}
 
 const CATALOG_ERROR_MESSAGES = {
   decode: (cause: string) => msg`Could not decode the local connection catalog: ${{ cause }}`,
@@ -89,6 +109,7 @@ const makeCatalog = Effect.gen(function* () {
         ? EMPTY_CONNECTION_CATALOG_DOCUMENT
         : yield* decodeCatalog(raw).pipe(Effect.mapError(catalogError("decode")));
     yield* Ref.set(cached, Option.some(document));
+    if (document !== EMPTY_CONNECTION_CATALOG_DOCUMENT) savedCatalog = document;
     markStartupPhase("Connection catalog decoded");
     return document;
   });
@@ -104,6 +125,7 @@ const makeCatalog = Effect.gen(function* () {
           catch: catalogError("save"),
         });
         yield* Ref.set(cached, Option.some(next));
+        savedCatalog = next;
       }),
     );
 

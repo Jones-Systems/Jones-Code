@@ -33,6 +33,12 @@ export class PeerMcpClient extends Context.Service<
       readonly arguments: Record<string, unknown>;
       readonly limits: PeerCallLimits;
       readonly questionCursor?: string | undefined;
+      /**
+       * Jones: reuse the last reply while the current link generation's live MCP session lasts
+       * (checked with or without `expectedGeneration`). Positive fast-path only: re-probe live
+       * before refusing on missing features.
+       */
+      readonly reuseForSession?: true;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
       readonly success: S;

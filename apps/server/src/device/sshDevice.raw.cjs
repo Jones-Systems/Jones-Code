@@ -475,6 +475,7 @@ const inspectPlatforms = () => {
         const child = spawn(
           process.execPath,
           [
+            ...(process.platform === "darwin" ? simulatorSessionArgs : []),
             hubEntry,
             "--port",
             String(hubPort),

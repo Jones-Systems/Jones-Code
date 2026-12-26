@@ -191,7 +191,7 @@ export interface ClaudeAgentSdkQueryOpenInput {
   /** Jones: an Auto account selection proves the running CLI's account before any turn. */
   readonly verifyAutoAccount?: (
     account: Awaited<ReturnType<ClaudeQuery["initializationResult"]>>["account"] | undefined,
-  ) => Effect.Effect<boolean>;
+  ) => Effect.Effect<boolean, ClaudeAgentSdkQueryRunnerError>;
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
 }

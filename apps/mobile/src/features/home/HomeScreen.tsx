@@ -14,7 +14,7 @@ import { useActiveNewTask } from "../../state/active-new-task";
 import { useMobileWorkstreams } from "../workstreams/useWorkstreams";
 import {
   projectMobileWorkstreamList,
-  mobileWorkstreamMoveDestination,
+  useMobileWorkstreamMove,
 } from "../workstreams/listProjection";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -540,13 +540,16 @@ export function HomeScreen(props: HomeScreenProps) {
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
   const boundDispatcherThreadKeys = useBoundDispatcherThreadKeys(props.environments);
-  const listThreads =
-    props.searchQuery.trim().length > 0 || boundDispatcherThreadKeys.size === 0
-      ? props.threads
-      : props.threads.filter(
-          (thread) =>
-            !boundDispatcherThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
-        );
+  const listThreads = useMemo(
+    () =>
+      hasSearchQuery || boundDispatcherThreadKeys.size === 0
+        ? props.threads
+        : props.threads.filter(
+            (thread) =>
+              !boundDispatcherThreadKeys.has(scopedThreadKey(thread.environmentId, thread.id)),
+          ),
+    [hasSearchQuery, boundDispatcherThreadKeys, props.threads],
+  );
   const {
     layout: threadListLayout,
     items: nativeThreadListItems,
@@ -581,17 +584,32 @@ export function HomeScreen(props: HomeScreenProps) {
     toggledGroupKeys,
     workstreamsEnabled: workstreams.enabled,
   });
-  const threadListItems = projectMobileWorkstreamList(nativeThreadListItems, {
-    enabled: workstreams.enabled,
-    groups: workstreams.groups,
-    collapsedKeys: workstreams.collapsedKeys,
-    secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
-    confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
-    routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
-    alwaysShowThreadKeys: workstreams.alwaysShowThreadKeys,
-    selectedThreadKey: selectedThreadKey,
-    searching: props.searchQuery.trim().length > 0,
-  });
+  const threadListItems = useMemo(
+    () =>
+      projectMobileWorkstreamList(nativeThreadListItems, {
+        enabled: workstreams.enabled,
+        groups: workstreams.groups,
+        collapsedKeys: workstreams.collapsedKeys,
+        secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
+        confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
+        routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
+        alwaysShowThreadKeys: workstreams.alwaysShowThreadKeys,
+        selectedThreadKey: selectedThreadKey,
+        searching: hasSearchQuery,
+      }),
+    [
+      nativeThreadListItems,
+      workstreams.enabled,
+      workstreams.groups,
+      workstreams.collapsedKeys,
+      workstreams.secondaryLabelsByKey,
+      workstreams.confirmedUnassignedKeys,
+      workstreams.routedUnseenThreadKeys,
+      workstreams.alwaysShowThreadKeys,
+      selectedThreadKey,
+      hasSearchQuery,
+    ],
+  );
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
   const { onSelectThread, onNewThreadInProject } = props;
@@ -606,15 +624,11 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     onSelectThread(thread);
   };
-  const moveWithinWorkstream = (
-    thread: EnvironmentThreadShell,
-    direction: ThreadMoveDestination,
-  ) => {
-    const target = workstreams.enabled
-      ? mobileWorkstreamMoveDestination(threadListItems, thread, direction)
-      : direction;
-    if (target !== null) handleMoveThread(thread, target);
-  };
+  const moveWithinWorkstream = useMobileWorkstreamMove(
+    workstreams.enabled,
+    threadListItems,
+    handleMoveThread,
+  );
   const visibleThreads = threadListItems.flatMap((item) =>
     item.type === "list-thread" ? [item.item.thread] : [],
   );
@@ -1022,12 +1036,15 @@ export function HomeScreen(props: HomeScreenProps) {
         {workstreams.sheet}
         <ScreenContent surface={sidebarSurface ? "drawer" : "screen"}>
           <View className="flex-1">
-            <View
-              className={cn(
-                "flex-1 items-center justify-center px-8",
-                Platform.OS !== "android" && contentBackground,
-              )}
-              style={{
+            {/* Scrolls when large text makes the notice taller than the screen. */}
+            <ScrollView
+              className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
+              contentInsetAdjustmentBehavior="never"
+              alwaysBounceVertical={false}
+              contentContainerStyle={{
+                flexGrow: 1,
+                alignItems: "center",
+                justifyContent: "center",
                 paddingBottom:
                   Platform.OS === "ios" ? iosBottomClearance : Math.max(insets.bottom, 24),
                 paddingTop: emptyTopInset,
@@ -1061,7 +1078,7 @@ export function HomeScreen(props: HomeScreenProps) {
                   </View>
                 ) : null}
               </View>
-            </View>
+            </ScrollView>
             {recentSearchesOverlay}
           </View>
         </ScreenContent>

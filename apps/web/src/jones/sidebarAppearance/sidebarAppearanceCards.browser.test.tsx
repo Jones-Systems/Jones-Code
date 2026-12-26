@@ -5,7 +5,9 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { DndContext, useSensor, useSensors } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import { RunId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { act, render } from "../../../test/render";
+import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { makeThreadFixture } from "../../test-fixtures";
 import { NonSortableThreadRow, SortableThreadRow } from "../../components/sidebar/SidebarThreadRow";
 import { SidebarPointerSensor } from "../../components/Sidebar.pointer";
@@ -20,15 +22,37 @@ import "~/index.css";
 import "./sidebarAppearance.cards.css";
 
 const device = vi.hoisted(() => ({ label: "Laptop", visible: "Laptop", override: false }));
+const devicePresentation = () => ({
+  label: device.label,
+  displayLabel: device.visible,
+  entry: { target: { label: device.label } },
+  connection: { phase: "disconnected" },
+  serverConfig: {
+    settings: {
+      environmentIcon: device.override ? "server" : null,
+      deviceDisplayName: device.visible,
+    },
+    environment: { platform: { machine: undefined } },
+  },
+});
+const devicePresentationAtom = Atom.make(devicePresentation()).pipe(Atom.keepAlive);
+const syncDevice = () => {
+  appAtomRegistry.set(devicePresentationAtom, devicePresentation());
+};
 vi.mock("../../state/environments", async (original) => ({
   ...(await original<typeof import("../../state/environments")>()),
-  useEnvironment: () => ({
-    label: device.label,
-    displayLabel: device.visible,
-    connection: { phase: "disconnected" },
-    serverConfig: { settings: { environmentIcon: device.override ? "server" : null } },
-  }),
+  useEnvironment: () => devicePresentation(),
 }));
+vi.mock("../../state/presentation", async (original) => {
+  const actual = await original<typeof import("../../state/presentation")>();
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      presentationAtom: () => devicePresentationAtom,
+    },
+  };
+});
 vi.mock("../../state/entities", async (original) => ({
   ...(await original<typeof import("../../state/entities")>()),
   useThreadShell: () => null,
@@ -106,38 +130,46 @@ function Rows({
     }),
   );
   return (
-    <SidebarAppearanceOverride value={value}>
-      <div {...scope.attributes} style={scope.variables}>
-        <header data-testid="header" style={{ height: "2rem", fontSize: "0.75rem" }}>
-          Workstream <button style={{ width: 12, height: 12 }}>…</button>
-        </header>
-        <DndContext sensors={sensors} {...(onDragStart ? { onDragStart } : {})}>
-          <SortableContext items={[props.thread.id]}>
-            <ul style={{ width: 300 }}>
-              {sortable ? (
-                <SortableThreadRow
-                  {...props}
-                  sortableId={props.thread.id}
-                  sortableDisabled={false}
-                  contextDrag={false}
-                />
-              ) : (
-                <NonSortableThreadRow {...props} />
-              )}
-            </ul>
-          </SortableContext>
-        </DndContext>
-      </div>
-      <p data-testid="chat" style={{ fontSize: "1rem" }}>
-        Chat text
-      </p>
-    </SidebarAppearanceOverride>
+    <AppAtomRegistryProvider>
+      <SidebarAppearanceOverride value={value}>
+        <div {...scope.attributes} style={scope.variables}>
+          <header data-testid="header" style={{ height: "2rem", fontSize: "0.75rem" }}>
+            Workstream <button style={{ width: 12, height: 12 }}>…</button>
+          </header>
+          <DndContext sensors={sensors} {...(onDragStart ? { onDragStart } : {})}>
+            <SortableContext items={[props.thread.id]}>
+              <ul style={{ width: 300 }}>
+                {sortable ? (
+                  <SortableThreadRow
+                    {...props}
+                    sortableId={props.thread.id}
+                    sortableDisabled={false}
+                    contextDrag={false}
+                  />
+                ) : (
+                  <NonSortableThreadRow {...props} />
+                )}
+              </ul>
+            </SortableContext>
+          </DndContext>
+        </div>
+        <p data-testid="chat" style={{ fontSize: "1rem" }}>
+          Chat text
+        </p>
+      </SidebarAppearanceOverride>
+    </AppAtomRegistryProvider>
   );
 }
 function deviceDefaults(): Disposable {
   const previous = { ...device };
   Object.assign(device, { label: "Laptop", visible: "Laptop", override: false });
-  return { [Symbol.dispose]: () => Object.assign(device, previous) };
+  syncDevice();
+  return {
+    [Symbol.dispose]: () => {
+      Object.assign(device, previous);
+      syncDevice();
+    },
+  };
 }
 
 it.each([16, 20])(
@@ -308,6 +340,7 @@ it.each(["Laptop", "VPS"])(
     using _device = deviceDefaults();
     device.label = label;
     device.visible = label;
+    syncDevice();
     const value = { ...ORIGINAL_SIDEBAR_APPEARANCE, deviceLabel: "icon" as const };
     await using screen = await render(<Rows value={value} />);
     expect(screen.container.querySelector("[data-jones-device-label]")!.textContent).toBe("");
@@ -344,6 +377,7 @@ it.each(["Laptop", "VPS"])(
       device.label = label;
       device.visible = visible;
       device.override = override;
+      syncDevice();
       await screen.rerender(<Rows value={value} props={{ ...rowProps() }} />);
       expect(screen.container.querySelector("[data-jones-device-label]")!.textContent).toBe(
         visible,

@@ -102,6 +102,9 @@ const UNANSWERED_REQUEST_CHECK_NANOS = Duration.toNanosUnsafe("1 second");
 // instead of timing out.
 const REMOTE_SILENT_SOCKET_AFTER = "2500 millis";
 const BACKOFF_RESET_AFTER_MS = 30_000;
+// Opening the app retries at once only when the delay is longer than this, so wakes
+// cannot defeat the short delays that calm a flapping socket.
+const WAKE_KEEPS_RETRY_DELAY_MS = 30_000;
 const BETTER_ROUTE_CHECK_INTERVAL_MS = 60_000;
 // Each check of a dead route can wait out the full probe timeout, so a route
 // that keeps failing is checked half as often each time, until the network
@@ -1847,7 +1850,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           switch (next._tag) {
             case "Wakeup":
               if (next.reason === "application-active" || isResume(next)) {
-                if (firstLoss) return false;
+                if (firstLoss || delayMs > WAKE_KEEPS_RETRY_DELAY_MS) return false;
                 break;
               }
               return ConnectionWakeups.resetsRetryBackoff(next.reason);
@@ -1880,6 +1883,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     let approvalWaits = 0;
     let latestFailure: ConnectionAttemptError | null = null;
     let pendingRetry = Option.none<PendingRetryTrace>();
+    let retryDueAt = 0n;
     const resetRetryLadder = () => {
       usedProbeRecovery = false;
       failureCount = 0;
@@ -1887,6 +1891,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       retryAfterWake = false;
       approvalWaits = 0;
       pendingRetry = Option.none();
+      retryDueAt = 0n;
     };
     let replacing = false;
 
@@ -2005,7 +2010,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (error.reason === "approval-pending") approvalWaits += 1;
       const awaitingApproval =
         error.reason === "approval-pending" && approvalWaits <= APPROVAL_PENDING_FAST_RETRIES;
-      if (!awaitingApproval) backoffFailures += 1;
+      // An attempt that a wake or a network change brought forward neither climbs the
+      // ladder nor pushes back the retry it replaced.
+      const failedAt = yield* Clock.monotonicTimeNanos;
+      const replacedDelayMs = Math.ceil(Number(retryDueAt - failedAt) / 1_000_000);
+      const replacedRetry = replacedDelayMs > 0;
+      if (!awaitingApproval && !replacedRetry) backoffFailures += 1;
       // Use the first jittered delay once without resetting the ladder. Even a wake during
       // every failed attempt must leave a full backoff between accelerated retries.
       retryAfterWake =
@@ -2015,7 +2025,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         backoffFailures > 1 &&
         error.httpStatus === undefined &&
         (error.reason === "network" || error.reason === "transport" || error.reason === "timeout");
-      const delayMs = awaitingApproval
+      const nextDelayMs = awaitingApproval
         ? APPROVAL_PENDING_RETRY_DELAY_MS
         : firstLoss
           ? Math.round(SESSION_LOSS_RETRY_DELAY_MS * (0.5 + (yield* Random.next) / 2))
@@ -2025,6 +2035,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
                 retryDelayMs(backoffFailures - 1, yield* Random.next),
               )
             : retryDelayMs(retryAfterWake ? 0 : backoffFailures - 1, yield* Random.next);
+      const delayMs = replacedRetry
+        ? Math.min(nextDelayMs, Math.max(replacedDelayMs, RETRY_BASE_DELAY_MS))
+        : nextDelayMs;
+      if (!replacedRetry) retryDueAt = failedAt + Duration.toNanosUnsafe(Duration.millis(delayMs));
       pendingRetry = Option.map(attemptSpan, (previousAttempt) => ({
         previousAttempt,
         failureCount,

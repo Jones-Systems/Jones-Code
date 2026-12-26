@@ -3,6 +3,7 @@ import {
   isOutageFailure,
   isSilenceFailure,
 } from "../jones/provider/silenceContinuation/policy.ts";
+import { isStopRequest } from "../jones/orchestration/WorkspaceInterrupt.ts";
 import { isWorkModeKeepWarm } from "../jones/provider/workModePrompt.ts";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -88,13 +89,11 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
       !isOrchestrationV2WorkActive(task.status)
     )
       return false;
-    return (
-      (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
-        turnItemTypes: ["run_interrupt_request"],
-        turnItemStatuses: ["completed"],
-        turnItemRunIds: [task.runId],
-      })).turnItems.length > 0
-    );
+    return (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemStatuses: ["completed"],
+      turnItemRunIds: [task.runId],
+    })).turnItems.some(isStopRequest);
   },
 );
 

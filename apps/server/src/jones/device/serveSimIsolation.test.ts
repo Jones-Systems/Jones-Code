@@ -8,7 +8,11 @@ import * as NodeUtil from "node:util";
 import * as NodeVM from "node:vm";
 import { DEVICE_HUB_VERSION } from "../../device/DeviceToolchain.ts";
 import { remoteDeviceScript } from "../../device/sshDeviceScript.ts";
-import { remoteServeSimIsolationSource, serveSimIsolation } from "./serveSimIsolation.ts";
+import {
+  remoteServeSimIsolationSource,
+  serveSimIsolation,
+  simulatorSessionArgs,
+} from "./serveSimIsolation.ts";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 
@@ -116,4 +120,137 @@ describe("serve-sim isolation", () => {
       });
     }
   });
+});
+
+// Exercise the actual child preload against the pinned session seams. No native
+// addon or simulator is involved. Each child has its own hub state directory.
+const SESSION = `
+import fs from "node:fs";
+import { join as Oq } from "node:path";
+const B$ = () => process.env.SERVE_SIM_STATE_DIR;
+const hingeFile = ($) => Oq(B$(),\`hinge-\${$.toUpperCase()}.json\`);
+class y5 { constructor(id, options) { this.size = options.maxDimension; } }
+export class Session {
+  phase = "running";
+  supportsHingeAngle = true;
+  detachedHidSockets = new Set();
+  overloadedHidSockets = new Set();
+  activeTouches = new Map();
+  activeMultiTouches = new Map();
+  events = [];
+  hid = { touch: phase => this.events.push(phase), multiTouch: phase => this.events.push("multi-" + phase) };
+  constructor($) {
+    this.udid=$; this.encoderSettings={maxDimension:0};
+    this.capture=new y5($,this.encoderSettings);
+  }
+  async updateStreamSettings(patch) {
+    if (patch.refuse) throw Error("refused");
+    return Object.assign(this.encoderSettings,patch);
+  }
+  async hydrateHingeState() {
+    if (this.hingeControlled || this.hingeRotated) return;
+    const file = hingeFile(this.udid);
+    if (fs.existsSync(file)) this.pose = JSON.parse(fs.readFileSync(file,"utf8"));
+    this.changed?.(this.pose);
+  }
+  save(pose) { fs.writeFileSync(hingeFile(this.udid), JSON.stringify(pose)); }
+  async input(J,type) {
+    const K = {type};
+    await this.hid.touch(K.type,0,0);
+    this.activeTouches.set(J,()=>this.hid.touch("end",0,0));
+  }
+  async pinch(J,type) {
+    const K = {type};
+    await this.hid.multiTouch(K.type,0,0);
+    this.activeMultiTouches.set(J,()=>this.hid.multiTouch("end",0,0));
+  }
+  detach(J) { return this.activeTouches.get(J)(); }
+  endPinch(J) { return this.activeMultiTouches.get(J)(); }
+  async close() { this.phase="stopped"; }
+}`;
+
+async function exerciseSession(scenario: string) {
+  // The preload hooks specific call sites in this bundle. Recheck them on upgrades.
+  expect(DEVICE_HUB_VERSION).toBe("0.26.1");
+  const folder = NodePath.join(home, "expo-device-hub/vendor/serve-sim/dist");
+  await NodeFSP.mkdir(folder, { recursive: true });
+  await NodeFSP.writeFile(NodePath.join(folder, "package.json"), '{"type":"module"}');
+  await NodeFSP.writeFile(NodePath.join(folder, "middleware.js"), SESSION);
+  const main = NodePath.join(home, "main.mjs");
+  await NodeFSP.writeFile(
+    main,
+    `
+import { Session } from "./expo-device-hub/vendor/serve-sim/dist/middleware.js";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+const other = () => JSON.parse(execFileSync(process.execPath,[...process.execArgv,process.argv[1],"second"],{
+  env:{...process.env,SERVE_SIM_STATE_DIR:join(process.cwd(),"two")},encoding:"utf8",timeout:3000
+}));
+const id="BBBBBBBB-3333-4444-AAAA-987654321000";
+const phone=new Session(id);
+const socket={};
+const second=process.argv[2]==="second";
+const result=await (async()=>{ ${scenario} })();
+await phone.close();
+console.log(JSON.stringify(result));`,
+  );
+  const { stdout } = await exec(process.execPath, [...simulatorSessionArgs, main], {
+    cwd: home,
+    env: { HOME: home, USERPROFILE: home, SERVE_SIM_STATE_DIR: NodePath.join(home, "one") },
+    timeout: 7000,
+  });
+  return JSON.parse(stdout);
+}
+
+it("keeps the lock through a gesture, rejects competing taps and releases on detach", async () => {
+  const result = await exerciseSession(`
+    if (second) {
+      await phone.input(socket,"begin");
+      await phone.input(socket,"move");
+      await phone.detach(socket);
+      return phone.events;
+    }
+    await phone.pinch(socket,"begin");
+    const during=other();
+    await phone.endPinch(socket);
+    return [during,phone.events,other()];`);
+  expect(result).toEqual([[], ["multi-begin", "multi-end"], ["begin", "move", "end"]]);
+});
+
+it("shares a saved pose across private hubs and refreshes a viewer already open", async () => {
+  const result = await exerciseSession(`
+    if(second){
+      await phone.hydrateHingeState();
+      phone.save({hingePose:"laptop",physicalOrientation:"landscape-left"});
+      return phone.pose;
+    }
+    await phone.hydrateHingeState();
+    phone.save({hingePose:"book",physicalOrientation:"portrait"});
+    phone.hingeControlled=true;
+    phone.hingeRotated=true;
+    const next=new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error("pose not refreshed")),3000);
+      phone.changed=pose=>{if(pose?.hingePose==="laptop"){clearTimeout(timer);resolve(pose);}};
+    });
+    return [other(),await next];`);
+  expect(result).toEqual([
+    { hingePose: "book", physicalOrientation: "portrait" },
+    { hingePose: "laptop", physicalOrientation: "landscape-left" },
+  ]);
+});
+
+it("restores only that simulator's last successful size before constructing its capture", async () => {
+  const result = await exerciseSession(`
+    await phone.updateStreamSettings({maxDimension:1280});
+    await phone.updateStreamSettings({maxDimension:0,refuse:true}).catch(()=>{});
+    await phone.close();
+    const reopened = new Session(id.toLowerCase());
+    const different = new Session("CCCCCCCC-3333-4444-AAAA-987654321000");
+    await reopened.updateStreamSettings({maxDimension:0});
+    await reopened.close();
+    const full = new Session(id);
+    await full.close();
+    await different.close();
+    return [phone.capture.size,reopened.capture.size,different.capture.size,full.capture.size];`);
+  expect(result).toEqual([0, 1280, 0, 0]);
 });

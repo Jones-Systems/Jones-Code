@@ -508,7 +508,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         return file === undefined ? undefined : path.resolve(cwd, file);
       };
       // A workspace handoff restarts Pi in a new cwd, but the session header still names the old one.
-      const sessionHeaderNamesCwd = Effect.fnUntraced(function* (sessionFile: string) {
+      const sessionHeaderFromOtherWorkspace = Effect.fnUntraced(function* (sessionFile: string) {
         const header = yield* fileSystem.stream(sessionFile).pipe(
           Stream.decodeText(),
           Stream.splitLines,
@@ -516,16 +516,17 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           Effect.map(Option.getOrUndefined),
           Effect.orElseSucceed(() => undefined),
         );
-        if (header === undefined) return true;
-        const sessionCwd = recordString(Option.getOrUndefined(decodeSessionLine(header)), "cwd");
-        if (sessionCwd === undefined || sessionCwd === cwd) return true;
+        if (header === undefined) return undefined;
+        const decoded = Option.getOrUndefined(decodeSessionLine(header));
+        const sessionCwd = recordString(decoded, "cwd");
+        if (sessionCwd === undefined || sessionCwd === cwd) return undefined;
         const realCwd = yield* fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => cwd));
-        return sessionCwd === realCwd;
+        return sessionCwd === realCwd ? undefined : decoded;
       });
       // Spawning on a session from another cwd would skip the handoff fork in registerThread.
       const initialSessionPath =
         input.initialNativeThreadId !== undefined &&
-        (yield* sessionHeaderNamesCwd(input.initialNativeThreadId))
+        (yield* sessionHeaderFromOtherWorkspace(input.initialNativeThreadId)) === undefined
           ? input.initialNativeThreadId
           : undefined;
       const abandonGeneration = (runtimeGeneration: string) =>
@@ -4181,7 +4182,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         sessionFile: string,
         providerThreadCreatedAt: DateTime.Utc,
       ) {
-        if (yield* sessionHeaderNamesCwd(sessionFile)) return sessionFile;
+        if ((yield* sessionHeaderFromOtherWorkspace(sessionFile)) === undefined) return sessionFile;
         return yield* forkSessionIntoCwd(sessionFile, { type: "nothing" }, providerThreadCreatedAt);
       });
 
@@ -4268,15 +4269,27 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         if (publish && !initialActivationPending) yield* admitThread(threadInput.threadId);
         const existing = threadInput.existingProviderThread;
         const resumeId = existing?.nativeThreadRef?.nativeId;
-        if (
-          publish &&
-          lifecycle !== undefined &&
-          resumeId != null &&
-          !(yield* sessionHeaderNamesCwd(resumeId))
-        )
-          return yield* bindingError(
-            "Pi cannot publish a replacement for a native session in a different workspace.",
-          );
+        if (publish && lifecycle !== undefined && existing !== undefined && resumeId != null) {
+          const otherHeader = yield* sessionHeaderFromOtherWorkspace(resumeId);
+          if (otherHeader !== undefined) {
+            const detail =
+              "Pi cannot publish a replacement for a native session in a different workspace.";
+            if (
+              recordString(otherHeader, "type") !== "session" ||
+              !recordString(otherHeader, "id")
+            ) {
+              return yield* bindingError(detail);
+            }
+            // This refusal precedes any switch or prompt on the source conversation.
+            return yield* new ProviderAdapter.ProviderAdapterResumeThreadError({
+              driver: PI_PROVIDER,
+              providerSessionId: input.providerSessionId,
+              providerThreadId: existing.id,
+              unappliedSourceNativeId: resumeId,
+              cause: protocolError(detail),
+            });
+          }
+        }
         const needsNewSession = resumeId == null && registrationAttempted;
         registrationAttempted = true;
         // The first get_state waits for Pi to load extensions on both new and resumed threads.
@@ -4678,14 +4691,15 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               existingProviderThread: threadInput.providerThread,
             }),
           ).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterResumeThreadError({
-                  driver: PI_PROVIDER,
-                  providerSessionId: input.providerSessionId,
-                  providerThreadId: threadInput.providerThread.id,
-                  cause,
-                }),
+            Effect.mapError((cause) =>
+              cause._tag === "ProviderAdapterResumeThreadError"
+                ? cause
+                : new ProviderAdapter.ProviderAdapterResumeThreadError({
+                    driver: PI_PROVIDER,
+                    providerSessionId: input.providerSessionId,
+                    providerThreadId: threadInput.providerThread.id,
+                    cause,
+                  }),
             ),
           ),
         reconcileBindingPublication: Effect.fn("PiAdapter.reconcileBindingPublication")(

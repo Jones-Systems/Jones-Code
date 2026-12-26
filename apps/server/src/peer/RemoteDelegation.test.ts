@@ -446,7 +446,10 @@ it.effect("fails the task when the box revokes the link, and cancel interrupts i
       yield* b.auth.revokeSession(session!.sessionId);
       yield* Deferred.succeed(thread.finished, undefined);
       // Jones: a revoked link leaves the task open, to follow again once it is linked
-      // again; the link carries the reason.
+      // again; the link carries the reason. A wait the box took before the revoke still
+      // answers, so look once more: that call is always refused.
+      yield* Queue.take(retries.failed);
+      yield* Queue.offer(retries.retry, undefined);
       yield* Queue.take(retries.failed);
       const link = yield* a.links.get(box.environmentId).pipe(Effect.map(Option.getOrThrow));
       expect(link.lastError).toBe(

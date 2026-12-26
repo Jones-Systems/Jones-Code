@@ -139,6 +139,7 @@ export interface DeviceStreamTarget {
 export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher";
 
 const RETRY_DELAY_MS = 1_000;
+const INPUT_ADMISSION_TIMEOUT_MS = 8_000;
 const FIRST_FRAME_TIMEOUT_MS = 15_000;
 // A WebRTC feed that shows no frame for this long is reconnected; checked
 // every WEBRTC_STALL_CHECK_MS, so a transient `disconnected` peer that
@@ -446,6 +447,11 @@ export function createDeviceStreamClient(
   let socket: WebSocket | null = null;
   let controller: AbortController | null = null;
   const retryTimers = new Map<"video" | "input", ReturnType<typeof setTimeout>>();
+  let admissionTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearAdmissionTimer = () => {
+    clearTimeout(admissionTimer);
+    admissionTimer = undefined;
+  };
   let primeController: AbortController | null = null;
   let videoDecoder: VideoDecoder | null = null;
   let decodedVideoGeneration: number | null = null;
@@ -653,8 +659,15 @@ export function createDeviceStreamClient(
     else {
       diagnostics?.reconnected(reason);
       closeDecoder();
-      connecting(resolve(msg("Video decoder restarted.")));
-      requestKeyframe();
+      if (reason === "decoder-overload") {
+        // SEMU keeps input and video on one healthy socket. Preserve the route while
+        // waiting for a new SPS/keyframe, with the same deadline and pacing as AVCC.
+        awaitFrame();
+        scheduleRetry("video", requestKeyframe, decoderRecovery.nextDelayMs());
+      } else {
+        connecting(resolve(msg("Video decoder restarted.")));
+        requestKeyframe();
+      }
     }
   };
 
@@ -1257,8 +1270,18 @@ export function createDeviceStreamClient(
     socket = ws;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
+    // The WebSocket upgrade can succeed without the helper ever admitting input.
+    // Reuse the normal close/retry path and leave healthy video alone.
+    const waitForAdmission = () => {
+      if (admissionTimer !== undefined || iosInputAdmitted || iosInputUnavailable) return;
+      admissionTimer = setTimeout(() => {
+        if (socket === ws && !stopped) ws.close();
+      }, INPUT_ADMISSION_TIMEOUT_MS);
+    };
     ws.onopen = () => {
+      if (socket !== ws || stopped) return;
       opened = true;
+      waitForAdmission();
     };
     ws.onmessage = (event) => {
       if (stopped || socket !== ws) return;
@@ -1267,6 +1290,7 @@ export function createDeviceStreamClient(
       if (socket !== ws || stopped || bytes.length < 1) return;
       if (bytes[0] === IOS_TAG_INPUT_ADMITTED) {
         iosInputAdmitted = true;
+        clearAdmissionTimer();
         events.onInputConnected(!iosInputUnavailable);
         return;
       }
@@ -1281,6 +1305,10 @@ export function createDeviceStreamClient(
           const config = decodeScreenConfig(payload);
           if (Option.isSome(config)) {
             iosInputUnavailable = config.value.inputUnavailable === true;
+            if (iosInputUnavailable) {
+              clearAdmissionTimer();
+              touchMoves.discard();
+            } else if (opened) waitForAdmission();
             events.onInputConnected(
               iosInputAdmitted && !iosInputUnavailable,
               iosInputUnavailable ? resolve(msg("Simulator input is unavailable")) : undefined,
@@ -1317,6 +1345,7 @@ export function createDeviceStreamClient(
     };
     ws.onclose = (event) => {
       if (socket !== ws) return;
+      clearAdmissionTimer();
       socket = null;
       touchMoves.discard();
       simulatorPaste.disconnect();
@@ -1369,7 +1398,7 @@ export function createDeviceStreamClient(
         }
         return;
       }
-      if (!(event.data instanceof ArrayBuffer)) return;
+      if (!(event.data instanceof ArrayBuffer) || retryTimers.has("video")) return;
       const packet = parseSemuPacket(event.data);
       const needsScan =
         packet.isKey === null ||
@@ -1411,6 +1440,8 @@ export function createDeviceStreamClient(
         return handleUnauthorized();
       events.onInputConnected(false, event.reason || `closed ${event.code}`);
       if (!inputOnly) {
+        clearTimeout(retryTimers.get("video"));
+        retryTimers.delete("video");
         diagnostics?.reconnected("network");
         configuring = false;
         connecting(event.reason || undefined);
@@ -1477,6 +1508,7 @@ export function createDeviceStreamClient(
     mjpegImage = null;
     for (const timer of retryTimers.values()) clearTimeout(timer);
     retryTimers.clear();
+    clearAdmissionTimer();
     primeController?.abort();
     primeController = null;
     controller?.abort();
@@ -1599,21 +1631,28 @@ export function createDeviceStreamClient(
       // Only expo-device-hub is known to answer the paste message; a Simlock lease may drop it.
       if (serveSimOnly) return "unsupported";
       if (avcc) return simulatorPaste.send(text);
+      const chunks: string[] = [];
       let chunk = "";
       let chunkBytes = 0;
-      let sentChunks = 0;
       for (const character of text) {
         const characterBytes = utf8ByteLength(character.codePointAt(0)!);
         if (chunkBytes + characterBytes > ANDROID_MAX_TEXT_BYTES) {
-          send(JSON.stringify({ type: "text", text: chunk }));
-          if (++sentChunks >= ANDROID_MAX_TEXT_CHUNKS) return null;
+          chunks.push(chunk);
+          if (chunks.length >= ANDROID_MAX_TEXT_CHUNKS) return "too-long";
           chunk = "";
           chunkBytes = 0;
         }
         chunk += character;
         chunkBytes += characterBytes;
       }
-      if (chunk.length > 0) send(JSON.stringify({ type: "text", text: chunk }));
+      if (chunk.length > 0) chunks.push(chunk);
+      try {
+        for (const part of chunks) {
+          if (!send(JSON.stringify({ type: "text", text: part }))) return "disconnected";
+        }
+      } catch {
+        return "disconnected";
+      }
       return null;
     },
     pressButton: (pressed) => {

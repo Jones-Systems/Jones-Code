@@ -659,7 +659,11 @@ export const layer: Layer.Layer<
               })
               .pipe(Effect.provideService(StartAdmission.CurrentRevalidation, rollbackAdmission));
       if (restoreFiles) {
-        yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
+        yield* checkpoints.restore({
+          rewindId: input.requestId ?? input.checkpointId,
+          targets: restoreTargets,
+          scopes: [scope, ...repositories],
+        });
       }
       // Lock against full-row thread writes that could restore the old native session after rollback.
       const committed = yield* threadCommands.withLock(

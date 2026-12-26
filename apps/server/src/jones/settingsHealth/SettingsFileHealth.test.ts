@@ -45,6 +45,18 @@ const issuesOf = (service: ServerSettingsModule.ServerSettingsService["Service"]
 const settingsForClients = (service: ServerSettingsModule.ServerSettingsService["Service"]) =>
   service.getSettingsForClients ?? service.getSettings;
 
+const subscribeSettingsRevisions = (
+  service: ServerSettingsModule.ServerSettingsService["Service"],
+) =>
+  subscribeSettingsChanges(service).pipe(
+    Effect.map(
+      Stream.map((change) => {
+        if (!("settings" in change)) throw new Error("Expected a published settings revision");
+        return change;
+      }),
+    ),
+  );
+
 // What a client receives for a refused save: the error as its RPC union encodes it.
 const encodeSettingsError = Schema.encodeSync(ServerSettingsError);
 
@@ -102,7 +114,7 @@ it.effect("reports a malformed settings file, refuses saves over it, and clears 
   withControlledSettings(({ config, fs, service, settingsChanged }) =>
     Effect.gen(function* () {
       yield* service.start;
-      const changes = yield* subscribeSettingsChanges(service);
+      const changes = yield* subscribeSettingsRevisions(service);
       const nextIssues = (matches: (kinds: ReadonlyArray<string>) => boolean) =>
         changes.pipe(
           Stream.map((change) => change.issues),
@@ -152,7 +164,7 @@ it.effect(
         yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
         yield* service.start;
         yield* service.getSettings;
-        const changes = yield* subscribeSettingsChanges(service);
+        const changes = yield* subscribeSettingsRevisions(service);
 
         yield* fs.remove(config.settingsPath);
         yield* fs.makeDirectory(config.settingsPath);
@@ -176,8 +188,8 @@ it.effect("pairs each published revision with its own issues, however late it is
     Effect.gen(function* () {
       yield* service.start;
       // One subscriber reads late; the other marks when each revision has been published.
-      const late = yield* subscribeSettingsChanges(service);
-      const published = yield* subscribeSettingsChanges(service);
+      const late = yield* subscribeSettingsRevisions(service);
+      const published = yield* subscribeSettingsRevisions(service);
 
       yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }}`);
       yield* settingsChanged;
@@ -302,7 +314,7 @@ describe("settings for a client's config snapshot", () => {
         yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
         yield* service.start;
         yield* service.getSettings;
-        const changes = yield* subscribeSettingsChanges(service);
+        const changes = yield* subscribeSettingsRevisions(service);
 
         yield* fs.remove(config.settingsPath);
         yield* fs.makeDirectory(config.settingsPath);

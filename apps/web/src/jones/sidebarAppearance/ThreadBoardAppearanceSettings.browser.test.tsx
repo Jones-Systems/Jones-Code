@@ -418,6 +418,12 @@ const FILLED = {
   sizes: [14, 14],
 };
 
+// Style must be right on the first draw. A slim row off screen can be measured before it has a size.
+async function expectFirstLook(container: HTMLElement, { sizes, ...style }: typeof OUTLINED) {
+  expect(look(container)).toMatchObject(style);
+  await expect.poll(() => look(container).sizes).toEqual(sizes);
+}
+
 it("shows outlined status icons until Filled is chosen, and switches mounted rows at once", async () => {
   using _storage = appearanceStorage(null);
   await using screen = await render(<StatusIconsFixture />);
@@ -425,7 +431,7 @@ it("shows outlined status icons until Filled is chosen, and switches mounted row
   await expect
     .element(choices.getByRole("button", { name: "Outlined" }))
     .toHaveAttribute("aria-pressed", "true");
-  expect(look(screen.container)).toEqual(OUTLINED);
+  await expectFirstLook(screen.container, OUTLINED);
 
   await choices.getByRole("button", { name: "Filled" }).click();
   await expect.poll(() => look(screen.container)).toEqual(FILLED);
@@ -440,13 +446,13 @@ it("shows outlined status icons until Filled is chosen, and switches mounted row
 it("starts in the saved style", async () => {
   using _storage = appearanceStorage(JSON.stringify({ statusIconStyle: "filled" }));
   await using screen = await render(<StatusIconsFixture />);
-  expect(look(screen.container)).toEqual(FILLED);
+  await expectFirstLook(screen.container, FILLED);
 });
 
 it("loads an appearance saved before the setting existed", async () => {
   using _storage = appearanceStorage(JSON.stringify({ countSize: 14, filterSpacing: "fixed" }));
   await using screen = await render(<StatusIconsFixture />);
-  expect(look(screen.container)).toEqual(OUTLINED);
+  await expectFirstLook(screen.container, OUTLINED);
   await expect
     .element(screen.getByRole("spinbutton", { name: "Failed and total count size" }))
     .toHaveValue(14);

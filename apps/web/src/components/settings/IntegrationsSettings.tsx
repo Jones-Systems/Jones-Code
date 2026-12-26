@@ -1,3 +1,4 @@
+import { BrowserEngineSettings } from "~/jones/browserEngine/BrowserEngineSettings";
 import { DecisionSnapshotAccessSettings } from "../../jones/settings/DecisionSnapshotAccessSettings";
 import { DeviceHostUpdates } from "../device/DeviceHostUpdates";
 import { DeviceToolVersions } from "../device/DeviceToolVersions";
@@ -389,7 +390,7 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
     <SettingsRow
       {...searchableSetting("browser-default-viewport")}
       devicePreference
-      description={gt`Tab size for you and agents. Fill fits the panel; other sizes show the device toolbar.`}
+      description={gt`Tab size for you and agents. Fill fits the panel; other sizes show the viewport toolbar.`}
       resetAction={
         !disabled && viewport._tag !== DEFAULT_BROWSER_VIEWPORT._tag ? (
           <SettingResetButton
@@ -1387,7 +1388,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   return (
     <SettingsRow
       {...searchableSetting("browser-profiles")}
-      description={gt`Profiles separate cookies and logins. Incognito data is cleared when the app closes.`}
+      description={gt`Profiles separate cookies and logins. Sign-ins are separate on each computer and in each browser. Incognito data is cleared when the app closes.`}
       control={
         <Menu onOpenChange={(open) => open && loadSources()}>
           <MenuTrigger
@@ -1702,6 +1703,7 @@ export function BrowserSettingsPanel() {
       <SettingsSection id="browser-agent-access" title={gt`Agent access`}>
         <AgentBrowserAccessSetting />
       </SettingsSection>
+      <BrowserEngineSettings />
       <SettingsSection id="browser" title={gt`Browsing`}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
           <BrowserProfilesSetting disabled={desktopOnly} />
