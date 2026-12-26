@@ -45,6 +45,17 @@ const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
 const memory = new Map<string, RecordedComposerCursor>();
+let suppressRecordingDepth = 0;
+
+/** Runs programmatic focus moves without overwriting the chat's remembered cursor. */
+export function withoutRecordingComposerCursor<T>(run: () => T): T {
+  suppressRecordingDepth += 1;
+  try {
+    return run();
+  } finally {
+    suppressRecordingDepth -= 1;
+  }
+}
 
 /** Fast deterministic 64-bit FNV-1a fingerprint so storage verifies prompt identity without keeping prompt text. */
 function hashPrompt(text: string): string {
@@ -166,6 +177,7 @@ export function recordComposerCursor(
   text: string,
   selection: ComposerCursorSelection,
 ): void {
+  if (suppressRecordingDepth > 0) return;
   const key = toCursorKey(target);
   if (key === null) return;
   if (text.length === 0) {

@@ -1128,6 +1128,17 @@ describe("splitTranscript", () => {
   });
 });
 
+function stubMemoryStorage() {
+  const entries = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  };
+  vi.stubGlobal("localStorage", storage);
+  return storage;
+}
+
 describe("remembered chat cursor delivery", () => {
   it("inserts at the remembered cursor position, sends the full message, and clears the cursor", async () => {
     const { store, draftId, target, threadId } = newDraft(localId);
@@ -1154,6 +1165,7 @@ describe("remembered chat cursor delivery", () => {
   });
 
   it("recognizes a mid-draft transcript after reload without duplicating it", async () => {
+    const storage = stubMemoryStorage();
     const { store, draftId, target } = newDraft(localId);
     const options = createOptions();
     const delivery = deliveryFixture(target, "cursor-reload-middle");
@@ -1172,10 +1184,11 @@ describe("remembered chat cursor delivery", () => {
         }),
       }),
     );
-    expect(localStorage.getItem("jones.superwhisper.captures.v1")).not.toContain(delivery.text);
+    expect(storage.getItem("jones.superwhisper.captures.v1")).not.toContain(delivery.text);
   });
 
   it("treats a mid-draft transcript edited before reload as already taken", async () => {
+    stubMemoryStorage();
     const { store, draftId, target } = newDraft(localId);
     const options = createOptions();
     const delivery = deliveryFixture(target, "cursor-reload-edited");
@@ -1454,10 +1467,11 @@ describe("remembered chat cursor delivery", () => {
   });
 
   it("persists offsets across reloads without storing prompt text", () => {
+    const storage = stubMemoryStorage();
     const ref = scopeThreadRef(localId, ThreadId.make("cursor-persist-thread"));
     const secretDraft = "Top secret draft body.\n\nFooter.";
     recordComposerCursor(ref, secretDraft, { start: 23, end: 23 });
-    const raw = localStorage.getItem("jones.superwhisper.composerCursor.v1");
+    const raw = storage.getItem("jones.superwhisper.composerCursor.v1");
     expect(raw).not.toBeNull();
     expect(raw).not.toContain("Top secret");
     expect(raw).not.toContain("Footer");
@@ -1476,6 +1490,7 @@ describe("remembered chat cursor delivery", () => {
   });
 
   it("migrates a draft cursor on promotion, clears when emptied, and prefers newer cross-window offsets", () => {
+    const storage = stubMemoryStorage();
     const draftId = DraftId.make("cursor-migrate-draft");
     const ref = scopeThreadRef(localId, ThreadId.make("cursor-migrate-thread"));
     const draft = "Line one.\n\nLine two.";
@@ -1498,10 +1513,10 @@ describe("remembered chat cursor delivery", () => {
 
     // Simulate a pop-out window writing a newer position into shared localStorage.
     vi.setSystemTime(2_000);
-    const stored = JSON.parse(localStorage.getItem("jones.superwhisper.composerCursor.v1")!);
+    const stored = JSON.parse(storage.getItem("jones.superwhisper.composerCursor.v1")!);
     const key = `thread:${ref.environmentId}:${ref.threadId}`;
     stored[key] = { ...stored[key], start: 10, end: 10, updatedAt: 2_000 };
-    localStorage.setItem("jones.superwhisper.composerCursor.v1", JSON.stringify(stored));
+    storage.setItem("jones.superwhisper.composerCursor.v1", JSON.stringify(stored));
 
     const result = insertSuperwhisperTranscript(sharedDraft, "delta", readComposerCursor(ref));
     expect(result.prompt).toBe("Alpha beta delta gamma");

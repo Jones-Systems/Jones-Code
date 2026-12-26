@@ -237,7 +237,10 @@ import {
   ComposerSpeechNotice,
 } from "./ComposerSpeechButton";
 import { ComposerSuperwhisperButton } from "../../jones/superwhisper/ComposerSuperwhisperButton";
-import { recordComposerCursor } from "../../jones/superwhisper/composerCursor";
+import {
+  recordComposerCursor,
+  withoutRecordingComposerCursor,
+} from "../../jones/superwhisper/composerCursor";
 import {
   SuperwhisperEnterShortcut,
   type ComposerEnterState,
@@ -1555,7 +1558,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pendingUserInputs.length === 0;
 
   const composerEditorRef = useRef<ComposerPromptEditorHandle>(null);
-  const ignoreSuperwhisperCursorUpdateRef = useRef(false);
   const footerStopRef = useRef<ComposerStopHandle>(null);
   const collapsedStopRef = useRef<ComposerStopHandle>(null);
   const pasteAsTextShortcutUntilRef = useRef(0);
@@ -2222,7 +2224,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       promptCursorClamper.markEditorCursor(nextPrompt, nextCursor);
     }
     setComposerCursor(nextCursor);
-    if (!isEditingQueuedMessage && !ignoreSuperwhisperCursorUpdateRef.current) {
+    if (!isEditingQueuedMessage) {
       const editorSelection = composerEditorRef.current?.readSelectionRange();
       recordComposerCursor(
         composerDraftTarget,
@@ -2450,7 +2452,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     } else {
       setPrompt(next.text);
       onTypingGuardDraftChange();
-      if (!isEditingQueuedMessage && !ignoreSuperwhisperCursorUpdateRef.current) {
+      if (!isEditingQueuedMessage) {
         recordComposerCursor(
           composerDraftTarget,
           next.text,
@@ -3424,12 +3426,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setIsComposerFocused(true);
     mobileComposerExpandFrameRef.current = window.requestAnimationFrame(() => {
       mobileComposerExpandFrameRef.current = null;
-      ignoreSuperwhisperCursorUpdateRef.current = true;
-      try {
+      withoutRecordingComposerCursor(() => {
         composerEditorRef.current?.focusAtEnd();
-      } finally {
-        ignoreSuperwhisperCursorUpdateRef.current = false;
-      }
+      });
       mobileComposerExpandReleaseFrameRef.current = window.requestAnimationFrame(() => {
         mobileComposerExpandReleaseFrameRef.current = null;
         mobileComposerExpandInFlightRef.current = false;
@@ -4119,12 +4118,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   const recordLiveEditorSelection = () => {
-    if (
-      activePendingProgress !== null ||
-      isLiteralPendingAnswer ||
-      isEditingQueuedMessage ||
-      ignoreSuperwhisperCursorUpdateRef.current
-    ) {
+    if (activePendingProgress !== null || isLiteralPendingAnswer || isEditingQueuedMessage) {
       return;
     }
     const snapshot = readComposerSnapshot();
@@ -4761,12 +4755,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerRef,
     () => ({
       focusAtEnd: () => {
-        ignoreSuperwhisperCursorUpdateRef.current = true;
-        try {
+        withoutRecordingComposerCursor(() => {
           composerEditorRef.current?.focusAtEnd();
-        } finally {
-          ignoreSuperwhisperCursorUpdateRef.current = false;
-        }
+        });
       },
       focusAt: (cursor: number) => {
         composerEditorRef.current?.focusAt(cursor);
@@ -4995,7 +4986,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         if (!inserted) return;
         promptRef.current = insertion.prompt;
         setComposerCursor(nextCollapsedCursor);
-        if (!isEditingQueuedMessage && !ignoreSuperwhisperCursorUpdateRef.current) {
+        if (!isEditingQueuedMessage) {
           recordComposerCursor(composerDraftTarget, insertion.prompt, {
             start: insertion.cursor,
             end: insertion.cursor,
