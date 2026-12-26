@@ -21,6 +21,9 @@ import {
   setActivePreviewTab,
   type ThreadPreviewState,
 } from "../../previewStateStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { previewEnvironment } from "../../state/preview";
+import type { PreviewListResult } from "@t3tools/contracts/preview";
 import { showBackgroundAgentTabOr } from "../../jones/previewHandoff/agentTabs";
 import { hostRightPanel, useRightPanelStore } from "../../rightPanelStore";
 import { addBrowserSurface } from "./addBrowserSurface";
@@ -171,13 +174,48 @@ describe("showBackgroundAgentTabOr", () => {
   });
   const press = () => {
     const openBlank = vi.fn();
-    showBackgroundAgentTabOr(ref, openBlank);
-    return openBlank;
+    const done = showBackgroundAgentTabOr(ref, openBlank);
+    return { done, openBlank };
   };
   const activeSurfaceId = () =>
     useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId;
 
-  it("shows the hidden tabs an agent works in, latest first, and then opens a blank one", () => {
+  it("refreshes an already loaded empty list before opening a blank tab", async () => {
+    setup();
+    const list = { serverEpoch: "epoch", revision: 1, sessions: [] };
+    const tab = agentTab("hidden", "2026-12-25T00:00:00Z");
+    reconcilePreviewServerSessions(ref, list);
+    const blank = vi.fn();
+    let cached = true;
+    const query = Atom.make(() =>
+      AsyncResult.success(cached ? list : { ...list, revision: 2, sessions: [tab] }),
+    );
+    using _list = vi.spyOn(previewEnvironment, "list").mockReturnValue(query);
+    using _mounted = { [Symbol.dispose]: appAtomRegistry.mount(query) };
+    expect(appAtomRegistry.get(query)).toMatchObject({ value: list });
+    cached = false;
+    await showBackgroundAgentTabOr(ref, blank);
+    expect(blank).not.toHaveBeenCalled();
+    expect(activeSurfaceId()).toBe("browser:hidden");
+    await showBackgroundAgentTabOr(ref, blank);
+    expect(blank).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a new event that overtook the refreshed list", async () => {
+    setup();
+    const list = { serverEpoch: "epoch", revision: 1, sessions: [] };
+    const tab = agentTab("hidden", "2026-12-25T00:00:00Z");
+    reconcilePreviewServerSessions(ref, list);
+    reconcilePreviewServerSessions(ref, { ...list, revision: 3, sessions: [tab] });
+    using _list = vi
+      .spyOn(previewEnvironment, "list")
+      .mockReturnValue(Atom.make(AsyncResult.success({ ...list, revision: 2 })));
+    const blank = vi.fn();
+    await showBackgroundAgentTabOr(ref, blank);
+    expect(blank).not.toHaveBeenCalled();
+  });
+
+  it("shows the hidden tabs an agent works in, latest first, and then opens a blank one", async () => {
     setup();
     const sessions = [
       agentTab("tab_new", "2026-01-02T00:00:00.000Z"),
@@ -185,21 +223,33 @@ describe("showBackgroundAgentTabOr", () => {
     ];
     const listed = { sessions, serverEpoch: "epoch", revision: 1 };
     reconcilePreviewServerSessions(ref, listed);
+    using _list = vi
+      .spyOn(previewEnvironment, "list")
+      .mockReturnValue(Atom.make(AsyncResult.success(listed)));
     for (const tabId of ["tab_new", "tab_old"]) {
-      expect(press()).not.toHaveBeenCalled();
+      const { done, openBlank } = press();
+      await done;
+      expect(openBlank).not.toHaveBeenCalled();
       expect(activeSurfaceId()).toBe(`browser:${tabId}`);
     }
     // The tab stays in the panel although the agent still keeps it hidden.
     followPreviewSessions(ref, readThreadPreviewState(ref));
     expect(activeSurfaceId()).toBe("browser:tab_old");
-    expect(press()).toHaveBeenCalledOnce();
+    const { done, openBlank } = press();
+    await done;
+    expect(openBlank).toHaveBeenCalledOnce();
   });
 
-  it("waits for the thread's tabs before it opens a blank one", () => {
+  it("waits for the thread's tabs before it opens a blank one", async () => {
     setup();
-    const openBlank = press();
+    const refreshed = Atom.make<AsyncResult.AsyncResult<PreviewListResult>>(AsyncResult.initial());
+    using _list = vi.spyOn(previewEnvironment, "list").mockReturnValue(refreshed);
+    const { done, openBlank } = press();
+    const empty = { sessions: [], serverEpoch: "epoch", revision: 1 };
+    reconcilePreviewServerSessions(ref, empty);
     expect(openBlank).not.toHaveBeenCalled();
-    reconcilePreviewServerSessions(ref, { sessions: [], serverEpoch: "epoch", revision: 1 });
+    appAtomRegistry.set(refreshed, AsyncResult.success(empty));
+    await done;
     expect(openBlank).toHaveBeenCalledOnce();
   });
 });
