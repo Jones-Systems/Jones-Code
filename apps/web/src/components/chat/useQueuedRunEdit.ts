@@ -155,7 +155,10 @@ async function submitQueuedRunEdit(input: {
   readonly modelSelection?: ModelSelection;
   readonly editQueuedRun: ReturnType<typeof useEditQueuedRunCommand>;
   readonly draftChanged: () => boolean;
-}): Promise<string | null> {
+}): Promise<
+  | { readonly error: string; readonly review?: QueuedEditBase }
+  | { readonly error: null; readonly saved?: QueuedEditBase }
+> {
   const m = await getMessages();
   const { environmentId, draftTarget, editing, content } = input;
   const editText = trimMessageText(content.prompt);
@@ -195,7 +198,9 @@ async function submitQueuedRunEdit(input: {
       uploadFiles,
     });
     if (input.draftChanged())
-      return m(msg("Draft changed while preparing this message. Review it and save again."));
+      return {
+        error: m(msg("Draft changed while preparing this message. Review it and save again.")),
+      };
     // The edit draft owns thread and machine mentions, so a chip removed while editing is dropped.
     const keptRecords = (editing.context?.records ?? []).filter(
       (record) =>
@@ -219,13 +224,14 @@ async function submitQueuedRunEdit(input: {
           attachmentId: uploads[editing.existingAttachments.length + index]?.id ?? attachment.id,
         })),
       })?.records ?? [];
-    const { basedOnUpdatedAt } = queuedVersion(environmentId, editing);
+    const { basedOnUpdatedAt, message } = queuedVersion(environmentId, editing);
+    const text = restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0);
     const result = await input.editQueuedRun({
       environmentId,
       input: {
         threadId: editing.threadId,
         runId: editing.runId,
-        text: restoreAttachmentOnlyBootstrapPrompt(editText, uploads.length > 0),
+        text,
         ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
         // Picking an account for a message that follows the thread is a choice; the rest is unknown.
         ...(input.modelSelection && (!editing.followsThreadSelection || editing.accountPicked)
@@ -248,13 +254,30 @@ async function submitQueuedRunEdit(input: {
         },
       },
     });
-    if (result._tag !== "Failure") return null;
+    if (result._tag !== "Failure") {
+      // Dispatch acknowledges a sequence, not a timestamp. Match our submitted content
+      // against the projection whether it arrived before the acknowledgement or follows it.
+      const updatedAt = basedOnUpdatedAt ?? message?.updatedAt;
+      return updatedAt === undefined
+        ? { error: null }
+        : {
+            error: null,
+            saved: { text, attachments: uploads.map(({ id }) => ({ id })), updatedAt },
+          };
+    }
     const latest = queuedVersion(environmentId, editing);
-    return editing.base && latest.message && latest.basedOnUpdatedAt !== latest.message.updatedAt
-      ? m(msg("This message changed while you were editing it. Review it and save again."))
-      : m(msg("Could not save the edited queued message."));
+    return latest.message && latest.basedOnUpdatedAt !== latest.message.updatedAt
+      ? {
+          error: m(
+            msg("This message changed while you were editing it. Review it and save again."),
+          ),
+          review: latest.message,
+        }
+      : { error: m(msg("Could not save the edited queued message.")) };
   } catch (error) {
-    return thrownErrorMessage(error, m) ?? m(msg("Could not save the edited queued message."));
+    return {
+      error: thrownErrorMessage(error, m) ?? m(msg("Could not save the edited queued message.")),
+    };
   }
 }
 
@@ -719,17 +742,20 @@ export function useQueuedRunEdit(input: {
         draftBeforeSave,
         useComposerDraftStore.getState().getComposerDraft(draftTarget),
       );
-    const error = await submitQueuedRunEdit({
+    const submittedSelection =
+      !editing.followsThreadSelection || draftBeforeSave?.modelSelectionExplicit
+        ? content.modelSelection
+        : undefined;
+    const result = await submitQueuedRunEdit({
       environmentId,
       draftTarget,
       editing,
       content,
-      ...(!editing.followsThreadSelection || draftBeforeSave?.modelSelectionExplicit
-        ? { modelSelection: content.modelSelection }
-        : {}),
+      ...(submittedSelection ? { modelSelection: submittedSelection } : {}),
       editQueuedRun: editQueuedRunCommand,
       draftChanged,
     });
+    const { error } = result;
     const changedAfterSave = error === null && draftChanged();
     const current = finishSave(error === null && !changedAfterSave);
     const activeEdit = appAtomRegistry.get(queuedRunEdits.atom)[editKey];
@@ -766,15 +792,26 @@ export function useQueuedRunEdit(input: {
       return;
     }
     if (error !== null) {
-      // The person was just told to review the message, so their next save is based on it.
-      const { message: latest } = queuedVersion(environmentId, editing);
-      if (editing.base && latest)
-        queuedRunEdits.update(editKey, (edit) => ({ ...edit, base: latest }));
+      // Rebase only on the version we asked the person to review.
+      const base = result.review;
+      if (base) queuedRunEdits.update(editKey, (edit) => ({ ...edit, base }));
       return;
     }
     if (changedAfterSave) {
-      // The message now holds the earlier save, which may not have been shown here yet.
-      queuedRunEdits.update(editKey, ({ base: _, ...edit }) => edit);
+      const base = result.saved;
+      if (base) {
+        queuedRunEdits.update(editKey, (edit) => {
+          const saved = {
+            ...edit,
+            base,
+            ...(submittedSelection
+              ? { originalModelSelection: submittedSelection, followsThreadSelection: false }
+              : {}),
+          };
+          const { basedOnUpdatedAt } = queuedVersion(environmentId, saved);
+          return { ...saved, base: { ...base, updatedAt: basedOnUpdatedAt ?? base.updatedAt } };
+        });
+      }
       return;
     }
     releaseDraftAttachments(newAttachments);

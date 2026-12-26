@@ -139,6 +139,7 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
     };
     const queuedMessageId = MessageId.make("message:queued");
     const queuedAt = DateTime.makeUnsafe("2026-10-04T00:00:05Z");
+    const observed = DateTime.subtract(queuedAt, { seconds: 1 });
     const commands: OrchestrationV2ServerCommand[] = [];
     const dependencies = Layer.mergeAll(
       Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({}),
@@ -217,6 +218,7 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
         threadId,
         queuedRunId: RunId.make("run:queued"),
         text: "Allowed edit",
+        ...(threadId === callerId ? { basedOnUpdatedAt: DateTime.formatIso(observed) } : {}),
       });
       expect(edit.isFailure).toBe(false);
       expect(commands.at(-1)).toMatchObject({
@@ -224,8 +226,10 @@ it.effect("blocks foreign text edits and answers while preserving self controls 
         senderThreadId: callerId,
         threadId,
         text: "Allowed edit",
-        basedOnUpdatedAt: queuedAt,
       });
+      if (threadId === callerId)
+        expect(commands.at(-1)).toMatchObject({ basedOnUpdatedAt: observed });
+      else expect(commands.at(-1)).not.toHaveProperty("basedOnUpdatedAt");
       expect(edit.encodedResult).toEqual(edit.result);
       const answer = yield* invoke("t3_pending_request", {
         action: "respond",
@@ -691,7 +695,7 @@ it("queueEntry cuts queued text at a whole grapheme", () => {
     ThreadHandlers.queueEntry(
       {
         runs: [{ id: runId, status: "queued", userMessageId: MessageId.make("message-1") }],
-        messages: [{ id: MessageId.make("message-1"), text }],
+        messages: [{ id: MessageId.make("message-1"), text, updatedAt: DateTime.makeUnsafe(1) }],
       } as unknown as Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
       runId,
       1000,

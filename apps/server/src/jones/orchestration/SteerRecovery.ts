@@ -2,6 +2,7 @@ import { CommandId, type MessageId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ProviderTurn,
+  OrchestrationV2ProviderSettlement,
   OrchestrationV2Run,
   OrchestrationV2ServerCommand,
   OrchestrationV2StoredEvent,
@@ -12,6 +13,7 @@ import type { CommandReceiptV2 } from "../../orchestration-v2/CommandReceiptStor
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
@@ -82,6 +84,29 @@ export function makeDiscardedSteerBatchStore(
       claim_attempt = excluded.claim_attempt, native_offer_id = excluded.native_offer_id`;
   });
 
+  // The adapter must keep the offer pending until its marker commits. Retry only
+  // the database write, never the native request. Adapter error finalizers mask
+  // interruption, so restore it for shutdown and let process-loss recovery take over.
+  const recordUncertainty = (effect: OrchestrationEffectV2, offer: string) =>
+    record(effect, offer).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Retrying unconfirmed steer persistence", {
+          effectId: effect.id,
+          cause,
+        }).pipe(
+          Effect.andThen(
+            record(effect, offer).pipe(
+              // oxlint-disable-next-line t3code/no-unbounded-retry -- the worker owns the pending offer until the write commits or its scope closes
+              Effect.retry({ schedule: Schedule.spaced("1 second") }),
+              Effect.orDie,
+            ),
+          ),
+        ),
+      ),
+      Effect.interruptible,
+      Effect.as(true),
+    );
+
   /** Reads the offer an earlier claim of this effect made and the provider refused or left unclear. */
   const refusedBefore = Effect.fnUntraced(function* (effect: OrchestrationEffectV2) {
     if (effect.attemptCount <= 1 || !(yield* available)) return undefined;
@@ -113,7 +138,8 @@ export function makeDiscardedSteerBatchStore(
         ? sql`UNION
             SELECT effect.thread_id FROM jones_discarded_steer_batches AS discard
             JOIN orchestration_v2_effect_outbox AS effect ON effect.effect_id = discard.effect_id
-              AND effect.effect_type = 'provider-turn.steer-batch'
+              AND (effect.effect_type = 'provider-turn.steer-batch'
+                OR (effect.effect_type = 'provider-turn.steer' AND discard.native_offer_id = ${unreportedSteer}))
               AND effect.attempt_count = discard.claim_attempt`
         : sql``,
     ),
@@ -128,7 +154,7 @@ export function makeDiscardedSteerBatchStore(
       )`;
   });
 
-  return { record, refusedBefore, list, recoveryUnion, prune };
+  return { record, recordUncertainty, refusedBefore, list, recoveryUnion, prune };
 }
 
 export const HoldRecoveredSteer = Context.Reference<boolean>(
@@ -291,35 +317,66 @@ export function unclaimedRetiredSteer(effect: OrchestrationEffectV2) {
   );
 }
 
-/** Failures Jones Code saves itself when Codex stops answering, exits or never confirms a start. */
-const codexLostCodes = new Set<string | null>([
-  "codexProcessExited",
-  "codexAppServerUnresponsive",
-  "codex_start_unknown",
-  "codex_silence_stop_confirmed",
-  "codex_turn_silent",
-]);
+// Restart supersedes the old attempt before its interrupt settles. The replacement
+// carries the unread input. Only its own native dropped-prompt receipt can clear it.
+function replacementDroppedSteer(
+  turn: OrchestrationV2ProviderTurn,
+  run: OrchestrationV2Run,
+  records: Pick<OrchestrationV2ThreadProjection, "attempts" | "providerTurns">,
+) {
+  const previous = records.attempts.find((attempt) => attempt.id === turn.runAttemptId);
+  const next = records.attempts.find((attempt) => attempt.id === run.activeAttemptId);
+  const receipt = next?.providerSettlement;
+  return (
+    previous?.runId === run.id &&
+    previous.status === "superseded" &&
+    turn.status === "interrupted" &&
+    next?.runId === run.id &&
+    next.reason === "steering_restart" &&
+    next.attemptOrdinal === previous.attemptOrdinal + 1 &&
+    next.providerThreadId === turn.providerThreadId &&
+    next.providerInstanceId === previous.providerInstanceId &&
+    receipt?.runAttemptId === next.id &&
+    receipt.status === "interrupted" &&
+    records.providerTurns.some(
+      (replacement) =>
+        replacement.runAttemptId === next.id &&
+        replacement.id === receipt.providerTurnId &&
+        replacement.providerThreadId === turn.providerThreadId &&
+        replacement.status === receipt.status &&
+        replacement.promptDropped === true,
+    )
+  );
+}
 
 /**
- * Codex can record a steer, even one it refuses, and say so only at the end of the turn. When the
- * server or Codex stopped before that, nobody knows whether the agent read it. Such a turn still
- * shows as running, was marked `cancelled` by recovery, or was marked `failed` without an error
- * from Codex: a failure counts as Codex's own only when its saved error says so.
+ * A Codex process can record a steer even after refusing it. Only its native turn
+ * terminal closes that window. The attempt keeps this evidence separately from
+ * diagnostic error codes, which may have been rewritten to report an OOM kill.
  */
 export function leavesReadUnknown(
   effect: OrchestrationEffectV2,
   nativeOfferId: string | undefined,
   turn: OrchestrationV2ProviderTurn | undefined,
-  errors: ReadonlyArray<OrchestrationV2TurnItem>,
+  settlement: OrchestrationV2ProviderSettlement | null | undefined,
+  replacement?: {
+    readonly run: OrchestrationV2Run;
+    readonly records: Pick<OrchestrationV2ThreadProjection, "attempts" | "providerTurns">;
+  },
 ) {
   if (nativeOfferId === unconfirmedSteer || nativeOfferId === unreportedSteer) return true;
   if (effect.attemptCount === 0 || nativeOfferId === unofferedSteer) return false;
-  if (turn?.nativeTurnRef?.driver !== "codex") return false;
-  if (turn.status !== "failed") return turn.status !== "completed" && turn.status !== "interrupted";
-  const failures = errors.flatMap((item) =>
-    item.type === "error" && item.providerTurnId === turn.id ? [item.failure.code] : [],
+  if (turn?.nativeTurnRef == null) return true;
+  if (turn.nativeTurnRef.driver !== "codex") return false;
+  if (replacement && replacementDroppedSteer(turn, replacement.run, replacement.records))
+    return false;
+  return (
+    settlement == null ||
+    settlement.runAttemptId !== turn.runAttemptId ||
+    settlement.providerTurnId !== turn.id ||
+    settlement.status !== turn.status ||
+    (turn.status !== "completed" && turn.status !== "interrupted" && turn.status !== "failed")
   );
-  return failures.length === 0 || failures.some((code) => codexLostCodes.has(code));
 }
 
 export function provesRecoverableSteer(

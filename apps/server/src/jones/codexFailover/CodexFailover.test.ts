@@ -660,6 +660,13 @@ const settleItem = Effect.fn("CodexFailover.test.settleItem")(function* (
   }
 });
 
+it("advances queued versions even on a repeated or backwards clock tick", () => {
+  const first = DateTime.makeUnsafe(500);
+  const second = Failover.nextMessageVersion(first, first);
+  const third = Failover.nextMessageVersion(second, DateTime.makeUnsafe(100));
+  assert.deepEqual([second, third].map(DateTime.toEpochMillis), [501, 502]);
+});
+
 it.effect("prefix gating and explicit queued intent avoid failover lookups and markers", () =>
   Effect.gen(function* () {
     const ctx = yield* makeService();

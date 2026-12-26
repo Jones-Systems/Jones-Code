@@ -636,6 +636,70 @@ describe("useQueuedRunEdit", () => {
   };
   const typeMore = ({ hook }: MidSave) =>
     act(() => useComposerDraftStore.getState().setPrompt(requireHook(hook).draftTarget, "newer"));
+  it.each([
+    ["before", false],
+    ["after", false],
+    ["after", true],
+  ] as const)(
+    "saves text typed during a save when the projection arrives %s acknowledgement (account picked: %s)",
+    async (when, picked) => {
+      const { hook } = setup();
+      const { promise, resolve } = Promise.withResolvers<{ readonly _tag: "Success" }>();
+      mocks.editQueuedRun.mockReturnValueOnce(promise).mockResolvedValue({ _tag: "Success" });
+      const message = {
+        id: MessageId.make("message-1"),
+        text: "original",
+        attachments: [],
+        updatedAt: DateTime.makeUnsafe(1),
+      };
+      const key = runsKey(THREAD_A);
+      appAtomRegistry.set(mocks.threadRuns(key), [
+        { id: RUN, status: "queued", modelSelection: savedContent("").modelSelection },
+      ]);
+      appAtomRegistry.set(mocks.threadMessages(key), [message]);
+      await using screen = await render(view(THREAD_A, "queued", hook, [message]));
+      await beginChangedEdit(hook);
+      const modelSelection = picked
+        ? { ...savedContent("").modelSelection, instanceId: ProviderInstanceId.make("next") }
+        : savedContent("").modelSelection;
+      if (picked) await act(() => requireHook(hook).markAccountPicked());
+      const error = vi.fn();
+      const first = requireHook(hook).saveEdit(
+        { ...savedContent("changed"), modelSelection },
+        error,
+      );
+      await vi.waitFor(() => expect(mocks.editQueuedRun).toHaveBeenCalledOnce());
+      await typeMore({ hook, screen });
+      const publish = () =>
+        act(() => {
+          appAtomRegistry.set(mocks.threadRuns(key), [
+            { id: RUN, status: "queued", modelSelection },
+          ]);
+          appAtomRegistry.set(mocks.threadMessages(key), [
+            { ...message, text: "changed", updatedAt: DateTime.makeUnsafe(2) },
+          ]);
+        });
+      if (when === "before") await publish();
+      resolve({ _tag: "Success" });
+      await act(() => first);
+      if (when === "after") await publish();
+      expect(promptOf(requireHook(hook).draftTarget)).toBe("newer");
+      await act(() =>
+        requireHook(hook).saveEdit({ ...savedContent("newer"), modelSelection }, error),
+      );
+      expect(mocks.editQueuedRun).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          input: expect.objectContaining({
+            text: "newer",
+            basedOnUpdatedAt: DateTime.makeUnsafe(2),
+          }),
+        }),
+      );
+      expect(requireHook(hook).editingRunId).toBeNull();
+      appAtomRegistry.set(mocks.threadMessages(key), []);
+    },
+  );
+
   const runStarts = async ({ hook, screen }: MidSave) => {
     await act(() => setRuns(THREAD_A, "running"));
     await screen.rerender(view(THREAD_A, "running", hook));

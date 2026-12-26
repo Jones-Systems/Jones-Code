@@ -56,6 +56,7 @@ it.effect.each(
   (
     [
       [false, "during delivery"],
+      [false, "during an unclear delivery"],
       [false, "before dispatch"],
       [true, "after delivery"],
       [true, "without native steering"],
@@ -160,6 +161,12 @@ it.effect.each(
                 if (timing === "after delivery" || timing === "during continuation") return;
                 yield* Deferred.succeed(steerEntered, undefined);
                 yield* Deferred.await(rejectSteer);
+                if (timing === "during delivery" && !question)
+                  return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                    driver,
+                    providerThreadId: turn.providerThread.id,
+                    providerTurnId: turn.providerTurnId,
+                  });
                 return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
                   driver,
                   providerThreadId: turn.providerThread.id,
@@ -356,7 +363,9 @@ it.effect.each(
       }
       if (timing === "after delivery") yield* worker.drain();
       const delivery =
-        timing === "during delivery" ? yield* worker.runOnce().pipe(Effect.forkScoped) : null;
+        timing === "during delivery" || timing === "during an unclear delivery"
+          ? yield* worker.runOnce().pipe(Effect.forkScoped)
+          : null;
       if (delivery !== null) yield* Deferred.await(steerEntered);
       const completed = yield* watch(
         (event) =>
@@ -385,6 +394,35 @@ it.effect.each(
       if (delivery !== null) {
         yield* Deferred.succeed(rejectSteer, undefined);
         yield* Fiber.join(delivery);
+      }
+      if (timing === "during an unclear delivery") {
+        yield* worker.drain();
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+        // The run's checkpoint can commit before its completion reaction has written the notice.
+        yield* TestClock.adjust(0);
+        yield* (yield* ThreadCommandExecutor.ThreadCommandExecutor).withLock(threadId, Effect.void);
+        const final = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(steerCalls, 1);
+        assert.lengthOf(started, 1);
+        assert.isFalse(final.runs.some((run) => run.status === "queued"));
+        const sql = yield* SqlClient.SqlClient;
+        const outcomes = yield* sql`SELECT status, attempt_count, native_offer_id
+          FROM orchestration_v2_effect_outbox JOIN jones_discarded_steer_batches USING (effect_id)
+          WHERE effect_type = 'provider-turn.steer'`;
+        assert.deepEqual(outcomes, [
+          { status: "failed", attempt_count: 1, native_offer_id: "unreported" },
+        ]);
+        assert.lengthOf(
+          final.turnItems.filter(
+            (item) =>
+              item.type === "system_notice" &&
+              item.title === "Steer delivery not confirmed" &&
+              item.message.includes("fix the popover"),
+          ),
+          1,
+        );
+        return;
       }
       if (delivery !== null && !question) {
         const requeued = yield* orchestrator.getThreadProjection(threadId);

@@ -55,6 +55,10 @@ import {
   sentAccountChoice,
 } from "./MessageAccountChoice.ts";
 
+// Queued edits and account moves share one version clock, even within a millisecond or after clock rollback.
+export const nextMessageVersion = (previous: DateTime.Utc, now: DateTime.Utc) =>
+  DateTime.max(now, DateTime.add(previous, { milliseconds: 1 }));
+
 const prefix = "jones:codex-failover:";
 export const settlesTurnItem = (stored: RecordedStoredLifecycleEvent): boolean =>
   stored.event.type === "turn-item.updated" &&
@@ -620,9 +624,16 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
     let contentChanged = false;
     return {
       revalidate: Effect.fn("CodexFailover.compareEdit")(function* (envelope: Envelope) {
-        const before = yield* projections.getThreadRecords(edit.threadId, ["runs", "messages"]);
-        const run = before.runs.find((row) => row.id === edit.runId);
-        const message = before.messages.find((row) => row.id === run?.userMessageId);
+        const before = yield* projections.getThreadRecords(edit.threadId, ["runs"], {
+          runIds: [edit.runId],
+        });
+        const run = before.runs[0];
+        const message =
+          run === undefined
+            ? undefined
+            : (yield* projections.getMessagesById(edit.threadId, [run.userMessageId])).get(
+                run.userMessageId,
+              );
         contentChanged = message !== undefined && changesContent(edit, message);
         if (edit.modelSelectionExplicit === undefined && named !== undefined) {
           const shown =
@@ -645,9 +656,7 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
           return yield* choices.set(edit.threadId, run.userMessageId, "picked");
         }
         if (named === undefined) return;
-        const marker = (yield* store.listInheritedQueuedRuns(edit.threadId)).find(
-          (row) => row.runId === edit.runId,
-        );
+        const [marker] = yield* store.listInheritedQueuedRuns(edit.threadId, edit.runId);
         if (
           marker?.overrideSwitchCommandId == null ||
           !envelope.events.some((event) => event.type === "run.updated")
@@ -668,7 +677,8 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
     readonly commandId: CommandId;
     readonly threadId?: ThreadId;
   }): CodexFailoverCommitContext | undefined => {
-    if (enabled && command.type === "queued-run.edit") return editContext(command as QueuedEdit);
+    // Content-version protection also applies when account failover has no provider registry.
+    if (command.type === "queued-run.edit") return editContext(command as QueuedEdit);
     if (!enabled || command.type !== "message.dispatch" || command.threadId === undefined)
       return undefined;
     const message = command as Command;
@@ -725,7 +735,10 @@ export const make = Effect.fn("CodexFailover.make")(function* <DispatchError, Qu
                               runId: run.id,
                               providerInstanceId: selection.instanceId,
                               occurredAt: now,
-                              payload: { ...queued, updatedAt: now },
+                              payload: {
+                                ...queued,
+                                updatedAt: nextMessageVersion(queued.updatedAt, now),
+                              },
                             },
                           ];
                     return events.map(

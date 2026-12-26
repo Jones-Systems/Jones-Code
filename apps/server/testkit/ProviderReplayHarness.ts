@@ -1100,6 +1100,7 @@ export function layerWithRegistryAndServices<Error>(
             ),
         getThreadRecords: orchestrator.getThreadRecords,
         getThreadProjection: orchestrator.getThreadProjection,
+        reconcileUnconfirmedSteer: orchestrator.reconcileUnconfirmedSteer,
         recoverDelegatedTask: orchestrator.recoverDelegatedTask,
         cancelDelegatedTask: orchestrator.cancelDelegatedTask,
         delegatedTaskResultPending: orchestrator.delegatedTaskResultPending,

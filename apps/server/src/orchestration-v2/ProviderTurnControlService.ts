@@ -55,8 +55,8 @@ export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnCon
     providerTurnId: ProviderTurnId,
     turnCompleted: Schema.optional(Schema.Boolean),
     steerDeclined: Schema.optional(Schema.Boolean),
-    /** The provider was offered the steer, failed, and cannot say whether it took it. */
-    steerUnreported: Schema.optional(Schema.Boolean),
+    /** An ambiguous offer. Providers without read receipts already show it as completed. */
+    steerUncertain: Schema.optional(Schema.Literals(["unconfirmed", "unreported"])),
     /** The provider never confirmed the stop; Force stop is the way out. */
     unresponsive: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
@@ -848,8 +848,10 @@ export const layer: Layer.Layer<
                 Effect.gen(function* () {
                   if (isProviderTurnControlError(cause)) return yield* cause;
                   const explicitlyNotDelivered = isGoalNotificationNotDelivered(cause);
-                  // A diagnostic read must not replace a typed outcome that prevents replay.
+                  // A completed turn cannot prove that it missed a user's steer. Only
+                  // notifications have a separate delivery protocol for this race.
                   const rejectedByCompletedTurn =
+                    message.notification !== undefined &&
                     ownership === undefined &&
                     !explicitlyNotDelivered &&
                     findSteerFailure(cause) === undefined &&
@@ -877,7 +879,13 @@ export const layer: Layer.Layer<
                     operation: "steer",
                     providerTurnId: input.providerTurnId,
                     turnCompleted: explicitlyNotDelivered || rejectedByCompletedTurn,
-                    ...(reportsReads ? {} : { steerUnreported: true }),
+                    ...(explicitlyNotDelivered || findSteerFailure(cause) !== undefined
+                      ? {}
+                      : {
+                          steerUncertain: reportsReads
+                            ? ("unconfirmed" as const)
+                            : ("unreported" as const),
+                        }),
                     cause,
                   });
                 }),

@@ -128,6 +128,7 @@ const ThreadGroupTool = Tool.make("t3_thread_group", {
 
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
+  updatedAt: IsoDateTime,
   text: Schema.String,
   truncated: Schema.Boolean,
 });
@@ -135,7 +136,7 @@ const QUEUE_READ_ACTIONS = ["list", "read"] as const;
 const QueueTool = Tool.make("t3_queue", {
   ...commandTool,
   description:
-    "Manage a thread's queued messages. Omit `threadId` for this thread. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. edit: replace its `text`; attachments stay. cancel. reorder: before `beforeRunId` (null: end). promote_to_steer: steer active `targetRunId` with it now; with `queuedRunIds`, send one bounded combined batch of the leading queue in order, `queuedRunId` being its first item, and read promotedCount and remainingCount (remaining originals stay queued). Writes fail after it leaves the queue.",
+    "Manage queued messages (default: this thread). list in send order via cursor/limit. read up to 16,000 chars. edit replaces text, keeps files. Pass updatedAt from read/list as basedOnUpdatedAt to reject stale edits. cancel. reorder before beforeRunId (null: end). promote_to_steer sends to active targetRunId. For a bounded batch pass leading queuedRunIds in order, first as queuedRunId. Check promotedCount and remainingCount. Only queued items can change.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       ...QUEUE_READ_ACTIONS,
@@ -147,6 +148,7 @@ const QueueTool = Tool.make("t3_queue", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
     queuedRunId: Schema.optional(RunId),
+    basedOnUpdatedAt: Schema.optional(Schema.DateTimeUtcFromString),
     text: Schema.optional(Schema.String.check(Schema.isMaxLength(100000))),
     beforeRunId: Schema.optional(Schema.NullOr(RunId)).annotateKey({ advertiseNull: true }),
     targetRunId: Schema.optional(RunId),

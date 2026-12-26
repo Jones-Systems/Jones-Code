@@ -80,6 +80,10 @@ On 2026-12-25 EST, write mode on `work/slot-pool-safety`, after it merged
 together name the one leaf that `releaseQuarantined` frees, and the descriptions
 of `targetN` and `ceilingC` say exactly what they limit. No other tool changed.
 
+On 2026-12-25 EST, write mode on `work/keep-queued-account-choice` at
+`e444022bd268` with the queued edit changes added the optional
+`basedOnUpdatedAt` input to `t3_queue`. No other tool changed.
+
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch
 cancellation, delegated task stop and `layerToolSearch`. A test fails when that

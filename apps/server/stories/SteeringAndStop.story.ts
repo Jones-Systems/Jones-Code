@@ -142,7 +142,7 @@ describe("Spec: Steering & Completion Races", () => {
 
         // Before steerTurn responds, turn 1 finishes and the provider rejects the late steer.
         Story.emit(Provider.turnCompleted(t1)),
-        Story.fail(Provider.steerTurn, Provider.steerError("turn already completed")),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
 
         // Server automatically starts a fresh run for the steering message.
         Story.turnStarts(t1, "follow-up"),
@@ -184,7 +184,7 @@ describe("Spec: Steering & Completion Races", () => {
       Story.call(Provider.interruptTurn, { threadId: t1 }),
       Story.succeed(Provider.interruptTurn),
       Story.emit(Provider.turnCompleted(t1)),
-      Story.fail(Provider.steerTurn, Provider.steerError("turn already completed")),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
       Story.runs(t1, ["interrupted", "queued:held"]),
     );
   });

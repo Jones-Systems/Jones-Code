@@ -90,7 +90,9 @@ export const make = (sql: SqlClient.SqlClient) => {
     message: Pick<Message, "id" | "updatedAt">,
   ) {
     if (edit.basedOnUpdatedAt !== undefined)
-      return DateTime.isGreaterThan(message.updatedAt, edit.basedOnUpdatedAt);
+      return (
+        DateTime.toEpochMillis(message.updatedAt) !== DateTime.toEpochMillis(edit.basedOnUpdatedAt)
+      );
     if (!(yield* present)) return false;
     const rows = yield* sql`SELECT 1 FROM jones_message_account_choices
       WHERE message_id = ${message.id} AND thread_id = ${edit.threadId}

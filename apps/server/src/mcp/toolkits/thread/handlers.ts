@@ -23,6 +23,7 @@ import type {
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";
@@ -64,7 +65,11 @@ export function queueEntry(
   const run = projection.runs.find((run) => run.id === runId && run.status === "queued");
   const message = projection.messages.find((message) => message.id === run?.userMessageId);
   if (run === undefined || message === undefined) return undefined;
-  return { queuedRunId: run.id, ...cutQueuedText(message.text, limit) };
+  return {
+    queuedRunId: run.id,
+    updatedAt: DateTime.formatIso(message.updatedAt),
+    ...cutQueuedText(message.text, limit),
+  };
 }
 // Jones content guard stays local while threadAccess follows the upstream read API.
 const readMessageWritableThread = Effect.fn("mcp.readMessageWritableThread")(function* <
@@ -538,23 +543,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             const text = yield* required(input.text, "text");
             const { threads, projection, caller } = yield* readMessageWritableThread(
               input.threadId,
-              ["runs"],
             );
-            // A tool call replaces the text outright, whoever changed it last.
-            const messageId = projection.runs.find((run) => run.id === runId)?.userMessageId;
-            const current =
-              messageId === undefined
-                ? undefined
-                : (yield* threads
-                    .getMessagesById(projection.thread.id, [messageId])
-                    .pipe(Effect.mapError(unavailable))).get(messageId);
             const command = yield* ThreadMessageIntake.withQueuedAttachmentsOnSignOutText({
               type: "queued-run.edit",
               commandId: yield* newCommandId(),
               threadId: projection.thread.id,
               runId,
               text,
-              ...(current === undefined ? {} : { basedOnUpdatedAt: current.updatedAt }),
+              ...(input.basedOnUpdatedAt === undefined
+                ? {}
+                : { basedOnUpdatedAt: input.basedOnUpdatedAt }),
               ...(caller === undefined ? {} : { senderThreadId: caller.id }),
             }).pipe(
               Effect.mapError((error) =>

@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
@@ -86,7 +87,14 @@ export const makeLimitedGoals = () => {
       awaited.delete(nativeThreadId);
       const limited = revisionBehind(stopped.get(nativeThreadId));
       const current = revisionBehind(goal);
-      if (goal?.status === "usage_limited" && previous?.status === "active")
+      const active = revisionBehind(previous);
+      if (
+        goal?.status === "usage_limited" &&
+        previous?.status === "active" &&
+        active !== undefined &&
+        current !== undefined &&
+        sameGoal(active, current)
+      )
         stopped.set(nativeThreadId, goal);
       // A later revision is somebody's change, not the limit.
       else if (limited === undefined || current === undefined || !isStillLimited(limited, current))
@@ -138,7 +146,15 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
         ${encodeRevision(input.goal)}, ${yield* stamp})
       ON CONFLICT(native_thread_id) DO UPDATE SET thread_id = excluded.thread_id,
         provider_turn_id = excluded.provider_turn_id, run_id = excluded.run_id,
-        continue_run_id = NULL, continue_instance_id = NULL, goal_json = excluded.goal_json, updated_at = excluded.updated_at`;
+        continue_run_id = NULL, continue_instance_id = NULL, goal_json = excluded.goal_json, updated_at = excluded.updated_at
+      WHERE excluded.provider_turn_id <> jones_codex_goal_restarts.provider_turn_id
+        AND json_extract(excluded.goal_json, '$.updatedAt') >= json_extract(jones_codex_goal_restarts.goal_json, '$.updatedAt')
+        AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs AS incoming
+          JOIN orchestration_v2_projection_runs AS prior ON prior.run_id = jones_codex_goal_restarts.run_id
+          WHERE incoming.run_id = excluded.run_id AND incoming.thread_id = prior.thread_id
+            AND incoming.ordinal > prior.ordinal
+        )`;
   });
 
   /** Removes only the restart this run holds. A newer limit saves its own, and that one stays. */
@@ -162,6 +178,13 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
     return row;
   });
 
+  // Validation can yield to a newer limit or another claimant. Never transfer that row.
+  const unchanged = (row: NonNullable<Effect.Success<ReturnType<typeof read>>>) => sql`
+    thread_id = ${row.thread_id} AND provider_turn_id = ${row.provider_turn_id}
+    AND run_id = ${row.run_id} AND goal_json = ${row.goal_json}
+    AND continue_run_id IS ${row.continue_run_id}
+    AND continue_instance_id IS ${row.continue_instance_id}`;
+
   /** The owner's Stop ends the restart with the run it stopped. */
   const stopped = (threadId: ThreadId, runId: string) =>
     sql`SELECT 1 FROM orchestration_v2_projection_turn_items
@@ -180,7 +203,7 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
     if (saved.status !== "active" || goal.status !== "usageLimited" || !sameGoal(saved, goal))
       return;
     yield* sql`UPDATE jones_codex_goal_restarts SET goal_json = ${encodeRevision(goal)},
-      updated_at = ${yield* stamp} WHERE native_thread_id = ${nativeThreadId}`;
+      updated_at = ${yield* stamp} WHERE native_thread_id = ${nativeThreadId} AND ${unchanged(row)}`;
   });
 
   /**
@@ -196,8 +219,6 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
       return undefined;
     }
     const account = turn.modelSelection.instanceId;
-    if (row.continue_run_id === turn.runId && row.continue_instance_id === account)
-      return yield* decodeRevision(row.goal_json);
     if (row.continue_run_id === null || row.continue_instance_id !== account) {
       const runs = [turn.runId, turn.restartContinuationOfRunId ?? turn.runId];
       // The limited run is continued first. Its continuation can then be moved on again.
@@ -215,9 +236,13 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
                 AND step.target_instance_id = ${account})) LIMIT 1`;
       if (continues.length === 0) return undefined;
     }
-    yield* sql`UPDATE jones_codex_goal_restarts SET continue_run_id = ${turn.runId},
-      continue_instance_id = ${account}, updated_at = ${yield* stamp} WHERE native_thread_id = ${turn.nativeThreadId}`;
-    return yield* decodeRevision(row.goal_json);
+    const [claimed] = yield* sql<{
+      readonly goal_json: string;
+    }>`UPDATE jones_codex_goal_restarts SET continue_run_id = ${turn.runId},
+      continue_instance_id = ${account}, updated_at = ${yield* stamp}
+      WHERE native_thread_id = ${turn.nativeThreadId} AND ${unchanged(row)}
+      RETURNING goal_json`;
+    return claimed === undefined ? undefined : yield* decodeRevision(claimed.goal_json);
   });
 
   // Without its saved state a goal stays stopped, and the caller says so; the turn must not fail.
@@ -241,3 +266,109 @@ export const makeStore = (sql: SqlClient.SqlClient) => {
     claim: quiet(claim),
   };
 };
+
+/**
+ * Continue the failed turn once. If the goal cannot be verified yet, keep its
+ * restart open and retry only the goal activation while this turn is running.
+ */
+export const restartLimitedGoal = Effect.fn("CodexGoalRestart.restartLimitedGoal")(function* <
+  Context,
+  StartError,
+  ActivationError,
+>(input: {
+  readonly turn: CodexGoalRestartTurn;
+  readonly goals: Pick<CodexGoalRestartStore, "claim" | "settle">;
+  readonly scope: Scope.Scope;
+  readonly startTurn: Effect.Effect<unknown, StartError>;
+  readonly activate: (restart: {
+    readonly start: Effect.Effect<unknown, StartError>;
+    readonly admit: Effect.Effect<boolean>;
+  }) => Effect.Effect<void, ActivationError>;
+  readonly activating: () => boolean;
+  readonly current: () => OrchestrationV2ProviderGoal | null | undefined;
+  readonly read: Effect.Effect<NativeGoal | null | "unsupported" | "unknown">;
+  readonly publish: (goal: NativeGoal | null, unchanged: boolean) => Effect.Effect<void>;
+  readonly ownContext: Effect.Effect<Context | undefined>;
+  readonly saysStopped: (context: Context, message: string) => Effect.Effect<void>;
+}) {
+  const { turn, goals, ownContext, saysStopped, scope, startTurn } = input;
+  let started = false;
+  let settled = false;
+  // Nothing may run between the goal's read and its update, so the saved state comes first.
+  const admit = Effect.gen(function* () {
+    const saved = yield* goals.claim(turn);
+    if (saved === "unavailable") {
+      const context = yield* ownContext;
+      if (context !== undefined)
+        yield* saysStopped(
+          context,
+          "The usage limit stopped this goal, and Jones Code could not save its restart. It keeps trying while this turn runs. If the goal stays stopped, send /goal resume to continue it.",
+        );
+      return false;
+    }
+    if (saved === undefined) {
+      settled = true;
+      return false;
+    }
+    const known = input.current();
+    const goal = yield* input.read;
+    if (goal === "unsupported" || goal === "unknown") {
+      settled = goal === "unsupported";
+      return false;
+    }
+    // Codex can report a change while it answers the read. That report is the newer one.
+    const reported = input.current();
+    const latest = revisionBehind(reported);
+    if (
+      goal != null &&
+      isStillLimited(saved, revisionOf(goal)) &&
+      (reported === known || (latest !== undefined && isStillLimited(saved, latest)))
+    ) {
+      settled = true;
+      return true;
+    }
+    yield* input.publish(goal, reported === known);
+    const context = yield* ownContext;
+    // Without a running turn to say so in, the restart stays open for the next one.
+    if (context === undefined) return false;
+    settled = true;
+    if (input.current()?.status === "usage_limited")
+      yield* saysStopped(
+        context,
+        "The usage limit stopped this goal. Jones Code could not confirm that it is unchanged since then, so it did not restart it. Send /goal resume to continue it.",
+      );
+    return false;
+  });
+  const attempt = (start: Effect.Effect<unknown, StartError>) =>
+    input
+      .activate({
+        start: start.pipe(Effect.tap(() => Effect.sync(() => void (started = true)))),
+        admit,
+      })
+      .pipe(
+        // The turn runs whether or not the goal could be set active.
+        Effect.catchIf(
+          () => started,
+          (cause) => {
+            settled = false;
+            return Effect.logWarning("Codex goal restart is still pending", { cause });
+          },
+        ),
+        Effect.tap(() => (settled ? goals.settle(turn.nativeThreadId, turn.runId) : Effect.void)),
+      );
+  yield* attempt(startTurn);
+  const pending = Effect.gen(function* () {
+    return !settled && (yield* ownContext) !== undefined;
+  });
+  yield* pending.pipe(
+    Effect.flatMap((open) => (open && !input.activating() ? attempt(Effect.void) : Effect.void)),
+    Effect.andThen(pending),
+    Effect.repeat({
+      while: (open) => open,
+      schedule: Schedule.spaced("5 seconds"),
+    }),
+    Effect.delay("1 second"),
+    Effect.ignore,
+    Effect.forkIn(scope),
+  );
+});

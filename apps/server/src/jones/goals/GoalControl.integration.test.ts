@@ -2097,6 +2097,29 @@ describe("a Codex goal whose account hits its usage limit", () => {
     }).pipe(Failover.provideFailoverTest),
   );
 
+  it.live("continues on the next account and reports a failed initial goal restart write", () =>
+    Effect.gen(function* () {
+      const server = yield* Failover.makeServer("goal-insert-lost", movesToB);
+      const after = yield* server.run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`CREATE TRIGGER synthetic_save_block BEFORE INSERT ON jones_codex_goal_restarts
+            BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`;
+          yield* Failover.send("SYNTHETIC_ORIGINAL");
+          yield* server.release((yield* Failover.awaitHeldOn("A")).nativeTurnId);
+          return yield* Failover.awaitThread(
+            (projection) =>
+              Failover.isIdle(projection) &&
+              projection.runs.some((run) => run.status === "completed"),
+          );
+        }),
+      );
+      expect(Failover.describeRuns(after)).toEqual(["ORIGINAL@A failed", "CONTINUE@B completed"]);
+      expect(saysStopped(after)).toBe(1);
+      expect(yield* goalTurns(server)).toEqual([]);
+    }).pipe(Failover.provideFailoverTest),
+  );
+
   const blockClaims = Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`CREATE TRIGGER synthetic_claim_block BEFORE UPDATE ON jones_codex_goal_restarts

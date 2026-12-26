@@ -51,6 +51,7 @@ import * as ProviderTurnStartService from "../../orchestration-v2/ProviderTurnSt
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as Recovery from "../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { SteerNotDispatched } from "./LateSteer.ts";
 import { restoreSteerBatchRetry, steerBatchRestoreReceiptId } from "./SteerRecovery.ts";
 import { queuedRunsInDeliveryOrder } from "../../orchestration-v2/QueuedRunOrder.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -69,6 +70,16 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
   Layer.provide(NodeCrypto.layerSecureRandom),
 );
 
+const failedOffers = [
+  "never reports",
+  "not offered",
+  "refused",
+  "unconfirmed",
+  "write fails",
+  "oom",
+  "single",
+] as const;
+
 const makeQueuedProviderFixture = ({
   driver,
   modelSelection,
@@ -76,7 +87,7 @@ const makeQueuedProviderFixture = ({
   failSteer,
 }: {
   /** Every offer fails; only a provider that reports reads can also say what became of it. */
-  readonly failSteer?: "never reports" | "not offered" | "refused" | "unconfirmed";
+  readonly failSteer?: (typeof failedOffers)[number];
   readonly declineSteer?: boolean;
   readonly driver: ProviderDriverKind;
   readonly modelSelection: { readonly instanceId: ProviderInstanceId; readonly model: string };
@@ -189,13 +200,18 @@ const makeQueuedProviderFixture = ({
                   },
                 });
               }),
-            ...(failSteer === undefined || failSteer === "never reports"
+            ...(failSteer === undefined || failSteer === "never reports" || failSteer === "single"
               ? {}
               : { reportsSteerAcceptance: true }),
             steerTurn: (turn) =>
               Effect.gen(function* () {
                 steered.push(turn.message);
-                if (failSteer === "refused" || failSteer === "unconfirmed") {
+                if (
+                  failSteer === "refused" ||
+                  failSteer === "unconfirmed" ||
+                  failSteer === "write fails" ||
+                  failSteer === "oom"
+                ) {
                   yield* Queue.offer(events, {
                     type: "steer.updated",
                     driver,
@@ -204,15 +220,29 @@ const makeQueuedProviderFixture = ({
                     messageId: turn.message.messageId,
                     status: "pending",
                   });
-                  if (failSteer === "refused") yield* turn.onRefused!("native-offer");
-                  else assert.isTrue(yield* turn.onUnconfirmed!);
+                  if (failSteer === "refused" || failSteer === "oom")
+                    yield* turn.onRefused!("native-offer");
+                  else if (!(yield* turn.onUnconfirmed!)) {
+                    // Match Codex's cancellation when the worker cannot retain the pending steer.
+                    yield* Queue.offer(events, {
+                      type: "steer.updated",
+                      driver,
+                      threadId: turn.threadId,
+                      runId: turn.runId,
+                      messageId: turn.message.messageId,
+                      status: "cancelled",
+                    });
+                  }
                 }
                 if (failSteer !== undefined)
                   return yield* new ProviderAdapter.ProviderAdapterSteerRunError({
                     driver,
                     providerThreadId: turn.providerThread.id,
                     providerTurnId: turn.providerTurnId,
-                    cause: "synthetic failure",
+                    cause:
+                      failSteer === "not offered"
+                        ? new SteerNotDispatched({ instanceId })
+                        : "synthetic failure",
                   });
                 if (declineSteer)
                   return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
@@ -2020,8 +2050,8 @@ it.effect(
   },
 );
 
-it.effect.each(["never reports", "not offered", "refused", "unconfirmed"] as const)(
-  "accounts for a batch whose every offer failed (%s)",
+it.effect.each(failedOffers)(
+  "accounts for a failed steer without repeating the offer (%s)",
   (failSteer) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2063,7 +2093,9 @@ it.effect.each(["never reports", "not offered", "refused", "unconfirmed"] as con
           const running = yield* until(
             (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
           );
-          const members = ["one", "two"].map((id) => MessageId.make(id));
+          const members = (failSteer === "single" ? ["one"] : ["one", "two"]).map((id) =>
+            MessageId.make(id),
+          );
           for (const messageId of [MessageId.make("first"), ...members]) {
             yield* orchestrator.dispatch({
               type: "message.dispatch",
@@ -2082,32 +2114,66 @@ it.effect.each(["never reports", "not offered", "refused", "unconfirmed"] as con
           }
           yield* Fiber.join(running);
           const before = yield* orchestrator.getThreadProjection(threadId);
-          yield* orchestrator.dispatch({
-            type: "queued-message.promote-batch-to-steer",
-            commandId: CommandId.make("batch"),
-            threadId,
-            targetRunId: started[0]!.runId,
-            items: members.map((messageId) => ({
-              queuedRunId: before.runs.find((run) => run.userMessageId === messageId)!.id,
-              messageId,
-              messageUpdatedAt: DateTime.formatIso(
-                before.messages.find((message) => message.id === messageId)!.updatedAt,
-              ),
-            })),
-          });
+          const sql = yield* SqlClient.SqlClient;
+          if (failSteer === "write fails")
+            yield* sql`CREATE TEMP TRIGGER block_uncertainty BEFORE INSERT ON jones_discarded_steer_batches
+              BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END`;
+          yield* orchestrator.dispatch(
+            failSteer === "single"
+              ? {
+                  type: "queued-message.promote-to-steer",
+                  commandId: CommandId.make("single"),
+                  threadId,
+                  targetRunId: started[0]!.runId,
+                  queuedRunId: before.runs.find((run) => run.userMessageId === members[0])!.id,
+                }
+              : {
+                  type: "queued-message.promote-batch-to-steer",
+                  commandId: CommandId.make("batch"),
+                  threadId,
+                  targetRunId: started[0]!.runId,
+                  items: members.map((messageId) => ({
+                    queuedRunId: before.runs.find((run) => run.userMessageId === messageId)!.id,
+                    messageId,
+                    messageUpdatedAt: DateTime.formatIso(
+                      before.messages.find((message) => message.id === messageId)!.updatedAt,
+                    ),
+                  })),
+                },
+          );
+          if (failSteer === "write fails") {
+            const draining = yield* worker.drain().pipe(Effect.forkScoped);
+            yield* TestClock.adjust("2 seconds");
+            assert.lengthOf(steered, 1);
+            yield* sql`DROP TRIGGER block_uncertainty`;
+            yield* TestClock.adjust("2 seconds");
+            yield* Fiber.join(draining);
+            assert.lengthOf(
+              yield* sql`SELECT 1 FROM jones_discarded_steer_batches WHERE native_offer_id = 'unconfirmed'`,
+              1,
+            );
+          }
           for (let attempt = 0; attempt < 5; attempt++) {
             yield* worker.drain();
             yield* TestClock.adjust("30 seconds");
           }
-          if (failSteer === "refused" || failSteer === "unconfirmed") {
+          if (failSteer !== "not offered") assert.lengthOf(steered, 1);
+          if (
+            failSteer === "refused" ||
+            failSteer === "unconfirmed" ||
+            failSteer === "never reports"
+          ) {
             // A worker that lost its claim after saving the answer leaves the effect to another one.
-            const sql = yield* SqlClient.SqlClient;
             yield* sql`UPDATE orchestration_v2_effect_outbox
               SET status = 'pending', completed_at = NULL, lease_owner = NULL, lease_expires_at = NULL
               WHERE effect_type = 'provider-turn.steer-batch'`;
             yield* worker.drain();
             assert.lengthOf(steered, 1, "an answered offer must not be repeated");
           }
+          // Hide the marker from live reconciliation to reproduce a restart immediately
+          // after terminal persistence, with a completed single item and only its marker.
+          if (failSteer === "single")
+            yield* sql`UPDATE jones_discarded_steer_batches SET claim_attempt = claim_attempt + 1`;
           const turn = before.providerTurns[0]!;
           const failed = yield* until(
             (event) => event.type === "run.updated" && event.payload.status === "failed",
@@ -2115,7 +2181,7 @@ it.effect.each(["never reports", "not offered", "refused", "unconfirmed"] as con
           const failure = {
             class: "provider_error" as const,
             message: "synthetic failure",
-            code: null,
+            code: failSteer === "oom" ? "oom_kill" : null,
             retryable: false,
           };
           yield* emitForThread(threadId, {
@@ -2127,11 +2193,25 @@ it.effect.each(["never reports", "not offered", "refused", "unconfirmed"] as con
             runOrdinal: 1,
             status: "failed",
             failure,
+            evidenceKind: failSteer === "oom" ? "local_failure" : "provider_result",
             failureItemOrdinal: 99,
             threadDisposition: "reusable",
           });
           yield* Fiber.join(failed);
           yield* worker.drain();
+          if (failSteer === "single") {
+            const persisted = yield* orchestrator.getThreadProjection(threadId);
+            assert.isTrue(
+              persisted.turnItems.some(
+                (item) =>
+                  item.type === "user_message" &&
+                  item.messageId === members[0] &&
+                  item.status === "completed",
+              ),
+            );
+            yield* sql`UPDATE jones_discarded_steer_batches SET claim_attempt = claim_attempt - 1`;
+            yield* orchestrator.recoverDelegatedTasks;
+          }
           yield* orchestrator.resumeQueuedRuns;
           const after = yield* orchestrator.getThreadProjection(threadId);
           assert.deepEqual(

@@ -254,7 +254,6 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -11017,7 +11016,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       providerTurnId: input.context.providerTurnId,
                       producer: (yield* CodexProducerContext) ?? currentProducer,
                     });
-              yield* adapterOptions.failoverEvidence.record({
+              const recorded = yield* adapterOptions.failoverEvidence.record({
                 providerTurnId: input.context.providerTurnId,
                 threadId: input.context.input.threadId,
                 runId: input.context.input.runId,
@@ -11033,6 +11032,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   ? {}
                   : { goal: { nativeThreadId: goalThreadId, revision } }),
               });
+              if (recorded === "goal_unavailable")
+                yield* emitSystemNotice(
+                  input.context,
+                  `goal-not-restarted:${input.context.input.runId}`,
+                  "Goal still stopped",
+                  "Jones Code could not save this goal for automatic restart after the usage limit. Send /goal resume to continue it.",
+                  "warning",
+                );
             }
             if (request !== undefined) request.terminalEmitted = true;
             const hasActiveDescendants = Array.from((yield* Ref.get(activeTurns)).values()).some(
@@ -13673,118 +13680,55 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           );
         });
 
-        /**
-         * Jones: continues the run a usage limit ended and restarts the goal that limit stopped. The
-         * prompt goes out once. While Codex cannot say what became of the goal, the saved restart
-         * stays open: this turn keeps asking, and a later turn or server takes over.
-         */
-        const restartLimitedGoal = Effect.fnUntraced(function* (
+        // The adapter owns native reads and activation. Jones owns restart admission and retry.
+        const restartLimitedGoal = (
           turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           threadId: string,
           startTurn: ReturnType<typeof startNativeTurn>,
-        ) {
-          const goals = adapterOptions.failoverEvidence!.goals!;
-          let started = false;
-          let settled = false;
-          const saysStopped = (context: ActiveCodexTurnContext, message: string) =>
-            emitSystemNotice(
-              context,
-              `goal-not-restarted:${turnInput.runId}`,
-              "Goal still stopped",
-              message,
-              "warning",
-            );
-          const ownContext = Ref.get(activeTurns).pipe(
-            Effect.map((turns) =>
-              Array.from(turns.values()).find(
-                (context) => context.subagent === null && context.input.runId === turnInput.runId,
+        ) =>
+          CodexGoalRestart.restartLimitedGoal({
+            turn: { ...turnInput, nativeThreadId: threadId },
+            goals: adapterOptions.failoverEvidence!.goals!,
+            startTurn,
+            scope,
+            activate: (restart) => activateGoal(turnInput, threadId, Effect.succeed([]), restart),
+            activating: () => goalActivations.has(threadId),
+            current: () => goalsByNativeThread.get(threadId),
+            read: Effect.suspend(() => client.request("thread/goal/get", { threadId })).pipe(
+              Effect.timeout(STOP_REQUEST_BUDGET_MS),
+              Effect.map(({ goal }) => goal ?? null),
+              Effect.catch((error) =>
+                Effect.succeed(
+                  isCodexGoalsUnsupportedError(error)
+                    ? ("unsupported" as const)
+                    : ("unknown" as const),
+                ),
               ),
             ),
-          );
-          // Nothing may run between the goal's read and its update, so the saved state comes first.
-          const admit = Effect.gen(function* () {
-            const saved = yield* goals.claim({ ...turnInput, nativeThreadId: threadId });
-            if (saved === "unavailable") {
-              const context = yield* ownContext;
-              if (context !== undefined)
-                yield* saysStopped(
-                  context,
-                  "The usage limit stopped this goal, and Jones Code could not save its restart. It keeps trying while this turn runs. If the goal stays stopped, send /goal resume to continue it.",
-                );
-              return false;
-            }
-            if (saved === undefined) {
-              settled = true;
-              return false;
-            }
-            const known = goalsByNativeThread.get(threadId);
-            const read = yield* client
-              .request("thread/goal/get", { threadId })
-              .pipe(Effect.timeout(STOP_REQUEST_BUDGET_MS), Effect.result);
-            if (read._tag === "Failure") {
-              settled = isCodexGoalsUnsupportedError(read.failure);
-              return false;
-            }
-            const { goal } = read.success;
-            // Codex can report a change while it answers the read. That report is the newer one.
-            const reported = goalsByNativeThread.get(threadId);
-            const latest = CodexGoalRestart.revisionBehind(reported);
-            if (
-              goal != null &&
-              CodexGoalRestart.isStillLimited(saved, CodexGoalRestart.revisionOf(goal)) &&
-              (reported === known ||
-                (latest !== undefined && CodexGoalRestart.isStillLimited(saved, latest)))
+            publish: Effect.fn("CodexAdapter.publishRestartGoal")(function* (
+              goal: CodexThreadGoal | null,
+              unchanged: boolean,
             ) {
-              settled = true;
-              return true;
-            }
-            if (reported === known)
-              recordNativeGoal(threadId, goal == null ? null : providerGoalFromCodex(goal));
-            yield* emitGoalUpdate(threadId);
-            const context = yield* ownContext;
-            // Without a running turn to say so in, the restart stays open for the next one.
-            if (context === undefined) return false;
-            settled = true;
-            if (goalsByNativeThread.get(threadId)?.status === "usage_limited")
-              yield* saysStopped(
-                context,
-                "The usage limit stopped this goal. Jones Code could not confirm that it is unchanged since then, so it did not restart it. Send /goal resume to continue it.",
-              );
-            return false;
-          });
-          const attempt = (start: Effect.Effect<unknown, Effect.Error<typeof startTurn>>) =>
-            activateGoal(turnInput, threadId, Effect.succeed([]), {
-              start: start.pipe(Effect.tap(() => Effect.sync(() => void (started = true)))),
-              admit,
-            }).pipe(
-              // The turn runs whether or not the goal could be set active.
-              Effect.catchIf(
-                () => started,
-                (cause) => {
-                  settled = false;
-                  return Effect.logWarning("Codex goal restart is still pending", { cause });
-                },
-              ),
-              Effect.tap(() => (settled ? goals.settle(threadId, turnInput.runId) : Effect.void)),
-            );
-          yield* attempt(startTurn);
-          const pending = Effect.gen(function* () {
-            return !settled && (yield* ownContext) !== undefined;
-          });
-          yield* pending.pipe(
-            Effect.flatMap((open) =>
-              open && !goalActivations.has(threadId) ? attempt(Effect.void) : Effect.void,
-            ),
-            Effect.andThen(pending),
-            Effect.repeat({
-              while: (open) => open,
-              schedule: Schedule.spaced("5 seconds"),
+              if (unchanged)
+                recordNativeGoal(threadId, goal == null ? null : providerGoalFromCodex(goal));
+              yield* emitGoalUpdate(threadId);
             }),
-            Effect.delay("1 second"),
-            Effect.ignore,
-            Effect.forkIn(scope),
-          );
-        });
+            ownContext: Ref.get(activeTurns).pipe(
+              Effect.map((turns) =>
+                Array.from(turns.values()).find(
+                  (context) => context.subagent === null && context.input.runId === turnInput.runId,
+                ),
+              ),
+            ),
+            saysStopped: (context, message) =>
+              emitSystemNotice(
+                context,
+                `goal-not-restarted:${turnInput.runId}`,
+                "Goal still stopped",
+                message,
+                "warning",
+              ),
+          });
 
         // Codex reports a thread's goal after it answers the load, so the report can still be in
         // flight. Reading the goal also delivers a turn Codex started before it answers the read.

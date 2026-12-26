@@ -98,7 +98,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"160b591af49eee8faf6edb14e470419f1523078fbfc0ff58f96c83ac60763ae5","name":"t3_project_update"}
 {"enabledWhen":"always","inputSchemaSha256":"709478cac5c5c4ab1dc7842362910455dac59be61a9b509f2c68cdffc88b0e83","name":"t3_provider_consume_reset_credit"}
 {"enabledWhen":"always","inputSchemaSha256":"576f45e749675a57218da192749c352262d996a3b483841fd76c1f01b17f4092","name":"t3_provider_usage_limits"}
-{"enabledWhen":"always","inputSchemaSha256":"c93cedb1a8ce65fed23c42ef7f9fac374ac363dc312b6d738775e12e9c9e4a88","name":"t3_queue"}
+{"enabledWhen":"always","inputSchemaSha256":"981ce5f46b112973e99b3335365e2a852849f7e3fd1cb68d6c157ece7842f4f0","name":"t3_queue"}
 {"enabledWhen":"always","inputSchemaSha256":"fe0bdcde46d7193b4a5a7f0d2267ba3c7c2a873e2af4bdddf88a7380e922e161","name":"t3_remote_admission_ack"}
 {"enabledWhen":"always","inputSchemaSha256":"203f4619ef58d50b977216e694c84b4ddd866bf9e17e1beea8796e57bbf60b7f","name":"t3_remote_admission_attempt_register"}
 {"enabledWhen":"always","inputSchemaSha256":"ba6c55f5ba98a8f97ac855799e3d06d88142a2958a9502323881cb3fc609324e","name":"t3_remote_admission_cancel"}
