@@ -17,6 +17,7 @@ export type StreamState =
   | "stale";
 export type SessionAction =
   | "reconnect"
+  | "closeTab"
   | "endPrivateSignIn"
   | "cancelRelease"
   | "takeControl"
@@ -39,6 +40,7 @@ export interface SessionInput {
   readonly stream: StreamState | null;
   readonly control: PreviewStreamControl | null;
   readonly privateSignIn: boolean;
+  readonly canClose?: boolean;
   readonly tunnelHost: string | null;
   readonly desktopAgent?: boolean;
 }
@@ -60,8 +62,14 @@ export function resolveSessionState(input: SessionInput, m: M = mSource): Sessio
       action: "reconnect",
       label: m(msg("Reconnect")),
     };
+  if (input.privateSignIn && input.control?.canOperate === false)
+    return {
+      status: m(msg("Private sign-in is active in another viewer.")),
+      ...(input.canClose ? { action: "closeTab" as const, label: m(msg("Close tab")) } : {}),
+    };
   // A connected viewer can still hand back control even when no pixels arrive.
   const control = resolveControlState(input, m);
+  if (input.privateSignIn && input.control?.controller === "unclaimed") return control;
   if (stream === "stalled" || stream === "stale")
     return {
       status:
@@ -85,6 +93,12 @@ export function resolveSessionState(input: SessionInput, m: M = mSource): Sessio
 
 function resolveControlState(input: SessionInput, m: M): SessionState {
   const { host, stream, control, privateSignIn, tunnelHost } = input;
+  if (privateSignIn && control?.controller === "unclaimed" && control.canOperate)
+    return {
+      status: m(msg("Private sign-in")),
+      action: "takeControl",
+      label: m(msg("Take control")),
+    };
   if (privateSignIn)
     return {
       status: m(msg("Private sign-in. Agents can't see this tab.")),

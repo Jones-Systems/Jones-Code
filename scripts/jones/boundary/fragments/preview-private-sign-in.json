@@ -2,6 +2,7 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "preview-private-sign-in",
   "jonesOwnedPaths": [
+    "apps/server/src/jones/previewPrivacy/ViewerMetadata.ts",
     "apps/server/src/jones/previewPrivacy/PrivateSignIn.ts",
     "apps/server/src/jones/previewPrivacy/redactPrivateTabs.ts",
     "apps/web/src/jones/previewPrivacy/PrivateSignInBar.tsx",
@@ -21,6 +22,10 @@
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/preview/Manager.ts",
+      "to": "apps/server/src/jones/previewPrivacy/ViewerMetadata.ts"
+    },
     {
       "from": "apps/server/src/preview/ServerBrowser.test.ts",
       "to": "apps/server/src/jones/previewPrivacy/PrivateSignIn.ts"

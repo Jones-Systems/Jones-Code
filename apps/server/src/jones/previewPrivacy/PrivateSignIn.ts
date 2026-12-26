@@ -11,6 +11,8 @@ interface PrivateTab {
 interface Family {
   readonly keys: Set<string>;
   private: boolean;
+  /** Authenticated environment session, shared across a reconnect and this family's pop-ups. */
+  exclusivePrivateViewerSessionId?: string;
   /** Counts how often private sign-in started, so work that ran across one is noticed. */
   starts: number;
   waits?: AbortController;
@@ -26,6 +28,8 @@ interface Family {
  */
 export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
   readonly tabs: ReadonlyMap<string, Tab>;
+  readonly isStreamed?: (tab: Tab) => boolean;
+  readonly controllerSession?: (tab: Tab) => string | undefined;
   /** Tells clients whether the tab is private, also while its page is still being opened. */
   readonly publish: (tabKey: string, isPrivate: boolean) => Promise<void>;
   /** Throws away what a recording holds, finished or not. */
@@ -86,6 +90,36 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
 
   return {
     isPrivate,
+    owner: (key: string) => {
+      const family = families.get(key);
+      return family?.private ? (family.exclusivePrivateViewerSessionId ?? null) : undefined;
+    },
+    mayView: (key: string, sessionId: string) => {
+      const family = families.get(key);
+      return !family?.private || family.exclusivePrivateViewerSessionId === sessionId;
+    },
+    owns: (key: string, sessionId: string) =>
+      families.get(key)?.exclusivePrivateViewerSessionId === sessionId,
+    mayClaim: (key: string, sessionId: string) => {
+      const owner = families.get(key)?.exclusivePrivateViewerSessionId;
+      return owner === undefined || owner === sessionId;
+    },
+    /** An agent can request privacy before anyone is watching. Only an operator taking control claims it. */
+    claim: (key: string, sessionId: string) => {
+      const family = families.get(key);
+      if (!family?.private) return;
+      if (
+        family.exclusivePrivateViewerSessionId !== undefined &&
+        family.exclusivePrivateViewerSessionId !== sessionId
+      )
+        throw new BrowserControlInterrupted();
+      if (family.exclusivePrivateViewerSessionId === undefined) {
+        family.exclusivePrivateViewerSessionId = sessionId;
+        for (const tab of openTabs(family)) host.changed(tab, true);
+        // Publish again so the new owner receives the current navigation state.
+        void publish(family);
+      }
+    },
     assertAgentMayUse,
     assertInputComplete,
     // A missing keystroke cannot be recovered by retrying Release or changing viewers.
@@ -151,30 +185,64 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     /** Whether agents must never hear about this request, not even after sign-in. */
     hides: (tabKey: string, request: object) => isPrivate(tabKey) || privateRequests.has(request),
 
-    start: async (tabKey: string) => {
+    start: async (tabKey: string, sessionId?: string) => {
       const family = familyOf(tabKey);
+      if (
+        host.isStreamed &&
+        [...family.keys].some((key) => {
+          const tab = host.tabs.get(key);
+          return !tab || !host.isStreamed?.(tab);
+        })
+      )
+        throw new BrowserControlInterrupted({
+          message:
+            "Private sign-in requires a streamed tab. Close native tabs in this group and use a streamed browser.",
+        });
+      const owners = new Set([
+        sessionId,
+        family.exclusivePrivateViewerSessionId,
+        ...openTabs(family).map((tab) => host.controllerSession?.(tab)),
+      ]);
+      owners.delete(undefined);
+      if (owners.size > 1) throw new BrowserControlInterrupted();
+      // A controller can be assigned automatically on attach. An agent handoff must
+      // leave the private stream hidden until an operator explicitly takes control.
+      if (sessionId !== undefined) family.exclusivePrivateViewerSessionId = sessionId;
       family.private = true;
       family.starts += 1;
       delete family.inputDropped;
       family.waits?.abort();
       delete family.waits;
       changedHands(family);
-      await Promise.all([publish(family), ...openTabs(family).map(host.discardRecording)]);
+      const tabs = openTabs(family);
+      await Promise.all([
+        publish(family),
+        ...tabs.map(host.discardRecording),
+        ...(family.exclusivePrivateViewerSessionId === undefined
+          ? tabs.filter((tab) => tab.control.controller !== null).map(host.releaseViewer)
+          : []),
+      ]);
     },
 
-    end: (tabKey: string): Promise<void> => {
+    end: (tabKey: string, sessionId: string): Promise<void> => {
       const family = families.get(tabKey);
       if (!family?.private) return family?.ending?.done ?? Promise.resolve();
+      const owned = () =>
+        families.get(tabKey) === family && family.exclusivePrivateViewerSessionId === sessionId;
+      if (!owned()) return Promise.reject(new BrowserControlInterrupted());
       const { starts, ending } = family;
       if (ending?.starts === starts) return ending.done;
       const done = (async () => {
         // A release from an earlier sign-in may still be draining viewer input.
         if (ending) await ending.done;
         if (family.starts !== starts) return;
+        if (!owned()) throw new BrowserControlInterrupted();
         await Promise.all(openTabs(family).map(host.releaseViewer));
         if (family.starts !== starts) return;
+        if (!owned()) throw new BrowserControlInterrupted();
         assertInputComplete(tabKey);
         family.private = false;
+        delete family.exclusivePrivateViewerSessionId;
         changedHands(family);
         await publish(family);
       })().finally(() => {
