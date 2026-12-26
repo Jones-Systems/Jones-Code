@@ -24,6 +24,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import * as Command from "effect/cli/Command";
 import { vi } from "vite-plus/test";
 
+import { profileCommand } from "../jones/sidebarProfiles/cli.ts";
 import { routingCommand } from "../jones/cli/accountRouting.ts";
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
 import {
@@ -589,6 +590,103 @@ it.effect("list resolves external tracked folders without overriding registered 
     Effect.scoped,
     Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer)),
   ),
+);
+
+it.effect(
+  "profile commands target one environment and guard edits with the user's sequence or a fresh read",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-profile-cli-" });
+      yield* persistServerRuntimeState({
+        path: path.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const environmentId = "remote";
+      const list = { environmentId, sequence: 4, profiles: [] };
+      const receipt = {
+        environmentId,
+        sequence: 5,
+        outcome: "applied",
+        profiles: [],
+        memberships: [],
+      };
+      const calls: unknown[] = [];
+      const run = (args: string[]) =>
+        Command.runWith(profileCommand, { version: "0.0.0" })([
+          ...args,
+          "--environment-id",
+          environmentId,
+          "--json",
+          "--base-dir",
+          baseDir,
+        ]).pipe(
+          provideToolSession((tool, input) => {
+            calls.push([tool, input]);
+            return Effect.succeed({
+              structuredContent: tool === "t3_profiles_list" ? list : receipt,
+            });
+          }),
+        );
+      yield* run(["list"]);
+      assert.equal((yield* TestConsole.logLines).at(-1), JSON.stringify(list));
+      yield* run(["create", " Work ", "--id", "work", "--color", "#aabbcc"]);
+      yield* run(["rename", "work", "Office"]);
+      yield* run(["recolor", "work", "none"]);
+      yield* run(["reorder", "work", "2"]);
+      yield* run(["assign", "work", "--workstream", "a", "--thread", "one", "--thread", "two"]);
+      yield* run(["unassign", "--workstream", "a", "--expected-sequence", "7"]);
+      yield* run(["delete", "work", "--expected-sequence", "8"]);
+      assert.equal((yield* TestConsole.logLines).at(-1), JSON.stringify(receipt));
+      const read = ["t3_profiles_list", { environmentId }];
+      const update = { environmentId, expectedSequence: 4, id: "work" };
+      assert.deepEqual(calls, [
+        read,
+        ["t3_profile_create", { environmentId, id: "work", name: "Work", color: "#AABBCC" }],
+        read,
+        ["t3_profile_update", { ...update, name: "Office" }],
+        read,
+        ["t3_profile_update", { ...update, color: null }],
+        read,
+        ["t3_profile_update", { ...update, position: 2 }],
+        read,
+        [
+          "t3_profile_members_set",
+          {
+            environmentId,
+            expectedSequence: 4,
+            profileId: "work",
+            workstreamIds: ["a"],
+            threadIds: ["one", "two"],
+          },
+        ],
+        [
+          "t3_profile_members_set",
+          {
+            environmentId,
+            expectedSequence: 7,
+            profileId: null,
+            workstreamIds: ["a"],
+            threadIds: [],
+          },
+        ],
+        ["t3_profile_update", { ...update, expectedSequence: 8, delete: true }],
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        ),
+      ),
+    ),
 );
 
 it.effect(
