@@ -248,15 +248,11 @@ export const makeRuntimeUseLifetime = Effect.fn("RuntimeUseLifetime.make")(funct
             (ticket.proof !== undefined && !admittedPublication)
           )
             return yield* fail("runtime_use_uncovered_native_binding");
-          yield* sql
-            .withTransaction(
-              Effect.gen(function* () {
-                for (const use of uses.values())
-                  yield* store.observeNativeBinding(nativeForUse(observed, use));
-              }),
-            )
-            .pipe(Effect.mapError(runtimeUseError));
-          if (!nativeWriters.some((writer) => canonical(writer) === canonical(observed)))
+          yield* store.observeNativeBindings(
+            Array.from(uses.values(), (use) => nativeForUse(observed, use)),
+          );
+          const key = canonical(observed);
+          if (!nativeWriters.some((writer) => canonical(writer) === key))
             nativeWriters.push(observed);
         }),
       )
@@ -285,27 +281,18 @@ export const makeRuntimeUseLifetime = Effect.fn("RuntimeUseLifetime.make")(funct
             return yield* fail("runtime_use_additional_scope_changed");
           return;
         }
-        yield* sql
-          .withTransaction(
-            Effect.gen(function* () {
-              const record = yield* store.read(binding.useId);
-              if (
-                record?.state !== "pending" ||
-                canonical(record.binding) !== canonical(binding) ||
-                record.lastOrdinal !== 0
-              )
-                return yield* fail("runtime_use_additional_scope_not_fresh");
-              // These observations come from the live captured producer owner, never
-              // from an upstream row, an old serialized receipt or another session.
-              for (const ticket of tickets.values()) {
-                if (ticket.observation !== undefined)
-                  yield* store.observe(producerForUse(ticket.observation, binding));
-              }
-              for (const writer of nativeWriters)
-                yield* store.observeNativeBinding(nativeForUse(writer, binding));
-            }),
-          )
-          .pipe(Effect.mapError(runtimeUseError));
+        // These observations come from the live captured producer owner, never
+        // from an upstream row, an old serialized receipt or another session.
+        const producers = [];
+        for (const ticket of tickets.values()) {
+          if (ticket.observation !== undefined)
+            producers.push(producerForUse(ticket.observation, binding));
+        }
+        yield* store.adopt(
+          binding,
+          producers,
+          nativeWriters.map((writer) => nativeForUse(writer, binding)),
+        );
         uses.set(binding.useId, binding);
       }),
     );

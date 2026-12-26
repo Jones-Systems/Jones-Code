@@ -1,6 +1,8 @@
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import { nativeCreationSha256 } from "../nativeCreation/NativeCreationPreparation.ts";
 import {
   canonical,
   decodeRuntimeUseBinding,
@@ -11,7 +13,8 @@ import {
   RuntimeUseError,
   runtimeUseError,
   RuntimeUseProducer,
-  type RuntimeUseNativeBinding,
+  RuntimeUseNativeBinding,
+  type RuntimeUseBinding,
   type RuntimeUseRetirement,
 } from "./RuntimeUseProtocol.ts";
 
@@ -24,15 +27,32 @@ const rowSchema = Schema.Struct({
   retirement_json: Schema.NullOr(Schema.String),
 });
 const decodeRow = Schema.decodeUnknownEffect(rowSchema, { onExcessProperty: "error" });
-const parseJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const json = Schema.fromJsonString(Schema.Unknown);
+const parseJson = Schema.decodeUnknownEffect(json);
+const encodeJson = Schema.encodeSync(json);
 const fail = (reason: string) => Effect.fail(new RuntimeUseError({ reason }));
 const isProducer = Schema.is(RuntimeUseProducer);
+const isNativeBinding = Schema.is(RuntimeUseNativeBinding);
+
+const observationRow = (evidence: RuntimeUseProducer | RuntimeUseNativeBinding) => {
+  const json = canonical(evidence);
+  return {
+    use_id: evidence.useId,
+    action: "observed",
+    binding_sha256: evidence.bindingSha256,
+    evidence_json: json,
+    evidence_sha256: nativeCreationSha256(json),
+  };
+};
 
 // Persistence only. This module grants no executor, replay, coverage or retirement
 // capability. Its production caller must retain the original live authority.
 export const makeRuntimeUseStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const read = Effect.fn("RuntimeUseStore.read")(function* (useId: string) {
+  const readHistory = Effect.fn("RuntimeUseStore.read")(function* (
+    useId: string,
+    templates?: RuntimeUseNativeBinding[],
+  ) {
     const rows =
       yield* sql`SELECT use_id,binding_json,binding_sha256,state,last_ordinal,retirement_json
       FROM jones_workspace_runtime_uses WHERE use_id=${useId}`;
@@ -57,19 +77,34 @@ export const makeRuntimeUseStore = Effect.gen(function* () {
       return yield* fail("runtime_use_history_incomplete");
     const producers: RuntimeUseProducer[] = [];
     const nativeBindings: RuntimeUseNativeBinding[] = [];
+    const writers = new Map<string, { provider: Set<string>; native: Set<string> }>();
     let retirement: RuntimeUseRetirement | null = null;
     for (const [index, event] of events.entries()) {
       if (event.ordinal !== index || event.binding_sha256 !== row.binding_sha256)
         return yield* fail("runtime_use_history_identity");
-      const value = yield* parseJson(event.evidence_json);
-      if (digest(value) !== event.evidence_sha256 || canonical(value) !== event.evidence_json)
+      if (
+        typeof event.evidence_json !== "string" ||
+        nativeCreationSha256(event.evidence_json) !== event.evidence_sha256
+      )
+        return yield* fail("runtime_use_history_digest");
+      // During one publication the same native evidence recurs across scopes. A
+      // fully decoded, canonical row can stand in only on an exact byte match
+      // after substituting the two scope fields. Still check each row's digest,
+      // ordinal, producer, owner and uniqueness against its own history.
+      const template = event.action === "observed" ? templates?.[index] : undefined;
+      const candidate = template && { ...template, useId, bindingSha256: row.binding_sha256 };
+      const matched =
+        candidate && encodeJson(candidate) === event.evidence_json ? candidate : undefined;
+      const value = matched ?? (yield* parseJson(event.evidence_json));
+      if (matched === undefined && canonical(value) !== event.evidence_json)
         return yield* fail("runtime_use_history_digest");
       if (index === 0) {
         if (event.action !== "reserved" || event.evidence_json !== row.binding_json)
           return yield* fail("runtime_use_reservation_history");
       } else if (event.action === "observed") {
-        if (!isProducer(value)) {
-          const observed = yield* decodeRuntimeUseNativeBinding(value);
+        if (matched !== undefined || !isProducer(value)) {
+          const observed = matched ?? (yield* decodeRuntimeUseNativeBinding(value));
+          const seen = writers.get(observed.producerId);
           const producer = producers.find(
             (item) =>
               item.producerId === observed.producerId && item.generation === observed.generation,
@@ -85,14 +120,22 @@ export const makeRuntimeUseStore = Effect.gen(function* () {
             observed.binding.providerSessionId !== actor.provider.sessionId ||
             observed.binding.providerInstanceId !== actor.provider.instanceId ||
             observed.binding.driver !== actor.provider.driver ||
-            nativeBindings.some(
-              (other) =>
-                other.producerId === observed.producerId &&
-                (other.binding.providerThreadId === observed.binding.providerThreadId ||
-                  other.binding.nativeThreadId === observed.binding.nativeThreadId),
-            )
+            seen?.provider.has(observed.binding.providerThreadId) ||
+            seen?.native.has(observed.binding.nativeThreadId)
           )
             return yield* fail("runtime_use_native_binding_identity");
+          const ids = seen ?? { provider: new Set<string>(), native: new Set<string>() };
+          ids.provider.add(observed.binding.providerThreadId);
+          ids.native.add(observed.binding.nativeThreadId);
+          if (!seen) writers.set(observed.producerId, ids);
+          // Use the original key order only when decoding did not normalize a field.
+          if (
+            templates &&
+            !matched &&
+            isNativeBinding(value) &&
+            canonical(observed) === event.evidence_json
+          )
+            templates[index] = value;
           nativeBindings.push(observed);
           continue;
         }
@@ -162,6 +205,8 @@ export const makeRuntimeUseStore = Effect.gen(function* () {
       retirement,
     };
   }, Effect.mapError(runtimeUseError));
+
+  const read = (useId: string) => readHistory(useId);
 
   const reserve = Effect.fn("RuntimeUseStore.reserve")(function* (input: unknown) {
     const binding = yield* decodeRuntimeUseBinding(input);
@@ -239,29 +284,84 @@ export const makeRuntimeUseStore = Effect.gen(function* () {
     const retirement = yield* decodeRuntimeUseRetirement(input);
     return yield* sql.withTransaction(append(retirement.useId, "retired", retirement));
   }, Effect.mapError(runtimeUseError));
-  const observeNativeBinding = Effect.fn("RuntimeUseStore.observeNativeBinding")(function* (
-    input: unknown,
+  const adopt = Effect.fn("RuntimeUseStore.adopt")(function* (
+    binding: RuntimeUseBinding,
+    producers: readonly RuntimeUseProducer[],
+    nativeBindings: readonly RuntimeUseNativeBinding[],
   ) {
-    const observed = yield* decodeRuntimeUseNativeBinding(input);
+    const decodedProducers = yield* Effect.forEach(producers, (item) =>
+      decodeRuntimeUseProducer(item),
+    );
+    const decodedBindings = yield* Effect.forEach(nativeBindings, (item) =>
+      decodeRuntimeUseNativeBinding(item),
+    );
+    const observations = [...decodedProducers, ...decodedBindings].map((item, index) => ({
+      ...observationRow(item),
+      ordinal: index + 1,
+    }));
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        const record = yield* read(observed.useId);
-        if (record === null) return yield* fail("runtime_use_reservation_missing");
-        const prior = record.nativeBindings.find(
-          (other) =>
-            other.producerId === observed.producerId &&
-            (other.binding.providerThreadId === observed.binding.providerThreadId ||
-              other.binding.nativeThreadId === observed.binding.nativeThreadId),
-        );
-        if (prior !== undefined) {
-          if (canonical(prior) !== canonical(observed))
-            return yield* fail("runtime_use_native_binding_changed");
-          return record;
+        const record = yield* read(binding.useId);
+        if (
+          record?.state !== "pending" ||
+          canonical(record.binding) !== canonical(binding) ||
+          record.lastOrdinal !== 0
+        )
+          return yield* fail("runtime_use_additional_scope_not_fresh");
+        if (observations.length === 0) return;
+        // Preserve producer-before-writer order and keep each statement below SQLite's bind limit.
+        for (const chunk of Arr.chunksOf(observations, 128)) {
+          yield* sql`INSERT INTO jones_workspace_runtime_use_events ${sql.insert(chunk)}`;
         }
-        return yield* append(observed.useId, "observed", observed);
+        const result = yield* read(binding.useId);
+        if (
+          result?.lastOrdinal !== observations.length ||
+          canonical(result.producers) !== canonical(decodedProducers) ||
+          canonical(result.nativeBindings) !== canonical(decodedBindings)
+        )
+          return yield* fail("runtime_use_live_inventory_changed");
       }),
     );
   }, Effect.mapError(runtimeUseError));
+
+  const observeNativeBindings = Effect.fn("RuntimeUseStore.observeNativeBindings")(function* (
+    inputs: readonly unknown[],
+  ) {
+    const observations = yield* Effect.forEach(inputs, (input) =>
+      decodeRuntimeUseNativeBinding(input),
+    );
+    const rows = observations.map((item) => ({ ...observationRow(item), item }));
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const templates: RuntimeUseNativeBinding[] = [];
+        let last;
+        for (const row of rows) {
+          // Only an exact replay may skip insertion. The guards forbid replacing a
+          // predecessor or rebinding a writer. Validate the entire resulting history
+          // (including replays) before any scope can commit.
+          yield* sql`INSERT INTO jones_workspace_runtime_use_events
+            (use_id,ordinal,action,binding_sha256,evidence_json,evidence_sha256)
+            SELECT use_id,last_ordinal+1,'observed',binding_sha256,${row.evidence_json},${row.evidence_sha256}
+            FROM jones_workspace_runtime_uses
+            WHERE use_id=${row.use_id} AND binding_sha256=${row.binding_sha256}
+              AND state='pending' AND retirement_json IS NULL
+              AND NOT EXISTS (SELECT 1 FROM jones_workspace_runtime_use_events
+                WHERE use_id=${row.use_id} AND evidence_json=${row.evidence_json})`;
+          last = yield* readHistory(row.use_id, templates);
+          if (last === null) return yield* fail("runtime_use_reservation_missing");
+          const observed = last.nativeBindings.find(
+            (item) =>
+              item.binding.providerThreadId === row.item.binding.providerThreadId &&
+              item.producerId === row.item.producerId,
+          );
+          if (!observed || canonical(observed) !== row.evidence_json)
+            return yield* fail("runtime_use_native_binding_changed");
+        }
+        return last;
+      }),
+    );
+  }, Effect.mapError(runtimeUseError));
+  const observeNativeBinding = (input: unknown) => observeNativeBindings([input]);
   const inventory = Effect.fn("RuntimeUseStore.inventory")(function* () {
     // Decode all rows, including retired history. Corrupt terminal history must
     // not disappear from admission simply because its state text says retired.
@@ -285,5 +385,15 @@ export const makeRuntimeUseStore = Effect.gen(function* () {
     const records = yield* inventory();
     return records.filter((record) => record.state === "pending").map((record) => record.binding);
   });
-  return { reserve, read, observe, observeNativeBinding, recordRetirement, inventory, pending };
+  return {
+    reserve,
+    read,
+    observe,
+    adopt,
+    observeNativeBinding,
+    observeNativeBindings,
+    recordRetirement,
+    inventory,
+    pending,
+  };
 });

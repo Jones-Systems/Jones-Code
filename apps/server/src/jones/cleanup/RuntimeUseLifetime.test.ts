@@ -24,7 +24,7 @@ import {
 } from "../processPlacement/scopedCommand.ts";
 import migration104 from "../persistence/Migrations/104_JonesDeletionAdmission.ts";
 import { makeRuntimeUseLifetime } from "./RuntimeUseLifetime.ts";
-import { digest, type RuntimeUseBinding } from "./RuntimeUseProtocol.ts";
+import { canonical, digest, type RuntimeUseBinding } from "./RuntimeUseProtocol.ts";
 import { createRuntimeUseSchema } from "./RuntimeUseSchema.ts";
 import { makeRuntimeUseStore } from "./RuntimeUseStore.ts";
 
@@ -120,6 +120,99 @@ const lifetime = Effect.gen(function* () {
     prepareProducer: () => Effect.succeed({ validate: Effect.void, revalidate: Effect.void }),
   });
   return { store, observer };
+});
+
+const sharedUse: RuntimeUseBinding = {
+  ...binding,
+  useId: "additional-use",
+  threadId: "other-thread",
+  actor: {
+    kind: "provider_invoke",
+    provider: { sessionId: "session", instanceId: "codex", driver: "codex" },
+  },
+};
+const nativeWriter = (id: number) =>
+  decodeBinding({
+    threadId: "thread",
+    providerThreadId: `provider-thread-${id}`,
+    providerSessionId: "session",
+    providerInstanceId: "codex",
+    driver: "codex",
+    runtimeGeneration: "generation-1",
+    nativeThreadId: `native-thread-${id}`,
+  });
+
+describe("shared runtime-use journal", () => {
+  it.effect("adoption rolls back all observations when a later insert is lost", () =>
+    fixture(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const { store, observer } = yield* lifetime;
+        yield* observer.beginProducer(identity("generation-1"));
+        const first = yield* nativeWriter(1);
+        const second = yield* nativeWriter(2);
+        yield* observer.observeBinding(first);
+        yield* observer.observeBinding(second);
+        yield* store.reserve(sharedUse);
+        yield* sql`CREATE TRIGGER omit_last BEFORE INSERT ON jones_workspace_runtime_use_events
+        WHEN NEW.use_id='additional-use' AND NEW.ordinal=3 BEGIN SELECT RAISE(IGNORE); END`;
+        yield* refused(observer.adoptUse(sharedUse));
+        assert.strictEqual((yield* store.read(sharedUse.useId))?.lastOrdinal, 0);
+        yield* sql`DROP TRIGGER omit_last`;
+        yield* observer.adoptUse(sharedUse);
+        yield* observer.observeBinding(first);
+        const third = yield* nativeWriter(3);
+        yield* observer.observeBinding(third);
+        for (const scope of [binding, sharedUse]) {
+          const record = yield* store.read(scope.useId);
+          assert.deepStrictEqual(
+            record?.nativeBindings.map((e) => e.binding),
+            [first, second, third],
+          );
+          assert.strictEqual(record?.lastOrdinal, 4);
+        }
+      }),
+    ),
+  );
+
+  it.effect.each(["digest", "identity", "gap"] as const)(
+    "a second scope with a history %s error blocks replay and rolls back publication to the first",
+    (corruption) =>
+      fixture(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const { store, observer } = yield* lifetime;
+          yield* observer.beginProducer(identity("generation-1"));
+          const first = yield* nativeWriter(1);
+          yield* observer.observeBinding(first);
+          yield* store.reserve(sharedUse);
+          yield* observer.adoptUse(sharedUse);
+          const before = yield* store.read(binding.useId);
+          // Simulate damaged storage that normal append-only writes cannot produce.
+          if (corruption === "gap") {
+            yield* sql`DROP TRIGGER jones_workspace_runtime_use_events_no_delete`;
+            yield* sql`DELETE FROM jones_workspace_runtime_use_events WHERE use_id=${sharedUse.useId} AND ordinal=2`;
+          } else {
+            yield* sql`DROP TRIGGER jones_workspace_runtime_events_immutable`;
+            const other = before!.nativeBindings[0]!;
+            if (corruption === "digest") {
+              yield* sql`UPDATE jones_workspace_runtime_use_events SET evidence_sha256=${digest(other)}
+              WHERE use_id=${sharedUse.useId} AND ordinal=2`;
+            } else {
+              yield* sql`UPDATE jones_workspace_runtime_use_events SET evidence_json=${canonical(other)}, evidence_sha256=${digest(other)}
+              WHERE use_id=${sharedUse.useId} AND ordinal=2`;
+            }
+          }
+          yield* refused(observer.observeBinding(first));
+          yield* refused(observer.observeBinding(yield* nativeWriter(2)));
+          assert.deepStrictEqual(yield* store.read(binding.useId), before);
+          assert.deepStrictEqual(
+            yield* sql`SELECT last_ordinal FROM jones_workspace_runtime_uses WHERE use_id=${sharedUse.useId}`,
+            [{ last_ordinal: 2 }],
+          );
+        }),
+      ),
+  );
 });
 
 describe("original runtime-use physical retirement", () => {
