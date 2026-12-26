@@ -256,30 +256,36 @@ it.effect("allows another app launch when a timed-out launch left no app session
   }).pipe(Effect.provide(fixtureServices)),
 );
 
-it.effect("clears the input fence when the thread closes and reopens the device", () =>
-  Effect.gen(function* () {
-    const devices = yield* fixture(() => Effect.succeed("/bound/agent-device"));
-    let launches = 0;
-    yield* Effect.gen(function* () {
-      const session = yield* devices.open(target);
-      const press = Interaction.mutate(session, { kind: "press", ref: "@e7-s3" }, keepClaims);
-      expect((yield* Effect.flip(press)).message).toContain("timed out");
-      expect((yield* Effect.flip(press)).message).toContain("unknown effect");
-      yield* Interaction.close({ threadId: target.threadId, hostId: target.hostId });
-      const reopened = yield* devices.open(target);
-      yield* Interaction.mutate(reopened, { kind: "open", appId: "test.app" }, keepClaims);
-      expect(launches).toBe(2);
-    }).pipe(
-      Effect.provideService(DeviceService.DeviceService, devices),
-      Effect.provideService(ProcessRunner.ProcessRunner, {
-        run: (input) =>
-          Effect.sync(() => {
-            input.onSpawn?.();
-            return ++launches === 1 ? cliOutput({ timedOut: true, code: null }) : cliOutput();
-          }),
-      }),
-    );
-  }).pipe(Effect.provide(fixtureServices)),
+it.effect.each(["host", "device"] as const)(
+  "clears the input fence on a $0 close and reopen",
+  (scope) =>
+    Effect.gen(function* () {
+      const devices = yield* fixture(() => Effect.succeed("/bound/agent-device"));
+      let launches = 0;
+      yield* Effect.gen(function* () {
+        const session = yield* devices.open(target);
+        const press = Interaction.mutate(session, { kind: "press", ref: "@e7-s3" }, keepClaims);
+        expect((yield* Effect.flip(press)).message).toContain("timed out");
+        expect((yield* Effect.flip(press)).message).toContain("unknown effect");
+        yield* Interaction.close({
+          threadId: target.threadId,
+          hostId: target.hostId,
+          ...(scope === "device" ? { deviceId: session.deviceId } : {}),
+        });
+        const reopened = yield* devices.open(target);
+        yield* Interaction.mutate(reopened, { kind: "open", appId: "test.app" }, keepClaims);
+        expect(launches).toBe(2);
+      }).pipe(
+        Effect.provideService(DeviceService.DeviceService, devices),
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: (input) =>
+            Effect.sync(() => {
+              input.onSpawn?.();
+              return ++launches === 1 ? cliOutput({ timedOut: true, code: null }) : cliOutput();
+            }),
+        }),
+      );
+    }).pipe(Effect.provide(fixtureServices)),
 );
 
 it.effect("includes bounded launcher stderr when the launcher returns an invalid result", () =>

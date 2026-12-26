@@ -9,11 +9,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -70,6 +72,10 @@ const fakePool = (
     let leases = 0;
     let renewStatus = 200;
     let statusCode = 200;
+    let catalogStatus = 200;
+    let holdClose: Effect.Effect<void> = Effect.void;
+    let failClose = false;
+    let deleteStatus = 202;
     const http = HttpClient.make((request) =>
       Effect.sync(() => {
         const url = new URL(request.url);
@@ -78,10 +84,11 @@ const fakePool = (
           HttpClientResponse.fromWeb(request, Response.json(body, { status }));
         if (request.headers.authorization !== "Bearer agent-token")
           return json({ error: { code: "UNAUTHENTICATED", message: "Unknown bearer token" } }, 401);
-        if (url.pathname === "/v1/catalog") return json(CATALOG);
+        if (url.pathname === "/v1/catalog") return json(CATALOG, catalogStatus);
         if (url.pathname === "/v1/status") return json(options.status ?? {}, statusCode);
         if (url.pathname.endsWith("/renew")) return json({}, renewStatus);
-        if (request.method === "DELETE") return json({}, 202);
+        if (request.method === "DELETE")
+          return HttpClientResponse.fromWeb(request, new Response(null, { status: deleteStatus }));
         return json({}, 404);
       }),
     );
@@ -103,19 +110,26 @@ const fakePool = (
               parent = path.dirname(parent);
             }
           }
+          if (command === "close") yield* holdClose;
+          const failure =
+            command === "open"
+              ? options.failOpen
+              : command === "close" && failClose
+                ? { error: { message: "Could not close the agent session." } }
+                : undefined;
+          if (failure) {
+            return {
+              stdout: JSON.stringify(failure),
+              stderr: "",
+              code: ChildProcessSpawner.ExitCode(1),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            };
+          }
           if (command === "open") {
-            if (options.failOpen) {
-              return {
-                stdout: JSON.stringify(options.failOpen),
-                stderr: "",
-                code: ChildProcessSpawner.ExitCode(1),
-                timedOut: false,
-                stdoutTruncated: false,
-                stderrTruncated: false,
-                stdoutInvalidUtf8: false,
-                stderrInvalidUtf8: false,
-              };
-            }
             const dir = path.join(stateDir, "remote-connections");
             yield* fs.makeDirectory(dir, { recursive: true });
             yield* fs.writeFileString(
@@ -148,6 +162,23 @@ const fakePool = (
       setStatusCode: (next: number) => {
         statusCode = next;
       },
+      /** The fake CLI reads real files, so a release can outlast the clock step that started it. */
+      untilDeletes: (count: number) =>
+        Effect.promise(() =>
+          expect
+            .poll(() => requests.filter((entry) => entry.startsWith("DELETE ")).length)
+            .toBe(count),
+        ),
+      setCatalogStatus: (next: number) => {
+        catalogStatus = next;
+      },
+      holdClose: (until: Effect.Effect<void>) => {
+        holdClose = until;
+      },
+      setReleaseResponses: (agentCloseFails: boolean, httpStatus: number) => {
+        failClose = agentCloseFails;
+        deleteStatus = httpStatus;
+      },
     };
   });
 
@@ -174,7 +205,7 @@ const makeHost = (
   hostConfig: SimlockDeviceHostConfig,
   scope: Scope.Scope,
   savedConfig: Effect.Effect<SimlockDeviceHostConfig | undefined> = Effect.succeed(hostConfig),
-  onLeaseEnded: Effect.Effect<void> = Effect.void,
+  onLeaseEnded: (leaseId: string) => Effect.Effect<void> = () => Effect.void,
 ) =>
   SimlockDeviceHost.make(
     hostConfig,
@@ -520,7 +551,7 @@ describe("Simlock device host", () => {
         config({ maxLeaseMinutes: 5 }),
         yield* Scope.make(),
         undefined,
-        Deferred.succeed(ended, undefined),
+        () => Deferred.succeed(ended, undefined),
       );
       const ready = yield* host.ensureReady(() => Effect.void);
       const [iphone] = (yield* ready.devices.list).devices;
@@ -533,6 +564,242 @@ describe("Simlock device host", () => {
       expect(pool.ran("close")).toHaveLength(1);
       yield* Deferred.await(ended);
     }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect.each([
+    { entry: "close", retryStatus: 204 },
+    { entry: "shutdown", retryStatus: 404 },
+    { entry: "close", retryStatus: 410 },
+  ] as const)(
+    "keeps an unconfirmed lease on $entry and retires its sessions after HTTP $retryStatus",
+    ({ entry, retryStatus }) =>
+      Effect.gen(function* () {
+        const pool = yield* fakePool();
+        const scope = yield* Scope.fork(yield* Scope.Scope);
+        const host = yield* makeHost(pool, config({ maxLeases: 1 }), scope);
+        const service = yield* DeviceService.makeWithHosts(new Map([[host.id, host]]));
+        const target = {
+          threadId: ThreadId.make("lease-owner"),
+          hostId: host.id,
+          deviceId: DeviceId.make("simlock:ios:iPhone 17 Pro"),
+          platform: "ios" as const,
+        };
+        const owner = yield* service.open(target);
+        const viewer = yield* service.open({
+          ...target,
+          threadId: ThreadId.make("lease-viewer"),
+          deviceId: owner.deviceId,
+        });
+        const shutdown = () =>
+          entry === "close"
+            ? service.close({ ...target, deviceId: owner.deviceId, shutdown: true })
+            : service.shutdown({ ...target, deviceId: owner.deviceId });
+        pool.setReleaseResponses(true, 503);
+        expect(yield* Effect.flip(shutdown())).toMatchObject({
+          _tag: "DeviceOperationError",
+          operation: "shutdown",
+        });
+        const held = yield* service.list;
+        expect(held.sessions).toEqual([owner, viewer]);
+        expect(held.devices.find(({ id }) => id === owner.deviceId)?.booted).toBe(true);
+        expect(yield* Effect.flip(service.open(target))).toMatchObject({
+          reason: expect.stringContaining("limited to 1 device"),
+        });
+        expect(
+          yield* Effect.flip(service.open({ ...target, deviceId: owner.deviceId })),
+        ).toMatchObject({ _tag: "DeviceOperationError", operation: "open" });
+        expect((yield* service.state).sessions).toEqual([owner, viewer]);
+        yield* TestClock.adjust("2 minutes");
+        yield* pool.untilDeletes(2);
+        expect(pool.requests).not.toContain(`POST /v1/leases/${owner.deviceId}/renew`);
+
+        pool.setReleaseResponses(true, retryStatus);
+        yield* shutdown();
+        // The first attempt, one background retry, and this one.
+        expect(pool.ran("close")).toHaveLength(3);
+        expect(pool.requests.filter((method) => method.startsWith("DELETE "))).toEqual(
+          Array.from({ length: 3 }, () => `DELETE /v1/leases/${owner.deviceId}`),
+        );
+        expect((yield* service.state).sessions).toEqual([]);
+        expect((yield* service.state).devices.some(({ id }) => id === owner.deviceId)).toBe(false);
+        expect((yield* service.open(target)).deviceId).toBe("lease-2");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            layer,
+            NodeCrypto.layer,
+            ServerSettings.layerTest({ enableDeviceSupport: true }),
+          ),
+        ),
+      ),
+  );
+
+  it.effect.each(["shutdown", "stop", "maximum age"] as const)(
+    "retries a release left unconfirmed by $0 without renewing the lease",
+    (cause) =>
+      Effect.gen(function* () {
+        const pool = yield* fakePool();
+        const ended = yield* Deferred.make<void>();
+        const scope = yield* Scope.make();
+        const host = yield* makeHost(pool, config({ maxLeaseMinutes: 5 }), scope, undefined, () =>
+          Deferred.succeed(ended, undefined),
+        );
+        const ready = yield* host.ensureReady(() => Effect.void);
+        const [iphone] = (yield* ready.devices.list).devices;
+        const id = yield* ready.devices.boot(iphone!);
+        const held = ready.devices.list.pipe(
+          Effect.map(({ devices }) => devices.some((device) => device.id === id)),
+        );
+        pool.setReleaseResponses(true, 503);
+        if (cause === "shutdown")
+          yield* Effect.flip(ready.devices.shutdown({ id, platform: "ios" }));
+        else if (cause === "stop") yield* host.stop;
+        else yield* TestClock.adjust("5 minutes");
+        yield* pool.untilDeletes(1);
+        expect(yield* held).toBe(true);
+        const renewals = () => pool.requests.filter((entry) => entry.endsWith("/renew")).length;
+        const before = renewals();
+
+        yield* TestClock.adjust("2 minutes");
+        yield* pool.untilDeletes(2);
+        expect(yield* held).toBe(true);
+        expect(yield* Deferred.isDone(ended)).toBe(false);
+        pool.setReleaseResponses(true, 404);
+        yield* TestClock.adjust("2 minutes");
+        yield* Deferred.await(ended);
+        expect(yield* held).toBe(false);
+        expect(renewals()).toBe(before);
+        const closes = pool.ran("close").length;
+        yield* Scope.close(scope, Exit.void);
+        expect(pool.ran("close")).toHaveLength(closes);
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  const serviceLayer = Layer.mergeAll(
+    layer,
+    NodeCrypto.layer,
+    ServerSettings.layerTest({ enableDeviceSupport: true }),
+  );
+  /** A pool host in a device service, wired the way the running server wires them. */
+  const makeService = Effect.fn("makeService")(function* (
+    pool: Effect.Success<ReturnType<typeof fakePool>>,
+    hostConfig: SimlockDeviceHostConfig,
+    launchers?: DeviceService.AgentDeviceLaunchers,
+  ) {
+    let ended: (leaseId: string) => Effect.Effect<void> = () => Effect.void;
+    const host = yield* makeHost(pool, hostConfig, yield* Scope.Scope, undefined, (leaseId) =>
+      ended(leaseId),
+    );
+    const service = yield* DeviceService.makeWithHosts(
+      new Map([[host.id, host]]),
+      undefined,
+      undefined,
+      undefined,
+      launchers,
+    );
+    ended = (leaseId) => service.leaseEnded(host.id, leaseId);
+    const target = {
+      threadId: ThreadId.make("lease-owner"),
+      hostId: host.id,
+      deviceId: DeviceId.make("simlock:ios:iPhone 17 Pro"),
+      platform: "ios" as const,
+    };
+    return { host, service, target };
+  });
+
+  it.effect("frees a lease whose token was revoked once it must have expired", () =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const { service, target } = yield* makeService(pool, config({ maxLeases: 1 }));
+      const { deviceId } = yield* service.open(target);
+      const updates = yield* service.subscribe;
+      pool.setReleaseResponses(true, 401);
+      pool.setCatalogStatus(401);
+      yield* Effect.flip(service.close({ ...target, deviceId, shutdown: true }));
+      yield* TestClock.adjust("2 minutes");
+      yield* pool.untilDeletes(2);
+      expect((yield* service.state).sessions).toHaveLength(1);
+
+      yield* TestClock.adjust("1 hour");
+      const [retired] = yield* Stream.fromSubscription(updates).pipe(
+        Stream.filter(({ sessions }) => sessions.length === 0),
+        Stream.take(1),
+        Stream.runCollect,
+      );
+      expect(retired?.devices.some(({ id }) => id === deviceId)).toBe(false);
+      pool.setCatalogStatus(200);
+      expect((yield* service.open(target)).deviceId).toBe("lease-2");
+    }).pipe(Effect.scoped, Effect.provide(serviceLayer)),
+  );
+
+  const makeLaunchers = (bind: Effect.Effect<void>): DeviceService.AgentDeviceLaunchers => ({
+    prepare: Effect.void,
+    bind: ({ session }) => bind.pipe(Effect.as(session)),
+    prune: () => Effect.void,
+    release: () => Effect.void,
+  });
+
+  it.effect("shuts down a lease that ends while the shutdown waits for a launcher", () =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const binding = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      const { host, service, target } = yield* makeService(
+        pool,
+        config({ maxLeaseMinutes: 5 }),
+        makeLaunchers(
+          Deferred.succeed(binding, undefined).pipe(Effect.andThen(Deferred.await(proceed))),
+        ),
+      );
+      const { deviceId } = yield* service.open(target);
+      const updates = yield* service.subscribe;
+      const bound = yield* service
+        .agentLauncher({ ...target, deviceId, targetArgs: [] })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(binding);
+      const stopping = yield* service.shutdown({ ...target, deviceId }).pipe(Effect.forkChild);
+      yield* TestClock.adjust("5 minutes");
+      // The ended lease's sessions are retired, and pruning their launchers now waits for the bind.
+      yield* Stream.fromSubscription(updates).pipe(
+        Stream.filter(({ sessions }) => sessions.length === 0),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      yield* Deferred.succeed(proceed, undefined);
+      yield* Fiber.join(bound);
+      yield* Fiber.join(stopping);
+      yield* service.readiness(host.id);
+      expect(pool.ran("close")).toHaveLength(1);
+      expect((yield* service.state).sessions).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(serviceLayer)),
+  );
+
+  it.effect("binds another device's launcher while a lease is slow to end", () =>
+    Effect.gen(function* () {
+      const pool = yield* fakePool();
+      const closing = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      const { service, target } = yield* makeService(pool, config(), makeLaunchers(Effect.void));
+      const ending = yield* service.open(target);
+      const other = yield* service.open(target);
+      pool.holdClose(
+        Deferred.succeed(closing, undefined).pipe(Effect.andThen(Deferred.await(proceed))),
+      );
+      const stopping = yield* service
+        .shutdown({ ...target, deviceId: ending.deviceId })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(closing);
+      const launcher = yield* service.agentLauncher({
+        ...target,
+        deviceId: other.deviceId,
+        targetArgs: [],
+      });
+      expect(Option.isSome(launcher)).toBe(true);
+      yield* Deferred.succeed(proceed, undefined);
+      yield* Fiber.join(stopping);
+      expect((yield* service.state).sessions).toEqual([other]);
+    }).pipe(Effect.scoped, Effect.provide(serviceLayer)),
   );
 
   it.effect("finds a lease by the pool model it was opened as, unless two leases share it", () =>

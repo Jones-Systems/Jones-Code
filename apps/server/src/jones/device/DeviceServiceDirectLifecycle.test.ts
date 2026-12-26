@@ -8,6 +8,7 @@ import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Net from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -175,6 +176,7 @@ describe("DeviceService.open failure cleanup", () => {
       };
       let running = false;
       let failRefresh = false;
+      let hideLease = false;
       const ready: DeviceHost.DeviceHostAgentReady = {
         nodePath: "/node",
         agentDevice: null,
@@ -197,7 +199,10 @@ describe("DeviceService.open failure cleanup", () => {
                   }),
                 )
               : Effect.succeed({
-                  devices: running ? [phone, { ...phone, id: "lease", booted: true }] : [phone],
+                  devices:
+                    running && !hideLease
+                      ? [phone, { ...phone, id: "lease", booted: true }]
+                      : [phone],
                   detail: undefined,
                 }),
           ),
@@ -253,6 +258,9 @@ describe("DeviceService.open failure cleanup", () => {
         released,
         stopped,
         failSetup,
+        hideLease: () => {
+          hideLease = true;
+        },
         breakRefresh: () => {
           failRefresh = true;
         },
@@ -276,10 +284,77 @@ describe("DeviceService.open failure cleanup", () => {
     Effect.gen(function* () {
       const f = yield* fixture();
       yield* f.failSetup(f.service.open(f.input));
-      expect((yield* f.service.state).sessions).toHaveLength(1);
+      const [viewer] = (yield* f.service.state).sessions;
       yield* f.failSetup();
-      expect((yield* f.service.state).sessions).toHaveLength(1);
+      expect((yield* f.service.state).sessions[0]).toBe(viewer);
       expect(f.released).toEqual([]);
+    }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect.each([
+    { leased: false, firstFailsFirst: true },
+    { leased: false, firstFailsFirst: false },
+    { leased: true, firstFailsFirst: true },
+    { leased: true, firstFailsFirst: false },
+  ])(
+    "rolls back two overlapping failed opens (leased $leased, first fails first $firstFailsFirst)",
+    ({ leased, firstFailsFirst }) =>
+      Effect.gen(function* () {
+        const f = yield* fixture(leased);
+        const first = yield* Scope.make();
+        const second = yield* Scope.make();
+        const opened = yield* f.service.open(f.input, { failureScope: first });
+        yield* f.service.open({ ...f.input, deviceId: opened.deviceId }, { failureScope: second });
+        const failed = Exit.fail("launcher failed");
+        yield* Scope.close(firstFailsFirst ? first : second, failed);
+        expect((yield* f.service.state).sessions).toHaveLength(1);
+        yield* Scope.close(firstFailsFirst ? second : first, failed);
+        expect((yield* f.service.state).sessions).toEqual([]);
+        expect(f.stopped).toEqual(leased ? ["lease"] : []);
+        expect(f.released).toEqual(leased ? [] : ["phone"]);
+      }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect("restores an overlapping open that committed before its replacement failed", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const first = yield* Scope.make();
+      const second = yield* Scope.make();
+      const viewer = yield* f.service.open(f.input, { failureScope: first });
+      yield* f.service.open(f.input, { failureScope: second });
+      yield* Scope.close(first, Exit.void);
+      yield* Scope.close(second, Exit.fail("launcher failed"));
+      expect((yield* f.service.state).sessions[0]).toBe(viewer);
+      expect(f.released).toEqual([]);
+    }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect("keeps a lease that a panel viewer still holds after both agent opens fail", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(true);
+      const first = yield* Scope.make();
+      const second = yield* Scope.make();
+      const { deviceId } = yield* f.service.open(f.input, { failureScope: first });
+      yield* f.service.open({ ...f.input, deviceId }, { failureScope: second });
+      const viewer = yield* f.service.open({
+        ...f.input,
+        deviceId,
+        threadId: ThreadId.make("viewer"),
+      });
+      yield* Scope.close(first, Exit.fail("launcher failed"));
+      yield* Scope.close(second, Exit.fail("launcher failed"));
+      expect(f.stopped).toEqual([]);
+      expect((yield* f.service.state).sessions).toEqual([viewer]);
+    }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect("does not restore a replaced session once the thread has closed the device", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      yield* f.service.open(f.input);
+      yield* f.failSetup(f.service.close({ threadId: f.input.threadId }));
+      expect((yield* f.service.state).sessions).toEqual([]);
+      expect(f.released).toEqual(["phone"]);
     }).pipe(Effect.provide(enabled)),
   );
 
@@ -295,6 +370,16 @@ describe("DeviceService.open failure cleanup", () => {
         expect(f.stopped).toEqual(["lease"]);
         expect((yield* f.service.state).sessions).toEqual([]);
       }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect("returns an allocated lease the listing did not show yet", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(true);
+      f.hideLease();
+      expect(yield* f.failSetup()).toBe("launcher failed");
+      expect(f.stopped).toEqual(["lease"]);
+      expect((yield* f.service.state).sessions).toEqual([]);
+    }).pipe(Effect.provide(enabled)),
   );
 
   it.effect("keeps a new lease when another thread has since joined it", () =>
