@@ -60,6 +60,7 @@ import {
   makeUsageLimitRecoveryTransaction,
   type UsageLimitClaim,
 } from "../jones/usageLimitRecovery/Transaction.ts";
+import * as WorkspaceInterrupt from "../jones/orchestration/WorkspaceInterrupt.ts";
 import { captureNativeProviderSettlementProof } from "../jones/workstreams/nativeProvider/settlementProof.ts";
 import type { TaskContinuationCommitContext } from "../jones/taskContinuation/commitContext.ts";
 import type { ProviderConversationReselectionCommitContext } from "../jones/runtime/ProviderConversationReselection.ts";
@@ -1593,6 +1594,7 @@ const layerBase: Layer.Layer<
     const progressWriteOptions = new Set([
       "events",
       "effects",
+      "decoded",
       "skipUnchangedProviderNodes",
       "moveTurnItemToEnd",
       "keepStoredContextUsage",
@@ -1623,64 +1625,64 @@ const layerBase: Layer.Layer<
     const commitProgress = (group: ProgressGroup) =>
       publishInOrder(
         (takeLane) =>
-          NodeSqliteClient.withAtomicBatches(sql, (batch) =>
-            Effect.gen(function* () {
-              if (waiting === group) waiting = undefined;
-              const highWater = yield* ProjectionStore.finishProgress(sql);
-              // Jones: progress is prepared outside a transaction, so the deletion fence
-              // runs in each batch. Read presence on a reader: this fiber holds the writer.
-              const fenced = yield* tables("jones_deletion_worktree_admissions").pipe(
-                NodeSqliteClient.readOnly,
-              );
-              const execute = (writes: ProgressWrite[]) => {
-                const statements: Statement.Statement<unknown>[] = fenced
-                  ? [DeletionWriterFence.reservationGuard(sql)]
-                  : [];
-                const rows: number[] = [];
-                for (const write of writes) {
-                  statements.push(...write.prefix);
-                  rows.push(statements.length);
-                  statements.push(write.insert);
-                  statements.push(...write.projections);
-                }
-                statements.push(highWater);
-                return batch(statements).pipe(
-                  Effect.map((results) =>
-                    writes.map(({ event }, i) => {
-                      const row = results[rows[i]!]![0] as
-                        | { sequence: number; ordinal?: number }
-                        | undefined;
-                      if (!row) return undefined;
-                      const normalized =
-                        event.type === "turn-item.updated" && row.ordinal !== undefined
-                          ? { ...event, payload: { ...event.payload, ordinal: row.ordinal } }
-                          : event;
-                      return { sequence: row.sequence, commandId: null, event: normalized };
-                    }),
+          // Jones: progress is prepared outside a transaction, so the deletion fence
+          // runs in each batch. Check table presence on the writer before reserving
+          // the atomic batch so saturated readers cannot stall progress commits.
+          Effect.flatMap(tables("jones_deletion_worktree_admissions"), (fenced) =>
+            NodeSqliteClient.withAtomicBatches(sql, (batch) =>
+              Effect.gen(function* () {
+                if (waiting === group) waiting = undefined;
+                const highWater = yield* ProjectionStore.finishProgress(sql);
+                const execute = (writes: ProgressWrite[]) => {
+                  const statements: Statement.Statement<unknown>[] = fenced
+                    ? [DeletionWriterFence.reservationGuard(sql)]
+                    : [];
+                  const rows: number[] = [];
+                  for (const write of writes) {
+                    statements.push(...write.prefix);
+                    rows.push(statements.length);
+                    statements.push(write.insert);
+                    statements.push(...write.projections);
+                  }
+                  statements.push(highWater);
+                  return batch(statements).pipe(
+                    Effect.map((results) =>
+                      writes.map(({ event }, i) => {
+                        const row = results[rows[i]!]![0] as
+                          | { sequence: number; ordinal?: number }
+                          | undefined;
+                        if (!row) return undefined;
+                        const normalized =
+                          event.type === "turn-item.updated" && row.ordinal !== undefined
+                            ? { ...event, payload: { ...event.payload, ordinal: row.ordinal } }
+                            : event;
+                        return { sequence: row.sequence, commandId: null, event: normalized };
+                      }),
+                    ),
+                  );
+                };
+                yield* takeLane;
+                // Only a definite constraint rollback is safe to retry. Keep the writer
+                // until every member settles so a newer snapshot cannot overtake it.
+                return yield* execute(group.writes).pipe(
+                  Effect.catchIf(
+                    (error) =>
+                      group.writes.length > 1 &&
+                      (error.reason._tag === "UniqueViolation" ||
+                        error.reason._tag === "ConstraintError"),
+                    () =>
+                      Effect.forEach(group.writes, (write) =>
+                        execute([write]).pipe(
+                          Effect.match({
+                            onFailure: (error) => error,
+                            onSuccess: (events) => events[0],
+                          }),
+                        ),
+                      ),
                   ),
                 );
-              };
-              yield* takeLane;
-              // Only a definite constraint rollback is safe to retry. Keep the writer
-              // until every member settles so a newer snapshot cannot overtake it.
-              return yield* execute(group.writes).pipe(
-                Effect.catchIf(
-                  (error) =>
-                    group.writes.length > 1 &&
-                    (error.reason._tag === "UniqueViolation" ||
-                      error.reason._tag === "ConstraintError"),
-                  () =>
-                    Effect.forEach(group.writes, (write) =>
-                      execute([write]).pipe(
-                        Effect.match({
-                          onFailure: (error) => error,
-                          onSuccess: (events) => events[0],
-                        }),
-                      ),
-                    ),
-                ),
-              );
-            }),
+              }),
+            ),
           ),
         (events: ReadonlyArray<ProgressResult>) => {
           const committed = events.filter((event) => event !== undefined && "sequence" in event);
@@ -1776,10 +1778,10 @@ const layerBase: Layer.Layer<
           // Jones: the deletion fence runs in the commit batch. An open reservation
           // sends the write down the guarded path, which decides whether it applies.
           // Until a batch meets one, preparation stays free of reads, as upstream's is.
-          const openReservation = deletionWriterFence.hasOpenReservation().pipe(
-            NodeSqliteClient.readOnly,
-            Effect.tap((open) => Effect.sync(() => (deletionReservationSeen = open))),
-          );
+          // Check on the writer so saturated readers cannot stall progress commits.
+          const openReservation = deletionWriterFence
+            .hasOpenReservation()
+            .pipe(Effect.tap((open) => Effect.sync(() => (deletionReservationSeen = open))));
           const progress = Effect.gen(function* () {
             if (deletionReservationSeen && (yield* openReservation)) return undefined;
             const insert = yield* prepareInsert(
@@ -2682,7 +2684,11 @@ const layerBase: Layer.Layer<
               (steerSource !== undefined &&
                 ((yield* runtimeStops.hasRunFence(input.threadId, steerSource)) ||
                   (yield* runtimeStops.hasAttributedRunStop(input.threadId, steerSource)) ||
-                  (yield* projectionStore.hasRunInterruptRequest(input.threadId, steerSource))))
+                  // Jones: a workspace change is not a Stop. Planning decides what it drops.
+                  (yield* projectionStore.getThreadRecords(input.threadId, ["turnItems"], {
+                    turnItemTypes: ["run_interrupt_request"],
+                    turnItemRunIds: [steerSource],
+                  })).turnItems.some(WorkspaceInterrupt.isStopRequest)))
             );
           });
           const prDecision =

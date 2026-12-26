@@ -76,6 +76,8 @@ describe("slotPool contracts", () => {
       resumeBreaker: true,
       releaseQuarantined: true,
     });
+    const release = { poolId: "p1", releaseQuarantined: true, slotIndex: 0, generation: 2 };
+    expect(decodePoolSetTargetInput(release)).toEqual(release);
     expect(
       decodePoolDrainInput({
         poolId: "p1",

@@ -129,8 +129,8 @@ export function directoryDependencies(lockText) {
   return [...found].sort();
 }
 
-const defaultGit = (root, args) => {
-  const result = defaultSpawn("git", args, { cwd: root });
+const defaultGit = (root, args, options) => {
+  const result = defaultSpawn("git", args, { cwd: root, ...options });
   if (result.status !== 0) {
     throw fail(`git ${args[0]} failed: ${(result.stderr || result.error?.message || "").trim()}`);
   }
@@ -144,6 +144,43 @@ function readIfPresent(fs, filename) {
     if (error.code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+// pnpm links workspace packages, so an export map is read from the live manifest and cannot change
+// an install. Counting it made each added subpath export cost every job a full install. Manifests
+// inside a copied directory keep counting in full, as does one that is not JSON.
+function installInputs(root, indexed, copied, git) {
+  const inputs = indexed
+    .split("\0")
+    .filter(Boolean)
+    .map((entry) => ({ entry, path: entry.slice(entry.indexOf("\t") + 1) }));
+  const linked = inputs.filter(
+    ({ path }) =>
+      NodePath.posix.basename(path) === "package.json" &&
+      !copied.some((directory) => path.startsWith(`${directory}/`)),
+  );
+  // Git answers in order with "<id> <type> <size>\n<contents>\n".
+  const blobs = Buffer.from(
+    git(root, ["cat-file", "--batch"], {
+      input: linked.map(({ entry }) => `${entry.split(" ")[1]}\n`).join(""),
+    }),
+  );
+  let offset = 0;
+  for (const manifest of linked) {
+    const start = blobs.indexOf("\n", offset) + 1;
+    const size = Number(blobs.toString("utf8", offset, start).split(" ")[2]);
+    if (!Number.isSafeInteger(size)) throw fail(`${manifest.path} is not readable from Git`);
+    offset = start + size + 1;
+    try {
+      const { exports: _exports, ...fields } = JSON.parse(
+        blobs.toString("utf8", start, start + size),
+      );
+      manifest.entry = `${manifest.path}\0${JSON.stringify(fields)}`;
+    } catch {
+      continue;
+    }
+  }
+  return inputs.map(({ entry }) => entry);
 }
 
 export function computeKey({
@@ -161,14 +198,8 @@ export function computeKey({
   const lockText = fs.readFileSync(NodePath.join(root, "pnpm-lock.yaml"), "utf8");
   // Git blob ids rather than file reads: a job's sparse checkout may omit files that pnpm
   // still counts, and the index lists every tracked path either way.
-  const indexed = git(root, [
-    "ls-files",
-    "-s",
-    "-z",
-    "--",
-    ...INPUT_PATHSPECS,
-    ...directoryDependencies(lockText),
-  ]);
+  const copied = directoryDependencies(lockText);
+  const indexed = git(root, ["ls-files", "-s", "-z", "--", ...INPUT_PATHSPECS, ...copied]);
   if (!indexed.includes("\tpnpm-lock.yaml\0"))
     throw fail("pnpm-lock.yaml is not tracked in this checkout");
   const disk = DISK_INPUTS.map((name) => {
@@ -193,7 +224,7 @@ export function computeKey({
     compression: `${COMPRESSION.name}-${COMPRESSION.level}-${COMPRESSION.blockSize}`,
     helper: sha256(helperSource),
     disk,
-    indexed: sha256(indexed),
+    indexed: sha256(JSON.stringify(installInputs(root, indexed, copied, git))),
   };
   const digest = sha256(JSON.stringify(parts)).slice(0, 32);
   const key = `${KEY_PREFIX}${os}-${arch}-${imageOs}-node${nodeVersion}-pnpm${pnpm}-el-${electron}-${digest}`;

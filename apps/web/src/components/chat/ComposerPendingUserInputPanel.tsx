@@ -1,6 +1,7 @@
 import type { RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
+import { isPrivateSignInShown } from "../../jones/previewPrivacy/privateSignInTyping";
 import { QuestionProgress } from "../../jones/questionAnswer/QuestionProgress";
 import { useQuestionCardNavigation } from "../../jones/questionAnswer/questionNavigation";
 import { unansweredQuestionIndexes } from "../../jones/questionAnswer/realAnswers";
@@ -263,6 +264,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       if (isComposerEditorElement(target)) {
         digit = answerBoxShortcutDigit(event);
       } else {
+        if (isPrivateSignInShown(ownerDocument)) return;
         if (event.metaKey || event.ctrlKey || event.altKey) return;
         if (isEditableFocused(target)) return;
         if (
@@ -303,7 +305,12 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const dismissLabel = gt`Dismiss question without answering`;
 
   return (
-    <div ref={cardRef} {...navigation.cardProps}>
+    <div
+      ref={cardRef}
+      {...navigation.cardProps}
+      role="group"
+      aria-label={questionSummaryLine(activeQuestion.question)}
+    >
       <ComposerBanner.Scroll>
         <Collapsible
           dir={promptDirection}

@@ -40,6 +40,36 @@ test("lost SSH response stays unknown without retry", async () => {
   assert.equal(calls, 1);
 });
 
+test("a host that answers with a problem is quoted, not called unreachable", async () => {
+  const host = { status: "recovery-required", planDigest: digest, next: "Bring it back: `x`" };
+  const failing = (failure) => async () => {
+    throw Object.assign(new Error("Command failed"), { stdout: "", stderr: "", ...failure });
+  };
+  const needsPerson = failing({ code: 2, stdout: JSON.stringify(host) });
+  assert.deepEqual(await remote(target, "status", needsPerson), host);
+  const refused = failing({
+    code: 1,
+    stderr: `${JSON.stringify({ status: "error", error: "No room" })}\n`,
+  });
+  const answer = await remote(target, "launch", refused);
+  assert.equal(answer.status, "unknown");
+  assert.match(answer.reason, /No room/);
+  // Nothing the host said, or not an answer at all: still unknown, never replayed.
+  for (const failure of [
+    { code: 255 },
+    { code: 2, stdout: "banner" },
+    { code: 1, stderr: "sh: gone" },
+  ])
+    assert.match(
+      (await remote(target, "status", failing(failure))).reason,
+      /SSH result unavailable/,
+    );
+  const fleet = await runFleet({ targets: [target] }, "status", (each, command) =>
+    remote(each, command, refused),
+  );
+  assert.match(fleet.targets[0].observation.reason, /No room/);
+});
+
 test("fleet starts only first unfinished host and leaves laptop pending", async () => {
   const calls = [];
   const result = await runFleet(
@@ -137,7 +167,12 @@ test("detached worker keeps an immutable snapshot and is launched once", async (
   };
   const deps = { core: f.core, spawn: launch };
   assert.equal((await workerMain(["launch", f.plan], deps)).status, "launched");
-  assert.equal((await workerMain(["launch", f.plan], deps)).status, "launched");
+  const repeated = await workerMain(["launch", f.plan], deps);
+  assert.equal(repeated.status, "launched");
+  assert.match(
+    repeated.reason,
+    /cli\.cjs' status '.*process 12345 has ended, '.*worker\.log' says why.*cli\.cjs' apply '/,
+  );
   assert.equal(starts, 1);
   assert.equal(
     fs.readFileSync(path.join(f.transactionDir, "worker-launch", "plan.json"), "utf8"),
@@ -158,6 +193,23 @@ test("failure after launch intent cannot blindly spawn again", async (t) => {
   await assert.rejects(workerMain(["launch", f.plan], deps), /interrupted/);
   assert.equal((await workerMain(["launch", f.plan], deps)).status, "unknown");
   assert.equal(starts, 1);
+});
+
+test("a refused preflight leaves the plan launchable instead of unknown", async (t) => {
+  const f = workerFixture(t);
+  const ready = f.core.plan;
+  f.core.plan = async () => {
+    throw new Error("Insufficient backup capacity");
+  };
+  await assert.rejects(workerMain(["launch", f.plan], { core: f.core }), /capacity/);
+  assert.equal((await workerMain(["status", f.plan], { core: f.core })).status, "not-launched");
+  f.core.plan = ready;
+  const spawn = () => {
+    const child = Object.assign(new EventEmitter(), { pid: 12345, unref() {} });
+    process.nextTick(() => child.emit("spawn"));
+    return child;
+  };
+  assert.equal((await workerMain(["launch", f.plan], { core: f.core, spawn })).status, "launched");
 });
 
 test("fleet-pinned digest is enforced on the host before launch side effects", async (t) => {

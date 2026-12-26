@@ -46,6 +46,7 @@ import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import { COMPACT_COMMAND_PATTERN } from "@t3tools/client-runtime/state/context-window";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { deriveDependencyBannerTasks } from "../jones/threadResultDependencies/bannerTasks";
+import { isPrivateSignInShown } from "../jones/previewPrivacy/privateSignInTyping";
 import {
   latestUnheldRun,
   usageLimitRunPresentedAsLatest,
@@ -1273,11 +1274,14 @@ export function hasServerAcknowledgedLocalDispatch(input: {
 // row yields to the composer.
 export function shouldRefocusComposerOnWindowFocus(
   activeElement:
-    | (Pick<Element, "tagName" | "closest" | "getAttribute"> & { isContentEditable?: boolean })
+    | (Pick<Element, "tagName" | "closest" | "getAttribute" | "ownerDocument"> & {
+        isContentEditable?: boolean;
+      })
     | null,
   selection: Pick<Selection, "isCollapsed"> | null,
 ): boolean {
   if (selection !== null && !selection.isCollapsed) return false;
+  if (activeElement !== null && isPrivateSignInShown(activeElement.ownerDocument)) return false;
   if (activeElement === null || activeElement.tagName === "BODY") return true;
   if (
     activeElement.tagName === "INPUT" ||

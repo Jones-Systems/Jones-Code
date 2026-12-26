@@ -9,6 +9,7 @@ import { makeMemoryLayer } from "../jones/orchestration/MemoryProjectionStore.ts
 import { overlayThreadUpdatedAt } from "../jones/orchestration/threadUpdatedAt.ts";
 import { rollbackProviderInstance } from "../jones/threadConfiguration/executionSelection.ts";
 import { queuedOwnerMessageSql } from "../jones/orchestration/QueuedOwnerMessage.ts";
+import { linksPullRequestNumber } from "../jones/pullRequestSweep/linkedNumbers.ts";
 import {
   makeDiscardedSteerBatchStore,
   processLossCancellation,
@@ -1149,7 +1150,11 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
   readonly getThreadsWithPullRequests: (
     threadId?: ThreadId,
-    options?: { readonly includeArchived?: boolean },
+    options?: {
+      readonly includeArchived?: boolean;
+      /** Only threads linking a pull request with one of these numbers, in any repository. */
+      readonly pullRequestNumbers?: ReadonlyArray<number>;
+    },
   ) => Effect.Effect<ReadonlyArray<ProjectionThreadPullRequests>, ProjectionStoreV2Error>;
   /** Titles of the given threads that exist, archived ones included. */
   readonly getThreadLinkMetadata: (
@@ -14255,7 +14260,7 @@ export const layer = Layer.effect(
             if (rows.length === 0) return [];
             const threadIds = rows.map((row) => ThreadId.make(row.thread_id));
             const dependenciesByThreadId = dependencyRosterByThread(
-              yield* resultDependencies.dependencies(threadId),
+              yield* resultDependencies.dependenciesForThreads(threadIds, { activeOnly: true }),
             );
             const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
               yield* pendingBackgroundDataByThreadId({
@@ -14366,6 +14371,7 @@ export const layer = Layer.effect(
           WHERE deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND thread_id = ${threadId}`}
             ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
             AND (CASE WHEN json_valid(payload_json) THEN json_type(payload_json, '$.pullRequests[0]') END) IS NOT NULL
+            ${options?.pullRequestNumbers === undefined ? sql`` : linksPullRequestNumber(sql, options.pullRequestNumbers)}
           ORDER BY updated_at ASC, thread_id ASC
         `;
           let cacheHits = 0;
@@ -14403,7 +14409,8 @@ export const layer = Layer.effect(
             "orchestration_v2.decode_cache_hit_count": cacheHits,
             "orchestration_v2.decode_cache_miss_count": rows.length - cacheHits,
           });
-          if (threadId === undefined) {
+          // A lookup by number lists only some threads, so it says nothing about the rest of the cache.
+          if (threadId === undefined && options?.pullRequestNumbers === undefined) {
             pullRequestSweepIds[options?.includeArchived === true ? "includeArchived" : "active"] =
               new Set(rows.map((row) => row.thread_id));
             for (const id of decodedPullRequestThreads.keys()) {
@@ -14695,10 +14702,10 @@ export const layer = Layer.effect(
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
         providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
         pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
-        // A single-thread read needs only that thread's dependency roster.
-        dependencyRows: yield* resultDependencies.dependencies(
-          threadIds.length === 1 ? threadIds[0] : undefined,
-        ),
+        // Read only active dependencies for the requested threads through the waiter/state index.
+        dependencyRows: yield* resultDependencies.dependenciesForThreads(threadIds, {
+          activeOnly: true,
+        }),
       };
     });
 
@@ -15001,7 +15008,9 @@ export const layer = Layer.effect(
                           : [],
                       ),
                     );
-              const dependencyRows = yield* resultDependencies.dependencies(threadId);
+              const dependencyRows = yield* resultDependencies.dependenciesForThreads(ids, {
+                activeOnly: true,
+              });
               return { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows };
             }),
           );

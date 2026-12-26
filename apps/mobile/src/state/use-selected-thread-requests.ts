@@ -20,6 +20,7 @@ import { scopedThreadKey } from "../lib/scopedEntities";
 import {
   clearComposerDraft,
   composerDraftsAtom,
+  composerDraftsLoadedAtom,
   getComposerDraftSnapshot,
   questionAttachmentDraftsAtom,
   setComposerDraftText,
@@ -56,6 +57,7 @@ import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
+  withSavedTypedAnswers,
   type PendingUserInputDraftAnswer,
 } from "../jones/questionAnswer/answers";
 import { appAtomRegistry } from "./atom-registry";
@@ -69,6 +71,19 @@ const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInput
 const userInputDraftsByRequestKeyAtom = Atom.make<
   Record<string, Record<string, PendingUserInputDraftAnswer>>
 >({}).pipe(Atom.keepAlive, Atom.withLabel("mobile:user-input-drafts"));
+
+// Typed answers from before the app was closed come back with the drafts they were saved in.
+appAtomRegistry.subscribe(
+  composerDraftsLoadedAtom,
+  (loaded) => {
+    if (!loaded) return;
+    const saved = appAtomRegistry.get(composerDraftsAtom);
+    appAtomRegistry.update(userInputDraftsByRequestKeyAtom, (drafts) =>
+      withSavedTypedAnswers(drafts, saved),
+    );
+  },
+  { immediate: true },
+);
 
 // Writes start from the suggested answer the user was looking at.
 function seededDraft(
@@ -376,6 +391,16 @@ export function useSelectedThreadRequests() {
       customAnswer,
       supportsUserResponseAnswerNotes(request.responseCapability),
     );
+    // Saved with the question's attachments, so closing the app does not lose it.
+    setComposerDraftText(
+      questionAttachmentDraftKey(
+        selectedThreadShell.environmentId,
+        selectedThreadShell.id,
+        requestId,
+        questionId,
+      ),
+      customAnswer,
+    );
   };
 
   const onRespondToApproval = async (
@@ -529,13 +554,13 @@ export function useSelectedThreadRequests() {
     // The option replaces the custom answer, which can be attachments alone. Left on the
     // question they would be sent with the option, so they move to the thread's own draft,
     // and the option is not taken while they cannot: still being prepared, or no room.
+    const key = questionAttachmentDraftKey(
+      selectedThreadShell.environmentId,
+      selectedThreadShell.id,
+      requestId,
+      currentQuestion.id,
+    );
     if (currentQuestion.allowCustomAnswer !== false) {
-      const key = questionAttachmentDraftKey(
-        selectedThreadShell.environmentId,
-        selectedThreadShell.id,
-        requestId,
-        currentQuestion.id,
-      );
       if ((appAtomRegistry.get(questionAttachmentPreparationAtom)[key] ?? 0) > 0) {
         Dialog.alert(m(msg("Attachments are not ready")));
         return;
@@ -554,6 +579,7 @@ export function useSelectedThreadRequests() {
     const { draft, displaced } = setUserInputDraftOption(requestKey, currentQuestion, value, notes);
     // The typed text is the user's own words: keep it in the thread's draft, not nowhere.
     if (displaced) {
+      setComposerDraftText(key, "");
       const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
       setComposerDraftText(
         threadKey,

@@ -10,13 +10,22 @@
     "apps/server/src/jones/pullRequestWatch/hostReads.ts",
     "apps/server/src/jones/pullRequestWatch/watchSupervision.ts",
     "apps/server/src/jones/pullRequestWatch/watchSupervision.test.ts",
-    "apps/server/src/jones/pullRequestWatch/watchSupervision.testkit.ts"
+    "apps/server/src/jones/pullRequestWatch/watchSupervision.testkit.ts",
+    "apps/server/src/jones/pullRequestWatch/wakeSender.ts"
   ],
   "hookPaths": ["apps/server/src/pullRequest/PullRequestWatchService.ts"],
   "tombstones": [],
   "allowedImports": [
     {
       "from": "packages/contracts/src/pullRequest.ts",
+      "to": "packages/contracts/src/jones/pullRequestCheckObservation.ts"
+    },
+    {
+      "from": "packages/contracts/src/server.ts",
+      "to": "packages/contracts/src/jones/pullRequestCheckObservation.ts"
+    },
+    {
+      "from": "apps/server/src/serverSettings.ts",
       "to": "packages/contracts/src/jones/pullRequestCheckObservation.ts"
     },
     {
@@ -58,6 +67,10 @@
     {
       "from": "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts",
       "to": "apps/server/src/jones/pullRequestWatch/watchSupervision.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts",
+      "to": "apps/server/src/jones/pullRequestWatch/wakeSender.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",

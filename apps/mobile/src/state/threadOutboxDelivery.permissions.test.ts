@@ -1246,7 +1246,7 @@ describe("queued task operation access", () => {
         },
       ];
     if (kind === "answer reply")
-      pinned.text = orchestratorRequest("Reply", request.commandId, undefined, {
+      pinned.text = orchestratorRequest("Reply", request.commandId, {
         environmentId: request.environmentId,
         threadId: request.threadId,
         requestId: "origin-request",

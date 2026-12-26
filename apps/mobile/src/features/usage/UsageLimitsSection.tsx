@@ -13,6 +13,7 @@ import type {
 } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import {
+  isResetStillOffered,
   type ResetCreditChoice,
   paceOf,
   paceRemainingPercent,
@@ -20,7 +21,12 @@ import {
   usageLimitDisplayPercent,
   resetCountdown,
 } from "@t3tools/shared/usageLimits";
-import { formatDuration, limitsNotice, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+import {
+  formatDuration,
+  limitsNotice,
+  resetChangedText,
+  resetCreditChoices,
+} from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { type ReactNode, use, useContext, useRef, useState } from "react";
 import * as Atom from "effect/reactivity/Atom";
@@ -30,6 +36,7 @@ import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { type MessageResolver } from "../../i18n/messages";
+import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
@@ -276,6 +283,12 @@ export function ResetCredits(props: {
 
   const redeem = async (choice: ResetCreditChoice) => {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
+    // Jones: the alert can have been open for long, and another computer can hold a reset by now.
+    const everywhere = appAtomRegistry.get(environmentPresentations.presentationsWithProvidersAtom);
+    if (!isResetStillOffered(everywhere, { environmentId, input: choice.input })) {
+      setStatus(resetChangedText(m));
+      return;
+    }
     setBusy(true);
     setStatus(null);
     const result = await consume({ environmentId, input: choice.input });

@@ -8,6 +8,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
@@ -84,6 +85,10 @@ const readMarker = (file: string) => {
 const it = serialIt.concurrent;
 const fixture = new NodeAsyncHooks.AsyncLocalStorage<{
   stderr?: (line: string) => void;
+  /** Runtimes answer after a minute, so a shorter limit on one has already run out. */
+  coldStart?: boolean;
+  /** Receives a process that never answers, started in place of a runtime's check. */
+  silentCheck?: (child: NodeChildProcess.ChildProcess) => void;
   handoff?: {
     onMessage: (message: unknown) => void;
     arm: (callback: () => void) => NodeJS.Timeout | undefined;
@@ -131,11 +136,33 @@ aroundAll(async (runSuite) => {
     fixture.getStore()?.handoff?.cancel(timer);
     cancel(timer);
   });
+  // The launcher's named import follows this object once the exports are synced.
+  const childProcess = process.getBuiltinModule("node:child_process");
+  const { execFile } = childProcess;
+  const execFileSpy = vi.spyOn(childProcess, "execFile").mockImplementation(((
+    file: string,
+    args: string[],
+    options: NodeChildProcess.ExecFileOptions,
+    done: () => void,
+  ) => {
+    const scope = fixture.getStore();
+    if (scope?.silentCheck && "timeout" in options) {
+      const child = execFile(process.execPath, ["-e", "setInterval(() => {}, 1e6)"], options, done);
+      scope.silentCheck(child);
+      return child;
+    }
+    const expired =
+      scope?.coldStart === true && "timeout" in options && Number(options.timeout) <= 60_000;
+    return execFile(file, args, expired ? { ...options, timeout: 1 } : options, done);
+  }) as typeof execFile);
+  NodeModule.syncBuiltinESMExports();
   children.subscribe(observeChild);
   try {
     await runSuite();
   } finally {
     children.unsubscribe(observeChild);
+    execFileSpy.mockRestore();
+    NodeModule.syncBuiltinESMExports();
   }
 });
 
@@ -272,7 +299,9 @@ async function runScenario(
     readonly recoveryIO?: NonNullable<ConstructorParameters<typeof Launcher>[2]>["recoveryIO"];
     readonly preparedTimeoutMs?: number;
     readonly applyTrialMigration?: boolean;
-    readonly launcherHandoff?: "accept" | "defer" | "corrupt";
+    readonly launcherHandoff?: "accept" | "defer" | "corrupt" | "replaced";
+    /** A launcher build older than the active one, as adoption or a missed handoff leaves it. */
+    readonly olderLauncher?: string;
     readonly handoffResume?: "healthy" | "silent";
     /** The scenario stops the launcher itself, so its run resolves instead of failing. */
     readonly stoppedByTest?: true;
@@ -473,6 +502,10 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
       const executable = ${JSON.stringify(NodePath.join(base, "runtime", "versions", target, "t3"))};
       writeFileSync(executable, readFileSync(executable, "utf8") + "// corrupted after commit");
     }
+    if (${JSON.stringify(options.launcherHandoff === "replaced")}) {
+      const file = ${JSON.stringify(NodePath.join(base, "runtime", "versions", baseline, QUALIFIED_RUNTIME_RECEIPT))};
+      writeFileSync(file, JSON.stringify({...JSON.parse(readFileSync(file, "utf8")), sourceSha:${JSON.stringify("7".repeat(40))}}));
+    }
 
     if (${JSON.stringify(mode)} === "commit-then-rollback") {
       const NodeAssert = await import("node:assert/strict");
@@ -624,6 +657,22 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
       { mode: 0o600 },
     );
     await NodeFSP.writeFile(NodePath.join(active, ".install-complete"), baseline);
+    if (options.olderLauncher !== undefined) {
+      const older = NodePath.join(base, "runtime", "versions", options.olderLauncher);
+      await NodeFSP.mkdir(older, { mode: 0o700 });
+      await NodeFSP.writeFile(NodePath.join(older, "t3"), child + "\n// older\n", { mode: 0o755 });
+      await NodeFSP.writeFile(
+        NodePath.join(older, QUALIFIED_RUNTIME_RECEIPT),
+        JSON.stringify({
+          ...metadata,
+          version: options.olderLauncher,
+          sourceSha: "7".repeat(40),
+          payloadSha256: await qualifiedPayloadDigest(older),
+        }),
+        { mode: 0o600 },
+      );
+      await NodeFSP.writeFile(NodePath.join(older, ".install-complete"), options.olderLauncher);
+    }
     const { protocol: _protocol, ...candidate } = metadata;
     const artifact = {
       ...candidate,
@@ -730,8 +779,13 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
       ...(previousUpdate === undefined ? {} : { update: previousUpdate }),
     });
     await options.beforeLaunch?.(base, staged);
+    const launcherVersion = options.olderLauncher ?? baseline;
     if (options.launcherHandoff !== undefined)
-      await bootstrapLauncherPointer(base, baseline, "[Service]\nExecStart=synthetic-retained\n");
+      await bootstrapLauncherPointer(
+        base,
+        launcherVersion,
+        "[Service]\nExecStart=synthetic-retained\n",
+      );
     let reservations = 0;
     let preparedRead = 0;
     const preparedClock = options.preparedClock;
@@ -750,7 +804,7 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
       ...(options.launcherHandoff === undefined
         ? {}
         : {
-            launcherVersion: baseline,
+            launcherVersion,
             handoffProcessesQuiet: async () => options.launcherHandoff !== "defer",
           }),
       ...(options.startupGateProtocol === "missing" ? {} : { startupGateProtocol: 1 as const }),
@@ -2802,10 +2856,33 @@ async function assertRecoveryHoldsForAnotherWriter(
   assert.equal(readMarker(NodePath.join(generation, "database")), "before");
   for (const name of ["advanced-state", ".restore-pending", ".database-restore.json"])
     await NodeAssert.rejects(NodeFSP.lstat(NodePath.join(generation, name)), { code: "ENOENT" });
+  if (!ownerConflict) {
+    // A stop ends a check that never answers, long before the check's own limit.
+    const scope = fixture.getStore()!;
+    let check: NodeChildProcess.ChildProcess | undefined;
+    scope.silentCheck = (child) => {
+      check = child;
+    };
+    const stopped = new Launcher(base, held, { startupGateProtocol: 1 });
+    const running = stopped.run();
+    try {
+      await until(() => check !== undefined, "the previous runtime's check");
+      const stopping = stopped.stop("SIGTERM");
+      await until(() => check?.killed === true, "the stop to end the check");
+      await stopping;
+    } finally {
+      delete scope.silentCheck;
+      check?.kill();
+      await stopped.stop("SIGTERM");
+      await running;
+    }
+  }
   const restarted = new Launcher(base, held, {
     startupGateProtocol: 1,
     ...(ownerConflict ? { stateDirOwnerPollMs: 10 } : {}),
   });
+  // After a reboot, the readback below is the runtime's cold start on a busy host.
+  fixture.getStore()!.coldStart = true;
   const childContext = NodePath.join(base, "runtime", "restart-context.json");
   const logStart = output.length;
   let anotherOwner: NodeSqlite.DatabaseSync | undefined;
@@ -3716,8 +3793,81 @@ it("a strict clone lost after preflight never copies state and preserves the pre
   assert.isTrue(flags.every((flag) => !!(flag & NodeFS.constants.COPYFILE_FICLONE_FORCE)));
 });
 
+it.each(["once", "during every copy"] as const)(
+  "never keeps a torn paired snapshot when a CLI command writes %s",
+  async (writes) => {
+    let copies = 0;
+    const readSessions = (base: string) => {
+      const database = new NodeSqlite.DatabaseSync(NodePath.join(base, "userdata/statev2.sqlite"));
+      try {
+        assert.equal(database.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
+        return database.prepare("SELECT count(*) AS count FROM sessions").get()?.count;
+      } finally {
+        database.close();
+      }
+    };
+    await runScenario(
+      "rollback",
+      async (base, failure) => {
+        const { update } = await readServiceState(
+          NodePath.join(base, "runtime", "service-state.json"),
+        );
+        if (writes === "once") {
+          assert.equal(update?.status, "rolled-back", String(failure));
+          assert.equal(readSessions(base), 1);
+          assert.equal(copies, 2);
+          return;
+        }
+        // The previous server returns on restart, as after any failed snapshot.
+        assert.match(String(failure), /recovery-state-changed/);
+        assert.equal(readSessions(base), copies);
+        assert.equal(update?.status === "pending" ? update.phase : undefined, "accepted");
+        assert.deepEqual(await NodeFSP.readdir(NodePath.join(base, "runtime", "db-backup")), []);
+      },
+      undefined,
+      {
+        advanceHandoff: true,
+        beforeLaunch: async (base) => {
+          const database = new NodeSqlite.DatabaseSync(
+            NodePath.join(base, "userdata", "statev2.sqlite"),
+          );
+          database.exec("CREATE TABLE sessions(id TEXT PRIMARY KEY)");
+          database.close();
+        },
+        backupAdapter: {
+          availableBytes: async () => 100 * 1024 * 1024,
+          copyFile: async (source, target) => {
+            const main = NodePath.basename(source) === "statev2.sqlite";
+            if (main) copies += 1;
+            if (!main || (writes === "once" && copies > 1))
+              return NodeFSP.copyFile(source, target, NodeFS.constants.COPYFILE_EXCL);
+            // The table page precedes its index page, so this copy splits the commit between them.
+            const before = await NodeFSP.readFile(source);
+            const database = new NodeSqlite.DatabaseSync(source);
+            database.prepare("INSERT INTO sessions VALUES (?)").run(`cli-${copies}`);
+            database.close();
+            const after = await NodeFSP.readFile(source);
+            const split = before.length - 4096;
+            await NodeFSP.writeFile(
+              target,
+              Buffer.concat([before.subarray(0, split), after.subarray(split)]),
+              { flag: "wx" },
+            );
+          },
+        },
+      },
+    );
+  },
+);
+
 it("hands off a committed qualified child only after actual-ready IPC and defers manager descendants", async () => {
-  for (const mode of ["accept", "defer", "corrupt"] as const) {
+  for (const [mode, olderLauncher] of [
+    ["accept"],
+    ["accept", "0.0.0-preview.20261002.98"],
+    ["defer"],
+    ["corrupt"],
+    ["replaced"],
+  ] as const) {
     let observed: Launcher | undefined;
     await runScenario(
       "commit",
@@ -3726,7 +3876,7 @@ it("hands off a committed qualified child only after actual-ready IPC and defers
         assert.equal(state.activeVersion, target);
         assert.equal(state.update?.status, "committed");
         const pointer = await readLauncherPointer(base);
-        assert.equal(pointer?.currentVersion, baseline);
+        assert.equal(pointer?.currentVersion, olderLauncher ?? baseline);
         if (mode === "accept") {
           assert.isUndefined(failure);
           assert.equal(observed?.exitCode, 75);
@@ -3750,7 +3900,11 @@ it("hands off a committed qualified child only after actual-ready IPC and defers
       (launcher) => {
         observed = launcher;
       },
-      { advanceHandoff: true, launcherHandoff: mode },
+      {
+        advanceHandoff: true,
+        launcherHandoff: mode,
+        ...(olderLauncher === undefined ? {} : { olderLauncher }),
+      },
     );
   }
 });

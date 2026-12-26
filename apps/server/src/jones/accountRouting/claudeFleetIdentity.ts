@@ -47,7 +47,7 @@ const Inspection = Schema.fromJsonString(
     verified: Schema.Literal(true),
     identity_evidence: Schema.Literal("owner_attested"),
     unresolved_operation: Schema.Null,
-    identity: Schema.String,
+    identity: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
   }),
 );
 
@@ -57,14 +57,38 @@ const decodeInspection = Schema.decodeEffect(Inspection);
 export const claudeFleetLauncherAlias = (binaryPath: string) =>
   /(?:^|[/\\])claude-fleet-([a-z0-9][a-z0-9_-]*)$/.exec(binaryPath)?.[1];
 
-/** Read the local receiver's redacted identity. The receiver owns access to the credential. */
+/** Undefined unless this is a fleet launcher. Those refuse Claude Code's own sign-in commands. */
+export function claudeFleetSignInMessage(binaryPath: string): string | undefined {
+  const alias = claudeFleetLauncherAlias(binaryPath);
+  return (
+    alias &&
+    `Claude could not authenticate the fleet account "${alias}". Its launcher refuses \`claude auth login\`, so the owner signs it in from a terminal on the fleet's controller laptop with \`auth-fleet login claude ${alias}\`. Then try again in a new thread.`
+  );
+}
+
+/** The fleet's non-secret name for an email address. */
+export const claudeEmailDigest = (email: string) =>
+  NodeCrypto.createHash("sha256").update(email.trim().normalize("NFC").toLowerCase()).digest("hex");
+
+/**
+ * An account named only by the email the fleet's owner attested. It holds no alias, path or host,
+ * so every machine derives the same one. The version keeps it apart from a full record's identity.
+ */
+export const claudeReceiptIdentity = (emailDigest: string) =>
+  JSON.stringify(["claude-fleet-receipt-v1", emailDigest]);
+
+/**
+ * Read the local receiver's redacted identity. The receiver owns access to the credential.
+ * "timeout" means a busy host did not answer in time, which says nothing about the account.
+ */
 export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleetIdentity")(
   function* (input: {
     readonly binaryPath: string;
     readonly environment: NodeJS.ProcessEnv;
     readonly configDir: string;
     readonly accountConfigPath: string;
-    readonly email: string;
+    /** The email already known for this account. The receipt must name the same one. */
+    readonly email?: string | undefined;
     readonly usageAccess: Effect.Effect<boolean>;
     readonly discoverCompanion?: boolean;
   }) {
@@ -131,13 +155,11 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
         stdin: Stream.make(new TextEncoder().encode(request)),
       }),
       { maxStdoutBytes: 16 * 1024 },
-    ).pipe(Effect.timeout("10 seconds"));
-    if (result.code !== 0) return undefined;
-    const receipt = yield* decodeInspection(result.stdout);
-    const emailDigest = NodeCrypto.createHash("sha256")
-      .update(input.email.trim().normalize("NFC").toLowerCase())
-      .digest("hex");
-    if (receipt.identity !== emailDigest) return undefined;
+    ).pipe(Effect.timeoutOption("10 seconds"));
+    if (Option.isNone(result)) return "timeout" as const;
+    if (result.value.code !== 0) return undefined;
+    const { identity } = yield* decodeInspection(result.value.stdout);
+    if (input.email !== undefined && identity !== claudeEmailDigest(input.email)) return undefined;
     const binary = account.native_cli;
     if (
       !input.discoverCompanion ||
@@ -145,14 +167,14 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
       binary === undefined ||
       !path.isAbsolute(binary)
     )
-      return {};
+      return { identity };
     const nativeBinary = yield* fs.realPath(binary).pipe(Effect.orElseSucceed(() => undefined));
     if (
       nativeBinary === undefined ||
       !nativeBinary.startsWith(canonicalHome + path.sep) ||
       claudeFleetLauncherAlias(nativeBinary) !== undefined
     )
-      return {};
+      return { identity };
     const native = yield* fs.stat(nativeBinary).pipe(Effect.orElseSucceed(() => undefined));
     if (
       native?.type !== "File" ||
@@ -160,9 +182,9 @@ export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleet
       (native.mode & 0o022) !== 0 ||
       (native.mode & 0o100) === 0
     )
-      return {};
+      return { identity };
     // The controller's native directory for this alias is its usage companion.
-    return { companionBinary: nativeBinary };
+    return { identity, companionBinary: nativeBinary };
   },
   Effect.orElseSucceed(() => undefined),
 );

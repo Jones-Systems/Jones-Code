@@ -89,6 +89,7 @@ export function DeviceToolsPanel(props: {
   readonly access: DeviceHubAccess | null;
   readonly axOverlay: boolean;
   readonly onAxOverlayChange: (enabled: boolean) => void;
+  readonly appPicker: React.ReactNode;
   readonly videoSize: React.ReactNode;
   readonly onClose: () => void;
   readonly className?: string;
@@ -138,6 +139,7 @@ export function DeviceToolsPanel(props: {
         ) : null}
 
         <Section title={gt({ context: "section heading for the foreground app" })`App`}>
+          {props.appPicker}
           <Row label={gt({ context: "the app currently in the foreground" })`Foreground`}>
             <span className="truncate font-mono text-xs">{foregroundApp?.id ?? "-"}</span>
           </Row>

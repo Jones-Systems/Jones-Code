@@ -1,3 +1,4 @@
+import type { PullRequestWatchUnavailableIssue } from "@t3tools/contracts/jones/pullRequestCheckObservation";
 import type { ServerConfigIssue } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
@@ -52,13 +53,31 @@ export const settingsFileIssue = (
       };
 
 /**
- * Settings as published to subscribers, with the settings file's issues as they stood when that
+ * Settings as published to subscribers, with config issues as they stood when that
  * revision was published. A subscriber that reads health later cannot tell which revision it
  * describes, so every publication carries its own.
  */
-export interface SettingsChange {
+export interface SettingsRevision {
   readonly settings: ServerSettings;
   readonly issues: ReadonlyArray<ServerConfigIssue>;
+}
+
+export type SettingsChange =
+  | SettingsRevision
+  | { readonly pullRequestWatchIssue: PullRequestWatchUnavailableIssue | null };
+
+/** A watcher-only update preserves the settings and file issues already sent to this subscriber. */
+export function applySettingsChange(
+  previous: SettingsRevision,
+  change: SettingsChange,
+): SettingsRevision {
+  if ("settings" in change) return change;
+  const issues = previous.issues.filter(({ kind }) => kind !== "pull-request-watch.unavailable");
+  return {
+    settings: previous.settings,
+    issues:
+      change.pullRequestWatchIssue === null ? issues : [...issues, change.pullRequestWatchIssue],
+  };
 }
 
 interface SettingsChangeSource {
@@ -71,8 +90,8 @@ interface SettingsChangeSource {
 }
 
 /**
- * Subscribes to settings changes with the issues each was published with. A settings service
- * without file health publishes none, which clients read as "no issues".
+ * Subscribes to settings and config issue changes. Test services that publish only settings
+ * send an empty list of issues.
  */
 export const subscribeSettingsChanges = (
   service: SettingsChangeSource,

@@ -38,7 +38,9 @@ export function QuestionSuperwhisperButton({
         : current
           ? capture.marks.length > 1
             ? gt`Superwhisper is answering this question. Click to take it back out.`
-            : gt`Superwhisper is answering this question. Click to cancel.`
+            : phase === "stabilizing"
+              ? gt`Waiting for the full transcript. Click to not send it.`
+              : gt`Superwhisper is answering this question. Click to cancel.`
           : phase === "stabilizing"
             ? covered
               ? gt`The recording covers this question`

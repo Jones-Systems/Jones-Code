@@ -18,7 +18,7 @@ import { useProject, useQuietThreadProjection, useThreadShell } from "../../stat
 import { useEnvironmentScope } from "../../state/session";
 import { markAnsweredLocally } from "./attentionStores";
 import type { AttentionEntry } from "./attentionStack";
-import { AttentionContextDrawer } from "./AttentionContextDrawer";
+import { AttentionContextBody } from "./AttentionContextDrawer";
 
 type InputEntry = Extract<AttentionEntry, { kind: "input" }>;
 
@@ -30,10 +30,13 @@ type InputEntry = Extract<AttentionEntry, { kind: "input" }>;
  */
 export function AttentionInputBody({
   entry,
+  contextOpen,
   shortcutsEnabled,
   headerActions,
 }: {
   entry: InputEntry;
+  /** Whether the header's `Context` pill is open. */
+  contextOpen: boolean;
   shortcutsEnabled: boolean;
   headerActions?: ReactNode;
 }) {
@@ -93,7 +96,9 @@ export function AttentionInputBody({
 
   return (
     <div data-slot="attention-input-body" className="flex min-w-0 flex-col gap-2">
-      <AttentionContextDrawer threadRef={threadRef} requestId={entry.requestId} cwd={cwd} />
+      {contextOpen ? (
+        <AttentionContextBody threadRef={threadRef} requestId={entry.requestId} cwd={cwd} />
+      ) : null}
       {requests.pendingUserInputs.length === 0 ? (
         <p data-slot="attention-input-loading" className="px-3 pb-3 text-xs text-muted-foreground">
           <T>Loading the question…</T>

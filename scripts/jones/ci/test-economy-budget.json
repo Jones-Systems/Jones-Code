@@ -79,7 +79,7 @@
   },
   "budgets": {
     "apps/server": {
-      "maxJonesTestFiles": 990,
+      "maxJonesTestFiles": 991,
       "maxJonesTinyTestFiles": 74,
       "maxJonesTestToProdLocRatio": 2.87,
       "maxRuntimeSeconds": 1080
@@ -97,13 +97,13 @@
       "maxRuntimeSeconds": 300
     },
     "apps/mobile": {
-      "maxJonesTestFiles": 104,
+      "maxJonesTestFiles": 105,
       "maxJonesTinyTestFiles": 24,
       "maxJonesTestToProdLocRatio": 1.81,
       "maxRuntimeSeconds": 420
     },
     "packages/client-runtime": {
-      "maxJonesTestFiles": 128,
+      "maxJonesTestFiles": 129,
       "maxJonesTinyTestFiles": 15,
       "maxJonesTestToProdLocRatio": 2.39,
       "maxRuntimeSeconds": 180

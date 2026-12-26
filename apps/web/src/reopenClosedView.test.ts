@@ -90,11 +90,48 @@ describe("reopenClosedView", () => {
     },
   );
 
-  it("recreates a server browser tab with its saved URL, viewport, profile, zoom and appearance, then selects its new ID", async () => {
+  it("reopens an external laptop tab on desktop even when new tabs default to the server", async () => {
     using _runtime = vi.spyOn(previewRuntime, "previewRuntimeFor").mockReturnValue("server");
     const openPreview = vi.fn(async () => AsyncResult.success({ ...snapshot, tabId: "new-tab" }));
+    expect(
+      await reopenClosedView(
+        { kind: "browser", threadRef, snapshot },
+        { openPreview, workspaceAvailable: false },
+      ),
+    ).toBe(true);
+    expect(openPreview).toHaveBeenCalledWith({
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        url: "https://example.com",
+        viewport: snapshot.viewport,
+        profileId: "work",
+      },
+    });
+  });
+
+  it("preserves the runtime of a closed server tab even for localhost", async () => {
+    using _runtime = vi.spyOn(previewRuntime, "previewRuntimeFor").mockReturnValue(undefined);
+    const server = {
+      ...snapshot,
+      runtime: "server",
+      navStatus: { _tag: "Success", url: "http://localhost:3000/", title: "Example" },
+    } as const;
+    const openPreview = vi.fn(async () => AsyncResult.success({ ...server, tabId: "new" }));
+    await reopenClosedView(
+      { kind: "browser", threadRef, snapshot: server },
+      { openPreview, workspaceAvailable: true },
+    );
+    expect(openPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ runtime: "server" }) }),
+    );
+  });
+
+  it("recreates a server browser tab with its saved URL, viewport, profile, zoom and appearance, then selects its new ID", async () => {
+    const server = { ...snapshot, runtime: "server" } as const;
+    const openPreview = vi.fn(async () => AsyncResult.success({ ...server, tabId: "new-tab" }));
     const result = await reopenClosedView(
-      { kind: "browser", threadRef, snapshot },
+      { kind: "browser", threadRef, snapshot: server },
       { openPreview, workspaceAvailable: false },
     );
     expect(result).toBe(true);

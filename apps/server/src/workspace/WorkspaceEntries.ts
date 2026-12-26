@@ -250,6 +250,37 @@ export const make = Effect.gen(function* () {
     return yield* workspacePaths.normalizeWorkspaceRoot(cwd);
   });
 
+  // Failed opens are cached. Clear transient pool failures once per shared acquisition,
+  // so a late waiter cannot evict the index acquired by a subsequent request.
+  const transientOpenFailures = new Set([
+    "capacity-held",
+    "queue-full",
+    "queue-timeout",
+    "unavailable",
+    "deadline",
+    "cancelled",
+    "worker-exit",
+    "protocol",
+  ]);
+  const invalidatedOpens = new WeakSet<WorkspaceSearchIndex.WorkspaceSearchIndexCreateFailed>();
+  const searchIndexLayer = (indexKey: string) =>
+    workspaceSearchIndexes.get(indexKey).pipe(
+      Layer.tapError((failure) => {
+        if (
+          failure._tag !== "WorkspaceSearchIndexCreateFailed" ||
+          !transientOpenFailures.has(failure.reason)
+        )
+          return Effect.void;
+        return Effect.uninterruptible(
+          Effect.suspend(() => {
+            if (invalidatedOpens.has(failure)) return Effect.void;
+            invalidatedOpens.add(failure);
+            return workspaceSearchIndexes.invalidate(indexKey);
+          }),
+        );
+      }),
+    );
+
   // Refreshing goes through `get`, which restarts the map's idle timer, so idleness is measured
   // from the last search, not the last refresh.
   const lastSearchedAt = new Map<string, number>();
@@ -415,7 +446,7 @@ export const make = Effect.gen(function* () {
       const result = yield* Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
         return yield* searchIndex.search(normalizedQuery, input.limit, input.kind, input.imageOnly);
-      }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+      }).pipe(Effect.provide(searchIndexLayer(indexKey)));
       if (input.kind === "directory" || input.imageOnly) return result;
       const worktreeFiles = yield* findNestedWorktreeFiles(
         normalizedCwd,
@@ -526,7 +557,7 @@ export const make = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
       return yield* searchIndex.searchContents(input);
-    }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+    }).pipe(Effect.provide(searchIndexLayer(indexKey)));
   });
 
   const list: WorkspaceEntries["Service"]["list"] = Effect.fn("WorkspaceEntries.list")(
@@ -818,7 +849,7 @@ export const make = Effect.gen(function* () {
       return yield* Effect.gen(function* () {
         const searchIndex = yield* WorkspaceSearchIndex.WorkspaceSearchIndex;
         return yield* searchIndex.list();
-      }).pipe(Effect.provide(workspaceSearchIndexes.get(indexKey)));
+      }).pipe(Effect.provide(searchIndexLayer(indexKey)));
     },
   );
 

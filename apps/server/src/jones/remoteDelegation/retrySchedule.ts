@@ -24,8 +24,8 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
 
 /**
  * Spaces Stop attempts to one linked environment across tasks and follower
- * activations, one at a time: a failure defers the next by the shared backoff and
- * a confirmed Stop clears it. Waiting never settles the Stop; it stays owed.
+ * activations, one at a time. A new Stop can contact the peer immediately.
+ * Retries share the backoff, which a confirmed Stop clears.
  */
 export const makeStopContactGate = Effect.sync(() => {
   const environments = new Map<
@@ -44,35 +44,44 @@ export const makeStopContactGate = Effect.sync(() => {
     environmentId: string,
     attempt: Effect.Effect<A, E, R>,
     confirmed: (value: A) => boolean,
+    firstAttempt: () => boolean = () => false,
   ): Effect.Effect<A, E, R> =>
     Effect.suspend(() => {
       const state = entry(environmentId);
-      return state.permit.withPermits(1)(
-        Effect.gen(function* () {
-          const wait = state.nextAt - (yield* Clock.currentTimeMillis);
-          if (wait > 0) yield* Effect.sleep(wait);
-          return yield* attempt.pipe(
-            Effect.onExit((exit) => {
-              if (exit._tag === "Success") {
-                if (!confirmed(exit.value)) return Effect.void;
-                return Effect.sync(() => {
-                  state.failures = 0;
-                  state.nextAt = 0;
-                });
-              }
-              // Shutdown and a follower replaced mid-attempt say nothing about the peer.
-              if (Cause.hasInterruptsOnly(exit.cause)) return Effect.void;
-              return Effect.gen(function* () {
-                const jitter = yield* Random.nextBetween(0.8, 1);
-                state.failures += 1;
-                state.nextAt =
-                  (yield* Clock.currentTimeMillis) +
-                  Math.round(backoffDelayMillis(state.failures, 1) * jitter);
-              });
-            }),
-          );
+      const contact = attempt.pipe(
+        Effect.onExit((exit) => {
+          if (exit._tag === "Success") {
+            if (!confirmed(exit.value)) return Effect.void;
+            return Effect.sync(() => {
+              state.failures = 0;
+              state.nextAt = 0;
+            });
+          }
+          // Shutdown and a follower replaced mid-attempt say nothing about the peer.
+          if (Cause.hasInterruptsOnly(exit.cause)) return Effect.void;
+          return Effect.gen(function* () {
+            const jitter = yield* Random.nextBetween(0.8, 1);
+            state.failures += 1;
+            state.nextAt =
+              (yield* Clock.currentTimeMillis) +
+              Math.round(backoffDelayMillis(state.failures, 1) * jitter);
+          });
         }),
       );
+      const checked = state.permit.withPermits(1)(
+        Effect.gen(function* () {
+          const wait = state.nextAt - (yield* Clock.currentTimeMillis);
+          if (!firstAttempt() && wait > 0) return { kind: "wait", wait } as const;
+          return { kind: "contact", value: yield* contact } as const;
+        }),
+      );
+      return Effect.gen(function* () {
+        for (;;) {
+          const result = yield* checked;
+          if (result.kind === "contact") return result.value;
+          yield* Effect.sleep(result.wait);
+        }
+      });
     });
   return { guard } as const;
 });

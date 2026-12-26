@@ -217,6 +217,11 @@ const pinOriginTitle = (invocation: Invocation, previous: RemoteAdmissionRecord)
     },
   };
 };
+const outdatedReasons = new Set(
+  (["target configuration", "screening settings"] as const).map(
+    (changed) => new RemoteAdmission.RemoteAdmissionOutdated({ changed }).message,
+  ),
+);
 const pending = (record: RemoteAdmissionRecord) =>
   new OrchestratorMcpFailure({
     code:
@@ -225,7 +230,9 @@ const pending = (record: RemoteAdmissionRecord) =>
         : "remote_admission_pending",
     message:
       record.status === "denied"
-        ? "The receiving environment refused this request."
+        ? record.reason !== null && outdatedReasons.has(record.reason)
+          ? record.reason
+          : "The receiving environment refused this request."
         : record.status === "cancelled"
           ? "The remote request was withdrawn."
           : "This request needs input from the receiving owner.",
@@ -237,7 +244,12 @@ const decodeRemoteAdmissionReceiverPolicyJson = Schema.decodeEffect(
 );
 const decodeOrchestratorMcpFailure = Schema.decodeUnknownEffect(OrchestratorMcpFailure);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
-const isSenderUnauthorized = Schema.is(RemoteAdmission.RemoteAdmissionSenderUnauthorized);
+const isRefusal = Schema.is(
+  Schema.Union([
+    RemoteAdmission.RemoteAdmissionSenderUnauthorized,
+    RemoteAdmission.RemoteAdmissionOutdated,
+  ]),
+);
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -419,9 +431,8 @@ const make = Effect.gen(function* () {
     const { params, invocation, target } = unpack(record);
     const resolveTarget = targets.get(record.envelope.operation);
     if (!resolveTarget || stable(yield* resolveTarget(params, invocation)) !== stable(target)) {
-      return yield* new OrchestratorMcpFailure({
-        code: "request_conflict",
-        message: "The receiving target configuration changed. Submit a new request.",
+      return yield* new RemoteAdmission.RemoteAdmissionOutdated({
+        changed: "target configuration",
       });
     }
   });
@@ -476,8 +487,14 @@ const make = Effect.gen(function* () {
             currentPolicy: record.envelope.receiverPolicy,
             checkCurrentAuthority: (current) =>
               currentAuthority(current).pipe(
+                Effect.filterOrFail(
+                  ({ currentPolicy }) =>
+                    stable(currentPolicy) === stable(current.envelope.receiverPolicy),
+                  () =>
+                    new RemoteAdmission.RemoteAdmissionOutdated({ changed: "screening settings" }),
+                ),
                 Effect.mapError((cause) =>
-                  isSenderUnauthorized(cause)
+                  isRefusal(cause)
                     ? cause
                     : new RemoteAdmission.RemoteAdmissionPersistenceError({ cause }),
                 ),
@@ -499,18 +516,19 @@ const make = Effect.gen(function* () {
           Effect.fail(isOrchestratorMcpFailure(error.cause) ? error.cause : error),
       }),
     );
-    const use = (claim: Effect.Success<typeof acquire>) => runClaim(claim, handler);
     // Install recovery atomically with claiming. A disconnected caller or a defect can
     // interrupt any step between the durable claim and the terminal transaction.
-    const saved = yield* record.envelope.operation === "t3_thread_send"
-      ? Effect.acquireUseRelease(acquire, use, (claim, exit) => {
-          if (!claim.claimed || Exit.isSuccess(exit)) return Effect.void;
-          return settleInterrupted(claim.record).pipe(
-            Effect.asVoid,
-            Effect.ensuring(Effect.sync(() => claimedHere.delete(record.id))),
-          );
-        })
-      : Effect.flatMap(acquire, use);
+    const saved = yield* Effect.acquireUseRelease(
+      acquire,
+      (claim) => runClaim(claim, handler),
+      (claim, exit) => {
+        if (!claim.claimed || Exit.isSuccess(exit)) return Effect.void;
+        return settleInterrupted(claim.record).pipe(
+          Effect.asVoid,
+          Effect.ensuring(Effect.sync(() => claimedHere.delete(record.id))),
+        );
+      },
+    );
     return yield* deliver(saved);
   });
   // Bound the wait, even for an uninterruptible handler. Only the waiter writes the
@@ -1116,7 +1134,17 @@ const make = Effect.gen(function* () {
               )
                 return existing;
               if (input.decision === "approve") {
-                const authority = yield* currentAuthority(existing);
+                const authority = yield* currentAuthority(existing).pipe(
+                  Effect.catchTags({
+                    // This request can never run as shown. Close it, so the owner is not left with
+                    // a card that cannot be approved and the sender learns to ask again.
+                    RemoteAdmissionOutdated: (outdated) =>
+                      admissions
+                        .refuse({ ...input, reason: outdated.message })
+                        .pipe(Effect.as({ outdated })),
+                  }),
+                );
+                if ("outdated" in authority) return authority;
                 if (!authority.authorized)
                   return yield* new RemoteAdmission.RemoteAdmissionPolicyChanged({});
                 if (stable(existing.envelope.receiverPolicy) !== stable(authority.currentPolicy))
@@ -1141,6 +1169,7 @@ const make = Effect.gen(function* () {
           ),
         input.decision === "approve",
       );
+      if ("outdated" in committed) return yield* committed.outdated;
       if (committed.status === "approved")
         yield* dispatch(committed).pipe(
           Effect.catch((cause) =>
