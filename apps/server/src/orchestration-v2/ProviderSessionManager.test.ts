@@ -1050,7 +1050,7 @@ function layerTest(input: {
   readonly retired?: Deferred.Deferred<void>;
   readonly superseded?: Deferred.Deferred<void>;
   readonly releaseRecorded?: Deferred.Deferred<void>;
-  readonly beforeReleaseRosterRead?: Effect.Effect<void>;
+  readonly beforeReleaseRosterRead?: Effect.Effect<void, ProjectionStore.ProjectionStoreV2Error>;
   readonly instanceRegistryLayer?: (
     adapter: ProviderAdapter.ProviderAdapter["Service"],
   ) => Layer.Layer<ProviderInstanceRegistry.ProviderInstanceRegistry>;
@@ -16276,6 +16276,325 @@ it.effect.each(["unsupported", "wrong-generation"] as const)(
             state,
             idleTimeoutMs: 60_000,
             ...(mode === "unsupported" ? {} : { retireThreadForTransfer: proof }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["missing-generation", "wrong-selector"] as const)(
+  "a %s transfer rejects on both attempts and keeps the fence without calling retirement",
+  (mode) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      let retirementCount = 0;
+      const proof: NonNullable<ProviderAdapterSessionRuntime["retireThreadForTransfer"]> = ({
+        providerThread,
+      }) =>
+        Effect.sync(() => {
+          retirementCount += 1;
+          return {
+            binding: runtimeBinding(
+              providerThread,
+              providerThread.runtimeIdentity!.runtimeGeneration!,
+            )!,
+            evidence: "thread_closed" as const,
+          };
+        });
+      yield* Effect.gen(function* () {
+        let fixture: {
+          readonly manager: ProviderSessionManager.ProviderSessionManagerV2Shape;
+          readonly threadId: ThreadId;
+          readonly providerSessionId: ProviderSessionId;
+          readonly input: Parameters<
+            ProviderSessionManager.ProviderSessionManagerV2Shape["open"]
+          >[0];
+        };
+        if (mode === "missing-generation") {
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const sink = yield* EventSink.EventSinkV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const now = yield* DateTime.now;
+          const threadId = ThreadId.make(`transfer-retry-reject-${mode}`);
+          const providerSessionId = idAllocator.derive.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+          });
+          const providerThread = makeProviderThread({
+            idAllocator,
+            threadId,
+            providerSessionId,
+            now,
+          });
+          yield* sink.write({
+            events: [
+              yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+              {
+                id: yield* idAllocator.allocate.event({ threadId }),
+                type: "provider-thread.updated",
+                threadId,
+                occurredAt: now,
+                payload: providerThread,
+              },
+            ],
+          });
+          const input = {
+            ...makeTestAdmission().input,
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+          };
+          yield* manager.open(input);
+          fixture = { manager, threadId, providerSessionId, input };
+        } else {
+          fixture = yield* openTransferFixture(`transfer-retry-reject-${mode}`);
+        }
+        const firstInput = {
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          requireWriterRetirement: true,
+          ...(mode === "wrong-selector"
+            ? { providerThreadId: ProviderThreadId.make("provider-thread:wrong-selector") }
+            : {}),
+        };
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.detach(firstInput))));
+        // Even a second attempt (including with a corrected selector) must reject and keep the fence.
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              fixture.manager.detach({
+                providerSessionId: fixture.providerSessionId,
+                threadId: fixture.threadId,
+                requireWriterRetirement: true,
+              }),
+            ),
+          ),
+        );
+        assert.equal(retirementCount, 0);
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              fixture.manager.open({
+                ...fixture.input,
+                providerSessionId: ProviderSessionId.make(`replacement-${mode}`),
+              }),
+            ),
+          ),
+        );
+        assert.equal((yield* Ref.get(state)).openCount, 1);
+        yield* fixture.manager.close(fixture.providerSessionId);
+      }).pipe(
+        Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, retireThreadForTransfer: proof })),
+      );
+    }),
+);
+
+it.effect("a changed generation gets no retirement call on retry and keeps the fence", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    let retirementCount = 0;
+    const proof: NonNullable<ProviderAdapterSessionRuntime["retireThreadForTransfer"]> = ({
+      providerThread,
+    }) =>
+      Effect.gen(function* () {
+        retirementCount += 1;
+        if (retirementCount === 1) {
+          return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: CODEX_DRIVER,
+            detail: "thread not closed",
+          });
+        }
+        return {
+          binding: runtimeBinding(
+            providerThread,
+            providerThread.runtimeIdentity!.runtimeGeneration!,
+          )!,
+          evidence: "thread_closed" as const,
+        };
+      });
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("transfer-retry-changed-generation");
+      const input = {
+        providerSessionId: fixture.providerSessionId,
+        threadId: fixture.threadId,
+        requireWriterRetirement: true,
+      };
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.detach(input))));
+      assert.equal(retirementCount, 1);
+      // Mutate the projected runtime generation from G1 to G2 before retrying.
+      yield* fixture.sink.write({
+        events: [
+          {
+            id: yield* fixture.idAllocator.allocate.event({ threadId: fixture.threadId }),
+            type: "provider-thread.updated",
+            threadId: fixture.threadId,
+            occurredAt: fixture.now,
+            payload: {
+              ...fixture.providerThread,
+              runtimeIdentity: {
+                ...fixture.providerThread.runtimeIdentity!,
+                runtimeGeneration: "transfer-retry-changed-generation-G2",
+              },
+            },
+          },
+        ],
+      });
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.detach(input))));
+      assert.equal(retirementCount, 1);
+      assert.isTrue(
+        Exit.isFailure(
+          yield* Effect.exit(
+            fixture.manager.open({
+              ...fixture.input,
+              providerSessionId: ProviderSessionId.make("replacement-changed-generation"),
+            }),
+          ),
+        ),
+      );
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+      yield* fixture.manager.close(fixture.providerSessionId);
+    }).pipe(
+      Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, retireThreadForTransfer: proof })),
+    );
+  }),
+);
+
+it.effect("the original retirement observer resolves after a successful transfer retry", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    let retirementCount = 0;
+    const proof: NonNullable<ProviderAdapterSessionRuntime["retireThreadForTransfer"]> = ({
+      providerThread,
+    }) =>
+      Effect.gen(function* () {
+        retirementCount += 1;
+        if (retirementCount === 1) {
+          return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: CODEX_DRIVER,
+            detail: "thread not closed",
+          });
+        }
+        return {
+          binding: runtimeBinding(
+            providerThread,
+            providerThread.runtimeIdentity!.runtimeGeneration!,
+          )!,
+          evidence: "thread_closed" as const,
+        };
+      });
+    yield* Effect.gen(function* () {
+      const fixture = yield* openTransferFixture("transfer-retry-observer");
+      const binding = runtimeBinding(
+        fixture.providerThread,
+        fixture.providerThread.runtimeIdentity!.runtimeGeneration!,
+      )!;
+      const input = {
+        providerSessionId: fixture.providerSessionId,
+        threadId: fixture.threadId,
+        requireWriterRetirement: true,
+      };
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.detach(input))));
+      assert.equal(retirementCount, 1);
+      const observer = yield* fixture.manager.captureThreadRetirement!(binding);
+      assert.isNotNull(observer);
+      const waiting = yield* observer!.awaitRetired.pipe(Effect.forkChild);
+      assert.isUndefined(waiting.pollUnsafe());
+      yield* fixture.manager.detach(input);
+      assert.equal(retirementCount, 2);
+      assert.deepEqual(yield* Fiber.join(waiting), { binding, evidence: "thread_closed" });
+      yield* fixture.manager.open({
+        ...fixture.input,
+        providerSessionId: ProviderSessionId.make("replacement-retry-observer"),
+      });
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+      yield* fixture.manager.close(fixture.providerSessionId);
+    }).pipe(
+      Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, retireThreadForTransfer: proof })),
+    );
+  }),
+);
+
+it.effect(
+  "a failed projection read during a transfer retry keeps the original failure and a later attempt still succeeds",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      let retirementCount = 0;
+      let failProjectionRead = false;
+      const proof: NonNullable<ProviderAdapterSessionRuntime["retireThreadForTransfer"]> = ({
+        providerThread,
+      }) =>
+        Effect.gen(function* () {
+          retirementCount += 1;
+          if (retirementCount === 1) {
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: CODEX_DRIVER,
+              detail: "thread not closed",
+            });
+          }
+          return {
+            binding: runtimeBinding(
+              providerThread,
+              providerThread.runtimeIdentity!.runtimeGeneration!,
+            )!,
+            evidence: "thread_closed" as const,
+          };
+        });
+      yield* Effect.gen(function* () {
+        const fixture = yield* openTransferFixture("transfer-retry-read-failure");
+        const binding = runtimeBinding(
+          fixture.providerThread,
+          fixture.providerThread.runtimeIdentity!.runtimeGeneration!,
+        )!;
+        const input = {
+          providerSessionId: fixture.providerSessionId,
+          threadId: fixture.threadId,
+          requireWriterRetirement: true,
+        };
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.detach(input))));
+        assert.equal(retirementCount, 1);
+        const observer = yield* fixture.manager.captureThreadRetirement!(binding);
+        assert.isNotNull(observer);
+        failProjectionRead = true;
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(fixture.manager.detach(input))));
+        assert.equal(retirementCount, 1);
+        // Fence remains intact while the original failure stays on the ledger.
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              fixture.manager.open({
+                ...fixture.input,
+                providerSessionId: ProviderSessionId.make("replacement-read-failure"),
+              }),
+            ),
+          ),
+        );
+        failProjectionRead = false;
+        yield* fixture.manager.detach(input);
+        assert.equal(retirementCount, 2);
+        assert.deepEqual(yield* observer!.awaitRetired, { binding, evidence: "thread_closed" });
+        yield* fixture.manager.open({
+          ...fixture.input,
+          providerSessionId: ProviderSessionId.make("replacement-read-failure"),
+        });
+        assert.equal((yield* Ref.get(state)).openCount, 2);
+        yield* fixture.manager.close(fixture.providerSessionId);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60_000,
+            retireThreadForTransfer: proof,
+            beforeReleaseRosterRead: Effect.suspend(() =>
+              failProjectionRead
+                ? Effect.fail(
+                    new ProjectionStore.ProjectionStoreReadError({
+                      threadId: ThreadId.make("transfer-retry-read-failure"),
+                      cause: "transient projection read failure",
+                    }),
+                  )
+                : Effect.void,
+            ),
           }),
         ),
       );

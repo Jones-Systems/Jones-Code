@@ -1109,30 +1109,38 @@ export const layerExecutor: Layer.Layer<
                             }),
                           );
                           if (Result.isFailure(released)) {
+                            // Pending retirement means the captured worker is still closing the
+                            // source writer; pass it to RestartPreparation for its two-minute
+                            // observation instead of failing the handoff prematurely.
+                            if (released.failure._tag === "WriterRetirementPendingError") {
+                              return yield* released.failure;
+                            }
                             unreleasedHandoffFailed = true;
-                            const run = yield* projectionStore.getRun(
-                              effect.threadId,
-                              request.runId,
-                            );
-                            yield* failUnreleasedHandoff(
-                              effect.threadId,
-                              run,
-                              released.failure,
-                              handoff,
+                            yield* Effect.gen(function* () {
+                              const run = yield* projectionStore.getRun(
+                                effect.threadId,
+                                request.runId,
+                              );
+                              yield* failUnreleasedHandoff(
+                                effect.threadId,
+                                run,
+                                released.failure,
+                                handoff,
+                              );
+                            }).pipe(
+                              Effect.mapError(
+                                (cause) =>
+                                  new RestartPreparation.RestartPreparationError({
+                                    threadId: effect.threadId,
+                                    stage: "detach",
+                                    cause,
+                                  }),
+                              ),
                             );
                             return { settled: true as const };
                           }
                           return undefined;
-                        }).pipe(
-                          Effect.mapError(
-                            (cause) =>
-                              new RestartPreparation.RestartPreparationError({
-                                threadId: effect.threadId,
-                                stage: "detach",
-                                cause,
-                              }),
-                          ),
-                        )
+                        })
                       : providerSessions.detach({
                           providerSessionId: request.providerSessionId,
                           threadId: effect.threadId,
