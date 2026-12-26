@@ -11,6 +11,15 @@ export interface ShellTerminalPort {
   readonly close: (target: Target & { input: { deleteHistory: true } }) => Promise<boolean>;
 }
 
+export function sameShellDestination(current: ShellDestination, confirmed: ShellDestination) {
+  return (
+    current.status === confirmed.status &&
+    current.environmentId === confirmed.environmentId &&
+    current.label === confirmed.label &&
+    current.cwd === confirmed.cwd
+  );
+}
+
 export class ShellRunController {
   private pending = new Set<string>();
   constructor(
@@ -25,22 +34,24 @@ export class ShellRunController {
     complete: boolean;
     destination: () => ShellDestination;
     terminal: ShellTerminalPort;
-    again?: boolean;
-    expectedTerminalId?: string;
-  }): Promise<void> {
+    again?: { destination: ShellDestination; terminalId: string | undefined };
+  }) {
     const legacyKey = legacyShellRunKey(input.key);
     if (!legacyKey || this.pending.has(input.key)) return;
-    const observedTerminalId = input.expectedTerminalId ?? this.store.get(input.key)?.terminalId;
+    const { again } = input;
+    const stillConfirmed = () =>
+      !again || sameShellDestination(input.destination(), again.destination);
     this.pending.add(input.key);
     try {
-      await this.store.withRunLock(input.key, async () => {
+      return await this.store.withRunLock(input.key, async () => {
         const existing = this.store.get(input.key);
         // Recheck after lock acquisition: a stale tab may not have observed old evidence.
-        if ((existing || this.store.get(legacyKey)) && !input.again) return;
+        if ((existing || this.store.get(legacyKey)) && !again) return;
         // A stale Run again action must not replace a newer run from another tab.
-        if (input.again && existing?.terminalId !== observedTerminalId) return;
+        if (again && (existing?.terminalId !== again.terminalId || !stillConfirmed()))
+          return "changed" as const;
         const eligibility = shellCommandEligibility(input.code, input.complete);
-        const destination = input.destination();
+        const destination = again?.destination ?? input.destination();
         if (
           eligibility.reason ||
           destination.status !== "ready" ||
@@ -62,6 +73,10 @@ export class ShellRunController {
         };
         try {
           await this.store.save(run);
+          if (!stillConfirmed()) {
+            await this.store.mark(run.key, "unavailable");
+            return "changed" as const;
+          }
           const opened = await input.terminal.open({
             ...target,
             input: { ...target.input, cwd: run.cwd },
@@ -73,6 +88,10 @@ export class ShellRunController {
             return;
           }
           await this.store.save({ ...run, phase: "writing", updatedAt: this.now() });
+          if (!stillConfirmed()) {
+            await this.store.mark(run.key, "writeUnknown");
+            return "changed" as const;
+          }
           const wrote = await input.terminal.write({
             ...target,
             input: { ...target.input, data: `${eligibility.command}\r` },

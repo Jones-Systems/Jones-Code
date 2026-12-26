@@ -118,7 +118,7 @@ describe("native destination run controller", () => {
       expect(a.terminal.open).not.toHaveBeenCalled();
       expect(a.store.get(key)).toBeNull();
       expect(JSON.parse(a.storage.getItem(SHELL_RUN_STORAGE_KEY)!)).toEqual([legacy]);
-      await a.controller.run({ ...a.input, again: true });
+      await a.controller.run({ ...a.input, again: { destination, terminalId: undefined } });
       expect(a.terminal.write).toHaveBeenCalledTimes(1);
       expect(JSON.parse(a.storage.getItem(SHELL_RUN_STORAGE_KEY)!)).toContainEqual(legacy);
       const b = new ShellRunController(
@@ -221,6 +221,53 @@ describe("native destination run controller", () => {
     expect(bStore.get(key)?.phase).toBe("writeUnknown");
     expect(a.terminal.write).toHaveBeenCalledTimes(2);
   });
+  it.each([{ cwd: "/project-b" }, { environmentId: "other" }, { label: "Other" }])(
+    "refuses Run again when the confirmed destination changes under contention: %o",
+    async (change) => {
+      const { controller, input, store, terminal } = setup();
+      const confirmed = { ...destination, cwd: "/project-a" };
+      let current = confirmed;
+      await controller.run({ ...input, destination: () => current });
+      const previous = store.get(key)!;
+      terminal.open.mockClear();
+      terminal.write.mockClear();
+
+      const release = deferred();
+      const held = store.withRunLock(key, () => release.promise);
+      const pending = controller.run({
+        ...input,
+        again: { destination: confirmed, terminalId: previous.terminalId },
+        destination: () => current,
+      });
+      current = { ...confirmed, ...change };
+      release.resolve(true);
+      await Promise.all([held, pending]);
+
+      expect(terminal.open).not.toHaveBeenCalled();
+      expect(terminal.write).not.toHaveBeenCalled();
+      expect(store.get(key)).toEqual(previous);
+    },
+  );
+  it.each(["opening", "writing"] as const)(
+    "refuses Run again if the directory changes while saving %s intent",
+    async (phase) => {
+      const { controller, input, store, terminal } = setup();
+      let current = destination;
+      const unsubscribe = store.subscribe(() => {
+        if (store.get(key)?.phase === phase) current = { ...destination, cwd: "/moved" };
+      });
+      const result = await controller.run({
+        ...input,
+        again: { destination, terminalId: undefined },
+        destination: () => current,
+      });
+      unsubscribe();
+      expect(result).toBe("changed");
+      expect(terminal.open).toHaveBeenCalledTimes(phase === "opening" ? 0 : 1);
+      expect(terminal.write).not.toHaveBeenCalled();
+      expect(store.get(key)?.phase).toBe(phase === "opening" ? "unavailable" : "writeUnknown");
+    },
+  );
   it("serializes Run again and rejects stale replacement, close, and exit callbacks", async () => {
     const a = setup();
     a.terminal.write.mockResolvedValueOnce(false);
@@ -232,13 +279,11 @@ describe("native destination run controller", () => {
       () => now,
     );
     const oldId = bStore.get(key)!.terminalId;
-    await Promise.all([
-      b.run({ ...a.input, again: true, expectedTerminalId: oldId }),
-      a.controller.run({ ...a.input, again: true, expectedTerminalId: oldId }),
-    ]);
+    const rerun = { ...a.input, again: { destination, terminalId: oldId } };
+    await Promise.all([b.run(rerun), a.controller.run(rerun)]);
     expect(a.terminal.write).toHaveBeenCalledTimes(2);
     expect(bStore.get(key)?.terminalId).not.toBe(oldId);
-    await a.controller.run({ ...a.input, again: true, expectedTerminalId: oldId });
+    await a.controller.run(rerun);
     expect(await a.controller.close(key, a.terminal, () => true, oldId)).toBe(false);
     await a.store.mark(key, "exited", oldId);
     expect(a.store.get(key)?.phase).toBe("running");
@@ -436,7 +481,7 @@ describe("native destination run controller", () => {
       () => "00000000-0000-4000-8000-000000000002",
       () => now,
     );
-    await next.run({ ...input, again: true });
+    await next.run({ ...input, again: { destination, terminalId: store.get(key)!.terminalId } });
     expect(store.get(key)?.terminalId).toBe("run-00000000-0000-4000-8000-000000000002");
     expect(terminal.open).toHaveBeenCalledTimes(2);
     expect(terminal.write).toHaveBeenCalledTimes(2);
