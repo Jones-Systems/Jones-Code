@@ -32,11 +32,7 @@ import {
 } from "../jones/workspaceLifecycle/ActiveEffectClaim.ts";
 import * as RuntimeStop from "../jones/runtime/RuntimeStop.ts";
 import { executeNativeProviderEffect } from "../jones/nativeCreation/NativeCreationProviderExecution.ts";
-import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2ProviderThread,
-  OrchestrationV2Run,
-} from "@t3tools/contracts/orchestrationV2";
+import { CommandId, type RunId } from "@t3tools/contracts/baseSchemas";
 import { findProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
@@ -52,7 +48,6 @@ import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -304,31 +299,6 @@ export const layerExecutor: Layer.Layer<
         });
       });
     });
-    const failUnreleasedHandoff = Effect.fn("OrchestrationEffectExecutorV2.failUnreleasedHandoff")(
-      function* (
-        threadId: ThreadId,
-        run: OrchestrationV2Run | undefined,
-        cause: unknown,
-        unreleasedProviderThread?: OrchestrationV2ProviderThread,
-      ) {
-        const attemptId = run?.activeAttemptId;
-        const rootNodeId = run?.rootNodeId;
-        if (run?.status !== "starting" || attemptId == null || rootNodeId == null) return;
-        yield* Effect.logWarning("Provider account handoff could not release the source thread", {
-          runId: run.id,
-          cause,
-        });
-        yield* providerTurnStart.failStartingRun({
-          threadId,
-          runId: run.id,
-          attemptId,
-          rootNodeId,
-          message:
-            "The previous provider did not release this conversation. Wait a moment and try again.",
-          ...(unreleasedProviderThread === undefined ? {} : { unreleasedProviderThread }),
-        });
-      },
-    );
     return OrchestrationEffectExecutorV2.of({
       recordNonRetryableFailure: restartPreparation.recordSteerFailure,
       execute: Effect.fn("OrchestrationEffectExecutorV2.execute")(function (effect, options) {
@@ -426,10 +396,30 @@ export const layerExecutor: Layer.Layer<
             if (handoffRunId === undefined) return detach;
             return Effect.gen(function* () {
               const run = yield* projectionStore.getRun(effect.threadId, handoffRunId);
-              if (run?.status !== "starting") return;
+              if (
+                run?.status !== "starting" ||
+                run.activeAttemptId == null ||
+                run.rootNodeId == null
+              )
+                return;
+              const { activeAttemptId: attemptId, rootNodeId } = run;
               yield* detach.pipe(
                 Effect.catch((cause) =>
-                  failUnreleasedHandoff(effect.threadId, run, cause, request.handoffProviderThread),
+                  Effect.logWarning("Provider handoff could not release the source", {
+                    runId: handoffRunId,
+                    cause,
+                  }).pipe(
+                    Effect.andThen(
+                      providerTurnStart.failStartingRun({
+                        threadId: effect.threadId,
+                        runId: handoffRunId,
+                        attemptId,
+                        rootNodeId,
+                        message:
+                          "The previous provider did not confirm releasing this conversation.",
+                      }),
+                    ),
+                  ),
                 ),
               );
             }).pipe(
@@ -1061,10 +1051,6 @@ export const layerExecutor: Layer.Layer<
           }
           case "provider-turn.restart": {
             const request = effect.request;
-            const transition = request.sessionTransition;
-            const handoff =
-              transition?.type === "replace" ? transition.handoffProviderThread : undefined;
-            let unreleasedHandoffFailed = false;
             return restartPreparation
               .run({
                 effect: { ...effect, request },
@@ -1086,82 +1072,33 @@ export const layerExecutor: Layer.Layer<
                   providerThreadId: request.providerThreadId,
                   providerTurnId: request.providerTurnId,
                   interruptedAttemptId: request.interruptedAttemptId,
-                  ...(transition?.type === "replace"
+                  ...(request.sessionTransition?.type === "replace"
                     ? {
-                        replacementProviderSessionId: transition.replacementProviderSessionId,
+                        replacementProviderSessionId:
+                          request.sessionTransition.replacementProviderSessionId,
                       }
                     : {}),
                 }),
                 detach:
-                  transition === undefined
+                  request.sessionTransition === undefined
                     ? Effect.void
-                    : transition.type === "replace" && handoff !== undefined
-                      ? Effect.gen(function* () {
-                          const released = yield* Effect.result(
-                            providerSessions.detach({
-                              providerSessionId: request.providerSessionId,
-                              threadId: effect.threadId,
-                              requireWriterRetirement: true,
-                              providerThreadId: request.providerThreadId,
-                              replacementProviderSessionId: transition.replacementProviderSessionId,
-                              handoffProviderThread: handoff,
-                              detail: "Selection change requires a provider session restart.",
-                            }),
-                          );
-                          if (Result.isFailure(released)) {
-                            // Pending retirement means the captured worker is still closing the
-                            // source writer; pass it to RestartPreparation for its two-minute
-                            // observation instead of failing the handoff prematurely.
-                            if (released.failure._tag === "WriterRetirementPendingError") {
-                              return yield* released.failure;
+                    : providerSessions.detach({
+                        providerSessionId: request.providerSessionId,
+                        threadId: effect.threadId,
+                        requireWriterRetirement: true,
+                        providerThreadId: request.providerThreadId,
+                        ...(request.sessionTransition.type === "replace"
+                          ? {
+                              replacementProviderSessionId:
+                                request.sessionTransition.replacementProviderSessionId,
                             }
-                            unreleasedHandoffFailed = true;
-                            yield* Effect.gen(function* () {
-                              const run = yield* projectionStore.getRun(
-                                effect.threadId,
-                                request.runId,
-                              );
-                              yield* failUnreleasedHandoff(
-                                effect.threadId,
-                                run,
-                                released.failure,
-                                handoff,
-                              );
-                            }).pipe(
-                              Effect.mapError(
-                                (cause) =>
-                                  new RestartPreparation.RestartPreparationError({
-                                    threadId: effect.threadId,
-                                    stage: "detach",
-                                    cause,
-                                  }),
-                              ),
-                            );
-                            return { settled: true as const };
-                          }
-                          return undefined;
-                        })
-                      : providerSessions.detach({
-                          providerSessionId: request.providerSessionId,
-                          threadId: effect.threadId,
-                          requireWriterRetirement: true,
-                          providerThreadId: request.providerThreadId,
-                          ...(transition.type === "replace"
-                            ? {
-                                replacementProviderSessionId:
-                                  transition.replacementProviderSessionId,
-                              }
-                            : {}),
-                          detail:
-                            transition.type === "replace"
-                              ? "Selection change requires a provider session restart."
-                              : "Provider thread handoff replaced this session binding.",
-                        }),
-                start: Effect.suspend(() =>
-                  unreleasedHandoffFailed
-                    ? Effect.void
-                    : startRun(effect, request.runId, willRetry, options?.launchSlot),
-                ),
+                          : {}),
+                        detail:
+                          request.sessionTransition.type === "replace"
+                            ? "Selection change requires a provider session restart."
+                            : "Provider thread handoff replaced this session binding.",
+                      }),
+                start: startRun(effect, request.runId, willRetry, options?.launchSlot),
               })
               .pipe(
                 Effect.mapError(

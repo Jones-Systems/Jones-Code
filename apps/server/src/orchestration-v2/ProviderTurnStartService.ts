@@ -610,8 +610,6 @@ export interface ProviderTurnStartServiceV2Shape {
     readonly attemptId: RunAttemptId;
     readonly rootNodeId: NodeId;
     readonly message?: string;
-    /** Owner of a native thread that was never released; the next start releases it again. */
-    readonly unreleasedProviderThread?: OrchestrationV2ProviderThread;
   }) => Effect.Effect<void, ProviderTurnStartError | ProviderTurnStartRunStateMissingError>;
 }
 
@@ -6687,7 +6685,7 @@ export const layer: Layer.Layer<
           ),
       ),
       failStartingRun: Effect.fn("ProviderTurnStartService.failStartingRun")(
-        function* ({ threadId, runId, attemptId, rootNodeId, message, unreleasedProviderThread }) {
+        function* ({ threadId, runId, attemptId, rootNodeId, message }) {
           const projection = yield* projectionStore.getTurnStartContext(threadId, runId);
           const run = projection.runs.find((candidate) => candidate.id === runId);
           if (
@@ -6704,38 +6702,6 @@ export const layer: Layer.Layer<
           if (rootNode === undefined || attempt === undefined) {
             return yield* new ProviderTurnStartRunStateMissingError({ runId });
           }
-          const now = yield* DateTime.now;
-          const providerThread =
-            unreleasedProviderThread === undefined
-              ? undefined
-              : (projection.providerThreads.find(
-                  (candidate) => candidate.id === unreleasedProviderThread.id,
-                ) ??
-                (yield* projectionStore.getThreadRecords(threadId, ["providerThreads"], {
-                  providerThreadIds: [unreleasedProviderThread.id],
-                })).providerThreads.find(
-                  (candidate) => candidate.id === unreleasedProviderThread.id,
-                ));
-          const restoreActiveProviderThread =
-            unreleasedProviderThread !== undefined &&
-            providerThread !== undefined &&
-            projection.thread.activeProviderThreadId !== unreleasedProviderThread.id
-              ? [
-                  {
-                    id: yield* idAllocator.allocate.event({ threadId }),
-                    type: "thread.metadata-updated" as const,
-                    threadId,
-                    runId,
-                    providerInstanceId: unreleasedProviderThread.providerInstanceId,
-                    occurredAt: now,
-                    payload: {
-                      ...projection.thread,
-                      activeProviderThreadId: unreleasedProviderThread.id,
-                      updatedAt: now,
-                    },
-                  } satisfies OrchestrationV2DomainEvent,
-                ]
-              : undefined;
           yield* writeBeforeStart({
             run,
             rootNode,
@@ -6743,20 +6709,7 @@ export const layer: Layer.Layer<
             turnItems: projection.turnItems,
             signal: "provider-turn-start-failure",
             status: "failed",
-            now,
-            ...(unreleasedProviderThread === undefined || providerThread === undefined
-              ? {}
-              : {
-                  providerThreadUpdate: {
-                    ...providerThread,
-                    providerInstanceId: unreleasedProviderThread.providerInstanceId,
-                    providerSessionId: unreleasedProviderThread.providerSessionId,
-                    updatedAt: now,
-                  },
-                }),
-            ...(restoreActiveProviderThread === undefined
-              ? {}
-              : { additionalEvents: restoreActiveProviderThread }),
+            now: yield* DateTime.now,
             providerInstanceId: run.providerInstanceId,
             itemProviderThreadId: run.providerThreadId,
             item: {

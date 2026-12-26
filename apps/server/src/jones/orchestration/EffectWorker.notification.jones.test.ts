@@ -756,7 +756,6 @@ it.effect(
             sessionTransition: {
               type: "replace",
               replacementProviderSessionId: targetSessionId,
-              handoffProviderThread: sourceProviderThread,
             },
           },
           status: "running",

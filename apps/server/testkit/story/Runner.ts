@@ -60,6 +60,8 @@ export interface StoryOptions extends Pick<
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
   readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
+  /** Exact failed outbox effect types expected at story end (default: none). */
+  readonly expectedFailedEffects?: ReadonlyArray<string>;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -82,6 +84,7 @@ const run = Effect.fn("Story.run")(function* (
     name,
     defaultModel,
     deferEffectsAfter,
+    expectedFailedEffects,
     providers,
     settings,
     ...harnessOptions
@@ -510,15 +513,27 @@ const run = Effect.fn("Story.run")(function* (
       WHERE status = 'failed'
          OR (status != 'cancelled' AND attempt_count > 0 AND last_error IS NOT NULL)
     `.pipe(Effect.orDie);
-    if (failed.length > 0) {
-      problems.push(
-        `failed outbox effects: ${failed
-          .map(
-            (row) =>
-              `${row.effect_type} [${row.status}, attempts=${row.attempt_count}] (${row.last_error ?? "unknown"})`,
-          )
-          .join(", ")}`,
-      );
+    if (expectedFailedEffects === undefined) {
+      if (failed.length > 0) {
+        problems.push(
+          `failed outbox effects: ${failed
+            .map(
+              (row) =>
+                `${row.effect_type} [${row.status}, attempts=${row.attempt_count}] (${row.last_error ?? "unknown"})`,
+            )
+            .join(", ")}`,
+        );
+      }
+    } else {
+      const actualFailed = failed.map((row) => row.effect_type);
+      if (
+        actualFailed.length !== expectedFailedEffects.length ||
+        actualFailed.some((type, index) => type !== expectedFailedEffects[index])
+      ) {
+        problems.push(
+          `expected failed outbox effects [${expectedFailedEffects.join(", ")}], got [${actualFailed.join(", ")}]`,
+        );
+      }
     }
     return problems;
   });

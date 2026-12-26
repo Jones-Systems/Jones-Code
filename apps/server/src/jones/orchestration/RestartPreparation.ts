@@ -171,10 +171,7 @@ export class RestartPreparation extends Context.Service<
     readonly run: (input: {
       readonly effect: RestartEffect;
       readonly interrupt: Effect.Effect<void, ProviderTurnControlError | RestartPreparationError>;
-      readonly detach: Effect.Effect<
-        void | { readonly settled: true },
-        ProviderSessionManagerV2Error | RestartPreparationError
-      >;
+      readonly detach: Effect.Effect<void, ProviderSessionManagerV2Error | RestartPreparationError>;
       readonly start: Effect.Effect<void, RestartStartError>;
       readonly captureStop?: (
         providerThread: OrchestrationV2ProviderThread,
@@ -430,7 +427,7 @@ const make = Effect.gen(function* () {
         yield* interrupt;
         stage = "detach";
         retirement = yield* readRetirement;
-        const detachOutcome = yield* detach.pipe(
+        yield* detach.pipe(
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
               if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause);
@@ -439,26 +436,24 @@ const make = Effect.gen(function* () {
                 return yield* Effect.failCause(cause);
               // Detach's short caller deadline does not cancel its captured worker.
               // Await that worker's proof once; never dispatch retirement again.
-              const receipt = yield* retirement.awaitRetired.pipe(
-                Effect.timeout("2 minutes"),
-                Effect.catchCause((observationCause) =>
-                  Cause.hasInterruptsOnly(observationCause)
-                    ? Effect.failCause(
-                        Cause.fromReasons<never>(
-                          observationCause.reasons.filter(Cause.isInterruptReason),
-                        ),
-                      )
-                    : Effect.failCause(cause),
+              const receipt = yield* (yield* Quiescence).waiting(
+                retirement.awaitRetired.pipe(
+                  Effect.timeout("2 minutes"),
+                  Effect.catchCause((observationCause) =>
+                    Cause.hasInterruptsOnly(observationCause)
+                      ? Effect.failCause(
+                          Cause.fromReasons<never>(
+                            observationCause.reasons.filter(Cause.isInterruptReason),
+                          ),
+                        )
+                      : Effect.failCause(cause),
+                  ),
                 ),
               );
               if (!sameBinding(binding, receipt.binding)) return yield* Effect.failCause(cause);
-              return undefined;
             }),
           ),
         );
-        // If detach already settled an unreleased handoff failure (marking the run failed and
-        // restoring the original provider thread), skip retirement wait and hold placement.
-        if (detachOutcome?.settled === true) return false;
         if (destination?.type === "provider-thread.updated" && oldThread !== undefined) {
           retirement ??= yield* readRetirement;
           const receipt =
