@@ -23,6 +23,16 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-26 EST while merging `main` at
+`a38ca797a563` into `24a0f44b8195`. All four sidebar profile tools match
+`main`. Only `t3_queue` differs from that catalog, retaining the optional
+`basedOnUpdatedAt` input for queued edits.
+
+Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the
+sidebar profile tools. Added `t3_profiles_list`, `t3_profile_create`,
+`t3_profile_update` and `t3_profile_members_set`. The 197 existing entries
+are unchanged.
+
 Regenerated on 2026-12-26 EST on `work/enhanced-thread-checklists` from
 `d805108baa` plus the checklist changes. Only `t3_thread_checklist_update`
 changed. Item drafts and patches accept `needs_you` and optional `details`.

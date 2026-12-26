@@ -20,6 +20,7 @@ import * as ThreadSelfConfigurationTools from "../jones/threadConfiguration/tool
 import { ThreadChecklistService } from "../jones/threadChecklists/ThreadChecklistService.ts";
 import * as ThreadChecklistTools from "../jones/threadChecklists/mcpTools.ts";
 import * as AgentWorkstreams from "../jones/workstreams/personal/agentService.ts";
+import * as SidebarProfileTools from "../jones/sidebarProfiles/mcpTools.ts";
 import { WorkstreamToolkit } from "../jones/mcp/workstreams/tools.ts";
 import { handlers as workstreamHandlers } from "../jones/mcp/workstreams/handlers.ts";
 import * as WorkstreamFleetPeerTools from "../jones/workstreams/personal/fleetPeerTools.ts";
@@ -2043,6 +2044,7 @@ export const layerTools = Layer.mergeAll(
     }),
   ),
   layerWorkstreamToolkit,
+  toolkitRegistration(SidebarProfileTools.toolkit, SidebarProfileTools.handlers),
   layerAgentSettingsToolkit,
   toolkitRegistration(UserResponseRequestToolkit, userResponseRequestHandlers).pipe(
     Layer.provide(UserResponseRequest.layer),

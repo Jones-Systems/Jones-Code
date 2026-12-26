@@ -139,9 +139,11 @@
         "packages/contracts/src/jones/uiVariations.test.ts",
         "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
         "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "apps/desktop/src/jones/uiVariations/selection.test.ts",
+        "scripts/jones/publish-ui-variation.test.ts",
         "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx"
       ],
-      "scope": "Reads named frontend builds from <baseDir>/ui-variations (or JONES_UI_VARIATIONS_DIR) with optional variation.json metadata, serves selected variations over desktop custom-frontend switching and web HTTP cookie overrides with bundled recovery, exposes one-click switcher buttons in Settings -> Jones Code -> Appearance, a sidebar utility popover, Command Palette, and Desktop View -> UI Variations submenu, and includes scripts/jones/publish-ui-variation.ts for atomic variation publishing."
+      "scope": "Reads named frontend builds from <baseDir>/ui-variations (or JONES_UI_VARIATIONS_DIR) with optional variation.json metadata, serves selected variations over desktop custom-frontend switching and web HTTP cookie overrides with bundled recovery, exposes one-click switcher buttons in Settings -> Jones Code -> Appearance, a sidebar utility popover, Command Palette, and Desktop View -> UI Variations submenu, and includes scripts/jones/publish-ui-variation.ts for validated publishing and rollback. Desktop pins each named build until explicit selection and clears saved variations on app commit changes."
     },
     {
       "id": "laptop-test-guard",
@@ -1377,6 +1379,12 @@
     {
       "id": "sidebar-profiles",
       "tests": [
+        "apps/server/src/cli/thread.test.ts",
+        "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
         "packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts",
         "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
