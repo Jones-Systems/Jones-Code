@@ -974,6 +974,11 @@
       "scope": "Vitest runs share one decision across configs. VITEST_POOL_ID configures one worker before any opt-out. Other runs default to one worker on macOS, including self-hosted CI, and half the available cores rounded down to at least one elsewhere. VITEST_MAX_WORKERS lets host wrappers set their limit. Runs that include the mobile app, GitHub-hosted Actions and CI outside macOS keep their defaults. Preserve CLI priority, stricter project limits and serial files."
     },
     {
+      "id": "web-shard-balance",
+      "tests": ["scripts/jones/ci/web-shard-sequencer.node-test.mjs"],
+      "scope": "The four Test Web jobs use recorded per-file timings and deterministic longest-processing-time assignment over all discovered unit, Chromium and touch specs. Untimed files use their project's median, and the regression tests compare complete, disjoint coverage and worst-shard load against Vitest's default assignment."
+    },
+    {
       "id": "server-result-cache",
       "tests": [
         "scripts/jones/ci/server-result-cache.node-test.mjs",

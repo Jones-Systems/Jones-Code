@@ -126,6 +126,10 @@ const unitTestProject = {
 const namedTestFiles = await cliTestFiles();
 const namesBrowserTest = namedTestFiles?.some((file) => /\.browser\.test\.tsx?$/.test(file));
 const namesUnitTest = namedTestFiles?.some((file) => !/\.browser\.test\.tsx?$/.test(file));
+const webShardSequencer =
+  process.env.JONES_WEB_WEIGHTED_SHARDS === "1"
+    ? (await import("../../scripts/jones/ci/web-shard-sequencer.ts")).WeightedWebShardSequencer
+    : undefined;
 
 // Hash checkout paths to ports 20000-23999; Vitest's fixed port collides under inherited strictPort.
 // Stay below ephemeral ranges: Windows reserves Hyper-V/WSL blocks there and EACCES is not skipped.
@@ -620,6 +624,7 @@ export default defineConfig(({ command, mode }) => {
     worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
     test: {
       ...localVitestWorkers(),
+      ...(webShardSequencer ? { sequence: { sequencer: webShardSequencer } } : {}),
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
         ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),

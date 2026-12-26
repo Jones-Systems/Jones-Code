@@ -1,0 +1,10 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "web-shard-balance",
+  "jonesOwnedPaths": [],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    { "from": "apps/web/vite.config.ts", "to": "scripts/jones/ci/web-shard-sequencer.ts" }
+  ]
+}
