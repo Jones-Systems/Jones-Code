@@ -5541,16 +5541,15 @@
     {
       "id": "browser-session-ui",
       "tests": [
+        "apps/web/src/browser/ElectronBrowserHost.browser.test.tsx",
         "apps/web/src/browser/ServerBrowserSurface.browser.test.tsx",
         "apps/web/src/components/preview/PreviewView.browser.test.tsx",
         "apps/web/src/components/preview/agentOpenedPreviews.test.ts",
-        "apps/web/src/jones/browserSession/BrowserSessionBar.browser.test.tsx",
-        "apps/web/src/jones/browserSession/routing.test.ts",
-        "apps/web/src/jones/browserSession/sessionState.test.ts",
-        "apps/web/src/jones/previewHandoff/agentTabs.test.ts",
-        "packages/client-runtime/src/jones/browserSession/stream.test.ts"
+        "apps/web/src/components/preview/openPreviewSession.test.ts",
+        "apps/web/src/reopenClosedView.test.ts",
+        "packages/client-runtime/src/preview/serverBrowserStream.test.ts"
       ],
-      "scope": "Remote tabs open on their owning host. Desktop loopback tunnels identify the local browser and offer a copy on the server. The session bar combines host, profile, privacy and control. The stream surface gates input on a fresh frame and waits for control before navigation. Mobile menus receive ownership before paint. Additive stream fields keep older servers usable. The surface and preview tests reuse their existing local fixtures."
+      "scope": "Remote tabs open on their owning host. Desktop loopback tunnels identify the local browser and offer a copy on the server. The session bar combines host, profile, privacy and control. The stream surface gates input on a fresh frame and waits for control before navigation. Mobile menus receive ownership before paint. Additive stream fields keep older servers usable. Link, popup and reopen tests exercise desktop routing. Session and stream tests share the existing preview, renderer and socket fixtures to stay within the test file budget."
     },
     {
       "id": "preview-private-sign-in",

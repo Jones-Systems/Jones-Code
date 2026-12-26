@@ -80,7 +80,7 @@ const TAP_SLOP_PX = 8;
 const MULTI_CLICK_MS = 500;
 const MULTI_CLICK_SLOP_PX = 4;
 const WHEEL_LINE_PX = 16;
-// The server answers a new viewer with a still within seconds, so silence means Chromium is not painting.
+// A new viewer normally gets a still within seconds. PDFs and HTTP auth can display without a frame.
 const NO_FRAME_TIMEOUT_MS = 10_000;
 
 const subscribeDocumentVisibility = (onStoreChange: () => void) => {
@@ -327,15 +327,25 @@ export function ServerBrowserSurface(props: {
   );
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
   const [framesStalled, setFramesStalled] = useState(false);
-  const syncNoFrameTimer = useEffectEvent((paused: boolean) => {
+  const showingDocumentOrAuth =
+    pdfUrl !== null ||
+    control?.dialog?.type === "auth" ||
+    control?.dialog?.authChallengeId !== undefined;
+  const syncNoFrameTimer = useEffectEvent((paused: boolean, presenting = showingDocumentOrAuth) => {
     if (noFrameTimerRef.current !== null) clearTimeout(noFrameTimerRef.current);
     noFrameTimerRef.current = null;
     if (paused || !connectedRef.current || hasFreshFrameRef.current) return;
+    setFramesStalled(false);
+    if (presenting) {
+      streamChanged("presenting");
+      return;
+    }
+    streamChanged(hasPaintedRef.current ? "refreshing" : "waiting");
     noFrameTimerRef.current = setTimeout(() => {
       noFrameTimerRef.current = null;
       if (!connectedRef.current || hasFreshFrameRef.current) return;
       setFramesStalled(true);
-      streamChanged("stale");
+      streamChanged(hasPaintedRef.current ? "stale" : "stalled");
       onNoFrames?.();
     }, NO_FRAME_TIMEOUT_MS);
   });
@@ -737,7 +747,6 @@ export function ServerBrowserSurface(props: {
           connectedRef.current = connected;
           if (connected) {
             painter = startPainter();
-            streamChanged(hasPaintedRef.current ? "disconnected" : "waiting");
             syncNoFrameTimer(getDocumentHidden());
             return;
           }
@@ -801,8 +810,12 @@ export function ServerBrowserSurface(props: {
       clearInput();
     }
     clientRef.current?.setPaused(documentHidden);
-    syncNoFrameTimer(documentHidden);
   }, [clearInput, documentHidden, releaseHeldInput]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pause the watchdog during a document or auth prompt without replacing the active socket
+  useEffect(() => {
+    syncNoFrameTimer(documentHidden, showingDocumentOrAuth);
+  }, [documentHidden, showingDocumentOrAuth]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers a non-passive wheel listener on the canvas so it can stop the panel scrolling
   useEffect(() => {
@@ -1185,7 +1198,7 @@ export function ServerBrowserSurface(props: {
         ) : null}
         <canvas
           ref={canvasRef}
-          className="block size-full touch-none object-contain"
+          className={cn("block size-full touch-none object-contain", !fresh && "opacity-50")}
           onPointerDown={handlePointer}
           onPointerMove={handlePointer}
           onPointerUp={handlePointer}
@@ -1267,11 +1280,7 @@ export function ServerBrowserSurface(props: {
             </MenuPopup>
           </Menu>
         ) : null}
-        {!onStreamState &&
-        visible &&
-        framesStalled &&
-        !pdfUrl &&
-        control?.dialog?.type !== "auth" ? (
+        {!onStreamState && visible && framesStalled && !showingDocumentOrAuth ? (
           <div className="absolute inset-0 flex items-center justify-center bg-background p-4 text-center">
             <p role="alert" className="max-w-sm text-sm text-muted-foreground">
               <T>

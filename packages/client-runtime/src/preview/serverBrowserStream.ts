@@ -11,6 +11,17 @@ import type { M } from "gt-i18n";
 
 export const PREVIEW_STREAM_BASE_PATH = "/api/preview-stream";
 
+/** New hosts describe the engine. Older ones send a string or just engineLabel. */
+export function previewEngineLabel(snapshot: {
+  readonly engine?: unknown;
+  readonly engineLabel?: string | undefined;
+}): string | undefined {
+  const { engine, engineLabel } = snapshot;
+  const label =
+    typeof engine === "object" && engine !== null && "label" in engine ? engine.label : engine;
+  return (typeof label === "string" && label.trim()) || engineLabel?.trim() || undefined;
+}
+
 export interface PreviewStreamViewport {
   readonly width: number;
   readonly height: number;
@@ -322,6 +333,8 @@ export function createPreviewStreamClient(
 
   const connect = () => {
     if (stopped) return;
+    // Input acknowledgements belong to a single viewer socket.
+    inputSeq = 0;
     const connectedPaused = paused;
     frameCapSupported = false;
     const ws = new WebSocket(streamUrl());

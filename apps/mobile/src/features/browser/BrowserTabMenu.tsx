@@ -1,6 +1,7 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
 import type { MenuAction } from "@react-native-menu/menu";
+import { previewEngineLabel } from "@t3tools/client-runtime/preview/server-browser-stream";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PREVIEW_ZOOM_FACTOR,
@@ -105,14 +106,8 @@ export function BrowserTabMenu({
   const openOnDevice: MenuAction[] = deviceUrl
     ? [{ id: "open-on-device", title: gt`Open on this device`, image: "iphone" }]
     : [];
-  const { profileName, engine } = tab as PreviewSessionSnapshot & {
-    profileName?: unknown;
-    engine?: unknown;
-  };
-  const identity = [
-    typeof engine === "string" ? engine : tab.engineLabel,
-    typeof profileName === "string" ? profileName : null,
-  ]
+  const profileName = "profileName" in tab ? tab.profileName : undefined;
+  const identity = [previewEngineLabel(tab), typeof profileName === "string" ? profileName : null]
     .filter(Boolean)
     .join(" · ");
   // Control arrives independently of paint. A paused page can still be handed back.

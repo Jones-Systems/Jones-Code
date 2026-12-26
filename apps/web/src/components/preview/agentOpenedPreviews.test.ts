@@ -180,6 +180,41 @@ describe("showBackgroundAgentTabOr", () => {
   const activeSurfaceId = () =>
     useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId;
 
+  it("refreshes an already loaded empty list before opening a blank tab", async () => {
+    setup();
+    const list = { serverEpoch: "epoch", revision: 1, sessions: [] };
+    const tab = agentTab("hidden", "2026-12-25T00:00:00Z");
+    reconcilePreviewServerSessions(ref, list);
+    const blank = vi.fn();
+    let cached = true;
+    const query = Atom.make(() =>
+      AsyncResult.success(cached ? list : { ...list, revision: 2, sessions: [tab] }),
+    );
+    using _list = vi.spyOn(previewEnvironment, "list").mockReturnValue(query);
+    using _mounted = { [Symbol.dispose]: appAtomRegistry.mount(query) };
+    expect(appAtomRegistry.get(query)).toMatchObject({ value: list });
+    cached = false;
+    await showBackgroundAgentTabOr(ref, blank);
+    expect(blank).not.toHaveBeenCalled();
+    expect(activeSurfaceId()).toBe("browser:hidden");
+    await showBackgroundAgentTabOr(ref, blank);
+    expect(blank).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a new event that overtook the refreshed list", async () => {
+    setup();
+    const list = { serverEpoch: "epoch", revision: 1, sessions: [] };
+    const tab = agentTab("hidden", "2026-12-25T00:00:00Z");
+    reconcilePreviewServerSessions(ref, list);
+    reconcilePreviewServerSessions(ref, { ...list, revision: 3, sessions: [tab] });
+    using _list = vi
+      .spyOn(previewEnvironment, "list")
+      .mockReturnValue(Atom.make(AsyncResult.success({ ...list, revision: 2 })));
+    const blank = vi.fn();
+    await showBackgroundAgentTabOr(ref, blank);
+    expect(blank).not.toHaveBeenCalled();
+  });
+
   it("shows the hidden tabs an agent works in, latest first, and then opens a blank one", async () => {
     setup();
     const sessions = [

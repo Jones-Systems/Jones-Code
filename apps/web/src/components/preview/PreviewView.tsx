@@ -1131,7 +1131,7 @@ export function PreviewView({
           onOpenProfile={(id) => void openCopy(serverBrowser ? "server" : "desktop", id)}
           move={moveTarget ? { label: moveLabel, open: openOnOtherHost } : undefined}
           fit={
-            isServerTab && agentOwned && control?.controller === "you"
+            isServerTab && viewport._tag === "fill" && agentOwned && control?.controller === "you"
               ? { checked: fitPage, change: setFitPage }
               : undefined
           }
@@ -1189,7 +1189,7 @@ export function PreviewView({
                 }
                 visible={visible}
                 privateSignIn={snapshot.privateSignIn === true}
-                followSize={!agentOwned || fitPage}
+                followSize={viewport._tag === "fill" && (!agentOwned || fitPage)}
                 onStreamState={setStream}
                 onControl={(next) => {
                   setControl(next);

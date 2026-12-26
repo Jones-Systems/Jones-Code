@@ -6,7 +6,7 @@ T3 Code includes a built-in preview browser beside your conversation so you and 
 
 - Open the right panel in a thread and choose **Browser** (or click a running dev server in the thread's **Servers** list).
 - **Local vs. remote**: On the desktop app, tabs for your local environment run natively. On web, mobile, or remote environments, tabs stream from the host's headless Chromium (~120 MB one-time download; see [Browser host setup](./remote-access.md#browser-host-setup)). On desktop, a localhost link in the default profile can open on this computer over the [preview tunnel](./remote-access.md#browser-on-a-remote-environment). Agents on the remote computer cannot see that tab. Use the computer name below the address bar to open a copy on the other computer or in another profile. The original page stays open. Sign-ins are separate on each computer and in each browser.
-- Taking control of an agent’s page keeps its current size. Choose **Fit page to panel** in the computer menu to resize it. The option turns off when you release control.
+- Taking control of an agent’s page keeps its current size. For a resizable page, choose **Fit page to panel** in the computer menu. The option turns off when you release control.
 - **Find on page**: Press `mod+f` inside a desktop browser tab (or use its **⋮** menu if the page intercepts `mod+f`).
 - **Default browser (macOS)**: You can set the desktop app as your [default web browser](./default-browser.md).
 - **From the terminal**: On Linux hosts, pages that commands in a thread's terminal open, like sign-in links, can open as tabs here. On the desktop app this follows **Open links in** ([details](./terminal.md#links-that-open-a-browser)).

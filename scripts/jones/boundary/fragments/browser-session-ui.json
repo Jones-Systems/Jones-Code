@@ -4,25 +4,24 @@
   "jonesOwnedPaths": [
     "apps/web/src/jones/browserSession/BrowserIdentityMenu.tsx",
     "apps/web/src/jones/browserSession/BrowserProfileMenuItems.tsx",
-    "apps/web/src/jones/browserSession/BrowserSessionBar.browser.test.tsx",
     "apps/web/src/jones/browserSession/BrowserSessionBar.tsx",
     "apps/web/src/jones/browserSession/navigation.ts",
-    "apps/web/src/jones/browserSession/routing.test.ts",
-    "apps/web/src/jones/browserSession/sessionState.test.ts",
-    "apps/web/src/jones/browserSession/sessionState.ts",
-    "apps/web/src/jones/previewHandoff/agentTabs.test.ts",
-    "packages/client-runtime/src/jones/browserSession/stream.test.ts"
+    "apps/web/src/jones/browserSession/sessionState.ts"
   ],
   "hookPaths": [
     "apps/mobile/src/features/browser/BrowserPreviewRouteScreen.tsx",
     "apps/mobile/src/features/browser/BrowserTabMenu.tsx",
     "apps/web/src/browser/BrowserDeviceToolbar.tsx",
+    "apps/web/src/browser/ElectronBrowserHost.browser.test.tsx",
     "apps/web/src/browser/previewRuntime.ts",
     "apps/web/src/components/preview/PreviewChromeRow.tsx",
     "apps/web/src/components/preview/PreviewPanel.tsx",
     "apps/web/src/components/preview/PreviewUnreachable.tsx",
+    "apps/web/src/components/preview/openPreviewSession.test.ts",
     "apps/web/src/components/preview/openPreviewSession.ts",
     "apps/web/src/components/preview/openTerminalLinkInPreview.ts",
+    "apps/web/src/reopenClosedView.test.ts",
+    "packages/client-runtime/src/preview/serverBrowserStream.test.ts",
     "packages/client-runtime/src/preview/serverBrowserStream.ts"
   ],
   "tombstones": [],
@@ -40,11 +39,23 @@
       "to": "apps/web/src/jones/browserSession/BrowserProfileMenuItems.tsx"
     },
     {
+      "from": "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+      "to": "apps/web/src/jones/browserSession/BrowserSessionBar.tsx"
+    },
+    {
       "from": "apps/web/src/components/preview/PreviewView.tsx",
       "to": "apps/web/src/jones/browserSession/BrowserSessionBar.tsx"
     },
     {
       "from": "apps/web/src/components/preview/PreviewView.tsx",
+      "to": "apps/web/src/jones/browserSession/sessionState.ts"
+    },
+    {
+      "from": "apps/web/src/components/preview/openPreviewSession.test.ts",
+      "to": "apps/web/src/jones/browserSession/navigation.ts"
+    },
+    {
+      "from": "apps/web/src/components/preview/openPreviewSession.test.ts",
       "to": "apps/web/src/jones/browserSession/sessionState.ts"
     },
     {

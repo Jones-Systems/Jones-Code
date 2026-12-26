@@ -1,9 +1,20 @@
-import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
+import {
+  previewEngineLabel,
+  type PreviewStreamControl,
+} from "@t3tools/client-runtime/preview/server-browser-stream";
 import { DEFAULT_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { type M, mSource, msg } from "gt-react";
 
-export type StreamState = "connecting" | "disconnected" | "waiting" | "fresh" | "stale";
+export type StreamState =
+  | "connecting"
+  | "disconnected"
+  | "waiting"
+  | "refreshing"
+  | "presenting"
+  | "fresh"
+  | "stalled"
+  | "stale";
 export type SessionAction =
   | "reconnect"
   | "endPrivateSignIn"
@@ -12,11 +23,15 @@ export type SessionAction =
   | "releaseControl"
   | "openOnHost";
 
-export interface SessionState {
-  readonly status: string;
+export interface SessionButton {
   readonly action?: SessionAction;
   readonly label?: string;
   readonly reason?: string;
+}
+
+export interface SessionState extends SessionButton {
+  readonly status: string;
+  readonly secondary?: SessionButton;
 }
 
 export interface SessionInput {
@@ -37,21 +52,39 @@ export function navigationBlockReason(control: PreviewStreamControl | null, m: M
   return null;
 }
 
-/** The first applicable state owns the strip's single primary action. */
 export function resolveSessionState(input: SessionInput, m: M = mSource): SessionState {
-  const { host, stream, control, privateSignIn, tunnelHost } = input;
+  const { host, stream } = input;
   if (stream === "disconnected")
     return {
       status: m(msg`Reconnecting to ${{ host }}…`),
       action: "reconnect",
       label: m(msg("Reconnect")),
     };
-  if (stream === "stale")
+  // A connected viewer can still hand back control even when no pixels arrive.
+  const control = resolveControlState(input, m);
+  if (stream === "stalled" || stream === "stale")
     return {
-      status: m(msg("This picture may be out of date")),
+      status:
+        stream === "stalled"
+          ? m(msg("The browser hasn't drawn this page yet"))
+          : m(msg("This picture may be out of date")),
       action: "reconnect",
       label: m(msg("Reconnect")),
+      ...(control.action ? { secondary: control } : {}),
     };
+  if (stream === "waiting" || stream === "refreshing")
+    return {
+      ...control,
+      status:
+        stream === "waiting"
+          ? m(msg("Waiting for the first frame…"))
+          : m(msg("Waiting for a new frame…")),
+    };
+  return control;
+}
+
+function resolveControlState(input: SessionInput, m: M): SessionState {
+  const { host, stream, control, privateSignIn, tunnelHost } = input;
   if (privateSignIn)
     return {
       status: m(msg("Private sign-in. Agents can't see this tab.")),
@@ -102,11 +135,14 @@ export function resolveSessionState(input: SessionInput, m: M = mSource): Sessio
 
 // Older servers may supply only engineLabel and a profile ID from a different client.
 export function browserIdentity(
-  snapshot: PreviewSessionSnapshot & { readonly profileName?: unknown; readonly engine?: unknown },
+  snapshot: Omit<PreviewSessionSnapshot, "engine"> & {
+    readonly profileName?: unknown;
+    readonly engine?: unknown;
+  },
   profiles: ReadonlyArray<{ readonly id: string; readonly name: string }>,
   m: M = mSource,
 ) {
-  const { profileId, profileName, engine, engineLabel } = snapshot;
+  const { profileId, profileName } = snapshot;
   const transient = snapshot.automationOwner !== undefined && profileId === undefined;
   const local = profiles.find((item) => item.id === (profileId ?? DEFAULT_BROWSER_PROFILE_ID));
   return {
@@ -114,8 +150,7 @@ export function browserIdentity(
       (typeof profileName === "string" && profileName.trim()) ||
       (transient ? m(msg("Temporary")) : (local?.name ?? profileId ?? m(msg("Default")))),
     engine:
-      (typeof engine === "string" && engine.trim()) ||
-      engineLabel ||
+      previewEngineLabel(snapshot) ??
       (snapshot.runtime === "server" && snapshot.headless !== false
         ? m(msg("Chromium"))
         : m(msg("Desktop"))),

@@ -3,7 +3,12 @@ import { Button } from "../../components/ui/button";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
 import { cn } from "../../lib/utils";
 import { BrowserIdentityMenu, type BrowserIdentityProps } from "./BrowserIdentityMenu";
-import { resolveSessionState, type SessionAction, type SessionInput } from "./sessionState";
+import {
+  resolveSessionState,
+  type SessionAction,
+  type SessionButton,
+  type SessionInput,
+} from "./sessionState";
 
 export function BrowserSessionBar(
   props: BrowserIdentityProps &
@@ -13,22 +18,29 @@ export function BrowserSessionBar(
     },
 ) {
   const state = resolveSessionState(props, useMessages());
-  const { action, reason } = state;
-  const button = action ? (
-    <Button
-      type="button"
-      variant="outline"
-      size="xs"
-      disabled={props.busy}
-      aria-disabled={reason ? true : undefined}
-      aria-description={reason}
-      onClick={() => {
-        if (!reason) props.onAction(action);
-      }}
-    >
-      <span className="min-w-0 truncate">{state.label}</span>
-    </Button>
-  ) : null;
+  const renderButton = ({ action, label, reason }: SessionButton) => {
+    if (!action) return null;
+    const button = (
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        disabled={props.busy}
+        aria-disabled={reason ? true : undefined}
+        aria-description={reason}
+        onClick={() => {
+          if (!reason) props.onAction(action);
+        }}
+      >
+        <span className="min-w-0 truncate">{label}</span>
+      </Button>
+    );
+    return reason ? (
+      <SharedTooltipTrigger disabled={false} render={button} label={reason} />
+    ) : (
+      button
+    );
+  };
   return (
     <div
       data-browser-session
@@ -49,13 +61,17 @@ export function BrowserSessionBar(
         >
           {state.status}
         </span>
-        {button ? (
-          <div className="max-w-1/2 shrink-0 [&>button]:max-w-full">
-            {reason ? (
-              <SharedTooltipTrigger disabled={false} render={button} label={reason} />
-            ) : (
-              button
+        {state.action ? (
+          <div
+            className={cn(
+              "flex shrink-0 justify-end gap-1 [&>button]:max-w-full",
+              state.secondary
+                ? "max-w-full basis-full flex-wrap @sm:max-w-1/2 @sm:basis-auto"
+                : "max-w-2/3 @sm:max-w-1/2",
             )}
+          >
+            {state.secondary ? renderButton(state.secondary) : null}
+            {renderButton(state)}
           </div>
         ) : null}
       </div>
