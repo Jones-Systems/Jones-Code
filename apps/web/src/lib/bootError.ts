@@ -53,8 +53,11 @@ function updateActionFor(state: DesktopUpdateState | null | undefined) {
       return { kind: "download" } as const;
     case "downloading": {
       const transfer = jonesDownloadProgressSourceText(state.jones);
-      const progress = transfer ?? `${Math.round(state.downloadPercent ?? 0)}%`;
-      return { kind: "downloading", progress } as const;
+      const percent =
+        transfer === undefined || state.downloadPercent !== null
+          ? Math.round(state.downloadPercent ?? 0)
+          : null;
+      return { kind: "downloading", percent, transfer } as const;
     }
     case "downloaded":
       return { kind: "install" } as const;
@@ -227,7 +230,8 @@ function mountUpdateButton(
     button.setAttribute("aria-disabled", String(action?.kind === "downloading"));
     if (action?.kind === "download") button.textContent = "Download update";
     if (action?.kind === "downloading")
-      button.textContent = `Downloading update (${action.progress})`;
+      button.textContent =
+        action.percent === null ? "Downloading update" : `Downloading update (${action.percent}%)`;
     if (action?.kind === "install") button.textContent = "Restart to update";
     const failure = !action
       ? ""
@@ -236,9 +240,13 @@ function mountUpdateButton(
         : state.errorContext === "install"
           ? UPDATE_INSTALL_FAILED
           : "";
-    if (failure === note.textContent) return;
-    note.textContent = failure;
-    note.hidden = !failure;
+    const transfer = action?.kind === "downloading" ? action.transfer : undefined;
+    const detail = transfer ?? failure;
+    if (detail === note.textContent) return;
+    note.textContent = detail;
+    note.hidden = !detail;
+    if (detail) button.setAttribute("aria-describedby", note.id);
+    else button.removeAttribute("aria-describedby");
     if (failure) announce(failure);
   };
   button.addEventListener("click", () => {

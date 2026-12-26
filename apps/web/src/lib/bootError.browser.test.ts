@@ -37,13 +37,17 @@ it("offers Jones recovery help instead of an upstream download link on desktop",
   expect(bootShell.querySelector("#boot-error-command code")?.textContent).toBe("t3 triage");
 });
 
-it("shows a legacy percentage and live transfer samples in the recovery button", () => {
+it("keeps the recovery button concise and describes live transfer samples below it", () => {
   using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
   using bootShell = mountBootShell();
   let publish: (state: DesktopUpdateState) => void = () => undefined;
   using _bridge = stubGlobal("desktopBridge", {
     getClientPlatform: () => "linux",
-    onUpdateState: (listener: typeof publish) => (publish = listener),
+    cliCommand: { getState: () => Promise.resolve(null) },
+    onUpdateState: (listener: typeof publish) => {
+      publish = listener;
+      return () => undefined;
+    },
     getUpdateState: () => new Promise(() => undefined),
   });
   const legacy: DesktopUpdateState = {
@@ -79,14 +83,21 @@ it("shows a legacy percentage and live transfer samples in the recovery button",
 
   showBootError(new Error("boom"));
   const button = bootShell.querySelector("#boot-error-update")!;
+  const note = bootShell.querySelector<HTMLParagraphElement>("#boot-error-update-note")!;
   publish(legacy);
   expect(button.textContent).toBe("Downloading update (53%)");
+  expect(note.hidden).toBe(true);
   publish({ ...legacy, jones });
-  expect(button.textContent).toContain("142 MB of 269 MB, 768 KB/s");
+  expect(note.textContent).toBe("142 MB of 269 MB, 768 KB/s");
+  expect(note.hidden).toBe(false);
   publish({
     ...legacy,
     jones: { ...jones, downloadProgress: { ...jones.downloadProgress, stalled: true } },
   });
-  expect(button.textContent).toContain("No data for 30+ seconds");
+  expect(button.textContent).toBe("Downloading update (53%)");
+  expect(note.textContent).toBe("142 MB of 269 MB · No data for 30+ seconds");
+  expect(button.getAttribute("aria-describedby")).toBe(note.id);
   expect(button.getAttribute("aria-disabled")).toBe("true");
+  publish(legacy);
+  expect(note.hidden).toBe(true);
 });
