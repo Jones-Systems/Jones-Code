@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import {
   EnvironmentId,
   MessageId,
@@ -193,6 +194,57 @@ describe("history mirror replica", () => {
     expect(found.map((row) => row.thread_id).toSorted()).toEqual(["busy", "quiet-1", "quiet-2"]);
     expect(replica.search({ query: "needle", excluded: [], limit: 2 })).toHaveLength(2);
     replica.close();
+  });
+
+  it("reads a snippet for the winning hits only, however many messages match", () => {
+    const { replica } = Replica.open(stateDir(), source);
+    replica.applyPage(
+      page([
+        thread(
+          "busy",
+          {},
+          Array.from({ length: 40 }, (_, index) =>
+            item(index, `needle ${"filler ".repeat(2000)}`, "user"),
+          ),
+        ),
+        thread("quiet", {}, [item(0, "one needle here", "user")]),
+      ]),
+      date,
+    );
+    const steps: string[] = [];
+    const prepare = NodeSqlite.DatabaseSync.prototype.prepare;
+    NodeSqlite.DatabaseSync.prototype.prepare = function (sql: string) {
+      steps.push(sql);
+      return prepare.call(this, sql);
+    };
+    try {
+      const found = replica.search({ query: "needle", excluded: [], limit: 5 });
+      expect(found.map((row) => row.thread_id)).toEqual(["quiet", "busy"]);
+      expect(found[0]?.snippet).toBe("one needle here");
+    } finally {
+      NodeSqlite.DatabaseSync.prototype.prepare = prepare;
+    }
+    // A snippet under a sort is computed for every match, so only the by-row read may ask for one.
+    const snippets = steps.filter((sql) => sql.includes("snippet("));
+    expect(snippets).toHaveLength(1);
+    expect(snippets[0]).toContain("f.rowid = CAST(? AS INTEGER)");
+    expect(snippets[0]).not.toContain("ORDER BY");
+    replica.close();
+  });
+
+  it("counts evictions in a copy an older version made, unless some were counted already", () => {
+    const older = () => {
+      const { replica } = Replica.open(stateDir(), source);
+      replica.applyPage(page([thread("a", { archivedAt: date }), thread("b")]), date);
+      return replica;
+    };
+    const fresh = older();
+    expect(fresh.evict(1, { counted: 0 }).evictedThreadCount).toBe(1);
+    fresh.close();
+    const counted = older();
+    expect(counted.evict(1, { counted: 2 }).evictedThreadCount).toBeUndefined();
+    expect(counted.evict(1, { counted: 2, inventoried: true }).evictedThreadCount).toBe(0);
+    counted.close();
   });
 
   it("evicts settled bodies first, then archived threads, until under 80% of the budget", () => {

@@ -1239,6 +1239,69 @@ describe("thread history mirror across synthetic environments", () => {
     }),
   );
 
+  it.effect("syncs the other sources when a copy that was turned off cannot be deleted", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mini, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* sourceSql(mirror, (sql) =>
+        makeHistoryMirrorControl(sql).setSubscription({
+          sourceEnvironmentId: mini.id,
+          enabled: false,
+        }),
+      );
+      yield* subscribe();
+      // Deleting a file never removes a directory in its place.
+      const stuck = replicaPath(mirror.stateDir, mini.id);
+      NodeFS.mkdirSync(stuck, { recursive: true });
+      const worker = yield* Effect.forkChild(mirror.mirror.run);
+      for (let turn = 0; turn < 2000; turn++) {
+        if ((yield* subscription(mirror, laptop))?.syncState === "fresh") break;
+        yield* settle;
+      }
+      expect((yield* subscription(mirror, laptop))?.syncState).toBe("fresh");
+      expect((yield* subscription(mirror, mini))?.lastError).toContain("could not be deleted");
+      expect(NodeFS.existsSync(stuck)).toBe(true);
+      // Once it can be deleted, a later pass does.
+      NodeFS.rmdirSync(stuck);
+      NodeFS.writeFileSync(stuck, "");
+      yield* TestClock.adjust("10 minutes");
+      yield* eventually(() => !NodeFS.existsSync(stuck), "left-over copy deleted");
+      yield* Fiber.interrupt(worker);
+    }),
+  );
+
+  it.effect("does not call a lost copy fresh while its cursor cannot be reset", () =>
+    Effect.gen(function* () {
+      const { laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true });
+      yield* subscribe();
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("fresh");
+      const path = replicaPath(mirror.stateDir, laptop.id);
+      for (const suffix of ["", "-wal", "-shm"]) NodeFS.rmSync(path + suffix, { force: true });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const restored = yield* HistoryMirror.make.pipe(Effect.provideContext(mirror.context));
+          // No file, so no copy: the saved row must not call it fresh.
+          const missing = (yield* restored.listSubscriptions)[0];
+          expect(missing).toMatchObject({ syncState: "idle", lastSyncedAt: null, threadCount: 0 });
+          yield* sourceSql(
+            mirror,
+            (sql) => sql`CREATE TRIGGER refuse_reset
+              BEFORE UPDATE ON jones_history_mirror_subscriptions
+              WHEN NEW.cursor_json IS NULL AND OLD.cursor_json IS NOT NULL
+              BEGIN SELECT RAISE(ABORT, 'synthetic'); END`,
+          );
+          expect(yield* restored.syncOnce(laptop.id)).toBe("error");
+          expect(yield* restored.syncOnce(laptop.id)).toBe("error");
+          yield* sourceSql(mirror, (sql) => sql`DROP TRIGGER refuse_reset`);
+          expect(yield* restored.syncOnce(laptop.id)).toBe("fresh");
+          const listed = yield* listLocal({ ...mirror, mirror: restored }, laptop);
+          expect(threadIds(listed)).toEqual(["t-alpha", "t-beta", "t-private"]);
+        }),
+      );
+    }),
+  );
+
   it.effect("copies every thread again when its file is gone, not only the newest changes", () =>
     Effect.gen(function* () {
       const { laptop, mirror, mirrorSession, subscribe } = yield* world();
@@ -1310,6 +1373,37 @@ describe("thread history mirror across synthetic environments", () => {
       yield* TestClock.adjust("2 days");
       expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("purged");
       expect(NodeFS.existsSync(replicaPath(mirror.stateDir, laptop.id))).toBe(false);
+    }),
+  );
+
+  it.effect("ends an unfinished copy by its retention while the source answers but refuses", () =>
+    Effect.gen(function* () {
+      const { network, laptop, mirror, mirrorSession, subscribe } = yield* world();
+      yield* setGrant(laptop, mirrorSession, { allowMirrorSync: true, offlineRetentionDays: 1 });
+      for (let index = 0; index < 60; index++)
+        yield* insertThread(laptop, {
+          id: `t-more-${index}`,
+          projectId: P1,
+          title: `More ${index}`,
+          at: START + 6000 + index,
+        });
+      yield* subscribe();
+      const handler = network.handlers.get(laptop.origin)!;
+      let answers = 0;
+      network.handlers.set(laptop.origin, (request, clock) =>
+        answers++ === 0
+          ? handler(request, clock)
+          : Promise.resolve(Response.json({ error: "busy" }, { status: 503 })),
+      );
+      expect(yield* mirror.mirror.syncOnce(laptop.id)).toBe("error");
+      expect((yield* subscription(mirror, laptop))?.threadCount).toBeGreaterThan(0);
+      yield* TestClock.adjust("2 days");
+      const worker = yield* Effect.forkChild(mirror.mirror.run);
+      // The next attempt opens a new, empty file; the old one is gone.
+      yield* eventually(() => answers >= 3, "another refused attempt");
+      yield* settle;
+      expect((yield* subscription(mirror, laptop))?.threadCount).toBe(0);
+      yield* Fiber.interrupt(worker);
     }),
   );
 
