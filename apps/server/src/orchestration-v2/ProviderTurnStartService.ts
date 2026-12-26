@@ -2933,9 +2933,7 @@ export const layer: Layer.Layer<
         retirement,
         // Jones: these starts lease every project folder, so a wait on this thread's own old
         // session would hold up every other thread that works there.
-        projection.thread.worktreePath === null &&
-          recoverySourcePath === undefined &&
-          input.nativeCreationGuard === undefined,
+        projection.thread.worktreePath === null,
       ).pipe(
         Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, providerSessions),
         Effect.provideService(EventSink.EventSinkV2, eventSink),
@@ -2994,7 +2992,7 @@ export const layer: Layer.Layer<
         };
       }
       retirement.deadline = undefined;
-      retirement.passed.clear();
+      retirement.detached.clear();
       if (preparation.success.providerSessionId !== providerThread.providerSessionId) {
         // Capture again only after the helper's guarded durable replacement. The
         // same worker claim and original accepted receipt must still authorize it.

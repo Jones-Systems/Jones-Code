@@ -70,6 +70,14 @@ export const awaitWriterRetirements = Effect.fn("jones.awaitWriterRetirements")(
     },
     { concurrency: 1, discard: true },
   );
+  if (timeoutMs === 0) {
+    const pending = records.find((record) => !Deferred.isDoneUnsafe(record.completion));
+    if (pending !== undefined)
+      return yield* new WriterRetirementPendingError({
+        providerSessionId: pending.providerSessionId,
+        awaitCompletion,
+      });
+  }
   yield* awaitCompletion.pipe(
     Effect.timeoutOrElse({
       duration: timeoutMs,
@@ -89,12 +97,12 @@ export const RETIREMENT_ADMISSION_BUDGET_MS = 110_000;
 export interface RetirementAdmission {
   /** Set by the first preparation, so starting again never buys a second budget. */
   deadline: number | undefined;
-  /** Waits this start already finished or left its lease for; each leaves at most once. */
-  readonly passed: Set<string>;
+  /** Deduplicate dispatch only. Every new pending barrier must still leave the lease. */
+  readonly detached: Set<ProviderSessionId>;
 }
 export const makeRetirementAdmission = (): RetirementAdmission => ({
   deadline: undefined,
-  passed: new Set(),
+  detached: new Set(),
 });
 
 export const awaitRetirementForAdmission = Effect.fn("jones.awaitRetirementForAdmission")(

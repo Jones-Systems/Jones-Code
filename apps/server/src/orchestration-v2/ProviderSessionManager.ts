@@ -381,6 +381,7 @@ export interface ProviderSessionManagerV2Shape {
     readonly providerSessionId: ProviderSessionId;
   }) => Effect.Effect<boolean>;
   readonly awaitThreadRetirement?: (input: {
+    readonly deferRetirementWait?: boolean;
     readonly threadId: ThreadId;
     readonly instanceId: ProviderInstanceId;
   }) => Effect.Effect<
@@ -490,6 +491,7 @@ export interface ProviderSessionManagerV2Shape {
     readonly replacementProviderSessionId?: ProviderSessionId;
     readonly retireOnAccountTransfer?: boolean;
     readonly requireWriterRetirement?: boolean;
+    readonly deferRetirementWait?: boolean;
     readonly handoffProviderThread?: OrchestrationV2ProviderThread;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   /**
@@ -7216,8 +7218,37 @@ export const layerWithOptions = (
             yield* RetirementAdmission.awaitWriterRetirement(record, UNLOAD_THREAD_TIMEOUT_MS);
           return true;
         },
-        (effect) =>
-          effect.pipe(Effect.forkDetach({ startImmediately: true }), Effect.flatMap(Fiber.join)),
+        (effect, input, _options?: unknown) =>
+          effect.pipe(
+            Effect.forkDetach({ startImmediately: true }),
+            Effect.flatMap((fiber) => {
+              const joined = Fiber.join(fiber);
+              if (!input.deferRetirementWait || fiber.pollUnsafe() !== undefined) return joined;
+              // Even interrupting a running turn or taking the attachment lock can wait for
+              // close. Join this exact dispatch outside the project lease, including late proof.
+              const awaitCompletion = joined.pipe(
+                Effect.asVoid,
+                Effect.mapError((cause) =>
+                  isWriterRetirementFailure(cause)
+                    ? cause
+                    : new RetirementLedger.WriterRetirementError({
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                ),
+                Effect.catchIf(
+                  RetirementAdmission.isWriterRetirementPending,
+                  (pending) => pending.awaitCompletion,
+                ),
+              );
+              return Effect.fail(
+                new RetirementAdmission.WriterRetirementPendingError({
+                  providerSessionId: input.providerSessionId,
+                  awaitCompletion,
+                }),
+              );
+            }),
+          ),
       );
 
       const captureCurrentThreadRuntimeStop = Effect.fn(
@@ -7482,7 +7513,7 @@ export const layerWithOptions = (
                 ...retirements.pendingClosures(input.threadId),
                 ...retirements.pendingConversation(input.threadId, destinationKey),
               ],
-              UNLOAD_THREAD_TIMEOUT_MS,
+              input.deferRetirementWait ? 0 : UNLOAD_THREAD_TIMEOUT_MS,
             );
           },
         ),

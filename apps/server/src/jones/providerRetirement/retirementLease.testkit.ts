@@ -14,6 +14,8 @@ import { ClaudeProviderCapabilities } from "../../orchestration-v2/Adapters/Clau
 import type { ProviderSessionManagerV2Shape } from "../../orchestration-v2/ProviderSessionManager.ts";
 import type { ProviderSwitchServiceV2Shape } from "../../orchestration-v2/ProviderSwitchService.ts";
 
+import { WriterRetirementPendingError } from "./admissionWait.ts";
+
 interface Input {
   readonly text: string;
   readonly identity: string;
@@ -45,7 +47,10 @@ const sourceGeneration = "previous-account-generation";
 export function registerRetirementLeaseTests<E extends Error>(
   makeHarness: (input: Input) => Harness<E>,
 ) {
-  const makeThreads = Effect.fnUntraced(function* (ownWorktree: boolean, threadWait = Effect.void) {
+  const makeThreads = Effect.fnUntraced(function* (
+    ownWorktree: boolean,
+    threadWait: Effect.Effect<void, WriterRetirementPendingError> = Effect.void,
+  ) {
     const fileSystem = yield* FileSystem.FileSystem;
     const folder = yield* fileSystem.makeTempDirectoryScoped({ prefix: "retirement-lease-" });
     const workspace = { workspaceRoot: folder, ...(ownWorktree ? { worktreePath: folder } : {}) };
@@ -174,6 +179,60 @@ export function registerRetirementLeaseTests<E extends Error>(
         // Leaving the lease never releases the old session a second time.
         expect(detach).toHaveBeenCalledTimes(1);
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("each newly pending thread retirement releases the project lease again", () =>
+    Effect.gen(function* () {
+      const first = yield* Deferred.make<void>();
+      const second = yield* Deferred.make<void>();
+      const entered = yield* Deferred.make<void>();
+      const enteredAgain = yield* Deferred.make<void>();
+      let calls = 0;
+      const barrier = Effect.gen(function* () {
+        if (++calls > 2) return;
+        const initial = calls === 1;
+        yield* Deferred.succeed(initial ? entered : enteredAgain, undefined);
+        return yield* new WriterRetirementPendingError({
+          providerSessionId: ProviderSessionId.make(initial ? "first" : "second"),
+          awaitCompletion: Deferred.await(initial ? first : second),
+        });
+      });
+      const { waiting, other, proof, detach } = yield* makeThreads(false, barrier);
+      yield* Deferred.succeed(proof, undefined);
+      const start = yield* waiting.startWithRetry.pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      yield* TestClock.adjust("5 seconds");
+      yield* Deferred.succeed(first, undefined);
+      yield* Deferred.await(enteredAgain);
+      const sibling = yield* other.startWithRetry.pipe(Effect.forkChild);
+      yield* TestClock.adjust("104 seconds");
+      yield* eventually(() => expect(sibling.pollUnsafe()).toBeDefined());
+      yield* Fiber.join(sibling);
+      expect(latestRun(other)?.status).toBe("running");
+      expect(start.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(start);
+      expect(latestRun(waiting)?.status).toBe("failed");
+      expect(waiting.open).not.toHaveBeenCalled();
+      expect(detach).toHaveBeenCalledTimes(1);
+      yield* Deferred.succeed(second, undefined);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("a project sibling starts before the old writer's initial grace expires", () =>
+    Effect.gen(function* () {
+      const { waiting, other, proof, observed, detach } = yield* makeThreads(false);
+      const start = yield* waiting.startWithRetry.pipe(Effect.forkChild);
+      yield* eventually(() => expect(observed).toHaveBeenCalled());
+      const sibling = yield* other.startWithRetry.pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 millis");
+      yield* eventually(() => expect(sibling.pollUnsafe()).toBeDefined());
+      yield* Fiber.join(sibling);
+      yield* Deferred.succeed(proof, undefined);
+      yield* Fiber.join(start);
+      expect(waiting.startRootRun).toHaveBeenCalledTimes(1);
+      expect(detach).toHaveBeenCalledTimes(1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("a second initial wait after reacquiring the lease uses the original deadline", () =>
