@@ -357,13 +357,7 @@ export const make = Effect.gen(function* () {
     let startedFromOrigin = freshness?.status === "selected";
     // Set when a repository the project only contains could not get its worktree.
     let leftOutDetail: string | undefined;
-    let preparedCheckout: GitVcsDriver.CreateWorktreeOptions["preparedCheckout"];
     if (startFromOrigin && projectIsRepository && !startedFromOrigin) {
-      if (taskPlan === null) {
-        preparedCheckout = yield* gitWorkflow
-          .prepareWorktreeCheckout(projectCwd, baseRef)
-          .pipe(withRepositoryHooksNow);
-      }
       const resolvedRemoteBase = yield* gitWorkflow
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
         .pipe(
@@ -400,16 +394,13 @@ export const make = Effect.gen(function* () {
             > =>
               taskPlan === null
                 ? gitWorkflow
-                    .createWorktree(
-                      {
-                        cwd: projectCwd,
-                        refName: worktreeBaseRef,
-                        newRefName: input.branch,
-                        baseRefName,
-                        path: null,
-                      },
-                      { preparedCheckout },
-                    )
+                    .createWorktree({
+                      cwd: projectCwd,
+                      refName: worktreeBaseRef,
+                      newRefName: input.branch,
+                      baseRefName,
+                      path: null,
+                    })
                     .pipe(Effect.map((created) => ({ ...created.worktree, taskFolder: null })))
                 : taskFolders
                     .create({
@@ -642,7 +633,7 @@ export const make = Effect.gen(function* () {
         return result;
       }),
     );
-  }, Effect.scoped);
+  });
 
   const durableHandoff = Effect.fn("WorktreeMcpService.durableHandoff")(function* (
     threadId: ThreadId,

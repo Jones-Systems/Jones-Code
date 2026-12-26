@@ -91,13 +91,7 @@ import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirect
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
-import {
-  isLinkedWorktree,
-  linkedAdminDir,
-  REMOVAL_MARK,
-  undoStoppedRemoval,
-  verifyUnlockedLinkedAdminDir,
-} from "./vcs/worktreeRemoval.ts";
+import { isLinkedWorktree } from "./vcs/worktreeRemoval.ts";
 import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -2129,53 +2123,6 @@ const make = Effect.gen(function* () {
         if (!eligible) return yield* keepNotDue(notDueReason);
         // Only the merged pull request's head may stay detached through the recheck below.
         const mergedHead = detached ? head.commitSha : undefined;
-        // Undo a stopped removal only after active-use, path, branch/commit, settings and lock
-        // checks pass under the workspace lease, and only for a verified admin directory.
-        const stoppedAdminDir = Option.getOrNull(yield* linkedAdminDir(worktreePath));
-        if (
-          stoppedAdminDir !== null &&
-          (yield* fs.exists(path.join(stoppedAdminDir, REMOVAL_MARK)))
-        ) {
-          const undoKeepReason = yield* withWorkspaceLease(
-            worktreePath,
-            Effect.gen(function* () {
-              const blockedBeforeUndo = yield* blockedSinceCheck(true);
-              if (blockedBeforeUndo !== null) return blockedBeforeUndo;
-              const pathReasonBeforeUndo = yield* worktreePathReason(worktreePath);
-              if (pathReasonBeforeUndo !== null) return pathReasonBeforeUndo;
-              if (yield* branchChanged(worktreePath, thread.branch, mergedHead))
-                return "repository or branch changed since check";
-              if (
-                (yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" })).commitSha !==
-                head.commitSha
-              )
-                return "commit changed since check";
-              const currentSettingsBeforeUndo = yield* settingsService.getSettings;
-              const currentRulesBeforeUndo = resolveWorktreeCleanup(
-                currentSettingsBeforeUndo,
-                thread.projectId,
-              );
-              if (
-                currentSettingsBeforeUndo.autoResumeLimitedThreads !==
-                  serverSettings.autoResumeLimitedThreads ||
-                currentSettingsBeforeUndo.snoozeLimitedThreads !==
-                  serverSettings.snoozeLimitedThreads ||
-                !Equal.equals(currentRulesBeforeUndo, settings)
-              )
-                return "settings changed since check";
-              const verifiedAdminDir = yield* verifyUnlockedLinkedAdminDir({
-                operation: "StorageCleanup.verifyStoppedRemoval",
-                cwd: project.workspaceRoot,
-                worktreePath,
-                execute: git.execute,
-              });
-              if (Option.isNone(verifiedAdminDir)) return null;
-              yield* undoStoppedRemoval(worktreePath, verifiedAdminDir.value);
-              return null;
-            }),
-          );
-          if (undoKeepReason !== null) return keep(undoKeepReason);
-        }
         // A full status walks the whole checkout, so only a removable worktree pays for it.
         const changes = yield* localChangesReason(worktreePath, settings);
         if (changes !== null) {

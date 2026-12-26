@@ -3778,7 +3778,7 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.live("removes a worktree whose earlier removal was stopped while it moved files", () =>
+  it.live("leaves a stopped-removal marker and aside folder untouched during storage cleanup", () =>
     runCleanupTest(
       Effect.gen(function* () {
         const { service, fs, worktree, command } = yield* cleanupFixture();
@@ -3790,71 +3790,10 @@ describe("storage cleanup reports and local file policies", () => {
         yield* fs.makeDirectory(aside);
         yield* fs.rename(`${worktree}/tracked.txt`, `${aside}/tracked.txt`);
         yield* fs.writeFileString(`${adminDir}/t3-removing`, aside);
-        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "removed" });
-        expect(yield* fs.exists(worktree)).toBe(false);
-        expect(yield* fs.exists(aside)).toBe(false);
-      }),
-    ),
-  );
-  it.live.each(["busy", "locked", "changed", "settings-disabled"] as const)(
-    "does not undo a stopped removal on disk when the worktree is %s",
-    (reason) =>
-      runCleanupTest(
-        Effect.gen(function* () {
-          const fixture = yield* cleanupFixture(
-            reason === "settings-disabled"
-              ? {
-                  ...DEFAULT_SERVER_SETTINGS.storageCleanup,
-                  worktreeAfterDays: null,
-                  worktreeSettledAfterDays: null,
-                  worktreeOnMerge: false,
-                  worktreeOnDelete: false,
-                  worktreeUnchanged: false,
-                }
-              : undefined,
-          );
-          const { service, fs, repo, worktree, command } = fixture;
-          const adminDir = (yield* command(worktree, [
-            "rev-parse",
-            "--absolute-git-dir",
-          ])).stdout.trim();
-          const aside = `${worktree}.removing-abc123`;
-          yield* fs.makeDirectory(aside);
-          yield* fs.rename(`${worktree}/tracked.txt`, `${aside}/tracked.txt`);
-          yield* fs.writeFileString(`${adminDir}/t3-removing`, aside);
-          if (reason === "busy") {
-            fixture.setOpenSessionCwd(worktree);
-          } else if (reason === "locked") {
-            yield* command(repo, ["worktree", "lock", "--reason", "user-kept", worktree]);
-          } else if (reason === "changed") {
-            yield* command(worktree, ["switch", "-c", "switched-branch"]);
-          }
-          const report = yield* service.runNow;
-          if (reason !== "settings-disabled") {
-            expect(report.entries[0]?.outcome).toBe("kept");
-          }
-          expect(yield* fs.exists(`${adminDir}/t3-removing`)).toBe(true);
-          expect(yield* fs.exists(`${aside}/tracked.txt`)).toBe(true);
-          expect(yield* fs.exists(`${worktree}/tracked.txt`)).toBe(false);
-        }),
-      ),
-  );
-  it.live("refuses to move or delete a stopped-removal aside outside the worktree's parent", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        const { service, fs, worktree, command } = yield* cleanupFixture();
-        const adminDir = (yield* command(worktree, [
-          "rev-parse",
-          "--absolute-git-dir",
-        ])).stdout.trim();
-        const outsideParent = yield* fs.makeTempDirectoryScoped({ prefix: "outside-aside-" });
-        const outsideAside = `${outsideParent}/feature.removing-foreign`;
-        yield* fs.makeDirectory(outsideAside);
-        yield* fs.writeFileString(`${outsideAside}/precious.txt`, "keep me\n");
-        yield* fs.writeFileString(`${adminDir}/t3-removing`, outsideAside);
-        yield* service.runNow;
-        expect(yield* fs.exists(`${outsideAside}/precious.txt`)).toBe(true);
-        expect(yield* fs.readFileString(`${outsideAside}/precious.txt`)).toBe("keep me\n");
+        expect((yield* service.runNow).entries[0]).toMatchObject({ outcome: "kept" });
+        expect(yield* fs.exists(`${adminDir}/t3-removing`)).toBe(true);
+        expect(yield* fs.exists(`${aside}/tracked.txt`)).toBe(true);
+        expect(yield* fs.exists(`${worktree}/tracked.txt`)).toBe(false);
       }),
     ),
   );

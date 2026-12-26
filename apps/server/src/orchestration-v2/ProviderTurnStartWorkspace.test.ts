@@ -9,7 +9,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -393,50 +392,7 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
-it.live("gives the next turn a whole checkout after a worktree removal is stopped", () =>
-  Effect.gen(function* () {
-    const { fs, path, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
-    // Enough files that the removal is still moving them when it is stopped.
-    yield* Effect.forEach(
-      Array.from({ length: 200 }, (_, index) => path.join(workspaceRoot, "src", `${index}`)),
-      (directory) =>
-        fs.makeDirectory(directory, { recursive: true }).pipe(
-          Effect.andThen(
-            Effect.forEach(
-              Array.from({ length: 50 }, (_, index) => path.join(directory, `${index}.txt`)),
-              (file) => fs.writeFileString(file, "tracked\n"),
-              { discard: true },
-            ),
-          ),
-        ),
-      { concurrency: 8, discard: true },
-    );
-    yield* git(workspaceRoot, ["add", "."]);
-    yield* git(workspaceRoot, ["commit", "-m", "files"]);
-    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
-
-    const driver = yield* GitVcsDriver.GitVcsDriver;
-    const watching = yield* Deferred.make<void>();
-    const moving = yield* fs
-      .watch(path.join(worktreePath, "src"), {
-        onReady: () => Deferred.doneUnsafe(watching, Effect.void),
-      })
-      .pipe(Stream.runHead, Effect.forkScoped);
-    yield* Deferred.await(watching);
-    const removal = yield* driver
-      .removeWorktree({ cwd: workspaceRoot, path: worktreePath, force: true })
-      .pipe(Effect.forkScoped);
-    yield* Fiber.join(moving);
-    // Closing the client or quitting the server interrupts the removal like this.
-    yield* Fiber.interrupt(removal);
-
-    yield* restore.restore(thread);
-    const missing = yield* git(worktreePath, ["ls-files", "--deleted"]);
-    assert.equal(missing.split("\n").filter(Boolean).length, 0);
-  }).pipe(Effect.scoped, Effect.provide(layerTest)),
-);
-
-it.effect("keeps files written since a worktree removal was stopped", () =>
+it.effect("leaves a stopped-removal marker and aside folder untouched on turn start", () =>
   Effect.gen(function* () {
     const { fs, path, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
     yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
@@ -446,17 +402,17 @@ it.effect("keeps files written since a worktree removal was stopped", () =>
     yield* fs.writeFileString(path.join(worktreePath, "src", "both.txt"), "new\n");
     yield* fs.writeFileString(path.join(aside, "src", "both.txt"), "old\n");
     yield* fs.writeFileString(path.join(aside, "src", "moved.txt"), "moved\n");
-    yield* fs.writeFileString(path.join(aside, ".env"), "SECRET=1\n");
     const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
-    yield* fs.writeFileString(path.join(adminDir, "t3-removing"), aside);
+    const mark = path.join(adminDir, "t3-removing");
+    yield* fs.writeFileString(mark, aside);
 
     yield* restore.restore(thread);
     const read = (...file: string[]) => fs.readFileString(path.join(...file));
     assert.equal(yield* read(worktreePath, "src", "both.txt"), "new\n");
-    assert.equal(yield* read(worktreePath, "src", "moved.txt"), "moved\n");
-    assert.equal(yield* read(worktreePath, ".env"), "SECRET=1\n");
+    assert.isFalse(yield* fs.exists(path.join(worktreePath, "src", "moved.txt")));
     assert.equal(yield* read(aside, "src", "both.txt"), "old\n");
-    assert.isFalse(yield* fs.exists(path.join(adminDir, "t3-removing")));
+    assert.equal(yield* read(aside, "src", "moved.txt"), "moved\n");
+    assert.isTrue(yield* fs.exists(mark));
   }).pipe(Effect.provide(layerTest)),
 );
 
