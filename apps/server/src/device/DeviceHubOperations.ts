@@ -615,10 +615,26 @@ export const makeDeviceHubOperations = (options: {
     return bootedId;
   });
 
-  const attach: DeviceOperations["attach"] = (device) =>
-    device.platform === "ios"
-      ? attachIosStream(device.id, "open").pipe(Effect.asVoid)
-      : Effect.void;
+  const attach: DeviceOperations["attach"] = Effect.fn("DeviceHubOperations.attach")(
+    function* (device) {
+      if (device.platform !== "ios") return;
+      const attachStream = attachIosStream(device.id, "open");
+      // Jones: serve-sim's start boots a simulator that is off, so an attach against stale
+      // state must still pass through the build queue before starting the stream.
+      if (
+        yield* bootThroughBuildQueue({
+          hostId,
+          device,
+          run,
+          nodePath: options.nodePath,
+          attach: attachStream,
+        })
+      ) {
+        return;
+      }
+      yield* attachStream;
+    },
+  );
 
   const shutdown: DeviceOperations["shutdown"] = Effect.fn("DeviceHubOperations.shutdown")(
     function* (device) {
@@ -726,5 +742,13 @@ export const makeDeviceHubOperations = (options: {
       );
 
   // serve-sim's start boots a simulator that is off and waits for its boot to finish.
-  return { list, boot, attach, shutdown, screenshot, fixedIdPlatforms: ["ios"] };
+  // Jones: when nodePath is set, the build queue may govern iOS boots, so keep live-state refreshes.
+  return {
+    list,
+    boot,
+    attach,
+    shutdown,
+    screenshot,
+    ...(options.nodePath === undefined ? { fixedIdPlatforms: ["ios"] as const } : {}),
+  };
 };

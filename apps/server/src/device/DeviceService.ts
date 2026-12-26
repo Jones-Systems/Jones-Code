@@ -1213,6 +1213,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             ),
           );
       });
+      let bootedInOpen = false;
       yield* requireUninterruptedPower(device.id);
       if (!device.booted && input.boot !== false) {
         const booting = { ...device, threadId: input.threadId };
@@ -1244,14 +1245,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           ),
         );
         if (fixedId) {
-          yield* publish((current) => ({
-            ...current,
-            devices: current.devices.map((entry) =>
-              entry.hostId === host.id && entry.id === booting.id
-                ? { ...entry, booted: true }
-                : entry,
-            ),
-          }));
+          bootedInOpen = true;
         } else {
           state = yield* refresh(ready);
           const bootedPlatform = device.platform;
@@ -1313,6 +1307,15 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
             provisionalOpens.publish(attempt, published, replaced);
             return {
               ...current,
+              ...(bootedInOpen
+                ? {
+                    devices: current.devices.map((entry) =>
+                      entry.hostId === host.id && entry.id === listedId
+                        ? { ...entry, booted: true }
+                        : entry,
+                    ),
+                  }
+                : {}),
               sessions: [
                 ...current.sessions.filter((existing) => existing !== replaced),
                 published,

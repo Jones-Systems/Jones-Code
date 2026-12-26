@@ -7,8 +7,10 @@ import { type DeviceError, DeviceHostId, DeviceOperationError } from "@t3tools/c
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Net from "@t3tools/shared/Net";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -390,5 +392,111 @@ describe("DeviceService.open failure cleanup", () => {
       expect(f.stopped).toEqual([]);
       expect((yield* f.service.state).sessions.map((s) => s.threadId)).toEqual([viewer]);
     }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect(
+    "does not mark a fixed-id simulator booted when shutdown overlaps boot, so the next open still boots",
+    () =>
+      Effect.gen(function* () {
+        const hostId = DeviceHostId.make("local");
+        const bootStarted = yield* Deferred.make<void>();
+        const releaseBoot = yield* Deferred.make<void>();
+        let bootCalls = 0;
+        let attachCalls = 0;
+        let powered = false;
+        const device = () => ({
+          id: "sim-race",
+          name: "iPhone",
+          platform: "ios" as const,
+          version: "iOS 26",
+          booted: powered,
+          physical: false,
+        });
+        const ready: DeviceHost.DeviceHostReady = {
+          nodePath: "/node",
+          hub: { origin: "http://hub.test" },
+          run: () => Effect.succeed({ stdout: "", stderr: "", code: 0 }),
+          helpers: { serveSimAxSettings: null, serveSimCli: null },
+          devices: {
+            fixedIdPlatforms: ["ios"],
+            list: Effect.sync(() => ({ devices: [device()], detail: undefined })),
+            boot: () =>
+              Effect.gen(function* () {
+                bootCalls += 1;
+                if (bootCalls === 1) {
+                  yield* Deferred.succeed(bootStarted, undefined);
+                  yield* Deferred.await(releaseBoot);
+                }
+                powered = true;
+                return "sim-race";
+              }),
+            attach: () =>
+              Effect.sync(() => {
+                attachCalls += 1;
+              }),
+            shutdown: () =>
+              Effect.sync(() => {
+                powered = false;
+              }),
+            screenshot: () => Effect.succeed(new Uint8Array()),
+          },
+        };
+        const host: DeviceHost.DeviceHost["Service"] = {
+          id: hostId,
+          label: "This machine",
+          summary: Effect.succeed({
+            id: hostId,
+            kind: "local",
+            label: "This machine",
+            platforms: [{ platform: "ios", available: true }],
+            hubInstalled: true,
+            agentDeviceInstalled: true,
+          }),
+          platformAvailability: () => Effect.succeed({ platform: "ios", available: true }),
+          ensureReady: () => Effect.succeed(ready),
+          ensureAgentReady: () => Effect.succeed({ ...ready, agentDevice: null }),
+          current: Effect.succeed(ready),
+          stopAgent: Effect.void,
+          stop: Effect.void,
+        };
+        const service = yield* DeviceService.makeWithHosts(new Map([[hostId, host]]));
+        yield* service.list;
+
+        const opening = yield* Effect.forkChild(
+          service
+            .open({
+              threadId: ThreadId.make("t1"),
+              hostId,
+              deviceId: "sim-race",
+              platform: "ios",
+            })
+            .pipe(Effect.flip),
+        );
+        yield* Deferred.await(bootStarted);
+        yield* service.shutdown({ hostId, deviceId: "sim-race", platform: "ios" });
+        yield* Deferred.succeed(releaseBoot, undefined);
+
+        const error = yield* Fiber.join(opening);
+        expect(error).toMatchObject({
+          _tag: "DeviceHostUnavailableError",
+          reason: "The device was powered off while it was opening. Open it again.",
+        });
+        const afterRace = yield* service.state;
+        expect(afterRace.sessions).toEqual([]);
+        expect(afterRace.devices.find((entry) => entry.id === "sim-race")?.booted).toBe(false);
+
+        const nextSession = yield* service.open({
+          threadId: ThreadId.make("t2"),
+          hostId,
+          deviceId: "sim-race",
+          platform: "ios",
+        });
+        expect(nextSession.deviceId).toBe("sim-race");
+        expect(bootCalls).toBe(2);
+        expect(attachCalls).toBe(0);
+        expect(
+          (yield* service.state).devices.find((entry) => entry.id === "sim-race")?.booted,
+        ).toBe(true);
+      }).pipe(Effect.provide(enabled)),
   );
 });

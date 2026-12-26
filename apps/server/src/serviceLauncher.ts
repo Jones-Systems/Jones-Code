@@ -1328,7 +1328,11 @@ async function backupPairedSettings(
   return { copyMs, syncMs, bytes, method };
 }
 
-async function restorePairedSettings(baseDir: string, backupDir: string): Promise<void> {
+async function restorePairedSettings(
+  baseDir: string,
+  backupDir: string,
+  adapter?: QualifiedBackupAdapter,
+): Promise<void> {
   const manifest: unknown = JSON.parse(
     await NodeFSP.readFile(NodePath.join(backupDir, "paired-settings.json"), "utf8"),
   );
@@ -1342,7 +1346,7 @@ async function restorePairedSettings(baseDir: string, backupDir: string): Promis
   for (const name of PAIRED_SETTINGS) {
     const target = NodePath.join(baseDir, "userdata", name);
     if (manifest.includes(name)) {
-      await restoreQualifiedBackupFile(NodePath.join(backupDir, name), target);
+      await restoreQualifiedBackupFile(NodePath.join(backupDir, name), target, adapter);
     } else await NodeFSP.rm(target, { force: true });
   }
   await syncDirectory(NodePath.join(baseDir, "userdata"));
@@ -1491,7 +1495,8 @@ async function applyStagedWal(staged: string): Promise<void> {
   }
 }
 
-const allocatedBytes = ({ size, blocks }: NodeFS.Stats) => Math.min(size, blocks * 512);
+const allocatedBytes = ({ size, blocks }: NodeFS.Stats) =>
+  blocks > 0 ? Math.min(size, blocks * 512) : size;
 
 function isOutOfSpace(error: unknown): boolean {
   const { code, errcode } = error as { readonly code?: unknown; readonly errcode?: unknown };
@@ -1509,8 +1514,9 @@ async function assertRoomToRestore(
   mainBackup: string,
   mainTarget: string,
   reclaimed = 0,
+  probe: Partial<BackupSpaceProbe> = {},
 ): Promise<void> {
-  const { canClone, readFreeBytes } = filesystemBackupSpaceProbe;
+  const { canClone, readFreeBytes } = { ...filesystemBackupSpaceProbe, ...probe };
   const directory = NodePath.dirname(mainTarget);
   const files = await statDatabaseFiles(mainBackup);
   const needed = files.reduce((total, file) => total + allocatedBytes(file), 0) - reclaimed;
@@ -1528,6 +1534,8 @@ async function assertRoomToRestore(
 async function restoreDatabaseBackup(
   baseDir: string,
   pending: PendingServiceUpdate,
+  probe: Partial<BackupSpaceProbe> = {},
+  adapter?: QualifiedBackupAdapter,
 ): Promise<void> {
   validateDatabasePathForBaseDir(baseDir, pending.dbPath);
   const backupDir = databaseBackupDir(baseDir, pending.id);
@@ -1570,14 +1578,14 @@ async function restoreDatabaseBackup(
       if (await pathExists(source)) {
         // Restore through the symlink target so replacing a clone preserves the link itself.
         const target = await restoreTarget(livePath);
-        await restoreQualifiedBackupFile(source, target);
+        await restoreQualifiedBackupFile(source, target, adapter);
         directories.add(NodePath.dirname(target));
       } else {
         await NodeFSP.rm(livePath, { force: true });
       }
     }
     for (const directory of directories) await syncDirectory(directory);
-    await restorePairedSettings(baseDir, backupDir);
+    await restorePairedSettings(baseDir, backupDir, adapter);
     advanceNativeStoreAuthorityForBaseDir(baseDir, pending.dbPath);
     return;
   }
@@ -1602,6 +1610,7 @@ async function restoreDatabaseBackup(
         mainBackup,
         mainTarget,
         replaced === undefined ? 0 : allocatedBytes(replaced),
+        probe,
       );
       if (lock === undefined) {
         // SQLite could not take a lock (not a database, a full disk), and nothing shows another
@@ -1627,7 +1636,7 @@ async function restoreDatabaseBackup(
     return;
   }
 
-  await assertRoomToRestore(mainBackup, mainTarget);
+  await assertRoomToRestore(mainBackup, mainTarget, 0, probe);
   // Match the live file's mode and btrfs No_COW flag, which a copy in place keeps.
   const { mode } = await NodeFSP.stat(mainTarget);
   await NodeFSP.writeFile(staged, "", { flag: "wx", mode: mode & 0o777 });
@@ -4351,7 +4360,12 @@ export class Launcher {
           if (guarded.changed !== undefined) return;
         }
         try {
-          await restoreDatabaseBackup(this.#baseDir, pending);
+          await restoreDatabaseBackup(
+            this.#baseDir,
+            pending,
+            this.#backupSpaceProbe,
+            this.#backupAdapter,
+          );
         } catch (error) {
           if (!isOutOfSpace(error)) throw error;
           guarded.outOfSpace = error;

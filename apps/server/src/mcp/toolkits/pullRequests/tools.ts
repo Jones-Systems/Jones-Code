@@ -662,7 +662,10 @@ export const ReadPullRequestResult = Schema.Struct({
   body: Schema.optional(Schema.String),
   checkRuns: Schema.optional(
     Schema.Array(
-      Schema.Struct({ ...PullRequestCheck.fields, description: Schema.optional(Schema.String) }),
+      Schema.Struct({
+        ...PullRequestCheck.fields,
+        description: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
     ),
   ),
   passedAndSkippedRunsCursor: Schema.optional(Schema.String).annotate({
