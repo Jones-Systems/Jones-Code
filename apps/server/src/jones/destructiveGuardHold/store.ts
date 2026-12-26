@@ -141,6 +141,9 @@ export const pendingIds = Effect.fn("GuardHoldStore.pendingIds")(function* (
   return rows.map(({ holdId }) => holdId);
 });
 
+// Server-only provenance on the in-process command. Manual UI settlement shares the wire shape.
+export const agentSettlement = Symbol("agentSettlement");
+
 // Use the accepting writer, not the service's reader pool. Hold creation advances no thread sequence.
 export const blocksSettlement = Effect.fn("GuardHoldStore.blocksSettlement")(function* (
   tables: JonesTablePresence,

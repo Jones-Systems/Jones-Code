@@ -15,20 +15,26 @@ export interface AnswerDraftQuestion {
 }
 
 interface GuardDraft {
-  readonly selection: DestructiveSelection;
-  readonly note: string;
+  readonly selection?: DestructiveSelection;
+  readonly note?: string;
 }
 
-export interface AnswerDraftEntry {
+interface DraftVersion {
+  readonly revision: number;
+  readonly writer: string;
+}
+
+export interface AnswerDraftEntry extends DraftVersion {
   /** Structured-cloned across windows alongside the editing lease. Never persisted. */
   readonly guardDraft?: GuardDraft;
   readonly answers: Readonly<Record<string, AnswerDraftQuestion>>;
   readonly questionIndex: number;
   /** The surface that last claimed editing. A pop-out stays until it is explicitly docked back. */
   readonly lease: AnswerSurface;
-  /** Counts local writes to this entry; with `writer` it orders concurrent edits across windows. */
-  readonly revision: number;
-  readonly writer: string;
+  /** The draft key includes the hold revision. Only an explicit edit advances its field's clock. */
+  readonly selectionVersion?: DraftVersion;
+  readonly noteVersion?: DraftVersion;
+  readonly leaseVersion?: DraftVersion;
 }
 
 export function answerDraftKey(environmentId: string, threadId: string, requestId: string): string {
@@ -98,19 +104,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+function isVersion(value: unknown): value is DraftVersion {
+  return (
+    isRecord(value) && Number.isSafeInteger(value.revision) && typeof value.writer === "string"
+  );
+}
+
 function isEntry(value: unknown): value is AnswerDraftEntry {
   return (
     isRecord(value) &&
     isRecord(value.answers) &&
     (value.guardDraft === undefined ||
       (isRecord(value.guardDraft) &&
-        value.guardDraft.selection instanceof Map &&
-        typeof value.guardDraft.note === "string" &&
-        value.guardDraft.note.length <= 4000)) &&
+        (value.guardDraft.selection === undefined || value.guardDraft.selection instanceof Map) &&
+        (value.guardDraft.note === undefined ||
+          (typeof value.guardDraft.note === "string" && value.guardDraft.note.length <= 4000)))) &&
+    (value.selectionVersion === undefined || isVersion(value.selectionVersion)) &&
+    (value.noteVersion === undefined || isVersion(value.noteVersion)) &&
+    (value.leaseVersion === undefined || isVersion(value.leaseVersion)) &&
     typeof value.questionIndex === "number" &&
     (value.lease === "inline" || value.lease === "dock" || value.lease === "popout") &&
-    typeof value.revision === "number" &&
-    typeof value.writer === "string"
+    isVersion(value)
   );
 }
 
@@ -136,10 +150,44 @@ function decodeMessage(data: unknown): AnswerDraftMessage | null {
 }
 
 /** Whether `incoming` should replace `current`: newer revision wins, the writer id breaks ties. */
-function supersedes(incoming: AnswerDraftEntry, current: AnswerDraftEntry | undefined): boolean {
+function supersedes(incoming: DraftVersion, current: DraftVersion | undefined): boolean {
   if (current === undefined) return true;
   if (incoming.revision !== current.revision) return incoming.revision > current.revision;
   return incoming.writer > current.writer;
+}
+
+// A delayed put or hello snapshot can lose the entry tie while carrying the newest
+// deselection. Keep the maximum entry clock for the next write, but merge independent edits.
+function mergeEntry(current: AnswerDraftEntry | undefined, incoming: AnswerDraftEntry) {
+  if (!current) return incoming;
+  const [base, other] = supersedes(incoming, current) ? [incoming, current] : [current, incoming];
+  let merged = base;
+  if (other.leaseVersion && supersedes(other.leaseVersion, base.leaseVersion)) {
+    merged = { ...merged, lease: other.lease, leaseVersion: other.leaseVersion };
+  }
+  if (
+    other.guardDraft?.selection !== undefined &&
+    other.selectionVersion &&
+    supersedes(other.selectionVersion, base.selectionVersion)
+  ) {
+    merged = {
+      ...merged,
+      guardDraft: { ...merged.guardDraft, selection: other.guardDraft.selection },
+      selectionVersion: other.selectionVersion,
+    };
+  }
+  if (
+    other.guardDraft?.note !== undefined &&
+    other.noteVersion &&
+    supersedes(other.noteVersion, base.noteVersion)
+  ) {
+    merged = {
+      ...merged,
+      guardDraft: { ...merged.guardDraft, note: other.guardDraft.note },
+      noteVersion: other.noteVersion,
+    };
+  }
+  return merged;
 }
 
 const EMPTY_ENTRY = {
@@ -211,7 +259,10 @@ export function createAnswerDraftStore(
       // A closed or unavailable channel leaves the store window-local.
     }
   };
-  const write = (key: string, update: (entry: AnswerDraftEntry) => AnswerDraftEntry) => {
+  const write = (
+    key: string,
+    update: (entry: AnswerDraftEntry, stamp: DraftVersion) => AnswerDraftEntry,
+  ) => {
     const current = entries.get(key);
     const base: AnswerDraftEntry = current ?? {
       ...EMPTY_ENTRY,
@@ -219,7 +270,8 @@ export function createAnswerDraftStore(
       revision: 0,
       writer: windowId,
     };
-    const next = { ...update(base), revision: base.revision + 1, writer: windowId };
+    const stamp = { revision: base.revision + 1, writer: windowId };
+    const next = { ...update(base, stamp), ...stamp };
     entries.set(key, next);
     post({ kind: "put", key, entry: next });
     emit();
@@ -230,7 +282,8 @@ export function createAnswerDraftStore(
     if (message === null || disposed) return;
     if (message.kind === "put") {
       const current = entries.get(message.key);
-      if (!supersedes(message.entry, current)) return;
+      const merged = mergeEntry(current, message.entry);
+      if (merged === current) return;
       // A window that first opens the question claims it with no answers; that is not a cleared draft.
       const local =
         current === undefined && Object.keys(message.entry.answers).length === 0
@@ -239,8 +292,8 @@ export function createAnswerDraftStore(
       entries.set(
         message.key,
         local !== undefined && Object.keys(local.answers).length > 0
-          ? { ...message.entry, ...local }
-          : message.entry,
+          ? { ...merged, ...local }
+          : merged,
       );
       emit();
       return;
@@ -257,8 +310,10 @@ export function createAnswerDraftStore(
     if (message.to !== windowId) return;
     let changed = false;
     for (const [key, entry] of Object.entries(message.entries)) {
-      if (!supersedes(entry, entries.get(key))) continue;
-      entries.set(key, entry);
+      const current = entries.get(key);
+      const merged = mergeEntry(current, entry);
+      if (merged === current) continue;
+      entries.set(key, merged);
       changed = true;
     }
     if (changed) emit();
@@ -269,7 +324,13 @@ export function createAnswerDraftStore(
 
   return {
     get: (key) => entries.get(key),
-    setGuardDraft: (key, guardDraft) => write(key, (entry) => ({ ...entry, guardDraft })),
+    setGuardDraft: (key, patch) =>
+      write(key, (entry, stamp) => ({
+        ...entry,
+        guardDraft: { ...entry.guardDraft, ...patch },
+        ...(patch.selection === undefined ? {} : { selectionVersion: stamp }),
+        ...(patch.note === undefined ? {} : { noteVersion: stamp }),
+      })),
     setAnswer: (key, questionId, answer) =>
       write(key, (entry) => ({ ...entry, answers: { ...entry.answers, [questionId]: answer } })),
     replaceAnswers: (key, answers) => write(key, (entry) => ({ ...entry, answers })),
@@ -281,11 +342,11 @@ export function createAnswerDraftStore(
       const current = entries.get(key);
       if (current?.lease === surface) return;
       if (current?.lease === "popout" && surface !== "popout" && claim?.force !== true) return;
-      write(key, (entry) => ({ ...entry, lease: surface }));
+      write(key, (entry, stamp) => ({ ...entry, lease: surface, leaseVersion: stamp }));
     },
     dockBack: (key) => {
       if (entries.get(key)?.lease !== "popout") return;
-      write(key, (entry) => ({ ...entry, lease: "dock" }));
+      write(key, (entry, stamp) => ({ ...entry, lease: "dock", leaseVersion: stamp }));
     },
     remove: (key) => {
       if (!entries.delete(key)) return;

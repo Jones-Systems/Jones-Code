@@ -8,54 +8,76 @@ import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveG
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { useEffect } from "react";
 import { pendingHolds, type AttentionInboxes } from "./attentionInbox";
-import { guardDraftKey, guardDraftThread, isGuardDraftKey } from "./attentionStack";
+import { guardDraftKey, guardDraftThread, type InboxThreadContext } from "./attentionStack";
+import { getAnswerDraftStore } from "./attentionStores";
 
-// Keep the composer's scoped query mounted for each popped-out hold, including in a
-// separate desktop window. The proposal itself never travels over the draft channel.
-const leasedHold = Atom.family((key: string) =>
-  Atom.make((get) => {
-    const target = guardDraftThread(key);
-    const previous = Option.getOrUndefined(get.self<DestructiveGuardHold | null | undefined>());
-    // Once a known hold ends or expires, release the query without deleting another window's draft.
-    if (!target || previous === null) return null;
-    const { environmentId, threadId } = target;
-    const result = get(pendingHolds({ environmentId, input: { threadId, statuses: ["pending"] } }));
-    const list = Option.getOrUndefined(AsyncResult.value(result));
-    if (list?.environmentId !== environmentId) return undefined;
-    const hold = list.holds.find(
-      (item) => item.status === "pending" && guardDraftKey(item) === key,
-    );
-    // An initial miss can predate the lease. Keep listening for the next scoped refresh.
-    if (!hold) return previous === undefined ? undefined : null;
-    const expiry = deadlineStore(Date.parse(hold.expiresAt) - toServerClock(environmentId, 0));
-    if (expiry.getSnapshot()) return null;
-    get.addFinalizer(expiry.subscribe(() => get.refreshSelf()));
-    return hold;
-  }).pipe(Atom.setIdleTTL(0)),
-);
-
+// Share the composer's scoped reads. A successful read can retire only the exact
+// drafts that existed when it started, even if it finishes after a pop-out opens.
 const fallbackHolds = Atom.family((keys: string) =>
   Atom.make((get) => {
     const holds = new Map<string, DestructiveGuardHold>();
+    const ended = new Map<string, WeakSet<AnswerDraftEntry>>();
     for (const key of JSON.parse(keys) as string[]) {
-      const hold = get(leasedHold(key));
-      if (hold) holds.set(dismissedNotificationKey(hold.environmentId, hold.holdId), hold);
+      const target = guardDraftThread(key);
+      if (!target) continue;
+      const { environmentId, threadId } = target;
+      const result = get(
+        pendingHolds({ environmentId, input: { threadId, statuses: ["pending"] } }),
+      );
+      const list = Option.getOrUndefined(AsyncResult.value(result));
+      if (list?.environmentId !== environmentId) continue;
+      const hold = list.holds.find(
+        (item) => item.status === "pending" && guardDraftKey(item) === key,
+      );
+      if (hold) {
+        const expiry = deadlineStore(Date.parse(hold.expiresAt) - toServerClock(environmentId, 0));
+        if (!expiry.getSnapshot()) {
+          get.addFinalizer(expiry.subscribe(() => get.refreshSelf()));
+          holds.set(key, hold);
+          continue;
+        }
+      }
+      if (AsyncResult.isSuccess(result) && !result.waiting) ended.set(key, list.draftsAtStart);
     }
-    return holds;
+    return { holds, ended };
   }).pipe(Atom.setIdleTTL(0)),
 );
 
 export function useFallbackHolds(
   inboxes: AttentionInboxes,
   drafts: ReadonlyMap<string, AnswerDraftEntry>,
+  liveDrafts: ReadonlySet<string>,
+  threads: ReadonlyMap<string, InboxThreadContext | undefined>,
 ) {
   const keys = [];
+  const active = new Set<string>();
   for (const [key, draft] of drafts) {
-    if (draft.lease !== "popout" || !isGuardDraftKey(key)) continue;
-    const environment = key.slice(0, key.indexOf(":"));
-    if (inboxes.guardHoldEnvironments.has(environment) && !inboxes.byEnvironment.has(environment))
-      keys.push(key);
+    const target = guardDraftThread(key);
+    if (!target || !inboxes.guardHoldEnvironments.has(target.environmentId)) continue;
+    const thread = threads.get(`${target.environmentId}:${target.threadId}`);
+    if (thread?.archived) continue;
+    if (thread) active.add(key);
+    // An archive can drop a hold from the inbox before the shell update arrives.
+    // Confirm that omission against the unfiltered list before broadcasting deletion.
+    if (inboxes.byEnvironment.has(target.environmentId)) {
+      if (thread && !liveDrafts.has(key)) keys.push(key);
+    } else if (draft.lease === "popout") keys.push(key);
   }
-  return useAtomValue(fallbackHolds(JSON.stringify(keys)));
+  const { holds, ended } = useAtomValue(fallbackHolds(JSON.stringify(keys)));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the lease only after a fresh successful scoped read
+  useEffect(() => {
+    const store = getAnswerDraftStore();
+    for (const [key, atStart] of ended) {
+      const current = store.get(key);
+      if (active.has(key) && current && atStart.has(current)) store.remove(key);
+    }
+  }, [active, ended]);
+  const visible = new Map<string, DestructiveGuardHold>();
+  for (const hold of holds.values()) {
+    if (!inboxes.byEnvironment.has(hold.environmentId))
+      visible.set(dismissedNotificationKey(hold.environmentId, hold.holdId), hold);
+  }
+  return visible;
 }

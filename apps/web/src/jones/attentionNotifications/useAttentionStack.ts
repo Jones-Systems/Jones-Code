@@ -15,7 +15,7 @@ import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT, useMessages } from "gt-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { resolveBackgroundThreadRequest } from "../../components/backgroundThreadAnnouncement";
 import { isSnoozedForNotification } from "../../components/ThreadNotificationCoordinator.logic";
@@ -31,6 +31,7 @@ import {
   draftKeyOf,
   guardAttentionEntry,
   guardDraftKey,
+  guardDraftThread,
   isGuardDraftKey,
   visibleAttentionEntries,
   type AttentionEntry,
@@ -218,7 +219,6 @@ function useAttentionEntries(drafts: ReturnType<typeof useAnswerDrafts>): {
   const m = useMessages();
   const shells = useAtomValue(quietAllThreadShellsAtom);
   const inboxes = useAttentionInboxes();
-  const fallbackHolds = useFallbackHolds(inboxes, drafts);
   const liveInboxes = new Set(inboxes.byEnvironment.keys());
   const overlay = useGuardHoldOverlayState();
   const untitled = gt`Untitled thread`;
@@ -229,8 +229,10 @@ function useAttentionEntries(drafts: ReturnType<typeof useAnswerDrafts>): {
   const inboxThreadKeys = new Set<string>();
   const liveHoldKeys = new Set<string>();
   const liveGuardDrafts = new Set<string>();
-  for (const hold of fallbackHolds.values())
-    inboxThreadKeys.add(`${hold.environmentId}:${hold.threadId}`);
+  for (const key of drafts.keys()) {
+    const target = guardDraftThread(key);
+    if (target) inboxThreadKeys.add(`${target.environmentId}:${target.threadId}`);
+  }
   for (const inbox of inboxes.byEnvironment.values()) {
     loadedEnvironmentIds.add(inbox.environmentId);
     for (const item of inbox.items) {
@@ -243,20 +245,6 @@ function useAttentionEntries(drafts: ReturnType<typeof useAnswerDrafts>): {
       }
     }
   }
-  // A peer may already have a checklist for a hold this window has never seen.
-  // Compare raw live snapshots so a filtered card or a fallback miss cannot erase it.
-  const observedGuards = useRef(new Set<string>());
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires only previously observed revisions missing from a live inbox
-  useEffect(() => {
-    const known = observedGuards.current;
-    for (const key of known) {
-      if (!liveInboxes.has(environmentOfKey(key)) || liveGuardDrafts.has(key)) continue;
-      known.delete(key);
-      getAnswerDraftStore().remove(key);
-    }
-    for (const key of liveGuardDrafts) known.add(key);
-  }, [liveGuardDrafts, liveInboxes, observedGuards]);
-
   const inboxShells: Array<{
     readonly key: string;
     readonly shell: EnvironmentThreadShell;
@@ -331,6 +319,7 @@ function useAttentionEntries(drafts: ReturnType<typeof useAnswerDrafts>): {
       },
     }),
   ];
+  const fallbackHolds = useFallbackHolds(inboxes, drafts, liveGuardDrafts, threads);
   for (const [key, candidate] of fallbackHolds) {
     const thread = threads.get(`${candidate.environmentId}:${candidate.threadId}`);
     const hold = applyGuardHoldOverlay(overlay, key, candidate);

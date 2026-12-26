@@ -40,13 +40,16 @@ export function useGuardDraft(batch: DestructiveBatchView, key: string | undefin
   );
   const update = (patch: Partial<typeof initial>) => {
     if (key === undefined) setLocal((current) => ({ ...current, ...patch }));
-    else store.setGuardDraft(key, { ...(store.get(key)?.guardDraft ?? initial), ...patch });
+    else store.setGuardDraft(key, patch);
   };
   return {
-    ...(saved ?? initial),
+    selection: saved?.selection ?? initial.selection,
+    note: saved?.note ?? initial.note,
     setNote: (note: string) => update({ note }),
-    setSelection: (change: (current: DestructiveSelection) => DestructiveSelection) =>
-      update({ selection: change((saved ?? initial).selection) }),
+    setSelection: (change: (current: DestructiveSelection) => DestructiveSelection) => {
+      const latest = key === undefined ? undefined : store.get(key)?.guardDraft?.selection;
+      update({ selection: change(latest ?? initial.selection) });
+    },
   };
 }
 
@@ -121,7 +124,7 @@ let draftsSnapshot: {
 } | null = null;
 
 /** Every draft by key, rebuilt only when the store changes so the snapshot stays stable. */
-function readDrafts(): ReadonlyMap<string, AnswerDraftEntry> {
+export function readDrafts(): ReadonlyMap<string, AnswerDraftEntry> {
   const store = getAnswerDraftStore();
   const version = store.version();
   if (

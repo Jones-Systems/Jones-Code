@@ -12,6 +12,7 @@ import { createEnvironmentQueryAtomFamily } from "@t3tools/client-runtime/state/
 import type { GuardHoldListInput } from "@t3tools/contracts/jones/attentionInbox";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -20,13 +21,21 @@ import { environmentAtomList, environmentIdsKey } from "../../state/environmentA
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { inboxIsAwaited } from "./attentionStack";
+import { readDrafts } from "./attentionStores";
 
 // Remount on a new session and keep checking for new holds during a prolonged inbox outage.
 export const pendingHolds = createEnvironmentQueryAtomFamily(connectionAtomRuntime, {
   label: "web:thread-guard-holds",
   idleTtlMs: 0,
   refreshIntervalMs: 30_000,
-  execute: (input: GuardHoldListInput) => requestGuarded("guardHold.list", input),
+  execute: (input: GuardHoldListInput) => {
+    // Entries are immutable. Identity also fences edits received from other windows
+    // without comparing wall clocks or retaining old answers in the query cache.
+    const draftsAtStart = new WeakSet(readDrafts().values());
+    return requestGuarded("guardHold.list", input).pipe(
+      Effect.map((list) => ({ ...list, draftsAtStart })),
+    );
+  },
 });
 
 const subscribe = createLiveEnvironmentSubscriptionAtomFamily(connectionAtomRuntime, {

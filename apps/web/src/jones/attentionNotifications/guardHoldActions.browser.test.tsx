@@ -21,6 +21,7 @@ import * as Cause from "effect/Cause";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
+import { makeThreadFixture } from "../../test-fixtures";
 import { InlineDestructiveGuardHoldPanel } from "./InlineDestructiveGuardHoldPanel";
 import { AttentionNotificationCoordinator } from "./AttentionNotificationCoordinator";
 import { quietAllThreadShellsAtom } from "./useAttentionStack";
@@ -84,7 +85,7 @@ vi.mock(import("../../state/workstreamsPersonal"), async (importOriginal) => ({
   })) as never,
 }));
 
-import { act, render, type Screen } from "../../../test/render";
+import { act, fakeTimers, render, type Screen } from "../../../test/render";
 import { AttentionNotificationDock } from "./AttentionNotificationDock";
 import { deriveInboxEntries, guardDraftKey } from "./attentionStack";
 import {
@@ -442,6 +443,120 @@ function ThreadPage() {
   );
 }
 
+const activeShell = makeThreadFixture({ environmentId: env, id: threadRef.threadId });
+
+it("keeps an irreversible deselection and note in both windows across archive and reopen", async () => {
+  reset();
+  const hold = makeHold();
+  const key = guardDraftKey(hold);
+  const other = createAnswerDraftStore({ windowId: "archive-peer" });
+  const shells = Atom.make([activeShell]);
+  const items = Atom.make([inboxItem(hold)]);
+  inbox.pending.mockImplementation(() =>
+    Atom.make(
+      AsyncResult.success({
+        environmentId: env,
+        holds: [hold],
+        draftsAtStart: new WeakSet([getAnswerDraftStore().get(key)!]),
+      }),
+    ),
+  );
+  inbox.read.mockImplementation(function useInbox() {
+    return {
+      byEnvironment: new Map([[env, { environmentId: env, items: useAtomValue(items) }]]),
+      guardHoldEnvironments: new Set([env]),
+      awaitedEnvironments: new Set(),
+    };
+  });
+  const registry = AtomRegistry.make();
+  const read = vi.spyOn(quietAllThreadShellsAtom, "read").mockImplementation((get) => get(shells));
+  try {
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <AttentionNotificationCoordinator />
+      </RegistryContext.Provider>,
+    );
+    const worktrees = () => screen.getByRole("checkbox", { name: "Remove stale worktrees" });
+    const note = () => screen.getByRole("textbox", { name: "Note to the agent" });
+    await worktrees().click();
+    await note().fill("Keep both worktrees");
+    const draft = getAnswerDraftStore().get(key)?.guardDraft;
+    await vi.waitFor(() => expect(other.get(key)?.guardDraft).toEqual(draft));
+    // Inbox removal can also beat the archive event to this window.
+    await act(() => registry.set(items, []));
+    expect(getAnswerDraftStore().get(key)?.guardDraft).toEqual(draft);
+    await act(() => registry.set(items, [inboxItem(hold)]));
+    inbox.pending.mockClear();
+    await act(() => registry.set(shells, [{ ...activeShell, archivedAt: hold.createdAt }]));
+    await act(() => registry.set(items, []));
+    expect(card(screen)).toBeNull();
+    await act(() => registry.set(shells, []));
+    expect(inbox.pending).not.toHaveBeenCalled();
+    await act(() => registry.set(shells, [activeShell]));
+    await act(() => registry.set(items, [inboxItem(hold)]));
+    await expect.element(worktrees()).not.toBeChecked();
+    await expect.element(note()).toHaveValue("Keep both worktrees");
+    getAnswerDraftStore().claimLease("archive-barrier", "dock");
+    await vi.waitFor(() => expect(other.get("archive-barrier")).toBeDefined());
+    expect(other.get(key)?.guardDraft).toEqual(draft);
+  } finally {
+    read.mockRestore();
+    registry.dispose();
+    other.dispose();
+    getAnswerDraftStore().remove("archive-barrier");
+    getAnswerDraftStore().remove(key);
+  }
+});
+
+it.each(["stale miss", "pending hold"])(
+  "retires a remote resolution on the first fresh fallback miss and stops polling after a %s",
+  async (first) => {
+    reset();
+    setInbox(undefined);
+    using _timers = fakeTimers();
+    const hold = makeHold();
+    const key = guardDraftKey(hold);
+    const drafts = getAnswerDraftStore();
+    let reads = 0;
+    const query = Atom.make((get) => {
+      reads++;
+      const timer = setInterval(() => get.refreshSelf(), 30_000);
+      get.addFinalizer(() => clearInterval(timer));
+      const entry = drafts.get(key);
+      return AsyncResult.success({
+        environmentId: env,
+        holds: reads === 1 && first === "pending hold" ? [hold] : [],
+        draftsAtStart: new WeakSet(entry ? [entry] : []),
+      });
+    }).pipe(Atom.setIdleTTL(0));
+    inbox.pending.mockReturnValue(query);
+    const registry = AtomRegistry.make({
+      initialValues: [[quietAllThreadShellsAtom, [activeShell], { skipInitialRun: true }]],
+    });
+    try {
+      const stop = registry.mount(query);
+      drafts.claimLease(key, "popout");
+      await using screen = await render(
+        <RegistryContext.Provider value={registry}>
+          <AttentionNotificationCoordinator />
+        </RegistryContext.Provider>,
+      );
+      stop();
+      expect(drafts.get(key)?.lease).toBe("popout");
+      expect(reads).toBe(1);
+      if (first === "pending hold") expect(card(screen)).not.toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(drafts.get(key)).toBeUndefined();
+      expect(card(screen)).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(90_000));
+      expect(reads).toBe(2);
+    } finally {
+      registry.dispose();
+      drafts.remove(key);
+    }
+  },
+);
+
 it("keeps one pop-out queue for a fallback hold and a question across thread navigation and recovery", async () => {
   reset();
   const hold = makeHold();
@@ -472,7 +587,7 @@ it("keeps one pop-out queue for a fallback hold and a question across thread nav
     Atom.make(AsyncResult.success({ environmentId: env, holds: [hold] })),
   );
   const registry = AtomRegistry.make({
-    initialValues: [[quietAllThreadShellsAtom, [], { skipInitialRun: true }]],
+    initialValues: [[quietAllThreadShellsAtom, [activeShell], { skipInitialRun: true }]],
   });
   try {
     const ui = () => (
@@ -507,6 +622,15 @@ it("keeps one pop-out queue for a fallback hold and a question across thread nav
       ),
     );
     expect(docks()[0]?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(2);
+    inbox.pending.mockReturnValue(
+      Atom.make(
+        AsyncResult.success({
+          environmentId: env,
+          holds: [],
+          draftsAtStart: new WeakSet([getAnswerDraftStore().get(guardDraftKey(hold))!]),
+        }),
+      ),
+    );
     await act(() =>
       registry.set(snapshots, new Map(current).set(env, { environmentId: env, items: [] })),
     );

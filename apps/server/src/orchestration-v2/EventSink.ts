@@ -2693,7 +2693,10 @@ const layerBase: Layer.Layer<
             );
           });
           if (
-            (input.automaticSettlement === true || input.selfSettlementRevalidate !== undefined) &&
+            (input.automaticSettlement === true ||
+              input.selfSettlementRevalidate !== undefined ||
+              (ordinaryCommand?.type === "thread.settle" &&
+                GuardHolds.agentSettlement in ordinaryCommand)) &&
             (yield* GuardHolds.blocksSettlement(tables, input.threadId))
           )
             return yield* new EventSinkWriteError({
