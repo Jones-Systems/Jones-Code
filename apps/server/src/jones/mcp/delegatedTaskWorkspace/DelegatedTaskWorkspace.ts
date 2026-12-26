@@ -21,7 +21,10 @@ export interface DelegatedTaskWorkspaceInput {
     { readonly id: ProjectId; readonly workspaceRoot: string },
     OrchestratorMcpFailure
   >;
-  readonly git: Pick<GitVcsDriver.GitVcsDriver["Service"], "listWorktreePaths">;
+  readonly git: Pick<
+    GitVcsDriver.GitVcsDriver["Service"],
+    "listWorktreePaths" | "findWorktreePath"
+  >;
   readonly launches: Pick<ThreadLaunchService.ThreadLaunchService["Service"], "checkWorktreeBase">;
 }
 
@@ -36,11 +39,11 @@ const realPath = (path: string) =>
 export const registeredDelegatedWorktree = Effect.fn(
   "jones.delegatedTaskWorkspace.registeredWorktree",
 )(function* (
-  git: DelegatedTaskWorkspaceInput["git"],
+  git: Pick<GitVcsDriver.GitVcsDriver["Service"], "findWorktreePath">,
   project: { readonly id: ProjectId; readonly workspaceRoot: string },
   worktreePath: string,
 ) {
-  const worktrees = yield* git.listWorktreePaths(project.workspaceRoot).pipe(
+  const registered = yield* git.findWorktreePath(project.workspaceRoot, worktreePath).pipe(
     Effect.mapError(
       (error) =>
         new OrchestratorMcpFailure({
@@ -48,14 +51,16 @@ export const registeredDelegatedWorktree = Effect.fn(
           message: `Could not list the git worktrees of project ${project.id}, so worktreePath was not checked: ${error.message} No task was created.`,
         }),
     ),
-    Effect.flatMap((paths) => Effect.forEach(paths, realPath)),
   );
-  const requested = yield* realPath(worktreePath);
-  if (!worktrees.includes(requested))
-    return yield* invalid(
-      `worktreePath must be one of the git worktrees of project ${project.id}. t3_worktree_list shows them. No task was created.`,
-    );
-  return requested;
+  if (registered !== null) {
+    // Git can return an alias. Dispatch compares the result with the account's physical binding.
+    const requested = yield* realPath(worktreePath);
+    const canonical = yield* realPath(registered);
+    if (canonical === requested) return canonical;
+  }
+  return yield* invalid(
+    `worktreePath must be one of the git worktrees of project ${project.id}. t3_worktree_list shows them. No task was created.`,
+  );
 });
 
 export interface DelegatedTaskProjectInput {

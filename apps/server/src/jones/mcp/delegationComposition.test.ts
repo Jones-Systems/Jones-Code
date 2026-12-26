@@ -551,6 +551,8 @@ it.effect(
     // The repository's main checkout first, as Git lists them.
     const registered: Array<string> = [];
     const git = Layer.mock(Git.GitVcsDriver)({
+      findWorktreePath: (_root, worktreePath) =>
+        Effect.succeed(registered.includes(worktreePath) ? worktreePath : null),
       listWorktreePaths: (_root, filter) =>
         Effect.succeed(
           typeof filter === "object"
