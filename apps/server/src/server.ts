@@ -1,6 +1,7 @@
 import * as Dispatcher from "./jones/dispatcher/DispatcherSlotService.ts";
 import * as AttentionRegistration from "./jones/attentionInbox/registration.ts";
 import * as SidebarProfiles from "./jones/sidebarProfiles/service.ts";
+import * as SidebarProfileChanges from "./jones/sidebarProfiles/changes.ts";
 import * as ThreadChecklistRegistration from "./jones/threadChecklists/registration.ts";
 import * as IngressProvenance from "./jones/ingressProvenance/IngressProvenanceService.ts";
 import * as ThreadAttachmentForwarding from "./jones/mcp/ThreadAttachmentForwarding.ts";
@@ -1778,6 +1779,7 @@ export const layerApplication = Layer.unwrap(
         ),
       )
       .pipe(
+        Layer.provide(SidebarProfileChanges.layer),
         Layer.provide(DatabaseMigrationProgress.layer),
         Layer.provide(layerApplicationObservability),
         Layer.provideMerge(FetchHttpClient.layer),

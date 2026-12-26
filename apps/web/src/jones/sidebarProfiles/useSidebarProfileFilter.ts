@@ -4,9 +4,10 @@ import type {
   PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
+import type { SidebarServers } from "../navigation/sidebarServerCapabilities";
 import { countCurrentThreads } from "../threadStatusFilter/model";
 import { useThreadStatusSelection } from "../threadStatusFilter/useThreadStatusFilter";
 import {
@@ -18,10 +19,46 @@ import {
 } from "./filter";
 import {
   readActiveSidebarProfile,
-  selectSidebarProfile,
+  readProfileSelectionGeneration,
+  revealSidebarProfile,
   useActiveSidebarProfile,
   useSidebarProfiles,
 } from "./state";
+
+interface ProfileRoute {
+  readonly owner: object;
+  readonly key: string | null;
+  readonly threadKey: string | null;
+  readonly inPlace: boolean;
+}
+
+interface ProfileReveal {
+  readonly key: string;
+  readonly selectionGeneration: number;
+  readonly resolved: boolean;
+}
+
+// Share the sidebar layout's route lifetime across narrow and wide sidebar mounts.
+const reveals = new WeakMap<object, ProfileReveal>();
+
+function observeProfileRoute(route: ProfileRoute): ProfileReveal | undefined {
+  if (route.key === null) return undefined;
+  const previous = reveals.get(route.owner);
+  if (previous?.key === route.key) return previous;
+  const reveal = {
+    key: route.key,
+    selectionGeneration: readProfileSelectionGeneration(),
+    resolved: route.inPlace,
+  };
+  reveals.set(route.owner, reveal);
+  return reveal;
+}
+
+function resolveProfileReveal(owner: object, reveal: ProfileReveal): boolean {
+  if (reveal.resolved || reveals.get(owner) !== reveal) return false;
+  reveals.set(owner, { ...reveal, resolved: true });
+  return true;
+}
 
 /** Limits the sidebar's roster to the selected profile. With All selected, nothing changes. */
 export function useSidebarProfileFilter(input: {
@@ -30,7 +67,8 @@ export function useSidebarProfileFilter(input: {
   /** The roster plus threads a snoozed Workstream hides, for the total count. */
   readonly currentRoster: readonly EnvironmentThreadShell[];
   readonly heldThreads: readonly EnvironmentThreadShell[];
-  readonly revealThreadKey: string | null;
+  readonly route: ProfileRoute;
+  readonly serverConfigs: SidebarServers;
   readonly excludedEnvironmentIds: ReadonlySet<string>;
   readonly workstreams: PersonalWorkstreamsState;
   readonly visibleWorkstreams: PersonalWorkstreamsState;
@@ -50,32 +88,46 @@ export function useSidebarProfileFilter(input: {
   );
   const profileOf = (thread: EnvironmentThreadShell) =>
     listedThreadProfileId(profiles, workstreams, draftProfiles, thread);
+  const routeOwner = input.route.owner;
+  const reveal = observeProfileRoute(input.route);
   const revealThread =
-    input.revealThreadKey === null
+    reveal === undefined || reveal.resolved || input.route.threadKey === null
       ? undefined
       : input.currentRoster.find(
           ({ environmentId, id }) =>
-            scopedThreadKey(scopeThreadRef(environmentId, id)) === input.revealThreadKey,
+            scopedThreadKey(scopeThreadRef(environmentId, id)) === input.route.threadKey,
         );
-  const revealProfile = revealThread === undefined ? undefined : profileOf(revealThread);
-  const checkedReveal = useRef<string | null>(null);
-  // History, links and the palette all open a route. Spend its reveal once so a manual
-  // profile switch while that thread stays open remains in force.
+  const capabilities =
+    revealThread === undefined
+      ? undefined
+      : input.serverConfigs.get(revealThread.environmentId)?.environment.capabilities;
+  // A cached roster can render before either subscription has reported this environment.
+  const revealProfile =
+    revealThread !== undefined &&
+    capabilities !== undefined &&
+    (capabilities.sidebarProfiles === undefined ||
+      profiles.confirmedEnvironmentIds.has(revealThread.environmentId)) &&
+    (capabilities.workstreamsPersonal?.version !== 1 ||
+      workstreams.environments.some(
+        (entry) => entry.environmentId === revealThread.environmentId && entry.confirmed,
+      ))
+      ? profileOf(revealThread)
+      : undefined;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Persist the profile chosen for a newly opened thread after resolving its memberships.
   useEffect(() => {
-    if (input.revealThreadKey === null) {
-      checkedReveal.current = null;
+    if (
+      reveal === undefined ||
+      revealProfile === undefined ||
+      !resolveProfileReveal(routeOwner, reveal)
+    )
       return;
-    }
-    if (revealProfile === undefined || checkedReveal.current === input.revealThreadKey) return;
-    checkedReveal.current = input.revealThreadKey;
     if (
       profileId !== null &&
       profileId !== revealProfile &&
       readActiveSidebarProfile()?.id === profileId
     )
-      selectSidebarProfile(revealProfile);
-  }, [input.revealThreadKey, profileId, revealProfile]);
+      revealSidebarProfile(revealProfile, reveal.selectionGeneration);
+  }, [routeOwner, reveal, profileId, revealProfile]);
   const markRoster = hasProfiles ? roster : NO_THREADS;
   const input_ = useThreadStatusSelection(markRoster, "input", "current", input.now);
   const done = useThreadStatusSelection(markRoster, "done", "current", input.now);

@@ -105,11 +105,8 @@ import {
   type ExpectedCheckout,
 } from "../jones/workspaceRecreation/BindingCommit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
-import {
-  makeSidebarProfileMemberships,
-  profileInheritanceSource,
-} from "../jones/sidebarProfiles/memberships.ts";
-import * as SidebarProfiles from "../jones/sidebarProfiles/service.ts";
+import { SidebarProfileChanges } from "../jones/sidebarProfiles/changes.ts";
+import { makeSidebarProfileMemberships } from "../jones/sidebarProfiles/memberships.ts";
 import * as GuardHolds from "../jones/destructiveGuardHold/store.ts";
 import { makeCancellationStore } from "../jones/mcp/userResponseRequest/CancellationStore.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
@@ -840,7 +837,7 @@ const layerBase: Layer.Layer<
     const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
     const tables = makeJonesTablePresence(sql);
     const sidebarProfileMemberships = makeSidebarProfileMemberships(sql, tables);
-    const sidebarProfiles = yield* Effect.serviceOption(SidebarProfiles.SidebarProfiles);
+    const sidebarProfileChanges = yield* Effect.serviceOption(SidebarProfileChanges);
     const requestCancellations = makeCancellationStore(sql, tables);
     const usageRecovery = makeUsageLimitRecoveryTransaction(sql, projectionStore);
     const deletionWriterFence = yield* DeletionWriterFence.make;
@@ -969,20 +966,21 @@ const layerBase: Layer.Layer<
     // Recorded before publication, so an interrupted publish cannot lose a committed outcome.
     const publishStoredEvents = (
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
-      outcomes: ReadonlyArray<RunOutcome>,
+      applied: {
+        readonly outcomes: ReadonlyArray<RunOutcome>;
+        readonly sidebarProfilesChanged?: boolean;
+      },
     ) =>
-      runOutcomes
-        .record(outcomes)
-        .pipe(
-          Effect.andThen(eventStore.publishCommitted(events)),
-          Effect.andThen(publishLiveEvents(events)),
-          Effect.andThen(
-            Option.isSome(sidebarProfiles) &&
-              events.some((event) => profileInheritanceSource(event) !== null)
-              ? sidebarProfiles.value.notifyChanged()
-              : Effect.void,
-          ),
-        );
+      runOutcomes.record(applied.outcomes).pipe(
+        Effect.andThen(eventStore.publishCommitted(events)),
+        Effect.andThen(publishLiveEvents(events)),
+        // Signal in memory here. A later transaction may already hold SQLite's writer.
+        Effect.tap(() =>
+          applied.sidebarProfilesChanged && Option.isSome(sidebarProfileChanges)
+            ? PubSub.publish(sidebarProfileChanges.value, undefined)
+            : Effect.void,
+        ),
+      );
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.
     const publishLane = yield* Semaphore.make(1);
@@ -1633,7 +1631,7 @@ const layerBase: Layer.Layer<
         );
         yield* settlementRestores.capture(storedEvents, projectionStore.getThread);
         yield* projectionStore.applyStoredEvents(storedEvents);
-        yield* sidebarProfileMemberships.inherit(storedEvents);
+        const sidebarProfilesChanged = yield* sidebarProfileMemberships.inherit(storedEvents);
         yield* usageRecovery.events(storedEvents);
         for (const { event } of storedEvents) {
           if (event.type !== "provider-thread.updated" || event.payload.driver !== "cursor")
@@ -1683,7 +1681,7 @@ const layerBase: Layer.Layer<
           origin,
         );
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
-        return yield* runOutcomes.prepare(storedEvents);
+        return { outcomes: yield* runOutcomes.prepare(storedEvents), sidebarProfilesChanged };
       });
 
     // The enclosing write or commit span already traces this per-event projection merge.
@@ -1805,7 +1803,9 @@ const layerBase: Layer.Layer<
           ),
         (events: ReadonlyArray<ProgressResult>) => {
           const committed = events.filter((event) => event !== undefined && "sequence" in event);
-          return committed.length > 0 ? publishStoredEvents(committed, []) : Effect.void;
+          return committed.length > 0
+            ? publishStoredEvents(committed, { outcomes: [] })
+            : Effect.void;
         },
       );
 
@@ -2025,7 +2025,7 @@ const layerBase: Layer.Layer<
                 AND event_type = 'provider-session.updated'
             `;
           }
-          const outcomes = yield* applyStoredEvents(committed, { queueHold: input.queueHold });
+          const applied = yield* applyStoredEvents(committed, { queueHold: input.queueHold });
           if (input.runtimeEvidence !== undefined)
             yield* taskStops.recordClosedShellRoster(
               input.backgroundShellRosterClosedFor,
@@ -2080,10 +2080,11 @@ const layerBase: Layer.Layer<
             if (recordStartCheckout !== undefined)
               yield* recordStartCheckout({ receipt, storedEvents: committed });
           }
-          return { accepted: true, committed, outcomes };
+          return { accepted: true, committed, ...applied };
         }).pipe(Effect.withTracerEnabled(false)),
-        ({ accepted, committed, outcomes }) =>
+        (result) =>
           Effect.gen(function* () {
+            const { accepted, committed } = result;
             if (!accepted) return;
             historicalTerminals.rememberCommitted(input.effects, committed);
             if (input.effects.length > 0) {
@@ -2092,7 +2093,7 @@ const layerBase: Layer.Layer<
                 input.effects.length,
               );
             }
-            yield* publishStoredEvents(committed, outcomes);
+            yield* publishStoredEvents(committed, result);
           }),
       );
       return committed;
@@ -2209,7 +2210,7 @@ const layerBase: Layer.Layer<
                     : normalized,
               })
               .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
-            const outcomes = yield* applyStoredEvents(storedEvents, { queueHold: input.queueHold });
+            const applied = yield* applyStoredEvents(storedEvents, { queueHold: input.queueHold });
             if (input.backgroundShellRosterClosedFor === input.activeAttemptId)
               yield* taskStops.recordClosedShellRoster(
                 input.backgroundShellRosterClosedFor,
@@ -2241,7 +2242,7 @@ const layerBase: Layer.Layer<
                 { storedEvents, effects },
                 checkoutIntent.value.linkEffects({ storedEvents, effects }),
               );
-            return { committed: true as const, storedEvents, outcomes, cancelledEffectIds };
+            return { committed: true as const, storedEvents, cancelledEffectIds, ...applied };
           }),
           (result) =>
             Effect.gen(function* () {
@@ -2256,7 +2257,7 @@ const layerBase: Layer.Layer<
                   input.effects.length,
                 );
               }
-              yield* publishStoredEvents(result.storedEvents, result.outcomes);
+              yield* publishStoredEvents(result.storedEvents, result);
             }),
         );
       },
@@ -2364,18 +2365,16 @@ const layerBase: Layer.Layer<
                   : normalized,
             })
             .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
-          const outcomes = yield* applyStoredEvents(storedEvents);
+          const applied = yield* applyStoredEvents(storedEvents);
           if (input.backgroundShellRosterClosedFor === input.activeAttemptId)
             yield* taskStops.recordClosedShellRoster(
               input.backgroundShellRosterClosedFor,
               storedEvents,
             );
-          return { committed: true as const, storedEvents, outcomes };
+          return { committed: true as const, storedEvents, ...applied };
         }),
         (result) =>
-          result.committed
-            ? publishStoredEvents(result.storedEvents, result.outcomes)
-            : Effect.void,
+          result.committed ? publishStoredEvents(result.storedEvents, result) : Effect.void,
       );
     });
 
@@ -2400,13 +2399,11 @@ const layerBase: Layer.Layer<
           const storedEvents = yield* eventStore
             .append({ events: normalized })
             .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
-          const outcomes = yield* applyStoredEvents(storedEvents);
-          return { committed: true as const, storedEvents, outcomes };
+          const applied = yield* applyStoredEvents(storedEvents);
+          return { committed: true as const, storedEvents, ...applied };
         }),
         (result) =>
-          result.committed
-            ? publishStoredEvents(result.storedEvents, result.outcomes)
-            : Effect.void,
+          result.committed ? publishStoredEvents(result.storedEvents, result) : Effect.void,
       );
 
     const writeIfProviderThreadUnchangedEffect = Effect.fn(
@@ -3064,7 +3061,7 @@ const layerBase: Layer.Layer<
               new Error(`Command ${input.commandId} produced no orchestration events.`),
             );
           }
-          const outcomes = yield* applyStoredEvents(storedEvents, {
+          const applied = yield* applyStoredEvents(storedEvents, {
             commandType: input.commandType,
           });
           yield* requestCancellations.record(input.commandType, storedEvents);
@@ -3394,7 +3391,13 @@ const layerBase: Layer.Layer<
             input.threadId,
             input.cancelUnsettledEffects,
           );
-          return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
+          return {
+            receipt,
+            storedEvents,
+            committed: true as const,
+            cancelledEffectIds,
+            ...applied,
+          };
         }),
         (result) =>
           Effect.gen(function* () {
@@ -3423,7 +3426,7 @@ const layerBase: Layer.Layer<
               );
             }
             if (result.committed) {
-              yield* publishStoredEvents(result.storedEvents, result.outcomes);
+              yield* publishStoredEvents(result.storedEvents, result);
               yield* captureCommittedProvenance(result.storedEvents.map((stored) => stored.event));
             }
           }),
@@ -3727,7 +3730,7 @@ const layerBase: Layer.Layer<
                   commandId: input.commandId,
                   events,
                 })).filter(isPublicStoredOrchestrationEvent);
-          const outcomes = yield* applyStoredEvents(storedEvents);
+          const applied = yield* applyStoredEvents(storedEvents);
           const receipt = {
             ...reserved,
             resultSequence:
@@ -3740,9 +3743,9 @@ const layerBase: Layer.Layer<
           yield* captureSettlementProof(receipt, storedEvents);
           if (legacy !== undefined)
             yield* LegacyTransaction.record(legacyStorage, legacy.context, receipt, storedEvents);
-          return { receipt, storedEvents, outcomes };
+          return { receipt, storedEvents, ...applied };
         }),
-        (committed) => publishStoredEvents(committed.storedEvents, committed.outcomes),
+        (committed) => publishStoredEvents(committed.storedEvents, committed),
       );
       return result.receipt;
     });
@@ -4148,16 +4151,14 @@ const layerBase: Layer.Layer<
             const storedEvents = (yield* eventStore.append({ events: [selected] })).filter(
               isPublicStoredOrchestrationEvent,
             );
-            const outcomes = yield* applyStoredEvents(storedEvents);
+            const applied = yield* applyStoredEvents(storedEvents);
             yield* taskStops.recordHistoricalTerminal(selected, input.event);
             const key = SupersededTerminalTrace.terminalKey(input.event);
             if (key !== undefined) supersededTerminalTrace.clear(key);
-            return { handled: true, persisted: true, deferred: false, storedEvents, outcomes };
+            return { handled: true, persisted: true, deferred: false, storedEvents, ...applied };
           }),
           (result) =>
-            "readback" in result
-              ? Effect.void
-              : publishStoredEvents(result.storedEvents, result.outcomes),
+            "readback" in result ? Effect.void : publishStoredEvents(result.storedEvents, result),
         );
         // Even a no-write commit traverses the publication lane. Retry the DB
         // admission once after an earlier commit has installed its locator.

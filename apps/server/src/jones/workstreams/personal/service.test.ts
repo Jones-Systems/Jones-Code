@@ -60,6 +60,7 @@ import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkst
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
 import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
 import alwaysShowMigration from "../../persistence/Migrations/195_JonesWorkstreamAlwaysShow.ts";
+import * as SidebarProfileChanges from "../../sidebarProfiles/changes.ts";
 import * as SidebarProfiles from "../../sidebarProfiles/service.ts";
 import { sidebarProfilesRpcHandlers } from "../../sidebarProfiles/ws.ts";
 import * as Personal from "./service.ts";
@@ -1572,6 +1573,17 @@ const profilesDependencies = Layer.mergeAll(
 ).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
 const profilesFixture = SidebarProfiles.layer.pipe(
   Layer.provideMerge(Personal.layer),
+  Layer.provideMerge(SidebarProfileChanges.layer),
+  Layer.provideMerge(profilesDependencies),
+);
+
+// Production constructs the sink before the sidebar profile service.
+const profilesAfterEventSink = SidebarProfiles.layer.pipe(
+  Layer.provideMerge(Personal.layer),
+  Layer.provideMerge(
+    EventSink.layer.pipe(Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer))),
+  ),
+  Layer.provideMerge(SidebarProfileChanges.layer),
   Layer.provideMerge(profilesDependencies),
 );
 
@@ -1636,6 +1648,7 @@ it.effect(
         Stream.tap(() => Deferred.succeed(watching, undefined)),
         Stream.drop(1),
         Stream.runHead,
+        Effect.timeoutOption("1 second"),
         Effect.forkChild,
       );
       yield* Deferred.await(watching);
@@ -1648,7 +1661,10 @@ it.effect(
       });
       const inherited = (yield* profiles.snapshot).memberships.find(({ id }) => id === fork);
       assert.equal(inherited?.profileId, "work");
-      assert.deepInclude(Option.getOrThrow(yield* Fiber.join(published)).memberships, inherited);
+      yield* TestClock.adjust("1 second");
+      const delivered = Option.flatten(yield* Fiber.join(published));
+      assert.isTrue(Option.isSome(delivered), "the committed fork notified the profile subscriber");
+      assert.deepInclude(Option.getOrThrow(delivered).memberships, inherited);
 
       yield* sink.write({
         events: [
@@ -1694,14 +1710,120 @@ it.effect(
       assert.equal(byThread.get(overridden), null);
       assert.isFalse(byThread.has(peer));
       assert.equal((yield* personal.readThread(fork)).assignment.workstreamId, null);
-    }).pipe(
-      Effect.provide(
-        EventSink.layer.pipe(
-          Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer)),
-          Layer.provideMerge(profilesFixture),
-        ),
-      ),
-    ),
+    }).pipe(Effect.provide(profilesAfterEventSink)),
+);
+
+const inheritedFork = (id: ThreadId) => {
+  const birth = threadCreated(id, DateTime.makeUnsafe(now), null);
+  if (birth.type !== "thread.created") throw new Error("Expected a thread birth fixture");
+  return {
+    ...birth,
+    payload: {
+      ...birth.payload,
+      lineage: {
+        relationshipToParent: "fork" as const,
+        parentThreadId: threadId,
+        rootThreadId: threadId,
+      },
+    },
+  };
+};
+
+it.effect("publishes an inherited profile while another transaction owns the SQLite writer", () =>
+  Effect.gen(function* () {
+    const fork = ThreadId.make("profile-fork-with-overlapping-writer");
+    const publishing = yield* Deferred.make<void>();
+    const resumePublish = yield* Deferred.make<void>();
+    const holdingWriter = yield* Deferred.make<void>();
+    const releaseWriter = yield* Deferred.make<void>();
+    const published = yield* Deferred.make<void>();
+    const gatedStore = Layer.effect(
+      EventStore.EventStoreV2,
+      Effect.gen(function* () {
+        const store = yield* EventStore.EventStoreV2;
+        return EventStore.EventStoreV2.of({
+          ...store,
+          publishCommitted: (events) =>
+            (events.some((row) => "event" in row && row.event.threadId === fork)
+              ? Deferred.succeed(publishing, undefined).pipe(
+                  Effect.andThen(Deferred.await(resumePublish)),
+                )
+              : Effect.void
+            ).pipe(Effect.andThen(store.publishCommitted(events))),
+        });
+      }),
+    ).pipe(Layer.provide(EventStore.layer));
+    const connectedSink = EventSink.layer.pipe(
+      Layer.provideMerge(Layer.merge(gatedStore, ProjectionStore.layer)),
+      Layer.provideMerge(profilesFixture),
+    );
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const profiles = yield* SidebarProfiles.SidebarProfiles;
+      const sink = yield* EventSink.EventSinkV2;
+      yield* profiles.put({
+        profiles: [profile("work")],
+        memberships: [threadMember(threadId, "work")],
+      });
+      const first = yield* sink.write({ events: [inheritedFork(fork)] }).pipe(
+        Effect.tap(() => Deferred.succeed(published, undefined)),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(publishing);
+      const next = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`UPDATE jones_sidebar_profiles SET name = 'Concurrent edit' WHERE id = 'work'`;
+            yield* Deferred.succeed(holdingWriter, undefined);
+            yield* Deferred.await(releaseWriter);
+          }),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(holdingWriter);
+
+      const finishedWhileWriterHeld = yield* Deferred.await(published).pipe(
+        Effect.timeoutOption("1 second"),
+        Effect.forkChild,
+      );
+      yield* Deferred.succeed(resumePublish, undefined);
+      yield* TestClock.adjust("1 second");
+      const result = yield* Fiber.join(finishedWhileWriterHeld);
+      // Always release the writer before checking, so a failing implementation can drain.
+      yield* Deferred.succeed(releaseWriter, undefined);
+      yield* Fiber.join(next);
+      yield* Fiber.join(first);
+
+      assert.isTrue(Option.isSome(result), "profile notification did not need the SQLite writer");
+      const snapshot = yield* profiles.snapshot;
+      assert.equal(snapshot.memberships.find(({ id }) => id === fork)?.profileId, "work");
+      assert.equal(snapshot.profiles.find(({ id }) => id === "work")?.name, "Concurrent edit");
+    }).pipe(Effect.provide(connectedSink));
+  }),
+);
+
+it.effect.each([
+  { choice: "assignment to another profile", profileId: "home" },
+  { choice: "clear", profileId: null },
+])("accepts a concurrent first explicit $choice after inheriting", ({ profileId }) =>
+  Effect.gen(function* () {
+    const profiles = yield* SidebarProfiles.SidebarProfiles;
+    const sink = yield* EventSink.EventSinkV2;
+    const fork = ThreadId.make("profile-fork-with-explicit-choice");
+    yield* profiles.put({
+      profiles: [profile("work"), profile("home")],
+      memberships: [threadMember(threadId, "work")],
+    });
+    yield* sink.write({ events: [inheritedFork(fork)] });
+
+    // This client chose before it saw the inherited revision, with an older clock.
+    const explicit = { ...threadMember(fork, profileId), updatedAt: "2026-12-23T11:59:59.000Z" };
+    const result = yield* profiles.put({ profiles: [], memberships: [explicit] });
+    assert.deepEqual(
+      result.snapshot.memberships.find(({ id }) => id === fork),
+      explicit,
+    );
+  }).pipe(Effect.provide(profilesAfterEventSink)),
 );
 
 it.effect("keeps profiles and members in the database for the next server start", () =>

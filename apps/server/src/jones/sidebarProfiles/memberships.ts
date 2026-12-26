@@ -1,4 +1,5 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { INHERITED_THREAD_PROFILE_ORIGIN } from "@t3tools/contracts/jones/sidebarProfiles";
 import type { OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -6,7 +7,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 
 // An explicit source environment names a different database. Its thread IDs cannot be looked up here.
-export function profileInheritanceSource({ event }: OrchestrationV2StoredEvent): ThreadId | null {
+function profileInheritanceSource({ event }: OrchestrationV2StoredEvent): ThreadId | null {
   if (event.type === "thread.created") {
     const { lineage, launchedFrom } = event.payload;
     if (lineage.relationshipToParent === "fork" || lineage.relationshipToParent === "subagent")
@@ -32,7 +33,7 @@ export function makeSidebarProfileMemberships(
     for (const stored of events) {
       const sourceId = profileInheritanceSource(stored);
       if (sourceId === null) continue;
-      if (!(yield* available)) return;
+      if (!(yield* available)) return false;
       const { threadId, occurredAt } = stored.event;
       // This runs after projection in the same write transaction. A Workstream on the source
       // supplies its effective profile. An explicit choice on the target always wins.
@@ -40,7 +41,7 @@ export function makeSidebarProfileMemberships(
         INSERT INTO jones_sidebar_profile_members
           (member_kind, member_id, profile_id, updated_at, rev, origin)
         SELECT 'thread', target.thread_id, member.profile_id, ${DateTime.formatIso(occurredAt)},
-          1, 'thread-inherited'
+          1, ${INHERITED_THREAD_PROFILE_ORIGIN}
         FROM orchestration_v2_projection_threads source
         JOIN orchestration_v2_projection_threads target ON target.thread_id = ${threadId}
         LEFT JOIN jones_personal_workstream_assignments assignment
@@ -63,6 +64,7 @@ export function makeSidebarProfileMemberships(
     }
     if (changed)
       yield* sql`UPDATE jones_sidebar_profile_meta SET value = value + 1 WHERE key = 'sequence'`;
+    return changed;
   });
 
   const profileOf = (kind: "thread" | "workstream", id: string) =>

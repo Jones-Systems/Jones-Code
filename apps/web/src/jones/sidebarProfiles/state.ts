@@ -122,7 +122,21 @@ const profileOrder = (): readonly (string | null)[] => [
   ...readSidebarProfiles().profiles.map((profile) => profile.id),
 ];
 
+let profileSelectionGeneration = 0;
+
+export const readProfileSelectionGeneration = (): number => profileSelectionGeneration;
+
 export function selectSidebarProfile(id: string | null, direction?: SwitchDirection): void {
+  // Re-selecting the same circle still supersedes a pending navigation reveal.
+  profileSelectionGeneration++;
+  applySidebarProfile(id, direction);
+}
+
+export function revealSidebarProfile(id: string | null, expectedGeneration: number): void {
+  if (profileSelectionGeneration === expectedGeneration) applySidebarProfile(id);
+}
+
+function applySidebarProfile(id: string | null, direction?: SwitchDirection): void {
   const from = readActiveSidebarProfile()?.id ?? null;
   appAtomRegistry.set(selectedProfileIdAtom, id);
   if (from === id) return;

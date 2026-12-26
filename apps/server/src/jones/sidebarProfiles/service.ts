@@ -10,6 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as PersonalWorkstreams from "../workstreams/personal/service.ts";
+import { SidebarProfileChanges } from "./changes.ts";
 
 /**
  * Stores sidebar profiles and their members as versioned records. Clients carry profiles and
@@ -25,8 +26,6 @@ export class SidebarProfiles extends Context.Service<
     ) => Effect.Effect<P.PutSidebarProfilesResult, P.SidebarProfilesError>;
     /** The current snapshot, then each later change. */
     readonly changes: Stream.Stream<P.SidebarProfilesSnapshot, P.SidebarProfilesError>;
-    /** Called after a transaction writes inherited memberships. */
-    readonly notifyChanged: () => Effect.Effect<void>;
   }
 >()("t3/jones/sidebarProfiles/service/SidebarProfiles") {}
 
@@ -47,7 +46,7 @@ const make = Effect.gen(function* () {
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
     .getEnvironmentId;
   const workstreams = yield* PersonalWorkstreams.PersonalWorkstreams;
-  const invalidations = yield* PubSub.unbounded<void>();
+  const invalidations = yield* SidebarProfileChanges;
 
   const readSequence = sql<{ value: number }>`
     SELECT value FROM jones_sidebar_profile_meta WHERE key = 'sequence'`.pipe(
@@ -170,9 +169,6 @@ const make = Effect.gen(function* () {
   return SidebarProfiles.of({
     snapshot,
     put,
-    notifyChanged: Effect.fnUntraced(function* () {
-      yield* notifyChanged().pipe(Effect.ignore({ log: true }));
-    }),
     // Subscribe before the first read so a change between the two is not missed.
     changes: Stream.unwrap(
       Effect.map(PubSub.subscribe(invalidations), (subscription) =>

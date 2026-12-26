@@ -36,6 +36,7 @@ import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstr
 import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
 import profileMigration from "../../persistence/Migrations/202_JonesSidebarProfiles.ts";
 import * as SidebarProfiles from "../../sidebarProfiles/service.ts";
+import * as SidebarProfileChanges from "../../sidebarProfiles/changes.ts";
 import * as Personal from "../personal/service.ts";
 import * as AutoRoute from "./WorkstreamAutoRoute.ts";
 import * as Model from "./WorkstreamClassifierModel.ts";
@@ -80,6 +81,7 @@ const makeFixture = () => {
   ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
   const base = SidebarProfiles.layer.pipe(
     Layer.provideMerge(Personal.layer),
+    Layer.provide(SidebarProfileChanges.layer),
     Layer.provideMerge(
       Layer.mergeAll(
         database,

@@ -161,6 +161,8 @@ const SEED = {
 
 /** The whole app on one fake environment that stores profiles. */
 async function openApp(options: {
+  readonly profilesReady?: Promise<void>;
+  readonly workstreamsReady?: Promise<void>;
   readonly server: ReturnType<typeof fakeProfileServer>;
   readonly threads?: readonly FakeThread[];
   readonly supported?: boolean;
@@ -171,16 +173,28 @@ async function openApp(options: {
   selectSidebarProfile(null);
   // A set workspace default, so a send does not wait for the project's own file.
   resources.use(installFakeEnvironment(threads, { settings: { defaultThreadEnvMode: "local" } }));
-  resources.use(answerRpc("sidebarProfiles.subscribe", options.server.subscribe));
+  resources.use(
+    answerRpc("sidebarProfiles.subscribe", () =>
+      Stream.unwrap(
+        Effect.promise(async () => {
+          await options.profilesReady;
+          return options.server.subscribe();
+        }),
+      ),
+    ),
+  );
   resources.use(answerRpc("sidebarProfiles.put", options.server.put));
   resources.use(
     answerRpc("workstreamsPersonal.subscribe", () =>
       Stream.concat(
-        Stream.succeed(
-          fakeWorkstreams(ENVIRONMENT_ID, [
-            { id: "release", name: "Release", threads: ["t-release"] },
-            { id: "garden", name: "Garden", threads: ["t-garden"] },
-          ]),
+        Stream.fromEffect(
+          Effect.promise(async () => {
+            await options.workstreamsReady;
+            return fakeWorkstreams(ENVIRONMENT_ID, [
+              { id: "release", name: "Release", threads: ["t-release"] },
+              { id: "garden", name: "Garden", threads: ["t-garden"] },
+            ]);
+          }),
         ),
         Stream.never,
       ),
@@ -254,6 +268,12 @@ async function send(text: string, delivery: ReturnType<typeof deferFakeSends>) {
   request.acknowledge();
   return (request.payload as { readonly threadId: string }).threadId;
 }
+
+const openThread = (app: Awaited<ReturnType<typeof openApp>>, threadId: string) =>
+  app.router.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: ENVIRONMENT_ID, threadId },
+  });
 
 const workstreamProfile = () => page.getByRole("button", { name: /^Profile for new Workstream/ });
 async function openWorkstreamForm(name: string) {
@@ -374,6 +394,75 @@ describe("sidebar profiles", () => {
     await open("t-home");
     await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
     expect(selected()).toBe("Show All");
+  });
+
+  it("keeps the saved profile until the opened thread's Workstream snapshot arrives", async () => {
+    const { SELECTED_SIDEBAR_PROFILE_KEY } = await import("../sidebarProfiles/state");
+    const ready = Promise.withResolvers<void>();
+    await using app = await openApp({
+      server: fakeProfileServer(ENVIRONMENT_ID, SEED),
+      workstreamsReady: ready.promise,
+    });
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-garden");
+    await expect.element(page.getByText("Answer 0 for t-garden.").first()).toBeVisible();
+    const savedWhileWaiting = localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+
+    ready.resolve();
+    expect(savedWhileWaiting).toBe("work");
+    await showsOnly(["Garden task"], ["Work loose"]);
+    expect(selected()).toBe("Show Home");
+  });
+
+  it("keeps the saved profile until a loose thread's live profile snapshot arrives", async () => {
+    const { readSidebarProfiles, SELECTED_SIDEBAR_PROFILE_KEY, sidebarProfilesController } =
+      await import("../sidebarProfiles/state");
+    const ready = Promise.withResolvers<void>();
+    await using app = await openApp({
+      server: fakeProfileServer(ENVIRONMENT_ID, SEED),
+      profilesReady: ready.promise,
+    });
+    await vi.waitFor(() => expect(readSidebarProfiles().supported).toBe(true));
+    act(() =>
+      sidebarProfilesController.loadCache(
+        fakeProfileServer(ENVIRONMENT_ID, { profiles: PROFILES }).snapshot(),
+      ),
+    );
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-home");
+    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
+    const savedWhileWaiting = localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+
+    ready.resolve();
+    expect(savedWhileWaiting).toBe("work");
+    await showsOnly(["Home loose"], ["Work loose"]);
+    expect(selected()).toBe("Show Home");
+  });
+
+  it("keeps a manual profile choice made while the open thread's environment is filtered out", async () => {
+    await using app = await openApp({
+      server: fakeProfileServer(ENVIRONMENT_ID, SEED),
+    });
+    await updateFakeServerConfig((config) => ({
+      ...config,
+      environment: {
+        ...config.environment,
+        platform: { ...config.environment.platform, machine: "mac-mini" },
+      },
+    }));
+    const mini = page.getByRole("button", { name: "Show Mini threads" });
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Work loose"], ["Home loose"]);
+    await userEvent.click(mini);
+    await showsOnly([], ["Work loose"]);
+    await openThread(app, "t-home");
+    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
+
+    // Re-selecting the same profile is still an explicit choice.
+    await userEvent.click(circle("Work"));
+    await userEvent.click(mini);
+    await showsOnly(["Work loose"], ["Home loose"]);
+    expect(selected()).toBe("Show Work");
   });
 
   it("creates, renames, reorders and deletes profiles from the row of circles", async () => {
