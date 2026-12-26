@@ -95,6 +95,7 @@ import {
 import * as ThreadSelfConfiguration from "../../threadConfiguration/ThreadSelfConfiguration.ts";
 import { ThreadChecklistService } from "../../threadChecklists/ThreadChecklistService.ts";
 import * as WorkstreamFleetPeerTools from "../../workstreams/personal/fleetPeerTools.ts";
+import * as SidebarProfiles from "../../sidebarProfiles/service.ts";
 import * as PersonalWorkstreams from "../../workstreams/personal/service.ts";
 
 /**
@@ -132,6 +133,7 @@ const toolHandlerServices = Layer.mergeAll(
     isLiveClaim: () => false,
     register: () => {},
   }),
+  Layer.mock(SidebarProfiles.SidebarProfiles)({}),
   Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
   Layer.mock(DeviceService)({}),
   Layer.mock(DocumentText)({}),
