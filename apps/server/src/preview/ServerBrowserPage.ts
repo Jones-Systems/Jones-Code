@@ -1571,12 +1571,26 @@ export const evaluate = async (
   return value;
 };
 
-export const waitFor = async (page: Page, input: PreviewAutomationWaitForInput) => {
+export const waitFor = async (
+  page: Page,
+  input: PreviewAutomationWaitForInput,
+  tabReady?: () => boolean,
+  signal?: AbortSignal,
+) => {
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const locator = targetLocator(page, input);
   const { text, urlIncludes } = input;
   const checks: Array<() => Promise<boolean>> = [];
-  if (locator !== null) checks.push(async () => (await locator.count()) > 0);
+  if (locator !== null) {
+    const matches =
+      input.state === "visible" || input.state === "hidden"
+        ? locator.filter({ visible: true })
+        : locator;
+    checks.push(async () => {
+      const count = await matches.count();
+      return input.state === "hidden" ? count === 0 : count > 0;
+    });
+  }
   if (text !== undefined) {
     // A navigation can destroy the context mid-check; that counts as not yet.
     checks.push(() =>
@@ -1587,27 +1601,29 @@ export const waitFor = async (page: Page, input: PreviewAutomationWaitForInput) 
     );
   }
   if (urlIncludes !== undefined) checks.push(async () => page.url().includes(urlIncludes));
-  // `count()` and `evaluate()` take no timeout; a stalled check would hold the tab's control queue.
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () =>
-        reject(
-          new ServerBrowserOperationError({
-            tag: "PreviewAutomationTimeoutError",
-            message: `Waited ${timeoutMs}ms without every condition holding.`,
-          }),
-        ),
-      timeoutMs,
-    );
-  });
+  // `count()` and `evaluate()` take no timeout. Private sign-in must interrupt even a stalled check.
+  const { promise: expired, reject } = Promise.withResolvers<never>();
+  const interrupt = () => reject(new BrowserControlInterrupted());
+  const timer = setTimeout(
+    () =>
+      reject(
+        new ServerBrowserOperationError({
+          tag: "PreviewAutomationTimeoutError",
+          message: `Waited ${timeoutMs}ms without every condition holding.`,
+        }),
+      ),
+    timeoutMs,
+  );
+  signal?.addEventListener("abort", interrupt, { once: true });
   try {
     for (;;) {
+      signal?.throwIfAborted();
       const results = await Promise.race([Promise.all(checks.map((check) => check())), expired]);
-      if (results.every(Boolean)) return;
+      if ((tabReady?.() ?? true) && results.every(Boolean)) return;
       await Promise.race([new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS)), expired]);
     }
   } finally {
+    signal?.removeEventListener("abort", interrupt);
     clearTimeout(timer);
   }
 };

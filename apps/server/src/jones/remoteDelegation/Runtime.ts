@@ -63,8 +63,10 @@ import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/De
 import type { RemoteDelegation } from "../../peer/RemoteDelegation.ts";
 import * as FollowerSupervision from "./FollowerSupervision.ts";
 import { FollowRetrySchedule, makeStopContactGate } from "./retrySchedule.ts";
+import { incompleteLinkedProjects, scanLinkedProjects } from "./shared.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
-const FOLLOW_WAIT_MS = 50_000;
+/** One forwarded call per round: a longer wait would be split into a second, short one. */
+const FOLLOW_WAIT_MS = PeerForwarding.FORWARDED_WAIT_CHUNK_MS;
 /** A wait there ends only with the run, so a queued one is looked at again soon to see it start. */
 const PENDING_WAIT_MS = 15_000;
 /** Scan cadence and minimum age for periodic follow-up recovery. */
@@ -105,6 +107,7 @@ export const make = Effect.gen(function* () {
   const followRetrySchedule = yield* FollowRetrySchedule;
   // Owed Stops to one environment back off together, across tasks and re-activations.
   const stopContact = yield* makeStopContactGate;
+  const stopAttempts = new Map<NodeId, number>();
   const monitor = yield* PeerMonitor.make;
   const durableFollowUps = yield* DurableFollowUp.make;
   const lifecycle = yield* RemoteLifecycle.make(
@@ -155,25 +158,22 @@ export const make = Effect.gen(function* () {
         message: "Pass target.projectId: this thread's project has no repository to match there.",
       });
     }
-    const matches: Array<{ readonly id: ProjectId; readonly title: string }> = [];
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> =
-        yield* forwarding.call(
+    const matches = yield* scanLinkedProjects(
+      (cursor) =>
+        forwarding.call(
           scope,
           ProjectToolkit.tools.t3_project_list,
           environmentId,
-          {
-            cursor,
-            limit: 100,
-          },
+          { cursor, limit: 100 },
           { expectedGeneration },
-        );
-      matches.push(
-        ...listed.projects.filter((project) => project.repositoryIdentity?.canonicalKey === key),
-      );
-      cursor = listed.nextCursor;
-    }
+        ),
+      (project) => (project.repositoryIdentity?.canonicalKey === key ? project : undefined),
+    );
+    if (matches === undefined)
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: incompleteLinkedProjects,
+      });
     if (matches.length === 1) return matches[0]!.id;
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
@@ -554,6 +554,17 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  /** When a task was bound to its run there; absent for a task launched before intents were kept. */
+  const readMatchedAt = Effect.fn("RemoteDelegation.readMatchedAt")(
+    function* (taskId: NodeId) {
+      const intent = (yield* lifecycle.byTask(taskId)) ?? (yield* durableFollowUps.byTask(taskId));
+      if (intent === undefined) return undefined;
+      const receipt = yield* threads.getCommandReceipt(CommandId.make(`${intent.commandId}:bind`));
+      return Option.getOrUndefined(receipt)?.acceptedAt;
+    },
+    Effect.orElseSucceed(() => undefined),
+  );
+
   /**
    * Each completion attempt uses its own command so one failed attempt cannot block its successor.
    * A refusal because cancel, Stop or an earlier report already supplied the result is terminal.
@@ -572,6 +583,7 @@ export const make = Effect.gen(function* () {
     remoteResultRunId?: RunId,
   ) {
     const attempt = yield* random.uuidV4().pipe(Effect.orDie);
+    const matchedAt = yield* readMatchedAt(taskId);
     yield* threads
       .dispatch({
         type: "delegated_task.remote.complete",
@@ -584,6 +596,7 @@ export const make = Effect.gen(function* () {
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
         ...(remoteResultRunId === undefined ? {} : { remoteResultRunId }),
+        ...(matchedAt === undefined ? {} : { matchedAt }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -868,7 +881,10 @@ export const make = Effect.gen(function* () {
       subagentIds: [taskId],
     });
     const task = records.subagents.find((candidate) => candidate.id === taskId);
-    if (task?.remoteChild === undefined) return true;
+    if (task?.remoteChild === undefined) {
+      stopAttempts.delete(taskId);
+      return true;
+    }
     const remote = task.remoteChild;
     const scope = followScope(
       { threadId: parentThreadId, providerInstanceId: records.thread.providerInstanceId },
@@ -887,6 +903,12 @@ export const make = Effect.gen(function* () {
           remote.environmentId,
           stopThere(scope, taskId, remote),
           (outcome) => outcome === "confirmed",
+          () => {
+            const generation = remote.stopCount ?? 0;
+            if (stopAttempts.get(taskId) === generation) return false;
+            stopAttempts.set(taskId, generation);
+            return true;
+          },
         );
         if (stopped === "parked") return true;
         yield* complete(
@@ -897,8 +919,9 @@ export const make = Effect.gen(function* () {
           "stopped",
           remote.stopCount,
         );
-        return yield* settled(parentThreadId, taskId);
+        if (!(yield* settled(parentThreadId, taskId))) return false;
       }
+      stopAttempts.delete(taskId);
       return true;
     }
     if (remote.runId === undefined) return true;

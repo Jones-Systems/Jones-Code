@@ -5,7 +5,8 @@ T3 Code includes a built-in preview browser beside your conversation so you and 
 ## Open and navigate
 
 - Open the right panel in a thread and choose **Browser** (or click a running dev server in the thread's **Servers** list).
-- **Local vs. remote**: On the desktop app, tabs for your local environment run natively. On web, mobile, or remote environments, tabs stream from the host's headless Chromium (~120 MB one-time download; see [Browser host setup](./remote-access.md#browser-host-setup)). On desktop, tabs you open for a remote environment can also load locally over the [preview tunnel](./remote-access.md#browser-on-a-remote-environment).
+- **Local vs. remote**: On the desktop app, tabs for your local environment run natively. On web, mobile, or remote environments, tabs stream from the host's headless Chromium (~120 MB one-time download; see [Browser host setup](./remote-access.md#browser-host-setup)). On desktop, a localhost link in the default profile can open on this computer over the [preview tunnel](./remote-access.md#browser-on-a-remote-environment). Agents on the remote computer cannot see that tab. Use the computer name below the address bar to open a copy on the other computer or in another profile. The original page stays open. Sign-ins are separate on each computer and in each browser.
+- Taking control of an agent’s page keeps its current size. For a resizable page, choose **Fit page to panel** in the computer menu. The option turns off when you release control.
 - **Find on page**: Press `mod+f` inside a desktop browser tab (or use its **⋮** menu if the page intercepts `mod+f`).
 - **Default browser (macOS)**: You can set the desktop app as your [default web browser](./default-browser.md).
 - **From the terminal**: On Linux hosts, pages that commands in a thread's terminal open, like sign-in links, can open as tabs here. On the desktop app this follows **Open links in** ([details](./terminal.md#links-that-open-a-browser)).
@@ -22,9 +23,9 @@ Configure defaults in **Settings → Browser**:
 
 Some sites refuse the small browser that draws streamed tabs. On a Mac, those tabs can use the computer's own Google Chrome instead. It is off by default.
 
-1. Turn on **Settings → Jones Code → Workflows → Browser engine → Use installed Google Chrome for browser tabs** for the environment that draws the tab.
+1. Turn on **Settings → Browser → Browser engine → Use installed Google Chrome for browser tabs** for the environment that draws the tab.
 2. Open a new tab. Tabs that are already open keep the browser they started with.
-3. Point at the tab's title to see its browser and computer, such as "Google Chrome 159".
+3. Select the computer name below the address bar to see the browser and profile.
 
 Chrome runs hidden, with its own profile folders. It never uses your own Chrome's profile, windows, or sign-ins. A browser profile here starts signed out in Chrome, and turning the setting off returns you to the earlier sign-ins. Clearing a profile clears it in both.
 

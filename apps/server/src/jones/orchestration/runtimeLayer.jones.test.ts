@@ -30,6 +30,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SettlementOrigins from "../settlementOrigins/SettlementOrigins.ts";
+import * as GuardStore from "../destructiveGuardHold/store.ts";
 import * as Fiber from "effect/Fiber";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as ConversationReselection from "../runtime/ProviderConversationReselection.ts";
@@ -344,6 +345,29 @@ const selfSettlementFixture = Effect.fnUntraced(function* (prefix: string) {
   });
   return { orchestrator, sink, sessions, threadId, run, provider, providerSession, request };
 });
+
+const insertPendingGuard = (threadId: ThreadId, holdId: string) =>
+  GuardStore.insertHold({
+    threadId,
+    holdId,
+    clientRequestId: undefined,
+    requestDigest: undefined,
+    createdAt: "1970-01-01T00:00:00.000Z",
+    expiresAt: "2999-01-01T00:00:00.000Z",
+    payload: {
+      environmentId: EnvironmentId.make("guard-env"),
+      origin: { channel: "interactive_ui", originLabel: "Test", isVoice: false },
+      items: [
+        {
+          itemId: "workspace",
+          effectDigest: "a".repeat(64),
+          title: "Remove workspace",
+          shortExplanation: "No backup",
+          reversibility: "irreversible",
+        },
+      ],
+    },
+  });
 
 const queuedToolFixture = Effect.fnUntraced(function* (prefix: string) {
   yield* seedProject({
@@ -844,6 +868,19 @@ const makeGoalWatchReplay = Effect.fnUntraced(function* (input: {
       runEffectWorker: false,
       wrapProjectionStore: (store) => ({
         ...store,
+        getThreadRecords: (...args) =>
+          Effect.gen(function* () {
+            if (
+              (yield* CurrentStartedTurnContinuation) !== undefined &&
+              args[1].some((field) => field === "runs")
+            ) {
+              yield* Deferred.succeed(admitting, undefined);
+              yield* Deferred.await(steering);
+              if (end === "refusal")
+                return yield* new ProjectionStore.ProjectionStoreReadError({ threadId: args[0] });
+            }
+            return yield* store.getThreadRecords(...args);
+          }),
         getTurnStartContext: (...args) =>
           Effect.gen(function* () {
             if ((yield* CurrentStartedTurnContinuation) !== undefined) {
@@ -2411,6 +2448,95 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
         0,
       );
     }),
+  );
+
+  it.effect(
+    "checks destructive holds at self-settlement acceptance and automatic commit, leaving owner settlement available",
+    () =>
+      Effect.gen(function* () {
+        const { orchestrator, sink, threadId, run, request } =
+          yield* selfSettlementFixture("guard-intent");
+        const now = yield* DateTime.now;
+        yield* insertPendingGuard(threadId, "before-intent");
+        assert.isTrue(
+          Exit.isFailure(yield* Effect.exit(orchestrator.requestSelfSettlement(request))),
+        );
+        assert.isUndefined(
+          (yield* orchestrator.getThreadProjection(threadId)).thread.selfSettlement,
+        );
+        assert.isTrue(
+          yield* GuardStore.cancelHold(threadId, "before-intent", DateTime.formatIso(now)),
+        );
+        assert.equal(
+          (yield* orchestrator.requestSelfSettlement(request)).commandId,
+          request.commandId,
+        );
+
+        // A guard write between planning and acceptance leaves the thread sequence unchanged.
+        const sql = yield* SqlClient.SqlClient;
+        const commit = sink.commitCommand;
+        const race = vi
+          .spyOn(sink, "commitCommand")
+          .mockImplementation((input) =>
+            input.automaticSettlement && input.threadId === threadId
+              ? insertPendingGuard(threadId, input.commandId).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                  Effect.orDie,
+                  Effect.andThen(commit(input)),
+                )
+              : commit(input),
+          );
+        yield* Effect.addFinalizer(() => Effect.sync(() => race.mockRestore()));
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("guard-intent-completed"),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        // Recovery and the completion reaction serialize on the same thread lock.
+        yield* orchestrator.recoverSelfSettlements;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const thread = yield* store.getThread(threadId);
+        assert.isNull(thread.selfSettlement);
+        assert.isNull(thread.settledOverride);
+        assert.deepEqual(yield* GuardStore.pendingIds(threadId, DateTime.formatIso(now)), [
+          `${request.commandId}:settle`,
+        ]);
+        yield* GuardStore.cancelHold(
+          threadId,
+          `${request.commandId}:settle`,
+          DateTime.formatIso(now),
+        );
+        const commandId = CommandId.make("guard-race-auto");
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              orchestrator.dispatch({
+                type: "thread.auto-settle",
+                commandId,
+                threadId,
+                snapshotAt: thread.updatedAt,
+              }),
+            ),
+          ),
+        );
+        assert.deepEqual(yield* GuardStore.pendingIds(threadId, DateTime.formatIso(now)), [
+          String(commandId),
+        ]);
+        assert.isNull((yield* store.getThread(threadId)).settledOverride);
+        yield* orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("guard-owner"),
+          threadId,
+        });
+        assert.equal((yield* store.getThread(threadId)).settledOverride, "settled");
+      }),
   );
 
   it.effect.each(["absent", "pending", "header-error", "records-error"] as const)(

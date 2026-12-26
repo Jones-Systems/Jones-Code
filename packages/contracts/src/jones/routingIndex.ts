@@ -1,9 +1,13 @@
 import * as Schema from "effect/Schema";
 import { NonNegativeInt, ProjectId, ThreadId } from "../baseSchemas.ts";
-import { OrchestratorMcpThreadStatus } from "../orchestratorMcp.ts";
+import {
+  OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpThreadStatus,
+} from "../orchestratorMcp.ts";
 import { PersonalWorkstreamDescription, PersonalWorkstreamId } from "./workstreamsPersonal.ts";
 
 export const RoutingIndexInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
   query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
   limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 }))),
   includeAll: Schema.optionalKey(Schema.Boolean),
@@ -40,7 +44,10 @@ const RoutingIndexThread = Schema.Struct({
   updatedAt: Schema.String,
   status: OrchestratorMcpThreadStatus,
   lastNonTrivialOwnerExcerpt: Schema.NullOr(Schema.String.check(Schema.isMaxLength(120))),
+  /** `owner_excerpt` also stands for a request an agent passed on, which no excerpt shows. */
   matchReason: RoutingMatchReason,
+  /** Set only on a settled thread, which only a query returns. */
+  settled: Schema.optionalKey(Schema.Boolean),
 });
 export const RoutingIndexResult = Schema.Struct({
   threads: Schema.Array(RoutingIndexThread).check(Schema.isMaxLength(50)),
@@ -53,6 +60,8 @@ export const RoutingIndexResult = Schema.Struct({
       recentTitles: Schema.Array(Schema.String).check(Schema.isMaxLength(5)),
     }),
   ),
+  /** Set when a query also searched settled threads. Servers that never do omit it. */
+  settledSearched: Schema.optionalKey(Schema.Literal(true)),
   totalUnsettled: NonNegativeInt,
   returnedCount: NonNegativeInt,
   truncated: Schema.Boolean,

@@ -1708,6 +1708,33 @@ describe("PiAdapter", () => {
           thread === sameCwd ? sameCwd.nativeThreadRef?.nativeId : undefined,
         );
       }
+
+      // Managed runtimes cannot publish a different native identity during resume.
+      const managed = yield* makeFakePi;
+      const adapter = yield* makeAdapter(managed);
+      const runtimeLifecycle: ProviderAdapter.ProviderRuntimeLifecycle = {
+        reserve: () => Effect.succeed("pi-moved-generation"),
+        admit: () => Effect.void,
+        bind: () => Effect.die("A refused resume must not publish a runtime binding."),
+        abandon: () => Effect.void,
+        invalidate: () => Effect.void,
+      };
+      const managedRuntime = yield* adapter.openSession({
+        threadId: THREAD_ID,
+        providerSessionId: SESSION_ID,
+        modelSelection: modelSelection("default"),
+        runtimePolicy,
+        runtimeLifecycle,
+        initialNativeThreadId: otherCwd.nativeThreadRef.nativeId,
+      });
+      const error = yield* managedRuntime
+        .resumeThread({ providerThread: otherCwd })
+        .pipe(Effect.flip);
+      assert.isTrue(ProviderAdapter.isUnappliedSourceResume(error, otherCwd));
+      assert.isFalse(managed.lastSpawn().args.includes("--session"));
+      assert.isFalse(
+        managed.allRequests().some(({ type }) => type === "switch_session" || type === "prompt"),
+      );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -1724,6 +1751,7 @@ describe("PiAdapter", () => {
       fake.vetoNextSwitch();
       const error = yield* runtime.resumeThread({ providerThread }).pipe(Effect.flip);
       assert.match(String(error.cause), /cancelled the session switch/);
+      assert.isFalse(ProviderAdapter.isUnappliedSourceResume(error, providerThread));
       const replacement = yield* runtime.ensureThread({
         threadId: THREAD_ID,
         modelSelection: modelSelection("default"),

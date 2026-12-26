@@ -7,6 +7,9 @@
   },
   "baseline": "ba148309d809c967c8050bbec9b152bcfac0a32c",
   "paths": {
+    "scripts/jones/boundary/fragments/simulator-apps.json": "jones-owned",
+    "apps/mobile/src/features/devices/device-stream.browser.ts": "accepted-shared",
+    "apps/mobile/src/features/devices/device-stream.browser.test.ts": "jones-tests-in-upstream",
     "apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts": "jones-owned",
     "packages/provider-core/src/server/usageLimits.ts": "accepted-shared",
     "packages/provider-core/src/server/usageLimits.test.ts": "jones-tests-in-upstream",
@@ -142,6 +145,7 @@
     "apps/server/src/scheduling/Scheduler.ts": "hook",
     "apps/server/src/scheduling/Scheduler.test.ts": "jones-tests-in-upstream",
     "docs/user/remote-access.md": "accepted-shared",
+    "docs/user/subagents.md": "accepted-shared",
     "scripts/jones/boundary/fragments/workspace-inspection.json": "jones-owned",
     "scripts/jones/boundary/fragments/history-mirror.json": "jones-owned",
     "scripts/jones/boundary/fragments/worktree-publish.json": "jones-owned",
@@ -155,6 +159,7 @@
     "apps/mobile/src/features/projects/AddProjectScreen.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/features/projects/AddProjectScreen.tsx": "accepted-shared",
     "apps/mobile/src/features/settings/SettingsEnvironmentsRouteScreen.tsx": "hook",
+    "apps/mobile/src/features/agent-awareness/notificationNavigation.ts": "hook",
     "apps/mobile/src/features/settings/components/SettingsDragHandle.tsx": "accepted-shared",
     "apps/mobile/src/features/threads/thread-row-emphasis.ts": "accepted-shared",
     "packages/client-runtime/src/state/connections.ts": "accepted-shared",
@@ -581,13 +586,16 @@
     "apps/mobile/src/jones/queue/QueuedSteerBatchAction.tsx": "jones-owned",
     "apps/mobile/src/jones/remoteDelegation/thread-order.delegateRequests.test.ts": "jones-owned",
     "apps/mobile/src/jones/remoteDelegation/threadList.delegateRequests.test.ts": "jones-owned",
+    "apps/mobile/src/jones/savedDrafts/deletedThreadDrafts.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/SettlementNotificationOverlay.tsx": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/controller.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/kvStore.test.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/kvStore.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/navigation.test.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/navigation.ts": "jones-owned",
+    "apps/mobile/src/jones/settlementNotifications/readThreadAlerts.ts": "jones-owned",
     "apps/mobile/src/jones/settlementNotifications/resolveOrigins.ts": "jones-owned",
+    "apps/mobile/src/jones/signOut/nativePushes.ts": "jones-owned",
     "apps/mobile/src/lib/composerContextClipboard.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/jones/threadConfiguration/modelSelection.test.ts": "jones-owned",
     "apps/mobile/src/jones/threadConfiguration/modelSelection.ts": "jones-owned",
@@ -618,6 +626,7 @@
     "apps/mobile/src/lib/uniwind-dev-refresh.test.ts": "upstream-deleted",
     "apps/mobile/src/lib/uniwind-platform-variants.fixture.cjs": "upstream-deleted",
     "apps/mobile/src/state/composer-attachment-uploads.test.ts": "jones-tests-in-upstream",
+    "apps/mobile/src/state/composer-attachment-uploads.ts": "hook",
     "apps/mobile/src/state/edit-pending-thread-message.test.ts": "jones-tests-in-upstream",
     "apps/mobile/src/state/edit-pending-thread-message.ts": "accepted-shared",
     "apps/mobile/src/state/olderSettledShelf.ts": "accepted-shared",
@@ -646,9 +655,55 @@
     "apps/mobile/vite.config.ts": "accepted-shared",
     "apps/mobile-nitro/vite.config.ts": "hook",
     "apps/mobile-nitro/src/connection/storage.ts": "accepted-shared",
+    "apps/mobile-nitro/src/App.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/features/thread/Composer.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/jones/savedDrafts/deletedThread.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/deletedThreadDrafts.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/sendKeptMessage.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/failedRead.test.ts": "jones-owned",
+    "apps/mobile-nitro/Modules/T3Platform/android/src/main/java/com/margelo/nitro/app/t3platform/HybridT3Platform.kt": "accepted-shared",
+    "apps/mobile-nitro/Modules/T3Platform/ios/HybridT3Platform.swift": "accepted-shared",
+    "apps/mobile-nitro/Modules/T3Platform/src/T3Platform.nitro.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/notifications/pushRegistration.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/thread/git/threadGit.ts": "accepted-shared",
+    "apps/mobile-nitro/src/jones/signOut/signOut.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/state/cloud.ts": "accepted-shared",
+    "apps/mobile/src/features/agent-awareness/remoteRegistration.ts": "accepted-shared",
+    "apps/mobile-nitro/src/jones/shownBranch/gitAction.test.ts": "jones-owned",
+    "apps/mobile/src/features/threads/ThreadGitControls.tsx": "accepted-shared",
+    "apps/web/src/components/diffs/AnnotatableCodeView.tsx": "accepted-shared",
+    "apps/web/src/components/files/fileSaveSessions.ts": "accepted-shared",
+    "apps/web/src/components/files/projectFilesQueryState.ts": "accepted-shared",
+    "apps/web/src/components/settings/AddCodexAccountDialog.tsx": "accepted-shared",
+    "apps/web/src/hooks/useSettings.ts": "accepted-shared",
+    "apps/web/src/jones/workMode/settingsWriteDenied.ts": "jones-owned",
+    "apps/mobile/src/state/use-selected-thread-git-actions.ts": "accepted-shared",
+    "packages/shared/src/jones/providerInstanceOrder.ts": "jones-owned",
+    "packages/shared/src/jones/providerInstanceOrder.test.ts": "jones-owned",
+    "packages/shared/src/jones/repoFreshnessCadence.ts": "jones-owned",
+    "packages/shared/src/jones/repoFreshnessCadence.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/jones/savedDrafts/savedComputers.test.ts": "jones-owned",
+    "apps/mobile-nitro/src/state/newChat.test.ts": "jones-tests-in-upstream",
+    "apps/mobile-nitro/src/state/reviewComments.test.ts": "jones-tests-in-upstream",
+    "apps/mobile-nitro/src/state/threadOutbox.ts": "accepted-shared",
+    "apps/mobile-nitro/src/state/composerAttachments.ts": "accepted-shared",
+    "apps/mobile-nitro/src/state/composerDrafts.ts": "accepted-shared",
+    "apps/mobile-nitro/src/state/newChat.ts": "accepted-shared",
+    "apps/mobile-nitro/src/state/reviewComments.ts": "accepted-shared",
     "apps/mobile-nitro/src/features/settings/ScheduledTasksScreen.tsx": "accepted-shared",
     "apps/mobile-nitro/src/features/settings/scheduledTaskDraft.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/settings/ScheduledTaskPickers.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/state/threadList.ts": "accepted-shared",
+    "apps/mobile/src/features/settings/ScheduledTaskPickerScreens.tsx": "accepted-shared",
+    "apps/mobile/src/state/queries.ts": "accepted-shared",
     "apps/mobile-nitro/src/features/thread/ComposerCommandMenu.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/features/voice/environmentTranscriber.test.ts": "jones-tests-in-upstream",
+    "apps/mobile-nitro/src/features/voice/voiceSession.ts": "accepted-shared",
+    "apps/mobile-nitro/src/state/voice.ts": "accepted-shared",
+    "apps/mobile/src/features/voice-input/VoiceInputProvider.tsx": "accepted-shared",
+    "apps/mobile/src/features/voice-input/voiceDestination.ts": "accepted-shared",
     "apps/server/benchmarks/TransferBudgetReport.integration.ts": "accepted-shared",
     "apps/server/benchmarks/TransferBudgetV2Fixture.integration.ts": "accepted-shared",
     "apps/server/benchmarks/WireTransferBenchmarkReport.integration.ts": "accepted-shared",
@@ -774,6 +829,7 @@
     "apps/server/src/jones/cleanup/DeletionWorktreeRemovalTypes.ts": "jones-owned",
     "apps/server/src/jones/cleanup/DeletionWriterFence.test.ts": "jones-owned",
     "apps/server/src/jones/cleanup/DeletionWriterFence.ts": "jones-owned",
+    "apps/server/src/jones/cleanup/RewindSnapshots.ts": "jones-owned",
     "apps/server/src/jones/cleanup/RuntimeUseAttachment.ts": "jones-owned",
     "apps/server/src/jones/cleanup/RuntimeUseClaim.test.ts": "jones-owned",
     "apps/server/src/jones/cleanup/RuntimeUseClaim.ts": "jones-owned",
@@ -859,6 +915,7 @@
     "apps/server/src/jones/device/simulatorBootQueue.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.test.ts": "jones-owned",
     "apps/server/src/jones/device/unlistedSimulators.ts": "jones-owned",
+    "apps/server/src/jones/device/simulatorSession.raw.mjs": "jones-owned",
     "apps/server/src/jones/device/serveSimIsolation.test.ts": "jones-owned",
     "apps/server/src/jones/device/serveSimIsolation.ts": "jones-owned",
     "apps/server/src/jones/device/xcodeReadiness.test.ts": "jones-owned",
@@ -1424,6 +1481,7 @@
     "apps/server/src/orchestration-v2/CheckpointRollbackService.taskFolder.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/CheckpointRollbackService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/CheckpointRollbackService.ts": "accepted-shared",
+    "apps/server/src/orchestration-v2/CheckpointService.ts": "accepted-shared",
     "apps/server/src/jones/orchestration-sync-8f712c20/ClaudeAutomaticDelivery.integration.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/CommandObservation.ts": "jones-owned",
     "apps/server/src/orchestration-v2/CursorOrchestratorV2.live.test.ts": "upstream-deleted",
@@ -1610,6 +1668,8 @@
     "apps/server/src/project/ProjectService.deletion.test.ts": "jones-tests-in-upstream",
     "apps/server/src/project/ProjectService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/project/ProjectService.ts": "hook",
+    "apps/server/src/project/ProjectCloneTracker.ts": "hook",
+    "apps/server/src/project/ProjectCloneTracker.test.ts": "accepted-shared",
     "apps/server/src/project/ProjectSetupScriptRunner.test.ts": "jones-tests-in-upstream",
     "apps/server/src/project/ProjectSetupScriptRunner.ts": "accepted-shared",
     "apps/server/src/project/worktreeContainer.ts": "hook",
@@ -1678,6 +1738,7 @@
     "apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts": "jones-tests-in-upstream",
     "apps/server/src/scheduledTasks/ScheduledTaskService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/scheduledTasks/ScheduledTaskService.webhook.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/scheduledTasks/webhookDedupe.ts": "accepted-shared",
     "apps/server/src/scheduledTasks/webhookRoute.test.ts": "jones-tests-in-upstream",
     "apps/server/src/server.ts": "hook",
     "apps/server/src/serverActivation.test.ts": "upstream-deleted",
@@ -1783,6 +1844,9 @@
     "apps/web/src/components/CommandPalette.browser.test.tsx": "accepted-shared",
     "apps/web/src/components/CommandPalette.tsx": "hook",
     "apps/web/src/components/CommandPaletteLookups.ts": "accepted-shared",
+    "apps/web/src/components/CommandPaletteThreadItems.tsx": "accepted-shared",
+    "apps/web/src/components/ThreadLinkPicker.tsx": "accepted-shared",
+    "apps/web/src/state/queries.ts": "accepted-shared",
     "apps/web/src/components/ComposerPromptEditorTiptap.tsx": "accepted-shared",
     "apps/web/src/components/GitActionsControl.browser.test.tsx": "upstream-deleted",
     "apps/web/src/components/GitActionsControl.tsx": "accepted-shared",
@@ -1807,6 +1871,7 @@
     "apps/web/src/components/chat/MarkdownThreadLink.tsx": "accepted-shared",
     "apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/ConfirmDialogHost.tsx": "accepted-shared",
+    "apps/web/src/confirmDialog.ts": "accepted-shared",
     "apps/web/src/lib/terminalCloseConfirm.ts": "accepted-shared",
     "apps/web/src/localApi.ts": "accepted-shared",
     "apps/web/src/components/ThreadNotificationCoordinator.badge.browser.test.ts": "jones-tests-in-upstream",
@@ -2124,6 +2189,7 @@
     "apps/web/src/jones/pullRequestReads/PullRequestDetailPanel.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/pullRequestReads/useLiveRefresh.test.ts": "jones-owned",
     "apps/web/src/jones/questionAnswer/ComposerPendingUserInputPanel.permissions.browser.test.tsx": "jones-owned",
+    "apps/web/src/jones/questionAnswer/questionAppFixtures.tsx": "jones-owned",
     "apps/web/src/jones/questionAnswer/QuestionAnswerCard.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/questionAnswer/QuestionAnswerFooter.tsx": "jones-owned",
     "apps/web/src/jones/questionAnswer/QuestionAnswerInteractions.browser.test.tsx": "jones-owned",
@@ -2454,6 +2520,7 @@
     "infra/relay/src/agentActivity/ApnsDeliveries.ts": "accepted-shared",
     "infra/relay/src/agentActivity/ApnsDeliveryQueue.ts": "accepted-shared",
     "infra/relay/src/agentActivity/FcmDeliveries.ts": "accepted-shared",
+    "infra/relay/src/agentActivity/FcmDeliveryQueueConsumer.ts": "accepted-shared",
     "infra/relay/src/agentActivity/apnsDeliveryJobs.ts": "accepted-shared",
     "infra/relay/src/agentActivity/dispatcherDegradation.ts": "jones-owned",
     "infra/relay/src/environments/EnvironmentPublishSignatures.ts": "accepted-shared",
@@ -2571,6 +2638,7 @@
     "packages/client-runtime/src/platform/persistence.ts": "accepted-shared",
     "packages/client-runtime/src/platform/storageDocument.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/platform/storageDocument.ts": "accepted-shared",
+    "packages/client-runtime/src/platform/threadTriageOutboxStore.ts": "accepted-shared",
     "packages/client-runtime/src/rpc/client.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/rpc/client.ts": "hook",
     "packages/client-runtime/src/rpc/session.ts": "accepted-shared",
@@ -2601,6 +2669,10 @@
     "packages/client-runtime/src/state/threadCommands.ts": "hook",
     "packages/client-runtime/src/state/threadExecution.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/state/threadExecution.ts": "accepted-shared",
+    "packages/client-runtime/src/state/threadSearch.test.ts": "accepted-shared",
+    "packages/client-runtime/src/state/threadSearch.ts": "accepted-shared",
+    "packages/client-runtime/src/threadLinkPicker.test.ts": "accepted-shared",
+    "packages/client-runtime/src/threadLinkPicker.ts": "accepted-shared",
     "packages/client-runtime/src/state/threadFamilies.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/state/threadShell.test.ts": "jones-tests-in-upstream",
     "packages/client-runtime/src/state/threadShell.ts": "hook",
@@ -2825,7 +2897,9 @@
     "packages/provider-fx/src/server/driver.ts": "accepted-shared",
     "packages/provider-fx/vite.config.ts": "hook",
     "packages/provider-grok/vite.config.ts": "hook",
+    "packages/provider-kiro/src/server/adapter.ts": "accepted-shared",
     "packages/provider-kiro/src/server/driver.ts": "accepted-shared",
+    "packages/provider-kiro/src/testing.ts": "accepted-shared",
     "packages/provider-kiro/vite.config.ts": "hook",
     "packages/provider-muse/src/server/MuseUsageHome.ts": "accepted-shared",
     "packages/provider-muse/src/server/adapter.ts": "accepted-shared",
@@ -2899,6 +2973,7 @@
     "packages/shared/src/jones/sqliteReaders/lifecycle.ts": "jones-owned",
     "packages/shared/src/jones/sqliteReaders/outsideReader.test.ts": "jones-owned",
     "packages/shared/src/jones/sqliteReaders/outsideReader.ts": "jones-owned",
+    "packages/shared/src/jones/sqliteLostTransaction.test.ts": "jones-owned",
     "packages/shared/src/jones/sqliteWriterAdmission.fixture.ts": "jones-owned",
     "apps/server/src/jones/persistence/ReaderCheckpointPressure.test.ts": "jones-owned",
     "packages/shared/src/jones/sqliteWriterAdmission.test.ts": "jones-owned",
@@ -2954,6 +3029,8 @@
     "packages/source-control-github/src/server/driver.ts": "accepted-shared",
     "packages/source-control-github/src/server/gitHubChangeRequestTemplate.test.ts": "jones-tests-in-upstream",
     "packages/source-control-github/src/server/gitHubConditionalChecks.ts": "accepted-shared",
+    "packages/source-control-tanstack-source/src/server/TanStackSourceIssueTracker.test.ts": "jones-tests-in-upstream",
+    "packages/source-control-tanstack-source/src/server/TanStackSourceIssueTracker.ts": "accepted-shared",
     "packages/source-control-github/src/server/gitHubPullRequestJson.ts": "accepted-shared",
     "packages/source-control-github/vite.config.ts": "hook",
     "packages/source-control-gitlab/src/server/GitLabCli.ts": "accepted-shared",
@@ -3990,6 +4067,7 @@
     "apps/server/src/provider/CodexDeveloperInstructions.ts": "hook",
     "apps/mobile/package.json": "hook",
     "apps/server/src/orchestration-v2/LiveStreamBudget.ts": "hook",
+    "apps/web/src/components/pullRequest/PullRequestCodeTab.tsx": "hook",
     "apps/web/src/components/pullRequest/PullRequestDetailPanel.tsx": "hook",
     "apps/mobile/src/features/threads/PendingApprovalCard.tsx": "hook",
     "apps/mobile/src/features/threads/PendingUserInputCard.tsx": "hook",
@@ -4065,6 +4143,7 @@
     "apps/server-swap-cli/files.cjs": "jones-owned",
     "apps/server-swap-cli/fleet.cjs": "jones-owned",
     "apps/server-swap-cli/fleet.test.cjs": "jones-owned",
+    "apps/server-swap-cli/moves.cjs": "jones-owned",
     "apps/server-swap-cli/native.cjs": "jones-owned",
     "apps/server-swap-cli/native.test.cjs": "jones-owned",
     "apps/server-swap-cli/package.json": "jones-owned",
@@ -4243,7 +4322,10 @@
     "TRADEMARK.md": "upstream-deleted",
     "apps/desktop/src/app/DesktopAppActivation.test.ts": "jones-tests-in-upstream",
     "apps/server/testkit/CapturingCodexAdapter.ts": "jones-tests-in-upstream",
+    "apps/server/src/guest/GuestShareService.ts": "hook",
+    "apps/server/src/peer/handoff/HandoffGit.ts": "hook",
     "apps/server/src/peer/handoff/HandoffImport.ts": "hook",
+    "apps/server/src/peer/handoff/HandoffScratch.ts": "hook",
     "apps/server/src/peer/handoff/ThreadHandoff.test.ts": "jones-tests-in-upstream",
     "apps/server/src/peer/handoff/ThreadHandoff.ts": "hook",
     "apps/server/src/peer/linkThreadHttp.ts": "hook",
@@ -4477,6 +4559,7 @@
     "scripts/jones/boundary/fragments/remove-host-pressure-warnings.json": "jones-owned",
     "apps/server/src/device/sshDevice.raw.cjs": "hook",
     "apps/server/src/sourceControl/ServerSourceControlHost.ts": "hook",
+    "apps/server/src/sourceControl/SourceControlRepositoryService.test.ts": "accepted-shared",
     "apps/server/src/peer/remoteQuestion.ts": "hook",
     "apps/web/src/jones/navigation/sidebarServerCapabilities.ts": "jones-owned",
     "packages/provider-pi/src/server/mcpExtension.ts": "hook",
@@ -4608,6 +4691,10 @@
     "scripts/jones/boundary/fragments/experimental-typecheck.json"
   ],
   "allowedImports": [
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/destructiveGuardHold.ts"
+    },
     {
       "from": "apps/server/src/provider/providerMaintenanceRunner.ts",
       "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
@@ -4753,6 +4840,10 @@
       "to": "apps/mobile/src/features/workstreams/listProjection.ts"
     },
     {
+      "from": "apps/mobile/src/features/agent-awareness/remoteRegistration.ts",
+      "to": "apps/mobile/src/jones/signOut/nativePushes.ts"
+    },
+    {
       "from": "apps/mobile/src/features/home/HomeScreen.tsx",
       "to": "apps/mobile/src/features/workstreams/useWorkstreams.tsx"
     },
@@ -4763,6 +4854,10 @@
     {
       "from": "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
       "to": "apps/mobile/src/features/workstreams/listProjection.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/agent-awareness/notificationNavigation.ts",
+      "to": "apps/mobile/src/jones/settlementNotifications/readThreadAlerts.ts"
     },
     {
       "from": "apps/mobile/src/features/threads/ThreadNavigationSidebar.tsx",
@@ -5649,6 +5744,10 @@
       "to": "apps/web/src/jones/popoutThreads/heldPaneChecks.ts"
     },
     {
+      "from": "apps/mobile/src/state/composer-attachment-uploads.ts",
+      "to": "apps/mobile/src/jones/savedDrafts/deletedThreadDrafts.ts"
+    },
+    {
       "from": "apps/mobile/src/state/use-composer-drafts.ts",
       "to": "apps/mobile/src/jones/i18n/currentMessages.ts"
     },
@@ -5715,6 +5814,34 @@
     {
       "from": "apps/web/src/components/sidebar/useUpdateEverything.ts",
       "to": "apps/web/src/jones/updates/providerRunOutcomes.ts"
+    },
+    {
+      "from": "packages/shared/src/serverSettings.ts",
+      "to": "packages/shared/src/jones/providerInstanceOrder.ts"
+    },
+    {
+      "from": "packages/shared/src/serverSettings.ts",
+      "to": "packages/shared/src/jones/repoFreshnessCadence.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/App.tsx",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/deletedThreadDrafts.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Composer.tsx",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/features/thread/Composer.tsx",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/sendKeptMessage.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/composerAttachments.ts",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/src/state/composerDrafts.ts",
+      "to": "apps/mobile-nitro/src/jones/savedDrafts/draftFiles.ts"
     },
     {
       "from": "apps/web/src/hooks/useSidebarProjectGroups.ts",

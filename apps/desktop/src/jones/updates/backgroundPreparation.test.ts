@@ -132,6 +132,7 @@ function memoryStore(initial?: BackgroundPreparationRecord) {
     writes: [] as BackgroundPreparationRecord[],
     readFails: false,
     writeFails: false,
+    beforeWrite: async () => {},
   };
   const store: BackgroundPreparationStore = {
     read: async () => {
@@ -139,6 +140,7 @@ function memoryStore(initial?: BackgroundPreparationRecord) {
       return state.record ?? { enabled: false, unreclaimed: [] };
     },
     write: async (record) => {
+      await state.beforeWrite();
       if (state.writeFails) throw new Error("Read-only.");
       state.writes.push(record);
       state.record = record;
@@ -563,6 +565,33 @@ describe("JonesBackgroundPreparation", () => {
     expect(h.controller.status).toEqual({ enabled: false, phase: "off" });
   });
 
+  it("keeps every choice and replaced handle whose saves overlap", async () => {
+    const h = harness({ enabled: true, unreclaimed: [] });
+    h.reclaim.result = { status: "referenced" };
+    h.controller.stage(build(1));
+    await h.background.start();
+    h.controller.published = build(2);
+    await h.background.check();
+    await h.background.idle();
+    h.clock.now += SETTLE;
+    const recording = Promise.withResolvers<void>();
+    h.store.beforeWrite = vi.fn(() => recording.promise);
+    await h.background.check();
+    await vi.waitFor(() => expect(h.store.beforeWrite).toHaveBeenCalled());
+    const choices = [false, true, false].map((enabled) => h.background.setEnabled(enabled));
+    recording.resolve();
+    await Promise.all(choices);
+    await h.background.idle();
+    expect(h.store.record).toEqual({ enabled: false, unreclaimed: [handleOf(build(1))] });
+
+    await Promise.all([h.background.setEnabled(true), h.background.discard(handleOf(build(2)))]);
+    expect(h.store.record).toEqual({
+      enabled: true,
+      declinedSource: build(2).source,
+      unreclaimed: [handleOf(build(1))],
+    });
+  });
+
   it("does nothing after close", async () => {
     const h = harness({ enabled: true, unreclaimed: [] });
     await h.background.start();
@@ -650,4 +679,23 @@ it("keeps a stopped target suppressed after check and scheduler recreation, whil
   expect(controller.downloads).toEqual([build(2).version]);
   expect(suppressed).toHaveBeenCalledWith(build(1).source);
   background.close();
+});
+
+it("runs the interrupted-download sweep only after acquiring the idle controller", async () => {
+  const controller = new FakeController();
+  const sweep = vi.fn(async () => 1);
+  const background = new JonesBackgroundPreparation({
+    controller,
+    store: memoryStore({ enabled: false, unreclaimed: [] }).store,
+    reclaim: async () => ({ status: "absent" }),
+    sweepPartialDownloads: sweep,
+  });
+  controller.busy = "download";
+  await background.start();
+  await background.idle();
+  expect(sweep).not.toHaveBeenCalled();
+  controller.busy = null;
+  await background.check();
+  await background.idle();
+  expect(sweep).toHaveBeenCalledOnce();
 });

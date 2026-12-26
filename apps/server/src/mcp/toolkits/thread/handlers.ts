@@ -257,13 +257,16 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
-  t3_thread_search: McpToolAccess.readsHistory((input) =>
+  t3_thread_search: McpToolAccess.readsHistory(({ allProjects, ...input }) =>
     Effect.gen(function* () {
       const { caller } = yield* readCaller();
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const threadSearch = yield* ThreadSearch.ThreadSearch;
       const { matches } = yield* threadSearch
-        .searchThreads({ ...input, projectId: input.projectId ?? caller?.projectId })
+        .searchThreads({
+          ...input,
+          projectId: input.projectId ?? (allProjects ? undefined : caller?.projectId),
+        })
         .pipe(Effect.mapError(unavailable));
       return {
         currentThreadId: scope.thread?.threadId ?? null,
@@ -636,6 +639,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
               ...common,
               action: input.action,
               byOwnAgent,
+              ...(input.ownerSelected === true ? { ownerSelected: true } : {}),
               ...(selfSettlementCaller === undefined ? {} : { selfSettlementCaller }),
             })
             .pipe(Effect.mapError(dispatchFailure));

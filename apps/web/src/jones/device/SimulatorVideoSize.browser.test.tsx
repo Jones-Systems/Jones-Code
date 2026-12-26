@@ -1,10 +1,10 @@
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
 import { ToastProvider } from "~/components/ui/toast";
-import { act, render, stubGlobal } from "../../../test/render";
+import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { SimulatorVideoSize } from "./SimulatorVideoSize";
 
 const access = {
@@ -104,4 +104,45 @@ it("selects neither size for one it does not know, and hides where there is no s
   old.state.readStatus = 404;
   await using view = await open(old);
   await expect.element(view.screen.getByText("Video size")).not.toBeInTheDocument();
+});
+
+it("follows changes from another viewer while Tools stays open and stops reading on close", async () => {
+  using _timers = fakeTimers();
+  const fake = hub(0);
+  {
+    await using view = await open(fake);
+    await view.pressed("Full");
+    fake.state.maxDimension = 1280;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    await view.pressed("Smaller");
+    expect(fake.writes).toEqual([]);
+  }
+  const reads = fake.urls.length;
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(fake.urls).toHaveLength(reads);
+});
+
+it("ignores a delayed refresh that started before a local size change", async () => {
+  using _timers = fakeTimers();
+  const fake = hub(0);
+  const old = Promise.withResolvers<Response>();
+  const fetch = fake.fetch;
+  let reads = 0;
+  fake.fetch = (url, init) =>
+    init.method !== "PATCH" && ++reads === 2 ? old.promise : fetch(url, init);
+  await using view = await open(fake);
+  await view.pressed("Full");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  expect(reads).toBe(2);
+  await view.choose("Smaller");
+  await view.pressed("Smaller");
+  await act(async () => {
+    old.resolve(Response.json({ maxDimension: 0 }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await view.pressed("Smaller");
 });

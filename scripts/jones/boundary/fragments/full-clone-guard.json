@@ -3,6 +3,7 @@
   "feature": "full-clone-guard",
   "jonesOwnedPaths": [
     "apps/server/src/jones/git/fullClone.ts",
+    "apps/server/src/jones/git/privateClone.ts",
     "apps/server/src/jones/git/fullClone.test.ts"
   ],
   "hookPaths": ["apps/server/src/sourceControl/SourceControlRepositoryService.ts"],
@@ -10,7 +11,15 @@
   "allowedImports": [
     {
       "from": "apps/server/src/sourceControl/SourceControlRepositoryService.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/sourceControl/SourceControlRepositoryService.ts",
       "to": "apps/server/src/jones/git/fullClone.ts"
+    },
+    {
+      "from": "apps/server/src/sourceControl/SourceControlRepositoryService.ts",
+      "to": "apps/server/src/jones/git/privateClone.ts"
     }
   ]
 }

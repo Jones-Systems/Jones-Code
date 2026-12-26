@@ -68,6 +68,7 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   AcpProviderCapabilities,
@@ -1387,6 +1388,29 @@ describe("AcpAdapter", () => {
       assert.equal(silent?.failure?.code, "acp_prompt_silent");
       assert.equal(next?.status, "completed");
       assert.lengthOf(harness.natives, 2);
+      // The run only ends when the reader accepts this, after the silent process was retired.
+      yield* ProviderEventOrigin.revalidateProviderEventOrigin(silent!, harness.runtime);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("ends a finished reply whose prompt never settled", () =>
+    Effect.gen(function* () {
+      const harness = yield* makePromptInactivityHarness({
+        unsettledReplyVerifyGrace: "10 seconds",
+        watchPromptOutcome: () => Effect.succeed(() => Effect.succeed("completed" as const)),
+        environment: () => ({ T3_ACP_HANG_PROMPT_FOREVER: "1" }),
+      });
+      yield* harness.startTurn(1);
+      for (const update of [
+        { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } },
+        { sessionUpdate: "usage_update", used: 9000, size: 1_048_576 },
+      ] as const) {
+        yield* harness.emitUpdate({ sessionId: "mock-session-1", update });
+      }
+      yield* TestClock.adjust("10 seconds");
+      const [finished] = yield* harness.terminals(1);
+      assert.equal(finished?.status, "completed");
+      yield* ProviderEventOrigin.revalidateProviderEventOrigin(finished!, harness.runtime);
     }).pipe(Effect.provide(layerTest)),
   );
 

@@ -1018,6 +1018,56 @@ it("confirms all ready checkouts on one machine, including rows beyond the first
   );
 });
 
+it("leaves a checkout a thread needs out of Retire all", async () => {
+  const entries = batchRetirementFixture(3);
+  const [needed, ...ready] = entries;
+  state.reports["env-a"] = {
+    ...state.reports["env-a"]!,
+    entries: [
+      {
+        ...needed!,
+        reason: "Thread is watching a pull request",
+        retirement: {
+          ...needed!.retirement,
+          keptFor: [
+            {
+              threadId: needed!.threadId,
+              title: "Waiting",
+              reason: "thread is watching a pull request",
+            },
+          ],
+        },
+      },
+      ...ready,
+    ],
+  };
+  state.run.mockImplementation(({ input }) =>
+    Promise.resolve({
+      _tag: "Success",
+      value: {
+        ...cleanupReport("env-a", 0),
+        operation: "retire",
+        entries: ready
+          .filter((entry) => entry.threadId === input.retirement.threadId)
+          .map((entry) => ({ ...entry, retirement: { ...entry.retirement, state: "retired" } })),
+      },
+    }),
+  );
+  await using screen = await render(
+    <>
+      {panel()}
+      <ConfirmDialogHost />
+    </>,
+  );
+  const dialog = await openRetireAll(screen);
+  expect(dialog.element().textContent).not.toContain(needed!.path);
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+  await expect.poll(() => state.run.mock.calls.length).toBe(2);
+  expect(state.run.mock.calls.map(([call]) => call.input.retirement.threadId)).toEqual(
+    ready.map((entry) => entry.threadId),
+  );
+});
+
 it("can cancel Retire all without requesting a retirement", async () => {
   batchRetirementFixture(2);
   await using screen = await render(

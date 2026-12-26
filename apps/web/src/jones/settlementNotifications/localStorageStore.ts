@@ -56,10 +56,42 @@ function decodeInbox(value: unknown): SettlementInboxState | null {
   return { version: 1, entries: row.entries, acknowledged: row.acknowledged };
 }
 
+/** Splits a stored event id, `environment:thread:settledAtMs`, into its thread and its time. */
+function readEvent(encodedId: string) {
+  const separator = encodedId.lastIndexOf("%3A");
+  return {
+    thread: encodedId.slice(0, separator),
+    settledAtMs: Number(encodedId.slice(separator + 3)),
+  };
+}
+
+/** Whether a dismissal covers an event: its own, or one for a later settlement of its thread. */
+function dismissalsOf(acknowledged: Iterable<string>) {
+  const through = new Map<string, number>();
+  for (const id of acknowledged) {
+    const { thread, settledAtMs } = readEvent(encodeURIComponent(id));
+    if (settledAtMs > (through.get(thread) ?? -Infinity)) through.set(thread, settledAtMs);
+  }
+  return (encodedId: string) => {
+    const { thread, settledAtMs } = readEvent(encodedId);
+    return settledAtMs <= (through.get(thread) ?? -Infinity);
+  };
+}
+
 export function createLocalStorageSettlementStore(
   getStorage: () => Storage = () => window.localStorage,
   events: Pick<Window, "addEventListener" | "removeEventListener"> = window,
 ): SettlementNotificationStore {
+  let clearedDismissed = false;
+  const lastBaselineByKey = new Map<
+    string,
+    {
+      readonly raw: string;
+      readonly version: unknown;
+      readonly snapshotSequence: unknown;
+      readonly confirmedAtMs: unknown;
+    }
+  >();
   const keys = (storage: Storage) => {
     const result: string[] = [];
     for (let index = 0; index < storage.length; index += 1) {
@@ -98,19 +130,30 @@ export function createLocalStorageSettlementStore(
       }
     }
     for (const [id, entry] of entries) {
+      const record = parse(storage.getItem(ANSWER_PREFIX + encodeURIComponent(id)));
+      if (typeof record !== "object" || record === null) continue;
+      const row = record as Record<string, unknown>;
+      if (row.version === 1 && row.id === id && isAnswer(row.answer))
+        entries.set(id, { ...entry, answer: row.answer });
+    }
+    const isDismissed = dismissalsOf(acknowledged);
+    for (const [id, entry] of entries) {
+      // Dismissing a later settlement deletes its text, which was all that hid this one.
+      // An answer is never hidden that way: it stays until it is dismissed itself.
+      if (
+        !acknowledged.has(id) &&
+        entry.answer === undefined &&
+        isDismissed(encodeURIComponent(id))
+      ) {
+        entries.delete(id);
+        continue;
+      }
       const record = parse(storage.getItem(PROJECT_REMAINING_PREFIX + encodeURIComponent(id)));
       if (typeof record !== "object" || record === null) continue;
       const row = record as Record<string, unknown>;
       if (row.version === 1 && row.id === id && isProjectRemaining(row.projectRemaining)) {
         entries.set(id, { ...entry, projectRemaining: row.projectRemaining });
       }
-    }
-    for (const [id, entry] of entries) {
-      const record = parse(storage.getItem(ANSWER_PREFIX + encodeURIComponent(id)));
-      if (typeof record !== "object" || record === null) continue;
-      const row = record as Record<string, unknown>;
-      if (row.version === 1 && row.id === id && isAnswer(row.answer))
-        entries.set(id, { ...entry, answer: row.answer });
     }
     return JSON.stringify({
       version: 1,
@@ -130,9 +173,36 @@ export function createLocalStorageSettlementStore(
         const key = ACK_PREFIX + encodeURIComponent(id);
         const value = JSON.stringify({ version: 1, id });
         if (storage.getItem(key) !== value) storage.setItem(key, value);
-        storage.removeItem(ANSWER_PREFIX + encodeURIComponent(id));
+        // The entry holds the answer's text too, so dismissing an answer clears both copies.
+        const answerKey = ANSWER_PREFIX + encodeURIComponent(id);
+        if (storage.getItem(answerKey) !== null) {
+          storage.removeItem(ENTRY_PREFIX + encodeURIComponent(id));
+          storage.removeItem(answerKey);
+        }
+      }
+      // Message drafts share this storage, so a dismissed notice keeps only its tombstone. Clear
+      // once per page: an older tab writes these back, and clearing them again would never end.
+      const isDismissed = dismissalsOf(inbox.acknowledged);
+      if (!clearedDismissed) {
+        for (const key of keys(storage)) {
+          const prefix = [ENTRY_PREFIX, PROJECT_REMAINING_PREFIX].find((item) =>
+            key.startsWith(item),
+          );
+          if (prefix === undefined) continue;
+          const id = key.slice(prefix.length);
+          // Dismissing an answer removes its copy above, so a copy still here is unread.
+          if (isDismissed(id) && storage.getItem(ANSWER_PREFIX + id) === null)
+            storage.removeItem(key);
+        }
+        clearedDismissed = true;
       }
       for (const entry of inbox.entries) {
+        // An answer stays until it is dismissed itself, so a later dismissal does not cover it.
+        if (
+          isDismissed(encodeURIComponent(entry.id)) &&
+          (entry.answer === undefined || acknowledged.has(entry.id))
+        )
+          continue;
         // Older tabs replace whole v1 entries without these bullets or the answer; keep additive copies.
         if (entry.projectRemaining?.length) {
           const key = PROJECT_REMAINING_PREFIX + encodeURIComponent(entry.id);
@@ -159,12 +229,27 @@ export function createLocalStorageSettlementStore(
     saveBaseline(environmentId, json) {
       const storage = getStorage();
       const key = BASELINE_PREFIX + encodeURIComponent(environmentId);
-      const previous = parse(storage.getItem(key)) as {
-        version?: unknown;
-        snapshotSequence?: unknown;
-        confirmedAtMs?: unknown;
-      } | null;
-      const next = parse(json) as { snapshotSequence?: unknown; confirmedAtMs?: unknown } | null;
+      const previousRaw = storage.getItem(key);
+      if (previousRaw === json) return;
+      const cachedPrevious = lastBaselineByKey.get(key);
+      const previous =
+        previousRaw === null
+          ? null
+          : cachedPrevious?.raw === previousRaw
+            ? cachedPrevious
+            : (parse(previousRaw) as {
+                version?: unknown;
+                snapshotSequence?: unknown;
+                confirmedAtMs?: unknown;
+              } | null);
+      const next =
+        previous?.version === 1 && typeof previous.snapshotSequence === "number"
+          ? (parse(json) as {
+              version?: unknown;
+              snapshotSequence?: unknown;
+              confirmedAtMs?: unknown;
+            } | null)
+          : null;
       if (
         previous?.version === 1 &&
         typeof previous.snapshotSequence === "number" &&
@@ -176,9 +261,21 @@ export function createLocalStorageSettlementStore(
       )
         return;
       storage.setItem(key, json);
+      if (next !== null) {
+        lastBaselineByKey.set(key, {
+          raw: json,
+          version: next.version,
+          snapshotSequence: next.snapshotSequence,
+          confirmedAtMs: next.confirmedAtMs,
+        });
+      } else {
+        lastBaselineByKey.delete(key);
+      }
     },
     removeBaseline(environmentId) {
-      getStorage().removeItem(BASELINE_PREFIX + encodeURIComponent(environmentId));
+      const key = BASELINE_PREFIX + encodeURIComponent(environmentId);
+      lastBaselineByKey.delete(key);
+      getStorage().removeItem(key);
     },
     listBaselineEnvironmentIds() {
       return keys(getStorage())

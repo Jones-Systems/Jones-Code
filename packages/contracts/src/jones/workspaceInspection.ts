@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "../baseSchemas.ts";
+import { OrchestratorMcpEnvironmentTarget } from "../orchestratorMcp.ts";
 
 export const WORKSPACE_INSPECTION_VERSION = "jones.workspace-inspection/v1" as const;
 export const WORKSPACE_FETCH_VERSION = "jones.workspace-fetch/v1" as const;
@@ -58,7 +59,8 @@ export class SourceReadGrantError extends Schema.TaggedError<SourceReadGrantErro
   }
 }
 
-const threadInput = { threadId: ThreadId, environmentId: Schema.optionalKey(EnvironmentId) };
+// Forwarding matches this exact schema, so a lookalike would run on this environment instead.
+const threadInput = { threadId: ThreadId, environmentId: OrchestratorMcpEnvironmentTarget };
 const checkoutInput = { ...threadInput, checkoutId };
 
 const OmissionReason = Schema.Literals([

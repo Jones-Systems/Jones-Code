@@ -69,6 +69,7 @@ const EMPTY_THREAD_SEARCH_ATOM = Atom.make<ThreadSearchResultsState>({
   matches: EMPTY_THREAD_SEARCH_MATCHES,
   isLoading: false,
   failed: false,
+  incomplete: false,
   rows: [],
 }).pipe(Atom.withLabel("web:thread-search:empty"));
 
@@ -127,6 +128,8 @@ export function useThreadSearch(
   readonly isSettled: boolean;
   /** No environment could run the search for the current query, so an empty result is not "no matches". */
   readonly failed: boolean;
+  /** Some environments could not run the search beside others that did, so matches there are missing. */
+  readonly incomplete: boolean;
 } {
   // A pasted wall of text searches by its start rather than failing the request.
   const normalizedQuery = normalizeThreadSearchQuery(query);
@@ -156,6 +159,7 @@ export function useThreadSearch(
     searchKey === null ? EMPTY_THREAD_SEARCH_ATOM : threadSearch.results(searchKey),
   );
   const failed = settledQuery !== null && !result.isLoading && result.failed;
+  const incomplete = settledQuery !== null && !result.isLoading && result.incomplete;
   // What fast environments returned shows without waiting for a slow one;
   // callers keep shown rows in place with `nextShownOrder`.
   const ready =
@@ -226,6 +230,7 @@ export function useThreadSearch(
     isPending,
     isSettled,
     failed,
+    incomplete,
   };
 }
 

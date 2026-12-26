@@ -24,6 +24,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 
+import { toServerClock } from "../../clock.ts";
 import { PrimaryConnectionTarget, type PreparedConnection } from "../../connection/model.ts";
 import * as RpcSession from "../../rpc/session.ts";
 
@@ -742,4 +743,33 @@ it.effect.each([
       expect(span.attributes.get("connection.environment.id")).toBe(PREPARED.environmentId);
       expect(Array.from(span.attributes.values())).not.toContain(PREPARED.socketUrl);
     }).pipe(Effect.scoped),
+);
+
+it.effect("a probe reads the host's clock again", () =>
+  Effect.gen(function* () {
+    const { factory, sockets } = yield* makeFactory();
+    const session = yield* factory.connect(PREPARED);
+    const readyFiber = yield* Effect.forkChild(session.ready);
+    const socket = yield* awaitSocket(sockets);
+    socket.open();
+    yield* completeInitialConfig(socket, {
+      ...ENCODED_SERVER_CONFIG,
+      serverTime: "1970-01-01T00:10:00.000Z",
+    });
+    yield* Fiber.join(readyFiber);
+    expect(toServerClock(PREPARED.environmentId, 0)).toBe(600_000);
+
+    // The host's clock is corrected while the connection stays open.
+    const probeFiber = yield* Effect.forkChild(session.probe);
+    const probeRequest = yield* awaitRequest(socket, 1);
+    socket.serverMessage(
+      encodeJson({
+        _tag: "Exit",
+        requestId: probeRequest.id,
+        exit: { _tag: "Success", value: { serverTime: "1970-01-01T00:00:00.000Z" } },
+      }),
+    );
+    yield* Fiber.join(probeFiber);
+    expect(toServerClock(PREPARED.environmentId, 0)).toBe(0);
+  }).pipe(Effect.scoped),
 );

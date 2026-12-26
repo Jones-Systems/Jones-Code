@@ -1,4 +1,6 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { getMessages, msg } from "gt-react";
+import { toastManager } from "../../components/ui/toast";
+import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 
@@ -7,7 +9,7 @@ import {
   isHiddenFromPanel,
 } from "../../components/preview/agentOpenedPreviews";
 import {
-  previewStateAtom,
+  reconcilePreviewServerSessions,
   readThreadPreviewState,
   setActivePreviewTab,
   type ThreadPreviewState,
@@ -15,8 +17,7 @@ import {
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readEnvironmentSupportsServerBrowser } from "../../state/entities";
-
-const LIST_WAIT_MS = 2_000;
+import { previewEnvironment } from "../../state/preview";
 
 const newest = (sessions: ReadonlyArray<PreviewSessionSnapshot>) =>
   sessions.toSorted((left, right) => left.updatedAt.localeCompare(right.updatedAt)).at(-1) ?? null;
@@ -43,45 +44,52 @@ function backgroundAgentTabId(
   return newest(hidden)?.tabId ?? null;
 }
 
-/** Calls back once the thread's first list of tabs is in, or after a short wait without it. */
-function whenTabsListed(threadRef: ScopedThreadRef, action: () => void): void {
-  const listed = () => readThreadPreviewState(threadRef).listLoaded;
-  if (!readEnvironmentSupportsServerBrowser(threadRef.environmentId) || listed()) return action();
-  const finish = () => {
-    clearTimeout(timer);
-    unsubscribe();
-    action();
-  };
-  const unsubscribe = appAtomRegistry.subscribe(
-    previewStateAtom(scopedThreadKey(threadRef)),
-    (state) => {
-      if (state.listLoaded) finish();
-    },
-  );
-  const timer = setTimeout(finish, LIST_WAIT_MS);
-}
-
 /**
  * Answers a press on Browser: shows the tab an agent works in behind the scenes, page and all,
  * and only opens a blank one when there is none. A second press then opens a blank tab.
  */
-export function showBackgroundAgentTabOr(threadRef: ScopedThreadRef, openBlank: () => void): void {
-  whenTabsListed(threadRef, () => {
-    const { surfaces } = selectThreadRightPanelState(
-      useRightPanelStore.getState().byThreadKey,
-      threadRef,
-    );
-    const tabId = backgroundAgentTabId(
-      readThreadPreviewState(threadRef),
-      new Set(
-        surfaces.flatMap((surface) =>
-          surface.kind === "preview" && surface.resourceId ? [surface.resourceId] : [],
-        ),
+export async function showBackgroundAgentTabOr(
+  threadRef: ScopedThreadRef,
+  openBlank: () => void,
+): Promise<void> {
+  let unavailable = false;
+  if (readEnvironmentSupportsServerBrowser(threadRef.environmentId)) {
+    // A mounted list can predate the agent's tab. Reconcile by epoch and revision, just as live sync does.
+    const list = previewEnvironment.list({
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId },
+    });
+    // A waiting initial request may have started before the agent opened the page.
+    // Invalidate it as well. The normal query helper otherwise joins the in-flight request.
+    appAtomRegistry.refresh(list);
+    const result = await executeAtomQuery(appAtomRegistry, list, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (result._tag === "Success") reconcilePreviewServerSessions(threadRef, result.value);
+    else unavailable = true;
+  }
+  const { surfaces } = selectThreadRightPanelState(
+    useRightPanelStore.getState().byThreadKey,
+    threadRef,
+  );
+  const tabId = backgroundAgentTabId(
+    readThreadPreviewState(threadRef),
+    new Set(
+      surfaces.flatMap((surface) =>
+        surface.kind === "preview" && surface.resourceId ? [surface.resourceId] : [],
       ),
-    );
-    if (tabId === null) return openBlank();
-    useRightPanelStore.getState().openBrowser(threadRef, tabId);
-    setActivePreviewTab(threadRef, tabId);
-    dockFloatingPreviewInPanel(threadRef);
-  });
+    ),
+  );
+  if (tabId === null && unavailable) {
+    const m = await getMessages();
+    toastManager.add({
+      type: "error",
+      title: m(msg("Could not check the browser tabs. Try again.")),
+    });
+    return;
+  }
+  if (tabId === null) return openBlank();
+  useRightPanelStore.getState().openBrowser(threadRef, tabId);
+  setActivePreviewTab(threadRef, tabId);
+  dockFloatingPreviewInPanel(threadRef);
 }

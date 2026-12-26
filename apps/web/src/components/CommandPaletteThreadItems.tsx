@@ -334,5 +334,6 @@ export function useCommandPaletteThreadItems(input: {
     now,
     isSearchPending: messageSearch.isPending,
     isSearchFailed: messageSearch.failed,
+    isSearchIncomplete: messageSearch.incomplete,
   };
 }

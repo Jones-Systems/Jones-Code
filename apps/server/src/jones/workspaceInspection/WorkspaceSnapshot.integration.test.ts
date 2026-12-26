@@ -36,6 +36,7 @@ import * as Settings from "../../serverSettings.ts";
 import { runMigrations as runJonesMigrations } from "../persistence/JonesMigrations.ts";
 import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
 import { makeBoundedGit } from "./git.ts";
+import { diff, read } from "./inspect.ts";
 import { applySnapshot } from "./snapshotApply.ts";
 import { bundleDigest, exportSnapshot } from "./snapshotExport.ts";
 import { decodeSnapshot, routeLayer } from "./snapshotHttp.ts";
@@ -54,10 +55,11 @@ const token = "synthetic-test-bearer";
 const date = "2026-01-01T00:00:00.000Z";
 const renewedLinkEnd = DateTime.makeUnsafe("2026-02-20T00:00:00.000Z");
 
-const git = (cwd: string, ...args: string[]) =>
+const runGit = (cwd: string, args: ReadonlyArray<string>, input?: string) =>
   NodeChildProcess.execFileSync("git", ["-C", cwd, ...args], {
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    input,
     env: {
       PATH: process.env.PATH,
       GIT_CONFIG_NOSYSTEM: "1",
@@ -68,6 +70,8 @@ const git = (cwd: string, ...args: string[]) =>
       GIT_COMMITTER_EMAIL: "fixture@example.invalid",
     },
   }).trim();
+
+const git = (cwd: string, ...args: string[]) => runGit(cwd, args);
 
 const scratchDirectory = Effect.acquireRelease(
   Effect.sync(() =>
@@ -160,6 +164,72 @@ const baseLayer = Layer.mergeAll(
 const layer = Inspection.layer.pipe(
   Layer.provideMerge(baseLayer),
   Layer.provideMerge(NodeServices.layer),
+);
+
+const readCheckout = (root: string) => ({
+  root,
+  head: git(root, "rev-parse", "HEAD"),
+  branch: git(root, "branch", "--show-current"),
+  detached: false,
+  checkoutId: "file-view-fixture",
+  threadIds: [threadId],
+});
+
+it.effect("lists top-level file names in a checkout with a large index", () =>
+  Effect.gen(function* () {
+    const root = yield* scratchDirectory;
+    git(root, "init", "--initial-branch=main");
+    NodeFS.writeFileSync(NodePath.join(root, "zz-last.txt"), "last\n");
+    git(root, "add", "zz-last.txt");
+    git(root, "commit", "-m", "base");
+    const blob = git(root, "rev-parse", "HEAD:zz-last.txt");
+    runGit(
+      root,
+      ["update-index", "--index-info"],
+      Array.from({ length: 20_001 }, (_, i) => `100644 ${blob}\taa/${i}.txt\n`).join(""),
+    );
+    NodeFS.mkdirSync(NodePath.join(root, "aa"));
+    const checkout = readCheckout(root);
+    const result = yield* Effect.promise(() =>
+      read(gitForTest(), checkout, { threadId, checkoutId: checkout.checkoutId, path: "" }, []),
+    );
+    expect(result).toMatchObject({
+      kind: "directory",
+      entries: [
+        { name: "aa", kind: "directory" },
+        { name: "zz-last.txt", kind: "file" },
+      ],
+      nextOffset: null,
+    });
+  }),
+);
+
+it.effect("shows only branch changes when comparing to its configured upstream", () =>
+  Effect.gen(function* () {
+    const root = yield* scratchDirectory;
+    git(root, "init", "--initial-branch=main");
+    git(root, "commit", "--allow-empty", "-m", "base");
+    git(root, "checkout", "-b", "topic");
+    git(root, "branch", "--set-upstream-to=main");
+    NodeFS.writeFileSync(NodePath.join(root, "topic.txt"), "topic\n");
+    git(root, "add", "topic.txt");
+    git(root, "commit", "-m", "topic work");
+    git(root, "checkout", "main");
+    NodeFS.writeFileSync(NodePath.join(root, "base-only.txt"), "upstream\n");
+    git(root, "add", "base-only.txt");
+    git(root, "commit", "-m", "upstream work");
+    const base = git(root, "rev-parse", "HEAD");
+    git(root, "checkout", "topic");
+    const checkout = readCheckout(root);
+    const input = { threadId, checkoutId: checkout.checkoutId, mode: "committed" } as const;
+    const implicit = yield* Effect.promise(() => diff(gitForTest(), checkout, input, []));
+    expect(implicit.base).toBe(base);
+    expect(implicit.patches.map((patch) => patch.path)).toEqual(["topic.txt"]);
+    const explicit = yield* Effect.promise(() =>
+      diff(gitForTest(), checkout, { ...input, base }, []),
+    );
+    expect(explicit.patches.map((patch) => patch.path)).toEqual(["base-only.txt", "topic.txt"]);
+  }),
 );
 
 it.effect(

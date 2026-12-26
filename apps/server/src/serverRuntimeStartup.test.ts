@@ -2,6 +2,7 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { ProjectId, CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerLifecycleStreamEvent } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -70,6 +71,7 @@ it.effect.each([
   "existing-root",
   "subagent-only",
   "count-failure",
+  "refused-question",
 ] as const)("keeps bootstrap launch failures separate from project failures: %s", (scenario) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -173,7 +175,15 @@ it.effect.each([
           recoverSelfSettlements: Effect.void,
           recoverUsageLimitObligations: Effect.void,
           recoverDelegatedTasks: Effect.void,
-          recoverRemoteTaskQuestions: Effect.void,
+          recoverRemoteTaskQuestions:
+            scenario === "refused-question"
+              ? Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "synthetic refused question notice",
+                  }),
+                )
+              : Effect.void,
           recoverPlannedUpdateQueues: Effect.void,
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),

@@ -246,6 +246,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { pendingGuardHolds } from "../jones/destructiveGuardHold/threadState.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1797,6 +1798,7 @@ function threadListRowsWithinBudget(
 }
 
 const make = Effect.gen(function* () {
+  const guardState = yield* pendingGuardHolds;
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
   const digest = yield* Digest.Digest;
   const dependencySql = yield* Effect.serviceOption(SqlClient.SqlClient);
@@ -5140,20 +5142,31 @@ const make = Effect.gen(function* () {
         }
       }
       const currentThreadId = parent?.thread.id ?? null;
+      const waitingOnByThread =
+        resultDependencies === undefined
+          ? undefined
+          : Map.groupBy(
+              yield* resultDependencies
+                .dependenciesForThreads(
+                  page.map((shell) => shell.id),
+                  { activeOnly: true },
+                )
+                .pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable)),
+              (dependency) => dependency.waiterThreadId,
+            );
       const rows = yield* Effect.forEach(
         page,
         (shell) =>
           Effect.gen(function* () {
             const item = {
               ...listItemFromShell(scope, shell, nowMs),
-              ...(resultDependencies === undefined
+              ...(waitingOnByThread === undefined
                 ? {}
                 : {
-                    waitingOn: (yield* resultDependencies
-                      .dependencies(shell.id)
-                      .pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable)))
-                      .filter((item) => ["sending", "awaiting", "resolved"].includes(item.state))
-                      .slice(0, THREAD_LIST_ROSTER_LIMIT),
+                    waitingOn: (waitingOnByThread.get(shell.id) ?? []).slice(
+                      0,
+                      THREAD_LIST_ROSTER_LIMIT,
+                    ),
                   }),
             };
             if (
@@ -5161,10 +5174,12 @@ const make = Effect.gen(function* () {
               threadManagement.observeThreadActivity === undefined
             )
               return item;
-            const activityObservation = yield* threadManagement.observeThreadActivity(shell.id);
+            const activityObservation = yield* threadManagement.observeThreadActivity(shell.id, {
+              preloadedShell: shell,
+            });
             return { ...item, activityObservation };
           }),
-        { concurrency: 1 },
+        { concurrency: 4 },
       );
       const kept = threadListRowsWithinBudget({ projectId, currentThreadId, total }, rows);
       // A page cut short for size resumes at the first thread left out.
@@ -5283,15 +5298,18 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
-      const thread = threadDetail(
-        scope,
-        target,
-        runCount,
-        timeline.totalItems,
-        shell,
-        yield* Clock.currentTimeMillis,
-        firstPage,
-      );
+      const thread = {
+        ...threadDetail(
+          scope,
+          target,
+          runCount,
+          timeline.totalItems,
+          shell,
+          yield* Clock.currentTimeMillis,
+          firstPage,
+        ),
+        ...(yield* guardState(shell.id).pipe(Effect.mapError(unavailable))),
+      };
       const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
       const recentRuns =
         effectiveRunLimit === 0

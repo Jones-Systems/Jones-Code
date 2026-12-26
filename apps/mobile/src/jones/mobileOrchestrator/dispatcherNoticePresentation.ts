@@ -43,7 +43,9 @@ export function latestDispatcherRecoveries(records: readonly DispatcherRecovery[
   const latest = new Map<string, DispatcherRecovery>();
   // A durable tombstone for an earlier attempt stays in storage. The retry is appended.
   for (const record of records) {
-    latest.set(dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record)), record);
+    const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
+    // A failed attempt the owner sent again keeps its own receipt.
+    latest.set(record.sentAgain ? JSON.stringify([key, record.messageId]) : key, record);
   }
   return [...latest.values()];
 }

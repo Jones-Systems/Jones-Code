@@ -838,6 +838,62 @@ describe("voice routing and registry bridge", () => {
         expect(fetcher).toHaveBeenCalledTimes(1);
       }),
   );
+  it("composes local personal memberships via scoped resolvePage after fetching the snapshot", async () =>
+    withFixture(async (tokenFile) => {
+      const keyA = '["host","environment","thread-a"]';
+      const keyB = '["host","environment","thread-b"]';
+      const missingKey = '["host","environment","deleted-thread"]';
+      const membershipA = {
+        workstream_ref: "native:ws-a" as const,
+        workstream_id: "ws-a",
+        name: "Workstream A",
+        environment_id: "environment",
+        thread_id: "thread-a",
+        revision: 3,
+      };
+      const order: string[] = [];
+      const fetcher = vi.fn<typeof fetch>(async (url) => {
+        order.push("broker");
+        expect(String(url)).toContain("/v1/registry/snapshot?");
+        return Response.json({
+          schema: "voice.registry-read/v1",
+          snapshot_revision: 2,
+          next_cursor: null,
+          partial: false,
+          unavailable: [],
+          threads: [keyA, keyB, missingKey].map((thread_key) => ({
+            thread_key,
+            registration: null,
+            summary: null,
+            activity: null,
+            freshness: {},
+            associations: [],
+          })),
+        });
+      });
+      const resolvePage = vi.fn(async (_p, threads, limit) => {
+        order.push("local");
+        expect(threads).toHaveLength(3);
+        expect(limit).toBe(25);
+        return {
+          identities: new Map([
+            [keyA, { source_instance_id: "environment", native_thread_id: "thread-a" }],
+            [keyB, { source_instance_id: "environment", native_thread_id: "thread-b" }],
+          ]),
+          memberships: [membershipA],
+        };
+      });
+      const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher, { resolvePage });
+      const result = await bridge.registrySnapshot(principal, undefined, 25);
+      expect(order).toEqual(["broker", "local"]);
+      expect(result.partial).toBe(true);
+      expect(result.unavailable).toEqual(["personal_memberships"]);
+      expect(result.threads.map((thread) => thread.personal_memberships)).toEqual([
+        [membershipA],
+        [],
+        [],
+      ]);
+    }));
   it("forwards one CAS/idempotent metadata correction without draft or delivery requests", async () =>
     withFixture(async (tokenFile) => {
       const payload = {
@@ -1514,6 +1570,29 @@ describe("voice command queue receipt enrichment", () => {
       expect(
         result.entries.slice(50).every((entry) => entry.queue_delivery_links?.reason === "limit"),
       ).toBe(true);
+    }));
+  it("reads and verifies the reviewer token file once across recent and receipt lookups", async () =>
+    withFixture(async (tokenFile) => {
+      const open = vi.spyOn(NodeFSP, "open");
+      open.mockClear();
+      try {
+        const fetcher = vi.fn<typeof fetch>(async (url) =>
+          String(url).includes("/recent?")
+            ? Response.json(
+                recent(Array.from({ length: 5 }, (_, i) => recentEntry(`command-${i}`))),
+              )
+            : Response.json(command(String(url).split("/").at(-1))),
+        );
+        const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+        expect(fetcher).toHaveBeenCalledTimes(6);
+        expect(open).toHaveBeenCalledTimes(1);
+        expect(result.entries).toHaveLength(5);
+        expect(
+          result.entries.every((entry) => entry.queue_delivery_links?.status === "ready"),
+        ).toBe(true);
+      } finally {
+        open.mockRestore();
+      }
     }));
   it("gives receipt lookups their own budget after a slow recent read", async () =>
     withFixture(async (tokenFile) => {

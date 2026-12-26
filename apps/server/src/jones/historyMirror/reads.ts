@@ -175,27 +175,21 @@ export function searchFromReplica(
   context: MirrorContext,
   input: HistoryMirrorSearchQuery,
 ) {
-  const limit = input.limit ?? 10;
-  const seen = new Set<string>();
-  const matches = [];
-  for (const row of replica.search({
-    query: input.query,
-    excluded: context.excluded,
-    projectId: input.projectId,
-    limit,
-  })) {
-    if (seen.has(row.thread_id)) continue;
-    seen.add(row.thread_id);
-    matches.push({
+  const matches = replica
+    .search({
+      query: input.query,
+      excluded: context.excluded,
+      projectId: input.projectId,
+      limit: input.limit ?? 10,
+    })
+    .map((row) => ({
       threadId: ThreadId.make(row.thread_id),
       projectId: ProjectId.make(row.project_id),
       title: row.title,
       source: row.kind === "title" ? ("title" as const) : (row.kind as "user" | "assistant"),
       snippet: row.snippet.slice(0, 240),
       messageCreatedAt: row.message_created_at,
-    });
-    if (matches.length >= limit) break;
-  }
+    }));
   return { currentThreadId: null, matches, historyProvenance: provenance(context) };
 }
 

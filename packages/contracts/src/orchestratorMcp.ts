@@ -1,5 +1,6 @@
 import { AccountRoutingEpoch, AccountRoutingProvenance } from "./jones/accountRouting.ts";
 import { DISPATCHER_SLOT_VERSION, DispatcherDestinationUnreachable } from "./jones/dispatcher.ts";
+import { DestructiveGuardHoldId } from "./jones/destructiveGuardHold.ts";
 import { CheckoutOwedReason } from "./jones/checkoutOwed.ts";
 import { HistoryProvenance, HistorySource } from "./jones/historyMirror.ts";
 import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
@@ -438,6 +439,8 @@ export const OrchestratorMcpDelegateTaskLookupResult = Schema.Struct({
   receiverThreadId: Schema.NullOr(ThreadId),
   receiverRunId: Schema.NullOr(RunId),
   stopDuty: Schema.Literals(["owed", "none", "unknown"]),
+  /** False while no launch is saved for this request. A launch is always saved before it is sent. */
+  launchSaved: Schema.optional(Schema.Boolean),
 });
 export type OrchestratorMcpDelegateTaskLookupResult =
   typeof OrchestratorMcpDelegateTaskLookupResult.Type;
@@ -748,6 +751,9 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   runCount: NonNegativeInt,
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,
+  /** Destructive batch approvals are separate from runtime requests. */
+  pendingGuardHoldCount: Schema.optional(NonNegativeInt),
+  pendingGuardHoldIds: Schema.optional(Schema.Array(DestructiveGuardHoldId)),
   /** Live questions the active turn waits on; answer them with `t3_pending_request`. Absent when none. */
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
   archived: Schema.Boolean,

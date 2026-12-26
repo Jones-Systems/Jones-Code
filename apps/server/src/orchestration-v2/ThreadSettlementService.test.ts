@@ -598,6 +598,8 @@ interface HarnessOptions {
     input: ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput,
   ) => Effect.Effect<ProjectSetupScriptRunner.ProjectSetupScriptRunnerResult | void>;
   readonly onCloseIdle?: () => Effect.Effect<void>;
+  readonly acquireDomainEvents?: Orchestrator.OrchestratorV2Shape["acquireDomainEvents"];
+  readonly onMerges?: Effect.Effect<void>;
   readonly hasActiveSubprocess?: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
@@ -772,14 +774,16 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     Layer.mock(Orchestrator.OrchestratorV2)({
       ...unusedCorePorts(),
       getThreadEventSequence: options.getThreadEventSequence ?? (() => Effect.succeed(0)),
-      acquireDomainEvents: PubSub.subscribe(domainEvents).pipe(
-        Effect.provideService(Scope.Scope, scope),
-        Effect.map((subscription) =>
-          Stream.fromSubscription(subscription).pipe(
-            Stream.tap((event) => Queue.offer(observedEvents, event.id)),
+      acquireDomainEvents:
+        options.acquireDomainEvents ??
+        PubSub.subscribe(domainEvents).pipe(
+          Effect.provideService(Scope.Scope, scope),
+          Effect.map((subscription) =>
+            Stream.fromSubscription(subscription).pipe(
+              Stream.tap((event) => Queue.offer(observedEvents, event.id)),
+            ),
           ),
         ),
-      ),
       dispatch,
     }),
     Layer.mock(TerminalManager.TerminalManager)({
@@ -802,7 +806,11 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       pollsChecks: () => false,
       summary: pullRequestSummary,
       subscribeMerges: PubSub.subscribe(mergedPullRequests).pipe(
-        Effect.map((subscription) => Stream.fromSubscription(subscription)),
+        Effect.map((subscription) =>
+          Stream.unwrap(
+            Effect.as(options.onMerges ?? Effect.void, Stream.fromSubscription(subscription)),
+          ),
+        ),
       ),
       subscribeRefreshes: Stream.fromPubSub(pullRequestRefreshes),
     }),
@@ -3223,6 +3231,67 @@ describe("ThreadSettlementServiceV2 worker", () => {
 });
 
 describe("ThreadSettlementServiceV2 terminals", () => {
+  it.effect("keeps consuming settlements when one cleanup inherits an interrupt", () =>
+    Effect.gen(function* () {
+      const first = appThread("first", "settled");
+      const next = appThread("next", "settled");
+      let closes = 0;
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        currentThreads: [first, next],
+        onCloseIdle: () => (++closes === 1 ? Effect.interrupt : Effect.void),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        yield* fixture.publishEvent(settledEvent(first));
+        yield* fixture.publishEvent(settledEvent(next));
+        yield* TestClock.adjust("0 seconds");
+        assert.strictEqual(closes, 2);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  it.effect.each(["ready", "interrupted"] as const)(
+    "resumes an interrupted settlement stream without replaying cleanup (startup baseline %s)",
+    (baseline) =>
+      Effect.gen(function* () {
+        const first = appThread("first", "settled");
+        const next = appThread("next", "settled");
+        const firstStream = baseline === "ready" ? 1 : 2;
+        let acquisitions = 0;
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          currentThreads: [first, next],
+          acquireDomainEvents: Effect.suspend(() => {
+            if (++acquisitions < firstStream) return Effect.interrupt;
+            return Effect.succeed(
+              acquisitions === firstStream
+                ? Stream.concat(
+                    Stream.succeed(settledEvent(first)),
+                    Stream.fromEffect(Effect.interrupt),
+                  )
+                : Stream.concat(Stream.succeed(settledEvent(next)), Stream.never),
+            );
+          }),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* service.start();
+          assert.strictEqual(acquisitions, 1);
+          assert.strictEqual(yield* Queue.size(fixture.closedIdle), 0);
+          yield* Deferred.succeed(fixture.activation, undefined);
+          yield* TestClock.adjust("1 second");
+          assert.deepStrictEqual(yield* Queue.clear(fixture.closedIdle), [
+            { threadId: first.id },
+            { threadId: next.id },
+          ]);
+        }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+        yield* TestClock.adjust("10 minutes");
+        assert.strictEqual(acquisitions, firstStream + 1);
+      }),
+  );
+
   it.effect.each(["re-engaged"] as const)(
     "skips settlement actions for a thread %s before the event ran",
     (state) =>
@@ -3604,6 +3673,27 @@ describe("worktreeUsedByOtherThread", () => {
     expect(used([childOf(archivedParent.id)], [archivedParent])).toBe(false);
   });
 });
+
+it.effect("resumes a merge stream that inherits an interrupt without losing queued merges", () =>
+  Effect.gen(function* () {
+    let starts = 0;
+    const fixture = yield* makeHarness({
+      snapshot: makeSnapshot([]),
+      onMerges: Effect.suspend(() => (++starts === 1 ? Effect.interrupt : Effect.void)),
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+      yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+      yield* fixture.publishMerge;
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual(yield* Ref.get(fixture.snapshotReadCount), 2);
+    }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+    yield* fixture.publishMerge;
+    yield* TestClock.adjust("10 minutes");
+    assert.strictEqual(starts, 2);
+    assert.strictEqual(yield* Ref.get(fixture.snapshotReadCount), 2);
+  }),
+);
 
 it.effect("settles later merges after a merge sweep inherits an interrupt, until shutdown", () =>
   Effect.gen(function* () {

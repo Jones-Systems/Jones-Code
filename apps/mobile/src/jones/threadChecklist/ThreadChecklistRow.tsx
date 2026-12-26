@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/jones/live-subscription";
 import {
   applyOptimisticThreadChecklistStatuses,
+  createChecklistRowPresses,
   createThreadChecklistAtoms,
   groupThreadChecklistItems,
   nextToggledChecklistStatus,
@@ -70,6 +71,7 @@ function ThreadChecklistSheet(props: {
   const [optimisticStatuses, setOptimisticStatuses] = useState<
     Readonly<Record<string, OptimisticStatusEntry>>
   >({});
+  const [rowPresses] = useState(() => createChecklistRowPresses());
 
   const rawItems = props.checklist?.items ?? [];
   const overrides = new Map<string, ThreadChecklistItemStatus>();
@@ -87,7 +89,7 @@ function ThreadChecklistSheet(props: {
   const title = props.checklist?.title ?? gt`Checklist`;
 
   const handleToggle = (item: ThreadChecklistItem) => {
-    if (!props.canEdit) return;
+    if (!props.canEdit || !rowPresses.accept()) return;
     setErrorMessage(null);
     const nextStatus = nextToggledChecklistStatus(item.status);
     setOptimisticStatuses((previous) => ({
@@ -129,7 +131,8 @@ function ThreadChecklistSheet(props: {
     }).then((result) => {
       setSubmitting(false);
       if (result._tag === "Success") {
-        setDraftText("");
+        // Keep what was typed for the next item while this one was being added.
+        setDraftText((current) => (current === draftText ? "" : current));
       } else {
         setErrorMessage(gt`Could not add checklist item.`);
       }
@@ -137,7 +140,7 @@ function ThreadChecklistSheet(props: {
   };
 
   const handleRemove = (itemId: string) => {
-    if (!props.canEdit) return;
+    if (!props.canEdit || !rowPresses.accept()) return;
     setErrorMessage(null);
     void removeItem({
       environmentId: props.environmentId,
@@ -147,6 +150,7 @@ function ThreadChecklistSheet(props: {
         itemId,
       },
     }).then((result) => {
+      rowPresses.rowsMoved();
       if (result._tag === "Failure") {
         setErrorMessage(gt`Could not remove checklist item.`);
       }
@@ -159,6 +163,11 @@ function ThreadChecklistSheet(props: {
       onClose={props.onClose}
     >
       <SheetScrollView
+        automaticallyAdjustKeyboardInsets
+        // iOS reports each touch in a sheet twice. With "handled" the second one closes the keyboard
+        // and takes the press from Add; see SheetFormScrollView.
+        keyboardShouldPersistTaps={Platform.OS === "ios" ? "always" : "handled"}
+        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "none"}
         contentContainerStyle={{
           paddingHorizontal: 20,
           paddingTop: 12,
@@ -331,10 +340,16 @@ export function ThreadChecklistRow(props: {
         })
       : INACTIVE_ATOM,
   );
-  const checklists =
-    state === null
-      ? NO_CHECKLISTS
-      : Option.getOrElse(latestLiveSubscriptionValue(state), () => NO_CHECKLISTS);
+  const loaded = state === null ? Option.none() : latestLiveSubscriptionValue(state);
+  const checklists = Option.getOrElse(loaded, () => NO_CHECKLISTS);
+  // Deleted elsewhere: an item added in its sheet would go to another checklist.
+  if (
+    openChecklistId &&
+    Option.isSome(loaded) &&
+    !checklists.some((entry) => entry.checklistId === openChecklistId)
+  ) {
+    setOpenChecklistId(null);
+  }
 
   if (!subscribed) return null;
 

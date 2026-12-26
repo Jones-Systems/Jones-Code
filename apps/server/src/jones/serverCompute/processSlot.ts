@@ -6,7 +6,7 @@ import type {
 } from "../serverParallelism/diagnosticObservation.ts";
 import * as NodeChildProcess from "node:child_process";
 import type * as NodeStream from "node:stream";
-import { computeFailure, ComputeFailure } from "./failure.ts";
+import { computeFailure, ComputeFailure, WorkerNeverStarted } from "./failure.ts";
 import { bootstrapArgument, type WorkerCommand } from "./workerCommand.ts";
 import {
   observeSafely,
@@ -20,6 +20,7 @@ import {
   frames,
   keys,
   LIMITS,
+  record,
   replyByteTotal,
   sameBootstrap,
   sameToken,
@@ -208,15 +209,24 @@ export class ProcessSlot implements ComputeChild {
     diagnostic?: DiagnosticSink,
     probePort?: SearchProbePort,
   ): Promise<ProcessSlot> {
-    const child = NodeChildProcess.spawn(
-      command.file,
-      [...command.args, bootstrapArgument(bootstrap)],
-      {
+    const args = [...command.args, bootstrapArgument(bootstrap)];
+    let child: NodeChildProcess.ChildProcess;
+    try {
+      child = NodeChildProcess.spawn(command.file, args, {
         stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
         env: command.env,
         windowsHide: true,
-      },
-    );
+      });
+    } catch (cause) {
+      // Only these exec errors prove a synchronous spawn throw never started the program.
+      if (
+        record(cause) &&
+        cause.syscall === "spawn" &&
+        (cause.code === "ETXTBSY" || cause.code === "E2BIG")
+      )
+        throw new WorkerNeverStarted({ cause });
+      throw cause;
+    }
     if (diagnostic) {
       const emit = observeSafely(diagnostic);
       const identity = {
@@ -247,9 +257,9 @@ export class ProcessSlot implements ComputeChild {
       );
     }
     if (!child.pid) {
-      // Observe spawn errors without leaking an unhandled event. Reservation remains unresolved.
+      // A returned handle with no PID reports a failed spawn on its error event.
       child.once("error", () => {});
-      throw computeFailure("retirement-unknown");
+      throw new WorkerNeverStarted({});
     }
     let slot: ProcessSlot;
     try {

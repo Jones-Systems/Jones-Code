@@ -247,8 +247,10 @@ it("keeps keyboard focus on the options when an answer moves to the next questio
   await act(() => vi.advanceTimersByTime(200));
   await expect.element(screen.getByText("Choose for question 2")).toBeVisible();
   await expect.element(option).toHaveFocus();
+  // The options are their own group inside the card, which has the same name.
+  const question = { name: "Choose for question 2" };
   await expect
-    .element(screen.getByRole("group", { name: "Choose for question 2" }))
+    .element(screen.getByRole("group", question).getByRole("group", question))
     .toContainElement(option.element() as HTMLElement);
 
   const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
