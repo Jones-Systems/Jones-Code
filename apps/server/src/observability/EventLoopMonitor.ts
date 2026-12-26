@@ -17,6 +17,10 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
+import {
+  type MainThreadActivity,
+  takeMainThreadActivity,
+} from "../jones/liveness/mainThreadActivity.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as Metrics from "./Metrics.ts";
 
@@ -60,6 +64,8 @@ export interface EventLoopReadings {
   /** One-minute load average, undefined on Windows. */
   readonly loadAverage: number | undefined;
   readonly cpuCount: number;
+  /** The longest named section of synchronous work in the same window. */
+  readonly activity?: MainThreadActivity | undefined;
 }
 
 /**
@@ -119,6 +125,7 @@ const makeNodeSampler = Effect.gen(function* () {
       // Windows has no load average and reports 0, which a running process never sees elsewhere.
       loadAverage: NodeOS.loadavg()[0] || undefined,
       cpuCount: NodeOS.availableParallelism(),
+      activity: takeMainThreadActivity(),
     };
     elu = nextElu;
     usage = nextUsage;
@@ -126,6 +133,12 @@ const makeNodeSampler = Effect.gen(function* () {
     return readings;
   });
 });
+
+/** What ran during a stall, named only when it fills at least half of it. */
+export const stallActivity = (delayMaxMs: number, activity: MainThreadActivity | undefined) =>
+  activity === undefined || activity.ms < delayMaxMs / 2
+    ? {}
+    : { activity: activity.label, activityMs: Math.round(activity.ms) };
 
 const stallMs = ({ delayMaxMs, activeMs }: EventLoopReadings) => {
   // libuv clocks run during macOS/Windows sleep; idle poll time distinguishes it from stalls.
@@ -218,6 +231,7 @@ const layerWith = (
           minorPageFaults: usage.minorPageFault,
           involuntaryContextSwitches: usage.involuntaryContextSwitches,
           rssMb: Math.round(rssBytes / 1024 / 1024),
+          ...stallActivity(delayMaxMs, readings.activity),
         };
         yield* Effect.logWarning(`event loop stalled for ${delayMaxMs} ms`).pipe(
           Effect.withSpan("server.eventLoop.stall", { root: true, level: "Warn", attributes }),
