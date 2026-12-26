@@ -3,6 +3,13 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind an isolated WebSocket negotiation fixture.
 import * as NodeHttp from "node:http";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- FIFOs and a client outside this process's libuv pool.
+import * as NodeChildProcess from "node:child_process";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Parks libuv workers in open().
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds FIFO paths outside Effect services.
+import * as NodePath from "node:path";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   defaultProviderContinuationIdentity,
@@ -11,6 +18,7 @@ import {
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import { fromRunner } from "@t3tools/provider-core/server/textGenerationOperations";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
@@ -185,6 +193,7 @@ import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.
 import * as QueueCompatibility from "./orchestration-v2/QueueCompatibility.ts";
 import * as SettlementOrigins from "./jones/settlementOrigins/SettlementOrigins.ts";
 import * as TokenAccountingService from "./tokenAccounting/TokenAccountingService.ts";
+import * as WrappedService from "./wrapped/WrappedService.ts";
 import * as Path from "effect/Path";
 import * as ShellMaterialization from "./jones/orchestration/shellMaterialization.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
@@ -1854,6 +1863,31 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
+it.effect("a thread subscription that reads a corrupt database reports the recovery advice", () =>
+  Effect.gen(function* () {
+    const cause = Object.assign(new Error("database disk image is malformed"), {
+      code: "ERR_SQLITE_ERROR",
+      errcode: 11,
+    });
+    const error = yield* subscribeOrchestrationV2Thread({
+      threadId: ThreadId.make("thread-corrupt"),
+    }).pipe(
+      provideServiceOverride(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        getThreadSnapshot: (threadId) =>
+          Effect.fail(
+            new Orchestrator.OrchestratorProjectionError({
+              threadId,
+              cause: new SqlError.SqlError({ reason: SqlError.classifySqliteError(cause) }),
+            }),
+          ),
+      }),
+      Effect.flip,
+    );
+    assert.include(error.message, "SQLITE_CORRUPT");
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
 it.effect("shell enrichment loads only projects at refreshed workspace roots", () =>
   Effect.gen(function* () {
     const projects = yield* ProjectStore.make;
@@ -1940,10 +1974,7 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
-it.live.each([
-  { subject: "desktop-bootstrap", extensions: "" },
-  { subject: "one-time-token", extensions: "permessage-deflate" },
-])("negotiates compression for $subject sessions", ({ subject, extensions }) =>
+const serveWebSocketRoute = (subject: string) =>
   Effect.gen(function* () {
     const services = Layer.mergeAll(
       overrideService(EnvironmentAuth.EnvironmentAuth, {
@@ -1978,16 +2009,17 @@ it.live.each([
     );
     const server = Context.get(context, HttpServer.HttpServer);
     const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+    return `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`;
+  });
+
+it.live.each([
+  { subject: "desktop-bootstrap", extensions: "" },
+  { subject: "one-time-token", extensions: "permessage-deflate" },
+])("negotiates compression for $subject sessions", ({ subject, extensions }) =>
+  Effect.gen(function* () {
+    const url = yield* serveWebSocketRoute(subject);
     const socket = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new WebSocket(
-            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
-            {
-              origin: "t3code://app",
-            },
-          ),
-      ),
+      Effect.sync(() => new WebSocket(url, { origin: "t3code://app" })),
       (socket) => Effect.sync(() => socket.terminate()),
     );
     yield* Effect.promise(
@@ -2135,6 +2167,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ThreadManagement.ThreadManagementService)({}),
   Layer.mock(ThreadSearch.ThreadSearch)({}),
   Layer.mock(UsageService.UsageService)({}),
+  Layer.mock(WrappedService.WrappedService)({}),
   Layer.mock(VcsProvisioningService.VcsProvisioningService)({}),
   Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
   Layer.mock(WorkspaceEntries.WorkspaceEntries)({}),
@@ -2389,6 +2422,71 @@ it.live("upgrades an authenticated socket while the SQLite writer is busy", () =
     const disconnected = yield* presence;
     assert.isFalse(disconnected.connected);
   }).pipe(Effect.scoped),
+);
+
+// Pings over one plain and one compressed socket each time it reads a line.
+const PING_CLIENT = `
+import { WebSocket } from "@effect/platform-node/NodeWS";
+const open = (perMessageDeflate) => new Promise((resolve, reject) => {
+  const socket = new WebSocket(process.argv[1], { perMessageDeflate });
+  socket.once("open", () => resolve(socket));
+  socket.once("error", reject);
+});
+Promise.all([open(false), open(true)]).then((sockets) => {
+  const ping = () => sockets.forEach((socket) => {
+    socket.once("message", () => console.log(socket.extensions || "plain"));
+    socket.send('{"_tag":"Ping"}');
+  });
+  process.stdin.on("data", ping);
+  ping();
+});
+`;
+
+it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "answers pings on compressed sockets while file reads block every libuv worker",
+  () =>
+    Effect.gen(function* () {
+      const url = yield* serveWebSocketRoute("one-time-token");
+      const client = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeChildProcess.spawn(
+            process.execPath,
+            ["--input-type=module", "-e", PING_CLIENT, url],
+            {
+              cwd: import.meta.dirname,
+              stdio: ["pipe", "pipe", "inherit"],
+            },
+          ),
+        ),
+        (child) => Effect.sync(() => child.kill()),
+      );
+      const pongs = yield* Queue.unbounded<string>();
+      client.stdout.on("data", (chunk) =>
+        Queue.offerAllUnsafe(pongs, String(chunk).trim().split("\n")),
+      );
+      const takePongs = Queue.takeN(pongs, 2).pipe(Effect.map((names) => names.toSorted()));
+      assert.deepEqual(yield* takePongs, ["permessage-deflate", "plain"]);
+
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ws-wedge-"));
+          const fifos = Array.from({ length: 4 }, (_, index) => NodePath.join(dir, `${index}`));
+          NodeChildProcess.execFileSync("mkfifo", fifos);
+          for (const fifo of fifos) NodeFS.open(fifo, "r", () => {});
+          return { dir, fifos };
+        }),
+        ({ dir, fifos }) =>
+          Effect.sync(() => {
+            // Opening read-write never blocks on Linux and releases the parked reader.
+            for (const fifo of fifos) NodeFS.closeSync(NodeFS.openSync(fifo, "r+"));
+            NodeFS.rmSync(dir, { recursive: true, force: true });
+          }),
+      );
+      client.stdin.write("\n");
+      assert.equal(yield* Queue.take(pongs), "plain");
+      const compressed = yield* Queue.take(pongs).pipe(Effect.timeoutOption("2 seconds"));
+      assert.equal(Option.getOrUndefined(compressed), "permessage-deflate");
+    }).pipe(Effect.scoped),
 );
 
 it.effect.each([

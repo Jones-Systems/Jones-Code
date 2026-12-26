@@ -162,8 +162,32 @@ export function makeProviderRecoveryPublication(ports: {
         return yield* failure("The original predecessor was not admitted for this binding.");
       const boundaryId = yield* ports.allocate(binding.threadId);
       const observationId = yield* ports.allocate(binding.threadId);
+      // Background tasks can clear while a thread loads; never overwrite stored rosters from
+      // the pre-load providerThread snapshot.
+      const {
+        pendingBackgroundTasks: _staleTasks,
+        unconfirmedBackgroundTasks: _staleUnconfirmed,
+        ...threadWithoutRoster
+      } = thread;
       const boundaryThread: OrchestrationV2ProviderThread = {
-        ...thread,
+        ...threadWithoutRoster,
+        ...(predecessor === undefined
+          ? {
+              ...(thread.pendingBackgroundTasks === undefined
+                ? {}
+                : { pendingBackgroundTasks: thread.pendingBackgroundTasks }),
+              ...(thread.unconfirmedBackgroundTasks === undefined
+                ? {}
+                : { unconfirmedBackgroundTasks: thread.unconfirmedBackgroundTasks }),
+            }
+          : {
+              ...(predecessor.pendingBackgroundTasks === undefined
+                ? {}
+                : { pendingBackgroundTasks: predecessor.pendingBackgroundTasks }),
+              ...(predecessor.unconfirmedBackgroundTasks === undefined
+                ? {}
+                : { unconfirmedBackgroundTasks: predecessor.unconfirmedBackgroundTasks }),
+            }),
         runtimeIdentity: {
           runtimeGeneration: input.runtimeGeneration,
           requested: input.requested,
@@ -235,6 +259,14 @@ export function makeProviderRecoveryPublication(ports: {
           return yield* failure("Another producer already owns this native conversation.");
         return current;
       });
+      const stripRoster = (value: OrchestrationV2ProviderThread): OrchestrationV2ProviderThread => {
+        const {
+          pendingBackgroundTasks: _pending,
+          unconfirmedBackgroundTasks: _unconfirmed,
+          ...rest
+        } = value;
+        return rest;
+      };
       const sameBoundary = (candidate: OrchestrationV2ProviderThread) =>
         canonicalizeThread(candidate).pipe(
           Effect.map(
@@ -246,8 +278,11 @@ export function makeProviderRecoveryPublication(ports: {
                 canonicalBoundaryThread.runtimeIdentity!.observed,
               ) &&
               equivalentThread(
-                { ...canonical, runtimeIdentity: canonicalBoundaryThread.runtimeIdentity },
-                canonicalBoundaryThread,
+                {
+                  ...stripRoster(canonical),
+                  runtimeIdentity: canonicalBoundaryThread.runtimeIdentity,
+                },
+                stripRoster(canonicalBoundaryThread),
               ),
           ),
         );

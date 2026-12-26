@@ -22,9 +22,26 @@ export function titlePolicyApplies(command: {
   readonly type: string;
   readonly title?: unknown;
   readonly regenerateTitle?: unknown;
+  readonly createdBy?: unknown;
+  readonly creationSource?: unknown;
+  readonly scheduledTaskId?: unknown;
+  readonly notification?: unknown;
+  readonly delegatedCompletion?: unknown;
+  readonly workflowScript?: unknown;
+  readonly senderThreadId?: unknown;
+  readonly linkedSender?: unknown;
 }): command is TitleCommand {
   return (
-    command.type === "message.dispatch" ||
+    (command.type === "message.dispatch" &&
+      command.createdBy === "user" &&
+      command.creationSource !== "server" &&
+      command.creationSource !== "provider" &&
+      command.scheduledTaskId === undefined &&
+      command.notification === undefined &&
+      command.delegatedCompletion === undefined &&
+      command.workflowScript !== true &&
+      command.senderThreadId === undefined &&
+      command.linkedSender === undefined) ||
     command.type === "thread.title.regeneration.complete" ||
     (command.type === "thread.metadata.update" &&
       (command.title !== undefined || command.regenerateTitle !== undefined))

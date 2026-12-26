@@ -79,6 +79,7 @@ import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
 import { OrchestratorComposer } from "./OrchestratorComposer";
 import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
 import { OrchestratorKeyboardBackdrop } from "./OrchestratorKeyboardBackdrop";
+import type { ThreadSwipeAccessibility } from "../../features/home/thread-swipe-actions";
 import { OrchestratorSwipeRow } from "./OrchestratorSwipeRow";
 import {
   OrchestratorTabSwipeExclusion,
@@ -418,7 +419,7 @@ export function MobileOrchestratorScreen() {
         width={queueWidth}
         onToggleHidden={() => (hidden ? restoreThread : hideThread)(queue, thread)}
       >
-        {(close) => (
+        {(close, swipeAccessibility) => (
           <OrchestratorThreadRow
             thread={thread}
             title={thread.title}
@@ -427,6 +428,7 @@ export function MobileOrchestratorScreen() {
             statusTone={queue === "input" ? "input" : completionIssue ? "issue" : "done"}
             timeLabel={Number.isFinite(timestamp) ? format.format(timestamp) : undefined}
             separated={index > 0}
+            swipeAccessibility={swipeAccessibility}
             onPress={() => {
               close();
               selectThread(queue, thread);
@@ -825,6 +827,7 @@ function OrchestratorThreadRow(props: {
   readonly timeLabel?: string | undefined;
   readonly separated: boolean;
   readonly disabled?: boolean;
+  readonly swipeAccessibility?: ThreadSwipeAccessibility | undefined;
   readonly onPress: () => void;
 }) {
   const afterEditorFlush = use(OrchestratorDraftSwitchContext);
@@ -838,6 +841,7 @@ function OrchestratorThreadRow(props: {
   );
   return (
     <Pressable
+      {...props.swipeAccessibility}
       accessibilityRole="button"
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}

@@ -392,6 +392,30 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("leaves a stopped-removal marker and aside folder untouched on turn start", () =>
+  Effect.gen(function* () {
+    const { fs, path, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+    yield* git(workspaceRoot, ["worktree", "add", "-b", thread.branch, worktreePath]);
+    const aside = `${worktreePath}.removing-abc123`;
+    yield* fs.makeDirectory(path.join(worktreePath, "src"));
+    yield* fs.makeDirectory(path.join(aside, "src"), { recursive: true });
+    yield* fs.writeFileString(path.join(worktreePath, "src", "both.txt"), "new\n");
+    yield* fs.writeFileString(path.join(aside, "src", "both.txt"), "old\n");
+    yield* fs.writeFileString(path.join(aside, "src", "moved.txt"), "moved\n");
+    const adminDir = yield* git(worktreePath, ["rev-parse", "--absolute-git-dir"]);
+    const mark = path.join(adminDir, "t3-removing");
+    yield* fs.writeFileString(mark, aside);
+
+    yield* restore.restore(thread);
+    const read = (...file: string[]) => fs.readFileString(path.join(...file));
+    assert.equal(yield* read(worktreePath, "src", "both.txt"), "new\n");
+    assert.isFalse(yield* fs.exists(path.join(worktreePath, "src", "moved.txt")));
+    assert.equal(yield* read(aside, "src", "both.txt"), "old\n");
+    assert.equal(yield* read(aside, "src", "moved.txt"), "moved\n");
+    assert.isTrue(yield* fs.exists(mark));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("holds recovery when a task folder's own folder is missing", () =>
   Effect.gen(function* () {
     const { fs, path, workspaceRoot, worktreePath, restore, thread } = yield* fixture;

@@ -23,6 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated on 2026-12-26 EST on `work/enhanced-thread-checklists` from
+`d805108baa` plus the checklist changes. Only `t3_thread_checklist_update`
+changed. Item drafts and patches accept `needs_you` and optional `details`.
+
 Generated on 2026-12-19 EST by the write mode of `ToolCatalog.golden.test.ts`
 on `sync/t3-8f712c20-gates-after-main3`, the top of the upstream T3 Code sync
 (upstream `15d46e5a8508` and `b1105c8d8a`) after it merged Jones `main` at
@@ -106,6 +110,14 @@ The two thread-only tools `t3_list_destructive_batch_approvals` and
 
 Regenerated on 2026-12-26 EST in write mode while merging `main` at
 `553ad1b5c4`. `t3_thread_settle` gained `answer`. Only its line changed.
+
+Regenerated on 2026-12-26 EST in write mode while merging upstream T3 Code
+`d36eb1d8eb6` into `d0b28d13ebb`. All 197 tools are preserved (no tool added or
+dropped). Seven tools changed input schema digests to match upstream's
+`ba148309d809..d36eb1d8eb6` diff: `pull_request_read`, `pull_request_update`,
+`read_pull_request_guide`, `watch_pull_request`, and `unwatch_pull_request`
+(branch-PR default `number` and read cursor updates), `t3_thread_import` (`pin`
+placement field), and `t3_worktree_handoff` (removed `continuationPrompt`).
 
 ## Verification
 

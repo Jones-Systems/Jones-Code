@@ -193,7 +193,7 @@ Enable **Settings → Labs → Thread groups** for each machine. The setting bel
 - **Add threads** (web/desktop): Open a thread's sidebar menu and choose **Add to group…**. When the menu has more organize actions, it is under **Organize**. In the dialog, pick a group, or type a name and click **Create group**. **Remove from group** takes a thread out.
 - **Add threads** (mobile): Long press a thread and open **More** (iOS) or **More → Organize** (Android). **Add to group** lists the groups to join and **New group…**, which asks for a name. When there is no group to join, **Add to group…** asks for a name right away. For a thread already in a group, **More → Group** (iOS) lists the other groups, **New group…**, and **Remove from group**; on Android, **Move to group** and **Remove from group** show.
 - **Add several threads** (web/desktop): Select the threads and right-click one of them. Choose **Add to group**, then pick a group or **New group…**. When there is no group to join, **Add to group…** opens the same dialog. In both menus, **Add** becomes **Move** when the thread, or any selected thread, is already in a group.
-- **Start a thread in a group** (web/desktop): Choose **New thread in group** in the group's **⋯** menu. It opens a draft that joins the group when you send it. When the group's threads are in more than one project or on more than one machine, pick where the thread starts. The draft is separate from the project's normal new-thread draft.
+- **Start a thread in a group**: Choose **New thread in group** in the group's **⋯** menu. It opens a draft that joins the group when you send it. When the group's threads are in more than one project or on more than one machine, pick where the thread starts. The draft is separate from the project's normal new-thread draft.
 - **Drag** (web/desktop): In **Pinned** and **Active**, drop a thread on a group's heading or between its threads to add it. Drag a thread out of the group to remove it. Drag the heading to move the whole group. In **Active**, groups list above ungrouped threads.
 - **Threads an agent starts**: When a thread starts another thread, the new thread joins its group. If the first thread has no group, both join a new group named after it. This also applies to a thread started on a linked machine when both machines have the setting on. A fork joins the group of the thread you forked, and a thread with no group joins a new group with its first fork. Subagents, side chats, delegated tasks, and workflow steps do not join groups, and a thread one of them starts gets no new group. A thread you take out of a group stays out. If you take the first thread out, the next thread it starts joins a new group with it.
 - **Ask an agent**: Agents can read each thread's group and add or remove threads, on this machine and on linked machines. Ask one to organize your threads, or schedule a task that keeps them organized. Agents can also choose an icon for a group.
@@ -205,108 +205,11 @@ Enable **Settings → Labs → Thread groups** for each machine. The setting bel
 
 While the setting is off for a machine, its threads list as normal threads on every device, and its agents cannot see or change groups. The threads keep their groups, which show again when you turn the setting on. A group with threads on several machines shows only the threads from machines that have it on.
 
-Mobile cannot start a thread in a group, drag threads, or add several selected threads to a group; use web or desktop for those. Threads on a machine with an older server cannot join a group until you update it. Rename and ungroup do not reach archived threads, or older settled threads this device has not loaded.
+Mobile cannot drag threads or add several selected threads to a group; use web or desktop for those. Threads on a machine with an older server cannot join a group until you update it. Rename and ungroup do not reach archived threads, or older settled threads this device has not loaded.
 
 ### Group threads by project (beta)
 
-Turn on **Settings → Labs → Boring sidebar (group by project)** on web, desktop, or mobile to put active
-threads in a folder for each project. Pinned projects come first. A project with no active
-threads has no folder unless it is pinned or you pick it in the project filter. An archived
-project's folder comes last and shows only while it has active threads. Click a folder to open or
-close it. A closed folder shows how many threads it holds, and a dot when one of them
-needs you. Use the pen button on a folder, or right-click it, to start a thread in that project.
-Pinned threads stay above the folders, and Snoozed and Settled stay below them. In this mode you
-can drag a thread onto the composer to mention it on web and desktop, but active threads cannot be
-reordered, and the Working section is off. On web and desktop, drop a thread on another project's
-folder to open **Move to project…** with that project chosen. Each device keeps its own choice.
-
-## Settle finished work
-
-Choose **Settle thread** from its menu to move finished work out of the active list
-without deleting the conversation. **Un-settle thread** restores it to active work
-and prevents automatic settlement until new activity resumes the usual rules.
-Manually settling an idle thread dismisses unanswered async questions without
-sending an answer or restarting the agent. Settling also closes the thread's
-terminals that wait at an idle prompt, and keeps their output. A terminal that
-runs a command, such as a dev server, stays open unless its action has **Stop this action
-when the thread settles** enabled in Settings > Projects > Actions. You can also set
-`"stopOnSettle": true` on a `t3.json` action and import it there. Start the command through
-that action so T3 can stop its terminal and child processes. Commands started through an
-agent's own shell tools are managed by the provider.
-
-Top-level threads and user-created forks settled by agents or automatically
-appear in a persistent notification. New settlement notifications exclude subagents,
-including tasks delegated from linked machines. Some older saved child notices
-may still appear.
-Threads you settle yourself through the app's buttons, menus, shortcuts or bulk
-actions stay quiet. So do threads you pick and ask an agent to settle; the agent lists
-what they leave unfinished in its reply instead. A thread that settles itself, or that an
-agent settles on its own judgement, still notifies you. This distinction requires an updated
-server; older servers continue notifying for all settlements. Expand a notification with multiple
-threads to see their titles; on web and desktop, click outside it to minimize it again. Select a title to open its conversation; the notification stays
-until you dismiss it with **X**, including after a refresh or app restart. Each
-browser or mobile app keeps its own notifications. The first time you use this
-feature, existing settled threads are left in the settled shelf without notifying
-you about all of them.
-
-On web and desktop, you can also drag a title out of the notification. Drop it on the
-composer, a chat or a question's answer box to reference the thread, which stays settled. Drop it
-on a Workstream to move the thread there and un-settle it; it takes its usual place
-in the group instead of the exact spot you dropped it. Dropping it back on the
-notification does nothing, and the notification stays until you dismiss it.
-
-On web and desktop, a settled thread's menu has **Undo settle**, which still works
-after the notification is gone, the page reloads or the server restarts. An agent can
-do the same with the `t3_thread_settlement_restore` tool. Undo returns the
-thread to active work with the pin, pinned and active positions, and wake time it had
-before its most recent settlement. It does not resume watched pull requests, answer requests,
-queued work or agent sessions that the settlement stopped. Undo is refused once the
-thread has changed since it settled, for example after it is pinned, archived,
-snoozed or settled again. Threads settled before your server supported this have
-nothing to undo; use **Un-settle thread** instead.
-
-When you ask a question and want the thread closed once it is answered, tell the agent
-so. It can settle the thread and leave its answer in a separate **Thread answer**
-notification. Several answers share one notification that you expand; each shows the
-thread's title, the answer and its own **X**. An answer stays until you dismiss it, even
-if you clear your settled threads or that thread settles again. This needs an updated
-app and server; an older app shows the ordinary settled notification.
-
-To reclaim disk space from settled work, turn on **Run in the thread's worktree when the
-thread settles** for one of the project's actions, or set `"runOnSettle": true` on a
-`t3.json` script, for example `cargo clean`. It runs each time a thread in its own
-worktree settles, manually or automatically, even if a terminal there still runs a
-command such as a dev server. Threads in the project's main checkout skip it. Its terminal
-closes when the command succeeds and stays open when it fails.
-
-On web and desktop, press a thread's **Settle** button and drag up or down to
-settle every thread in that section between it and the one you release on.
-The **Un-settle** and **Wake** buttons work the same way in their sections.
-Press `Escape` while dragging to cancel.
-
-By default, environments settle inactive threads after three days and settle
-threads whose pull request merged. A closed pull request can also settle an idle
-thread. An empty thread's inactivity counts from when it was created.
-Work in progress, pending questions or approvals, and background work the agent
-is waiting on prevent automatic settlement. An open pull request does not prevent inactivity
-settlement unless you turn on **Keep threads with a PR** in **Settings → General**,
-but an old closed or merged pull request does not settle work you
-resumed after it closed. Only your own messages count as resuming. A turn that
-finished background work or a pull request watch starts on its own does not.
-
-To keep one thread out of the settled shelf no matter how long it sits idle, click its title above
-the chat, choose **Auto-settle behavior**, and pick **Never**. The current option is checked. Pick
-**Follow settings** to return to the rules in **Settings → Threads**. While those rules are off,
-a thread on **Follow settings** does not settle automatically either. Manual settle, snooze, and
-archive still work while it is set to **Never**.
-
-Change these rules in **Settings → General** on web and desktop, or **Settings → Thread behavior** on mobile.
-They continue to run when your apps are closed. On web and desktop, choose an environment at the
-top to change only its rules, or **All environments** to update connected environments together.
-Mixed values show where the selected environments disagree. Mobile applies these
-rules to connected environments that support shared settings. Offline environments
-and older servers keep their previous values. Changing a rule does not reopen
-already settled threads.
+Enable **Settings → Labs → Boring sidebar (group by project)** on web, desktop, or mobile (per device) to group active threads into collapsible project folders. Pinned threads stay above; Snoozed and Settled stay below. In this mode, the Working section and active thread reordering are disabled (dragging a thread onto the composer on web/desktop still works). On web and desktop, drop a thread on another project's folder to open **Move to project…** with that project first.
 
 On web and desktop, set **Settings → General → Project order** to **Manual**, then drag a project heading onto another heading to move the folder and its threads. Pinned projects stay above unpinned projects.
 
@@ -322,96 +225,13 @@ On web and desktop, set **Settings → General → Project order** to **Manual**
 
 ### Settlement rules and hooks
 
-On web and desktop, open the command palette with `Cmd/Ctrl+K` to search threads
-across connected environments by title, branch, pull request, or project.
-Threads you open often or recently rank higher, and for three weeks the thread
-you last picked for a query ranks higher when you type that query again.
-Threads whose messages contain all your words appear below, under **In
-messages**, and open at the matching message. Message search needs at least
-one word of three or more letters, or two for Chinese, Japanese, and Korean.
-On mobile, the thread list search also lists message matches and opens them at
-the matching message; on an iPad with a keyboard, `Cmd+K` opens the same
-palette.
-
-Use **Settings → Keybindings** to find or customize shortcuts for searching files
-and copying a thread reference. A copied reference uses the thread's pull request
-link when available, otherwise a link to the thread, which opens it from anywhere
-you paste it and pastes into a composer as a thread chip (see
-[sharing a thread](./prompt-links.md#share-a-thread)). To copy the thread even
-when it has a PR, choose **Copy → Thread link** from its context menu, or **Copy
-thread** from its long-press menu on mobile.
-**Thread ID** copies the bare ID for scripts and the `t3` CLI. See
-[keybindings](./keybindings.md) for custom configuration.
-
-## Block messages from other threads
-
-Ask the agent to block incoming messages for its thread, or for another thread
-in the same project. The block stays in place across restarts. You can still
-message the thread directly, and task-completion notifications and work already
-accepted into its queue continue normally.
-
-To allow messages again, ask the agent in the blocked thread to unblock itself.
-Agents in other threads cannot remove its block. New forks and subagent threads
-start with their own unblocked setting.
-
-## Inspect agent work
-
-**Limited** means the provider stopped on a usage or rate limit. The conversation
-keeps the provider's explanation. Retry after the limit resets, or switch to
-another provider instance.
-On web and desktop, press **Resume** in an empty composer to continue a limited
-or interrupted turn manually.
-Queued messages stay saved while the limit blocks the thread. They run after
-the continuation finishes. If the queue was held by a restart, resume it then.
-
-When the provider reports a reset time, choose **Resume at reset** to schedule a
-continuation. You can cancel it from the thread. Enable **Resume after
-usage limits** in **Settings → General** on web and desktop, or **Settings → Thread
-behavior** on mobile, to schedule limit stops by default.
-The environment must be running when the reset arrives; it resumes overdue
-continuations after a restart. Stopping the thread, sending a new message,
-archiving, or settling it prevents a pending continuation from starting.
-Switching the thread to another provider instance before the reset cancels it too.
-The thread stays **Limited**, and **Resume** still works.
-
-Choose **Snooze until reset** to hide the thread until its allowance returns.
-Snooze and auto-resume are independent: snooze alone wakes the thread without
-sending a message; enabling both wakes and continues it. **Wake now** cancels
-the snooze. Enable **Snooze until limits reset** in thread behavior settings to
-snooze limit stops by default. Providers without a reset time offer manual
-retry and the normal snooze choices.
-
-On web and desktop, follow work delegated to subagents from the conversation card,
-**Lineage**, or the right panel's **Subagents** tab, which opens automatically when proactive
-panels are enabled and stays closed for the same subagents after you dismiss it until a new
-subagent starts. On mobile, open a subagent from its conversation card or the **Agents** button. On iOS
-layouts with an inspector, its thread opens beside the parent. Maximize it to
-fill the screen; close the full-screen view to return to the parent and inspector.
-Stop on a thread also stops the subagents it delegated to.
-
-Subagent threads started by the agent can't take messages; message the parent
-thread instead. When a subagent needs approval, the parent shows the request
-and its offered options. Use **Next** to move between waiting subagents or
-**Open** to visit the selected subagent. Questions link to the subagent for
-your answer. If current data or response permission is unavailable, approval
-options stay disabled with a reason; **Open** remains available.
-
-Expand a tool call in the conversation to see its full command and output.
-Summaries shorten shell wrappers and can still describe the latest call after it
-finishes; the call's own result shows its status.
-
-On web and desktop, the thread details card lists the local servers that the
-thread's terminals or its Claude agent started, with their ports. Not every one
-serves a web page. A server the agent started stays listed after the agent's
-turn ends.
-Select a server to open it in the browser panel. **Stop** ends the server's job
-and keeps the agent, the terminal, and T3 Code running. Stop needs terminal
-access to the environment and is not available on Windows.
-
-To choose what the thread details card shows, right-click the card or open
-**Settings → Appearance → Thread details**. Hidden rows keep their keyboard
-shortcuts, such as Open in editor and project scripts. **Reset to default** brings
-back the standard rows.
+- **Automatic settlement** runs even while your apps are closed. By default, the server settles a thread after 7 days of inactivity or when [its PR](#link-a-pull-request) merges or closes. Active work, pending questions or approvals, and background work the agent is waiting for block automatic settlement. Configure rules in **Settings → Threads** (per environment or **All environments**), including **Keep threads with a PR**. When an agent merges a PR or is woken by its merge or close, it can keep the thread open if work or a question for you is left.
+- **Per-thread override**: Click the thread's title above the chat → **Auto-settle behavior → Never** to exempt a single thread.
+- **Drag-to-settle** (web/desktop): Press and drag down/up from a thread's **Settle**, **Un-settle**, or **Wake** button to act on a contiguous range (`Esc` cancels).
+- **Offline settle/snooze**: Queues locally (**Pending** / **Waiting to sync**) and syncs on reconnect; remote changes take precedence if the thread changed in the meantime.
+- **Worktree cleanup on settle**: Enable **Run in the thread's worktree when the thread settles** on a project action (or `"runOnSettle": true` in `t3.json`), e.g. `cargo clean`, to reclaim disk space automatically in worktree threads.
+- **Settlement notifications and Undo settle**: Top-level threads and user-created forks settled automatically or on an agent's own judgement appear in a persistent notification (excluding subagents and threads you settle directly). On web and desktop, drag a title out of the notification to reference it or move it to a Workstream, or choose **Undo settle** from a settled thread's menu (or `t3_thread_settlement_restore`) to return it with its previous pin, position, and wake time while unchanged. When an agent settles a question thread with an answer, it can leave a **Thread answer** notification.
+- **Block messages from other threads**: Ask an agent to block incoming messages for its thread or another thread in the same project; only the blocked thread itself can remove the block. Direct user messages and already-queued work continue normally.
 
 ![Dragging down from one thread's Settle button selects the threads below it; releasing settles all of them and the Settled count goes up](./images/drag-to-settle.webp)
 
@@ -470,14 +290,9 @@ In the desktop app, enable **Settings → Labs → Thread pop-out windows**. The
 
 Ask about a thread while it keeps working. A side chat has its own conversation and shares the main thread's working folder, so edits to files are visible to both.
 
-On web and desktop, send the first message in the main thread, then choose **Start Side Chat** below the project actions in thread details. This opens an empty composer beside the main chat and leaves your main draft alone. When you send a question, the side chat gets short excerpts of recent messages and can look up more history as needed. The button requires a server that supports this mode and a ready workspace.
-
-You can also send `/side <question>` or `/btw <question>`, choose **Side chat** from the right panel's **+** menu, or select an assistant passage and click **Ask in side chat** to start with an unsent quote. These entry points can inherit the main thread's earlier conversation.
-
-Side chats stay in their original project. To continue in another project, choose **Fork from this response** under a reply, then move the new thread. On web and desktop, **Context from** links back to the thread that supplied the side chat's context.
-
-Expand **Linked → Side chats** in thread details to reopen a conversation or see a diagram again. If you hide Linked, the separate **Side chats** section remains available. On mobile, look above the composer. Side chats stay out of the main sidebar.
-
-Ask the main thread to refer to a side chat by name, or use **Add to chat** in the side chat. You can also `@`-mention its title in the parent composer. External OpenCode servers cannot read those mentions.
-
-Closing a side chat after sending a question keeps its history. Closing an unused one deletes it. Deleting or archiving the parent thread deletes or archives its side chats.
+- **Start** (web/desktop): Send `/side <question>` or `/btw <question>`, choose **Side chat** from the right panel's **+** menu, or choose **Start Side Chat** below the project actions in thread details after the first message.
+- **Ask about a passage** (web/desktop): Select text in an assistant message or an HTML preview in the chat and click **Ask in side chat**. A new side chat opens with the selection quoted in its composer. Nothing is sent until you send it, and the parent thread's draft stays as it is. The action shows once the thread's worktree is set up, and needs a server that supports side chats.
+- Side chats stay in their original project. To continue in another project, choose **Fork from this response** under a reply, then move the new thread. On web and desktop, **Context from** links back to the thread that supplied the side chat's context.
+- **Find later**: Listed under **Linked → Side chats** or **Side chats** in thread details (web/desktop) or above the composer (mobile); hidden from the main sidebar.
+- **Bring results back**: Click **Add to chat** in the side chat, or `@`-mention its title in the parent composer (not readable by external OpenCode servers).
+- **Lifecycle**: Closing an unused side chat deletes it. Deleting or archiving the parent thread deletes or archives its side chats.

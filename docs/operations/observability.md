@@ -950,11 +950,11 @@ MB/s on macOS). Hover and keyboard focus show one bullet per CPU (including busy
 and demand percentages when available), Linux CPU wait (`Xs / 10s (Y%)`),
 available/total RAM, Mac swap I/O and free/total main-filesystem storage
 reading, with units. Available RAM on macOS remains a collector estimate.
-CPU and RAM colors use their unrounded utilization (or overloaded CPU demand
-when above 100%), and either can raise the badge background; the RAM color is
-not a direct measurement of memory pressure. The breadcrumb receives its natural
-width first; complete badges fit into the remaining space in VPS, Test, Mini,
-Home order, with hidden badges removed from keyboard focus.
+CPU and Mac swap I/O colors use their displayed readings. Linux RAM color
+reflects unrounded utilization as a share of total RAM. Either displayed metric
+can raise the badge background. The breadcrumb receives its natural width first;
+complete badges fit into the remaining space in VPS, Test, Mini, Home order,
+with hidden badges removed from keyboard focus.
 
 Live collector timestamps older than 30 seconds become unavailable on the gateway
 with an explicit diagnostic. The client keeps presented values for 90 seconds across

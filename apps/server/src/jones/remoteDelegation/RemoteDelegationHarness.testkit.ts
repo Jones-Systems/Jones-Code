@@ -144,6 +144,7 @@ export interface BoxThread {
   readonly pageSize: Ref.Ref<number>;
   readonly holdRefill: Ref.Ref<boolean>;
   readonly beforeTail: Ref.Ref<Effect.Effect<void>>;
+  readonly beforeNextPage: Ref.Ref<Effect.Effect<void>>;
   readonly launched: Ref.Ref<ThreadId | null>;
   readonly launchCalls: Ref.Ref<ReadonlyArray<ThreadLaunch.ThreadLaunchInput>>;
   /** The link session that launched it, as the box stamps it. */
@@ -223,6 +224,7 @@ export const makeBoxThread = Effect.gen(function* () {
     pageSize: yield* Ref.make(1),
     holdRefill: yield* Ref.make(false),
     beforeTail: yield* Ref.make<Effect.Effect<void>>(Effect.void),
+    beforeNextPage: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     launched: yield* Ref.make<ThreadId | null>(null),
     launchCalls: yield* Ref.make<ReadonlyArray<ThreadLaunch.ThreadLaunchInput>>([]),
     linkOrigin: yield* Ref.make<{ readonly sessionId: string; readonly label: string } | null>(
@@ -689,6 +691,12 @@ export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
             yield* Ref.getAndSet(thread.beforeTail, Effect.void).pipe(Effect.flatten);
           }
           if (
+            options.beforePosition !== undefined &&
+            options.beforePosition < Number.MAX_SAFE_INTEGER
+          ) {
+            yield* Ref.getAndSet(thread.beforeNextPage, Effect.void).pipe(Effect.flatten);
+          }
+          if (
             (yield* Ref.get(thread.holdRead)) ||
             (options.itemId !== undefined && (yield* Ref.get(thread.holdRefill)))
           ) {
@@ -1073,6 +1081,7 @@ export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
       Layer.provide(
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([boxClaude]),
+          refreshWorkspaceSnapshot: () => Effect.succeed([boxClaude]),
         }),
       ),
       Layer.provide(
@@ -1091,6 +1100,7 @@ export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
               projects: projects.slice(cursor, cursor + limit),
               nextCursor: cursor + limit < projects.length ? cursor + limit : null,
             }),
+          workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
         }),
       ),
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
@@ -1611,14 +1621,18 @@ export const taskResult = (
 
 export const captureThreadReads = (
   nativeFetch: typeof globalThis.fetch,
-  /** A read this answers true for fails as an unavailable box would answer it. */
-  dropRead?: (input: OrchestratorMcpThreadReadInput) => boolean,
+  /**
+   * Returning true fails the read as an unavailable box (503).
+   * Returning a string refuses the read with JSON-RPC -32602 carrying that message.
+   */
+  dropRead?: (input: OrchestratorMcpThreadReadInput) => boolean | string | undefined,
 ) => {
   const reads: Array<OrchestratorMcpThreadReadInput> = [];
   const fetch: typeof globalThis.fetch = (input, init) => {
     const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
     if (body?.startsWith("{")) {
       const rpc: {
+        id?: unknown;
         method?: string;
         params?: { name?: string; arguments?: OrchestratorMcpThreadReadInput };
       } = JSON.parse(body);
@@ -1628,8 +1642,18 @@ export const captureThreadReads = (
         rpc.params.arguments !== undefined
       ) {
         reads.push(rpc.params.arguments);
-        if (dropRead?.(rpc.params.arguments)) {
+        const outcome = dropRead?.(rpc.params.arguments);
+        if (outcome === true) {
           return Promise.resolve(new Response(null, { status: 503 }));
+        }
+        if (typeof outcome === "string") {
+          return Promise.resolve(
+            Response.json({
+              jsonrpc: "2.0",
+              id: rpc.id,
+              error: { code: -32602, message: outcome },
+            }),
+          );
         }
       }
     }

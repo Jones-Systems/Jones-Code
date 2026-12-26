@@ -18,8 +18,11 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as ServerConfig from "../../config.ts";
+import * as Sqlite from "../../persistence/Sqlite.ts";
+import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import Migration from "../persistence/Migrations/139_JonesConversationWorkspace.ts";
+import { readerPoolOptions } from "../serverParallelism/persistenceOptions.ts";
 import WorktreeLookupIndex from "../../persistence/Migrations/142_ThreadWorktreeLookupIndex.ts";
 import { describeBackgroundBlocker } from "./backgroundBlocker.ts";
 import * as Policy from "./ConversationPolicy.ts";
@@ -44,6 +47,54 @@ const git = (cwd: string, ...args: string[]) =>
       env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     },
   ).trim();
+
+it.effect(
+  "routes standalone conversation lookups to SQLite readers and sees uncommitted bindings",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const service = yield* Policy.ConversationPolicy;
+      const binding = {
+        threadId: "conversation",
+        ownerThreadId: "conversation",
+        projectId: "project",
+        path: "/synthetic/conversation",
+        device: "1",
+        inode: "2",
+        commonDirectory: "/synthetic/repo/.git",
+        commit: "commit",
+        baseRef: "main",
+        state: "conversation",
+      } satisfies Policy.Binding;
+      const { queries, trace } = traceSqlRouting();
+      assert.isNull(yield* service.lookup(binding.threadId).pipe(trace));
+      assert.deepEqual(
+        queries.map((row) => row.connection),
+        ["reader"],
+      );
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO jones_conversation_bindings(thread_id,binding)
+          VALUES (${binding.threadId},${JSON.stringify(binding)})`;
+          assert.deepEqual(yield* service.lookup(binding.threadId), binding);
+        }),
+      );
+    }).pipe(
+      Effect.provide(
+        Policy.layer.pipe(
+          Layer.provideMerge(
+            Layer.unwrap(
+              Effect.map(ServerConfig.ServerConfig, ({ dbPath }) =>
+                Sqlite.layerFromPath(dbPath, readerPoolOptions(2)),
+              ),
+            ),
+          ),
+          Layer.provide(ServerConfig.layerTest("/synthetic", { prefix: "conversation-reads-" })),
+          Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);
 
 it.effect("lists registered checkouts from the worktree index without scanning threads", () =>
   Effect.gen(function* () {

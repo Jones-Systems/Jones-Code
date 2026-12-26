@@ -1,5 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Checkpoint admission observes WAL size synchronously with the writer WAL snapshot.
 import * as NodeFS from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- FileSystem has no statfs, and its layer is not a dependency of this client.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import * as NodeWorkerThreads from "node:worker_threads";
@@ -12,6 +14,7 @@ import * as Result from "effect/Result";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Function from "effect/Function";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -29,6 +32,7 @@ import type * as SqlConnection from "effect/sql/SqlConnection";
 import * as SqlError from "effect/sql/SqlError";
 import * as Statement from "effect/sql/Statement";
 
+import * as HostProcess from "./HostProcess.ts";
 import {
   beginReaderWorkerRetirement,
   retireReaderWorker,
@@ -244,6 +248,10 @@ const plainRollback = /^\s*ROLLBACK\s*$/i;
 /** Jones: whether a statement ends the whole transaction, so a worker may accept work again. */
 const isCleanup = (sql: string) => sql === LEASE_ROLLBACK || plainRollback.test(sql);
 
+// One thread history page can read more than SQLite's default 2 MiB cache holds.
+// Every pooled reader can fill its own cache, and 64 MiB measured no faster than this.
+const READER_CACHE_KIB = 16 * 1024;
+
 // Inline worker source also runs in bundles and single-executable builds without module files.
 const workerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -273,6 +281,7 @@ const open = () => {
     allowExtension: workerData.allowExtension,
   });
   db.exec("PRAGMA busy_timeout = 5000;");
+  if (workerData.readOnly) db.exec("PRAGMA cache_size = -${READER_CACHE_KIB};");
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(db.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -634,11 +643,94 @@ const wakeCanceledRead = (received: Int32Array) => {
   Atomics.notify(received, 0);
 };
 
+type WhileWaiting = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+
+const NFS_SUPER_MAGIC = 0x6969;
+const NFS_FLUSH_INTERVAL = Duration.millis(10);
+
+// On Linux NFS, releasing a file lock waits until the process's writes to that file reach the server.
+// A page another connection dirties meanwhile, often in the mmapped -shm, stays until the kernel's 5 s
+// writeback, and the lock with it. Flush the files while a worker request waits.
+const makeNfsFlusher = Effect.fnUntraced(function* (filename: string) {
+  const passThrough: WhileWaiting = (effect) => effect;
+  if ((yield* HostProcess.Platform) !== "linux") return passThrough;
+
+  const requested = yield* Latch.make(false);
+  const files = new Map<string, NodeFSP.FileHandle>();
+  let onNfs = true;
+  let waiting = 0;
+
+  // Closing any descriptor of a file drops all of the process's locks on it, so these stay open
+  // until every connection has closed. Create the flusher before the connections.
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach(
+      files.values(),
+      (file) => Effect.promise(() => file.close().catch(() => undefined)),
+      { discard: true },
+    ),
+  );
+
+  const flush = async (path: string) => {
+    try {
+      let file = files.get(path);
+      if (file === undefined) {
+        file = await NodeFSP.open(path, "r");
+        files.set(path, file);
+      }
+      await file.sync();
+    } catch {
+      // The -wal and -shm files appear with the first WAL access; the next pass retries.
+    }
+  };
+
+  yield* Effect.gen(function* () {
+    yield* requested.await;
+    const type = yield* Effect.promise(() =>
+      NodeFSP.statfs(filename).then(
+        (stats) => stats.type,
+        () => undefined,
+      ),
+    );
+    if (type !== NFS_SUPER_MAGIC) {
+      onNfs = false;
+      return;
+    }
+    while (true) {
+      yield* requested.await;
+      yield* Effect.sleep(NFS_FLUSH_INTERVAL);
+      if (waiting === 0) {
+        requested.closeUnsafe();
+        continue;
+      }
+      for (const suffix of ["-shm", "-wal", ""]) {
+        yield* Effect.uninterruptible(Effect.promise(() => flush(filename + suffix)));
+      }
+    }
+  }).pipe(Effect.forkScoped);
+
+  const whileWaiting: WhileWaiting = (effect) =>
+    onNfs
+      ? Effect.acquireUseRelease(
+          Effect.sync(() => {
+            waiting++;
+            requested.openUnsafe();
+          }),
+          () => effect,
+          () =>
+            Effect.sync(() => {
+              waiting--;
+            }),
+        )
+      : effect;
+  return whileWaiting;
+});
+
 // Bind transactions to one worker; fail after its exit instead of resuming outside the transaction on a replacement.
 const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   readonly filename: string;
   readonly role: "reader" | "writer";
   readonly readOnly: boolean;
+  readonly whileWaiting: WhileWaiting;
   readonly onReply?: (inTransaction: boolean | undefined) => void;
   readonly canClose?: () => boolean;
   readonly onUnprovedRetirement?: () => void;
@@ -846,7 +938,9 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         });
         // A posted write runs to the end, as it did on the event loop; the caller and its lock
         // must not move on while the worker is still applying it. Reads stay cancellable.
-        return options.role === "writer" ? Effect.uninterruptible(reply) : reply;
+        return options.whileWaiting(
+          options.role === "writer" ? Effect.uninterruptible(reply) : reply,
+        );
       });
 
     const resetWriter = Effect.uninterruptible(
@@ -1065,11 +1159,13 @@ const makeReader = Effect.fnUntraced(function* (
   filename: string,
   pool: { unavailable: boolean },
   onUnprovedRetirement: () => void,
+  whileWaiting: WhileWaiting,
 ) {
   const { acquire } = yield* makeWorkerConnection({
     filename,
     role: "reader",
     readOnly: true,
+    whileWaiting,
     onUnprovedRetirement,
   });
   const scope = yield* Effect.scope;
@@ -1131,6 +1227,7 @@ const makeJonesReader = Effect.fnUntraced(function* (
   onUnprovedRetirement: (worker: NodeWorkerThreads.Worker) => void = () => {},
   onProvedRetirement: (worker: NodeWorkerThreads.Worker) => void = () => {},
   onUnavailable: () => void = () => {},
+  whileWaiting: WhileWaiting = (effect) => effect,
 ) {
   let current:
     | {
@@ -1327,69 +1424,72 @@ const makeJonesReader = Effect.fnUntraced(function* (
             });
           } catch {}
         };
-        return Effect.uninterruptible(
-          Effect.callback<ReadonlyArray<any>, SqlError.SqlError>((resume) => {
-            const id = nextRequestId++;
-            // The worker reads its cancellation flag from slot 1; these reads never set it.
-            const received = new Int32Array(
-              new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT),
-            );
-            pending.set(id, {
-              received,
-              rows: [],
-              endsTransaction,
-              resume: (reply) => {
-                const elapsed = Number(clock.monotonicTimeNanosUnsafe() - requestedAt) / 1e6;
-                const execution = reply.durationMs;
-                if (execution !== undefined) {
-                  observe("execute", execution, "rows" in reply ? "ok" : "failed");
-                  // Startup bounds the clock offset; transfer estimates retain that uncertainty.
-                  const transfer =
-                    reply.sentAtMs !== undefined && offsetMs !== undefined
-                      ? Number(clock.monotonicTimeNanosUnsafe()) / 1e6 - (reply.sentAtMs + offsetMs)
-                      : elapsed - execution;
-                  observe(
-                    "reply",
-                    Math.max(0, transfer),
-                    "rows" in reply ? "ok" : "failed",
-                    uncertaintyMs ?? elapsed,
-                  );
-                }
-                if ("rows" in reply) {
-                  resume(Effect.succeed(reply.rows));
-                  return;
-                }
-                const { operation, message, ...codes } = reply.error;
-                resume(
-                  Effect.fail(
-                    failed(
-                      Object.assign(new Error(message), codes),
-                      workerFailureMessages[operation],
-                      operation,
-                    ),
-                  ),
-                );
-              },
-            });
-            if (pending.size === 1) worker.ref();
-            try {
-              // Read transactions send their savepoint controls directly on the leased connection.
-              postWorkerRequest(worker, {
-                ...input,
-                id,
-                safeIntegers,
+        return whileWaiting(
+          Effect.uninterruptible(
+            Effect.callback<ReadonlyArray<any>, SqlError.SqlError>((resume) => {
+              const id = nextRequestId++;
+              // The worker reads its cancellation flag from slot 1; these reads never set it.
+              const received = new Int32Array(
+                new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT),
+              );
+              pending.set(id, {
                 received,
-                savepoints: [],
-                cleanup: isCleanup(input.sql),
-                newLease,
+                rows: [],
+                endsTransaction,
+                resume: (reply) => {
+                  const elapsed = Number(clock.monotonicTimeNanosUnsafe() - requestedAt) / 1e6;
+                  const execution = reply.durationMs;
+                  if (execution !== undefined) {
+                    observe("execute", execution, "rows" in reply ? "ok" : "failed");
+                    // Startup bounds the clock offset; transfer estimates retain that uncertainty.
+                    const transfer =
+                      reply.sentAtMs !== undefined && offsetMs !== undefined
+                        ? Number(clock.monotonicTimeNanosUnsafe()) / 1e6 -
+                          (reply.sentAtMs + offsetMs)
+                        : elapsed - execution;
+                    observe(
+                      "reply",
+                      Math.max(0, transfer),
+                      "rows" in reply ? "ok" : "failed",
+                      uncertaintyMs ?? elapsed,
+                    );
+                  }
+                  if ("rows" in reply) {
+                    resume(Effect.succeed(reply.rows));
+                    return;
+                  }
+                  const { operation, message, ...codes } = reply.error;
+                  resume(
+                    Effect.fail(
+                      failed(
+                        Object.assign(new Error(message), codes),
+                        workerFailureMessages[operation],
+                        operation,
+                      ),
+                    ),
+                  );
+                },
               });
-              newLease = false;
-            } catch (cause) {
-              pending.delete(id);
-              notifySettled();
-              resume(Effect.fail(failed(cause, workerFailureMessages.execute, "execute")));
-            }
-          }),
+              if (pending.size === 1) worker.ref();
+              try {
+                // Read transactions send their savepoint controls directly on the leased connection.
+                postWorkerRequest(worker, {
+                  ...input,
+                  id,
+                  safeIntegers,
+                  received,
+                  savepoints: [],
+                  cleanup: isCleanup(input.sql),
+                  newLease,
+                });
+                newLease = false;
+              } catch (cause) {
+                pending.delete(id);
+                notifySettled();
+                resume(Effect.fail(failed(cause, workerFailureMessages.execute, "execute")));
+              }
+            }),
+          ),
         );
       });
 
@@ -2727,6 +2827,12 @@ const make = Effect.fn("makeWithDatabase")(function* (
 
   const semaphore = yield* Semaphore.make(1);
   const writerWorker = options.writerWorker === true && isFileDatabase;
+  const whileWaiting: WhileWaiting =
+    isFileDatabase &&
+    options.readonly !== true &&
+    (writerWorker || options.readerWorker === true || options.readerPool !== undefined)
+      ? yield* makeNfsFlusher(options.filename)
+      : (effect) => effect;
   let checkpointAfterWrite: (() => void) | undefined;
   let checkpointAfterReset: (() => void) | undefined;
   let writerInTransaction = false;
@@ -2736,6 +2842,7 @@ const make = Effect.fn("makeWithDatabase")(function* (
         filename: options.filename,
         role: "writer",
         readOnly: options.readonly ?? false,
+        whileWaiting,
         onReply: (transaction) => {
           writerTransactionStateAvailable = transaction !== undefined;
           // Unknown while a sibling statement is pending, which cannot end an open transaction unseen.
@@ -2844,6 +2951,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
                 (worker) => {
                   unprovedReaderWorkers.delete(worker);
                 },
+                undefined,
+                whileWaiting,
               ),
             );
           }
@@ -2870,12 +2979,19 @@ const make = Effect.fn("makeWithDatabase")(function* (
                       (worker) => {
                         unprovedReaderWorkers.delete(worker);
                       },
+                      undefined,
+                      whileWaiting,
                     ),
                     (slot) => slot.acquire,
                   )
-                : makeReader(options.filename, readerPool, () => {
-                    legacyReaderRetirementUncertain = true;
-                  }),
+                : makeReader(
+                    options.filename,
+                    readerPool,
+                    () => {
+                      legacyReaderRetirementUncertain = true;
+                    },
+                    whileWaiting,
+                  ),
               Semaphore.make(1),
             ]),
             ([acquire, lock]) => ({

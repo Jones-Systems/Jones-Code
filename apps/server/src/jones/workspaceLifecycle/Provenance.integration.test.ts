@@ -394,6 +394,11 @@ it.effect(
                 } as never),
             }),
             Layer.mock(GitWorkflow.GitWorkflowService)({
+              repositoryRoot: (cwd) =>
+                run(cwd, ["rev-parse", "--show-toplevel"]).pipe(
+                  Effect.map((result) => result.stdout.trim() || null),
+                  Effect.orElseSucceed(() => null),
+                ),
               // Worktree status asks Git for the checked-out branch instead of the record.
               currentBranch: (cwd) =>
                 run(cwd, ["symbolic-ref", "--short", "-q", "HEAD"]).pipe(

@@ -75,6 +75,8 @@ const statusMarker = (status: ThreadChecklistItem["status"]): string => {
   switch (status) {
     case "done":
       return "[x]";
+    case "needs_you":
+      return "[?]";
     case "waiting":
       return "[~]";
     case "blocked":
@@ -110,6 +112,7 @@ function groupChecklistItemsForDisplay(
 
 const progressParts = (summary: ThreadChecklistToolResult["summary"]) => {
   const parts = [`${summary.done}/${summary.total} done`];
+  if (summary.needsYou > 0) parts.push(`${summary.needsYou} needs you`);
   if (summary.waiting > 0) parts.push(`${summary.waiting} waiting`);
   if (summary.blocked > 0) parts.push(`${summary.blocked} blocked`);
   return parts.join(" · ");
@@ -150,13 +153,15 @@ export function renderChecklistText(result: ThreadChecklistToolResult): string {
       const num = String(index).padStart(3, " ");
       const marker = statusMarker(item.status);
       const statusDetail =
-        item.status === "waiting" || item.status === "blocked"
-          ? `${item.status}${item.note ? `: ${item.note}` : ""}`
+        item.status !== "open" && item.status !== "done"
+          ? `${item.status === "needs_you" ? "needs you" : item.status}${item.note ? `: ${item.note}` : ""}`
           : item.note
             ? `note: ${item.note}`
             : "";
       const suffix = statusDetail ? `   ${statusDetail}` : "";
       lines.push(`${num}. ${marker} ${item.text} (${item.id})${suffix}`);
+      if (item.details)
+        lines.push(`     Details: ${item.details.replaceAll("\n", "\n              ")}`);
     }
   }
   appendOthers();
@@ -299,7 +304,7 @@ const parseStatusOption = Effect.fn("cli.checklist.parseStatus")(function* (
     Effect.mapError(
       (cause) =>
         new ThreadUsageError({
-          detail: `Invalid status '${raw.value}'. Expected open, done, waiting, or blocked.`,
+          detail: `Invalid status '${raw.value}'. Expected open, needs_you, waiting, blocked, or done.`,
           cause,
         }),
     ),
@@ -377,7 +382,11 @@ const addCommand = Command.make("add", {
   ),
   status: Flag.String("status").pipe(
     Flag.optional,
-    Flag.withDescription("Initial status: open, done, waiting, or blocked."),
+    Flag.withDescription("Initial status: open, needs_you, waiting, blocked, or done."),
+  ),
+  details: Flag.String("details").pipe(
+    Flag.optional,
+    Flag.withDescription("Item details (up to 4000 characters)."),
   ),
   note: Flag.String("note").pipe(Flag.optional, Flag.withDescription("Optional status note.")),
   title: Flag.String("title").pipe(
@@ -396,6 +405,7 @@ const addCommand = Command.make("add", {
           Option.filter((value) => value.length > 0),
           Option.getOrUndefined,
         );
+        const details = Option.getOrUndefined(flags.details)?.trim() || undefined;
         const note = Option.map(flags.note, (value) => value.trim()).pipe(
           Option.filter((value) => value.length > 0),
           Option.getOrUndefined,
@@ -415,6 +425,7 @@ const addCommand = Command.make("add", {
           ...(status !== undefined ? { status } : {}),
           ...(section !== undefined ? { section } : {}),
           ...(note !== undefined ? { note } : {}),
+          ...(details !== undefined ? { details } : {}),
         }));
 
         const result = yield* withThreadTools(
@@ -492,14 +503,22 @@ const updateCommand = Command.make("update", {
   text: Flag.String("text").pipe(Flag.optional, Flag.withDescription("Updated item text.")),
   status: Flag.String("status").pipe(
     Flag.optional,
-    Flag.withDescription("Updated status: open, done, waiting, or blocked."),
+    Flag.withDescription("Updated status: open, needs_you, waiting, blocked, or done."),
   ),
   section: Flag.String("section").pipe(Flag.optional, Flag.withDescription("Set item section.")),
   clearSection: Flag.Boolean("clear-section").pipe(
     Flag.withDefault(false),
     Flag.withDescription("Remove the item's section."),
   ),
+  details: Flag.String("details").pipe(
+    Flag.optional,
+    Flag.withDescription("Item details (up to 4000 characters)."),
+  ),
   note: Flag.String("note").pipe(Flag.optional, Flag.withDescription("Set item status note.")),
+  clearDetails: Flag.Boolean("clear-details").pipe(
+    Flag.withDefault(false),
+    Flag.withDescription("Clear item details."),
+  ),
   clearNote: Flag.Boolean("clear-note").pipe(
     Flag.withDefault(false),
     Flag.withDescription("Clear the item's status note."),
@@ -534,6 +553,14 @@ const updateCommand = Command.make("update", {
             detail: "--section must be non-empty; use --clear-section to clear it.",
           });
         }
+        if (Option.isSome(flags.details) && flags.clearDetails) {
+          return yield* new ThreadUsageError({
+            detail: "Pass either --details or --clear-details.",
+          });
+        }
+        const details = flags.clearDetails ? null : Option.getOrUndefined(flags.details)?.trim();
+        if (details === "")
+          return yield* new ThreadUsageError({ detail: "Use --clear-details to clear details." });
         const note = flags.clearNote
           ? null
           : Option.isSome(flags.note)
@@ -548,11 +575,12 @@ const updateCommand = Command.make("update", {
           text === undefined &&
           status === undefined &&
           section === undefined &&
+          details === undefined &&
           note === undefined
         ) {
           return yield* new ThreadUsageError({
             detail:
-              "Specify at least one change (--text, --status, --section, --clear-section, --note, or --clear-note).",
+              "Specify at least one change (--text, --status, --section, --clear-section, --note, --clear-note, --details, or --clear-details).",
           });
         }
 
@@ -575,6 +603,7 @@ const updateCommand = Command.make("update", {
                     ...(status !== undefined ? { status } : {}),
                     ...(section !== undefined ? { section } : {}),
                     ...(note !== undefined ? { note } : {}),
+                    ...(details !== undefined ? { details } : {}),
                   },
                 ],
               });
