@@ -9,12 +9,13 @@ import {
   FILL_PREVIEW_VIEWPORT,
 } from "@t3tools/contracts/preview";
 import * as Cause from "effect/Cause";
-import { type ComponentProps } from "react";
+import { type ComponentProps, useImperativeHandle, type Ref } from "react";
+import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 
 import type { PreviewableServer } from "./useDiscoveredLocalServers";
 
@@ -38,6 +39,10 @@ const mocks = vi.hoisted(() => ({
   loading: false,
   nativeServerTab: false,
   streamedServerTab: false,
+  crashed: false,
+  reload: vi.fn(async () => true),
+  endOnStream: vi.fn(() => false),
+  surface: vi.fn<(props: { onControl: (control: PreviewStreamControl) => void }) => void>(),
   privateSignIn: false,
   tabId: "tab-1",
   setPrivateSignIn: vi.fn(),
@@ -150,7 +155,14 @@ vi.mock(import("~/previewStateStore"), async (original) => ({
               threadId: "thread-1",
               tabId: mocks.tabId,
               runtime: mocks.nativeServerTab || mocks.streamedServerTab ? "server" : "desktop",
-              navStatus: { _tag: "Success", url: "http://example.com/", title: "Example" },
+              navStatus: mocks.crashed
+                ? {
+                    _tag: "LoadFailed",
+                    url: "http://example.com/",
+                    code: -2,
+                    description: "ERR_FAILED",
+                  }
+                : { _tag: "Success", url: "http://example.com/", title: "Example" },
               canGoBack: false,
               canGoForward: false,
               updatedAt: "2026-07-13T00:00:00.000Z",
@@ -231,12 +243,22 @@ vi.mock(import("~/browser/previewRuntime"), async (original) => ({
 }));
 
 vi.mock(import("~/browser/browserViewportActions"), { spy: true });
-// The real surface opens a preview stream to the server; only its box matters here.
+// Supply the stream handle and control events without opening a real socket.
 vi.mock(import("~/browser/ServerBrowserSurface"), async (original) => ({
   ...(await original()),
-  ServerBrowserSurface: ((props: { className?: string }) => (
-    <div data-testid="server-browser-surface" className={props.className} />
-  )) as never,
+  ServerBrowserSurface: function Surface(props: {
+    className?: string;
+    ref: Ref<{ reload: typeof mocks.reload; endPrivateSignIn: typeof mocks.endOnStream }>;
+    onControl: (control: PreviewStreamControl) => void;
+  }) {
+    useImperativeHandle(
+      props.ref,
+      () => ({ reload: mocks.reload, endPrivateSignIn: mocks.endOnStream }),
+      [],
+    );
+    mocks.surface(props);
+    return <div data-testid="server-browser-surface" className={props.className} />;
+  } as never,
 }));
 
 import { useComposerDraftStore } from "~/composerDraftStore";
@@ -284,6 +306,7 @@ function setup() {
   mocks.loading = false;
   mocks.nativeServerTab = false;
   mocks.streamedServerTab = false;
+  mocks.crashed = false;
   mocks.privateSignIn = false;
   mocks.tabId = "tab-1";
   mocks.serverEpoch = null;
@@ -368,6 +391,52 @@ describe("PreviewView", () => {
       .toBeEnabled();
   });
 
+  it("routes both reload buttons through the stream and explains protected actions", async () => {
+    setup();
+    mocks.streamedServerTab = mocks.crashed = true;
+    await using screen = await render(<div style={{ display: "flex", height: 560 }}>{view()}</div>);
+    const control = (controller: PreviewStreamControl["controller"], canOperate = true) =>
+      act(() =>
+        mocks.surface.mock.calls
+          .at(-1)![0]
+          .onControl({ controller, canOperate, generation: 1, dialog: null }),
+      );
+    const reload = screen.getByRole("button", { name: "Reload", exact: true });
+    const refresh = screen.getByRole("button", { name: "Refresh", exact: true });
+    await control("agent");
+    await userEvent.click(reload);
+    await userEvent.click(refresh);
+    expect(mocks.reload).toHaveBeenCalledTimes(2);
+    await userEvent.click(page.getByRole("button", { name: "Preview menu" }));
+    for (const name of ["Hard reload", "Clear cookies"]) {
+      await expect
+        .element(page.getByRole("menuitem", { name }))
+        .toHaveAttribute("aria-disabled", "true");
+    }
+    await userEvent.keyboard("{Escape}");
+    await control("another-viewer");
+    for (const button of [reload, refresh]) {
+      await expect.element(button).toHaveAttribute("aria-disabled", "true");
+      await expect
+        .element(button)
+        .toHaveAttribute("aria-description", "Another viewer has control.");
+      (button.element() as HTMLButtonElement).click();
+    }
+    await control("unclaimed", false);
+    await expect.element(reload).toHaveAttribute("aria-description", "This browser is read-only.");
+    expect(mocks.reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("ends a private sign-in over the ordered stream without a concurrent RPC", async () => {
+    setup();
+    mocks.streamedServerTab = mocks.privateSignIn = true;
+    mocks.endOnStream.mockReturnValueOnce(true);
+    await using screen = await render(view());
+    await userEvent.click(screen.getByRole("button", { name: "End private sign-in" }));
+    expect(mocks.endOnStream).toHaveBeenCalledOnce();
+    expect(mocks.setPrivateSignIn).not.toHaveBeenCalled();
+  });
+
   it("starts private sign-in from the menu and says so until the person ends it", async () => {
     setup();
     mocks.streamedServerTab = true;
@@ -388,7 +457,7 @@ describe("PreviewView", () => {
     mocks.privateSignIn = true;
     await screen.rerender(<ToastProvider timeout={0}>{view()}</ToastProvider>);
     await expect
-      .element(page.getByText("Agents can't see or use this tab until you end it."))
+      .element(page.getByText("Private sign-in. Agents can't see this tab."))
       .toBeVisible();
     mocks.setPrivateSignIn.mockResolvedValue({
       _tag: "Failure",

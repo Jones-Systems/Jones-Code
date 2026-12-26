@@ -103,6 +103,7 @@ export async function reopenClosedView(
       openPreview: options.openPreview,
       threadRef: ref,
       ...(url === undefined ? {} : { url }),
+      ...(view.snapshot.runtime === undefined ? {} : { runtime: view.snapshot.runtime }),
       ...(view.snapshot.viewport === undefined ? {} : { viewport: view.snapshot.viewport }),
       ...(view.snapshot.profileId === undefined ? {} : { profileId: view.snapshot.profileId }),
       ...(view.snapshot.zoomFactor === undefined ? {} : { zoomFactor: view.snapshot.zoomFactor }),

@@ -5539,6 +5539,20 @@
       "scope": "Adds a Full or Smaller video size for an iOS simulator to the device Tools panel. The server proxy, direct media policy and standalone gateway accept only PATCH with maxDimension 0 or 1280 and operate scope, and let read scope see the current value. The upstream proxy, its test, the CORS test, the workspace and the Tools panel keep small hooks."
     },
     {
+      "id": "browser-session-ui",
+      "tests": [
+        "apps/web/src/browser/ServerBrowserSurface.browser.test.tsx",
+        "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+        "apps/web/src/components/preview/agentOpenedPreviews.test.ts",
+        "apps/web/src/jones/browserSession/BrowserSessionBar.browser.test.tsx",
+        "apps/web/src/jones/browserSession/routing.test.ts",
+        "apps/web/src/jones/browserSession/sessionState.test.ts",
+        "apps/web/src/jones/previewHandoff/agentTabs.test.ts",
+        "packages/client-runtime/src/jones/browserSession/stream.test.ts"
+      ],
+      "scope": "Remote tabs open on their owning host. Desktop loopback tunnels identify the local browser and offer a copy on the server. The session bar combines host, profile, privacy and control. The stream surface gates input on a fresh frame and waits for control before navigation. Mobile menus receive ownership before paint. Additive stream fields keep older servers usable. The surface and preview tests reuse their existing local fixtures."
+    },
+    {
       "id": "preview-private-sign-in",
       "tests": [
         "apps/server/src/preview/ServerBrowser.test.ts",

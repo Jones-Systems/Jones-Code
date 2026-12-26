@@ -33,6 +33,8 @@ import {
 } from "react";
 import { type M, getMessages, msg, T, useGT, useMessages } from "gt-react";
 
+import { createBrowserNavigation } from "~/jones/browserSession/navigation";
+import type { StreamState } from "~/jones/browserSession/sessionState";
 import { AgentCursorMark } from "~/components/preview/AgentBrowserCursor";
 import { CommandBlock } from "~/components/CommandBlock";
 import { Button } from "~/components/ui/button";
@@ -47,10 +49,15 @@ import { refreshPreviewStreamAccess, usePreviewStreamAccess } from "~/state/prev
 import { observeResize } from "~/lib/observeResize";
 
 export interface ServerBrowserHandle {
-  readonly navigate: (url: string) => void;
+  readonly takeControl: () => boolean;
+  readonly releaseControl: () => boolean;
+  readonly cancelRelease: () => boolean;
+  readonly endPrivateSignIn: () => boolean;
+  readonly reconnect: () => void;
+  readonly navigate: (url: string) => Promise<boolean>;
   readonly history: (delta: -1 | 1) => void;
-  readonly reload: (options?: { readonly ignoreCache?: boolean }) => void;
-  readonly stopLoading: () => void;
+  readonly reload: (options?: { readonly ignoreCache?: boolean }) => Promise<boolean>;
+  readonly stopLoading: () => Promise<boolean>;
   readonly viewport: (setting: PreviewViewportSetting) => void;
   readonly canvas: () => HTMLCanvasElement | null;
 }
@@ -212,6 +219,8 @@ export function ServerBrowserSurface(props: {
   readonly visible: boolean;
   readonly followSize?: boolean;
   readonly controlPosition?: "top" | "bottom";
+  /** The panel owns the session strip. Floating viewers keep their inline controls. */
+  readonly onStreamState?: (state: StreamState) => void;
   readonly onFirstFrame?: () => void;
   readonly onNoFrames?: () => void;
   readonly onViewport?: (viewport: PreviewStreamViewport) => void;
@@ -230,6 +239,7 @@ export function ServerBrowserSurface(props: {
     followSize = true,
     controlPosition = "top",
     onFirstFrame,
+    onStreamState,
     onNoFrames,
     onViewport,
     onControl,
@@ -247,7 +257,11 @@ export function ServerBrowserSurface(props: {
   const clientRef = useRef<PreviewStreamClient | null>(null);
   const viewportRef = useRef<PreviewStreamViewport | null>(null);
   const sizeRef = useRef<{ width: number; height: number } | null>(null);
-  const hasFrameRef = useRef(false);
+  const hasFreshFrameRef = useRef(false);
+  const hasPaintedRef = useRef(false);
+  const [fresh, setFresh] = useState(false);
+  const [navigation] = useState(createBrowserNavigation);
+  const streamChanged = useEffectEvent((state: StreamState) => onStreamState?.(state));
   const controlRef = useRef<PreviewStreamControl | null>(null);
   // Jones: the press that asked for control; see `takeControlOnPress`.
   const takingPressRef = useRef<TakingPress | null>(null);
@@ -316,10 +330,12 @@ export function ServerBrowserSurface(props: {
   const syncNoFrameTimer = useEffectEvent((paused: boolean) => {
     if (noFrameTimerRef.current !== null) clearTimeout(noFrameTimerRef.current);
     noFrameTimerRef.current = null;
-    if (paused || !connectedRef.current || hasFrameRef.current) return;
+    if (paused || !connectedRef.current || hasFreshFrameRef.current) return;
     noFrameTimerRef.current = setTimeout(() => {
       noFrameTimerRef.current = null;
+      if (!connectedRef.current || hasFreshFrameRef.current) return;
       setFramesStalled(true);
+      streamChanged("stale");
       onNoFrames?.();
     }, NO_FRAME_TIMEOUT_MS);
   });
@@ -335,7 +351,21 @@ export function ServerBrowserSurface(props: {
 
   // Keep clearInput stable: a new identity reconnects the stream.
   const send = (input: PreviewStreamInput) => {
-    clientRef.current?.send(input);
+    // Dialogs, navigation and handoff can be needed before the very first paint.
+    if (
+      (input.type === "mouse" ||
+        input.type === "wheel" ||
+        input.type === "key" ||
+        input.type === "text" ||
+        input.type === "selectMenu" ||
+        input.type === "probe" ||
+        input.type === "history") &&
+      (!connectedRef.current ||
+        !hasFreshFrameRef.current ||
+        (controlRef.current?.phase && controlRef.current.phase !== "idle"))
+    )
+      return false;
+    return clientRef.current?.send(input) ?? false;
   };
 
   const clearInput = () => {
@@ -367,6 +397,7 @@ export function ServerBrowserSurface(props: {
 
   /** Typing never overtakes the press that takes control: it follows that click to the page. */
   const sendTyping = (input: PreviewStreamInput) => {
+    if (!hasFreshFrameRef.current) return;
     if (takingPressRef.current) takingPressRef.current.typing.push(input);
     else if (controlRef.current?.controller === "you") send(input);
   };
@@ -424,7 +455,12 @@ export function ServerBrowserSurface(props: {
   const pagePoint = (clientX: number, clientY: number, clamp: boolean): PagePoint | null => {
     const canvas = canvasRef.current;
     const viewport = viewportRef.current;
-    if (!canvas || !viewport || !hasFrameRef.current || controlRef.current?.controller !== "you")
+    if (
+      !canvas ||
+      !viewport ||
+      !hasFreshFrameRef.current ||
+      controlRef.current?.controller !== "you"
+    )
       return null;
     const rect = canvas.getBoundingClientRect();
     const fit = Math.min(rect.width / canvas.width, rect.height / canvas.height);
@@ -483,24 +519,56 @@ export function ServerBrowserSurface(props: {
     press.typing.forEach(send);
   };
 
+  const handBack = (type: "releaseControl" | "endPrivateSignIn") => {
+    if (type === "endPrivateSignIn" && controlRef.current?.phase === undefined) return false;
+    flushInput();
+    releaseHeldInput();
+    return send({ type });
+  };
+
+  const reconnect = () => {
+    unauthorizedRef.current = 0;
+    setAccessDenied(false);
+    setHostSetup(null);
+    setUnavailable(null);
+    setCapGeneration((value) => value + 1);
+    if (!access || accessDenied) refreshPreviewStreamAccess(environmentId);
+  };
+
   useImperativeHandle(
     ref,
     () => ({
-      navigate: (url) => send({ type: "navigate", url }),
+      takeControl: () => send({ type: "takeControl" }),
+      releaseControl: () => handBack("releaseControl"),
+      cancelRelease: () => send({ type: "cancelRelease" }),
+      endPrivateSignIn: () => handBack("endPrivateSignIn"),
+      reconnect,
+      navigate: (url) => navigation.run(controlRef.current, send, { type: "navigate", url }),
       history: (delta) => send({ type: "history", delta }),
       reload: (options) =>
-        send({ type: "reload", ...(options?.ignoreCache ? { ignoreCache: true } : {}) }),
-      stopLoading: () => send({ type: "stopLoading" }),
+        navigation.run(controlRef.current, send, {
+          type: "reload",
+          ...(options?.ignoreCache ? { ignoreCache: true } : {}),
+        }),
+      stopLoading: () => navigation.run(controlRef.current, send, { type: "stopLoading" }),
       viewport: (setting) => send({ type: "viewport", setting }),
-      canvas: () => (!pdfUrl && hasFrameRef.current ? canvasRef.current : null),
+      canvas: () => (!pdfUrl && hasFreshFrameRef.current ? canvasRef.current : null),
     }),
-    [pdfUrl, send],
+    [pdfUrl, send, handBack, reconnect, navigation],
   );
+
+  // Enabling fit changes the current viewport immediately, without replacing the viewer socket.
+  const fitOnGrant = useEffectEvent((client: PreviewStreamClient) => {
+    if (followSize && sizeRef.current) client.send({ type: "resize", ...sizeRef.current });
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- observes the canvas container's size, sends resizes to the stream and updates the frame cap
   useEffect(() => {
     const element = canvasRef.current?.parentElement;
     if (!element) return;
+    if (followSize && sizeRef.current && controlRef.current?.controller === "you") {
+      clientRef.current?.send({ type: "resize", ...sizeRef.current });
+    }
     let timer: ReturnType<typeof setTimeout> | null = null;
     let capTimer: ReturnType<typeof setTimeout> | null = null;
     const updateCap = () => {
@@ -567,13 +635,29 @@ export function ServerBrowserSurface(props: {
     )
       return;
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-    const painter = createPreviewFramePainter(canvas, () => {
-      if (hasFrameRef.current) return;
-      hasFrameRef.current = true;
-      syncNoFrameTimer(true);
+    const startPainter = () =>
+      createPreviewFramePainter(canvas, () => {
+        if (hasFreshFrameRef.current) return;
+        hasFreshFrameRef.current = true;
+        hasPaintedRef.current = true;
+        setFresh(true);
+        streamChanged("fresh");
+        syncNoFrameTimer(true);
+        setFramesStalled(false);
+        firstFrame();
+      });
+    // Retire the decoder with its socket so a late decode cannot bless the old pixels.
+    let painter: ReturnType<typeof startPainter> | null = null;
+    const resetFrames = () => {
+      painter?.stop();
+      painter = null;
+      hasFreshFrameRef.current = false;
+      viewportRef.current = null;
+      setAgentCursor(null);
+      setFresh(false);
       setFramesStalled(false);
-      firstFrame();
-    });
+      syncNoFrameTimer(true);
+    };
     const client = createPreviewStreamClient(
       {
         access,
@@ -586,7 +670,7 @@ export function ServerBrowserSurface(props: {
       {
         onFrame: (jpeg) => {
           unauthorizedRef.current = 0;
-          painter.paint(jpeg);
+          painter?.paint(jpeg);
         },
         onProbe: (result) => {
           if (controlRef.current?.controller !== "you") return;
@@ -618,6 +702,7 @@ export function ServerBrowserSurface(props: {
           controlRef.current = next;
           setControl(next);
           controlChanged(next);
+          navigation.controlChanged(next);
           const instanceId = next.dialog?.dialogId ?? next.dialog?.authChallengeId;
           const nextDialogIdentity: DialogIdentity | null =
             next.dialog && instanceId
@@ -639,22 +724,25 @@ export function ServerBrowserSurface(props: {
             setPromptText(next.dialog?.defaultValue ?? "");
             setPassword("");
           }
-          if (next.controller !== "you") {
+          if (next.controller !== "you" || (next.phase && next.phase !== "idle")) {
             setSelectMenu(null);
             clearInput();
           } else if (previous?.controller !== "you") {
-            const size = sizeRef.current;
-            if (followSize && size) client.send({ type: "resize", ...size });
+            fitOnGrant(client);
             finishTakingPress();
           }
         },
         onConnectedChange: (connected) => {
+          resetFrames();
           connectedRef.current = connected;
           if (connected) {
+            painter = startPainter();
+            streamChanged(hasPaintedRef.current ? "disconnected" : "waiting");
             syncNoFrameTimer(getDocumentHidden());
             return;
           }
-          syncNoFrameTimer(true);
+          navigation.controlChanged(null);
+          streamChanged("disconnected");
           setFileChooser(null);
           controlRef.current = null;
           setControl(null);
@@ -679,9 +767,10 @@ export function ServerBrowserSurface(props: {
     );
     clientRef.current = client;
     return () => {
-      painter.stop();
       connectedRef.current = false;
-      syncNoFrameTimer(true);
+      resetFrames();
+      navigation.controlChanged(null);
+      streamChanged("disconnected");
       if (refreshTimer !== null) clearTimeout(refreshTimer);
       client.stop();
       if (clientRef.current === client) clientRef.current = null;
@@ -697,7 +786,7 @@ export function ServerBrowserSurface(props: {
     clearInput,
     environmentId,
     finishTakingPress,
-    followSize,
+    navigation,
     hostSetup,
     tabId,
     threadId,
@@ -767,7 +856,7 @@ export function ServerBrowserSurface(props: {
         focusInput();
       }
       const current = controlRef.current;
-      if (!event.isPrimary || event.button !== 0 || !hasFrameRef.current) return;
+      if (!event.isPrimary || event.button !== 0 || !hasFreshFrameRef.current) return;
       if (!current?.canOperate || current.controller === "another-viewer") return;
       takingPressRef.current = {
         pointerId: event.pointerId,
@@ -790,6 +879,11 @@ export function ServerBrowserSurface(props: {
   };
 
   const handlePointer = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (
+      !hasFreshFrameRef.current ||
+      (controlRef.current?.phase && controlRef.current.phase !== "idle")
+    )
+      return;
     if (takingPressRef.current || controlRef.current?.controller !== "you") {
       takeControlOnPress(event);
       return;
@@ -1053,29 +1147,33 @@ export function ServerBrowserSurface(props: {
       data-server-browser-surface={tabId}
       onMouseUp={handleMouseUp}
     >
-      <div
-        className={cn(
-          "visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
-          controlPosition === "bottom" ? "order-last border-t" : "border-b",
-        )}
-      >
-        <span role="status" className="text-xs text-muted-foreground">
-          {previewStreamControlLabel(control, resolve)}
-        </span>
-        {/* Jones: ending private sign-in has its own button, which also releases control. */}
-        {control?.canOperate && !(privateSignIn && control.controller === "you") ? (
-          <Button
-            variant="outline"
-            size="xs"
-            disabled={control.controller === "another-viewer"}
-            onClick={() =>
-              send({ type: control.controller === "you" ? "releaseControl" : "takeControl" })
-            }
-          >
-            {control.controller === "you" ? <T>Release control</T> : <T>Take control</T>}
-          </Button>
-        ) : null}
-      </div>
+      {!onStreamState ? (
+        <div
+          className={cn(
+            "visible relative z-20 flex shrink-0 items-center justify-between gap-2 border-border bg-background px-2 py-1",
+            controlPosition === "bottom" ? "order-last border-t" : "border-b",
+          )}
+        >
+          <span role="status" className="text-xs text-muted-foreground">
+            {previewStreamControlLabel(control, resolve)}
+          </span>
+          {/* Jones: ending private sign-in has its own button, which also releases control. */}
+          {control?.canOperate && !(privateSignIn && control.controller === "you") ? (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={control.controller === "another-viewer"}
+              onClick={() =>
+                control.controller === "you"
+                  ? handBack("releaseControl")
+                  : send({ type: "takeControl" })
+              }
+            >
+              {control.controller === "you" ? <T>Release control</T> : <T>Take control</T>}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1">
         {pdfUrl ? (
           <embed
@@ -1111,6 +1209,8 @@ export function ServerBrowserSurface(props: {
           autoCorrect="off"
           spellCheck={false}
           disabled={
+            !fresh ||
+            (control?.phase !== undefined && control.phase !== "idle") ||
             pdfUrl !== null ||
             (control?.controller !== "you" &&
               !(privateSignIn && control?.canOperate && control.controller !== "another-viewer"))
@@ -1167,7 +1267,11 @@ export function ServerBrowserSurface(props: {
             </MenuPopup>
           </Menu>
         ) : null}
-        {visible && framesStalled && !pdfUrl && control?.dialog?.type !== "auth" ? (
+        {!onStreamState &&
+        visible &&
+        framesStalled &&
+        !pdfUrl &&
+        control?.dialog?.type !== "auth" ? (
           <div className="absolute inset-0 flex items-center justify-center bg-background p-4 text-center">
             <p role="alert" className="max-w-sm text-sm text-muted-foreground">
               <T>

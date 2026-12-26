@@ -1483,6 +1483,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("simulator support xcode android studio sdk avd runtime")],
   },
   {
+    id: "browser-engine",
+    title: msg("Browser engine"),
+    to: "/settings/browser",
+    targetId: "browser-engine",
+    scope: "environment",
+    searchTerms: [msg("Chrome"), msg("Use installed Google Chrome for browser tabs")],
+  },
+  {
     id: "browser-profiles",
     title: msg("Browser profiles"),
     to: "/settings/browser",

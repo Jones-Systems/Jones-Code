@@ -22,6 +22,11 @@ export interface PreviewStreamControl {
   readonly canOperate: boolean;
   readonly controller: "agent" | "you" | "another-viewer" | "unclaimed";
   readonly generation: number;
+  readonly phase?: "idle" | "releasing-input" | "releasing-navigation" | "disconnect-hold";
+  readonly handoffOutcome?: "settled" | "still-loading" | "unknown";
+  readonly lastInputSeq?: number;
+  readonly droppedInputs?: number;
+  readonly holdRemainingMs?: number;
   readonly dialog: null | {
     readonly dialogId?: string;
     readonly type: string;
@@ -59,10 +64,15 @@ const isPreviewStreamDialog = (value: unknown): value is PreviewStreamControl["d
     (!("dialogId" in value) || typeof value.dialogId === "string") &&
     (!("authChallengeId" in value) || typeof value.authChallengeId === "string"));
 
+const isCounter = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
 /** Coordinates are page CSS px. */
 export type PreviewStreamInput =
   | { readonly type: "takeControl" }
-  | { readonly type: "releaseControl" }
+  | { readonly type: "cancelRelease" }
+  | { readonly type: "endPrivateSignIn" }
+  | { readonly seq?: number; readonly type: "releaseControl" }
   | {
       readonly type: "dialog";
       readonly accept: boolean;
@@ -73,6 +83,7 @@ export type PreviewStreamInput =
     }
   | { readonly type: "viewport"; readonly setting: PreviewViewportSetting }
   | {
+      readonly seq?: number;
       readonly type: "mouse";
       readonly action: "move" | "down" | "up";
       readonly x: number;
@@ -84,6 +95,7 @@ export type PreviewStreamInput =
       readonly modifiers: number;
     }
   | {
+      readonly seq?: number;
       readonly type: "wheel";
       readonly x: number;
       readonly y: number;
@@ -92,6 +104,7 @@ export type PreviewStreamInput =
       readonly modifiers: number;
     }
   | {
+      readonly seq?: number;
       readonly type: "key";
       readonly action: "down" | "up";
       readonly key: string;
@@ -102,14 +115,19 @@ export type PreviewStreamInput =
       readonly text?: string;
       readonly modifiers: number;
     }
-  | { readonly type: "text"; readonly text: string }
+  | { readonly seq?: number; readonly type: "text"; readonly text: string }
   | { readonly type: "resize"; readonly width: number; readonly height: number }
-  | { readonly type: "navigate"; readonly url: string }
-  | { readonly type: "history"; readonly delta: -1 | 1 }
-  | { readonly type: "reload"; readonly ignoreCache?: boolean }
+  | { readonly seq?: number; readonly type: "navigate"; readonly url: string }
+  | { readonly seq?: number; readonly type: "history"; readonly delta: -1 | 1 }
+  | { readonly seq?: number; readonly type: "reload"; readonly ignoreCache?: boolean }
   | { readonly type: "stopLoading" }
   | { readonly type: "probe"; readonly x: number; readonly y: number }
-  | { readonly type: "selectMenu"; readonly id: string; readonly index: number };
+  | {
+      readonly seq?: number;
+      readonly type: "selectMenu";
+      readonly id: string;
+      readonly index: number;
+    };
 
 export interface PreviewStreamDownload {
   readonly fileName: string;
@@ -282,6 +300,7 @@ export function createPreviewStreamClient(
   let socket: WebSocket | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let failures = 0;
+  let inputSeq = 0;
   let control: PreviewStreamControl | null = null;
   let fileChooser: string | null = null;
   let selectMenu: string | null = null;
@@ -354,6 +373,10 @@ export function createPreviewStreamClient(
         multiple,
         accept,
         phase,
+        handoffOutcome,
+        lastInputSeq,
+        droppedInputs,
+        holdRemainingMs,
         sequence,
         tabId,
         options,
@@ -445,7 +468,22 @@ export function createPreviewStreamClient(
           controller,
           generation,
           dialog,
+          ...(phase === "idle" ||
+          phase === "releasing-input" ||
+          phase === "releasing-navigation" ||
+          phase === "disconnect-hold"
+            ? { phase }
+            : {}),
+          ...(handoffOutcome === "settled" ||
+          handoffOutcome === "still-loading" ||
+          handoffOutcome === "unknown"
+            ? { handoffOutcome }
+            : {}),
+          ...(isCounter(lastInputSeq) ? { lastInputSeq } : {}),
+          ...(isCounter(droppedInputs) ? { droppedInputs } : {}),
+          ...(isCounter(holdRemainingMs) ? { holdRemainingMs } : {}),
         };
+        inputSeq = Math.max(inputSeq, nextControl.lastInputSeq ?? 0);
         control = nextControl;
         events.onControl?.(nextControl);
       }
@@ -492,7 +530,24 @@ export function createPreviewStreamClient(
       if (socket?.readyState !== WebSocket.OPEN) return false;
       if (!control?.canOperate) return false;
       if (input.type !== "takeControl" && control.controller !== "you") return false;
-      socket.send(JSON.stringify(input));
+      switch (input.type) {
+        case "mouse":
+        case "key":
+        case "text":
+        case "wheel":
+        case "navigate":
+        case "reload":
+        case "history":
+        case "selectMenu":
+        case "releaseControl":
+          // Web and the mobile WebView share this gate, including queued pointer events.
+          if (control.phase && control.phase !== "idle") return false;
+          inputSeq = Math.max(inputSeq + 1, isCounter(input.seq) ? input.seq : 0);
+          socket.send(JSON.stringify({ ...input, seq: inputSeq }));
+          break;
+        default:
+          socket.send(JSON.stringify(input));
+      }
       return true;
     },
     setPaused: (nextPaused) => {
