@@ -473,6 +473,28 @@ it("pins a destructive hold first in the queue and draws its pill in a quiet ros
   expect(pills[1]!.querySelector('[data-slot="attention-pill-warning"]')).toBeNull();
 });
 
+it("names batches from one thread and warns when a destructive request is waiting behind a minimized question", async () => {
+  const hold = holdEntry();
+  if (hold.kind !== "destructive") throw new Error("Missing destructive fixture");
+  const other = {
+    ...hold,
+    key: "env:hold-2",
+    requestId: "hold-2",
+    batch: { ...hold.batch, id: "batch-2", shortTitle: "Laptop" },
+  };
+  await using screen = await render(dock({ entries: [hold, other, inputEntry("a")] }));
+  expect(
+    [...screen.container.querySelectorAll('[data-slot="attention-pill"]')].map(
+      (pill) => pill.textContent,
+    ),
+  ).toEqual(["Clean up disk", "Laptop", "Thread a"]);
+  await screen.getByRole("button", { name: "Thread a" }).click();
+  await screen.getByRole("button", { name: "Minimize" }).click();
+  await expect
+    .element(screen.getByRole("img", { name: "Destructive approval pending" }))
+    .toBeVisible();
+});
+
 it("offers a quick hide on input pills only", async () => {
   const onHide = vi.fn();
   await using screen = await render(

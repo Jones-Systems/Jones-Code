@@ -36,6 +36,14 @@ import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
 import { pendingSends } from "../pendingSends/store";
 import { armSuperwhisperTarget, cancelSuperwhisperArm } from "./armSuperwhisperTarget";
 import { recordDeliveryStep } from "./captureRecords";
+import {
+  clearComposerCursor,
+  insertSuperwhisperTranscript,
+  migrateComposerCursor,
+  readComposerCursor,
+  recordComposerCursor,
+  rehydrateComposerCursorsForTests,
+} from "./composerCursor";
 import { dispatchSuperwhisperTranscript } from "./dispatchSuperwhisperTranscript";
 import { chooseCuts, splitTranscript, type QuestionMark } from "./splitTranscript";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
@@ -1117,5 +1125,401 @@ describe("splitTranscript", () => {
         }
       }
     }
+  });
+});
+
+function stubMemoryStorage() {
+  const entries = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  };
+  vi.stubGlobal("localStorage", storage);
+  return storage;
+}
+
+describe("remembered chat cursor delivery", () => {
+  it("inserts at the remembered cursor position, sends the full message, and clears the cursor", async () => {
+    const { store, draftId, target, threadId } = newDraft(localId);
+    const options = createOptions();
+    const initialDraft = "First paragraph.\n\nSecond paragraph.";
+    store.setPrompt(draftId, initialDraft);
+    recordComposerCursor(target, initialDraft, { start: 17, end: 17 });
+
+    const delivery = deliveryFixture(target, "cursor-middle");
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: localId,
+        input: expect.objectContaining({
+          threadId,
+          message: expect.objectContaining({
+            text: "First paragraph.\nA formatted recording.\nSecond paragraph.",
+          }),
+        }),
+      }),
+    );
+    expect(readComposerCursor(target)).toBeNull();
+  });
+
+  it("recognizes a mid-draft transcript after reload without duplicating it", async () => {
+    const storage = stubMemoryStorage();
+    const { store, draftId, target } = newDraft(localId);
+    const options = createOptions();
+    const delivery = deliveryFixture(target, "cursor-reload-middle");
+    const drafted = `Before.\n${delivery.text}\nAfter.`;
+    store.setPrompt(draftId, drafted);
+    recordDeliveryStep(delivery, "drafted", {
+      insertedRange: { start: 8, end: 8 + delivery.text.length },
+    });
+    expect(storage.getItem("jones.superwhisper.captures.v1")).not.toContain(delivery.text);
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          message: expect.objectContaining({ text: drafted }),
+        }),
+      }),
+    );
+    expect(storage.getItem("jones.superwhisper.captures.v1")).toBeNull();
+  });
+
+  it("treats a mid-draft transcript edited before reload as already taken", async () => {
+    stubMemoryStorage();
+    const { store, draftId, target } = newDraft(localId);
+    const options = createOptions();
+    const delivery = deliveryFixture(target, "cursor-reload-edited");
+    const edited = "Before.\nOwner edited text.\nAfter.";
+    store.setPrompt(draftId, edited);
+    recordDeliveryStep(delivery, "drafted", {
+      insertedRange: { start: 8, end: 8 + delivery.text.length },
+    });
+
+    await dispatchSuperwhisperTranscript(delivery, options);
+
+    expect(options.sendTurn).not.toHaveBeenCalled();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe(edited);
+    expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+  });
+
+  it("restores both the pre-insertion draft and remembered cursor if cancelled during preparation", async () => {
+    const { store, draftId, target } = newDraft(localId);
+    const options = createOptions();
+    vi.mocked(getDesktopSuperwhisperBridge).mockReturnValue(options.bridge);
+    const initialDraft = "Top line.\n\nBottom line.";
+    store.setPrompt(draftId, initialDraft);
+    recordComposerCursor(target, initialDraft, { start: 10, end: 10 });
+
+    const delivery = deliveryFixture(target, "cursor-cancel-prep");
+    const arm = { ...armFixture(target, delivery.armId), state: "delivering" } as const;
+    useSuperwhisperStore.getState().upsertArm(arm, true);
+
+    const prepGate = Promise.withResolvers<[]>();
+    vi.mocked(prepareTurnAttachments).mockReturnValueOnce(prepGate.promise);
+    const dispatching = dispatchSuperwhisperTranscript(delivery, options);
+    await vi.waitFor(() =>
+      expect(store.getComposerDraft(draftId)?.prompt).toBe(
+        `Top line.\n${delivery.text}\nBottom line.`,
+      ),
+    );
+    await cancelSuperwhisperArm(delivery.armId);
+    prepGate.resolve([]);
+    await dispatching;
+
+    expect(options.sendTurn).not.toHaveBeenCalled();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe(initialDraft);
+    expect(readComposerCursor(target)?.selection).toEqual({ start: 10, end: 10 });
+  });
+
+  it("uses the pre-promotion draft cursor when delivering to a promoted thread", async () => {
+    const { store, draftId, target, threadId } = newDraft(localId);
+    const ref = scopeThreadRef(localId, threadId);
+    const initialDraft = "Header.\n\nFooter.";
+    store.retainDraftThread(draftId);
+    recordComposerCursor(target, initialDraft, { start: 8, end: 8 });
+    store.markDraftThreadPromoting(draftId, ref);
+    store.finalizePromotedDraftThread(draftId);
+    store.setPrompt(ref, initialDraft);
+    vi.mocked(readThreadShell).mockReturnValue(
+      presentThreadShell(localId, {
+        ...makeThreadProjectionFixture().thread,
+        id: threadId,
+        projectId: projectFixture(localId).id,
+        lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+        latestRunId: null,
+        activeRunId: null,
+        itemCount: 1,
+        visibleItemCount: 1,
+        modelSelection: { instanceId: providerId, model: "gpt-5.5" },
+        status: "idle",
+        providerInstanceId: providerId,
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: null,
+        latestUserMessageAt: null,
+        hasActionableProposedPlan: false,
+      }),
+    );
+
+    const options = createOptions(ref);
+    await dispatchSuperwhisperTranscript(deliveryFixture(target, "cursor-promoted"), options);
+
+    expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        input: expect.objectContaining({
+          threadId,
+          message: expect.objectContaining({
+            text: "Header.\nA formatted recording.\nFooter.",
+          }),
+        }),
+      }),
+    );
+  });
+
+  it("falls back to paragraph append when no cursor was recorded", () => {
+    const result = insertSuperwhisperTranscript("Existing draft  ", "Spoken note.", null);
+    expect(result).toEqual({
+      prompt: "Existing draft\n\nSpoken note.",
+      insertedRange: { start: 14, end: 28 },
+      usedRecordedCursor: false,
+    });
+  });
+
+  it("inserts at a recorded caret in the middle, start, end, and blank lines with natural spacing", () => {
+    const ref = scopeThreadRef(localId, ThreadId.make("cursor-cases-thread"));
+    const cases: ReadonlyArray<{
+      readonly name: string;
+      readonly draft: string;
+      readonly caret: number;
+      readonly transcript: string;
+      readonly expected: string;
+    }> = [
+      {
+        name: "blank line between paragraphs",
+        draft: "First paragraph.\n\nSecond paragraph.",
+        caret: 17,
+        transcript: "Middle thought.",
+        expected: "First paragraph.\nMiddle thought.\nSecond paragraph.",
+      },
+      {
+        name: "between two spaces",
+        draft: "Please fix  and run tests.",
+        caret: 11,
+        transcript: "the login bug",
+        expected: "Please fix the login bug and run tests.",
+      },
+      {
+        name: "right after a word before a space",
+        draft: "Please fix the bug.",
+        caret: 10,
+        transcript: "right away",
+        expected: "Please fix right away the bug.",
+      },
+      {
+        name: "right after a space before a word",
+        draft: "Please fix the bug.",
+        caret: 11,
+        transcript: "the login issue.",
+        expected: "Please fix the login issue. the bug.",
+      },
+      {
+        name: "start of draft before existing text",
+        draft: "Second sentence.",
+        caret: 0,
+        transcript: "First sentence.",
+        expected: "First sentence. Second sentence.",
+      },
+      {
+        name: "start of draft before a newline",
+        draft: "\nSecond line.",
+        caret: 0,
+        transcript: "First line.",
+        expected: "First line.\nSecond line.",
+      },
+      {
+        name: "end of draft after a word",
+        draft: "Can you check this",
+        caret: 18,
+        transcript: "in the login file?",
+        expected: "Can you check this in the login file?",
+      },
+      {
+        name: "end of draft after trailing space",
+        draft: "Can you check this ",
+        caret: 19,
+        transcript: "in the login file?",
+        expected: "Can you check this in the login file?",
+      },
+      {
+        name: "end of draft after blank line",
+        draft: "Context:\n\n",
+        caret: 10,
+        transcript: "Fix the bug.",
+        expected: "Context:\n\nFix the bug.",
+      },
+      {
+        name: "before an @file mention",
+        draft: "Check @AGENTS.md please",
+        caret: 6,
+        transcript: "the rules in",
+        expected: "Check the rules in @AGENTS.md please",
+      },
+      {
+        name: "right after an @file mention",
+        draft: "Check @AGENTS.md",
+        caret: 16,
+        transcript: "for guidance.",
+        expected: "Check @AGENTS.md for guidance.",
+      },
+      {
+        name: "inside empty parentheses",
+        draft: "See () for details.",
+        caret: 5,
+        transcript: "the logs",
+        expected: "See (the logs) for details.",
+      },
+      {
+        name: "inside parentheses before a word",
+        draft: "See (details) here.",
+        caret: 5,
+        transcript: "all",
+        expected: "See (all details) here.",
+      },
+      {
+        name: "before a comma",
+        draft: "Hello, world.",
+        caret: 5,
+        transcript: "there",
+        expected: "Hello there, world.",
+      },
+      {
+        name: "before a quoted transcript",
+        draft: "Please say",
+        caret: 10,
+        transcript: '"hello"',
+        expected: 'Please say "hello"',
+      },
+      {
+        name: "CJK text without adding spaces",
+        draft: "確認してください",
+        caret: 2,
+        transcript: "すぐに",
+        expected: "確認すぐにしてください",
+      },
+    ];
+
+    for (const testCase of cases) {
+      recordComposerCursor(ref, testCase.draft, {
+        start: testCase.caret,
+        end: testCase.caret,
+      });
+      const result = insertSuperwhisperTranscript(
+        testCase.draft,
+        testCase.transcript,
+        readComposerCursor(ref),
+      );
+      expect(result.prompt, testCase.name).toBe(testCase.expected);
+      expect(result.usedRecordedCursor, testCase.name).toBe(true);
+      expect(
+        result.prompt.slice(result.insertedRange.start, result.insertedRange.end).trim(),
+        testCase.name,
+      ).toBe(testCase.transcript.trim());
+    }
+  });
+
+  it("replaces a partial selection while keeping a select-all draft intact", () => {
+    const ref = scopeThreadRef(localId, ThreadId.make("cursor-selection-thread"));
+    const draft = "Please replace old text here.";
+    recordComposerCursor(ref, draft, { start: 15, end: 23 });
+    expect(insertSuperwhisperTranscript(draft, "new words", readComposerCursor(ref)).prompt).toBe(
+      "Please replace new words here.",
+    );
+
+    // Selection that swallowed the trailing space still keeps words separated.
+    recordComposerCursor(ref, draft, { start: 15, end: 24 });
+    expect(insertSuperwhisperTranscript(draft, "new words", readComposerCursor(ref)).prompt).toBe(
+      "Please replace new words here.",
+    );
+
+    // Select-all is treated like a leftover copy selection and keeps the existing draft.
+    recordComposerCursor(ref, draft, { start: 0, end: draft.length });
+    expect(insertSuperwhisperTranscript(draft, "Added note.", readComposerCursor(ref)).prompt).toBe(
+      "Please replace old text here. Added note.",
+    );
+  });
+
+  it("maps the recorded position across external edits without splitting inline tokens", () => {
+    const ref = scopeThreadRef(localId, ThreadId.make("cursor-shifted-thread"));
+    const original = "Check @AGENTS.md please";
+    recordComposerCursor(ref, original, { start: 16, end: 16 });
+    const shifted = "Urgent: Check @AGENTS.md please";
+    const result = insertSuperwhisperTranscript(shifted, "right now", readComposerCursor(ref));
+    expect(result.prompt).toBe("Urgent: Check @AGENTS.md right now please");
+
+    const beforeToken = "Look at @README.md now";
+    recordComposerCursor(ref, beforeToken, { start: 12, end: 12 });
+    const rewritten = "Look at @AGENTS.md now";
+    const safe = insertSuperwhisperTranscript(rewritten, "carefully", readComposerCursor(ref));
+    expect(safe.prompt).toContain("@AGENTS.md");
+    expect(safe.prompt).toBe("Look at @AGENTS.md carefully now");
+  });
+
+  it("persists offsets across reloads without storing prompt text", () => {
+    const storage = stubMemoryStorage();
+    const ref = scopeThreadRef(localId, ThreadId.make("cursor-persist-thread"));
+    const secretDraft = "Top secret draft body.\n\nFooter.";
+    recordComposerCursor(ref, secretDraft, { start: 23, end: 23 });
+    const raw = storage.getItem("jones.superwhisper.composerCursor.v1");
+    expect(raw).not.toBeNull();
+    expect(raw).not.toContain("Top secret");
+    expect(raw).not.toContain("Footer");
+
+    rehydrateComposerCursorsForTests();
+    const rehydrated = readComposerCursor(ref);
+    expect(rehydrated?.text).toBeNull();
+    expect(insertSuperwhisperTranscript(secretDraft, "Inserted.", rehydrated).prompt).toBe(
+      "Top secret draft body.\nInserted.\nFooter.",
+    );
+
+    // If the draft changed after reload without a new cursor placement, fall back cleanly.
+    expect(
+      insertSuperwhisperTranscript("Different draft after reload", "Inserted.", rehydrated).prompt,
+    ).toBe("Different draft after reload\n\nInserted.");
+  });
+
+  it("migrates a draft cursor on promotion, clears when emptied, and prefers newer cross-window offsets", () => {
+    const storage = stubMemoryStorage();
+    const draftId = DraftId.make("cursor-migrate-draft");
+    const ref = scopeThreadRef(localId, ThreadId.make("cursor-migrate-thread"));
+    const draft = "Line one.\n\nLine two.";
+    recordComposerCursor(draftId, draft, { start: 10, end: 10 });
+    migrateComposerCursor(draftId, ref);
+    expect(readComposerCursor(draftId)).toBeNull();
+    expect(readComposerCursor(ref)?.selection).toEqual({ start: 10, end: 10 });
+
+    recordComposerCursor(ref, "", { start: 0, end: 0 });
+    expect(readComposerCursor(ref)).toBeNull();
+
+    recordComposerCursor(ref, draft, { start: 4, end: 4 });
+    clearComposerCursor(ref);
+    expect(readComposerCursor(ref)).toBeNull();
+
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const sharedDraft = "Alpha beta gamma";
+    recordComposerCursor(ref, sharedDraft, { start: 5, end: 5 });
+
+    // Simulate a pop-out window writing a newer position into shared localStorage.
+    vi.setSystemTime(2_000);
+    const stored = JSON.parse(storage.getItem("jones.superwhisper.composerCursor.v1")!);
+    const key = `thread:${ref.environmentId}:${ref.threadId}`;
+    stored[key] = { ...stored[key], start: 10, end: 10, updatedAt: 2_000 };
+    storage.setItem("jones.superwhisper.composerCursor.v1", JSON.stringify(stored));
+
+    const result = insertSuperwhisperTranscript(sharedDraft, "delta", readComposerCursor(ref));
+    expect(result.prompt).toBe("Alpha beta delta gamma");
   });
 });

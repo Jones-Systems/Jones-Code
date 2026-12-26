@@ -324,7 +324,7 @@ it.effect("an unavailable Jones table is conservative and cannot block client di
 );
 
 it.effect(
-  "binds project items to the exact self-settlement command and ignores cancelled or foreign associations",
+  "binds project items and the answer to the exact self-settlement command and ignores cancelled or foreign associations",
   () =>
     Effect.gen(function* () {
       const service = yield* SettlementOrigins.SettlementOrigins;
@@ -341,6 +341,7 @@ it.effect(
           providerInstanceId: ProviderInstanceId.make("codex"),
         };
         const projectRemaining = ["Remaining project work", "A second item"];
+        const answer = "Yes.\n\n- It **does** sync.";
         yield* sink.commitCommand({
           commandId,
           threadId: thread.id,
@@ -360,10 +361,15 @@ it.effect(
             commandId,
             threadId: thread.id,
             items: projectRemaining,
+            answer,
           },
         });
         if (kind === "foreign-thread")
-          yield* sql`UPDATE jones_self_settlement_project_items SET thread_id = 'another-thread' WHERE command_id = ${commandId}`;
+          for (const table of [
+            "jones_self_settlement_project_items",
+            "jones_self_settlement_answers",
+          ])
+            yield* sql`UPDATE ${sql(table)} SET thread_id = 'another-thread' WHERE command_id = ${commandId}`;
         yield* writeSettlement(
           { ...thread, selfSettlement: kind === "cancelled" ? null : intent },
           CommandId.make(kind === "wrong-command" ? "unrelated-settlement" : `${commandId}:settle`),
@@ -375,6 +381,7 @@ it.effect(
           result.projectRemaining,
           kind === "matching" ? projectRemaining : undefined,
         );
+        assert.equal(result.answer, kind === "matching" ? answer : undefined);
       }
     }).pipe(Effect.provide(testLayer)),
 );
@@ -523,13 +530,56 @@ it.effect("a settlement older than the marker retention window reports unknown, 
     yield* TestClock.setTime(settledAtMs + Duration.toMillis(Duration.days(31)));
     assert.deepEqual(yield* origins(), ["client", "unknown"]);
     // Pruning the client marker degrades it the same way instead of relabeling it other.
-    assert.deepEqual(yield* retention.pruneExpired, { clientCommands: 1, projectItems: 0 });
+    assert.deepEqual(yield* retention.pruneExpired, {
+      clientCommands: 1,
+      projectItems: 0,
+      answers: 0,
+    });
     assert.deepEqual(yield* origins(), ["unknown", "unknown"]);
     assert.lengthOf(yield* sql`SELECT command_id FROM jones_client_settlement_commands`, 0);
   }).pipe(Effect.provide(testLayer)),
 );
 
-it.effect("retention deletes only origin rows older than the window, in both tables", () =>
+it.effect("an answer without its table is refused instead of settling without it", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const sink = yield* EventSink.EventSinkV2;
+    const thread = yield* createThread("missing-answers");
+    yield* sql`DROP TABLE jones_self_settlement_answers`;
+    const commandId = CommandId.make("missing-answers-request");
+    const exit = yield* Effect.exit(
+      sink.commitCommand({
+        commandId,
+        threadId: thread.id,
+        commandType: "thread.metadata.update",
+        acceptedAt: settledAt,
+        effects: [],
+        events: [
+          {
+            id: EventId.make("missing-answers-intent"),
+            type: "thread.metadata-updated",
+            threadId: thread.id,
+            occurredAt: settledAt,
+            payload: thread,
+          },
+        ],
+        selfSettlementProjectRemaining: {
+          commandId,
+          threadId: thread.id,
+          items: [],
+          answer: "Yes.",
+        },
+      }),
+    );
+    assert.isTrue(Exit.isFailure(exit));
+    assert.lengthOf(
+      yield* sql`SELECT 1 FROM orchestration_command_receipts WHERE command_id = ${commandId}`,
+      0,
+    );
+  }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("retention deletes only origin rows older than the window, in every table", () =>
   Effect.gen(function* () {
     const retention = yield* SettlementOrigins.makeRetention;
     const sql = yield* SqlClient.SqlClient;
@@ -545,10 +595,19 @@ it.effect("retention deletes only origin rows older than the window, in both tab
         VALUES (${id}, 'thread', ${recordedAt})`;
       yield* sql`INSERT INTO jones_self_settlement_project_items(command_id, thread_id, items_json, recorded_at)
         VALUES (${id}, 'thread', '[]', ${recordedAt})`;
+      yield* sql`INSERT INTO jones_self_settlement_answers(command_id, thread_id, answer, recorded_at)
+        VALUES (${id}, 'thread', 'Yes.', ${recordedAt})`;
     }
-    assert.deepEqual(yield* retention.pruneExpired, { clientCommands: 1, projectItems: 1 });
+    assert.deepEqual(yield* retention.pruneExpired, {
+      clientCommands: 1,
+      projectItems: 1,
+      answers: 1,
+    });
     const remaining = (
-      table: "jones_client_settlement_commands" | "jones_self_settlement_project_items",
+      table:
+        | "jones_client_settlement_commands"
+        | "jones_self_settlement_project_items"
+        | "jones_self_settlement_answers",
     ) =>
       sql<{
         readonly command_id: string;
@@ -557,7 +616,12 @@ it.effect("retention deletes only origin rows older than the window, in both tab
       );
     assert.deepEqual(yield* remaining("jones_client_settlement_commands"), ["edge", "fresh"]);
     assert.deepEqual(yield* remaining("jones_self_settlement_project_items"), ["edge", "fresh"]);
-    assert.deepEqual(yield* retention.pruneExpired, { clientCommands: 0, projectItems: 0 });
+    assert.deepEqual(yield* remaining("jones_self_settlement_answers"), ["edge", "fresh"]);
+    assert.deepEqual(yield* retention.pruneExpired, {
+      clientCommands: 0,
+      projectItems: 0,
+      answers: 0,
+    });
   }).pipe(Effect.provide(testLayer)),
 );
 
@@ -570,7 +634,11 @@ it.effect("retention works through many batches", () =>
       SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < 450
     ) INSERT INTO jones_client_settlement_commands(command_id, thread_id, recorded_at)
       SELECT 'stale:' || n, 'thread', '2026-01-01T00:00:00.000Z' FROM numbers`;
-    assert.deepEqual(yield* retention.pruneExpired, { clientCommands: 450, projectItems: 0 });
+    assert.deepEqual(yield* retention.pruneExpired, {
+      clientCommands: 450,
+      projectItems: 0,
+      answers: 0,
+    });
     assert.lengthOf(yield* sql`SELECT command_id FROM jones_client_settlement_commands`, 0);
   }).pipe(Effect.provide(testLayer)),
 );
@@ -581,7 +649,12 @@ it.effect("retention tolerates origin tables that are not installed", () =>
     const sql = yield* SqlClient.SqlClient;
     yield* sql`DROP TABLE jones_client_settlement_commands`;
     yield* sql`DROP TABLE jones_self_settlement_project_items`;
-    assert.deepEqual(yield* retention.pruneExpired, { clientCommands: 0, projectItems: 0 });
+    yield* sql`DROP TABLE jones_self_settlement_answers`;
+    assert.deepEqual(yield* retention.pruneExpired, {
+      clientCommands: 0,
+      projectItems: 0,
+      answers: 0,
+    });
   }).pipe(Effect.provide(testLayer)),
 );
 

@@ -148,6 +148,9 @@ interface HarnessOptions {
   ) => Effect.Effect<PullRequestStack | null, PullRequestOperationError>;
   readonly onSync?: (command: SyncCommand) => Effect.Effect<unknown>;
   readonly onThreadRead?: Effect.Effect<void>;
+  readonly onSweepRead?: Effect.Effect<void>;
+  readonly onEvents?: Effect.Effect<void>;
+  readonly onStateChanges?: Effect.Effect<void>;
 }
 
 const seedThreads = Effect.fn("seedPullRequestSyncThreads")(function* (
@@ -246,7 +249,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
         getThreadsWithPullRequests: (threadId, readOptions) =>
           Queue.offer(snapshotReads, undefined).pipe(
             Effect.andThen(
-              threadId === undefined ? Effect.void : (options.onThreadRead ?? Effect.void),
+              (threadId === undefined ? options.onSweepRead : options.onThreadRead) ?? Effect.void,
             ),
             Effect.andThen(projections.getThreadsWithPullRequests(threadId, readOptions)),
             Effect.tap((threads) =>
@@ -288,7 +291,8 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
           }
           return Effect.die(new Error(`Unexpected command: ${command.type}`));
         },
-        streamReactorEvents: () => Stream.fromQueue(domainEvents),
+        streamReactorEvents: () =>
+          Stream.unwrap(Effect.as(options.onEvents ?? Effect.void, Stream.fromQueue(domainEvents))),
       });
     }),
   ).pipe(Layer.provide(baseRuntime));
@@ -303,7 +307,11 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
       summary,
       stack,
       invalidate: options.invalidate ?? (() => Effect.void),
-      subscribeStateChanges: Effect.succeed(Stream.fromQueue(stateChanges)),
+      subscribeStateChanges: Effect.succeed(
+        Stream.unwrap(
+          Effect.as(options.onStateChanges ?? Effect.void, Stream.fromQueue(stateChanges)),
+        ),
+      ),
     }),
     gitManagerTestLayer(),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
@@ -1072,6 +1080,44 @@ describe("PullRequestSyncReactor", () => {
     }),
   );
 
+  it.effect.each(["events", "state changes"] as const)(
+    "resumes immediate sync after the %s stream inherits an interrupt, until shutdown",
+    (source) =>
+      Effect.gen(function* () {
+        let starts = 0;
+        const interruptOnce = Effect.suspend(() =>
+          ++starts === 1 ? Effect.interrupt : Effect.void,
+        );
+        const fixture = yield* makeHarness({
+          threads: mergingThreads(),
+          ...(source === "events"
+            ? { onEvents: interruptOnce }
+            : { onStateChanges: interruptOnce }),
+        });
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          yield* TestClock.adjust("1 second");
+          assert.strictEqual(starts, 2);
+          yield* Ref.set(fixture.summaryCalls, []);
+          if (source === "events") {
+            yield* Queue.offer(fixture.domainEvents, commandRan(MERGING_THREAD, "gh pr merge 7"));
+            yield* Queue.take(fixture.snapshotReads);
+          } else {
+            yield* Queue.offer(fixture.stateChanges, makeLink(7));
+          }
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+          assert.deepStrictEqual(
+            (yield* Ref.get(fixture.summaryCalls)).map((call) => call.number),
+            [7],
+          );
+        }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+        yield* TestClock.adjust("10 minutes");
+        assert.strictEqual(starts, 2);
+        assert.strictEqual(yield* Queue.size(fixture.snapshotReads), 0);
+      }),
+  );
+
   it.effect("syncs the other pull requests when one host read is interrupted", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -1428,6 +1474,39 @@ describe("PullRequestSyncReactor", () => {
 });
 
 describe("PullRequestSyncReactor sweep limit", () => {
+  it.effect("releases the worker after five minutes even when loading links cannot stop", () =>
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>();
+      let reads = 0;
+      const fixture = yield* makeHarness({
+        threads: [makeSyncThread("agent", { pullRequests: [makeLink(7)] })],
+        onSweepRead: Effect.suspend(() =>
+          ++reads === 1 ? Effect.uninterruptible(Deferred.await(release)) : Effect.void,
+        ),
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* PullRequestSyncReactor.PullRequestSyncReactor;
+        yield* reactor.start();
+        yield* Deferred.succeed(fixture.activation, undefined);
+        yield* Queue.take(fixture.snapshotReads);
+        yield* reactor.requestSync(makeLink(7));
+        yield* TestClock.adjust("299 seconds");
+        assert.strictEqual(reads, 1);
+        yield* TestClock.adjust("1 second");
+        assert.strictEqual(reads, 2);
+        yield* reactor.drain;
+        assert.deepStrictEqual(
+          (yield* Ref.get(fixture.summaryCalls)).map((call) => call.number),
+          [7],
+        );
+      }).pipe(
+        Effect.ensuring(Deferred.succeed(release, undefined)),
+        Effect.scoped,
+        Effect.provide(fixture.layer),
+      );
+    }),
+  );
+
   it.effect("gives up on a sweep that hangs, backs off what hung and stops promptly", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));

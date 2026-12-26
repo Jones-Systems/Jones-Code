@@ -15,6 +15,7 @@ describe("client settings patch decoder", () => {
 
   it("leaves omitted settings absent instead of filling defaults", () => {
     expect(decodePatch({})).toEqual({});
+    expect(decodePatch({ keepRunningInTray: true })).toEqual({ keepRunningInTray: true });
     expect(decodePatch({ labsWarningAccepted: true })).toEqual({ labsWarningAccepted: true });
   });
 });

@@ -4,6 +4,13 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { WebSocket } from "@effect/platform-node/NodeWS";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Bind an isolated WebSocket negotiation fixture.
 import * as NodeHttp from "node:http";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- FIFOs and a client outside this process's libuv pool.
+import * as NodeChildProcess from "node:child_process";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Parks libuv workers in open().
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds FIFO paths outside Effect services.
+import * as NodePath from "node:path";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   defaultProviderContinuationIdentity,
@@ -12,6 +19,7 @@ import {
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import { fromRunner } from "@t3tools/provider-core/server/textGenerationOperations";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
@@ -189,6 +197,7 @@ import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.
 import * as QueueCompatibility from "./orchestration-v2/QueueCompatibility.ts";
 import * as SettlementOrigins from "./jones/settlementOrigins/SettlementOrigins.ts";
 import * as TokenAccountingService from "./tokenAccounting/TokenAccountingService.ts";
+import * as WrappedService from "./wrapped/WrappedService.ts";
 import * as Path from "effect/Path";
 import * as ShellMaterialization from "./jones/orchestration/shellMaterialization.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
@@ -298,7 +307,9 @@ import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import { layerReaderDatabase } from "./persistence/testkit/SqliteRouting.ts";
 import { mockSessionInvalidation } from "./jones/auth/SessionInvalidation.testkit.ts";
 import { vi } from "vite-plus/test";
+import { withControlledSettings } from "./jones/settingsHealth/ControlledWatch.testkit.ts";
 import { type SettingsChange } from "./jones/settingsHealth/SettingsFileHealth.ts";
+import { SECRET_REDACTED } from "./settingsSecrets.ts";
 
 const makeConfigDiscoveryRpc = Effect.fn(function* (
   discoveries: {
@@ -318,6 +329,7 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (
   },
   // Jones: a settings service to serve the config instead of the test's own.
   settings?: ServerSettings.ServerSettingsService["Service"],
+  payload: typeof WsSubscribeServerConfigRpc.payloadSchema.Type = {},
 ) {
   const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
   const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
@@ -367,13 +379,21 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (
     _tag: "Request",
     id: requestId,
     tag: WS_METHODS.subscribeServerConfig,
-    payload: {},
+    payload,
     headers: Headers.empty,
   });
+  const acknowledge = server.write(0, { _tag: "Ack", requestId });
   return {
     responses,
     exits,
-    acknowledge: server.write(0, { _tag: "Ack", requestId }),
+    acknowledge,
+    nextSettingsUpdate: Effect.gen(function* () {
+      while (true) {
+        const event = yield* Queue.take(responses);
+        yield* acknowledge;
+        if (event.type === "settingsUpdated" || event.type === "settingsPatched") return event;
+      }
+    }),
     interrupt: server.write(0, { _tag: "Interrupt", requestId, interruptors: [] }),
   };
 });
@@ -1851,6 +1871,31 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
+it.effect("a thread subscription that reads a corrupt database reports the recovery advice", () =>
+  Effect.gen(function* () {
+    const cause = Object.assign(new Error("database disk image is malformed"), {
+      code: "ERR_SQLITE_ERROR",
+      errcode: 11,
+    });
+    const error = yield* subscribeOrchestrationV2Thread({
+      threadId: ThreadId.make("thread-corrupt"),
+    }).pipe(
+      provideServiceOverride(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        getThreadSnapshot: (threadId) =>
+          Effect.fail(
+            new Orchestrator.OrchestratorProjectionError({
+              threadId,
+              cause: new SqlError.SqlError({ reason: SqlError.classifySqliteError(cause) }),
+            }),
+          ),
+      }),
+      Effect.flip,
+    );
+    assert.include(error.message, "SQLITE_CORRUPT");
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
 it.effect("shell enrichment loads only projects at refreshed workspace roots", () =>
   Effect.gen(function* () {
     const projects = yield* ProjectStore.make;
@@ -1937,10 +1982,7 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
-it.live.each([
-  { subject: "desktop-bootstrap", extensions: "" },
-  { subject: "one-time-token", extensions: "permessage-deflate" },
-])("negotiates compression for $subject sessions", ({ subject, extensions }) =>
+const serveWebSocketRoute = (subject: string) =>
   Effect.gen(function* () {
     const services = Layer.mergeAll(
       overrideService(EnvironmentAuth.EnvironmentAuth, {
@@ -1975,16 +2017,17 @@ it.live.each([
     );
     const server = Context.get(context, HttpServer.HttpServer);
     const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+    return `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`;
+  });
+
+it.live.each([
+  { subject: "desktop-bootstrap", extensions: "" },
+  { subject: "one-time-token", extensions: "permessage-deflate" },
+])("negotiates compression for $subject sessions", ({ subject, extensions }) =>
+  Effect.gen(function* () {
+    const url = yield* serveWebSocketRoute(subject);
     const socket = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new WebSocket(
-            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
-            {
-              origin: "t3code://app",
-            },
-          ),
-      ),
+      Effect.sync(() => new WebSocket(url, { origin: "t3code://app" })),
       (socket) => Effect.sync(() => socket.terminate()),
     );
     yield* Effect.promise(
@@ -2132,6 +2175,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ThreadManagement.ThreadManagementService)({}),
   Layer.mock(ThreadSearch.ThreadSearch)({}),
   Layer.mock(UsageService.UsageService)({}),
+  Layer.mock(WrappedService.WrappedService)({}),
   Layer.mock(VcsProvisioningService.VcsProvisioningService)({}),
   Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({}),
   Layer.mock(WorkspaceEntries.WorkspaceEntries)({}),
@@ -2386,6 +2430,71 @@ it.live("upgrades an authenticated socket while the SQLite writer is busy", () =
     const disconnected = yield* presence;
     assert.isFalse(disconnected.connected);
   }).pipe(Effect.scoped),
+);
+
+// Pings over one plain and one compressed socket each time it reads a line.
+const PING_CLIENT = `
+import { WebSocket } from "@effect/platform-node/NodeWS";
+const open = (perMessageDeflate) => new Promise((resolve, reject) => {
+  const socket = new WebSocket(process.argv[1], { perMessageDeflate });
+  socket.once("open", () => resolve(socket));
+  socket.once("error", reject);
+});
+Promise.all([open(false), open(true)]).then((sockets) => {
+  const ping = () => sockets.forEach((socket) => {
+    socket.once("message", () => console.log(socket.extensions || "plain"));
+    socket.send('{"_tag":"Ping"}');
+  });
+  process.stdin.on("data", ping);
+  ping();
+});
+`;
+
+it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
+  "answers pings on compressed sockets while file reads block every libuv worker",
+  () =>
+    Effect.gen(function* () {
+      const url = yield* serveWebSocketRoute("one-time-token");
+      const client = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeChildProcess.spawn(
+            process.execPath,
+            ["--input-type=module", "-e", PING_CLIENT, url],
+            {
+              cwd: import.meta.dirname,
+              stdio: ["pipe", "pipe", "inherit"],
+            },
+          ),
+        ),
+        (child) => Effect.sync(() => child.kill()),
+      );
+      const pongs = yield* Queue.unbounded<string>();
+      client.stdout.on("data", (chunk) =>
+        Queue.offerAllUnsafe(pongs, String(chunk).trim().split("\n")),
+      );
+      const takePongs = Queue.takeN(pongs, 2).pipe(Effect.map((names) => names.toSorted()));
+      assert.deepEqual(yield* takePongs, ["permessage-deflate", "plain"]);
+
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ws-wedge-"));
+          const fifos = Array.from({ length: 4 }, (_, index) => NodePath.join(dir, `${index}`));
+          NodeChildProcess.execFileSync("mkfifo", fifos);
+          for (const fifo of fifos) NodeFS.open(fifo, "r", () => {});
+          return { dir, fifos };
+        }),
+        ({ dir, fifos }) =>
+          Effect.sync(() => {
+            // Opening read-write never blocks on Linux and releases the parked reader.
+            for (const fifo of fifos) NodeFS.closeSync(NodeFS.openSync(fifo, "r+"));
+            NodeFS.rmSync(dir, { recursive: true, force: true });
+          }),
+      );
+      client.stdin.write("\n");
+      assert.equal(yield* Queue.take(pongs), "plain");
+      const compressed = yield* Queue.take(pongs).pipe(Effect.timeoutOption("2 seconds"));
+      assert.equal(Option.getOrUndefined(compressed), "permessage-deflate");
+    }).pipe(Effect.scoped),
 );
 
 it.effect.each([
@@ -6375,6 +6484,157 @@ it.effect("sends a settings update with the issues it was published with", () =>
     assert.deepEqual(repaired?.type === "settingsUpdated" && repaired.payload.settingsIssues, []);
     yield* rpc.interrupt;
   }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+);
+
+it.effect.each([false, true])(
+  "publishes and clears a pull request watch issue (sparse settings: %s)",
+  (sparseSettings) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const issue = {
+        kind: "pull-request-watch.unavailable",
+        message: "The pull request watcher could not recover after repeated restarts.",
+      } as const;
+      const rpc = yield* makeConfigDiscoveryRpc(immediateDiscoveries, settings, {
+        sparseSettings,
+        settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+      });
+      const snapshot = yield* Queue.take(rpc.responses);
+      assert.strictEqual(snapshot.type, sparseSettings ? "compactSnapshot" : "snapshot");
+      yield* rpc.acknowledge;
+
+      yield* settings.setPullRequestWatchIssue!(issue);
+      yield* settings.setPullRequestWatchIssue!({ ...issue });
+      const reconnect = yield* makeConfigDiscoveryRpc(immediateDiscoveries, settings);
+      const reconnectSnapshot = yield* Queue.take(reconnect.responses);
+      assert.deepEqual(reconnectSnapshot.type === "snapshot" && reconnectSnapshot.config.issues, [
+        issue,
+      ]);
+      yield* reconnect.interrupt;
+      yield* settings.setPullRequestWatchIssue!(null);
+
+      const nextIssues = Effect.gen(function* () {
+        while (true) {
+          const event = yield* Queue.take(rpc.responses);
+          yield* rpc.acknowledge;
+          if (event.type === "settingsUpdated" || event.type === "settingsPatched") {
+            assert.strictEqual(event.type, sparseSettings ? "settingsPatched" : "settingsUpdated");
+            if (event.payload.settingsIssues !== undefined) return event.payload.settingsIssues;
+          }
+        }
+      });
+      assert.deepEqual(yield* nextIssues, [issue]);
+      assert.deepEqual(yield* nextIssues, []);
+      yield* rpc.interrupt;
+    }).pipe(Effect.provide(layerFileSettingsConfigTest), Effect.scoped),
+);
+
+it.effect.each([false, true])(
+  "keeps the file reload fallback when pull request watch issues change (sparse settings: %s)",
+  (sparseSettings) =>
+    withControlledSettings(({ config, fs, service, settingsChanged }) =>
+      Effect.gen(function* () {
+        yield* fs.writeFileString(config.settingsPath, JSON.stringify({ defaultAutoPull: false }));
+        yield* service.start;
+        const rpc = yield* makeConfigDiscoveryRpc(immediateDiscoveries, service, {
+          sparseSettings,
+          settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+        });
+        const snapshot = yield* Queue.take(rpc.responses);
+        const initial =
+          snapshot.type === "snapshot"
+            ? snapshot.config
+            : snapshot.type === "compactSnapshot"
+              ? expandCompactServerConfig(snapshot.config)
+              : yield* Effect.die("Missing settings snapshot");
+        assert.isFalse(initial.settings.defaultAutoPull);
+        yield* rpc.acknowledge;
+
+        // Only revision B references this stored secret. A directory makes the read fail.
+        yield* fs.makeDirectory(`${config.secretsDir}/voice-cloud-openai.bin`);
+        yield* fs.writeFileString(
+          config.settingsPath,
+          JSON.stringify({
+            defaultAutoPull: true,
+            cloudSpeechCredentials: { openai: SECRET_REDACTED },
+          }),
+        );
+        yield* settingsChanged;
+        const readError = yield* Effect.flip(service.getSettings);
+        assert.strictEqual(readError.operation, "read-secret");
+        const fallback = yield* rpc.nextSettingsUpdate;
+        const expectedType = sparseSettings ? "settingsPatched" : "settingsUpdated";
+        assert.strictEqual(fallback.type, expectedType);
+        const reloaded =
+          fallback.type === "settingsPatched"
+            ? applyServerSettingsWirePatch(initial.settings, fallback.payload)
+            : fallback.payload.settings;
+        assert.isTrue(reloaded.defaultAutoPull);
+
+        const issue = {
+          kind: "pull-request-watch.unavailable",
+          message: "The pull request watcher could not recover after repeated restarts.",
+        } as const;
+        for (const next of [issue, null]) {
+          yield* service.setPullRequestWatchIssue!(next);
+          const event = yield* rpc.nextSettingsUpdate;
+          assert.strictEqual(event.type, expectedType);
+          assert.deepEqual(event.payload.settingsIssues, next === null ? [] : [next]);
+          const current =
+            event.type === "settingsPatched"
+              ? applyServerSettingsWirePatch(reloaded, event.payload)
+              : event.payload.settings;
+          assert.deepEqual(current, reloaded);
+        }
+        yield* rpc.interrupt;
+      }),
+    ).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+);
+
+it.effect("resumes config only when the known digest includes the current watch issue", () =>
+  Effect.gen(function* () {
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const cold = yield* makeConfigDiscoveryRpc(immediateDiscoveries, settings);
+    const initial = yield* Queue.take(cold.responses);
+    if (initial.type !== "snapshot") return yield* Effect.die("Missing settings snapshot");
+    yield* cold.interrupt;
+
+    const issue = {
+      kind: "pull-request-watch.unavailable",
+      message: "The pull request watcher could not recover after repeated restarts.",
+    } as const;
+    yield* settings.setPullRequestWatchIssue!(issue);
+    const reconnect = (knownConfigDigest: string) =>
+      makeConfigDiscoveryRpc(immediateDiscoveries, settings, {
+        sparseSettings: true,
+        settingsDefaultsDigest: SERVER_SETTINGS_DEFAULTS_DIGEST,
+        knownConfigDigest,
+      });
+    const changed = yield* reconnect(serverConfigSnapshotDigest(initial.config));
+    const snapshot = yield* Queue.take(changed.responses);
+    if (snapshot.type !== "compactSnapshot") return yield* Effect.die("Missing changed snapshot");
+    const held = expandCompactServerConfig(snapshot.config);
+    assert.deepEqual(held.issues, [issue]);
+    assert.deepEqual(held.settings, initial.config.settings);
+    yield* changed.interrupt;
+
+    const digest = serverConfigSnapshotDigest(held);
+    const matching = yield* reconnect(digest);
+    assert.strictEqual((yield* Queue.take(matching.responses)).type, "snapshotUnchanged");
+    yield* matching.acknowledge;
+    yield* settings.setPullRequestWatchIssue!(null);
+    const cleared = yield* matching.nextSettingsUpdate;
+    if (cleared.type !== "settingsPatched") return yield* Effect.die("Missing settings patch");
+    assert.deepEqual(cleared.payload.settingsIssues, []);
+    assert.deepEqual(applyServerSettingsWirePatch(held.settings, cleared.payload), held.settings);
+    yield* matching.interrupt;
+
+    const repaired = yield* reconnect(digest);
+    const refreshed = yield* Queue.take(repaired.responses);
+    if (refreshed.type !== "compactSnapshot") return yield* Effect.die("Missing repaired snapshot");
+    assert.deepEqual(refreshed.config.issues, []);
+    yield* repaired.interrupt;
+  }).pipe(Effect.provide(layerFileSettingsConfigTest), Effect.scoped),
 );
 
 it.effect(

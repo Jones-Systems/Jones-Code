@@ -1,16 +1,21 @@
 import { HistoryMirrorRefusal } from "@t3tools/contracts/jones/historyMirror";
+import * as Clock from "effect/Clock";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { LINK_EXPIRES_AT_HEADER } from "../../mcp/McpInvocationContext.ts";
 import type { PeerLinks, ResolvedPeerLink } from "../../peer/PeerLinks.ts";
 import { recordLinkRenewal } from "../peerTransport/linkRenewal.ts";
+
+const monotonicMs = Clock.monotonicTimeNanos.pipe(Effect.map((nanos) => Number(nanos) / 1e6));
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 export type PeerPostOutcome<A> =
   | { readonly _tag: "ok"; readonly value: A; readonly linkExpiresAt: string | undefined }
@@ -55,57 +60,82 @@ export const postPeer = <A>(
   route: string,
   body: unknown,
   success: Schema.Decoder<A>,
-  options: { readonly maxBytes: number; readonly timeout: number },
+  options: {
+    readonly maxBytes: number;
+    readonly timeout: number;
+    /** Replaces decoding the answer with `success` in one go. */
+    readonly decode?: (text: string) => Effect.Effect<Option.Option<A>>;
+    /** Once per request, however it ends: the time until the whole answer was here, or none was. */
+    readonly onWait?: (ms: number) => void;
+    /** The size of an accepted answer. */
+    readonly onAnswer?: (bytes: number) => void;
+  },
 ): Effect.Effect<PeerPostOutcome<A>> =>
-  http
-    .execute(
-      HttpClientRequest.post(link.url + route).pipe(
-        HttpClientRequest.setHeaders({
-          authorization: "Bearer " + link.token,
-          accept: "application/json",
+  Effect.flatMap(monotonicMs, (sentAt) => {
+    let waiting = true;
+    const waited = Effect.gen(function* () {
+      if (!waiting) return;
+      waiting = false;
+      options.onWait?.((yield* monotonicMs) - sentAt);
+    });
+    return http
+      .execute(
+        HttpClientRequest.post(link.url + route).pipe(
+          HttpClientRequest.setHeaders({
+            authorization: "Bearer " + link.token,
+            accept: "application/json",
+          }),
+          HttpClientRequest.setBody(HttpBody.text(encodeJson(body), "application/json")),
+        ),
+      )
+      .pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+        Effect.flatMap((response) =>
+          Effect.gen(function* () {
+            const text = yield* readBody(response.stream, options.maxBytes);
+            yield* waited;
+            if (response.status === 200) {
+              options.onAnswer?.(Buffer.byteLength(text, "utf8"));
+              const decoded =
+                options.decode === undefined
+                  ? Schema.decodeOption(Schema.fromJsonString(success))(text)
+                  : yield* options.decode(text);
+              if (decoded._tag === "None")
+                return {
+                  _tag: "unreachable",
+                  message: "The peer answered in an unexpected shape.",
+                } as const;
+              const expiry = response.headers[LINK_EXPIRES_AT_HEADER];
+              return { _tag: "ok", value: decoded.value, linkExpiresAt: expiry } as const;
+            }
+            const refusal = decodeRefusal(text);
+            return {
+              _tag: "refused",
+              status: response.status,
+              code: refusal._tag === "Some" ? refusal.value.code : "unknown",
+              message:
+                refusal._tag === "Some"
+                  ? refusal.value.message.slice(0, 512)
+                  : `The peer refused with status ${response.status}.`,
+            } as const;
+          }),
+        ),
+        Effect.timeoutOrElse({
+          duration: options.timeout,
+          orElse: () =>
+            Effect.succeed({
+              _tag: "unreachable",
+              message: "The peer did not answer in time.",
+            } as const),
         }),
-        HttpClientRequest.setBody(HttpBody.text(JSON.stringify(body), "application/json")),
-      ),
-    )
-    .pipe(
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
-      Effect.flatMap((response) =>
-        Effect.gen(function* () {
-          const text = yield* readBody(response.stream, options.maxBytes);
-          if (response.status === 200) {
-            const decoded = Schema.decodeOption(Schema.fromJsonString(success))(text);
-            if (decoded._tag === "None")
-              return {
-                _tag: "unreachable",
-                message: "The peer answered in an unexpected shape.",
-              } as const;
-            const expiry = response.headers[LINK_EXPIRES_AT_HEADER];
-            return { _tag: "ok", value: decoded.value, linkExpiresAt: expiry } as const;
-          }
-          const refusal = decodeRefusal(text);
-          return {
-            _tag: "refused",
-            status: response.status,
-            code: refusal._tag === "Some" ? refusal.value.code : "unknown",
-            message:
-              refusal._tag === "Some"
-                ? refusal.value.message.slice(0, 512)
-                : `The peer refused with status ${response.status}.`,
-          } as const;
-        }),
-      ),
-      Effect.timeoutOrElse({
-        duration: options.timeout,
-        orElse: () =>
-          Effect.succeed({
-            _tag: "unreachable",
-            message: "The peer did not answer in time.",
-          } as const),
-      }),
-      Effect.orElseSucceed(
-        () => ({ _tag: "unreachable", message: "The peer could not be reached." }) as const,
-      ),
-      Effect.tap((outcome) =>
-        outcome._tag === "ok" ? recordLinkRenewal(links, link, outcome.linkExpiresAt) : Effect.void,
-      ),
-    );
+        Effect.orElseSucceed(
+          () => ({ _tag: "unreachable", message: "The peer could not be reached." }) as const,
+        ),
+        Effect.ensuring(waited),
+        Effect.tap((outcome) =>
+          outcome._tag === "ok"
+            ? recordLinkRenewal(links, link, outcome.linkExpiresAt)
+            : Effect.void,
+        ),
+      );
+  });

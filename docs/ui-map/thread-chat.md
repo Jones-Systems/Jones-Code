@@ -36,6 +36,23 @@ relationship, timeline/composer scroll behavior, mobile composer expansion and
 panel sheet versus wide-panel behavior. Test long synthetic titles/messages,
 keyboard focus, narrow widths and text enlargement when those areas change.
 
+Checklist journey (full app unverified): open **Thread Details → Checklist** or the
+right panel's **+ → Checklist** on a synthetic thread. Add a **Needs you** item with
+a bullet note and details. Show that list in chat with `showInChat`. The
+[card](../../apps/web/src/jones/threadChecklist/ThreadChecklistChatCard.tsx)
+shows the note. Use **Open in side panel** to read the details, filter, and switch
+the [panel](../../apps/web/src/jones/threadChecklist/ThreadChecklistPanel.tsx)
+to **By section** and **All** for reordering. Check the item in chat and verify the
+panel and Thread Details progress agree. While editing **Details** under **By status**,
+change the item's status from another client. Save the draft and check that the
+other client's status survives. Open a second list with the same item ID from
+its chat card and verify it has its own details. While editing, have another
+client remove the item and reuse its ID. Verify the editor closes and reopening
+it shows the replacement's details. If a reconnect loses support for **Needs you**
+or **Details**, check that **Add** and **Save** retain affected drafts and stay
+disabled until support returns or the unsupported changes are undone. Delete
+the synthetic lists when finished.
+
 Known shared consumers:
 
 - [ChatComposer](../../apps/web/src/components/chat/ChatComposer.tsx) and
@@ -288,6 +305,10 @@ an earlier recording is still being transcribed.
 After a cancelled or expired capture, starting another one takes the same recording
 again until it has words.
 An empty retained draft should remain in the sidebar after cancellation.
+When a draft already has text, the arriving transcript inserts at the chat's last
+[recorded composer cursor or selection](../../apps/web/src/jones/superwhisper/composerCursor.ts)
+(remembered even after leaving and returning to the thread) and sends the full merged
+message, falling back to appending after a blank line when no cursor was recorded.
 
 If Jones Code closes before a transcript arrives, the next start shows a notice
 that links to the thread and stays until it is dismissed. It also says when the
@@ -614,6 +635,10 @@ use the chevron from the keyboard. Selecting text and using links or buttons
 keeps the row's current state. Reopen the list and publish another synthetic
 entry to check that row choices survive. Check an ordinary expandable toast's
 height, then dismiss the synthetic notice.
+
+Add an `answer` to a seeded entry to see the separate **Thread answer** notice. Check
+that a second answer collapses both into one list, that each row's **X** is visible
+without hovering, and that clearing settled threads leaves the answers.
 
 In the native overlay, check the viewport-limited scroll area, project icons,
 saved Workstream labels and multiline Markdown. Tap exposed card space or the

@@ -26,10 +26,6 @@
       "to": "apps/server/src/jones/settingsHealth/SettingsFileHealth.ts"
     },
     {
-      "from": "packages/client-runtime/src/state/serverConfigProjection.ts",
-      "to": "packages/client-runtime/src/jones/settingsFileIssues.ts"
-    },
-    {
       "from": "packages/contracts/src/server.ts",
       "to": "packages/contracts/src/jones/settingsHealth.ts"
     },
@@ -48,6 +44,10 @@
     {
       "from": "apps/server/src/ws.test.ts",
       "to": "apps/server/src/jones/settingsHealth/SettingsFileHealth.ts"
+    },
+    {
+      "from": "apps/server/src/ws.test.ts",
+      "to": "apps/server/src/jones/settingsHealth/ControlledWatch.testkit.ts"
     },
     {
       "from": "apps/server/src/serverSettings.test.ts",

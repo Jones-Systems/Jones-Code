@@ -30,6 +30,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SettlementOrigins from "../settlementOrigins/SettlementOrigins.ts";
+import * as GuardStore from "../destructiveGuardHold/store.ts";
 import * as Fiber from "effect/Fiber";
 import * as AuthSessions from "../../persistence/AuthSessions.ts";
 import * as ConversationReselection from "../runtime/ProviderConversationReselection.ts";
@@ -88,6 +89,7 @@ import { buildCodexTurnStartParams } from "../../orchestration-v2/Adapters/Codex
 import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
+import * as AgentPullRequestEnds from "../../orchestration-v2/AgentPullRequestEnds.ts";
 import * as PullRequestWatchReactor from "../../orchestration-v2/PullRequestWatchReactor.ts";
 import * as PullRequestService from "../../pullRequest/PullRequestService.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
@@ -229,6 +231,7 @@ const queuePreflightObserver = Layer.effectDiscard(
 ).pipe(Layer.provide(ProjectionStore.layer));
 
 const TestLayer = Layer.mergeAll(
+  AgentPullRequestEnds.layer,
   RuntimeLayer.layer,
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,
@@ -344,6 +347,29 @@ const selfSettlementFixture = Effect.fnUntraced(function* (prefix: string) {
   });
   return { orchestrator, sink, sessions, threadId, run, provider, providerSession, request };
 });
+
+const insertPendingGuard = (threadId: ThreadId, holdId: string) =>
+  GuardStore.insertHold({
+    threadId,
+    holdId,
+    clientRequestId: undefined,
+    requestDigest: undefined,
+    createdAt: "1970-01-01T00:00:00.000Z",
+    expiresAt: "2999-01-01T00:00:00.000Z",
+    payload: {
+      environmentId: EnvironmentId.make("guard-env"),
+      origin: { channel: "interactive_ui", originLabel: "Test", isVoice: false },
+      items: [
+        {
+          itemId: "workspace",
+          effectDigest: "a".repeat(64),
+          title: "Remove workspace",
+          shortExplanation: "No backup",
+          reversibility: "irreversible",
+        },
+      ],
+    },
+  });
 
 const queuedToolFixture = Effect.fnUntraced(function* (prefix: string) {
   yield* seedProject({
@@ -1395,7 +1421,7 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
               modelSelectionExplicit: false,
               attachments: [],
               deliveryIntent: "steer",
-              dispatchMode: { type: "start_immediately" },
+              dispatchMode: { type: "steer_active", targetRunId: f.run.id },
             })
             .pipe(withOwnerSelectionIngress),
         );
@@ -1410,6 +1436,32 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
             (run) => run.status === "queued",
           ),
         );
+        // A user composer steer in the same Stop window queues behind the stopping run
+        // without marking itself tool-boundary eligible or steering the stopping run.
+        const composerCommandId = CommandId.make(`${prefix}-composer-send`);
+        const composerMessageId = MessageId.make(`${prefix}-composer-follow-up`);
+        yield* f.orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: composerCommandId,
+            threadId: f.threadId,
+            messageId: composerMessageId,
+            createdBy: "user",
+            creationSource: "web",
+            text: "Queue behind Stop",
+            modelSelection: saved,
+            modelSelectionExplicit: false,
+            attachments: [],
+            deliveryIntent: "steer",
+            dispatchMode: { type: "start_immediately" },
+          })
+          .pipe(withOwnerSelectionIngress);
+        const queued = (yield* f.orchestrator.getThreadProjection(f.threadId)).runs.find(
+          (run) => run.userMessageId === composerMessageId,
+        );
+        assert.isDefined(queued);
+        assert.equal(queued.status, "queued");
+        assert.isUndefined(queued.queuedToolBoundaryEligible);
       }),
   );
   it.effect.each(["healthy", "explicit", "pending"] as const)(
@@ -2426,6 +2478,95 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
     }),
   );
 
+  it.effect(
+    "checks destructive holds at self-settlement acceptance and automatic commit, leaving owner settlement available",
+    () =>
+      Effect.gen(function* () {
+        const { orchestrator, sink, threadId, run, request } =
+          yield* selfSettlementFixture("guard-intent");
+        const now = yield* DateTime.now;
+        yield* insertPendingGuard(threadId, "before-intent");
+        assert.isTrue(
+          Exit.isFailure(yield* Effect.exit(orchestrator.requestSelfSettlement(request))),
+        );
+        assert.isUndefined(
+          (yield* orchestrator.getThreadProjection(threadId)).thread.selfSettlement,
+        );
+        assert.isTrue(
+          yield* GuardStore.cancelHold(threadId, "before-intent", DateTime.formatIso(now)),
+        );
+        assert.equal(
+          (yield* orchestrator.requestSelfSettlement(request)).commandId,
+          request.commandId,
+        );
+
+        // A guard write between planning and acceptance leaves the thread sequence unchanged.
+        const sql = yield* SqlClient.SqlClient;
+        const commit = sink.commitCommand;
+        const race = vi
+          .spyOn(sink, "commitCommand")
+          .mockImplementation((input) =>
+            input.automaticSettlement && input.threadId === threadId
+              ? insertPendingGuard(threadId, input.commandId).pipe(
+                  Effect.provideService(SqlClient.SqlClient, sql),
+                  Effect.orDie,
+                  Effect.andThen(commit(input)),
+                )
+              : commit(input),
+          );
+        yield* Effect.addFinalizer(() => Effect.sync(() => race.mockRestore()));
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("guard-intent-completed"),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        // Recovery and the completion reaction serialize on the same thread lock.
+        yield* orchestrator.recoverSelfSettlements;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const thread = yield* store.getThread(threadId);
+        assert.isNull(thread.selfSettlement);
+        assert.isNull(thread.settledOverride);
+        assert.deepEqual(yield* GuardStore.pendingIds(threadId, DateTime.formatIso(now)), [
+          `${request.commandId}:settle`,
+        ]);
+        yield* GuardStore.cancelHold(
+          threadId,
+          `${request.commandId}:settle`,
+          DateTime.formatIso(now),
+        );
+        const commandId = CommandId.make("guard-race-auto");
+        assert.isTrue(
+          Exit.isFailure(
+            yield* Effect.exit(
+              orchestrator.dispatch({
+                type: "thread.auto-settle",
+                commandId,
+                threadId,
+                snapshotAt: thread.updatedAt,
+              }),
+            ),
+          ),
+        );
+        assert.deepEqual(yield* GuardStore.pendingIds(threadId, DateTime.formatIso(now)), [
+          String(commandId),
+        ]);
+        assert.isNull((yield* store.getThread(threadId)).settledOverride);
+        yield* orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("guard-owner"),
+          threadId,
+        });
+        assert.equal((yield* store.getThread(threadId)).settledOverride, "settled");
+      }),
+  );
+
   it.effect.each(["absent", "pending", "header-error", "records-error"] as const)(
     "reads self-settlement history only for retained intent: %s",
     (mode) =>
@@ -2552,11 +2693,13 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
         const accepted = yield* orchestrator.requestSelfSettlement({
           ...request,
           projectRemaining,
+          answer: "Yes, both hosts are covered.",
         });
         assert.deepEqual(
           yield* orchestrator.requestSelfSettlement({
             ...request,
             projectRemaining: ["replacement"],
+            answer: "replacement",
           }),
           accepted,
         );
@@ -2639,12 +2782,11 @@ it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
         const origins = yield* SettlementOrigins.SettlementOrigins.pipe(
           Effect.provide(SettlementOrigins.layer),
         );
-        assert.deepEqual(
-          (yield* origins.resolve({
-            items: [{ threadId, settledAtMs: DateTime.toEpochMillis(settled.thread.settledAt!) }],
-          })).items[0]?.projectRemaining,
-          projectRemaining,
-        );
+        const [origin] = (yield* origins.resolve({
+          items: [{ threadId, settledAtMs: DateTime.toEpochMillis(settled.thread.settledAt!) }],
+        })).items;
+        assert.deepEqual(origin?.projectRemaining, projectRemaining);
+        assert.equal(origin?.answer, "Yes, both hosts are covered.");
         assert.isFalse(
           settled.providerSessions.some((session) => session.id === provider.providerSessionId),
         );

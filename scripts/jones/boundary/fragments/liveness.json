@@ -3,11 +3,16 @@
   "feature": "liveness",
   "jonesOwnedPaths": ["apps/server/src/jones/liveness/"],
   "hookPaths": [
+    "apps/server/src/observability/EventLoopMonitor.ts",
     "apps/server/src/orchestration-v2/BackgroundCompactionService.ts",
     "apps/server/src/orchestration-v2/BackgroundCompaction.test.ts"
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/observability/EventLoopMonitor.ts",
+      "to": "apps/server/src/jones/liveness/mainThreadActivity.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/BackgroundCompactionService.ts",
       "to": "apps/server/src/jones/liveness/keepRunning.ts"

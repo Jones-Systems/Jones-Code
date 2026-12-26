@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import type { WorkspaceRetirementOutcome } from "@t3tools/contracts/jones/workspaceRetirement";
-import { fdPath, git, openAbsolute } from "./Filesystem.ts";
+import { fdPath, git, openAbsolute, openRelative } from "./Filesystem.ts";
 import type { DutyIdentity } from "./DutyIdentity.ts";
 
 export type TargetPresence =
@@ -19,15 +19,41 @@ export async function observeTarget(
   prior?: DutyIdentity | null,
 ): Promise<TargetPresence> {
   try {
-    if (!NodePath.isAbsolute(worktree) || NodePath.normalize(worktree) !== worktree)
+    if (
+      !NodePath.isAbsolute(worktree) ||
+      NodePath.resolve(worktree) !== worktree ||
+      worktree.includes("\0")
+    )
       return { status: "unobservable", reason: "target_path_invalid" };
-    const parentPath = NodePath.dirname(worktree);
-    const parent = await openAbsolute(parentPath, true);
+    const targetParent = NodePath.dirname(worktree);
+    let parentPath = NodePath.parse(worktree).root;
+    let parent = await openAbsolute(parentPath, true);
     try {
+      // A whole group of worktrees may be gone. Anchor both checks at the first missing
+      // entry, without following a link or treating a failed directory read as absence.
+      let entry = NodePath.basename(worktree);
+      for (const name of targetParent.split(NodePath.sep).filter(Boolean)) {
+        const next = await openRelative(parent, name, true).catch(
+          (cause: NodeJS.ErrnoException) => {
+            if (cause.code !== "ENOENT") throw cause;
+            return null;
+          },
+        );
+        if (!next) {
+          entry = name;
+          break;
+        }
+        const previous = parent;
+        parent = next;
+        await previous.close();
+        parentPath = NodePath.join(parentPath, name);
+      }
       const before = await parent.stat({ bigint: true });
-      const leaf = `${fdPath(parent.fd)}/${NodePath.basename(worktree)}`;
+      const leaf = `${fdPath(parent.fd)}/${entry}`;
       try {
         const stat = await NodeFSP.lstat(leaf, { bigint: true });
+        if (parentPath !== targetParent)
+          return { status: "unobservable", reason: "target_parent_changed" };
         if (stat.isSymbolicLink()) return { status: "replaced", reason: "target_symlink" };
         if (!stat.isDirectory()) return { status: "replaced", reason: "target_not_directory" };
         if (
@@ -74,6 +100,8 @@ export async function observeTarget(
           return { status: "unobservable", reason: "target_parent_changed" };
         try {
           await NodeFSP.lstat(leaf);
+          if (parentPath !== targetParent)
+            return { status: "unobservable", reason: "target_parent_changed" };
           return { status: "replaced", reason: "target_reappeared" };
         } catch (cause) {
           if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;

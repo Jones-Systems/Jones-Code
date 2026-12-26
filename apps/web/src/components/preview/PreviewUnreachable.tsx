@@ -1,6 +1,7 @@
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Button } from "~/components/ui/button";
 
 import { describePreviewError } from "./errorCodeMessages";
@@ -10,6 +11,7 @@ interface Props {
   code: number;
   description: string;
   onReload: () => void;
+  reloadDisabledReason?: string | null;
   move?: { readonly label: string; readonly onMove: () => void };
 }
 
@@ -56,7 +58,14 @@ export function PreviewFileNotShown({
   );
 }
 
-export function PreviewUnreachable({ url, code, description, onReload, move }: Props) {
+export function PreviewUnreachable({
+  url,
+  code,
+  description,
+  onReload,
+  reloadDisabledReason,
+  move,
+}: Props) {
   const gt = useGT();
   const m = useMessages();
   const [showDetails, setShowDetails] = useState(false);
@@ -123,9 +132,21 @@ export function PreviewUnreachable({ url, code, description, onReload, move }: P
               {move.label}
             </Button>
           ) : null}
-          <Button type="button" size="sm" onClick={onReload}>
+          <SharedTooltipTrigger
+            label={reloadDisabledReason}
+            disabled={!reloadDisabledReason}
+            render={
+              <Button
+                type="button"
+                size="sm"
+                aria-disabled={reloadDisabledReason ? true : undefined}
+                aria-description={reloadDisabledReason ?? undefined}
+                onClick={reloadDisabledReason ? undefined : onReload}
+              />
+            }
+          >
             <T>Reload</T>
-          </Button>
+          </SharedTooltipTrigger>
         </div>
       </div>
     </div>

@@ -20,6 +20,12 @@ Install the `t3` CLI first ([Command line](./install.md#command-line)), then run
 - Pairing codes are never written to logs; run `t3 pair` or `t3 up` on the host to connect a device.
 - `t3 update` asks before restarting (pass `--yes` in scripts). Pin a version with `t3 update 0.0.42`, switch tracks with `--channel nightly`, or downgrade with `--allow-downgrade`.
 
+## Use the desktop app on the same computer
+
+Only one server can use a T3 home at a time. If the service is already running when you open the desktop app, choose **Turn off and open**. This turns off **Settings → Environments → Local environment** and leaves the service running.
+
+If your projects don't appear, sign in to T3 Connect, or run `t3 pair` and add the link in **Settings → Environments**. To go back to the app's own server, run `t3 service uninstall`, then turn **Local environment** back on.
+
 ## Local network access
 
 With T3 Connect on, your signed-in desktop and mobile apps connect through T3 Connect. To also let them connect directly over your LAN or Tailscale, add `T3CODE_CONNECT_DIRECT=true` to `service.env`. Direct connections use plain HTTP and open the port on every private network the host joins, so leave this off on networks you don't trust. `T3CODE_HOST` overrides it. Hosted `app.t3.codes` always uses T3 Connect.

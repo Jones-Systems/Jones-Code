@@ -67,7 +67,9 @@ const decodeBinding = Schema.decodeEffect(Schema.fromJsonString(Binding));
 
 // All durable native state and physical Git targets are synthetic and scope-owned.
 // Only provider/registry effects are fixtures; production native issuers and consumers stay real.
-export const fixture = Effect.gen(function* () {
+export const fixtureOn = Effect.fn("ManagedConsumer.fixture")(function* (
+  database: typeof Sqlite.layerMemory | ReturnType<typeof Sqlite.layerFromPath>,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   // Canonical root: macOS temp paths traverse the /var -> /private/var symlink, while
@@ -361,7 +363,6 @@ export const fixture = Effect.gen(function* () {
     }),
   );
   const configured = Config.layer({ ...config, workspaceLifecycle: settings });
-  const database = Sqlite.layerMemory;
   const restartLifecycle = LifecycleRuntime.layer.pipe(
     Layer.provide(configured),
     Layer.provide(
@@ -516,3 +517,4 @@ export const fixture = Effect.gen(function* () {
     sink: EventSink.EventSinkV2,
   };
 });
+export const fixture = fixtureOn(Sqlite.layerMemory);

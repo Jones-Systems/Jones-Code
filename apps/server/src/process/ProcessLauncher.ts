@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import * as MacWorkloadPriority from "../jones/processPlacement/macWorkloadPriority.ts";
 import * as NonBlockingSpawner from "./NonBlockingSpawner.ts";
 
 /**
@@ -70,5 +71,7 @@ const make = Effect.fn("ProcessLauncher.make")(function* (responseTimeout?: Dura
  * spawner stays the fallback when the launcher cannot start.
  */
 export const layerServer = Layer.effectContext(make()).pipe(
+  // Jones: on macOS, a server above normal priority starts workloads at nice 0.
+  Layer.provide(MacWorkloadPriority.layerSpawner),
   Layer.provide(NonBlockingSpawner.layer),
 );

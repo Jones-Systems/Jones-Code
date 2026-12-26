@@ -48,7 +48,7 @@ export const HISTORY_MIRROR_LIMITS = {
   /** Longest reader ticket lifetime. */
   ticketMaxSeconds: 7 * 24 * 60 * 60,
   defaultMaxBytes: 2 * 1024 * 1024 * 1024,
-  defaultPollSeconds: 240,
+  defaultPollSeconds: 420,
   defaultRetentionDays: 7,
   /** Longest offline retention a grant may set. */
   maxRetentionDays: 90,
@@ -95,6 +95,13 @@ export const HistoryMirrorSyncRequest = Schema.Struct({
   /** Targeted refetch after an inventory mismatch. */
   threadIds: Schema.optional(Schema.Array(ThreadId).check(Schema.isMaxLength(50))),
   limit: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(50))),
+  /**
+   * The mirror can apply `threadDeltas`. A source that predates them ignores this and answers with
+   * whole threads; one that knows them sends deltas in a delta round only.
+   */
+  acceptsThreadDeltas: Schema.optional(Schema.Boolean),
+  /** End a page near this many bytes, so reading one answer never takes long. */
+  pageBytes: Schema.optional(PositiveInt),
 });
 export type HistoryMirrorSyncRequest = typeof HistoryMirrorSyncRequest.Type;
 
@@ -154,6 +161,22 @@ export const HistoryMirrorThread = Schema.Struct({
 });
 export type HistoryMirrorThread = typeof HistoryMirrorThread.Type;
 
+/**
+ * A changed thread without the messages the mirror should already hold: `items` has only those new
+ * or changed since the round's `since`. `window` describes every item the source would have
+ * exported, so a mirror that cannot reproduce it asks for the whole thread instead.
+ */
+export const HistoryMirrorThreadDelta = Schema.Struct({
+  ...HistoryMirrorThread.fields,
+  window: Schema.Struct({
+    /** Inclusive `[first, last]` ranges of the exported positions; the mirror drops all others. */
+    positions: Schema.Array(Schema.Tuple([NonNegativeInt, NonNegativeInt])),
+    /** SHA-256 over every exported item, hex; see the server's `windowDigest.ts`. */
+    digest: TrimmedNonEmptyString,
+  }),
+});
+export type HistoryMirrorThreadDelta = typeof HistoryMirrorThreadDelta.Type;
+
 export const HistoryMirrorProject = Schema.Struct({ projectId: ProjectId, title: Schema.String });
 export type HistoryMirrorProject = typeof HistoryMirrorProject.Type;
 
@@ -182,6 +205,12 @@ export const HistoryMirrorSyncResponse = Schema.Struct({
   readerPolicies: Schema.Array(HistoryMirrorReaderPolicy),
   /** The HMAC key the source signs this mirror's reader tickets with (base64url). */
   mirrorKey: TrimmedNonEmptyString,
+  /** Only when the request accepts them; a thread is in `threads` or here, never both. */
+  threadDeltas: Schema.optional(Schema.Array(HistoryMirrorThreadDelta)),
+  /** What the source spent on this page, in ms. */
+  sourceTimings: Schema.optional(
+    Schema.Struct({ selectMs: Schema.Finite, exportMs: Schema.Finite }),
+  ),
 });
 export type HistoryMirrorSyncResponse = typeof HistoryMirrorSyncResponse.Type;
 
@@ -334,6 +363,41 @@ export const HistoryMirrorSubscriptionState = Schema.Literals([
 ]);
 export type HistoryMirrorSubscriptionState = typeof HistoryMirrorSubscriptionState.Type;
 
+/** What one sync did and where its time went. Never holds titles, text or tokens. */
+export const HistoryMirrorSyncReport = Schema.Struct({
+  startedAt: IsoDateTime,
+  /** Strings, so a newer server's outcomes, modes and steps stay readable. */
+  outcome: Schema.String,
+  mode: Schema.String,
+  durationMs: Schema.Finite,
+  /** Waiting for the source and the network; the server stays responsive meanwhile. */
+  waitMs: Schema.Finite,
+  /** Main-thread time by step, in ms. */
+  steps: Schema.Record(Schema.String, Schema.Finite),
+  /** The longest stretch in which the server could do nothing else, and what filled most of it. */
+  longestBlockMs: Schema.Finite,
+  longestBlockStep: Schema.NullOr(Schema.String),
+  responses: NonNegativeInt,
+  responseBytes: NonNegativeInt,
+  threads: Schema.Struct({
+    seen: NonNegativeInt,
+    delta: NonNegativeInt,
+    full: NonNegativeInt,
+    /** No message, run or title differed from the copy. */
+    unchanged: NonNegativeInt,
+    refetched: NonNegativeInt,
+  }),
+  /** Why threads were asked for again in full, by reason. */
+  refetchReasons: Schema.Record(Schema.String, NonNegativeInt),
+  messagesReceived: NonNegativeInt,
+  messagesWritten: NonNegativeInt,
+  messagesDeleted: NonNegativeInt,
+  /** The source's own share of the wait, when it reports one. */
+  sourceSelectMs: Schema.optional(Schema.Finite),
+  sourceExportMs: Schema.optional(Schema.Finite),
+});
+export type HistoryMirrorSyncReport = typeof HistoryMirrorSyncReport.Type;
+
 export const HistoryMirrorSubscription = Schema.Struct({
   sourceEnvironmentId: EnvironmentId,
   enabled: Schema.Boolean,
@@ -348,6 +412,9 @@ export const HistoryMirrorSubscription = Schema.Struct({
   evictedThreadCount: NonNegativeInt,
   storedBytes: NonNegativeInt,
   threadCount: NonNegativeInt,
+  /** Since the server started; absent before its first sync and from older servers. */
+  lastSync: Schema.optional(HistoryMirrorSyncReport),
+  slowestRecentSync: Schema.optional(HistoryMirrorSyncReport),
 });
 export type HistoryMirrorSubscription = typeof HistoryMirrorSubscription.Type;
 

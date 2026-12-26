@@ -5,6 +5,7 @@ import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
+  hasPendingBackgroundSubagent,
   monitorHoldsWakeCompletion,
 } from "./orchestrationV2PendingBackgroundWork.ts";
 
@@ -19,6 +20,68 @@ describe("backgroundWorkHoldsCompletion", () => {
 });
 
 describe("derivePendingBackgroundWork", () => {
+  it("keeps owning providerInstanceId for provider-native subagents and omits it for app-owned children", () => {
+    const owner = ProviderInstanceId.make("claude-owner");
+    const other = ProviderInstanceId.make("codex-other");
+    const appOwnedTasks = derivePendingBackgroundWork({
+      latestRun: { id: "run-1" as never, ordinal: 1, status: "interrupted" },
+      providerThreads: [],
+      turnItems: [
+        {
+          id: "app-item",
+          subagentId: "task-app",
+          origin: "app_owned",
+          owningProviderInstanceId: owner,
+          type: "subagent",
+          status: "running",
+          title: "Delegated child",
+          childThreadId: "thread:app-child" as never,
+        },
+      ],
+    });
+    expect(appOwnedTasks).toEqual([
+      {
+        taskId: "task-app",
+        description: "Delegated child",
+        nativeItemId: "app-item",
+        kind: "subagent",
+        childThreadId: "thread:app-child",
+      },
+    ]);
+    expect(backgroundWorkHoldsCompletion(appOwnedTasks)).toBe(true);
+    expect(hasPendingBackgroundSubagent(appOwnedTasks, owner)).toBe(false);
+    expect(hasPendingBackgroundSubagent(appOwnedTasks, undefined)).toBe(false);
+
+    const nativeTasks = derivePendingBackgroundWork({
+      latestRun: { id: "run-1" as never, ordinal: 1, status: "interrupted" },
+      providerThreads: [],
+      turnItems: [
+        {
+          id: "native-item",
+          origin: "provider_native",
+          owningProviderInstanceId: owner,
+          type: "subagent",
+          status: "running",
+          title: "Native subagent",
+          childThreadId: "thread:native-child" as never,
+        },
+      ],
+    });
+    expect(nativeTasks).toEqual([
+      {
+        taskId: "native-item",
+        description: "Native subagent",
+        kind: "subagent",
+        providerInstanceId: owner,
+        childThreadId: "thread:native-child",
+      },
+    ]);
+    expect(backgroundWorkHoldsCompletion(nativeTasks)).toBe(true);
+    expect(hasPendingBackgroundSubagent(nativeTasks, owner)).toBe(true);
+    expect(hasPendingBackgroundSubagent(nativeTasks, other)).toBe(false);
+    expect(hasPendingBackgroundSubagent(nativeTasks, undefined)).toBe(false);
+  });
+
   it("takes each subagent item's instance from its joined owner", () => {
     const owner = ProviderInstanceId.make("claude-owner");
     const tasks = derivePendingBackgroundWork({

@@ -137,7 +137,9 @@ export interface DeviceOperations {
     DeviceOperationError | DeviceBootError | DeviceBootWaitingError | DeviceHostUnavailableError
   >;
   /** Prepares the stream of a device that is already booted. */
-  readonly attach: (device: HostDevice) => Effect.Effect<void, DeviceOperationError>;
+  readonly attach: (
+    device: HostDevice,
+  ) => Effect.Effect<void, DeviceOperationError | DeviceBootError | DeviceBootWaitingError>;
   readonly shutdown: (device: {
     readonly id: string;
     readonly platform: DevicePlatform;
@@ -156,6 +158,11 @@ export interface DeviceOperations {
    * limits), so a session on a device the host stops listing is dropped.
    */
   readonly endsDevices?: boolean;
+  /**
+   * Platforms whose device ids never change and whose `boot` and `attach` act on the live device
+   * whatever the last listing said, so opening a listed device needs no new listing.
+   */
+  readonly fixedIdPlatforms?: ReadonlyArray<DevicePlatform>;
 }
 
 export interface DeviceHostReady {

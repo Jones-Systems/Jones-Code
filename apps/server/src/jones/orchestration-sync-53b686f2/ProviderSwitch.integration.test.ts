@@ -2816,13 +2816,40 @@ describe("orchestration v2 provider switching", () => {
           threadId: harness.threadId,
           runId: claudeRun!.id,
         });
-        const error = yield* harness.steerToCodex.pipe(Effect.flip);
+        // An explicit target-run steer after Stop is refused, not queued.
+        const error = yield* orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            createdBy: "user",
+            creationSource: "web",
+            commandId: CommandId.make("command:steer-provider-switch:after-stop:explicit-codex"),
+            threadId: harness.threadId,
+            messageId: MessageId.make("message:steer-provider-switch:after-stop:explicit-codex"),
+            text: "Continue with Codex",
+            attachments: [],
+            modelSelection: CODEX_MODEL_SELECTION,
+            deliveryIntent: "steer",
+            dispatchMode: { type: "steer_active", targetRunId: claudeRun!.id },
+          })
+          .pipe(Effect.flip);
         assert.instanceOf(error, Orchestrator.OrchestratorDispatchError);
         assert.deepEqual(
           (yield* orchestrator.getThreadProjection(harness.threadId)).runs.map(
             (run) => run.providerInstanceId,
           ),
           [CLAUDE_MODEL_SELECTION.instanceId],
+        );
+        // A user composer steer in the same Stop window queues behind the stopping Claude turn.
+        yield* harness.steerToCodex;
+        assert.deepEqual(
+          (yield* orchestrator.getThreadProjection(harness.threadId)).runs.map((run) => [
+            run.status,
+            run.providerInstanceId,
+          ]),
+          [
+            ["running", CLAUDE_MODEL_SELECTION.instanceId],
+            ["queued", CODEX_MODEL_SELECTION.instanceId],
+          ],
         );
         yield* Deferred.succeed(harness.release, undefined);
       }).pipe(Effect.provide(harness.layer));

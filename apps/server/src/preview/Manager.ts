@@ -1,3 +1,9 @@
+import type { ServerBrowserOperationError } from "./ServerBrowserPage.ts";
+import type {
+  PreviewCliOpenReceipt,
+  PreviewCliStatusResult,
+} from "@t3tools/contracts/jones/browserHandoff";
+import type { EnvironmentPreviewOpenRequest } from "@t3tools/contracts/environmentHttp";
 import {
   type PreviewCloseInput,
   type PreviewEvent,
@@ -30,6 +36,14 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
+interface ServerTabRuntime {
+  readonly reload: (input: PreviewAdjustInput) => Effect.Effect<void, PreviewError>;
+  readonly open: (
+    input: EnvironmentPreviewOpenRequest,
+  ) => Effect.Effect<PreviewCliOpenReceipt, PreviewError | ServerBrowserOperationError>;
+  readonly status: (threadId?: string) => PreviewCliStatusResult;
+}
+
 export class PreviewManager extends Context.Service<
   PreviewManager,
   {
@@ -43,9 +57,12 @@ export class PreviewManager extends Context.Service<
     readonly reportStatus: (
       input: PreviewReportStatusInput & { readonly serverControlled?: boolean },
     ) => Effect.Effect<void, PreviewError>;
-    /** Records that a server tab runs headless. It stays headless until it closes. */
+    /** Reserves headless ownership before launch, then records the actual engine for either runtime. */
     readonly markHeadless: (
-      input: PreviewCloseInput & { readonly tabId: string; readonly engineLabel?: string },
+      input: PreviewCloseInput & { readonly tabId: string; readonly desktop?: boolean } & Pick<
+          PreviewSessionSnapshot,
+          "engineLabel" | "engine" | "storeClass" | "profileName"
+        >,
     ) => Effect.Effect<void, PreviewError>;
     /** Publishes the tab's unchanged snapshot again, for clients that dropped the tab. */
     readonly announce: (
@@ -69,6 +86,10 @@ export class PreviewManager extends Context.Service<
       input: PreviewAdjustInput,
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
     readonly close: (input: PreviewCloseInput) => Effect.Effect<void, PreviewError>;
+    readonly registerRuntime: (
+      runtime: ServerTabRuntime,
+    ) => Effect.Effect<void, never, Scope.Scope>;
+    readonly runtime?: () => ServerTabRuntime | undefined;
     /** Runs before closed events publish, while clients still own their page surfaces. */
     readonly registerBeforeClose: (
       handler: (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>,
@@ -138,6 +159,17 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   const beforeClose = new Set<
     (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>
   >();
+  let runtime: ServerTabRuntime | undefined;
+  const registerRuntime: PreviewManager["Service"]["registerRuntime"] = (handler) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        runtime = handler;
+      }),
+      () =>
+        Effect.sync(() => {
+          if (runtime === handler) runtime = undefined;
+        }),
+    );
   const registerBeforeClose: PreviewManager["Service"]["registerBeforeClose"] = (handler) =>
     Effect.acquireRelease(
       Effect.sync(() => beforeClose.add(handler)),
@@ -291,12 +323,15 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       input.tabId,
       Effect.fn("PreviewManager.markSessionHeadless")(function* (session) {
         const engineLabel = input.engineLabel ?? session.engineLabel;
-        if (session.headless && engineLabel === session.engineLabel) {
+        if (session.headless && engineLabel === session.engineLabel && !input.engine) {
           return { next: session, emit: null, result: undefined };
         }
         const snapshot: PreviewSessionSnapshot = {
           ...session,
-          headless: true,
+          ...(input.desktop ? {} : { headless: true }),
+          ...(input.engine
+            ? { engine: input.engine, storeClass: input.storeClass, profileName: input.profileName }
+            : {}),
           ...(engineLabel === undefined ? {} : { engineLabel }),
           updatedAt: yield* currentIsoTimestamp,
         };
@@ -398,6 +433,13 @@ export const make = Effect.gen(function* PreviewManagerMake() {
 
   const adjust: PreviewManager["Service"]["adjust"] = Effect.fn("PreviewManager.adjust")(
     function* (input) {
+      // A reload needs a synchronous admission decision from the live tab. A
+      // published settings event alone cannot tell the caller it was refused.
+      if (input.reload) {
+        if (!runtime || input.hardReload)
+          return yield* new PreviewControlRequiredError({ tabId: input.tabId });
+        yield* runtime.reload(input);
+      }
       return yield* mutateExistingSession(
         input.threadId,
         input.tabId,
@@ -531,6 +573,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     adjust,
     close,
     registerBeforeClose,
+    registerRuntime,
+    runtime: () => runtime,
     list,
     events,
     subscribeEvents: PubSub.subscribe(eventsPubSub),

@@ -32,6 +32,7 @@ import {
 } from "./Receipts.ts";
 import { evaluate } from "./Runtime.ts";
 import * as Recovery from "./SettlementRecovery.ts";
+import { TargetObservation } from "./TargetPresence.ts";
 
 it.effect(
   "restart resumes a never-issued settlement once; redelivery and a second recovery do not replay it",
@@ -638,4 +639,53 @@ it.effect("a completed intent waits for host evidence before any Git evaluation"
       expect(calls.proposed).toBe(2);
     }),
   ),
+);
+
+it.effect.each(["new observation", "legacy receipt"] as const)(
+  "retries a completed settlement once its target can be observed (%s)",
+  (fixtureType) =>
+    live(
+      Effect.fn(function* (f) {
+        yield* f.seed;
+        yield* settle(f, parentId);
+        const store = yield* Receipts.pipe(Effect.provide(layer));
+        const [intent] = yield* store.recoveryBatch(0);
+        yield* store.startScript(intent!.event_id);
+        yield* store.finishScript(intent!.event_id, "completed", 0);
+
+        let observable = false;
+        let proposals = 0;
+        const recover = yield* Recovery.make(store, noScript, () =>
+          Effect.sync(() => {
+            proposals++;
+          }),
+        ).pipe(
+          Effect.provideService(TargetObservation, async () =>
+            observable
+              ? { status: "present" }
+              : { status: "unobservable", reason: "target_parent_unreadable" },
+          ),
+        );
+        if (fixtureType === "legacy receipt") {
+          yield* store.outcome(
+            intent!.event_id,
+            Recovery.held(intent!, "target_presence_unavailable", "could not observe", "recheck"),
+          );
+        } else {
+          yield* recover();
+          const outcome = JSON.parse((yield* intentOf(parentId)).outcome_json!);
+          expect(outcome).toMatchObject({
+            state: "held",
+            reasonCodes: ["target_observation_unavailable"],
+            details: [{ reason: "target_parent_unreadable" }],
+          });
+        }
+        expect(proposals).toBe(0);
+        observable = true;
+        yield* TestClock.adjust("5 minutes");
+        yield* recover();
+        expect(proposals).toBe(1);
+        expect((yield* intentOf(parentId)).script_state).toBe("completed");
+      }),
+    ),
 );

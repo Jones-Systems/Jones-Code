@@ -3,7 +3,6 @@ import {
   buildDestructiveDecision,
   formatDestructiveBytes,
   hasTranscriptExcerpt,
-  initialDestructiveSelection,
   itemCheckState,
   itemHasDetails,
   itemSelectedBytes,
@@ -20,6 +19,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon, PaperclipIcon, TriangleAlertIcon } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 
+import { useGuardDraft } from "./attentionStores";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
@@ -199,6 +199,8 @@ function DestructiveItemRow({
  */
 export function DestructiveGuardHoldCard({
   batch,
+  draftKey,
+  inline = false,
   header,
   disabled = false,
   onApprove,
@@ -207,6 +209,8 @@ export function DestructiveGuardHoldCard({
   className,
 }: {
   batch: DestructiveBatchView;
+  draftKey?: string | undefined;
+  inline?: boolean;
   /** The identity header row, drawn above the hold's own sub-bar. */
   header?: ReactNode;
   disabled?: boolean;
@@ -219,12 +223,9 @@ export function DestructiveGuardHoldCard({
   const gt = useGT();
   const m = useMessages();
   const noteId = useId();
-  const [selection, setSelection] = useState<DestructiveSelection>(() =>
-    initialDestructiveSelection(batch.items),
-  );
+  const { selection, setSelection, note, setNote } = useGuardDraft(batch, draftKey);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [transcriptOpen, setTranscriptOpen] = useState(false);
-  const [note, setNote] = useState("");
   const [attachments, setAttachments] = useState<ReadonlyArray<{ id: number; file: File }>>([]);
   const nextAttachmentId = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -250,7 +251,7 @@ export function DestructiveGuardHoldCard({
 
   return (
     <ComposerBanner.Root
-      detached
+      detached={!inline}
       variant="error"
       data-slot="destructive-hold-card"
       className={cn(QUIET_TINT_CLASS, "flex flex-col", className)}
@@ -330,6 +331,7 @@ export function DestructiveGuardHoldCard({
             aria-label={gt`Note to the agent`}
             placeholder={gt`Add a note for the agent (optional)`}
             value={note}
+            maxLength={4000}
             disabled={disabled}
             rows={1}
             data-slot="destructive-note"

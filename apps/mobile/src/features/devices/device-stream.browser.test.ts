@@ -34,15 +34,19 @@ function viewerFixture(supported: boolean) {
     },
   );
   vi.stubGlobal("EncodedVideoChunk", vi.fn());
-  vi.stubGlobal(
-    "WebSocket",
-    class {
-      static OPEN = 1;
-      readyState = 0;
-      send() {}
-      close() {}
-    },
-  );
+  const sockets: InputSocket[] = [];
+  class InputSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onmessage?: (event: { data: ArrayBuffer }) => void;
+    onclose?: (event: { code: number; reason: string }) => void;
+    send = vi.fn();
+    constructor() {
+      sockets.push(this);
+    }
+    close() {}
+  }
+  vi.stubGlobal("WebSocket", InputSocket);
   const videoBodies: ReadableStreamDefaultController<Uint8Array>[] = [];
   const requested: string[] = [];
   vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
@@ -82,10 +86,39 @@ function viewerFixture(supported: boolean) {
       reconnectingControls: "Reconnecting device controls...",
     },
   });
-  return { configured, requested, videoBodies };
+  return { configured, requested, videoBodies, sockets };
 }
 
 describe("native iOS simulator viewer", () => {
+  it("drops a drag across an input reconnect and accepts the next tap", async () => {
+    try {
+      const { sockets } = viewerFixture(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const screen = document.querySelector<HTMLElement>('[role="application"]')!;
+      screen.setPointerCapture = vi.fn();
+      const pointer = (type: string, pointerId: number) =>
+        screen.dispatchEvent(new PointerEvent(type, { pointerId, clientX: 12, clientY: 34 }));
+      const first = sockets[0]!;
+      first.onmessage?.({ data: Uint8Array.of(0x83).buffer });
+      pointer("pointerdown", 1);
+      expect(first.send).toHaveBeenCalledOnce();
+      first.onclose?.({ code: 1006, reason: "" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const next = sockets[1]!;
+      next.onmessage?.({ data: Uint8Array.of(0x83).buffer });
+      pointer("pointermove", 1);
+      pointer("pointerup", 1);
+      expect(next.send).not.toHaveBeenCalled();
+      pointer("pointerdown", 2);
+      pointer("pointerup", 2);
+      expect(next.send).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([{ supported: true, image: "" }])(
     "streams H.264 when WebCodecs decodes it, else MJPEG (supported: $supported)",
     async ({ supported, image }) => {

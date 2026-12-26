@@ -15,6 +15,7 @@ import {
   resetCaptureRecordsForTests,
   startCaptureRecord,
 } from "./captureRecords";
+import { resetComposerCursorsForTests } from "./composerCursor";
 import {
   bindQuestionMarks,
   pruneQuestionMarks,
@@ -367,6 +368,7 @@ export const useSuperwhisperStore = create<SuperwhisperState>((set, get) => {
       }
       resetQuestionMarksForTests();
       resetCaptureRecordsForTests();
+      resetComposerCursorsForTests();
       get().reset();
       set({ pendingByTarget: {}, lastAutoSentRecording: null });
     },

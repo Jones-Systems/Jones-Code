@@ -692,6 +692,39 @@ describe("destination shell Markdown UI", () => {
     await waitForRun("running");
     expect(state.open).toHaveBeenCalledTimes(1);
   });
+  it("refuses Run again when the directory changes after confirmation while waiting for the run lock", async () => {
+    using harness = setupFixture();
+    state.environments = state.environments.map((entry) => ({ ...entry, cwd: "/project-a" }));
+    const threadId = `queued-${++fixture}`;
+    const key = shellRunKey("source", threadId, 0, "mini", "pwd\n", "message");
+    const lockName = `${SHELL_RUN_STORAGE_KEY}:run:${key}`;
+    await using view = await harness.render(message(fence(), { threadId }));
+    await act(async () => play(view.container).click());
+    await waitForRun("running");
+
+    runAgain(view.container).click();
+    await expect.element(question()).toBeVisible();
+    expect(question().element().textContent).toContain("/project-a");
+    await navigator.locks.request(lockName, async () => {
+      await answer("Run again").click();
+      await expect
+        .poll(async () =>
+          (await navigator.locks.query()).pending?.some((lock) => lock.name === lockName),
+        )
+        .toBe(true);
+      state.environments = state.environments.map((entry) => ({ ...entry, cwd: "/project-b" }));
+    });
+    // Queue behind the confirmed run so the assertions observe its completed lock callback.
+    await navigator.locks.request(lockName, () => {
+      expect.soft(state.open.mock.calls.map(([call]) => call.input.cwd)).toEqual(["/project-a"]);
+      expect.soft(state.write).toHaveBeenCalledTimes(1);
+    });
+    await expect
+      .element(view.getByRole("alert"))
+      .toHaveTextContent(
+        "The computer or the earlier run changed while you were deciding. No command was sent. Check them, then try again.",
+      );
+  });
   it.each(["directory", "earlier run"])(
     "sends nothing when the %s changed while the question was open",
     async (changed) => {

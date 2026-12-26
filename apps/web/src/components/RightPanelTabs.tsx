@@ -127,6 +127,8 @@ import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { textDirection } from "~/textDirection";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { useEnvironmentLabel } from "~/state/environments";
+import { BrowserProfileMenuItems } from "~/jones/browserSession/BrowserProfileMenuItems";
 import { BrowserEngineTooltip } from "~/jones/browserEngine/BrowserEngineTooltip";
 import { useAtomValue } from "@effect/atom-react";
 import { mSource, msg, useGT, useMessages, T } from "gt-react";
@@ -221,7 +223,9 @@ function shouldOpenDefaultBrowserProfileFromMenuClick(pointerType: string | unde
 }
 
 const SURFACE_DISABLED_REASONS = {
-  browser: msg("Browser previews are only available in the T3 Code desktop app."),
+  browser: msg(
+    "Browser previews need a connected environment with browser support or the desktop app.",
+  ),
   terminal: msg("Terminal surfaces are only available from a project thread."),
   files: msg("Files are only available when a project is open."),
   diff: msg("Diff is only available for server threads in Git repositories."),
@@ -250,7 +254,7 @@ const LAUNCHER_SHORTCUT_BLOCKING_LAYERS = [
   .join(",");
 
 const SURFACE_UNAVAILABLE_HINTS = {
-  browser: msg("Only available in the desktop app."),
+  browser: msg("Browser unavailable in this environment."),
   terminal: msg("Available when a project is open."),
   files: msg("Available when a project is open."),
   diff: msg("Available for Git repositories."),
@@ -387,6 +391,7 @@ function RightPanelEmptyState(props: {
   open: boolean;
   onAddBrowser: () => void;
   onAddBrowserInProfile: (profileId: string) => void;
+  browserHost: string;
   browserProfiles: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   onAddTerminal: () => void;
   onAddDiff: () => void;
@@ -658,16 +663,11 @@ function RightPanelEmptyState(props: {
                       <ChevronDown className="size-3.5" />
                     </MenuTrigger>
                     <MenuPopup align="end" side="bottom" sideOffset={6} className="max-w-56">
-                      {props.browserProfiles.map((profile) => (
-                        <MenuItem
-                          key={profile.id}
-                          onClick={() => props.onAddBrowserInProfile(profile.id)}
-                        >
-                          <span className="min-w-0 truncate" dir={textDirection(profile.name)}>
-                            {profile.name}
-                          </span>
-                        </MenuItem>
-                      ))}
+                      <BrowserProfileMenuItems
+                        profiles={props.browserProfiles}
+                        host={props.browserHost}
+                        onOpenProfile={props.onAddBrowserInProfile}
+                      />
                     </MenuPopup>
                   </Menu>
                 ) : null}
@@ -1355,6 +1355,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const focusedSurface = props.surfaces.find((surface) => surface.id === props.activeSurfaceId);
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const browserProfiles = useBrowserDefaults().profiles;
+  const browserHost = useEnvironmentLabel(props.environmentId) ?? gt`This computer`;
   const { resolvedTheme } = useTheme();
   const tabListRef = useRef<HTMLDivElement>(null);
   const addSurfaceTriggerRef = useRef<HTMLButtonElement>(null);
@@ -1976,19 +1977,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                               <MenuShortcut>{action.shortcut}</MenuShortcut>
                             </MenuSubTrigger>
                             <MenuSubPopup className="max-w-56">
-                              {browserProfiles.map((profile) => (
-                                <MenuItem
-                                  key={profile.id}
-                                  onClick={() => props.onAddBrowserInProfile(profile.id)}
-                                >
-                                  <span
-                                    className="min-w-0 truncate"
-                                    dir={textDirection(profile.name)}
-                                  >
-                                    {profile.name}
-                                  </span>
-                                </MenuItem>
-                              ))}
+                              <BrowserProfileMenuItems
+                                profiles={browserProfiles}
+                                host={browserHost}
+                                onOpenProfile={props.onAddBrowserInProfile}
+                              />
                             </MenuSubPopup>
                           </MenuSub>
                         );
@@ -2080,6 +2073,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddBrowser={props.onAddBrowser}
             onAddBrowserInProfile={props.onAddBrowserInProfile}
             browserProfiles={browserProfiles}
+            browserHost={browserHost}
             onAddTerminal={props.onAddTerminal}
             onAddDiff={props.onAddDiff}
             onAddFiles={props.onAddFiles}

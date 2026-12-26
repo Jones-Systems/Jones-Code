@@ -13,6 +13,7 @@ export const PrivateSignInInput = Schema.Struct({
   threadId: ThreadId,
   tabId: PreviewTabId,
   private: Schema.Boolean,
+  afterSeq: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 export type PrivateSignInInput = typeof PrivateSignInInput.Type;
 

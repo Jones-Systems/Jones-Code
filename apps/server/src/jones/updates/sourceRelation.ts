@@ -42,7 +42,11 @@ interface Observed {
  * caller cannot fan out GitHub processes.
  */
 export function make(options: {
-  readonly compare: (base: string, head: string) => Promise<JonesSourceRelationKind>;
+  readonly compare: (
+    base: string,
+    head: string,
+    signal?: AbortSignal,
+  ) => Promise<JonesSourceRelationKind>;
   readonly now?: () => number;
   readonly timeoutMs?: number;
   readonly failureBackoffMs?: number;
@@ -58,6 +62,8 @@ export function make(options: {
   const proven = new Map<string, Observed>();
   const backoff = new Map<string, number>();
   const pending = new Map<string, Promise<Observed | undefined>>();
+  // A caller can time out while its transport is still shutting down or ignoring cancellation.
+  let activeCount = 0;
 
   const remember = <V>(map: Map<string, V>, key: string, value: V) => {
     map.delete(key);
@@ -66,28 +72,37 @@ export function make(options: {
   };
 
   const lookup = (key: string, base: string, head: string): Promise<Observed | undefined> => {
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), timeoutMs);
+      timer = setTimeout(() => {
+        resolve(undefined);
+        controller.abort();
+      }, timeoutMs);
       timer.unref?.();
     });
-    const compared = options
-      .compare(base, head)
-      .then((relation): Observed => ({
-        relation,
-        observedAt: DateTime.formatIso(DateTime.makeUnsafe(now())),
-      }))
-      .catch(() => undefined);
-    return Promise.race([compared, timeout]).then((observed) => {
+    activeCount++;
+    const compared = Promise.resolve()
+      .then(() => options.compare(base, head, controller.signal))
+      .catch(() => undefined)
+      .finally(() => {
+        activeCount--;
+      });
+    // Only the winner updates the cache or backoff. A late comparison just frees its slot.
+    const started = Promise.race([compared, timeout]).then((relation) => {
       clearTimeout(timer);
-      pending.delete(key);
-      if (observed === undefined) remember(backoff, key, now() + failureBackoffMs);
-      else {
-        backoff.delete(key);
-        remember(proven, key, observed);
+      if (pending.get(key) === started) pending.delete(key);
+      if (relation === undefined) {
+        remember(backoff, key, now() + failureBackoffMs);
+        return undefined;
       }
+      const observed = { relation, observedAt: DateTime.formatIso(DateTime.makeUnsafe(now())) };
+      backoff.delete(key);
+      remember(proven, key, observed);
       return observed;
     });
+    pending.set(key, started);
+    return started;
   };
 
   const observe = (base: string, head: string): Promise<Observed | undefined> => {
@@ -104,10 +119,8 @@ export function make(options: {
       if (until > now()) return Promise.resolve(undefined);
       backoff.delete(key);
     }
-    if (pending.size >= concurrentLimit) return Promise.resolve(undefined);
-    const started = lookup(key, base, head);
-    pending.set(key, started);
-    return started;
+    if (activeCount >= concurrentLimit) return Promise.resolve(undefined);
+    return lookup(key, base, head);
   };
 
   return JonesSourceRelation.of({
@@ -135,5 +148,5 @@ export function make(options: {
 export const layer = Layer.sync(JonesSourceRelation, () => {
   // Fixed repository and gh transport; the client spawns nothing until a lookup runs.
   const client = new JonesActionsClient();
-  return make({ compare: (base, head) => client.relation(base, head) });
+  return make({ compare: (base, head, signal) => client.relation(base, head, signal) });
 });

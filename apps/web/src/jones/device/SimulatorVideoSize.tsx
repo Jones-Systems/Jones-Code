@@ -5,8 +5,8 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
+import * as Option from "effect/Option";
 import { msg, T, useGT } from "gt-react";
-import { useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
@@ -20,12 +20,19 @@ type VideoSize = keyof typeof MAX_DIMENSION;
 /** `unsupported` when the server or hub has no such setting, `unknown` when it could not be read. */
 type VideoSizeState = VideoSize | "loading" | "unknown" | "unsupported";
 
+type Renewal = DeviceHubAccess | "denied" | null;
+
 interface Target {
   readonly access: DeviceHubAccess;
   readonly deviceId: string;
+  /**
+   * Mints a fresh media ticket: "denied" when this client is refused, null when it failed another
+   * way. Part of the atom key: keep it stable.
+   */
+  readonly renewAccess: (signal: AbortSignal) => Promise<Renewal>;
 }
 
-async function requestVideoSize({ access, deviceId }: Target, init: RequestInit) {
+async function requestVideoSize(access: DeviceHubAccess, deviceId: string, init: RequestInit) {
   const response = await fetch(
     withDeviceHubQuery(
       `${access.httpBase}/vendor/serve-sim/helper/${encodeURIComponent(deviceId)}/stream-settings`,
@@ -44,43 +51,94 @@ async function requestVideoSize({ access, deviceId }: Target, init: RequestInit)
   return { status: response.status, size };
 }
 
-/** Read from the hub each time the control opens: the setting belongs to the simulator. */
+/**
+ * Reads and saves share one ticket while Tools is mounted. A media ticket lasts five minutes, so a
+ * 401 renews it and tries once more. `denied` says this client is refused, so asking again is no use.
+ */
+const videoSizeRequestAtom = Atom.family((target: Target) =>
+  Atom.make(() => {
+    let access = target.access;
+    let renewal: Promise<Renewal> | undefined;
+    const renew = async () => {
+      const next = await target.renewAccess(AbortSignal.timeout(10000)).catch(() => null);
+      if (next !== null && next !== "denied") access = next;
+      renewal = undefined;
+      return next;
+    };
+    return async (init: () => RequestInit) => {
+      const used = access;
+      const first = await requestVideoSize(used, target.deviceId, init());
+      if (first.status !== 401) return { ...first, denied: first.status === 403 };
+      // Another request may have renewed the ticket while this one was out.
+      const renewed = access === used ? await (renewal ??= renew()) : access;
+      if (renewed === null || renewed === "denied") {
+        return { ...first, denied: renewed === "denied" };
+      }
+      const second = await requestVideoSize(renewed, target.deviceId, init());
+      return { ...second, denied: second.status === 401 || second.status === 403 };
+    };
+  }).pipe(Atom.withLabel(`simulator-video-size-request:${target.deviceId}`)),
+);
+
+type Selection = { readonly size: VideoSizeState; readonly saving: boolean };
+
+/** Other viewers can change the size. Keep one read in flight while Tools is mounted. */
 const videoSizeAtom = Atom.family((target: Target) =>
-  Atom.writable<VideoSizeState, VideoSizeState>(
+  Atom.writable<Selection, Selection>(
     (get) => {
+      const request = get(videoSizeRequestAtom(target));
       const controller = new AbortController();
-      get.addFinalizer(() => controller.abort());
-      void requestVideoSize(target, { signal: controller.signal })
-        .then(({ status, size }) => size ?? (status === 404 ? "unsupported" : "unknown"))
-        .catch((): VideoSizeState => "unknown")
-        .then((size) => {
-          if (!controller.signal.aborted) get.setSelf(size);
-        });
-      return "loading";
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      get.addFinalizer(() => {
+        controller.abort();
+        clearTimeout(timer);
+      });
+      const initial: Selection = { size: "loading", saving: false };
+      const current = () => Option.getOrElse(get.self<Selection>(), () => initial);
+      const read = async () => {
+        const before = current();
+        if (!before.saving) {
+          const result = await request(() => ({
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+          })).catch(() => null);
+          if (controller.signal.aborted) return;
+          // A save may have started and finished since this read left.
+          if (current() === before) {
+            const size = result?.size ?? (result?.status === 404 ? "unsupported" : null);
+            if (size !== null && size !== before.size) get.setSelf({ size, saving: false });
+            else if (before.size === "loading") get.setSelf({ size: "unknown", saving: false });
+            if (size === "unsupported" || result?.denied) return;
+          }
+        }
+        timer = setTimeout(() => void read(), 3000);
+      };
+      void read();
+      return initial;
     },
-    (context, size) => context.setSelf(size),
+    (context, selection) => context.setSelf(selection),
   ).pipe(Atom.withLabel(`simulator-video-size:${target.deviceId}`)),
 );
 
 export function SimulatorVideoSize(props: Target & { readonly environmentId: EnvironmentId }) {
-  const { access, deviceId, environmentId } = props;
+  const { access, deviceId, environmentId, renewAccess } = props;
   const gt = useGT();
-  const atom = videoSizeAtom({ access, deviceId });
-  const size = useAtomValue(atom);
+  const target = { access, deviceId, renewAccess };
+  const atom = videoSizeAtom(target);
+  const request = useAtomValue(videoSizeRequestAtom(target));
+  const { size, saving } = useAtomValue(atom);
   const setSize = useAtomSet(atom);
   const label = gt`Video size`;
-  const [saving, setSaving] = useState(false);
   if (size === "unsupported") return null;
 
   const save = async (next: VideoSize) => {
-    setSaving(true);
-    const result = await requestVideoSize(props, {
+    setSize({ size, saving: true });
+    const result = await request(() => ({
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ maxDimension: MAX_DIMENSION[next] }),
-    }).catch(() => null);
-    setSaving(false);
-    if (result?.size) return setSize(result.size);
+    })).catch(() => null);
+    setSize({ size: result?.size ?? size, saving: false });
+    if (result?.size) return;
     if (result?.status === 401) refreshDeviceHubAccess(environmentId);
     toastManager.add({
       type: "error",

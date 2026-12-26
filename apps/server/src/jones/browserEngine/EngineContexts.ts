@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
+import type { PreviewTabEngineInfo } from "@t3tools/contracts/jones/browserHandoff";
 import type { BrowserContext, CDPSession } from "playwright-core";
 
 import { ServerBrowserContexts } from "../../preview/ServerBrowserContexts.ts";
@@ -35,7 +36,7 @@ export class EngineContexts implements Pool {
   private readonly engine: Engine;
   private readonly idleMs: number | undefined;
   private readonly builtInLabel: string;
-  private readonly labels = new WeakMap<BrowserContext, string>();
+  private readonly engines = new WeakMap<BrowserContext, PreviewTabEngineInfo>();
   private readonly chromeContexts = new WeakSet<BrowserContext>();
   private readonly retiring = new Map<string, Promise<void>>();
   private readonly keepAlive = new WeakMap<BrowserContext, () => void>();
@@ -80,11 +81,19 @@ export class EngineContexts implements Pool {
     const chrome = await this.engine.find();
     if (chrome) return { pool: this.chrome, label: `Google Chrome ${major(chrome.version)}` };
     this.engine.onMissing?.();
-    return { pool: this.builtIn, label: `${this.builtInLabel} (Google Chrome not found)` };
+    return {
+      pool: this.builtIn,
+      label: `${this.builtInLabel} (Google Chrome not found)`,
+      fallbackReason: "Google Chrome not found",
+    };
   }
 
   engineLabel(context: BrowserContext) {
-    return this.labels.get(context);
+    return this.engines.get(context)?.label;
+  }
+
+  engineInfo(context: BrowserContext) {
+    return this.engines.get(context);
   }
 
   async onFirstPaint(context: BrowserContext, cdp: CDPSession, refresh: () => void) {
@@ -100,13 +109,18 @@ export class EngineContexts implements Pool {
   }
 
   async contextFor(profileId: string, isolationKey?: string) {
-    const { pool, label } = await this.choose();
+    const { pool, label, fallbackReason } = await this.choose();
     const persistent = isolationKey === undefined && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
     const retires = pool === this.chrome && persistent;
     if (retires) await this.retiring.get(profileId);
     const context = await pool.contextFor(profileId, isolationKey);
     // A shared context may be older than an update Chrome installed since.
-    if (!this.labels.has(context)) this.labels.set(context, label);
+    if (!this.engines.has(context))
+      this.engines.set(context, {
+        kind: pool === this.builtIn ? "built-in" : "isolated-chrome",
+        label,
+        ...(fallbackReason ? { fallbackReason } : {}),
+      });
     if (pool === this.chrome) this.chromeContexts.add(context);
     if (retires) this.retireWhenIdle(profileId, context);
     return context;

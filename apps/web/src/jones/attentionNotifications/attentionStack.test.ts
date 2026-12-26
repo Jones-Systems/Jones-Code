@@ -256,7 +256,7 @@ describe("attentionKeysOf", () => {
 });
 
 describe("visibleAttentionEntries with guard holds", () => {
-  it("keeps the open thread's guard hold in the dock, since the thread has no inline form for it", () => {
+  it("leaves the open thread's hold inline unless explicitly popped out", () => {
     const hold = destructive("open");
     const visible = visibleAttentionEntries({
       entries: [input("a"), hold],
@@ -265,7 +265,16 @@ describe("visibleAttentionEntries with guard holds", () => {
       leaseOf: () => undefined,
       surface: "dock",
     });
-    expect(visible[0]).toBe(hold);
+    expect(visible).toEqual([input("a")]);
+    expect(
+      visibleAttentionEntries({
+        entries: [hold],
+        dismissedKeys: new Set([hold.key]),
+        activeThread: { environmentId: "env-1", threadId: "thread-open" },
+        leaseOf: () => "popout",
+        surface: "popout",
+      }),
+    ).toEqual([hold]);
   });
 });
 

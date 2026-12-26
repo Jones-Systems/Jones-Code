@@ -428,6 +428,8 @@ export const DeviceDetail = Schema.Struct({
   deviceId: DeviceId,
   settings: DeviceSettings,
   foregroundApp: Schema.NullOr(DeviceForegroundApp),
+  /** Omitted unless requested. Null means unavailable, while an empty list confirms no user apps. */
+  installedApps: Schema.optionalKey(Schema.NullOr(Schema.Array(DeviceForegroundApp))),
   readAt: Schema.String,
 });
 export type DeviceDetail = typeof DeviceDetail.Type;
@@ -523,7 +525,10 @@ export const DeviceActionInput = Schema.Union([
 export type DeviceActionInput = typeof DeviceActionInput.Type;
 export type DeviceActionType = DeviceActionInput["type"];
 
-export const DeviceDetailInput = Schema.Struct(DeviceTarget);
+export const DeviceDetailInput = Schema.Struct({
+  ...DeviceTarget,
+  includeInstalledApps: Schema.optionalKey(Schema.Boolean),
+});
 export type DeviceDetailInput = typeof DeviceDetailInput.Type;
 
 export class DeviceHostUnavailableError extends Schema.TaggedError<DeviceHostUnavailableError>()(
