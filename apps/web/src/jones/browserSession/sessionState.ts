@@ -17,6 +17,7 @@ export type StreamState =
   | "stale";
 export type SessionAction =
   | "reconnect"
+  | "closeTab"
   | "endPrivateSignIn"
   | "cancelRelease"
   | "takeControl"
@@ -39,6 +40,7 @@ export interface SessionInput {
   readonly stream: StreamState | null;
   readonly control: PreviewStreamControl | null;
   readonly privateSignIn: boolean;
+  readonly canClose?: boolean;
   readonly tunnelHost: string | null;
   readonly desktopAgent?: boolean;
 }
@@ -61,9 +63,13 @@ export function resolveSessionState(input: SessionInput, m: M = mSource): Sessio
       label: m(msg("Reconnect")),
     };
   if (input.privateSignIn && input.control?.canOperate === false)
-    return { status: m(msg("Private sign-in is active in another viewer.")) };
+    return {
+      status: m(msg("Private sign-in is active in another viewer.")),
+      ...(input.canClose ? { action: "closeTab" as const, label: m(msg("Close tab")) } : {}),
+    };
   // A connected viewer can still hand back control even when no pixels arrive.
   const control = resolveControlState(input, m);
+  if (input.privateSignIn && input.control?.controller === "unclaimed") return control;
   if (stream === "stalled" || stream === "stale")
     return {
       status:
@@ -153,10 +159,18 @@ export function browserIdentity(
   const { profileId, profileName } = snapshot;
   const transient = snapshot.automationOwner !== undefined && profileId === undefined;
   const local = profiles.find((item) => item.id === (profileId ?? DEFAULT_BROWSER_PROFILE_ID));
+  // Only the host catalog supersedes its snapshot. Older clients may have unrelated local names.
+  const live = local && "storeClass" in local ? local.name : undefined;
+  const fallback = profileId?.startsWith("managed-")
+    ? m(msg("Managed Chrome"))
+    : profileId?.startsWith("server-")
+      ? m(msg("Server profile"))
+      : profileId;
   return {
     profile:
-      (typeof profileName === "string" && profileName.trim()) ||
-      (transient ? m(msg("Temporary")) : (local?.name ?? profileId ?? m(msg("Default")))),
+      (!transient && live) ||
+      (typeof profileName === "string" && profileName !== profileId && profileName.trim()) ||
+      (transient ? m(msg("Temporary")) : (local?.name ?? fallback ?? m(msg("Default")))),
     engine:
       previewEngineLabel(snapshot) ??
       (snapshot.runtime === "server" && snapshot.headless !== false

@@ -512,12 +512,9 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   );
 
   const close: PreviewManager["Service"]["close"] = Effect.fn("PreviewManager.close")(
-    function* (input, viewerSessionId) {
-      if (
-        viewerSessionId !== undefined &&
-        runtime?.mayOperate?.(input.threadId, input.tabId, viewerSessionId) === false
-      )
-        return yield* new PreviewControlRequiredError({ tabId: input.tabId ?? "" });
+    function* (input) {
+      // The RPC requires preview:operate. Closing reveals no page data and must remain
+      // possible after the session that claimed private sign-in has been lost.
       // Unload runs outside the state lock; tabs opened meanwhile belong to a later close.
       const current = yield* SynchronizedRef.get(stateRef);
       const targets = input.tabId

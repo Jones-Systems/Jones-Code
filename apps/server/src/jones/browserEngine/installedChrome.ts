@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Launch adapter used by the Promise-based browser pool.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
@@ -45,9 +46,25 @@ export const findInstalledChrome = async (
   return null;
 };
 
-// Managed profiles always use the system install, even when a user-local copy exists.
-export const findManagedChrome = (platform: NodeJS.Platform) =>
-  findInstalledChrome(platform, ["/Applications/Google Chrome.app"]);
+const launchManagerName = () =>
+  new Promise<string>((resolve) => {
+    NodeChildProcess.execFile(
+      "/bin/launchctl",
+      ["managername"],
+      { timeout: 1500, maxBuffer: 1024 },
+      (error, stdout) => resolve(error ? "" : stdout.trim()),
+    );
+  });
+
+// A background login may have Chrome installed but no desktop for the setup window.
+export const findManagedChrome = async (
+  platform: NodeJS.Platform,
+  managerName = launchManagerName,
+  find = findInstalledChrome,
+) => {
+  if (platform !== "darwin" || (await managerName().catch(() => "")) !== "Aqua") return null;
+  return find(platform, ["/Applications/Google Chrome.app"]);
+};
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 

@@ -33,6 +33,7 @@ const legacy = Schema.fromJsonString(
 );
 const catalog = Schema.fromJsonString(
   Schema.Struct({
+    version: Schema.optionalKey(Schema.Literal(1)),
     profiles: Schema.Array(ServerBrowserProfile),
     defaultProfileId: BrowserProfileId,
   }),
@@ -107,7 +108,11 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
   const save = (next: Catalog) =>
     validateDestination.pipe(
       Effect.andThen(
-        writeFileStringAtomically({ filePath: file, contents: encode(next), mode: 0o600 }),
+        writeFileStringAtomically({
+          filePath: file,
+          contents: encode({ ...next, version: 1 }),
+          mode: 0o600,
+        }),
       ),
       Effect.provideContext(services),
       Effect.mapError(unavailable),
@@ -178,6 +183,21 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
   );
   const find = (id: string) => current?.profiles.find((p) => p.id === id);
   const active = () => current?.profiles.filter((p) => !p.archived) ?? [];
+  // Setup may wait on Chrome. Keep unrelated catalog edits free while protecting this ID
+  // from archive through the entire check, launch and publication of its setup state.
+  const lifecycle = new Map<string, Semaphore.Semaphore>();
+  const withLifecycle = <A>(id: string, operation: Effect.Effect<A, PreviewProfileError>) =>
+    Effect.suspend(() => {
+      const profile = find(id);
+      if (!profile || profile.archived) return Effect.fail(missing());
+      if (profile.storeClass !== "managed-chrome") return operation;
+      let gate = lifecycle.get(id);
+      if (!gate) {
+        gate = Semaphore.makeUnsafe(1);
+        lifecycle.set(id, gate);
+      }
+      return gate.withPermits(1)(Effect.uninterruptible(operation));
+    });
   const summary = Effect.fn("ProfileCatalog.summary")(function* (
     profile: ServerBrowserProfile,
   ): Effect.fn.Return<ServerBrowserProfileSummary, PreviewProfileError> {
@@ -220,7 +240,7 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
           return yield* missing();
         if (name === undefined && host.setupOpen(profileId))
           return yield* new PreviewProfileError({
-            message: "Close the setup window before archiving this profile.",
+            message: "Quit Chrome (⌘Q) before archiving this profile.",
           });
         const edited = name === undefined ? { ...profile, archived: true } : { ...profile, name };
         const next = {
@@ -251,7 +271,8 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
     }: typeof PreviewCreateProfileInput.Type) {
       if (storeClass === "managed-chrome" && !(yield* Effect.promise(host.available)))
         return yield* new PreviewProfileError({
-          message: "Managed Chrome requires Google Chrome installed in Applications on a Mac.",
+          message:
+            "Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.",
         });
       const profile: ServerBrowserProfile = {
         name,
@@ -267,7 +288,10 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
     renameProfile: ({ profileId, name }: typeof PreviewRenameProfileInput.Type) =>
       changeProfile(profileId, name).pipe(Effect.flatMap(result)),
     archiveProfile: ({ profileId }: ProfileInput) =>
-      changeProfile(profileId).pipe(Effect.flatMap(result)),
+      withLifecycle(profileId, changeProfile(profileId)).pipe(
+        Effect.tap(() => Effect.sync(() => lifecycle.delete(profileId))),
+        Effect.flatMap(result),
+      ),
     setDefaultProfile: ({ profileId }: ProfileInput) =>
       update((before) =>
         Effect.gen(function* () {
@@ -284,23 +308,28 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
           ] as const;
         }),
       ),
-    openProfileSetupWindow: Effect.fn("ProfileCatalog.openProfileSetupWindow")(function* ({
-      profileId,
-    }: ProfileInput) {
-      const profile = find(profileId);
-      if (!profile || profile.archived || profile.storeClass !== "managed-chrome")
-        return yield* missing();
-      const status = yield* Effect.tryPromise({
-        try: () => host.setup(profile),
-        catch: (cause) =>
-          isProfileError(cause)
-            ? cause
-            : new PreviewProfileError({
-                message: "Could not open setup. Close Chrome for this profile and try again.",
-              }),
-      });
-      return { profileId, status };
-    }),
+    openProfileSetupWindow: Effect.fn("ProfileCatalog.openProfileSetupWindow")(
+      ({ profileId }: ProfileInput) =>
+        withLifecycle(
+          profileId,
+          Effect.gen(function* () {
+            const profile = find(profileId);
+            if (!profile || profile.archived || profile.storeClass !== "managed-chrome")
+              return yield* missing();
+            const status = yield* Effect.tryPromise({
+              try: () => host.setup(profile),
+              catch: (cause) =>
+                isProfileError(cause)
+                  ? cause
+                  : new PreviewProfileError({
+                      message:
+                        "Could not open setup. Quit Chrome (⌘Q) for this profile and try again.",
+                    }),
+            });
+            return { profileId, status };
+          }),
+        ),
+    ),
   };
   return {
     rpc,

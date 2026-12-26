@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Owns native Chrome and Playwright lifetimes outside Effect.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns native Chrome and its startup timer outside Effect.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -16,11 +16,12 @@ type Options = ConstructorParameters<typeof ServerBrowserContexts>[0];
 type Pool = Pick<ServerBrowserContexts, "contextFor" | "close">;
 const setupBusy = () =>
   new PreviewProfileError({
-    message: "Close the Chrome setup window on the Mac before opening this profile.",
+    message: "Quit Chrome (⌘Q) in the setup window on the Mac before opening this profile.",
   });
 const notInstalled = () =>
   new PreviewProfileError({
-    message: "Managed Chrome requires Google Chrome in Applications on a Mac.",
+    message:
+      "Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.",
   });
 
 function openWindow(executable: string, directory: string, exited: () => void) {
@@ -33,12 +34,25 @@ function openWindow(executable: string, directory: string, exited: () => void) {
         env: { ...process.env, BREAKPAD_DUMP_LOCATION: NodePath.join(directory, "Crash Reports") },
       },
     );
-    child.once("error", reject);
-    child.once("exit", exited);
-    child.once("spawn", () => {
+    // A successful spawn can still hand off to another process or fail before showing a window.
+    const failed = () => {
+      clearTimeout(startup);
+      reject(
+        new PreviewProfileError({
+          message:
+            "Chrome could not keep the setup window open. Check the Mac desktop and try again.",
+        }),
+      );
+    };
+    const startup = setTimeout(() => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return failed();
+      child.off("exit", failed);
       child.unref();
       resolve();
-    });
+    }, 1000);
+    child.once("error", failed);
+    child.once("exit", failed);
+    child.once("exit", exited);
   });
 }
 
@@ -84,7 +98,7 @@ export class ManagedChrome {
       diagnose: async () =>
         new PreviewProfileError({
           message:
-            "Chrome could not start within 15 seconds. Unlock the Mac login Keychain and close any setup window, then retry.",
+            "Chrome could not start within 15 seconds. Unlock the Mac login Keychain and quit Chrome (⌘Q) in any setup window, then retry.",
         }),
       browserType: installedChromeType(this.requireChrome, NodePath.join(root, "crashes"), true),
     });
@@ -126,14 +140,16 @@ export class ManagedChrome {
       await this.warm.get(id)?.close();
       const directory = await prepareManagedDirectory(this.stateDir, profile);
       if (this.closing) throw setupBusy();
-      await this.spawn(chrome.executable, directory, () => this.windows.delete(id));
+      await this.spawn(chrome.executable, directory, () => {
+        if (this.windows.get(id) === opened) this.windows.delete(id);
+      });
     })();
     this.windows.set(id, opened);
     try {
       await opened;
       return "opened" as const;
     } catch (error) {
-      this.windows.delete(id);
+      if (this.windows.get(id) === opened) this.windows.delete(id);
       throw error;
     }
   }

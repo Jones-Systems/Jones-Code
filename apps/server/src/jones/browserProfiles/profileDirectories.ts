@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { ServerBrowserProfile } from "@t3tools/contracts/jones/browserProfiles";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 const sentinel = ".jones-managed-profile";
@@ -61,8 +62,11 @@ async function checkMarker(folder: string, id: string, required: boolean) {
     throw new Error("The browser profile marker is missing or does not match.");
 }
 
+export const isInstalledChromeRoot = (profilesDir: string) =>
+  NodePath.basename(NodePath.dirname(profilesDir)) === "installed-chrome";
+
 export async function verifyClearDirectory(profilesDir: string, id: string) {
-  const installed = NodePath.basename(NodePath.dirname(profilesDir)) === "installed-chrome";
+  const installed = isInstalledChromeRoot(profilesDir);
   const browser = installed
     ? NodePath.dirname(NodePath.dirname(profilesDir))
     : NodePath.dirname(profilesDir);
@@ -73,7 +77,41 @@ export async function verifyClearDirectory(profilesDir: string, id: string) {
     profileLeaf(id),
   ];
   const folder = await directory(NodePath.dirname(browser), parts);
-  if (folder) await checkMarker(folder, id, false);
+  if (!folder) return false;
+  await checkMarker(folder, id, installed);
+  return true;
+}
+
+// Only mark a directory we just created. Opening an old folder cannot confer deletion rights.
+async function prepareChromeFolder(root: string, id: string, createdAt: string) {
+  const leaf = profileLeaf(id);
+  const folder = NodePath.join(root, leaf);
+  const created = await NodeFSP.mkdir(folder, { mode: 0o700 }).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+      return false;
+    },
+  );
+  if (!(await directory(root, [leaf]))) throw new Error("Missing Chrome profile.");
+  if (created)
+    await NodeFSP.writeFile(
+      NodePath.join(folder, sentinel),
+      JSON.stringify({ version: 1, profileId: id, createdAt }),
+      { flag: "wx", mode: 0o600 },
+    );
+  return folder;
+}
+
+export async function prepareInstalledDirectory(profilesDir: string, id: string) {
+  const browser = NodePath.dirname(NodePath.dirname(profilesDir));
+  const root = await directory(
+    NodePath.dirname(browser),
+    [NodePath.basename(browser), "installed-chrome", NodePath.basename(profilesDir)],
+    true,
+  );
+  if (!root) throw new Error("Cannot prepare the installed Chrome profile directory.");
+  await prepareChromeFolder(root, id, DateTime.formatIso(DateTime.nowUnsafe()));
 }
 
 const managedParts = ["server-browser", "managed-chrome", "profiles"];
@@ -83,21 +121,7 @@ export async function prepareManagedDirectory(stateDir: string, profile: ServerB
   const root = await directory(stateDir, managedParts, true);
   if (!root) throw new Error("Cannot prepare the managed profile directory.");
   await NodeFSP.chmod(root, 0o700);
-  const folder = NodePath.join(root, profile.id);
-  const created = await NodeFSP.mkdir(folder, { mode: 0o700 }).then(
-    () => true,
-    (error: NodeJS.ErrnoException) => {
-      if (error.code !== "EEXIST") throw error;
-      return false;
-    },
-  );
-  if (!(await directory(root, [profile.id]))) throw new Error("Missing managed profile.");
-  if (created)
-    await NodeFSP.writeFile(
-      NodePath.join(folder, sentinel),
-      JSON.stringify({ version: 1, profileId: profile.id, createdAt: profile.createdAt }),
-      { flag: "wx", mode: 0o600 },
-    );
+  const folder = await prepareChromeFolder(root, profile.id, profile.createdAt);
   await checkMarker(folder, profile.id, true);
   await NodeFSP.chmod(folder, 0o700);
   return folder;
@@ -110,12 +134,16 @@ export async function profilePresence(stateDir: string, profile: ServerBrowserPr
     : profile.storeClass === "isolated-chrome"
       ? ["server-browser", "installed-chrome", "profiles"]
       : ["server-browser", "profiles"];
-  const folder = await directory(stateDir, [...parts, profileLeaf(profile.id)]).catch(
-    () => undefined,
-  );
-  if (!managed || !folder)
-    return { hasLocalProfileDir: !!folder, detected1PasswordExtension: false };
-  await checkMarker(folder, profile.id, true);
+  let folder;
+  try {
+    folder = await directory(stateDir, [...parts, profileLeaf(profile.id)]);
+    if (!managed || !folder)
+      return { hasLocalProfileDir: !!folder, detected1PasswordExtension: false };
+    await checkMarker(folder, profile.id, true);
+  } catch {
+    // A bad entry is unavailable for display. Launch and clear still verify ownership strictly.
+    return { hasLocalProfileDir: false, detected1PasswordExtension: false };
+  }
   // Only directory existence. Never read extension files, preferences or any browser database.
   const detected = async (parts: string[]) =>
     !!(await directory(folder, [...parts, "Extensions", extension]).catch(() => undefined));

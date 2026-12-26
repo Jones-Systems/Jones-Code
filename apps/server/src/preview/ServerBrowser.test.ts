@@ -3974,13 +3974,34 @@ it.effect(
           ),
         ).toBe(false);
         yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
-        expect(yield* manager.close({ threadId, tabId }, "other").pipe(Effect.flip)).toMatchObject({
+        const other = yield* browser.attachViewer({
+          ...viewerInput(tabId, true),
+          viewerSessionId: "other",
+        });
+        expect(other.mayView?.()).toBe(false);
+        expect(
+          yield* manager.adjust({ threadId, tabId, zoomFactor: 1 }, "other").pipe(Effect.flip),
+        ).toMatchObject({
           _tag: "PreviewControlRequiredError",
         });
         expect(
           yield* browser.openProfileSetupWindow({ profileId }).pipe(Effect.flip),
         ).toMatchObject({ _tag: "PreviewProfileError" });
-        yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
+        yield* manager.close({ threadId, tabId }, "other");
+        let event = yield* Queue.take(other.output);
+        while (event._tag !== "gone") {
+          expect(event._tag).toBe("control");
+          event = yield* Queue.take(other.output);
+        }
+        expect(other.mayView?.()).toBe(false);
+        expect(yield* sessionOf(tabId)).toBeUndefined();
+        expect(
+          yield* browser
+            .setPrivateSignIn({ threadId, tabId, private: false }, "owner")
+            .pipe(Effect.flip),
+        ).toMatchObject({
+          _tag: "PreviewSessionLookupError",
+        });
         yield* browser.openProfileSetupWindow({ profileId });
         expect(yield* manager.open({ threadId, profileId }).pipe(Effect.flip)).toMatchObject({
           _tag: "PreviewProfileError",
@@ -3993,6 +4014,53 @@ it.effect(
         expect(contextRequests).toHaveLength(1);
       }),
     ).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "serializes setup and archive for each profile, rechecking admission after the wait",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const starting = Promise.withResolvers<void>();
+        const ready = Promise.withResolvers<void>();
+        let open = false;
+        const setup = vi.fn(async () => {
+          starting.resolve();
+          await ready.promise;
+          open = true;
+          return "opened" as const;
+        });
+        const { rpc } = yield* ProfileCatalog.make(
+          stateDir,
+          {
+            available: async () => true,
+            setupOpen: () => open,
+            setup,
+          },
+          async () => false,
+        );
+        const { profile } = yield* rpc.createProfile({
+          name: "Work",
+          storeClass: "managed-chrome",
+        });
+        const input = { profileId: profile.id };
+        const opening = yield* rpc.openProfileSetupWindow(input).pipe(Effect.forkScoped);
+        yield* Effect.promise(() => starting.promise);
+        const archiving = yield* rpc
+          .archiveProfile(input)
+          .pipe(Effect.flip, Effect.forkScoped({ startImmediately: true }));
+        ready.resolve();
+        yield* Fiber.join(opening);
+        expect((yield* Fiber.join(archiving)).message).toContain("Quit Chrome");
+        open = false;
+        yield* rpc.archiveProfile(input);
+        expect(yield* rpc.openProfileSetupWindow(input).pipe(Effect.flip)).toMatchObject({
+          _tag: "PreviewProfileError",
+        });
+        expect(setup).toHaveBeenCalledOnce();
+      }),
+    ).pipe(Effect.provide(dependencies)),
 );
 
 it.effect(
@@ -4042,8 +4110,19 @@ it.effect(
       expect((yield* listed)?.provisioningState).toBe("setup-open");
       const folder = yield* Effect.promise(() => prepareManagedDirectory(stateDir, profile));
       setupOpen = false;
+      const marker = path.join(folder, ".jones-managed-profile");
+      const original = yield* fs.readFileString(marker);
+      yield* fs.writeFileString(marker, "invalid");
+      const damaged = yield* catalog.rpc.listProfiles({});
+      expect(damaged.profiles.find((p) => p.id === profileId)).toMatchObject({
+        hasLocalProfileDir: false,
+        provisioningState: "uninitialized",
+      });
+      expect(damaged.profiles.some((p) => p.id === "old")).toBe(true);
+      yield* fs.writeFileString(marker, original);
       yield* catalog.report({
         profiles: [
+          { id: "import", name: "Desktop import", kind: "persistent" },
           { id: profileId, name: "Forged", kind: "persistent" },
           { id: "managed-forged", name: "Fake", kind: "persistent" },
         ],
@@ -4055,6 +4134,7 @@ it.effect(
         provisioningState: "ready",
       });
       expect(catalog.find("managed-forged")).toBeUndefined();
+      expect(catalog.find("import")?.name).toBe("Desktop import");
       yield* catalog.rpc.archiveProfile({ profileId });
       expect(yield* listed).toBeUndefined();
       yield* fs.writeFileString(
@@ -4065,6 +4145,18 @@ it.effect(
       expect(reloaded.defaultId()).toBe("old");
       expect(reloaded.find(profileId)?.archived).toBe(true);
       expect(yield* fs.exists(folder)).toBe(true);
+      const file = path.join(dir, "profiles-catalog.json");
+      const saved = JSON.parse(yield* fs.readFileString(file));
+      expect(saved.version).toBe(1);
+      yield* fs.writeFileString(file, JSON.stringify({ ...saved, version: undefined }));
+      const unversioned = yield* load;
+      yield* unversioned.rpc.renameProfile({ profileId: "old", name: "Migrated" });
+      expect(JSON.parse(yield* fs.readFileString(file)).version).toBe(1);
+      yield* fs.writeFileString(file, JSON.stringify({ ...saved, version: 2 }));
+      const future = yield* load;
+      expect(yield* future.rpc.listProfiles({}).pipe(Effect.flip)).toMatchObject({
+        _tag: "PreviewProfileError",
+      });
       if ((yield* HostProcess.Platform) !== "win32")
         expect((yield* fs.stat(path.join(dir, "profiles-catalog.json"))).mode & 0o777).toBe(0o600);
     }).pipe(Effect.provide(dependencies)),
@@ -5206,6 +5298,29 @@ it.effect("no agent can see or use a tab it handed over for private sign-in", ()
         control: { owner: "agent", ownedByCaller: true },
       });
       expect((yield* manager.list({ threadId })).sessions).toHaveLength(2);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("leaves agent-requested sign-in unclaimed across passive viewer attachments", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const attach = (viewerSessionId: string) =>
+        browser.attachViewer({ ...viewerInput(tabId, true), viewerSessionId });
+      const unattended = yield* attach("watcher");
+      yield* invokeAs(scope, tabId)("privateSignIn");
+      expect(unattended.mayView?.()).toBe(false);
+      const late = yield* attach("late");
+      expect(late.mayView?.()).toBe(false);
+      const person = yield* attach("person");
+      expect(person.mayView?.()).toBe(false);
+      yield* person.input({ type: "takeControl" });
+      expect(person.mayView?.()).toBe(true);
+      expect(late.mayView?.()).toBe(false);
+      expect(unattended.mayView?.()).toBe(false);
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "person");
+      expect(late.mayView?.()).toBe(true);
     }),
   ).pipe(Effect.provide(layer)),
 );

@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BrowserProfile } from "@t3tools/contracts/browserProfile";
+import { BUILT_IN_BROWSER_PROFILES, type BrowserProfile } from "@t3tools/contracts/browserProfile";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { previewEnvironment } from "~/state/preview";
 import { useEnvironmentQuery } from "~/state/query";
@@ -38,10 +38,9 @@ export function useBrowserProfiles(
       ? previewEnvironment.listProfiles({ environmentId, input: {} })
       : null,
   );
+  const active = query.data?.profiles.filter((profile) => !profile.archived);
   return {
-    profiles: supported
-      ? (query.data?.profiles.filter((profile) => !profile.archived) ?? [])
-      : legacy,
+    profiles: supported ? (active?.length ? active : BUILT_IN_BROWSER_PROFILES) : legacy,
     refresh: supported ? query.refresh : undefined,
   };
 }

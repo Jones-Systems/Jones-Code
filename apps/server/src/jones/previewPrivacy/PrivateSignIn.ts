@@ -185,15 +185,23 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       ]);
       owners.delete(undefined);
       if (owners.size > 1) throw new BrowserControlInterrupted();
-      for (const owner of owners)
-        if (owner !== undefined) family.exclusivePrivateViewerSessionId = owner;
+      // A controller can be assigned automatically on attach. An agent handoff must
+      // leave the private stream hidden until an operator explicitly takes control.
+      if (sessionId !== undefined) family.exclusivePrivateViewerSessionId = sessionId;
       family.private = true;
       family.starts += 1;
       delete family.inputDropped;
       family.waits?.abort();
       delete family.waits;
       changedHands(family);
-      await Promise.all([publish(family), ...openTabs(family).map(host.discardRecording)]);
+      const tabs = openTabs(family);
+      await Promise.all([
+        publish(family),
+        ...tabs.map(host.discardRecording),
+        ...(family.exclusivePrivateViewerSessionId === undefined
+          ? tabs.filter((tab) => tab.control.controller !== null).map(host.releaseViewer)
+          : []),
+      ]);
     },
 
     end: (tabKey: string, sessionId?: string): Promise<void> => {

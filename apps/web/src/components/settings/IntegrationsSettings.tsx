@@ -1188,7 +1188,13 @@ function BrowserAutoShowFloatingPreviewSetting({ disabled }: { readonly disabled
   );
 }
 
-function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
+function BrowserProfilesSetting({
+  disabled,
+  serverManaged,
+}: {
+  readonly disabled: boolean;
+  readonly serverManaged: boolean;
+}) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const userProfiles = useClientSettings((settings) => settings.browserProfiles);
@@ -1391,7 +1397,11 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   return (
     <SettingsRow
       {...searchableSetting("browser-profiles")}
-      description={gt`Profiles separate cookies and logins. Sign-ins are separate on each computer and in each browser. Incognito data is cleared when the app closes.`}
+      description={
+        serverManaged
+          ? gt`Add or import desktop profiles on this computer. To rename, archive or choose a server default, use the browser profiles section for that computer above.`
+          : gt`Profiles separate cookies and logins. Sign-ins are separate on each computer and in each browser. Incognito data is cleared when the app closes.`
+      }
       control={
         <Menu onOpenChange={(open) => open && loadSources()}>
           <MenuTrigger
@@ -1483,7 +1493,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
               )}
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
-                {builtIn ? (
+                {builtIn || serverManaged ? (
                   <span
                     dir="auto"
                     className={cn(
@@ -1505,7 +1515,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                     onCommit={(next) => renameProfile(profile.id, next)}
                   />
                 )}
-                {isDefault ? (
+                {isDefault && !serverManaged ? (
                   <span className={cn("flex", profileWritesDisabled && "opacity-64")}>
                     <Badge>{gt({ context: "default browser profile badge" })`Default`}</Badge>
                   </span>
@@ -1525,16 +1535,18 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                   <MoreVertical />
                 </MenuTrigger>
                 <MenuPopup align="end">
-                  <MenuItem
-                    disabled={!settingsHydrated || isDefault || defaultProfileReadOnly}
-                    onClick={() => {
-                      if (settingsHydrated) {
-                        updateDefaultProfile({ browserDefaultProfileId: profile.id });
-                      }
-                    }}
-                  >
-                    <T>Set as default</T>
-                  </MenuItem>
+                  {!serverManaged ? (
+                    <MenuItem
+                      disabled={!settingsHydrated || isDefault || defaultProfileReadOnly}
+                      onClick={() => {
+                        if (settingsHydrated) {
+                          updateDefaultProfile({ browserDefaultProfileId: profile.id });
+                        }
+                      }}
+                    >
+                      <T>Set as default</T>
+                    </MenuItem>
+                  ) : null}
                   <MenuItem
                     disabled={!settingsHydrated || !removalAvailable}
                     onClick={() => {
@@ -1545,7 +1557,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                   >
                     <T>Clear cookies and cache</T>
                   </MenuItem>
-                  {builtIn ? null : (
+                  {builtIn || serverManaged ? null : (
                     <MenuItem
                       variant="destructive"
                       disabled={!settingsHydrated || !removalAvailable}
@@ -1719,7 +1731,13 @@ export function BrowserSettingsPanel() {
       )}
       <SettingsSection id="browser" title={gt`Browsing`}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
-          <BrowserProfilesSetting disabled={desktopOnly} />
+          <BrowserProfilesSetting
+            disabled={desktopOnly}
+            serverManaged={connectedEnvironments.some(
+              (environment) =>
+                environment.serverConfig?.environment.capabilities.previewManagedProfiles,
+            )}
+          />
           <BrowserLinkTargetSetting disabled={desktopOnly} />
           <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
         </SettingsUnavailableGroup>

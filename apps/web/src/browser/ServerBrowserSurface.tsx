@@ -327,11 +327,15 @@ export function ServerBrowserSurface(props: {
   );
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
   const [framesStalled, setFramesStalled] = useState(false);
-  const showingDocumentOrAuth =
+  const privateBlocked = privateSignIn && control?.canOperate === false;
+  const waitingForControl = privateSignIn && control?.controller === "unclaimed";
+  const framesNotExpected =
+    privateBlocked ||
+    waitingForControl ||
     pdfUrl !== null ||
     control?.dialog?.type === "auth" ||
     control?.dialog?.authChallengeId !== undefined;
-  const syncNoFrameTimer = useEffectEvent((paused: boolean, presenting = showingDocumentOrAuth) => {
+  const syncNoFrameTimer = useEffectEvent((paused: boolean, presenting = framesNotExpected) => {
     if (noFrameTimerRef.current !== null) clearTimeout(noFrameTimerRef.current);
     noFrameTimerRef.current = null;
     if (paused || !connectedRef.current || hasFreshFrameRef.current) return;
@@ -812,10 +816,10 @@ export function ServerBrowserSurface(props: {
     clientRef.current?.setPaused(documentHidden);
   }, [clearInput, documentHidden, releaseHeldInput]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pause the watchdog during a document or auth prompt without replacing the active socket
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pause the watchdog when frames are intentionally withheld without replacing the active socket
   useEffect(() => {
-    syncNoFrameTimer(documentHidden, showingDocumentOrAuth);
-  }, [documentHidden, showingDocumentOrAuth]);
+    syncNoFrameTimer(documentHidden, framesNotExpected);
+  }, [documentHidden, framesNotExpected]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers a non-passive wheel listener on the canvas so it can stop the panel scrolling
   useEffect(() => {
@@ -1158,6 +1162,7 @@ export function ServerBrowserSurface(props: {
     <div
       className={cn("relative flex flex-col overflow-hidden", className)}
       data-server-browser-surface={tabId}
+      data-private-sign-in={privateSignIn ? "" : undefined}
       onMouseUp={handleMouseUp}
     >
       {!onStreamState ? (
@@ -1168,7 +1173,9 @@ export function ServerBrowserSurface(props: {
           )}
         >
           <span role="status" className="text-xs text-muted-foreground">
-            {previewStreamControlLabel(control, resolve)}
+            {privateBlocked
+              ? gt`Private sign-in is active in another viewer.`
+              : previewStreamControlLabel(control, resolve)}
           </span>
           {/* Jones: ending private sign-in has its own button, which also releases control. */}
           {control?.canOperate && !(privateSignIn && control.controller === "you") ? (
@@ -1188,7 +1195,7 @@ export function ServerBrowserSurface(props: {
         </div>
       ) : null}
       <div className="relative min-h-0 flex-1">
-        {pdfUrl ? (
+        {pdfUrl && !privateBlocked ? (
           <embed
             src={pdfUrl}
             type="application/pdf"
@@ -1198,7 +1205,11 @@ export function ServerBrowserSurface(props: {
         ) : null}
         <canvas
           ref={canvasRef}
-          className={cn("block size-full touch-none object-contain", !fresh && "opacity-50")}
+          className={cn(
+            "block size-full touch-none object-contain",
+            !fresh && "opacity-50",
+            privateBlocked && "invisible",
+          )}
           onPointerDown={handlePointer}
           onPointerMove={handlePointer}
           onPointerUp={handlePointer}
@@ -1280,7 +1291,7 @@ export function ServerBrowserSurface(props: {
             </MenuPopup>
           </Menu>
         ) : null}
-        {!onStreamState && visible && framesStalled && !showingDocumentOrAuth ? (
+        {!onStreamState && visible && framesStalled && !framesNotExpected ? (
           <div className="absolute inset-0 flex items-center justify-center bg-background p-4 text-center">
             <p role="alert" className="max-w-sm text-sm text-muted-foreground">
               <T>

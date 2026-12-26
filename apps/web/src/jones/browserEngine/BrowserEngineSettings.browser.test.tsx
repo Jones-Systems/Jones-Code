@@ -7,6 +7,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import "~/index.css";
 import { BrowserEngineSettings } from "./BrowserEngineSettings";
+import { browserIdentity } from "../browserSession/sessionState";
 
 const state = vi.hoisted(() => ({ enabled: false, update: vi.fn() }));
 vi.mock("~/components/settings/useScopedSettings", async (importOriginal) => ({
@@ -73,7 +74,7 @@ vi.mock("~/state/query", async (original) => ({
       ],
     },
     error: null,
-    isPending: false,
+    isPending: server.setupOpen,
     refresh: server.refresh,
   }),
 }));
@@ -92,7 +93,9 @@ it("operates on the selected server and keeps managed profiles out of default an
     </div>,
   );
   await expect.element(screen.getByText("1Password detected")).toBeVisible();
-  await expect.element(screen.getByText("Managed Chrome")).toBeVisible();
+  await expect.element(screen.getByText("Managed Chrome", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText(/Quit Chrome \(⌘Q\) on Mac mini/)).toBeVisible();
+  await expect.element(screen.getByText(/never the agent default/)).toBeVisible();
   await expect
     .element(screen.getByRole("button", { name: /Set default|Clear/ }))
     .not.toBeInTheDocument();
@@ -107,6 +110,13 @@ it("operates on the selected server and keeps managed profiles out of default an
     input: { ...target.input, name: "Office" },
   });
   await screen.getByRole("button", { name: "Archive" }).click();
+  expect(server.command).not.toHaveBeenCalledWith(previewEnvironment.archiveProfile, target);
+  await screen.getByRole("button", { name: "Cancel" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Confirm archive" }))
+    .not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Archive" }).click();
+  await screen.getByRole("button", { name: "Confirm archive" }).click();
   expect(server.command).toHaveBeenCalledWith(previewEnvironment.archiveProfile, target);
   await screen.getByRole("textbox", { name: "Profile name" }).fill("  Home  ");
   await screen.getByRole("button", { name: "Create profile" }).click();
@@ -131,8 +141,26 @@ it.each([true, false])(
     await expect
       .element(screen.getByText(available ? "Setup open" : /Managed Chrome requires/))
       .toBeVisible();
+    await screen.getByRole("textbox", { name: "Profile name" }).fill("Still editable");
+    await expect.element(screen.getByRole("button", { name: "Create profile" })).toBeEnabled();
   },
 );
+
+it("shows a live server rename in an open tab and hides the managed ID during loading", () => {
+  const snapshot = {
+    threadId: "thread",
+    tabId: "tab",
+    runtime: "server",
+    navStatus: { _tag: "Idle" },
+    canGoBack: false,
+    canGoForward: false,
+    profileId: "managed-1",
+    updatedAt: "2026-12-12",
+  } as const;
+  const live = { id: snapshot.profileId, name: "Renamed", storeClass: "managed-chrome" };
+  expect(browserIdentity(snapshot, []).profile).toBe("Managed Chrome");
+  expect(browserIdentity({ ...snapshot, profileName: "Old" }, [live]).profile).toBe("Renamed");
+});
 
 it("refuses to clear a managed profile before touching any desktop or server data", async () => {
   const { clearBrowserProfileData } = await import("~/components/settings/IntegrationsSettings");

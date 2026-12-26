@@ -18,6 +18,7 @@ import {
   chromeMetadata,
   managedChromeLaunch,
   findInstalledChrome,
+  findManagedChrome,
   installedChromeLaunch,
   watchdogScript,
 } from "../jones/browserEngine/installedChrome.ts";
@@ -566,6 +567,35 @@ describe("installed Chrome", () => {
     await pool.close();
   });
 
+  it("requires Aqua for managed availability and rejects a setup process that immediately exits", async () => {
+    const profile = managedProfile(1);
+    let manager = "Background";
+    // Node rejects Chrome flags at startup, exercising the real spawn/exit path on Linux too.
+    const find = vi.fn(async () => ({
+      executable: HostProcess.ExecutablePath.defaultValue(),
+      version: "159",
+    }));
+    const pool = new ManagedChrome(
+      {
+        profilesDir: NodePath.join(directory, "server-browser", "profiles"),
+        executable: async () => "/shell",
+        chrome: { version: "159", platform: "darwin" },
+      },
+      (options) => new ServerBrowserContexts(options),
+      (platform) => findManagedChrome(platform, async () => manager, find),
+    );
+    expect(await pool.available()).toBe(false);
+    await expect(pool.setup(profile)).rejects.toThrow("desktop session");
+    expect(find).not.toHaveBeenCalled();
+    expect(pool.setupOpen(profile.id)).toBe(false);
+    manager = "Aqua";
+    expect(await pool.available()).toBe(true);
+    expect(find).toHaveBeenCalledWith("darwin", ["/Applications/Google Chrome.app"]);
+    await expect(pool.setup(profile)).rejects.toThrow("could not keep the setup window open");
+    expect(pool.setupOpen(profile.id)).toBe(false);
+    await pool.close();
+  });
+
   it("refuses managed launches on Linux and never clears a managed ID", async () => {
     const profile = managedProfile(1);
     const executable = vi.fn(async () => "/shell");
@@ -585,6 +615,52 @@ describe("installed Chrome", () => {
     });
     await expect(engines.clearProfile(profile.id)).rejects.toThrow("cannot be cleared");
     expect(executable).not.toHaveBeenCalled();
+    await engines.close();
+  });
+
+  it("requires an ownership marker before clearing installed Chrome and never adopts an existing folder", async () => {
+    const root = NodePath.join(directory, "server-browser");
+    const profilesDir = NodePath.join(root, "profiles");
+    const installed = NodePath.join(root, "installed-chrome", "profiles");
+    const work = NodePath.join(installed, "work");
+    const builtIn = NodePath.join(profilesDir, "work");
+    await NodeFSP.mkdir(work, { recursive: true });
+    await NodeFSP.mkdir(builtIn, { recursive: true });
+    const config = {
+      profilesDir,
+      executable: async () => "/shell",
+      chrome: { platform: "linux" as const, version: "159" },
+    };
+    const engines = new EngineContexts(config, {
+      useInstalledChrome: async () => false,
+      find: async () => null,
+    });
+    const pool = new ServerBrowserContexts({
+      ...config,
+      profilesDir: installed,
+      browserType: options().browserType,
+    });
+    launches.persistent.mockImplementation(async () => makeContext() as unknown as BrowserContext);
+    await pool.contextFor("work");
+    await expect(engines.clearProfile("work")).rejects.toThrow("marker");
+    expect((await NodeFSP.stat(work)).isDirectory()).toBe(true);
+    expect((await NodeFSP.stat(builtIn)).isDirectory()).toBe(true);
+    if (!windows) {
+      const outside = NodePath.join(directory, "marker");
+      await NodeFSP.writeFile(
+        outside,
+        JSON.stringify({ version: 1, profileId: "work", createdAt: "now" }),
+      );
+      await NodeFSP.symlink(outside, NodePath.join(work, ".jones-managed-profile"));
+      await expect(engines.clearProfile("work")).rejects.toThrow("marker");
+      expect((await NodeFSP.stat(work)).isDirectory()).toBe(true);
+    }
+    await pool.contextFor("fresh");
+    await pool.clearProfile("fresh");
+    await expect(NodeFSP.stat(NodePath.join(installed, "fresh"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await pool.close();
     await engines.close();
   });
 

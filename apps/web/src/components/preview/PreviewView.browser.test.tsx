@@ -47,6 +47,7 @@ const mocks = vi.hoisted(() => ({
   privateSignIn: false,
   tabId: "tab-1",
   setPrivateSignIn: vi.fn(),
+  closePreview: vi.fn(async () => ({ _tag: "Success", value: undefined })),
   serverEpoch: null as string | null,
   servers: [] as PreviewableServer[],
   recordingTabIds: new Set<string>(),
@@ -208,6 +209,7 @@ vi.mock(import("~/state/use-atom-command"), async (original) => {
     ...actual,
     useAtomCommand: ((command: never, options: never) => {
       const run = actual.useAtomCommand(command, options);
+      if (options === "preview close") return mocks.closePreview;
       return options === "private sign-in" ? mocks.setPrivateSignIn : run;
     }) as never,
   };
@@ -454,6 +456,38 @@ describe("PreviewView", () => {
     await control("unclaimed", false);
     await expect.element(reload).toHaveAttribute("aria-description", "This browser is read-only.");
     expect(mocks.reload).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a blocked operator close the private tab without revealing it or ending sign-in", async () => {
+    setup();
+    mocks.streamedServerTab = mocks.privateSignIn = true;
+    await using screen = await render(view());
+    await act(() =>
+      mocks.surface.mock.calls.at(-1)![0].onControl({
+        controller: "another-viewer",
+        canOperate: false,
+        generation: 1,
+        dialog: null,
+      }),
+    );
+    await expect
+      .element(screen.getByText("Private sign-in is active in another viewer."))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "End private sign-in" }))
+      .not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Preview menu" }));
+    await expect
+      .element(page.getByRole("menuitem", { name: "End private sign-in" }))
+      .not.toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: "Close tab" }));
+    expect(mocks.closePreview).toHaveBeenCalledWith({
+      environmentId: TEST_THREAD_REF.environmentId,
+      input: { threadId: TEST_THREAD_REF.threadId, tabId: "tab-1" },
+    });
+    expect(mocks.setPrivateSignIn).not.toHaveBeenCalled();
+    expect(mocks.endOnStream).not.toHaveBeenCalled();
   });
 
   it("ends a private sign-in over the ordered stream without a concurrent RPC", async () => {
@@ -723,6 +757,31 @@ describe("BrowserSessionBar", () => {
     await expect
       .element(page.getByRole("menuitem", { name: "Open this page in another profile" }))
       .toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("keeps unclaimed sign-in actionable when frames are withheld and hides close for readers", async () => {
+    const action = vi.fn();
+    const privateTab = { ...defaults, privateSignIn: true, onAction: action };
+    const unclaimed = { ...control, controller: "unclaimed" as const };
+    await using screen = await render(
+      <BrowserSessionBar {...privateTab} stream="stalled" control={unclaimed} />,
+    );
+    await expect.element(screen.getByText("Private sign-in")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Take control" }));
+    expect(action).toHaveBeenCalledWith("takeControl");
+    await screen.rerender(
+      <BrowserSessionBar
+        {...privateTab}
+        stream="stale"
+        control={{ ...unclaimed, canOperate: false }}
+      />,
+    );
+    await expect
+      .element(screen.getByText("Private sign-in is active in another viewer."))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /Close tab|End private sign-in|Reconnect/ }))
+      .not.toBeInTheDocument();
   });
 
   it("explains a disabled takeover when another viewer holds the page", async () => {

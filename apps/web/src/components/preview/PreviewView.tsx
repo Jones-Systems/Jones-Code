@@ -3,7 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { AuthOrchestrationOperateScope, AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import {
   DEFAULT_BROWSER_PROFILE_ID,
   INCOGNITO_BROWSER_PROFILE_ID,
@@ -107,6 +107,7 @@ import { ServerBrowserSurface, type ServerBrowserHandle } from "~/browser/Server
 import { cn } from "~/lib/utils";
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
 import { usePreviewSession } from "./usePreviewSession";
+import { closePreviewSession } from "./closePreviewSession";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { AgentBrowserCursor } from "./AgentBrowserCursor";
 import { PreviewFindBar } from "./PreviewFindBar";
@@ -226,6 +227,8 @@ export function PreviewView({
   const composerRef = useComposerHandleContext();
   const environmentHttpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
   const open = useAtomCommand(previewEnvironment.open);
+  const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
+  const canClose = useEnvironmentScope(threadRef.environmentId, AuthPreviewOperateScope);
   const environmentLabel = useAtomValue(
     environmentCatalog.catalogValueAtom,
     (catalog) => catalog.entries.get(threadRef.environmentId)?.target.label ?? null,
@@ -530,15 +533,16 @@ export function PreviewView({
   const privateSignIn = usePrivateSignIn(threadRef, snapshot, () =>
     serverSurfaceRef.current?.endPrivateSignIn(),
   );
-  const moveTarget = managed
-    ? null
-    : alternatePreviewRuntime(
-        threadRef.environmentId,
-        primaryEnvironmentId,
-        serverBrowser,
-        desktopLoadsLoopback,
-        snapshot,
-      );
+  const moveTarget =
+    managed || snapshot?.profileId?.startsWith("server-")
+      ? null
+      : alternatePreviewRuntime(
+          threadRef.environmentId,
+          primaryEnvironmentId,
+          serverBrowser,
+          desktopLoadsLoopback,
+          snapshot,
+        );
   const moveLabel =
     moveTarget === "server"
       ? gt`Open on ${{ host: serverBrowserName }}`
@@ -1105,7 +1109,9 @@ export function PreviewView({
                   ? gt`Take control before changing the agent's page.`
                   : blocked
               }
-              privateSignIn={privateSignIn}
+              privateSignIn={
+                privateSignIn?.active && control?.canOperate === false ? null : privateSignIn
+              }
               profileLabel={identity ? [identity.profile, host].join(" · ") : null}
               findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
                 context: { previewFocus: true },
@@ -1136,6 +1142,7 @@ export function PreviewView({
           desktopAgent={controller === "agent"}
           tunnelHost={remoteDesktop && moveTarget === "server" ? serverBrowserName : null}
           privateSignIn={snapshot.privateSignIn === true}
+          canClose={canClose}
           busy={privateSignIn?.busy}
           profileHost={serverBrowser ? serverBrowserName : host}
           onRefreshProfiles={refresh}
@@ -1149,6 +1156,15 @@ export function PreviewView({
           }
           onAction={(action) => {
             switch (action) {
+              case "closeTab":
+                if (canClose)
+                  void closePreviewSession({
+                    closePreview,
+                    snapshot,
+                    tabId: snapshot.tabId,
+                    threadRef,
+                  });
+                return;
               case "openOnHost":
                 return openOnOtherHost();
               case "endPrivateSignIn":

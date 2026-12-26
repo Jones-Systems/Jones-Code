@@ -3499,11 +3499,7 @@ const make = Effect.gen(function* () {
     if (request.operation === "privateSignIn") {
       if (tab.control.handoffStatus.handoffOutcome === "unknown")
         handoff.assertSeen(tab.control, agentSessionId);
-      const operators = [...tab.viewers].filter((viewer) => viewer.canOperate && !viewer.paused);
-      await privacy.start(
-        tabKey(tab.threadId, tab.tabId),
-        operators.length === 1 ? operators[0]?.sessionId : undefined,
-      );
+      await privacy.start(tabKey(tab.threadId, tab.tabId));
       await runPromise(
         manager.requestReveal({ threadId: tab.threadId, tabId: tab.tabId, force: true }),
       );
@@ -4221,7 +4217,8 @@ const make = Effect.gen(function* () {
     const tab = yield* findTab(input.threadId, input.tabId);
     const key = tabKey(tab.threadId, tab.tabId);
     const viewerSessionId = input.viewerSessionId ?? "";
-    const mayView = () => privacy.mayView(key, viewerSessionId);
+    // Forgetting a closed family's privacy must never release a queued frame to a former viewer.
+    const mayView = () => !tab.closing && privacy.mayView(key, viewerSessionId);
     const output = yield* Queue.make<ServerBrowserViewerOutput>({
       capacity: VIEWER_OUTPUT_LIMIT,
       strategy: "dropping",
@@ -4490,8 +4487,6 @@ const make = Effect.gen(function* () {
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         tab.viewers.add(viewer);
-        if (input.canOperate && !input.paused && privacy.mayClaim(key, viewerSessionId))
-          privacy.claim(key, viewerSessionId);
         syncPainting(tab);
         if (!viewer.paused) tab.onViewerActive?.();
         reportLiveTabs();
@@ -4670,6 +4665,8 @@ const make = Effect.gen(function* () {
           }
         }
         if (message.type === "takeControl") {
+          if (tab.control.controller !== null && tab.control.controller !== viewer.id)
+            throw new BrowserControlInterrupted();
           privacy.claim(key, viewerSessionId);
           if (tab.control.controller === null) tab.submission.reset();
           const taking = tab.control.take(viewer.id);
@@ -4827,11 +4824,12 @@ const make = Effect.gen(function* () {
         (!managed || !(yield* Effect.promise(() => managed.available())))
       )
         return yield* new PreviewProfileError({
-          message: "Managed Chrome requires Google Chrome in Applications on a Mac.",
+          message:
+            "Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.",
         });
       if (contexts.managed?.setupOpen(profileId))
         return yield* new PreviewProfileError({
-          message: "Close the Chrome setup window before opening this profile.",
+          message: "Quit Chrome (⌘Q) before opening this profile.",
         });
       return {
         profileId,

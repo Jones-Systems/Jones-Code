@@ -49,6 +49,7 @@ export function ServerProfilesSettings({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  const [confirmArchive, setConfirmArchive] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [storeClass, setStoreClass] = useState<ServerBrowserStoreClass>("built-in");
   const profiles = data?.profiles.filter((profile) => !profile.archived) ?? [];
@@ -59,26 +60,23 @@ export function ServerProfilesSettings({
     const timer = window.setInterval(refresh, 3000);
     return () => window.clearInterval(timer);
   }, [setupOpen, refresh]);
-  const disabled = busy || !allowed || query.isPending;
+  const disabled = busy || !allowed || (query.isPending && !data);
   const run = async (command: () => Promise<AtomCommandResult<unknown, unknown>>) => {
     if (disabled) return;
     setBusy(true);
     setFailure(null);
-    try {
-      const result = await command();
-      if (result._tag === "Failure") {
-        setFailure(
-          thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
-            gt`Could not update this browser profile.`,
-        );
-        return;
-      }
-      setEditing(null);
-      setName("");
-      refresh();
-    } finally {
-      setBusy(false);
+    const result = await command().finally(() => setBusy(false));
+    if (result._tag === "Failure") {
+      setFailure(
+        thrownErrorMessage(squashAtomCommandFailure(result), messages) ??
+          gt`Could not update this browser profile.`,
+      );
+      return;
     }
+    setConfirmArchive(null);
+    setEditing(null);
+    setName("");
+    refresh();
   };
   const stores = {
     "built-in": gt`Built-in`,
@@ -160,7 +158,7 @@ export function ServerProfilesSettings({
         <Button
           size="xs"
           variant="ghost"
-          disabled={query.isPending}
+          disabled={query.isPending && !data}
           onClick={refresh}
         >{gt`Refresh`}</Button>
       }
@@ -209,6 +207,26 @@ export function ServerProfilesSettings({
                 </div>
                 {editing === id ? (
                   editor(id)
+                ) : confirmArchive === id ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs">{gt`Archive ${{ name: profile.name }}? Its data will stay on ${{ host }}.`}</p>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={disabled || settingUp}
+                      onClick={() =>
+                        void run(() => archive({ environmentId, input: { profileId: id } }))
+                      }
+                    >{gt`Confirm archive`}</Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      disabled={busy}
+                      onClick={() => setConfirmArchive(null)}
+                    >
+                      {gt`Cancel`}
+                    </Button>
+                  </div>
                 ) : (
                   <div className="flex flex-wrap items-center gap-1">
                     {managed ? (
@@ -238,6 +256,7 @@ export function ServerProfilesSettings({
                           size="xs"
                           disabled={disabled}
                           onClick={() => {
+                            setConfirmArchive(null);
                             setEditing(id);
                             setName(profile.name);
                           }}
@@ -246,9 +265,7 @@ export function ServerProfilesSettings({
                           variant="ghost"
                           size="xs"
                           disabled={disabled || settingUp}
-                          onClick={() =>
-                            void run(() => archive({ environmentId, input: { profileId: id } }))
-                          }
+                          onClick={() => setConfirmArchive(id)}
                         >{gt`Archive`}</Button>
                       </>
                     ) : null}
@@ -260,8 +277,11 @@ export function ServerProfilesSettings({
           {editing === null ? editor(null) : null}
           <p className="text-xs text-muted-foreground">
             {data.managedChromeAvailable
-              ? gt`Sign in and install 1Password in Chrome on ${{ host }}, then close Chrome to resume streamed browsing. Sign-ins stay on ${{ host }} and are never extracted or copied.`
-              : gt`Managed Chrome requires Google Chrome installed in Applications on a Mac.`}
+              ? gt`Sign in and install 1Password in the setup window. Quit Chrome (⌘Q) on ${{ host }} to resume streamed browsing. Sign-ins stay on ${{ host }}.`
+              : gt`Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.`}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {gt`Managed Chrome is never the agent default. Agents can use it only when explicitly selected or already open in a thread tab. Private sign-in blocks agents from that tab.`}
           </p>
         </div>
       ) : null}
