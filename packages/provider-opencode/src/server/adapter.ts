@@ -1,4 +1,5 @@
 import * as OpenCodeCreationPolicy from "./jones/OpenCodeCreationPolicy.ts";
+import { missedOpenCodeEvents } from "./jones/missedEvents.ts";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import type {
   Event as OpenCodeEvent,
@@ -63,6 +64,7 @@ import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -105,6 +107,9 @@ export const OPENCODE_PROVIDER = ProviderDriverKind.make("opencode");
 export const OPENCODE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(OPENCODE_PROVIDER);
 export const OPENCODE_SDK_PROTOCOL = "opencode-sdk.sse" as const;
 const OPENCODE_STOP_CONFIRM_TIMEOUT_MS = 10_000;
+// Jones: how often the SDK retries a lost event stream, and when T3 stops waiting for the server.
+const OPENCODE_RECONNECT_DELAY_MS = 3_000;
+const OPENCODE_RECONNECT_LIMIT = "1 minute";
 
 const makeOpenCodeMessageId = Effect.fnUntraced(function* (
   clock: Ref.Ref<{ readonly epochMillis: number; readonly counter: number }>,
@@ -456,6 +461,8 @@ interface ActiveOpenCodeTurn {
   readonly parts: Map<string, Exclude<OpenCodePart, ToolPart>>;
   readonly partIdsByMessage: Map<string, Set<string>>;
   readonly toolNamesByCallId: Map<string, string>;
+  // Jones: tool parts whose result arrived, which a reconnect does not repeat.
+  readonly settledToolPartIds: Set<string>;
   mcpServerNames?: ReadonlyArray<string>;
   readonly providerTurn: OrchestrationV2ProviderTurn;
   // The last running text or reasoning node sent; deltas repeat it until the part completes.
@@ -1470,6 +1477,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 isCurrent: adoption.isCurrent,
               }).pipe(Effect.asVoid);
         let nativeStreamFailure: OrchestrationV2ProviderFailure | null = null;
+        let connectionLost = false;
         const threads = new Map<string, OpenCodeThreadState>();
         const variantCache: OpenCodeRuntime.OpenCodeVariantCache = new Map();
         // OpenCode reads its config once per server; undefined until read.
@@ -3098,6 +3106,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             parts: new Map(),
             partIdsByMessage: new Map(),
             toolNamesByCallId: new Map(),
+            settledToolPartIds: new Set(),
             providerTurn,
             lastRunningTextNode: null,
             nextItemOrdinal: 1,
@@ -3339,6 +3348,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           }
           if (part.type === "tool") {
             turn.toolNamesByCallId.set(part.callID, part.tool);
+            if (part.state.status === "completed" || part.state.status === "error") {
+              turn.settledToolPartIds.add(part.id);
+            }
           } else {
             turn.parts.set(part.id, part);
             const ids = turn.partIdsByMessage.get(part.messageID) ?? new Set<string>();
@@ -3456,12 +3468,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               Effect.tapError(() =>
                 Effect.gen(function* () {
                   if (yield* Deferred.isDone(wake.settled)) return;
-                  nativeStreamFailure = makeProviderFailure({
-                    message:
-                      "OpenCode cancellation failed before native idle; reconnect the provider session.",
-                    class: "transport_error",
-                  });
-                  yield* updateProviderSession("error", nativeStreamFailure.message);
+                  yield* loseConnection(
+                    "OpenCode cancellation failed before native idle; reconnect the provider session.",
+                  );
                 }),
               ),
             );
@@ -3609,9 +3618,111 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             method: event.type,
             payload: event,
           });
+          const reconnected = event.type === "server.connected" && hasConnected;
           // A slow native call only delays events, as on main; Stop goes through lifecyclePermit.
-          yield* eventPermit.withPermit(acceptEvent(event));
+          yield* eventPermit.withPermit(
+            reconnected
+              ? acceptEvent(event).pipe(Effect.andThen(recoverMissedEvents()))
+              : acceptEvent(event),
+          );
         });
+
+        // Jones: runs under eventPermit, so events after the reconnect wait behind the missed ones.
+        const recoverMissedEvents = Effect.fn("OpencodeAdapter.recoverMissedEvents")(
+          function* () {
+            const read = <A, E, R>(request: Effect.Effect<A, E, R>) =>
+              request.pipe(
+                Effect.timeout("10 seconds"),
+                Effect.retry({ times: 2, schedule: Schedule.spaced("1 second") }),
+              );
+            // Later sessions are deeper, and a subagent ends before the turn waiting for it.
+            const sessionIds = [...new Set([...threads.keys(), ...busySessionIds])]
+              .filter((sessionId) => {
+                const state = threads.get(sessionId);
+                return busySessionIds.has(sessionId) || (state?.activeTurn ?? state?.wake) != null;
+              })
+              .toReversed();
+            if (sessionIds.length === 0) return;
+            const statuses = unwrapData(
+              "session.status",
+              yield* read(
+                sdkCall("session.status", {}, (signal) =>
+                  client.session.status(undefined, { signal }),
+                ),
+              ),
+            );
+            for (const sessionId of sessionIds) {
+              const state = threads.get(sessionId);
+              const turn = state?.activeTurn ?? null;
+              const wake = state?.wake ?? null;
+              const promptIds =
+                turn !== null
+                  ? new Set([...turn.usage.promptMessageIds, ...turn.priorWakePromptIds])
+                  : new Set(
+                      wake?.events.flatMap((event) =>
+                        event.type === "message.updated" && event.properties.info.role === "user"
+                          ? [event.properties.info.id]
+                          : [],
+                      ),
+                    );
+              const missed = missedOpenCodeEvents({
+                sessionId,
+                status: statuses[sessionId],
+                messages: promptIds.size === 0 ? [] : yield* read(readMessages(sessionId)),
+                promptIds,
+                promptsStarted: turn === null ? wake?.offered === true : !turn.admissionPending,
+                isSettled: (part) => {
+                  if (part.type === "tool") return turn?.settledToolPartIds.has(part.id) === true;
+                  const known = turn?.parts.get(part.id);
+                  return (
+                    (known?.type === "text" || known?.type === "reasoning") &&
+                    known.time?.end !== undefined
+                  );
+                },
+              });
+              for (const event of missed) yield* acceptEvent(event);
+            }
+            const [permissions, questions] = yield* Effect.all(
+              [
+                read(
+                  sdkCall("permission.list", {}, (signal) =>
+                    client.permission.list(undefined, { signal }),
+                  ),
+                ).pipe(Effect.map((response) => unwrapData("permission.list", response))),
+                read(
+                  sdkCall("question.list", {}, (signal) =>
+                    client.question.list(undefined, { signal }),
+                  ),
+                ).pipe(Effect.map((response) => unwrapData("question.list", response))),
+              ],
+              { concurrency: 2 },
+            );
+            const waiting = new Set([...permissions, ...questions].map((request) => request.id));
+            for (const requestID of Array.from(pendingRequestsByNativeId.keys())) {
+              if (waiting.has(requestID)) continue;
+              rememberSettledRequest(requestID);
+              yield* resolveRuntimeRequest(requestID, "resolved");
+            }
+            for (const properties of permissions) {
+              yield* acceptEvent({ id: "", type: "permission.asked", properties });
+            }
+            for (const properties of questions) {
+              yield* acceptEvent({ id: "", type: "question.asked", properties });
+            }
+          },
+          // A turn whose end may be among the events it could not read would never finish.
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not recover OpenCode events missed while reconnecting.", {
+              errorTag: causeErrorTag(cause),
+            }).pipe(
+              Effect.andThen(
+                loseConnection(
+                  "T3 Code reconnected to OpenCode but could not read what it had missed.",
+                ),
+              ),
+            ),
+          ),
+        );
 
         const routeEvent = Effect.fnUntraced(function* (
           event: OpenCodeEvent,
@@ -3854,8 +3965,64 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
 
         const inputProviderSessionId = input.providerSessionId;
 
+        // Jones: ending the events makes T3 open a new session for the next message, instead of
+        // reusing one that rejects every turn.
+        const loseConnection = Effect.fnUntraced(function* (detail: string) {
+          busySessionIds.clear();
+          unstartedSessionIds.clear();
+          sessionErrorOutcomes.clear();
+          if (closing || connectionLost || abortController.signal.aborted) return;
+          connectionLost = true;
+          nativeStreamFailure = makeProviderFailure({ message: detail, class: "transport_error" });
+          yield* updateProviderSession("error", detail);
+          for (const state of threads.values()) {
+            // No continuation can admit a wake this stream will never finish.
+            state.wake = null;
+            if (state.activeTurn !== null)
+              yield* finalizeTurn(state, state.activeTurn, "failed", {
+                failure: nativeStreamFailure,
+                threadDisposition: "broken",
+              });
+            yield* settleLaunchedSubagents(state.nativeSessionId, "failed").pipe(
+              Effect.ignore({ log: true }),
+            );
+          }
+          eventProducer.drain();
+          yield* Queue.end(events);
+        });
+
+        // Jones: the SDK retries a lost event stream forever, so a server that is gone needs a limit.
+        const streamErrors = yield* Queue.sliding<number>(1);
+        let streamEventCount = 0;
+        yield* Queue.take(streamErrors).pipe(
+          Effect.flatMap((count) =>
+            streamEventCount !== count
+              ? Effect.void
+              : Effect.sleep(OPENCODE_RECONNECT_LIMIT).pipe(
+                  Effect.andThen(
+                    Effect.suspend(() =>
+                      streamEventCount === count
+                        ? loseConnection("Lost the connection to the OpenCode server.")
+                        : Effect.void,
+                    ),
+                  ),
+                ),
+          ),
+          Effect.forever,
+          Effect.forkIn(scope),
+        );
+
         const subscription = yield* sdkCall("event.subscribe", {}, () =>
-          client.event.subscribe(undefined, { signal: abortController.signal }),
+          client.event.subscribe(undefined, {
+            signal: abortController.signal,
+            sseMaxRetryDelay: OPENCODE_RECONNECT_DELAY_MS,
+            onSseEvent: () => {
+              streamEventCount += 1;
+            },
+            onSseError: () => {
+              Queue.offerUnsafe(streamErrors, streamEventCount);
+            },
+          }),
         );
         yield* Scope.addFinalizer(
           scope,
@@ -3873,32 +4040,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           Stream.runForEach(handleEvent),
           Effect.exit,
           Effect.flatMap((exit) =>
-            Effect.gen(function* () {
-              busySessionIds.clear();
-              unstartedSessionIds.clear();
-              sessionErrorOutcomes.clear();
-              if (closing || abortController.signal.aborted) return;
-              const detail = Exit.isSuccess(exit)
+            loseConnection(
+              Exit.isSuccess(exit)
                 ? "OpenCode event stream ended unexpectedly."
-                : OpenCodeRuntime.openCodeRuntimeErrorDetail(Cause.squash(exit.cause));
-              nativeStreamFailure = makeProviderFailure({
-                message: detail,
-                class: "transport_error",
-              });
-              yield* updateProviderSession("error", detail);
-              for (const state of threads.values()) {
-                // No continuation can admit a wake this stream will never finish.
-                state.wake = null;
-                if (state.activeTurn !== null)
-                  yield* finalizeTurn(state, state.activeTurn, "failed", {
-                    failure: makeProviderFailure({ message: detail, class: "transport_error" }),
-                    threadDisposition: "broken",
-                  });
-                yield* settleLaunchedSubagents(state.nativeSessionId, "failed");
-              }
-              eventProducer.drain();
-              yield* Queue.end(events);
-            }),
+                : OpenCodeRuntime.openCodeRuntimeErrorDetail(Cause.squash(exit.cause)),
+            ),
           ),
           Effect.forkIn(scope),
         );
@@ -3906,28 +4052,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         if (!connection.external && connection.exitCode !== null) {
           yield* connection.exitCode.pipe(
             Effect.flatMap((code) =>
-              abortController.signal.aborted
-                ? Effect.void
-                : Effect.gen(function* () {
-                    const detail = `OpenCode server exited unexpectedly (${code}).`;
-                    nativeStreamFailure = makeProviderFailure({
-                      message: detail,
-                      class: "transport_error",
-                    });
-                    yield* updateProviderSession("error", detail);
-                    for (const state of threads.values()) {
-                      state.wake = null;
-                      if (state.activeTurn !== null) {
-                        yield* finalizeTurn(state, state.activeTurn, "failed", {
-                          failure: makeProviderFailure({
-                            message: detail,
-                            class: "transport_error",
-                          }),
-                          threadDisposition: "broken",
-                        });
-                      }
-                    }
-                  }),
+              loseConnection(`OpenCode server exited unexpectedly (${code}).`),
             ),
             Effect.forkIn(scope),
           );
@@ -5110,6 +5235,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 parts: new Map(),
                 partIdsByMessage: new Map(),
                 toolNamesByCallId: new Map(),
+                settledToolPartIds: new Set(),
                 providerTurn,
                 lastRunningTextNode: null,
                 nextItemOrdinal: turnInput.providerTurnOrdinal * 100 + 1,
@@ -5213,10 +5339,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                             yield* cleanupSessionWork(state, abortRootSession(state)).pipe(
                               Effect.ignore({ log: true }),
                             );
-                            yield* finalizeTurn(state, turn, "failed", {
-                              failure: nativeStreamFailure,
-                              threadDisposition: "broken",
-                            });
+                            yield* loseConnection(nativeStreamFailure.message);
                           }),
                         ),
                       );

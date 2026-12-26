@@ -97,7 +97,7 @@ export const bootThroughBuildQueue = Effect.fn("bootThroughBuildQueue")(function
   if (Option.isNone(decoded)) {
     return yield* bootError(
       "launch_failed",
-      `Lost contact with the build queue on the device host (exit code ${result.code}). A start that was still waiting there was withdrawn. Check device_list before opening ${device.name} again.\n\n${result.stderr.trim()}`,
+      `Lost contact with the build queue on the device host (exit code ${result.code}). Check device_list and build-gate status on the device host before opening ${device.name} again.\n\n${result.stderr.trim()}`,
       result,
     );
   }

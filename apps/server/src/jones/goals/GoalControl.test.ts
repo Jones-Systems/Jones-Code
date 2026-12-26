@@ -109,6 +109,10 @@ function fixture(
   };
   let attached = true;
   let callerLive = true;
+  let callerLink: string | undefined;
+  let targetLink: string | undefined;
+  const origin = (sessionId: string | undefined) =>
+    sessionId === undefined ? undefined : { sessionId, label: "Peer", access: "auto" };
   const callerMode = "full-access";
   let runtimeMode = "full-access";
   let mutationCalls = 0;
@@ -165,6 +169,7 @@ function fixture(
   const thread = (id: string = threadId) => ({
     id,
     projectId: "project",
+    linkOrigin: origin(targetLink),
     activeProviderThreadId: provider.id,
     providerInstanceId: instanceId,
     modelSelection: { instanceId, model: "test" },
@@ -194,6 +199,7 @@ function fixture(
               : {
                   ...thread(),
                   id: callerId,
+                  linkOrigin: origin(callerLink),
                   runtimeMode: callerMode,
                 }) as never,
         ),
@@ -241,6 +247,10 @@ function fixture(
   return {
     layer: GoalControl.layer.pipe(Layer.provide(dependencies)),
     invocation,
+    setLinks: (caller: string | undefined, target: string | undefined) => {
+      callerLink = caller;
+      targetLink = target;
+    },
     invalidateCaller: (change: string) => {
       if (change === "detached") attached = false;
       else if (change === "inactive") callerLive = false;
@@ -672,6 +682,47 @@ describe("agent goal controls", () => {
           outcome: "stale",
         });
         expect(f.counts().mutations).toBe(0);
+      }).pipe(Effect.provide(f.layer));
+    },
+  );
+  it.effect.each(["client", "thread"] as const)(
+    "checks the %s link before goal mutations and during revalidation",
+    (kind) => {
+      const f = fixture(kind === "thread" ? { caller: "other" } : {});
+      f.mode("auto");
+      const caller =
+        kind === "thread"
+          ? f.invocation
+          : {
+              ...scope,
+              client: { sessionId: "link", label: "Peer", access: "auto" as const, linked: true },
+            };
+      return Effect.gen(function* () {
+        const service = yield* GoalControl.GoalControl;
+        f.setLinks("link", undefined);
+        const state = yield* service.execute(caller, { threadId, action: "read" });
+        expect(state.outcome).toBe("observed");
+        const pause = (clientRequestId: string) =>
+          service.execute(caller, {
+            threadId,
+            action: "pause",
+            controlToken: state.controlToken!,
+            clientRequestId,
+          });
+        expect((yield* pause("owner").pipe(Effect.flip)).code).toBe("capability_denied");
+        f.setLinks("link", "other");
+        expect((yield* pause("other").pipe(Effect.flip)).code).toBe("capability_denied");
+        f.setLinks("link", "link");
+        const hold = yield* f.holdNextControl;
+        const pending = yield* Effect.forkChild(pause("changed"));
+        yield* Deferred.await(hold.entered);
+        f.setLinks("link", undefined);
+        yield* Deferred.succeed(hold.release, undefined);
+        expect((yield* Fiber.join(pending)).outcome).toBe("stale");
+        expect(f.counts().mutations).toBe(0);
+        f.setLinks("link", "link");
+        expect((yield* pause("allowed")).outcome).toBe("applied");
+        expect(f.counts().mutations).toBe(1);
       }).pipe(Effect.provide(f.layer));
     },
   );

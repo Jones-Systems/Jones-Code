@@ -267,6 +267,8 @@ export interface CheckpointServiceV2Shape {
    * restored: a rewind changes all of them or none.
    */
   readonly restore: (input: {
+    /** The same for every attempt at one rewind, and for no other rewind. */
+    readonly rewindId: string;
     readonly targets: ReadonlyArray<{
       readonly scope: Pick<OrchestrationV2CheckpointScope, "id" | "cwd">;
       readonly checkpoint: Pick<OrchestrationV2Checkpoint, "ordinalWithinScope" | "ref" | "status">;
@@ -295,12 +297,16 @@ export class CheckpointServiceV2 extends Context.Service<
   CheckpointServiceV2Shape
 >()("t3/orchestration-v2/CheckpointService/CheckpointServiceV2") {}
 
-const scopeRef = Effect.fnUntraced(function* (scopeId: CheckpointScopeId, name: string) {
+const refKey = Effect.fnUntraced(function* (value: string) {
   const crypto = yield* Digest.Digest;
   const digest = yield* crypto
-    .digest(Digest.sha256, new TextEncoder().encode(scopeId))
+    .digest(Digest.sha256, new TextEncoder().encode(value))
     .pipe(Effect.orDie);
-  const scopeKey = Hex.encode(digest).slice(0, 32);
+  return Hex.encode(digest).slice(0, 32);
+});
+
+const scopeRef = Effect.fnUntraced(function* (scopeId: CheckpointScopeId, name: string) {
+  const scopeKey = yield* refKey(scopeId);
   return CheckpointRef.make(`${CHECKPOINT_REFS_PREFIX}/${Base64Url.encode(scopeKey)}/${name}`);
 });
 
@@ -971,6 +977,9 @@ export const layer: Layer.Layer<
         > = [];
         // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
         const unrecovered = new Set<string>();
+        const rewindKey = yield* refKey(input.rewindId).pipe(
+          Effect.provideService(Digest.Digest, crypto),
+        );
         yield* Effect.forEach(
           input.targets,
           (target) =>
@@ -992,10 +1001,12 @@ export const layer: Layer.Layer<
                   cwd: target.scope.cwd,
                   ...(excludePaths === undefined ? {} : { excludePaths }),
                 };
-                const preRewindRef = yield* scopeRef(target.scope.id, "pre-rewind").pipe(
-                  Effect.provideService(Digest.Digest, crypto),
-                );
-                // One an earlier failed rewind left is still the only copy of how the folder was.
+                const preRewindRef = yield* scopeRef(
+                  target.scope.id,
+                  `pre-rewind-${rewindKey}`,
+                ).pipe(Effect.provideService(Digest.Digest, crypto));
+                // One an earlier attempt left is still the only copy of how the folder was. Another
+                // rewind's is never reused: putting it back would drop the work done since.
                 const kept = yield* checkpointStore.hasCheckpointRef({
                   cwd: target.scope.cwd,
                   checkpointRef: preRewindRef,

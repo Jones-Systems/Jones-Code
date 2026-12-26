@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 
 import * as RelayDb from "../db.ts";
 import { relayDeliveryAttempts } from "../persistence/schema.ts";
+import { pushRangNowhere } from "./waitAlertJob.ts";
 
 export class DeliveryAttemptRecordPersistenceError extends Schema.TaggedError<DeliveryAttemptRecordPersistenceError>()(
   "DeliveryAttemptRecordPersistenceError",
@@ -148,31 +149,37 @@ const make = Effect.gen(function* () {
         if (!row) {
           return "in_flight";
         }
-        if (
+        const finished =
           row.apnsStatus !== null ||
           row.apnsReason !== null ||
           row.apnsId !== null ||
-          row.transportError !== null
-        ) {
+          row.transportError !== null;
+        // Jones: an alert that rang nowhere may be tried again under the same job.
+        if (finished && !pushRangNowhere(input.kind, row)) {
           return "completed";
         }
-        if (!isExpiredClaim(row.createdAt, now)) {
+        if (!finished && !isExpiredClaim(row.createdAt, now)) {
           return "in_flight";
         }
 
+        const { apnsStatus, apnsReason, apnsId, transportError } = relayDeliveryAttempts;
         const reclaimed = yield* db
           .update(relayDeliveryAttempts)
           .set({
             createdAt,
+            tokenSuffix: input.token?.slice(-8) ?? null,
+            apnsStatus: null,
+            apnsReason: null,
+            apnsId: null,
           })
           .where(
             and(
               eq(relayDeliveryAttempts.sourceJobId, input.sourceJobId),
               eq(relayDeliveryAttempts.createdAt, row.createdAt),
-              isNull(relayDeliveryAttempts.apnsStatus),
-              isNull(relayDeliveryAttempts.apnsReason),
-              isNull(relayDeliveryAttempts.apnsId),
-              isNull(relayDeliveryAttempts.transportError),
+              row.apnsStatus === null ? isNull(apnsStatus) : eq(apnsStatus, row.apnsStatus),
+              row.apnsReason === null ? isNull(apnsReason) : eq(apnsReason, row.apnsReason),
+              row.apnsId === null ? isNull(apnsId) : eq(apnsId, row.apnsId),
+              isNull(transportError),
             ),
           )
           .returning({ id: relayDeliveryAttempts.id });

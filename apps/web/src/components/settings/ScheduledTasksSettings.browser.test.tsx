@@ -74,6 +74,8 @@ const state = vi.hoisted(() => ({
   providers: null as Atom.Atom<ReadonlyArray<ServerProvider>> | null,
   settings: null as UnifiedSettings | null,
   upsert: vi.fn(),
+  searchFailed: false,
+  capabilities: {} as object,
 }));
 const secondaryId = EnvironmentId.make("secondary");
 const permissions = new Map<string, Atom.Writable<boolean>>();
@@ -98,6 +100,8 @@ function setup() {
   state.providers = Atom.make<ReadonlyArray<ServerProvider>>([]);
   state.settings = DEFAULT_UNIFIED_SETTINGS;
   state.upsert.mockReset().mockReturnValue(Effect.succeed({ id: task.id }));
+  state.searchFailed = false;
+  state.capabilities = { oneTimeSchedules: true };
   permissions.clear();
   taskLists.clear();
   permissions.set(environmentId, Atom.make(true));
@@ -121,7 +125,7 @@ function environment() {
     entry: { target: { _tag: "PrimaryConnectionTarget" } },
     connection: { phase: state.pendingPhase ?? (state.connected ? "connected" : "disconnected") },
     serverConfig: state.connected
-      ? { environment: { platform: "linux", capabilities: { oneTimeSchedules: true } } }
+      ? { environment: { platform: "linux", capabilities: state.capabilities } }
       : null,
   };
 }
@@ -189,6 +193,17 @@ vi.mock(import("../../state/query"), async (original) => {
   })) as never;
   return { ...(await original()), useEnvironmentQuery: read, useEnvironmentSubscription: read };
 });
+vi.mock(import("../../state/queries"), async (original) => ({
+  ...(await original()),
+  useThreadSearch: (_environmentIds, query) => ({
+    matches: [],
+    query,
+    isPending: false,
+    isSettled: true,
+    failed: state.searchFailed,
+    incomplete: false,
+  }),
+}));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: EnvironmentId) =>
@@ -440,4 +455,19 @@ it("reopens persisted auto without converting it to an explicit worktree", async
   await expect
     .element(page.getByRole("dialog").getByRole("combobox", { name: "Workspace" }))
     .toHaveTextContent("Use project allocation setting");
+});
+
+it("says a destination search failed, beside the current thread or alone", async () => {
+  setup();
+  state.searchFailed = true;
+  state.capabilities = { scheduledTaskThreadModes: true };
+  await using _screen = await render(<ScheduledTasksSettings taskId={task.id} />);
+  await page.getByRole("dialog").getByRole("combobox", { name: "Destination thread" }).click();
+  const search = page.getByRole("combobox", { name: "Search threads" });
+  await expect.element(page.getByRole("option", { name: "Fix login bug" })).toBeVisible();
+  await expect.element(page.getByText("Search failed")).toBeVisible();
+  await search.fill("invoice");
+  await expect.element(page.getByRole("option")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Search failed")).toBeVisible();
+  await expect.element(page.getByText("No threads found.")).not.toBeInTheDocument();
 });

@@ -41,6 +41,8 @@ const linkEnding = (expiresAt: number): PeerLink => ({
 const storedLink = (current: () => PeerLink | undefined) =>
   Layer.mock(PeerLinks.PeerLinks)({
     get: () => Effect.sync(() => Option.fromUndefinedOr(current())),
+    currentGeneration: () =>
+      Effect.sync(() => Option.map(Option.fromUndefinedOr(current()), ({ label }) => label)),
   });
 
 // Exercise the real follower, SQL facts and EventSink. The peer transport and
@@ -722,6 +724,46 @@ it.effect.each([
     }).pipe(Effect.provide(Fixture.layer)),
 );
 
+it.effect.each([
+  ["renewed", linkEnding(60_000), linkEnding(30 * DAY_MS)],
+  ["replaced", linkEnding(30 * DAY_MS), { ...linkEnding(30 * DAY_MS), label: "Linked again" }],
+] as const)("a refusal of a link %s while it was on its way ends no wait", ([, before, after]) =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    yield* prepare(f);
+    let link: PeerLink = before;
+    const peer = Layer.mock(Forwarding.PeerForwarding)({
+      call: () =>
+        Effect.suspend(() => {
+          if (link === after) return Effect.succeed(answered);
+          link = after;
+          return Effect.fail(
+            new OrchestratorMcpFailure({ code: "capability_denied", message: "Link refused." }),
+          );
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const reactor = yield* Reactor.DependencyReactor;
+      yield* reactor.start();
+      yield* settle;
+      yield* TestClock.adjust("1 minute");
+      yield* settle;
+      const dependency = yield* f.store.get("recovered-remote");
+      assert.equal(dependency?.outcome, "fulfilled");
+      assert.equal(dependency?.result, "Done");
+    }).pipe(
+      Effect.provide(
+        Reactor.layer.pipe(
+          Layer.provide(Watch.layer),
+          Layer.provide(ports(f, undefined, () => link)),
+          Layer.provide(peer),
+          Layer.provide(NodeCrypto.layer),
+        ),
+      ),
+    );
+  }).pipe(Effect.provide(Fixture.layer)),
+);
+
 it.effect("paces a peer failure that carries no delay of its own with local backoff", () =>
   Effect.gen(function* () {
     const f = yield* Fixture.seed;
@@ -829,8 +871,12 @@ it.effect.each(["startup", "change"] as const)(
       let failedReads = 0;
       const failDependencyReads: Statement.Transformer = (statement, make) =>
         Effect.sync(() => {
-          const read = "SELECT d.* FROM jones_thread_result_dependencies d ";
-          if (!failing || !statement.compile()[0].startsWith(read)) return statement;
+          const query = statement.compile()[0];
+          const isDependencyRead =
+            /^SELECT d\.\*(?:, h\.state AS wake_hold_state)?\s+FROM jones_thread_result_dependencies d\b/.test(
+              query,
+            ) && query.includes("EXISTS (SELECT 1 FROM orchestration_v2_projection_threads");
+          if (!failing || !isDependencyRead) return statement;
           failedReads++;
           return make`SELECT * FROM unavailable_dependencies`;
         });

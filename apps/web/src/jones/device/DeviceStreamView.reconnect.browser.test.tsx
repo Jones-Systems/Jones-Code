@@ -12,12 +12,8 @@ import { StreamDiagnosticsOverlay, useStreamDiagnosticsSetting } from "./StreamD
 const accessStore = {
   value: { httpBase: "http://test", wsBase: "ws://test", query: {}, credentials: true },
   listeners: new Set<() => void>(),
-  retire: new Set<() => void>(),
-  lifecycle: routeLifecycle(),
   refresh() {
-    for (const retire of accessStore.retire) retire();
     accessStore.value = { ...accessStore.value };
-    accessStore.lifecycle = routeLifecycle();
     for (const listener of accessStore.listeners) listener();
   },
   subscribe(listener: () => void) {
@@ -25,36 +21,11 @@ const accessStore = {
     return () => accessStore.listeners.delete(listener);
   },
 };
-vi.mock(import("~/jones/device/useDeviceStreamRoute"), async (original) => ({
+vi.mock(import("~/state/device"), async (original) => ({
   ...(await original()),
-  useDeviceStreamRoute: (() => {
-    const access = useSyncExternalStore(accessStore.subscribe, () => accessStore.value);
-    return {
-      route: { access, kind: "proxy", phase: "connected", generation: "test" },
-      proxy: access,
-      report: reportRoute,
-      unauthorized: refreshRoute,
-      retryAccess: refreshRoute,
-      lifecycle: accessStore.lifecycle,
-    };
-  }) as never,
+  useDeviceHubAccess: () => useSyncExternalStore(accessStore.subscribe, () => accessStore.value),
+  refreshDeviceHubAccess: () => accessStore.refresh(),
 }));
-function reportRoute() {}
-function refreshRoute() {
-  accessStore.refresh();
-}
-function routeLifecycle() {
-  return {
-    bind(retire: () => void) {
-      accessStore.retire.add(retire);
-      return () => {
-        accessStore.retire.delete(retire);
-      };
-    },
-    report: reportRoute,
-    unauthorized: refreshRoute,
-  };
-}
 import { DeviceStreamView } from "~/components/device/DeviceStreamView";
 
 // MJPEG frames come from the device hub, so images keep their src without loading it and a
@@ -131,6 +102,9 @@ async function setup() {
           static OPEN = 1;
           readyState = 1;
           onmessage?: (event: { data: ArrayBuffer }) => void;
+          constructor() {
+            queueMicrotask(() => this.onmessage?.({ data: Uint8Array.of(0x83).buffer }));
+          }
           send() {}
           close() {}
         },

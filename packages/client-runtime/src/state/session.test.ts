@@ -140,6 +140,25 @@ describe("environment session state", () => {
     }),
   );
 
+  it.effect("keeps asking for permissions while the host is failing", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness((requestNumber) =>
+        Promise.resolve(
+          requestNumber <= 7 ? new Response(null, { status: 503 }) : Response.json(SESSION),
+        ),
+      );
+      expect((yield* harness.nextSettled())._tag).toBe("Failure");
+
+      for (const seconds of [2, 5, 15, 16, 32, 60]) {
+        yield* TestClock.adjust(`${seconds} seconds`);
+        expect((yield* harness.nextSettled())._tag).toBe("Failure");
+      }
+
+      yield* TestClock.adjust("1 minute");
+      expect(yield* harness.nextSettled()).toMatchObject({ _tag: "Success", value: SESSION });
+    }),
+  );
+
   // "Cannot control" must reflect the host's answer, not a lookup still pending or lost on the network.
   it.effect("denies a scope only once the host has answered without it", () =>
     Effect.gen(function* () {

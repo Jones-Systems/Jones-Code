@@ -10,10 +10,16 @@ import { act, fakeTimers, render } from "../../test/render";
 const mocks = vi.hoisted(() => ({
   getClientSettings: vi.fn<() => Promise<ClientSettings | null>>(),
   setClientSettings: vi.fn<(settings: ClientSettings) => Promise<void>>(),
+  openLink: vi.fn(),
   createTab: vi.fn<DesktopPreviewBridge["createTab"]>(),
   closeTab: vi.fn<DesktopPreviewBridge["closeTab"]>(),
   registerWebview: vi.fn<DesktopPreviewBridge["registerWebview"]>(),
   getPreviewConfig: vi.fn<DesktopPreviewBridge["getPreviewConfig"]>(),
+}));
+
+vi.mock(import("./openFileInPreview"), async (original) => ({
+  ...(await original()),
+  openUrlInPreview: mocks.openLink,
 }));
 
 vi.mock(import("~/env"), async (original) => ({ ...(await original()), isElectron: true }));
@@ -54,7 +60,8 @@ import {
 } from "~/hooks/useSettings";
 import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "~/previewStateStore";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
-import { ElectronBrowserHost } from "./ElectronBrowserHost";
+import { previewRuntimeTabId } from "./previewRuntimeTabId";
+import { ElectronBrowserHost, startElectronBrowserHost } from "./ElectronBrowserHost";
 
 const threadRef = scopeThreadRef(
   EnvironmentId.make("host-webview-order"),
@@ -111,6 +118,48 @@ async function renderHost() {
 }
 
 describe("ElectronBrowserHost", () => {
+  it("keeps a popup from a tunneled desktop tab on its opener's runtime and profile", () => {
+    using _state = setup();
+    const tab = {
+      ...snapshot("tab_7", "2026-01-01T00:00:01.000Z"),
+      navStatus: { _tag: "Success", url: "http://localhost:3000/", title: "App" },
+      profileId: "work",
+      privateSignIn: true,
+    } as const;
+    reconcilePreviewServerSessions(threadRef, {
+      sessions: [tab],
+      serverEpoch: "server-a",
+      revision: 1,
+    });
+    const onOpenLink = vi.fn<DesktopPreviewBridge["onOpenLink"]>(() => () => {});
+    vi.stubGlobal("desktopBridge", {
+      preview: {
+        onOpenLink,
+        onPointerEvent: () => () => {},
+        onTunnelAccessRequest: () => () => {},
+        setAnnotationTheme: async () => {},
+      },
+    });
+    using _bridge = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+    using _host = { [Symbol.dispose]: startElectronBrowserHost() };
+    const url = "https://example.org/";
+    onOpenLink.mock.calls[0]![0]({
+      tabId: previewRuntimeTabId(threadRef, "server-a", tab.tabId),
+      url,
+      background: true,
+    });
+    expect(mocks.openLink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        threadRef,
+        url,
+        runtime: "desktop",
+        profileId: "work",
+        openerTabId: tab.tabId,
+        background: true,
+      }),
+    );
+  });
+
   it("never moves a tab's webview when the server reorders tabs by last update", async () => {
     using _state = setup();
     reconcilePreviewServerSessions(threadRef, {

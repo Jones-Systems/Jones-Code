@@ -106,7 +106,7 @@ export function resetCreditChoices(
 ): ReadonlyArray<ResetCreditChoice> {
   const expiresIn = (at: string | undefined) =>
     at ? formatDuration(Date.parse(at) - now, resolve) : null;
-  if (credits.options && "instanceId" in input) {
+  if (credits.options) {
     return credits.options.map((option) => {
       const expires = expiresIn(option.expiresAt);
       const values = { label: option.label, count: option.availableCount };
@@ -168,6 +168,14 @@ export function resetCreditChoices(
     },
   ];
 }
+
+/** @public Jones: what a person reads when `isResetStillOffered` is false. */
+export const resetChangedText = (resolve: M = mSource): string =>
+  resolve(
+    msg(
+      "This changed since you were asked, so nothing was used. Look at your limits again before you use a reset.",
+    ),
+  );
 
 /**
  * `full` reads "resets in 2h 5m", `in` reads "in 2h 5m", `refill` reads "↻ 2h 5m".

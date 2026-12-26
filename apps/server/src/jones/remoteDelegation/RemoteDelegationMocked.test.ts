@@ -2649,6 +2649,61 @@ it.effect.each(["original", "latest", "ambiguous", "replacement"] as const)(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a receipt that arrives after the parent settled closes its wait without a wake", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const thread = yield* makeBoxThread;
+      const b = yield* serveBox(thread);
+      const offers = yield* SubscriptionRef.make<
+        ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+      >([]);
+      const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+      const a = yield* makeLaptop(database, offers);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedParent(a);
+      yield* Ref.set(thread.runless, true);
+      yield* Ref.set(thread.reply, "Done while nobody was matched to it.");
+      const { taskId } = yield* delegateToBox(a);
+      const now = yield* DateTime.now;
+      // The parent's own run ends, and so does the one its "on hold" notice queued.
+      const { runs } = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      yield* a.sink.write({
+        commandId: CommandId.make("command:seed:laptop-parent-ended-unmatched"),
+        events: runs.map((run) => ({
+          id: EventId.make(`event:seed-run-ended-unmatched:${run.id}`),
+          type: "run.updated" as const,
+          threadId: parentThreadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "completed" as const, completedAt: now },
+        })),
+      });
+      yield* a.orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("command:settle:laptop-parent"),
+        threadId: parentThreadId,
+      });
+      const { settledAt } = (yield* a.orchestrator.getThreadProjection(parentThreadId)).thread;
+      expect(settledAt).not.toBeNull();
+
+      yield* Ref.set(thread.runless, false);
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      yield* a.remote.start();
+      expect(yield* taskResult(a, taskId)).toMatchObject({
+        status: "completed",
+        result: "Done while nobody was matched to it.",
+        remoteChild: { runId: boxRunId },
+        completionDelivery: { state: "disposed" },
+      });
+      const parent = yield* a.orchestrator.getThreadProjection(parentThreadId);
+      expect(parent.thread.settledAt).toEqual(settledAt);
+      expect(yield* SubscriptionRef.get(offers)).toEqual([]);
+      expect(yield* Ref.get(thread.launchCalls)).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a local task runs in this thread's project", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -3524,7 +3579,7 @@ it.effect.each(["original", "replacement"] as const)(
         expect(waits[0]).toMatchObject({
           threadId: delegated.remoteChild.threadId,
           runId: boxRunId,
-          timeoutMs: 50_000,
+          timeoutMs: 45_000,
         });
         if (link === "original") {
           yield* Deferred.await(thread.interruptedOnce).pipe(Effect.timeout(Duration.seconds(8)));

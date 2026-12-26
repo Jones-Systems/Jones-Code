@@ -581,9 +581,10 @@ export function ThreadChecklistPanelView(props: {
     if (!matchesFilter(newStatus, effectiveFilter)) {
       changeFilter("all");
     }
-    setNewText("");
-    setNewStatus("open");
-    setNewNote("");
+    // Keep what was typed for the next item while this one was being added.
+    setNewText((current) => (current === newText ? "" : current));
+    setNewStatus((current) => (current === newStatus ? "open" : current));
+    setNewNote((current) => (current === newNote ? "" : current));
     addInputRef.current?.focus();
   };
 

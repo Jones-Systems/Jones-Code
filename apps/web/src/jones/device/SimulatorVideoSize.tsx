@@ -5,8 +5,8 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
+import * as Option from "effect/Option";
 import { msg, T, useGT } from "gt-react";
-import { useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
@@ -44,21 +44,41 @@ async function requestVideoSize({ access, deviceId }: Target, init: RequestInit)
   return { status: response.status, size };
 }
 
-/** Read from the hub each time the control opens: the setting belongs to the simulator. */
+type Selection = { readonly size: VideoSizeState; readonly saving: boolean };
+
+/** Other viewers can change the size. Keep one read in flight while Tools is mounted. */
 const videoSizeAtom = Atom.family((target: Target) =>
-  Atom.writable<VideoSizeState, VideoSizeState>(
+  Atom.writable<Selection, Selection>(
     (get) => {
       const controller = new AbortController();
-      get.addFinalizer(() => controller.abort());
-      void requestVideoSize(target, { signal: controller.signal })
-        .then(({ status, size }) => size ?? (status === 404 ? "unsupported" : "unknown"))
-        .catch((): VideoSizeState => "unknown")
-        .then((size) => {
-          if (!controller.signal.aborted) get.setSelf(size);
-        });
-      return "loading";
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      get.addFinalizer(() => {
+        controller.abort();
+        clearTimeout(timer);
+      });
+      const initial: Selection = { size: "loading", saving: false };
+      const current = () => Option.getOrElse(get.self<Selection>(), () => initial);
+      const read = async () => {
+        const before = current();
+        if (!before.saving) {
+          const result = await requestVideoSize(target, {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+          }).catch(() => null);
+          if (controller.signal.aborted) return;
+          // A save may have started and finished since this read left.
+          if (current() === before) {
+            const size = result?.size ?? (result?.status === 404 ? "unsupported" : null);
+            if (size !== null && size !== before.size) get.setSelf({ size, saving: false });
+            else if (before.size === "loading") get.setSelf({ size: "unknown", saving: false });
+            if (size === "unsupported" || result?.status === 401 || result?.status === 403) return;
+          }
+        }
+        timer = setTimeout(() => void read(), 3000);
+      };
+      void read();
+      return initial;
     },
-    (context, size) => context.setSelf(size),
+    (context, selection) => context.setSelf(selection),
   ).pipe(Atom.withLabel(`simulator-video-size:${target.deviceId}`)),
 );
 
@@ -66,21 +86,20 @@ export function SimulatorVideoSize(props: Target & { readonly environmentId: Env
   const { access, deviceId, environmentId } = props;
   const gt = useGT();
   const atom = videoSizeAtom({ access, deviceId });
-  const size = useAtomValue(atom);
+  const { size, saving } = useAtomValue(atom);
   const setSize = useAtomSet(atom);
   const label = gt`Video size`;
-  const [saving, setSaving] = useState(false);
   if (size === "unsupported") return null;
 
   const save = async (next: VideoSize) => {
-    setSaving(true);
+    setSize({ size, saving: true });
     const result = await requestVideoSize(props, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ maxDimension: MAX_DIMENSION[next] }),
     }).catch(() => null);
-    setSaving(false);
-    if (result?.size) return setSize(result.size);
+    setSize({ size: result?.size ?? size, saving: false });
+    if (result?.size) return;
     if (result?.status === 401) refreshDeviceHubAccess(environmentId);
     toastManager.add({
       type: "error",

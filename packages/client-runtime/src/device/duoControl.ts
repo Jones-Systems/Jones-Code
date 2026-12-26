@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/global-timers -- The stream owns this browser control queue and its timeout.
+import { DUO_HINGE_ANGLE_TOLERANCE, duoPhysicalRotation } from "../jones/device/duoHingeState.ts";
 import type { DeviceScreenSize } from "./stream.ts";
 
 export type DuoPose = "closed" | "book" | "open" | "laptop" | "tent";
@@ -26,7 +27,7 @@ export type DuoControlState = {
  */
 export function duoScreenSettled(screen: Pick<DeviceScreenSize, "screenId" | "hingeAngle">) {
   const angle = screen.hingeAngle ?? (screen.screenId === 1 ? 0 : 180);
-  return (screen.screenId === 1) === (angle === 0);
+  return (screen.screenId === 1) === angle <= DUO_HINGE_ANGLE_TOLERANCE;
 }
 
 /**
@@ -34,14 +35,27 @@ export function duoScreenSettled(screen: Pick<DeviceScreenSize, "screenId" | "hi
  * orientation means a vertical phone.
  */
 export function duoFoldState(
-  screen: Pick<DeviceScreenSize, "orientation" | "screenId" | "hingeAngle" | "hingePose">,
+  screen: Pick<
+    DeviceScreenSize,
+    "orientation" | "screenId" | "hingeAngle" | "hingePose" | "physicalOrientation"
+  >,
 ) {
   const angle = screen.hingeAngle ?? (screen.screenId === 1 ? 0 : 180);
   const landscape = screen.orientation.startsWith("landscape");
+  const physical = duoPhysicalRotation(screen.physicalOrientation);
   return {
-    fold: angle === 0 ? "closed" : angle === 180 ? "open" : "half",
+    fold:
+      angle <= DUO_HINGE_ANGLE_TOLERANCE
+        ? "closed"
+        : angle >= 180 - DUO_HINGE_ANGLE_TOLERANCE
+          ? "open"
+          : "half",
     stand: screen.hingePose === "laptop" || screen.hingePose === "tent",
-    phoneVertical: screen.screenId === 1 ? !landscape : landscape,
+    phoneVertical: physical
+      ? !physical.startsWith("landscape")
+      : screen.screenId === 1
+        ? !landscape
+        : landscape,
     settled: duoScreenSettled(screen),
   } as const;
 }

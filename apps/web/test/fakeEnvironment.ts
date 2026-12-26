@@ -271,6 +271,8 @@ export interface FakeThread {
   readonly lastVisitedAt?: null;
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
+  /** Jones: archived on the server, which the shell and its detail show the same way. */
+  readonly archived?: true;
   readonly id: ThreadId;
   readonly title: string;
   /** Defaults to GPT-5.4 on Codex. */
@@ -449,7 +451,7 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       creationSource: shell.creationSource,
       createdAt: shell.createdAt,
       updatedAt: AT,
-      archivedAt: null,
+      archivedAt: thread.archived ? AT : null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
       lastVisitedAt: shell.lastVisitedAt ?? null,
@@ -505,7 +507,9 @@ const shellSnapshot = (): OrchestrationV2ShellStreamItem => ({
     schemaVersion: 1,
     snapshotSequence: sequence,
     projects,
-    threads: threads.filter((thread) => !thread.olderSettled && !thread.deleted).map(shellOf),
+    threads: threads
+      .filter((thread) => !thread.olderSettled && !thread.deleted && !thread.archived)
+      .map(shellOf),
     archivedThreads: [],
   },
 });
@@ -693,12 +697,17 @@ type SecondaryFixture = {
   readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly threads: readonly FakeThread[];
+  /** Its own agents; without them, those of the primary. */
+  readonly providers?: ReadonlyArray<unknown>;
+  /** Answers to RPCs that only this one gets. */
+  readonly client?: Readonly<Record<string, unknown>>;
 };
 let secondaryFixture: SecondaryFixture | undefined;
 
 function secondarySession(fixture: SecondaryFixture): EnvironmentConnectionLease["session"] {
   const config = {
     ...serverConfig(),
+    ...(fixture.providers ? { providers: makeServerConfig(fixture.providers).providers } : {}),
     environment: {
       ...serverConfig().environment,
       environmentId: fixture.environmentId,
@@ -712,6 +721,7 @@ function secondarySession(fixture: SecondaryFixture): EnvironmentConnectionLease
       subscribe([{ version: 1 as const, type: "snapshot" as const, config }]),
     client: {
       ...session.client,
+      ...fixture.client,
       [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
         subscribe<OrchestrationV2ShellStreamItem>([
           {

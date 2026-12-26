@@ -185,36 +185,95 @@ const load = (name) => { try { return JSON.parse(fs.readFileSync(at(name), "utf8
 const save = (name, value) => { fs.writeFileSync(at(name + process.pid), JSON.stringify(value)); fs.renameSync(at(name + process.pid), at(name)); };
 const log = (line) => fs.appendFileSync(at("events"), line + "\\n");
 `;
-/** The parts of build-gate's documented contract that Jones Code relies on, with a file for room. */
-const FAKE_GATE = `${SHARED}
-const [action, ...args] = process.argv.slice(2);
-const value = (flag) => args[args.indexOf(flag) + 1];
-const line = () => fs.readdirSync(at("tickets")).sort().map((file) => load("tickets/" + file)).filter(Boolean);
-if (action === "mode") console.log(has("off") ? "off" : "enforce");
-else if (action === "status") console.log(JSON.stringify({ running: load("running"), waiting: line() }));
-else {
-  const say = (text) => process.stderr.write("build-gate: " + text + "\\n");
-  if (has("unusable")) { say("not started: no role is configured"); process.exit(78); }
-  const label = value("--label"), udid = args.at(-1), began = Date.now();
-  const ticket = Date.now() + "-" + process.pid;
-  save("tickets/" + ticket, { ticket, label });
-  log("queued");
-  let running = false;
-  const leave = () => { fs.rmSync(at("tickets/" + ticket), { force: true }); if (running) fs.rmSync(at("running"), { force: true }); };
-  process.on("SIGTERM", () => { say(running ? "stopped" : "not started: stopped by a signal"); leave(); log(running ? "stopped" : "withdrawn"); process.exit(143); });
-  const poll = setInterval(() => {
-    if (Date.now() - began >= Number(value("--wait-timeout")) * 1000) {
-      say("not started: no room within a moment: demand is 210%, at or above 180%"); leave(); log("gave up"); process.exit(75);
-    }
-    if (line()[0]?.ticket !== ticket || has("running") || !has("room")) return;
-    clearInterval(poll);
-    running = true;
-    save("running", { ticket, label });
-    fs.rmSync(at("tickets/" + ticket));
-    require("node:child_process").spawn("xcrun", ["simctl", "bootstatus", udid, "-b"], { stdio: "inherit" })
-      .on("exit", () => setInterval(() => { if (has("settled")) { leave(); log("released"); process.exit(0); } }, 50));
-  }, 50);
-}
+/** A synthetic build-gate with the same ticket and queue lock used for admission. */
+const FAKE_GATE = String.raw`#!/usr/bin/python3
+import fcntl, json, os, signal, subprocess, sys, time
+from contextlib import contextmanager
+from pathlib import Path
+
+bin = Path(__file__).parent
+queue = Path(os.environ["HOME"]) / ".local/state/host-tooling/build-gate"
+tickets = queue / "tickets"
+running = queue / "running"
+action, *args = sys.argv[1:]
+
+@contextmanager
+def locked():
+    with (queue / "queue.lock").open("r+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+def log(event):
+    with (bin / "events").open("a") as out:
+        out.write(event + "\n")
+
+def waiting():
+    return [path for path in sorted(tickets.glob("*.json")) if json.loads(path.read_bytes())["state"] == "waiting"]
+
+if action == "mode":
+    print("off" if (bin / "off").exists() else "enforce")
+    sys.exit(0)
+if (bin / "unusable").exists():
+    print("build-gate: not started: no role is configured", file=sys.stderr)
+    sys.exit(78)
+
+ticket = tickets / (str(time.time_ns()) + ".json")
+label = args[args.index("--label") + 1]
+began = time.monotonic()
+deadline = began + float(args[args.index("--wait-timeout") + 1])
+admitted = False
+event = "stopped"
+
+def stop(*_):
+    raise SystemExit(143)
+
+signal.signal(signal.SIGTERM, stop)
+try:
+    with locked():
+        ticket.write_text(json.dumps({"label": label, "kind": "simulator", "state": "waiting"}))
+        ticket.chmod(0o600)
+        log("queued")
+    while True:
+        with locked():
+            record = json.loads(ticket.read_bytes())
+            if record["state"] == "cancelled":
+                event = "withdrawn"
+                print("build-gate: not started: cancelled", file=sys.stderr)
+                sys.exit(75)
+            if time.monotonic() >= deadline:
+                event = "gave up"
+                print("build-gate: not started: no room within a moment: demand is 210%, at or above 180%", file=sys.stderr)
+                sys.exit(75)
+            if (bin / "room").exists() and waiting()[0] == ticket and not running.exists():
+                record["state"] = "running"
+                ticket.write_text(json.dumps(record))
+                running.touch()
+                admitted = True
+                break
+        time.sleep(0.05)
+    if (bin / "hold-boot").exists():
+        log("admitted")
+        while not (bin / "resume-boot").exists():
+            time.sleep(0.05)
+    subprocess.run(["xcrun", "simctl", "bootstatus", args[-1], "-b"], check=True)
+    while not (bin / "settled").exists():
+        time.sleep(0.05)
+    event = "released"
+finally:
+    with locked():
+        ticket.unlink(missing_ok=True)
+        if admitted:
+            running.unlink()
+        log(event)
+`;
+// Run the real withdrawal code against the fixture's home instead of the test host's queue.
+const FIXTURE_PYTHON = `#!/usr/bin/python3
+import os, pwd, sys
+from types import SimpleNamespace
+pwd.getpwuid = lambda uid: SimpleNamespace(pw_dir=os.environ["HOME"])
+source, *args = sys.argv[sys.argv.index("-c") + 1:]
+sys.argv = ["-c", *args]
+exec(source)
 `;
 const FAKE_XCRUN = `${SHARED}
 const [, action, udid] = process.argv.slice(2);
@@ -233,13 +292,17 @@ const makeMac = Effect.fn("makeMac")(function* (options: { readonly gate?: boole
   );
   // Where the installer puts it. A server started from the Dock has no such PATH entry.
   const bin = NodePath.join(home, ".local", "bin");
-  NodeFS.mkdirSync(NodePath.join(bin, "tickets"), { recursive: true });
+  NodeFS.mkdirSync(bin, { recursive: true });
+  const queue = NodePath.join(home, ".local", "state", "host-tooling", "build-gate");
+  NodeFS.mkdirSync(NodePath.join(queue, "tickets"), { recursive: true, mode: 0o700 });
+  NodeFS.writeFileSync(NodePath.join(queue, "queue.lock"), "", { mode: 0o600 });
   const tools = NodePath.join(home, "tools");
   NodeFS.mkdirSync(tools);
   if (options.gate !== false)
     NodeFS.writeFileSync(NodePath.join(bin, "build-gate"), FAKE_GATE, { mode: 0o755 });
   NodeFS.writeFileSync(NodePath.join(bin, "xcrun"), FAKE_XCRUN, { mode: 0o755 });
   NodeFS.symlinkSync(NodePath.join(bin, "xcrun"), NodePath.join(tools, "xcrun"));
+  NodeFS.writeFileSync(NodePath.join(tools, "python3"), FIXTURE_PYTHON, { mode: 0o755 });
   const file = (name: string) => NodePath.join(bin, name);
   const mark = (name: string) => NodeFS.writeFileSync(file(name), "");
   const simulators = (state: string) =>
@@ -259,12 +322,13 @@ const makeMac = Effect.fn("makeMac")(function* (options: { readonly gate?: boole
     Effect.promise(() => expect.poll(events, { timeout: 15_000 }).toContain(event));
   return {
     home,
+    tickets: NodePath.join(queue, "tickets"),
     env: { HOME: home, PATH: `${tools}:/usr/bin:/bin` },
     mark,
     simulators,
     events,
     until,
-    inLine: () => NodeFS.readdirSync(file("tickets")).length,
+    inLine: () => NodeFS.readdirSync(NodePath.join(queue, "tickets")).length,
   };
 });
 type Mac = Effect.Success<ReturnType<typeof makeMac>>;
@@ -378,7 +442,22 @@ describe("starting an iOS simulator on a Mac with a build queue", () => {
     }).pipe(Effect.scoped, Effect.provide(live)),
   );
 
-  it.live("takes a boot out of the queue when its caller vanishes without a signal", () =>
+  it.live("withdraws a queued boot past an earlier malformed ticket", () =>
+    Effect.gen(function* () {
+      const mac = yield* makeMac();
+      const { operations } = yield* makeOperations(mac);
+      const malformed = NodePath.join(mac.tickets, "1.json");
+      NodeFS.writeFileSync(malformed, "{", { mode: 0o600 });
+      const opening = yield* operations.boot(phone).pipe(Effect.forkChild);
+      yield* mac.until("queued");
+      yield* Fiber.interrupt(opening);
+      yield* mac.until("withdrawn");
+      expect(NodeFS.readdirSync(mac.tickets)).toEqual(["1.json"]);
+      expect(NodeFS.readFileSync(malformed, "utf8")).toBe("{");
+    }).pipe(Effect.scoped, Effect.provide(live)),
+  );
+
+  it.live("withdraws only the disconnected caller's queued ticket", () =>
     Effect.gen(function* () {
       const mac = yield* makeMac();
       const args = ["-e", simulatorBootQueueScript, PHONE, "45", "105000"];
@@ -387,9 +466,44 @@ describe("starting an iOS simulator on a Mac with a build queue", () => {
         stdio: ["ignore", "pipe", "ignore"],
       });
       yield* mac.until("queued");
+      const { operations } = yield* makeOperations(mac);
+      const other = yield* operations.boot(phone).pipe(Effect.forkChild);
+      yield* Effect.promise(() => expect.poll(mac.inLine).toBe(2));
       child.stdout.destroy();
       yield* mac.until("withdrawn");
+      expect(mac.inLine()).toBe(1);
+      mac.mark("room");
+      mac.mark("settled");
+      expect(yield* Fiber.join(other)).toBe(PHONE);
+      yield* mac.until("released");
       expect(mac.inLine()).toBe(0);
+    }).pipe(Effect.scoped, Effect.provide(live)),
+  );
+
+  it.live("keeps the slot after disconnect between admission and the first boot observation", () =>
+    Effect.gen(function* () {
+      const mac = yield* makeMac();
+      mac.mark("hold-boot");
+      mac.mark("room");
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        ["-e", simulatorBootQueueScript, PHONE, "45", "105000"],
+        { env: mac.env, stdio: ["ignore", "pipe", "ignore"] },
+      );
+      const disconnected = new Promise((resolve) => child.once("exit", resolve));
+      try {
+        yield* mac.until("admitted");
+        child.stdout.destroy();
+        yield* Effect.promise(() => disconnected);
+        expect(mac.events()).toEqual(["queued", "admitted"]);
+        mac.mark("resume-boot");
+        mac.mark("settled");
+        yield* mac.until("released");
+        expect(mac.events()).toEqual(["queued", "admitted", "boot", "booted", "released"]);
+      } finally {
+        mac.mark("resume-boot");
+        mac.mark("settled");
+      }
     }).pipe(Effect.scoped, Effect.provide(live)),
   );
 

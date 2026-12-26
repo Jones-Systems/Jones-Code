@@ -1,63 +1,70 @@
 import type { assessRecording } from "./metaParser.ts";
 
-// Superwhisper creates the folder when recording starts and writes its first file about 15 s later.
-const EMPTY_FOLDER_MS = 30_000;
-// Time without a write that still counts as transcription; the longest one measured took 57 s.
-const TRANSCRIBING_MS = 120_000;
-// Nothing shows that Superwhisper keeps writing while it records, so a long recording can look
-// idle. This matches the longest capture an arm allows.
-const QUIET_RECORDING_MS = 600_000;
+// Superwhisper creates the folder when recording starts and writes its first files about 16 s later,
+// never later than 17.7 s in 22,064 recordings. An older empty folder is left behind, or paused.
+export const EMPTY_FOLDER_MS = 20_000;
+// While it records it writes at least every 18 s. After that only transcription is left; the longest
+// one measured took 57 s, for a recording of up to 10 minutes.
+const QUIET_MS = 120_000;
+const QUIET_SHARE = QUIET_MS / 600_000;
 const CLOCK_SKEW_MS = 300_000;
-// Jarvis imports nothing while an unfinished recording was written to this recently.
-const JARVIS_LIVE_MS = 240_000;
+// Jarvis's own limits, from `superwhisper_activity.py`.
+const JARVIS_NO_AUDIO_MS = 240_000;
+const JARVIS_PROCESSING_MS = 120_000;
+
+type Assessment = ReturnType<typeof assessRecording>;
 
 export interface RecordingActivity {
-  readonly phase: "empty" | "recording" | "transcribing" | "finished";
+  /** Recording and transcribing look the same: both have files and no finished transcript. */
+  readonly phase: "empty" | "unfinished" | "finished";
   readonly createdAtMs: number;
   readonly lastWriteAtMs: number;
-  /** An earlier or current capture owns this recording. */
-  readonly taken: boolean;
+  readonly audioMs: number | null;
 }
 
-export function recordingPhase(
-  result: ReturnType<typeof assessRecording>,
-): RecordingActivity["phase"] | null {
+export function recordingPhase(result: Assessment): RecordingActivity["phase"] | null {
   if (result.bothMissing) return "empty";
   if (result.hasInvalidRecordingFile || !result.hasRecordingFiles) return null;
-  if (result.kind !== "ready") return result.kind === "invalid" ? null : "recording";
-  if (result.completion !== null) return "finished";
-  return result.metadata.rawResult === null ? "recording" : "transcribing";
+  if (result.kind === "ready" && result.completion !== null) return "finished";
+  return result.kind === "invalid" ? null : "unfinished";
 }
 
-/** Whether Jarvis would still wait for this recording before importing another one. */
-export function delaysImport(
-  { phase, lastWriteAtMs }: Pick<RecordingActivity, "phase" | "lastWriteAtMs">,
-  nowMs: number,
-): boolean {
-  return phase !== "finished" && nowMs - lastWriteAtMs < JARVIS_LIVE_MS;
+/** How long an unfinished recording may go without a write before it counts as abandoned. */
+export function quietLimitMs(audioMs: number | null): number {
+  return Math.max(QUIET_MS, (audioMs ?? 0) * QUIET_SHARE);
+}
+
+/** Until when Jarvis holds back every import because of this recording, or 0 once it is done. */
+export function delaysImportUntilMs(result: Assessment, folderMtimeMs: number): number {
+  if (result.wavStats === null) return folderMtimeMs + JARVIS_NO_AUDIO_MS;
+  if (result.kind === "ready") {
+    const { formatted, llmResult, result: text, rawResult } = result.metadata;
+    if (formatted ? llmResult : (llmResult ?? text ?? rawResult)) return 0;
+  }
+  return result.wavStats.mtimeMs + JARVIS_PROCESSING_MS;
 }
 
 /**
- * Whether a recording is running or being transcribed that a new arm could still capture.
- * An abandoned recording looks the same as a quiet one until its window passes or a newer
- * recording writes a file.
+ * The recording that a new capture is meant for: the newest one, while it is running or being
+ * transcribed. Superwhisper records one at a time, so an older one no longer counts. It can leave an
+ * empty folder behind, so an empty one only counts at first.
  */
-export function hasCapturableRecording(
-  folders: ReadonlyArray<RecordingActivity>,
+export function newestRecording<Folder extends RecordingActivity>(
+  folders: ReadonlyArray<Folder>,
   nowMs: number,
-): boolean {
-  const newestWithFiles = Math.max(
-    ...folders.filter(({ phase }) => phase !== "empty").map(({ createdAtMs }) => createdAtMs),
-  );
-  return folders.some(({ phase, createdAtMs, lastWriteAtMs, taken }) => {
-    if (taken || phase === "finished") return false;
-    const window =
-      phase === "empty"
-        ? EMPTY_FOLDER_MS
-        : phase === "recording" && createdAtMs >= newestWithFiles
-          ? QUIET_RECORDING_MS
-          : TRANSCRIBING_MS;
-    const age = nowMs - lastWriteAtMs;
-    return age >= -CLOCK_SKEW_MS && age <= window;
-  });
+): Folder | null {
+  let newest: Folder | null = null;
+  for (const folder of folders) {
+    const isStray = folder.phase === "empty" && !isActive(folder, nowMs);
+    if (!isStray && folder.createdAtMs > (newest?.createdAtMs ?? -Infinity)) newest = folder;
+  }
+  return newest;
+}
+
+/** Whether it was written recently enough to still be running or being transcribed. */
+export function isActive(folder: RecordingActivity, nowMs: number): boolean {
+  const { phase, lastWriteAtMs, audioMs } = folder;
+  const ageMs = nowMs - lastWriteAtMs;
+  const limitMs = phase === "empty" ? EMPTY_FOLDER_MS : quietLimitMs(audioMs);
+  return phase !== "finished" && ageMs >= -CLOCK_SKEW_MS && ageMs <= limitMs;
 }

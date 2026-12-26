@@ -1,10 +1,11 @@
 import {
   availableHubPlatform,
   checkXcodeSetup,
+  isTransientXcodeSetupFailure,
   unavailablePlatformReason,
 } from "../jones/device/xcodeReadiness.ts";
 import { ensureDeviceDirectory } from "./DeviceDirectory.ts";
-import { serveSimIsolation } from "../jones/device/serveSimIsolation.ts";
+import { serveSimIsolation, simulatorSessionArgs } from "../jones/device/serveSimIsolation.ts";
 import { pruneLocalDeviceTools } from "./deviceToolMaintenance.ts";
 import {
   deviceToolInstallMessage,
@@ -487,6 +488,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
           ChildProcess.make(
             nodePath,
             [
+              ...(hostPlatform === "darwin" ? simulatorSessionArgs : []),
               ...deviceHubNodeArgs(hubTool.entryPath, hostPlatform),
               "--port",
               String(port),
@@ -815,10 +817,19 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
         Effect.provideService(Path.Path, path),
         Effect.provideService(HostProcess.Platform, hostPlatform),
       ));
-    const platforms = yield* Effect.all([
+    const [ios, android] = yield* Effect.all([
       platformAvailability("ios"),
       platformAvailability("android"),
     ]);
+    const alive =
+      running !== null &&
+      (yield* running.hub.child.isRunning.pipe(Effect.orElseSucceed(() => false)));
+    // A live iOS hub already passed setup. A transient check cannot justify stopping its streams.
+    const keepIos =
+      alive &&
+      running?.hub.platform !== "android" &&
+      isTransientXcodeSetupFailure(ios.reason ?? null);
+    const platforms = [keepIos ? { platform: ios.platform, available: true } : ios, android];
     if (!platforms.some(({ available }) => available)) {
       if (running) yield* stopHub(running.hub);
       return yield* new DeviceHost.DeviceHostError({
@@ -831,7 +842,6 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     let env: NodeJS.ProcessEnv | undefined;
     // Keep the record until replacement so close can release the surviving agent daemon.
     if (running) {
-      const alive = yield* running.hub.child.isRunning.pipe(Effect.orElseSucceed(() => false));
       if (alive && running.hub.platform === platform) {
         const stamp = yield* emulatorStamp;
         if (stamp === running.hub.emulatorStamp) return running;

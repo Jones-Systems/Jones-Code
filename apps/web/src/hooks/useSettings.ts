@@ -50,7 +50,7 @@ import { primaryServerSettingsAtom, serverEnvironment } from "~/state/server";
 import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useTheme } from "./useTheme";
-import { type M, useMessages, msg } from "gt-react";
+import { getMessages, type M, useMessages, msg } from "gt-react";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 
@@ -231,6 +231,17 @@ export function persistClientSettingsPatch(
     console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} persist failed`, {
       operation: "persist",
       ...safeErrorLogAttributes(error),
+    });
+    // The control already shows the new value, so without a word it looks saved.
+    return getMessages().then((m) => {
+      toastManager.add({
+        id: "client-settings-not-saved",
+        type: "error",
+        title: m(msg("Setting not saved")),
+        description: m(
+          msg("This device could not store the change, so it will not last past a restart."),
+        ),
+      });
     });
   });
 }

@@ -6,14 +6,20 @@ import * as TanStackSourceIssueTracker from "./TanStackSourceIssueTracker.ts";
 
 const target = { cwd: "/repo", host: "source.tanstack.com", scope: "TanStack/ai" };
 
-function withApi(routes: Readonly<Record<string, unknown>>) {
+function withApi(
+  routes: Readonly<Record<string, unknown>>,
+  answerWrite: (
+    path: string,
+  ) => ReturnType<TanStackSourceApi.TanStackSourceApi["Service"]["request"]> = () =>
+    Effect.succeed("{}"),
+) {
   const paths: Array<string> = [];
   const writes: Array<readonly [string, string, unknown]> = [];
   const request = (input: TanStackSourceApi.TanStackSourceApiRequest) => {
     paths.push(input.path);
     if (input.method !== undefined && input.method !== "GET") {
       writes.push([input.method, input.path, input.body]);
-      return Effect.succeed("{}");
+      return answerWrite(input.path);
     }
     const body = routes[input.path];
     return body === undefined
@@ -160,6 +166,41 @@ describe("TanStackSourceIssueTracker", () => {
       ]);
     });
   });
+
+  it.effect.each(["labels", "assignees"] as const)(
+    "says that the issue was created when its %s were refused",
+    (part) => {
+      const { tracker } = withApi({}, (path) =>
+        path.endsWith(`/${part}`)
+          ? Effect.fail(
+              new TanStackSourceApi.TanStackSourceApiError({
+                operation: "create",
+                host: target.host,
+                status: 401,
+                reason: "unauthenticated",
+                detail: "TanStack Source refused the token.",
+              }),
+            )
+          : Effect.succeed('{"number":12}'),
+      );
+      return Effect.gen(function* () {
+        const issues = yield* tracker;
+        const error = yield* issues.create!({
+          ...target,
+          title: "Broken link",
+          body: "",
+          labels: ["bug"],
+          assignees: ["bob"],
+        }).pipe(Effect.flip);
+        // Any other reason would replace the detail by a general sign-in notice.
+        assert.strictEqual(error.reason, "failed");
+        assert.strictEqual(
+          error.detail,
+          "Issue #12 was created, but not all of its labels and assignees were saved. Add them at https://source.tanstack.com/@TanStack/ai/issues/12 instead of creating it again. TanStack Source refused the token.",
+        );
+      });
+    },
+  );
 
   it.effect("sends nothing for a key that is not an issue number", () => {
     const { tracker, paths } = withApi({ "/user": { username: "alice" } });

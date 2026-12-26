@@ -49,7 +49,7 @@ t3 usage cost --since 2026-09-01 --until 2026-09-26
 **Usage → Limits** pools subscription quotas per provider across connected environments and hubs (deduplicating the same account signed in on multiple machines).
 
 - **In chat**: Run `/usage-limits` in the composer to view the current model's snapshot without running the agent, or enable **Settings → Appearance → Thread details → Usage limits** (web/desktop). Drag the grip at an item's left edge to move it on the thread details card.
-- **Reset credits**: Click an account segment/row to inspect plan details and redeem banked Codex/Claude reset credits via **Use reset** (Claude resets unavailable on macOS Keychain logins).
+- **Reset credits**: Click an account segment/row to inspect plan details and redeem banked Codex/Claude reset credits via **Use reset** (Claude resets unavailable on macOS Keychain logins). A reset is only used while your account and earlier resets are still what you were shown. Otherwise nothing is used, and you are asked to look at your limits again. An older app or agent session can't say what it showed you, so update it first. If Claude or Codex doesn't confirm a reset, it is listed as **not confirmed**: use it again to ask about that same one, or, once your limits show that it wasn't used, pick a reset with **I checked, start a new one**. Until then, no other kind of reset is used either. Only the environment you used knows about it, so the limits page and `/usage-limits` keep sending you there. While that environment is offline, another one signed in to the same account could use a second reset, so check your limits first. An environment that can't read its record of earlier resets shows **Resets are on hold** until it can. After a reset goes through, another of the same kind has to wait 10 minutes, and the next press after that only repeats that the last one went through.
 - **Provider notes**:
   - **OpenCode**: OpenCode 2 servers with usage reporting show Go allowances and Console budgets for the connected workspace. Local servers can also report Go usage from a Go API key (`OPENCODE_API_KEY`).
   - **Grok Build**: Reports monthly Auto + API quotas via `CURSOR_AUTH_TOKEN` or default-endpoint sign-in/`CURSOR_API_KEY`.
@@ -72,13 +72,13 @@ The thread shows the provider instance selected for its first run. Follow-up mes
 
 Claude Auto requires Fast Mode to be off because Fast Mode spends usage credits even when you have subscription allowance left. To use Fast Mode, select a specific Claude account.
 
-Claude Auto checks that paid extra usage is off. A signed-in account can still fail this check. If a managed launcher explicitly reports that usage is unavailable, Auto requires a current [owner attestation](./providers-claude.md#check-extra-usage-for-automatic-routing) for that subscription. An account reporting paid extra usage is always excluded.
+Claude Auto skips an account while Claude reports [paid extra usage](./providers-claude.md#check-extra-usage-for-automatic-routing) on. If Auto cannot read the setting, retry or select a specific Claude account.
 
 If Claude reports an exhausted window during a turn, **Limits** can show it even when the full usage snapshot is unavailable. Auto remembers the rejection across restarts. Session and general weekly limits apply to all aliases of the account. A model-specific limit applies only to that model family.
 
 ## Connect a CLIProxyAPI hub
 
-Open **Settings → Providers → Usage providers → Add hub**, choose the environment, and enter the hub URL and management key. Pools Codex, Claude, and Grok accounts under **Usage → Limits** (including Codex **Use reset**). Configure the provider's endpoint to the same URL if you want threads to display that hub's limits.
+Open **Settings → Providers → Usage providers → Add hub**, choose the environment, and enter the hub URL and management key. Pools Codex, Claude, and Grok accounts under **Usage → Limits** (including Codex **Use reset**, where a reset that is not confirmed works as described above; it needs a hub that lists each account's email and workspace). Configure the provider's endpoint to the same URL if you want threads to display that hub's limits.
 
 ## Connect an HTTP quota source
 

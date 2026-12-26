@@ -40,6 +40,33 @@ export const presenceCases = {
         "unobservable",
       );
     }),
+  "missing parent directories still require Git registration and repository checks": () =>
+    fixture(async (f) => {
+      const group = NodePath.join(f.base, "group");
+      const parked = NodePath.join(f.base, "parked");
+      const nested = NodePath.join(group, "tasks", "checkout");
+      await NodeFSP.mkdir(NodePath.dirname(nested), { recursive: true });
+      await command(f.repo, ["worktree", "move", f.worktree, nested]);
+      const prior = await dutyIdentity(nested);
+      NodeAssert.equal(prior.status, "bound");
+      await NodeFSP.rename(group, parked);
+      NodeAssert.equal((await observeTarget(nested, f.repo, prior)).status, "absent_registered");
+      for (const invalid of [nested + "/", nested + "\0"]) {
+        NodeAssert.deepEqual(await observeTarget(invalid, f.repo, prior), {
+          status: "unobservable",
+          reason: "target_path_invalid",
+        });
+      }
+
+      await NodeFSP.rename(parked, group);
+      await command(f.repo, ["worktree", "move", nested, f.worktree]);
+      await NodeFSP.rename(group, parked);
+      NodeAssert.equal((await observeTarget(nested, f.repo, prior)).status, "absent_unregistered");
+      NodeAssert.equal((await observeTarget(nested, group, prior)).status, "unobservable");
+
+      await NodeFSP.symlink(parked, group);
+      NodeAssert.equal((await observeTarget(nested, f.repo, prior)).status, "unobservable");
+    }),
   "symlink, file, replaced inode and non-directory parent are distinct from absence": () =>
     fixture(async (f) => {
       const prior = await dutyIdentity(f.worktree);

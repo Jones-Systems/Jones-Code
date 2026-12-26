@@ -2,7 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-runtime/jones/live-subscription";
 import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   DISPATCHER_SLOT_VERSION,
   DISPATCHER_FAILOVER_SYNC_VERSION,
@@ -82,6 +82,19 @@ export const observedDispatcherSlotAtom = Atom.family((environmentId: Environmen
   ),
 );
 
+/**
+ * Primitive bound Dispatcher thread ID for an environment. Isolates Home thread-list
+ * filtering from `ready <-> routing` status flips that keep the same binding.
+ */
+export const boundDispatcherThreadIdAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get): ThreadId | undefined =>
+      get(dispatcherSlotObservationAtom(environmentId))?.slot?.binding?.threadId,
+  ).pipe(Atom.setIdleTTL(0)),
+);
+
+const EMPTY_BOUND_DISPATCHER_KEYS: ReadonlySet<string> = new Set();
+
 export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
   return appAtomRegistry.get(observedDispatcherSlotAtom(environmentId));
 }
@@ -117,10 +130,10 @@ export function useBoundDispatcherThreadKeys(
   >,
 ): ReadonlySet<string> {
   const readable = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
-  const keysAtom = useMemo(
+  const keysSignatureAtom = useMemo(
     () =>
-      Atom.make((get) => {
-        if (!get(dispatcherSlotsEnabledAtom)) return new Set<string>() as ReadonlySet<string>;
+      Atom.make((get): string => {
+        if (!get(dispatcherSlotsEnabledAtom)) return "";
         const configs = get(environmentServerConfigsAtom);
         const keys = new Set<string>();
         for (const { environmentId, connectionState, isEnabled } of environments) {
@@ -130,17 +143,25 @@ export function useBoundDispatcherThreadKeys(
           if (config?.environment.capabilities.dispatcherSlotVersion !== DISPATCHER_SLOT_VERSION) {
             continue;
           }
-          const threadId = get(dispatcherSlotObservationAtom(environmentId))?.slot?.binding
-            ?.threadId;
+          const threadId = get(boundDispatcherThreadIdAtom(environmentId));
           if (threadId !== undefined) {
             keys.add(scopedThreadKey(environmentId, threadId));
           }
         }
-        return keys as ReadonlySet<string>;
+        if (keys.size === 0) return "";
+        const ordered = keys.size > 1 ? [...keys].sort() : [...keys];
+        return JSON.stringify(ordered);
       }),
     [environments, readable],
   );
-  return useAtomValue(keysAtom);
+  const signature = useAtomValue(keysSignatureAtom);
+  return useMemo(
+    () =>
+      signature === ""
+        ? EMPTY_BOUND_DISPATCHER_KEYS
+        : new Set<string>(JSON.parse(signature) as string[]),
+    [signature],
+  );
 }
 
 export function useDispatcherSlots(

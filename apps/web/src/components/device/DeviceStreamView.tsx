@@ -1,11 +1,11 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DevicePlatform } from "@t3tools/contracts/device";
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { T, useGT, useMessages } from "gt-react";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
@@ -119,55 +119,65 @@ export function DeviceStreamView(props: {
   const onInputCancel = (cancel: (() => void) | null) => {
     cancelPhoneInputRef.current = cancel;
   };
-  const pointerActive = useRef(false);
+  const activePointer = useRef<{
+    pointerId: number;
+    pointerType: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const registry = useContext(RegistryContext);
+  const resolve = useStableCallback(useMessages());
+  const ownViewId = useId();
+  const viewId = props.viewId ?? ownViewId;
+  const serveSimOnly = props.serveSimOnly === true;
   const {
     route,
     proxy: proxyAccess,
     retryAccess,
-    lifecycle,
+    sessionAtom,
   } = useDeviceStreamRoute({
     environmentId: props.environmentId,
     hostId: props.hostId,
     deviceId: props.deviceId,
     platform: props.platform,
     visible: props.visible,
+    viewId,
+    serveSimOnly,
     retire: () => {
-      pointerActive.current = false;
+      activePointer.current = null;
       cancelPhoneInput();
+    },
+    createSession: (access, lifecycle) => {
+      const atom = deviceStreamSessionAtom({
+        resolve,
+        environmentId: props.environmentId,
+        hostId: props.hostId,
+        platform: props.platform,
+        deviceId: props.deviceId,
+        access,
+        serveSimOnly,
+        viewId,
+        lifecycle,
+      });
+      return { atom, mount: () => registry.mount(atom) };
     },
   });
   const access = route?.access ?? null;
-  const resolve = useStableCallback(useMessages());
-  const ownViewId = useId();
-  const viewId = props.viewId ?? ownViewId;
-  const session = useAtomValue(
-    access && props.visible
-      ? deviceStreamSessionAtom({
-          resolve,
-          environmentId: props.environmentId,
-          hostId: props.hostId,
-          platform: props.platform,
-          deviceId: props.deviceId,
-          access,
-          serveSimOnly: props.serveSimOnly === true,
-          viewId,
-          ...(lifecycle ? { lifecycle } : {}),
-        })
-      : NO_SESSION_ATOM,
-  );
+  const session = useAtomValue(sessionAtom ?? NO_SESSION_ATOM);
   const client = session?.stream ?? null;
   const canvas = session?.canvas ?? null;
-  const { status, detail, hasFrame, screen, mjpegUrl, mjpegGeneration, duoControl } =
+  const { status, detail, hasFrame, screen, mjpegUrl, duoControl } =
     session?.state ?? IDLE_DEVICE_STREAM_STATE;
   const inputState = session?.state.input ?? IDLE_DEVICE_STREAM_STATE.input;
   const phoneUnavailable = session?.state.phoneUnavailable ?? false;
   const foldAngle = useAtomValue(
     androidFoldViewAtom(deviceScreenKey(props.environmentId, props.hostId, props.deviceId)),
   ).angle;
-  const attachMjpegImage = (image: HTMLImageElement | null) => {
-    if (!client || !image) return;
-    client.setMjpegImage(image);
-    return () => client.setMjpegImage(null);
+  const mountMjpegImage = (node: HTMLDivElement | null) => {
+    const image = session?.image;
+    if (!node || !image) return;
+    node.append(image);
+    return () => image.remove();
   };
   const mountCanvas = (node: HTMLDivElement | null) => {
     if (!node || !canvas) return;
@@ -237,12 +247,6 @@ export function DeviceStreamView(props: {
   );
   const axElements = AsyncResult.getOrElse(axResult, () => NO_AX_ELEMENTS);
 
-  const activePointer = useRef<{
-    pointerId: number;
-    pointerType: string;
-    x: number;
-    y: number;
-  } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pointer ownership when its device input connection disconnects or is replaced
   useEffect(() => {
     if (!client || !inputState.connected) return;
@@ -441,14 +445,7 @@ export function DeviceStreamView(props: {
             style={mediaStyle}
           />
           {props.visible && access && mjpegUrl ? (
-            <img
-              key={mjpegGeneration}
-              ref={attachMjpegImage}
-              alt=""
-              draggable={false}
-              className="absolute top-0 left-0 object-contain"
-              style={mediaStyle}
-            />
+            <div ref={mountMjpegImage} className="absolute top-0 left-0" style={mediaStyle} />
           ) : null}
           {axElements.length > 0 ? (
             <div className="pointer-events-none absolute inset-0" aria-hidden>

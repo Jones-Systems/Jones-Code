@@ -24,6 +24,7 @@ const SLOT_POOL_MAX_TARGET = 64;
 const SLOT_POOL_MAX_CEILING = 96;
 export const SLOT_POOL_RECENT_EVENTS_LIMIT = 25;
 
+/** Above the target, so that a stand-in can start for a leaf nobody can confirm. */
 export const defaultSlotPoolCeiling = (targetN: number): number => targetN + Math.ceil(targetN / 4);
 
 export const defaultSlotPoolMaxUnknown = (targetN: number, ceilingC: number): number =>
@@ -106,11 +107,12 @@ export type SlotPoolTemplate = typeof SlotPoolTemplate.Type;
 export const OrchestratorMcpPoolCreateInput = Schema.Struct({
   poolId: Schema.optional(SlotPoolId),
   targetN: SlotPoolBoundedTargetN.annotate({
-    description: `Desired active leaf concurrency (1-${SLOT_POOL_MAX_TARGET}, e.g. 6-12).`,
+    description: `Leaves to keep active (1-${SLOT_POOL_MAX_TARGET}, e.g. 6-12). UNKNOWN and QUARANTINED leaves don't count as active, though they may still run; see ceilingC.`,
   }),
   ceilingC: Schema.optional(
     SlotPoolBoundedCeilingC.annotate({
-      description: "Hard cap on live + unknown leaves (default targetN + ceil(targetN / 4)).",
+      description:
+        "Most leaves that may run at once, counting UNKNOWN and QUARANTINED ones. The default, targetN + ceil(targetN / 4), is above targetN, so a stand-in can start for a leaf that can't be confirmed, and both may run. Set it to targetN to never start more than targetN.",
     }),
   ),
   maxUnknown: Schema.optional(
@@ -137,12 +139,13 @@ export const OrchestratorMcpPoolSetTargetInput = Schema.Struct({
   poolId: SlotPoolId,
   targetN: Schema.optional(
     SlotPoolBoundedTargetN.annotate({
-      description: `New desired active leaf concurrency (1-${SLOT_POOL_MAX_TARGET}).`,
+      description: `New number of leaves to keep active (1-${SLOT_POOL_MAX_TARGET}). Above the current ceilingC, it also raises ceilingC to its default for the new target.`,
     }),
   ),
   ceilingC: Schema.optional(
     SlotPoolBoundedCeilingC.annotate({
-      description: "Optional new hard ceiling (>= targetN).",
+      description:
+        "Optional new ceilingC (>= targetN): the most leaves that may run at once, counting UNKNOWN and QUARANTINED ones. Lowering it stops no leaf.",
     }),
   ),
   maxUnknown: Schema.optional(
@@ -162,7 +165,19 @@ export const OrchestratorMcpPoolSetTargetInput = Schema.Struct({
   ),
   releaseQuarantined: Schema.optional(
     Schema.Boolean.annotate({
-      description: "When resuming, return QUARANTINED slots to EMPTY with a fresh generation.",
+      description:
+        "Free one QUARANTINED slot, whose leaf nobody could confirm. First check that the leaf has stopped, then pass its slotIndex and generation. On its own, this also works while the pool drains.",
+    }),
+  ),
+  slotIndex: Schema.optional(
+    NonNegativeInt.annotate({
+      description: "With releaseQuarantined: the slot to free.",
+    }),
+  ),
+  generation: Schema.optional(
+    PositiveInt.annotate({
+      description:
+        "With releaseQuarantined: the generation of the leaf you checked, from its message or pool_status. Nothing is freed if the slot holds a later one.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),

@@ -1,11 +1,15 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { StorageCleanupReport, TimestampFormat } from "@t3tools/contracts/settings";
-import { T } from "gt-react";
+import { Link } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { useId, useState } from "react";
 import { SettingsRow } from "../../components/settings/settingsLayout";
 import { Button, InlineButton } from "../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { formatBytes } from "../../lib/formatBytes";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { PreserveReceipt, ProposalRecoverability, ReasonLabels } from "./PreserveDetails";
 import { recoverabilityAllowsRetire } from "./retirementCopy";
 import { cleanupReportSummary, cleanupTimestamp } from "./runStatus";
@@ -42,7 +46,11 @@ type CleanupEntry = StorageCleanupReport["entries"][number];
 /** The Retire confirmation lists every covered path, so one retirement covers a bounded number. */
 const MAX_RETIRE_COVERED_PATHS = 200;
 
+/** The threads the server kept this checkout for; empty when none did. */
+const keptFor = (entry: CleanupEntry) => entry.retirement?.keptFor ?? [];
+
 function retireEligibleExceptPathCount(entry: CleanupEntry) {
+  if (keptFor(entry).length > 0) return false;
   if (!entry.threadId || !entry.path || !entry.retirement?.fingerprint) return false;
   if (entry.retirement.state === "retired") return false;
   // The server's recoverability verdict decides when it sent one: a preservable hold is actionable
@@ -73,7 +81,7 @@ function canRetire(entry: CleanupEntry) {
 
 /** Why an entry has no Retire button, when the cause is something the owner can change. */
 function retireHoldNote(entry: CleanupEntry, retireOffered: boolean) {
-  if (entry.retirement?.state === "retired") return null;
+  if (entry.retirement?.state === "retired" || keptFor(entry).length > 0) return null;
   // Disposal refuses untracked files unless "Edited tracked files" is the keep mode, so Retire cannot succeed.
   // A preserve plan replaces that setting: the untracked files are saved to a branch instead.
   if (entry.retirement?.reasonCodes.includes("untracked") && !entry.retirement.recoverability)
@@ -95,6 +103,7 @@ function categoryFor(entry: CleanupEntry, actionable: boolean) {
   if (
     entry.outcome === "failed" ||
     (entry.retirement &&
+      keptFor(entry).length === 0 &&
       ["held", "partial", "unknown", "not_retired"].includes(entry.retirement.state))
   )
     return "Needs attention";
@@ -272,16 +281,19 @@ function lineageIdentity(lineage: Readonly<Record<string, string>>) {
 
 function CleanupReportRows({
   entries,
+  environmentId,
   environmentLabel,
   onRetire,
   retirementPending,
 }: {
   report: StorageCleanupReport;
   entries: StorageCleanupReport["entries"];
+  environmentId: string;
   environmentLabel: string;
   onRetire?: (entry: StorageCleanupReport["entries"][number]) => void;
   retirementPending?: boolean;
 }) {
+  const gt = useGT();
   return (
     <>
       {entries.map((entry, index) => {
@@ -307,6 +319,7 @@ function CleanupReportRows({
                 {entry.retirement && <ReasonLabels codes={entry.retirement.reasonCodes} />}
                 {entry.retirement &&
                   entry.retirement.state !== "retired" &&
+                  keptFor(entry).length === 0 &&
                   !entry.retirement.preserve && (
                     <ProposalRecoverability retirement={entry.retirement} />
                   )}
@@ -328,10 +341,26 @@ function CleanupReportRows({
                       <code className="text-foreground/80">{entry.path}</code>
                     </>
                   )}
-                  {entry.threadTitle && (
+                  {(entry.threadTitle || keptFor(entry).length > 0) && (
                     <>
                       <span>Thread</span>
-                      <span>{entry.threadTitle}</span>
+                      <span>
+                        {keptFor(entry).length === 0 && entry.threadTitle}
+                        {keptFor(entry).map((thread) => (
+                          <span key={thread.threadId} className="block">
+                            <Link
+                              to="/$environmentId/$threadId"
+                              params={buildThreadRouteParams(
+                                scopeThreadRef(EnvironmentId.make(environmentId), thread.threadId),
+                              )}
+                              className="underline underline-offset-2 hover:text-foreground"
+                            >
+                              {thread.title?.trim() || gt`Open thread`}
+                            </Link>
+                            {keptFor(entry).length > 1 && <span> · {thread.reason}</span>}
+                          </span>
+                        ))}
+                      </span>
                     </>
                   )}
                 </span>
