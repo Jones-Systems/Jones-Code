@@ -51,7 +51,8 @@ function recordInitialActiveSeen(
   const activeEntry = nextSnapshot?.variations.find((entry) => entry.id === activeId);
   if (activeEntry) {
     recordedActiveIdRef.current = activeId;
-    markUiVariationSeen(activeEntry.id, activeEntry.updatedAt);
+    const loaded = nextSnapshot?.activeVariationUpdatedAt;
+    if (loaded !== null) markUiVariationSeen(activeEntry.id, loaded ?? activeEntry.updatedAt);
   }
 }
 
@@ -119,13 +120,13 @@ export function useUiVariations(): UseUiVariationsResult {
     setSelectingId(variationId ?? "default");
     setError(null);
     try {
+      await selectUiVariation(variationId);
       if (variationId !== null) {
         const entry = snapshot?.variations.find((item) => item.id === variationId);
         if (entry) {
           markUiVariationSeen(entry.id, entry.updatedAt);
         }
       }
-      await selectUiVariation(variationId);
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : gt`Could not switch UI variation.`);
