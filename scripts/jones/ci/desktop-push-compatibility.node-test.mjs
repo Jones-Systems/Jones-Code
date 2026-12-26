@@ -8,6 +8,7 @@ import * as NodeTest from "node:test";
 import * as NodeURL from "node:url";
 import * as NodeVM from "node:vm";
 import * as NodeZlib from "node:zlib";
+import { PROFILES } from "../ci-native-gate/native-gate.mjs";
 import {
   nightlyDecision,
   scheduledPickerDecision,
@@ -34,6 +35,23 @@ const context = (event_name, ref = "refs/heads/main", pr) => ({
   event_name,
   ref,
   event: { pull_request: pr ?? { head: { repo: {} } } },
+});
+
+NodeTest.test("the DMG installs the frozen workspace closure used by its PR gate", () => {
+  const sharedRequire = NodeModule.createRequire(
+    new URL("../../../packages/shared/package.json", import.meta.url),
+  );
+  const { parse } = sharedRequire("yaml");
+  const { steps } = parse(workflow).jobs.build;
+  const setup = steps.find((step) => step.uses?.startsWith("voidzero-dev/setup-vp@"));
+  NodeAssert.equal(setup.with.cache, false);
+  const filters = PROFILES["desktop-artifact"].lockfileImporters.map((dir) => {
+    const { name } = sharedRequire(`../../${dir}/package.json`);
+    return `--filter=${name}...`;
+  });
+  const install = setup.with["run-install"];
+  NodeAssert.equal(typeof install, "string", "setup-vp must receive a filtered install");
+  NodeAssert.deepEqual(parse(install).args.toSorted(), ["--frozen-lockfile", ...filters].sort());
 });
 
 NodeTest.test("every canonical main push publishes a genuine compatibility artifact", () => {

@@ -107,7 +107,15 @@ jobs:
         with:
           node-version-file: package.json
           cache: false
-          run-install: true
+          # Match the desktop-artifact gate's lockfile roots and follow their workspace links.
+          run-install: |
+            args:
+              - --frozen-lockfile
+              - --filter=@t3tools/monorepo...
+              - --filter=@t3tools/desktop...
+              - --filter=t3...
+              - --filter=@t3tools/web...
+              - --filter=@t3tools/scripts...
 
       - name: Ensure Electron runtime is installed
         run: vp run --filter @t3tools/desktop ensure:electron
