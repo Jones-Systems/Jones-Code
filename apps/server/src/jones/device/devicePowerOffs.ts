@@ -38,7 +38,7 @@ export const makeDevicePowerOffs = () => {
     );
   };
 
-  /** Start before listing devices. The check is true once a power-off overlaps the watch. */
+  /** Start before listing devices, so power-offs the listing could have missed are seen. */
   const watch = (hostId: DeviceHostId) =>
     Effect.acquireRelease(
       Effect.sync(() => {
@@ -47,7 +47,17 @@ export const makeDevicePowerOffs = () => {
         return seen;
       }),
       (seen) => Effect.sync(() => void watches.delete(seen)),
-    ).pipe(Effect.map((seen) => (deviceId: string) => seen.has(deviceKey(hostId, deviceId))));
+    ).pipe(
+      Effect.map((seen) => ({
+        /** True once a power-off of the device has overlapped the watch. */
+        interrupted: (deviceId: string) => seen.has(deviceKey(hostId, deviceId)),
+        /**
+         * The open booted its device into this id. An emulator can take the serial of one that was
+         * just powered off, so only power-offs that start from here on concern it.
+         */
+        booted: (deviceId: string) => void seen.delete(deviceKey(hostId, deviceId)),
+      })),
+    );
 
   return { track, watch };
 };

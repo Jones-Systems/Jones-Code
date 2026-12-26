@@ -442,22 +442,28 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     sessions: ReadonlyArray<DeviceSession>,
     shutdown: Effect.Effect<void, DeviceError>,
   ) {
-    const released: string[] = [];
-    for (const session of sessions) {
-      const name = yield* agentDeviceSession(
-        session.threadId,
-        session.hostId,
-        session.deviceId,
-      ).pipe(Effect.provideService(Digest.Digest, digest));
-      const launcher = boundLaunchers.get(name);
-      if (!launcher || hostSessionLaunchers.has(name) || !launchers?.release) continue;
-      yield* launchers.release(launcher);
-      released.push(name);
-    }
-    // Close while booted, but keep the binding for a retry if power-off fails.
+    const released = new Map<string, string>();
+    yield* launcherLock.withPermit(
+      Effect.gen(function* () {
+        for (const session of sessions) {
+          const name = yield* agentDeviceSession(
+            session.threadId,
+            session.hostId,
+            session.deviceId,
+          ).pipe(Effect.provideService(Digest.Digest, digest));
+          const launcher = boundLaunchers.get(name);
+          if (!launcher || hostSessionLaunchers.has(name) || !launchers?.release) continue;
+          yield* launchers.release(launcher);
+          released.set(name, launcher);
+        }
+      }),
+    );
+    // Close while booted, but keep the binding for a retry if power-off fails. The launcher lock is
+    // free meanwhile: a power-off can take minutes, and other devices still bind and retire.
     yield* shutdown;
-    for (const name of released) boundLaunchers.delete(name);
-  }, launcherLock.withPermit);
+    for (const [name, launcher] of released)
+      if (boundLaunchers.get(name) === launcher) boundLaunchers.delete(name);
+  });
 
   // Uninterruptible so a committed retirement always prunes, even if its caller is cancelled.
   const publish = (update: (state: DeviceServiceState) => DeviceServiceState) =>
@@ -1063,9 +1069,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       const host = yield* resolveHost(input.hostId);
       yield* ensurePlatform(host, input.platform);
       const ready = yield* readiness(host.id);
-      const poweredOff = yield* powerOffs.watch(host.id);
+      const power = yield* powerOffs.watch(host.id);
       const requireUninterruptedPower = (deviceId: string) =>
-        poweredOff(deviceId)
+        power.interrupted(deviceId)
           ? Effect.fail(
               new DeviceHostUnavailableError({
                 hostId: host.id,
@@ -1109,6 +1115,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
       }
       const attempt = provisionalOpens.begin();
       const platform = device.platform;
+      const listedId = device.id;
       yield* Scope.addFinalizerExit(context?.failureScope ?? (yield* Scope.Scope), (exit) => {
         if (Exit.isSuccess(exit)) return Effect.sync(() => provisionalOpens.commit(attempt));
         return lifecycleLock
@@ -1121,20 +1128,22 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                   ...current,
                   sessions: restoreSession(current.sessions, retire, restore),
                 }));
-              } else if (endLease && hosts.get(host.id) === host) {
+              }
+              const claim = restore ? undefined : retire;
+              if (endLease && hosts.get(host.id) === host) {
                 const shutdown = ready.devices.shutdown({ id: endLease.deviceId, platform });
                 yield* trackPowerOff(
                   host.id,
                   endLease.deviceId,
                   platform,
-                  (retire ? shutdownWithLaunchers([retire], shutdown) : shutdown).pipe(
+                  (claim ? shutdownWithLaunchers([claim], shutdown) : shutdown).pipe(
                     Effect.andThen(
                       publish((current) => ({
                         ...current,
                         devices: current.devices.filter(
                           (d) => d.hostId !== host.id || d.id !== endLease.deviceId,
                         ),
-                        sessions: current.sessions.filter((s) => s !== retire),
+                        sessions: current.sessions.filter((s) => s !== claim),
                       })),
                     ),
                   ),
@@ -1143,7 +1152,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               } else {
                 // A replaced host already returned its own leases.
                 if (endLease) provisionalOpens.leaseEnded(endLease);
-                if (retire) yield* retireClaim(retire);
+                if (claim) yield* retireClaim(claim);
               }
             }),
           )
@@ -1168,6 +1177,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         const bootedId = yield* ready.devices.boot(device, context).pipe(
           Effect.onExit((exit) =>
             Effect.sync(() => {
+              if (Exit.isSuccess(exit) && exit.value !== listedId) power.booted(exit.value);
               if (Exit.isSuccess(exit) && ready.devices.endsDevices)
                 provisionalOpens.allocate(attempt, host.id, exit.value);
             }),
@@ -1225,6 +1235,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
               hostLabel: host.label,
               reason: "Host configuration changed. Retry the operation.",
             });
+          yield* requireUninterruptedPower(listedId);
           yield* requireUninterruptedPower(session.deviceId);
           yield* publish((current) => {
             const replaced = current.sessions.find(
@@ -1743,6 +1754,24 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     setHostStatus,
     syncSettings,
     withLifecycleLock: lifecycleLock.withPermit,
+    /** Retires a lease's sessions even when its host can no longer list devices, then relists. */
+    leaseEnded: Effect.fn("DeviceService.leaseEnded")(function* (
+      hostId: DeviceHostId,
+      deviceId: string,
+    ) {
+      yield* powerOffs.track(
+        hostId,
+        [deviceId],
+        lifecycleLock.withPermit(
+          publish((state) => ({
+            ...state,
+            devices: state.devices.filter((d) => d.hostId !== hostId || d.id !== deviceId),
+            sessions: state.sessions.filter((s) => s.hostId !== hostId || s.deviceId !== deviceId),
+          })),
+        ),
+      );
+      yield* retryHost(hostId).pipe(Effect.ignore);
+    }),
     refreshHosts: Effect.gen(function* () {
       const summaries = yield* Effect.forEach(hosts.values(), (host) => host.summary);
       const unchanged = (id: DeviceHostId) =>
@@ -2029,7 +2058,7 @@ export const make = Effect.gen(function* () {
                   current.simlockDeviceHosts.find((saved) => saved.id === host.id),
                 ),
               ),
-              service.retryHost(host.id).pipe(Effect.ignore),
+              (leaseId) => service.leaseEnded(host.id, leaseId),
             ).pipe(Effect.provideService(Scope.Scope, hostScope), Effect.provide(simlockContext));
             hosts.set(host.id, instance);
             configured.set(host.id, { config: host, scope: hostScope });

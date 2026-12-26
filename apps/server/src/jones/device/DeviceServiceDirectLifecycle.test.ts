@@ -176,6 +176,7 @@ describe("DeviceService.open failure cleanup", () => {
       };
       let running = false;
       let failRefresh = false;
+      let hideLease = false;
       const ready: DeviceHost.DeviceHostAgentReady = {
         nodePath: "/node",
         agentDevice: null,
@@ -198,7 +199,10 @@ describe("DeviceService.open failure cleanup", () => {
                   }),
                 )
               : Effect.succeed({
-                  devices: running ? [phone, { ...phone, id: "lease", booted: true }] : [phone],
+                  devices:
+                    running && !hideLease
+                      ? [phone, { ...phone, id: "lease", booted: true }]
+                      : [phone],
                   detail: undefined,
                 }),
           ),
@@ -254,6 +258,9 @@ describe("DeviceService.open failure cleanup", () => {
         released,
         stopped,
         failSetup,
+        hideLease: () => {
+          hideLease = true;
+        },
         breakRefresh: () => {
           failRefresh = true;
         },
@@ -363,6 +370,16 @@ describe("DeviceService.open failure cleanup", () => {
         expect(f.stopped).toEqual(["lease"]);
         expect((yield* f.service.state).sessions).toEqual([]);
       }).pipe(Effect.provide(enabled)),
+  );
+
+  it.effect("returns an allocated lease the listing did not show yet", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture(true);
+      f.hideLease();
+      expect(yield* f.failSetup()).toBe("launcher failed");
+      expect(f.stopped).toEqual(["lease"]);
+      expect((yield* f.service.state).sessions).toEqual([]);
+    }).pipe(Effect.provide(enabled)),
   );
 
   it.effect("keeps a new lease when another thread has since joined it", () =>

@@ -1277,6 +1277,43 @@ describe("Android close with shutdown", () => {
     }),
   );
 
+  it.effect("opens an emulator that boots into the serial of one just powered off", () =>
+    Effect.gen(function* () {
+      const poweredOff = yield* Deferred.make<void>();
+      const { service, connection, devices, shutdownRequested } = yield* fixture(
+        Deferred.await(poweredOff),
+      );
+      devices.push({
+        id: DeviceId.make("emulator-5554"),
+        name: "Other_AVD",
+        platform: "android",
+        version: "Android 15",
+        booted: true,
+        physical: false,
+      });
+      yield* service.configure({ enabled: true });
+      connection.shutdownDelay = "1 second";
+      const poweringOff = yield* service
+        .shutdown({ deviceId: "emulator-5554", platform: "android" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(shutdownRequested);
+      devices.pop();
+      const opening = yield* service
+        .open({
+          threadId: ThreadId.make("next-android"),
+          deviceId: "Pixel_API_35",
+          platform: "android",
+        })
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(poweringOff);
+      yield* Deferred.succeed(poweredOff, undefined);
+      const opened = yield* Fiber.join(opening);
+      expect(opened.deviceId).toBe("emulator-5554");
+      expect((yield* service.state).sessions).toEqual([opened]);
+    }),
+  );
+
   it.effect("rejects an open whose device list predates a finished power-off", () =>
     Effect.gen(function* () {
       const { service, listing } = yield* openEmulator(true);

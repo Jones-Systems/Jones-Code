@@ -50,6 +50,9 @@ const COMMAND_TIMEOUT = Duration.minutes(2);
 // Renewal keeps a watched but idle device. It sends no ttlMs: Simlock then keeps the lease's own
 // length, while one above the gateway's lease.maxTtlMs is refused rather than shortened.
 const RENEW_INTERVAL = Duration.minutes(2);
+// The gateway sets a lease's length and does not tell T3, so an end it never confirmed is assumed
+// this long after the last renewal, which is many missed renewals.
+const UNRENEWED_LEASE_LIMIT_MS = Duration.toMillis(Duration.hours(1));
 const STREAM_PATH = /^\/vendor\/serve-sim\/helper\/([^/]+)\/stream\.avcc$/;
 const INPUT_PATH = "/vendor/serve-sim/helper/ws";
 
@@ -135,6 +138,8 @@ interface Lease {
   readonly installDirectory: string;
   /** The token the lease was opened with; ending it must not depend on reading the secret again. */
   readonly token: string;
+  /** When the gateway last granted or extended the lease. */
+  renewedAt: number;
 }
 
 // An enrolled phone's id carries its OS version: two phones of one model can run different ones.
@@ -200,7 +205,7 @@ export const resolveSimlockToken = Effect.fn("SimlockDeviceHost.resolveToken")(f
 const isLeaseGone = (error: unknown) =>
   HttpClientError.isHttpClientError(error) &&
   error.reason._tag === "StatusCodeError" &&
-  error.reason.response.status === 404;
+  (error.reason.response.status === 404 || error.reason.response.status === 410);
 
 /** What went wrong talking to a gateway, without the gateway's own text. */
 export const describeGatewayFailure = (cause: unknown, gatewayUrl: string, tokenOwner: string) => {
@@ -255,7 +260,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
   /** This host as settings save it now, which may be newer than `config`. */
   savedConfig: Effect.Effect<SimlockDeviceHostConfig | undefined, ServerSettingsError>,
   /** Runs after a lease ends without a close, so sessions on it stop being listed. */
-  onLeaseEnded: Effect.Effect<void>,
+  onLeaseEnded: (leaseId: string) => Effect.Effect<void>,
 ) {
   const http = yield* HttpClient.HttpClient;
   const fs = yield* FileSystem.FileSystem;
@@ -271,13 +276,14 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
   const hostDir = path.join(server.stateDir, "device", "simlock", hostId);
   const leases = new Map<string, Lease>();
   // Leases whose end was asked for but not confirmed. They stop renewing and stay listed and
-  // counted until a retry succeeds or the gateway says they are gone.
+  // counted until a retry succeeds, the gateway says they are gone, or they must have expired.
   const ending = new Set<string>();
   let starting = 0;
   // Bumped by every stop, so an open that finishes after one returns its lease instead of keeping it.
   let stops = 0;
   const slotLock = yield* Semaphore.make(1);
   const keepAlive = yield* FiberMap.make<string>();
+  const scope = yield* Effect.scope;
   let catalog: {
     readonly at: number;
     readonly devices: ReadonlyArray<DeviceHost.HostDevice>;
@@ -506,7 +512,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
 
   /**
    * Ends the lease through its session, or over HTTP when the session is gone. It fails, keeping
-   * the lease, when neither confirms the end.
+   * the lease, when neither confirms the end of a lease that may not have expired yet.
    */
   const release = Effect.fn("SimlockDeviceHost.release")(function* (lease: Lease) {
     ending.add(lease.leaseId);
@@ -520,17 +526,29 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
       Effect.tapError((cause) =>
         Effect.logWarning("Could not release Simlock lease", { leaseId: lease.leaseId, cause }),
       ),
-      Effect.mapError(operationError("shutdown")),
+      Effect.catch((cause) =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          now - lease.renewedAt >= UNRENEWED_LEASE_LIMIT_MS
+            ? Effect.logInfo("Treating an unrenewed Simlock lease as expired", {
+                leaseId: lease.leaseId,
+              })
+            : Effect.fail(operationError("shutdown")(cause)),
+        ),
+      ),
     );
     yield* forget(lease);
   });
+
+  // Outside the lease's keep-alive fiber: this waits for device locks, and a shutdown that holds one
+  // waits for that fiber to stop.
+  const announceEnd = (lease: Lease) => onLeaseEnded(lease.leaseId).pipe(Effect.forkIn(scope));
 
   /** Retries an unconfirmed release until it succeeds or the unrenewed lease has expired. */
   const retryRelease = Effect.fn("SimlockDeviceHost.retryRelease")(function* (lease: Lease) {
     do {
       yield* Effect.sleep(RENEW_INTERVAL);
     } while (!(yield* release(lease).pipe(Effect.isSuccess)));
-    yield* onLeaseEnded;
+    yield* announceEnd(lease);
   });
 
   /** Renews until the lease ends on its own or reaches its maximum age, then releases it. */
@@ -547,12 +565,16 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
         "POST",
         `/v1/leases/${encodeURIComponent(lease.leaseId)}/renew`,
       ).pipe(Effect.result);
-      if (renewed._tag === "Success") continue;
+      if (renewed._tag === "Success") {
+        lease.renewedAt = yield* Clock.currentTimeMillis;
+        continue;
+      }
       const error = renewed.failure;
       // Simlock ended it (lease_lost, an agent's close, or its TTL): stop listing it.
       if (isLeaseGone(error)) {
         yield* forget(lease);
-        return yield* onLeaseEnded;
+        yield* announceEnd(lease);
+        return;
       }
       yield* Effect.logWarning("Could not renew Simlock lease", { leaseId: lease.leaseId, error });
     }
@@ -560,7 +582,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
       leaseId: lease.leaseId,
     });
     if (!(yield* release(lease).pipe(Effect.isSuccess))) return yield* retryRelease(lease);
-    yield* onLeaseEnded;
+    yield* announceEnd(lease);
   });
 
   const reserveSlot = slotLock.withPermit(
@@ -642,6 +664,7 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
         configPath,
         installDirectory,
         token: agentToken,
+        renewedAt: yield* Clock.currentTimeMillis,
       };
       if (stops !== stopsAtOpen)
         return yield* unavailable("Device support stopped while the device was opening.");
@@ -721,17 +744,20 @@ export const make = Effect.fn("SimlockDeviceHost.make")(function* (
       ending.has(device.id)
         ? Effect.fail(operationError("open")(new Error("The Simlock lease is ending")))
         : Effect.void,
+    // Looked up when it runs: the lease can end while its caller waits to power it off.
     shutdown: (device) =>
-      Option.match(leaseFor(device.id), {
-        onNone: () => Effect.void,
-        onSome: (lease) =>
-          FiberMap.remove(keepAlive, lease.leaseId).pipe(
-            Effect.andThen(release(lease)),
-            Effect.onExitIf(Exit.isFailure, () =>
-              FiberMap.run(keepAlive, lease.leaseId, retryRelease(lease)),
+      Effect.suspend(() =>
+        Option.match(leaseFor(device.id), {
+          onNone: () => Effect.void,
+          onSome: (lease) =>
+            FiberMap.remove(keepAlive, lease.leaseId).pipe(
+              Effect.andThen(release(lease)),
+              Effect.onExitIf(Exit.isFailure, () =>
+                FiberMap.run(keepAlive, lease.leaseId, retryRelease(lease)),
+              ),
             ),
-          ),
-      }),
+        }),
+      ),
     screenshot: (device) =>
       Option.match(leaseFor(device.id), {
         onNone: () =>

@@ -38,7 +38,8 @@ export const makeProvisionalOpens = () => {
 
   const statusOf = (session: DeviceSession) => attempts.get(session)?.status ?? "committed";
 
-  const deviceOf = (attempt: OpenAttempt) => attempt.session ?? attempt.allocated;
+  // A listing that misses a new lease can leave the session on another id than the one allocated.
+  const deviceOf = (attempt: OpenAttempt) => attempt.allocated ?? attempt.session;
 
   const begin = (): OpenAttempt => ({ status: "pending" });
 
@@ -80,13 +81,12 @@ export const makeProvisionalOpens = () => {
     const device = deviceOf(attempt);
     const lease = device && leases.get(leaseKey(device));
     if (!device || !lease || lease.allocator.status === "pending") return { retire, restore };
-    const surviving = sessions.filter(
+    const surviving = [...sessions, ...(restore ? [restore] : [])].filter(
       (other) =>
         other !== retire && other.hostId === device.hostId && other.deviceId === device.deviceId,
     );
-    if (restore) surviving.push(restore);
     if (surviving.length === 0)
-      return { retire, endLease: { hostId: device.hostId, deviceId: device.deviceId } };
+      return { retire, restore, endLease: { hostId: device.hostId, deviceId: device.deviceId } };
     if (surviving.some((other) => statusOf(other) === "committed")) leases.delete(leaseKey(device));
     return { retire, restore };
   };
