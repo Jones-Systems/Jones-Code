@@ -2423,6 +2423,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   let acknowledged = false;
   let active = 0;
   let lastObservedWalSeq = 0;
+  let readerReleasePending = false;
   let stopped = false;
   let closed = false;
   let fallbackReady = false;
@@ -2532,7 +2533,9 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
       return;
     }
     if (inFlight !== undefined) return;
-    const urgent = force || uncertain || pressure || age.due();
+    const urgent =
+      force || uncertain || pressure || age.due() || (readerReleasePending && restartable());
+    readerReleasePending = false;
     if (!urgent && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
     age.requested();
     inFlight = ++nextId;
@@ -2664,8 +2667,8 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         });
       }
       publish();
-      // This reply predates a write, or frames came due while it was in flight.
-      if (!completed && (state.generation !== generation || age.due())) request(restartable());
+      const stale = !completed && (state.generation !== generation || age.due());
+      if (stale || readerReleasePending) request(stale && restartable());
     }
   });
   yield* Effect.addFinalizer(() =>
@@ -2680,9 +2683,12 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   );
   yield* query("PRAGMA wal_autocheckpoint = 0");
   worker.unref();
-  // Readers finish many times a second, and a checkpoint for each would restart the log every few
-  // frames. A release asks only when the log is due one, which a reader may have held back.
-  readers.onReaderReleased(() => request(restartable()));
+  readers.onReaderReleased(() => {
+    // A release can arrive after a checkpoint copied only part of the log and before its reply.
+    // Keep the release pending until an idle writer can act on the latest frame counts.
+    readerReleasePending = true;
+    request();
+  });
   const wait = Effect.callback<void, SqlError.SqlError>((resume) => {
     const ready = () => {
       if (fallbackFailure !== undefined) {
