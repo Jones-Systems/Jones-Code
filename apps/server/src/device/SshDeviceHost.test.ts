@@ -174,9 +174,12 @@ it.effect("preserves installed status after probes and cleans failed agent activ
     expect((yield* host.summary).hubInstalled).toBe(true);
     const failed = yield* host.ensureAgentReady(() => Effect.void).pipe(Effect.result);
     expect(failed._tag).toBe("Failure");
-    expect(forwards).toBe(0);
-    expect(modes.at(-1)).toBe("stop-agent");
-    expect(yield* host.current).toBeNull();
+    expect(modes.slice(-2)).toEqual(["stop-agent", "start"]);
+    expect(forwards).toBe(1);
+    const restored = yield* host.current;
+    expect(restored).not.toBeNull();
+    expect(restored?.agentDevice).toBeUndefined();
+    expect(yield* host.ensureReady(() => Effect.void)).toBe(restored);
     rejectConfig = false;
     yield* host.ensureAgentReady(() => Effect.void);
     yield* host.platformAvailability("ios");

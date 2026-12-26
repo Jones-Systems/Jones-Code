@@ -77,6 +77,10 @@
       "types": "./src/jones/device/streamDiagnostics.ts",
       "default": "./src/jones/device/streamDiagnostics.ts"
     },
+    "./jones/device/installed-apps": {
+      "types": "./src/jones/device/installedApps.ts",
+      "default": "./src/jones/device/installedApps.ts"
+    },
     "./jones/device/simulator-paste": {
       "types": "./src/jones/device/simulatorPaste.ts",
       "default": "./src/jones/device/simulatorPaste.ts"

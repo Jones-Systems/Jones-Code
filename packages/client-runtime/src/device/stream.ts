@@ -139,6 +139,7 @@ export interface DeviceStreamTarget {
 export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher";
 
 const RETRY_DELAY_MS = 1_000;
+const INPUT_ADMISSION_TIMEOUT_MS = 8_000;
 const FIRST_FRAME_TIMEOUT_MS = 15_000;
 // A WebRTC feed that shows no frame for this long is reconnected; checked
 // every WEBRTC_STALL_CHECK_MS, so a transient `disconnected` peer that
@@ -446,6 +447,11 @@ export function createDeviceStreamClient(
   let socket: WebSocket | null = null;
   let controller: AbortController | null = null;
   const retryTimers = new Map<"video" | "input", ReturnType<typeof setTimeout>>();
+  let admissionTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearAdmissionTimer = () => {
+    clearTimeout(admissionTimer);
+    admissionTimer = undefined;
+  };
   let primeController: AbortController | null = null;
   let videoDecoder: VideoDecoder | null = null;
   let decodedVideoGeneration: number | null = null;
@@ -1257,8 +1263,18 @@ export function createDeviceStreamClient(
     socket = ws;
     iosInputAdmitted = false;
     iosInputUnavailable = false;
+    // The WebSocket upgrade can succeed without the helper ever admitting input.
+    // Reuse the normal close/retry path and leave healthy video alone.
+    const waitForAdmission = () => {
+      if (admissionTimer !== undefined || iosInputAdmitted || iosInputUnavailable) return;
+      admissionTimer = setTimeout(() => {
+        if (socket === ws && !stopped) ws.close();
+      }, INPUT_ADMISSION_TIMEOUT_MS);
+    };
     ws.onopen = () => {
+      if (socket !== ws || stopped) return;
       opened = true;
+      waitForAdmission();
     };
     ws.onmessage = (event) => {
       if (stopped || socket !== ws) return;
@@ -1267,6 +1283,7 @@ export function createDeviceStreamClient(
       if (socket !== ws || stopped || bytes.length < 1) return;
       if (bytes[0] === IOS_TAG_INPUT_ADMITTED) {
         iosInputAdmitted = true;
+        clearAdmissionTimer();
         events.onInputConnected(!iosInputUnavailable);
         return;
       }
@@ -1281,6 +1298,10 @@ export function createDeviceStreamClient(
           const config = decodeScreenConfig(payload);
           if (Option.isSome(config)) {
             iosInputUnavailable = config.value.inputUnavailable === true;
+            if (iosInputUnavailable) {
+              clearAdmissionTimer();
+              touchMoves.discard();
+            } else if (opened) waitForAdmission();
             events.onInputConnected(
               iosInputAdmitted && !iosInputUnavailable,
               iosInputUnavailable ? resolve(msg("Simulator input is unavailable")) : undefined,
@@ -1317,6 +1338,7 @@ export function createDeviceStreamClient(
     };
     ws.onclose = (event) => {
       if (socket !== ws) return;
+      clearAdmissionTimer();
       socket = null;
       touchMoves.discard();
       simulatorPaste.disconnect();
@@ -1477,6 +1499,7 @@ export function createDeviceStreamClient(
     mjpegImage = null;
     for (const timer of retryTimers.values()) clearTimeout(timer);
     retryTimers.clear();
+    clearAdmissionTimer();
     primeController?.abort();
     primeController = null;
     controller?.abort();

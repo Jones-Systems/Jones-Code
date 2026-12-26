@@ -149,6 +149,7 @@ export function start(configuration: DeviceStreamConfiguration) {
       onUnauthorized: unauthorized,
       onInputConnected: (connected) => {
         inputConnected = connected;
+        if (!connected) pointerId = null;
         inputStatus.style.display = streaming && !connected ? "block" : "none";
         post({ type: "input", connected });
       },

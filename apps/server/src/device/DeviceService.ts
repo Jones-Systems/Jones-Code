@@ -1,3 +1,4 @@
+import { readInstalledSimulatorApps } from "../jones/device/installedSimulatorApps.ts";
 import { unavailablePlatformReason, xcodeSetupFailure } from "../jones/device/xcodeReadiness.ts";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -637,10 +638,15 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
         )
         .pipe(
           Effect.tapError((error) =>
-            setHostStatus(host.id, {
-              status: "failed",
-              detail:
-                (error._tag === "DeviceHostError" && actionableHostFailure(error)) || error.message,
+            Effect.gen(function* () {
+              const current = yield* host.current;
+              yield* setHostStatus(host.id, {
+                status:
+                  summary.kind === "ssh" && current && !current.agentDevice ? "ready" : "failed",
+                detail:
+                  (error._tag === "DeviceHostError" && actionableHostFailure(error)) ||
+                  error.message,
+              });
             }),
           ),
           Effect.mapError(
@@ -880,7 +886,9 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           Effect.gen(function* () {
             const detail =
               error._tag === "DeviceHostUnavailableError" ? error.reason : error.message;
-            if (!agentFailed && error._tag === "DeviceHostUnavailableError") {
+            // Agent readiness already published the status of the surviving manual connection.
+            if (agentFailed) return (yield* SynchronizedRef.get(stateRef)).state;
+            if (error._tag === "DeviceHostUnavailableError") {
               yield* recordListingFailure(host, detail, startedAt);
             }
             return yield* setHostStatus(hostId, { status: "failed", detail });
@@ -1295,18 +1303,21 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
     const device =
       findDevice(state, host.id, deviceId) ?? findDevice(yield* refresh(ready), host.id, deviceId);
     if (!device) return yield* new DeviceNotFoundError({ hostId: host.id, deviceId });
-    return { ready, device };
+    return { ready, device, hostKind: state.hosts.find((entry) => entry.id === host.id)?.kind };
   });
 
   const detail: DeviceService["Service"]["detail"] = Effect.fn("DeviceService.detail")(
     function* (input) {
-      const { ready, device } = yield* resolveDevice(input.hostId, input.deviceId);
+      const { ready, device, hostKind } = yield* resolveDevice(input.hostId, input.deviceId);
       const read = yield* readDeviceDetail(ready, device.platform, device.id);
       return {
         hostId: ready.hostId,
         deviceId: device.id,
         settings: read.settings,
         foregroundApp: read.foregroundApp,
+        ...(input.includeInstalledApps === true
+          ? { installedApps: yield* readInstalledSimulatorApps(ready, device, hostKind) }
+          : {}),
         readAt: DateTime.formatIso(yield* DateTime.now),
       };
     },

@@ -124,6 +124,52 @@ describe("native device stream transport", () => {
     },
   );
 
+  it("reconnects silent simulator input without replaying input or restarting video", async () => {
+    const { client, opened, waitForSocket, events, fetch } = setup("ios");
+    client.start();
+    try {
+      const socket = await opened;
+      socket.onopen?.();
+      client.sendTouch("begin", 0.3, 0.7);
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(socket.close).toHaveBeenCalledOnce();
+      const next = waitForSocket();
+      socket.onclose?.({ code: 1000, reason: "" });
+      const requests = fetch.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1_000);
+      const replacement = await next;
+      replacement.onopen?.();
+      socket.onmessage?.({ data: Uint8Array.of(0x83).buffer });
+      expect(events.onInputConnected).not.toHaveBeenCalledWith(true);
+      replacement.onmessage?.({ data: Uint8Array.of(0x83).buffer });
+      expect(events.onInputConnected).toHaveBeenLastCalledWith(true);
+      expect(replacement.send).not.toHaveBeenCalled();
+      // Only the replacement input socket's helper prime.
+      expect(fetch.mock.calls.length).toBe(requests + 1);
+    } finally {
+      client.stop();
+    }
+  });
+
+  it.each(["admitted", "unavailable"])("keeps an explicitly %s simulator socket", async (state) => {
+    const { client, opened } = setup("ios");
+    client.start();
+    try {
+      const socket = await opened;
+      socket.onopen?.();
+      const config = { width: 390, height: 844, orientation: "portrait", inputUnavailable: true };
+      const data =
+        state === "admitted"
+          ? Uint8Array.of(0x83)
+          : Uint8Array.of(0x82, ...new TextEncoder().encode(JSON.stringify(config)));
+      socket.onmessage?.({ data: data.buffer });
+      await vi.advanceTimersByTimeAsync(9_000);
+      expect(socket.close).not.toHaveBeenCalled();
+    } finally {
+      client.stop();
+    }
+  });
+
   it("renews an expired Android ticket when the HTTP upgrade is rejected instead of retrying it forever", async () => {
     const { client, opened, events } = setup("android");
     client.start();

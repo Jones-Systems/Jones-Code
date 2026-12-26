@@ -7,6 +7,9 @@
   },
   "baseline": "ba148309d809c967c8050bbec9b152bcfac0a32c",
   "paths": {
+    "scripts/jones/boundary/fragments/simulator-apps.json": "jones-owned",
+    "apps/mobile/src/features/devices/device-stream.browser.ts": "accepted-shared",
+    "apps/mobile/src/features/devices/device-stream.browser.test.ts": "jones-tests-in-upstream",
     "apps/server/src/jones/accountRouting/claudeLaunch.testkit.ts": "jones-owned",
     "packages/provider-core/src/server/usageLimits.ts": "accepted-shared",
     "packages/provider-core/src/server/usageLimits.test.ts": "jones-tests-in-upstream",

@@ -34,6 +34,7 @@ function controlled<T>() {
 
 function setup(
   options: {
+    proxy?: DeviceHubAccess;
     unsupported?: boolean;
     fetch?: typeof globalThis.fetch;
     open?: DeviceMediaTunnelBridge["openDeviceMediaTunnel"];
@@ -58,7 +59,7 @@ function setup(
   );
   const refreshAccess = vi.fn();
   const manager = createDeviceMediaRouteManager({
-    proxy,
+    proxy: options.proxy ?? proxy,
     hostId: "mini",
     deviceId: "simulator",
     platform: options.platform ?? "ios",
@@ -162,6 +163,24 @@ afterEach(() => {
 });
 
 describe("device media route", () => {
+  it.each([false, true])(
+    "sends each direct access selector once (cookies: %s)",
+    async (cookies) => {
+      const run = setup({
+        proxy: cookies ? { ...proxy, credentials: true, query: { hostId: "mini" } } : proxy,
+      });
+      await run.manager.start();
+      const [url, init] = run.fetch.mock.calls[0]!;
+      const params = new URL(String(url)).searchParams;
+      expect(params.getAll("hostId")).toEqual(["mini"]);
+      expect(params.getAll("deviceId")).toEqual(["simulator"]);
+      expect(params.getAll("platform")).toEqual(["ios"]);
+      expect(params.getAll("clientOrigin")).toEqual(["https://client.example"]);
+      expect(params.getAll("wsTicket")).toEqual(cookies ? [] : ["vps-ticket"]);
+      expect(init?.credentials).toBe(cookies ? "include" : "omit");
+    },
+  );
+
   it("uses direct video when the client clock is slightly behind the server", async () => {
     vi.setSystemTime(-1000);
     const run = setup();
