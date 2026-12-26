@@ -493,11 +493,12 @@ const handlers = {
           : yield* devices
               .locateSession({ threadId: scope.thread.threadId, deviceId, hostId: inputHostId })
               .pipe(mapLocateErrors);
-      const hostId = Option.isSome(open) ? open.value.hostId : inputHostId;
+      // An emulator can be named by its AVD; its session and input fence use the booted id.
+      const target = Option.getOrElse(open, () => ({ hostId: inputHostId, deviceId }));
       yield* AgentDeviceInteraction.close({
         threadId: scope.thread.threadId,
-        ...(hostId === undefined ? {} : { hostId }),
-        ...(deviceId === undefined ? {} : { deviceId }),
+        ...(target.hostId === undefined ? {} : { hostId: target.hostId }),
+        ...(target.deviceId === undefined ? {} : { deviceId: target.deviceId }),
         ...(input.shutdown === undefined ? {} : { shutdown: input.shutdown }),
       });
       return {};
