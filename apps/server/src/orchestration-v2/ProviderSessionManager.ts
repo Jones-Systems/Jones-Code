@@ -7172,6 +7172,25 @@ export const layerWithOptions = (
                 yield* Effect.forEach(idleUnloadFibers, cancelIdleFiber, {
                   discard: true,
                 });
+                // Jones: stopping a Claude turn ends its process and clears its generation, which
+                // leaves no binding to retire. End the whole session instead. Only a close that
+                // confirms every process exited completes this record.
+                if (
+                  retire !== undefined &&
+                  record.sessionWide &&
+                  !entry.supportsMultipleProviderThreads &&
+                  providerThreads.length > 0 &&
+                  providerThreads.every(
+                    (thread) => thread.runtimeIdentity?.runtimeGeneration === undefined,
+                  ) &&
+                  !(yield* entry.runtime.hasPendingBackgroundWork ?? Effect.succeed(false))
+                )
+                  return yield* releaseEntry({
+                    providerSessionId: input.providerSessionId,
+                    onlyIfRuntime: entry.runtime,
+                    reason: "manual_shutdown",
+                    detachedThreadId: input.threadId,
+                  });
                 if (
                   retire === undefined ||
                   !complete ||

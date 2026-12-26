@@ -117,6 +117,12 @@ That proof can arrive minutes after a Codex turn ends. Run admission waits
 up to 110 seconds on the same observer. If the wait expires, a later send
 can rejoin the observer without repeating the retirement request.
 
+A Claude session serves one conversation from one process, so an account switch
+retires it by closing that process and confirming its exit. The adapter refuses
+while a turn or background work runs, or while another conversation is attached.
+A stopped turn has already ended the process and cleared its binding; the
+manager then closes the session and takes only a confirmed close as proof.
+
 A session whose event stream died must not hold its thread. Its finalizer still
 stops the native processes; after a proven exit it waits only briefly for
 final events the lost consumer will never confirm. An exit proven after the

@@ -20120,6 +20120,41 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
         );
 
+        const sessionHasPendingBackgroundWork = Effect.gen(function* () {
+          // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.
+          if (
+            scheduledWakeupsByNativeThread.size > 0 ||
+            sessionCronsByNativeThread.size > 0 ||
+            heldTurnNotificationsByNativeThread.size > 0
+          ) {
+            return true;
+          }
+          for (const roster of (yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()) {
+            if (roster.size > 0) {
+              return true;
+            }
+          }
+          for (const subagent of (yield* Ref.get(sessionSubagentsByTaskId)).values()) {
+            if (subagent.task.status === "running") {
+              return true;
+            }
+          }
+          const buffers = yield* Ref.get(wakeBuffers);
+          for (const entry of buffers.values()) {
+            if (
+              entry.messages.some(
+                (message) =>
+                  message.type === "user" ||
+                  message.type === "assistant" ||
+                  message.type === "result",
+              )
+            ) {
+              return true;
+            }
+          }
+          return false;
+        });
+
         const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           instanceId: adapterOptions.instanceId,
           driver: CLAUDE_PROVIDER,
@@ -20130,7 +20165,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           },
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
           eventOriginMode: "captured",
-          events: Stream.fromEffectRepeat(Queue.take(events)),
+          // Jones: only a proven retirement reports the session stopped, and nothing follows it.
+          events: Stream.fromEffectRepeat(Queue.take(events)).pipe(
+            Stream.takeUntil(
+              (event) =>
+                event.type === "provider_session.updated" &&
+                event.providerSession.status === "stopped",
+            ),
+          ),
           awaitLateRetirement: Effect.suspend(() =>
             Effect.forEach([...queryRetirements], (query) => query.retired, { discard: true }),
           ).pipe(
@@ -20148,41 +20190,63 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const requested = yield* Ref.get(requestedContinuations);
             return Array.from(requested.values()).every(({ retired }) => retired !== null);
           }),
-          hasPendingBackgroundWork: Effect.gen(function* () {
-            // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.
-            if (
-              scheduledWakeupsByNativeThread.size > 0 ||
-              sessionCronsByNativeThread.size > 0 ||
-              heldTurnNotificationsByNativeThread.size > 0
-            ) {
-              return true;
-            }
-            for (const roster of (yield* Ref.get(pendingBackgroundTasksByNativeThread)).values()) {
-              if (roster.size > 0) {
-                return true;
-              }
-            }
-            for (const subagent of (yield* Ref.get(sessionSubagentsByTaskId)).values()) {
-              if (subagent.task.status === "running") {
-                return true;
-              }
-            }
-            const buffers = yield* Ref.get(wakeBuffers);
-            for (const entry of buffers.values()) {
-              if (
-                entry.messages.some(
-                  (message) =>
-                    message.type === "user" ||
-                    message.type === "assistant" ||
-                    message.type === "result",
-                )
-              ) {
-                return true;
-              }
-            }
-            return false;
-          }),
+          hasPendingBackgroundWork: sessionHasPendingBackgroundWork,
           hasPendingBackgroundWorkForThread,
+          // Jones: a session serves one conversation from one process, so ending that exact process
+          // proves the writer ended. Every refusal below leaves the process running.
+          retireThreadForTransfer: Effect.fn("ClaudeAdapter.retireThreadForTransfer")(function* ({
+            providerThread,
+            allowProducerRetirement,
+          }) {
+            const refuse = (detail: string) =>
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: CLAUDE_PROVIDER,
+                detail,
+              });
+            const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+            const generation = providerThread.runtimeIdentity?.runtimeGeneration;
+            const captured =
+              nativeThreadId == null ? undefined : boundQueriesByNativeThread.get(nativeThreadId);
+            const binding =
+              generation === undefined
+                ? undefined
+                : ProviderAdapter.runtimeBinding(providerThread, generation);
+            if (
+              captured === undefined ||
+              binding === undefined ||
+              captured.runtimeGeneration !== generation ||
+              captured.nativeThreadId !== nativeThreadId ||
+              captured.providerThread.id !== providerThread.id ||
+              captured.providerThread.appThreadId !== providerThread.appThreadId ||
+              providerThread.nativeThreadRef?.driver !== CLAUDE_PROVIDER ||
+              providerThread.providerSessionId !== input.providerSessionId ||
+              providerThread.providerInstanceId !== adapterOptions.instanceId
+            )
+              return yield* refuse("Cannot retire an unconfirmed captured Claude conversation.");
+            if (!allowProducerRetirement || boundQueriesByNativeThread.size !== 1)
+              return yield* refuse("Another conversation still uses this Claude session.");
+            if (
+              (yield* Ref.get(activeTurn)) !== null ||
+              (yield* sessionHasPendingBackgroundWork) ||
+              (yield* liveProcessRunsBackgroundWork(captured))
+            )
+              return yield* refuse("The Claude session still has work running.");
+            // A close that outlives its budget reports failure, but its observer still completes
+            // on the real exit. Lost proof never completes, so the caller's own deadline ends it.
+            yield* closeCapturedQuery(captured).pipe(
+              Effect.catch((cause) => captured.retirement?.retired ?? Effect.fail(cause)),
+            );
+            yield* Queue.offer(events, {
+              type: "provider_session.updated",
+              driver: CLAUDE_PROVIDER,
+              providerSession: {
+                ...session,
+                status: "stopped",
+                updatedAt: yield* DateTime.now,
+              },
+            });
+            return { binding, evidence: "producer_exited" as const };
+          }),
           captureRuntimeStop: Effect.fn("ClaudeAdapter.captureRuntimeStop")(
             function* (providerThread) {
               const captured = yield* Ref.get(queryContext);
