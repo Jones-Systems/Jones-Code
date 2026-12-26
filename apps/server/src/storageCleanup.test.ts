@@ -1,4 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Jones cases in this upstream suite were written with service mocks before this rule */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Copy each test's Git fixture into its scoped directory.
+import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -64,7 +66,7 @@ import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts
 import * as TerminalManager from "./terminal/Manager.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import { withTurnStartLease } from "./workspace/workspaceLease.ts";
-import { assert, describe, expect, it } from "@effect/vitest";
+import { assert, beforeAll, describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import { storageCleanupPullRequestMerged, storageCleanupThreadIdle } from "./storageCleanup.ts";
 import { NativeObservations } from "./jones/workspaceRetirement/NativeObservations.ts";
@@ -369,6 +371,28 @@ const allocatedBytes = (fs: FileSystem.FileSystem, file: string) =>
     ),
   );
 
+let repoTemplate: string;
+beforeAll(() =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const repo = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-repo-template-" });
+      const command = (args: string[]) =>
+        git.execute({ operation: "cleanup-test", cwd: repo, args });
+      // An empty Git template keeps the seed repository self-contained.
+      yield* command(["init", "-b", "main", "--template="]);
+      yield* command(["config", "user.email", "cleanup@example.test"]);
+      yield* command(["config", "user.name", "Cleanup test"]);
+      yield* fs.writeFileString(`${repo}/tracked.txt`, "original\n");
+      yield* fs.writeFileString(`${repo}/.gitignore`, ".env\ndist/\nnode_modules/\n");
+      yield* command(["add", "."]);
+      yield* command(["commit", "-m", "initial"]);
+      repoTemplate = repo;
+    }),
+  ),
+);
+
 const cleanupFixture = (
   storageCleanup: StorageCleanupSettings = {
     ...DEFAULT_SERVER_SETTINGS.storageCleanup,
@@ -384,13 +408,8 @@ const cleanupFixture = (
     const repo = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-repo-" }));
     const command = (cwd: string, args: string[]) =>
       git.execute({ operation: "cleanup-test", cwd, args });
-    yield* command(repo, ["init", "-b", "main"]);
-    yield* command(repo, ["config", "user.email", "cleanup@example.test"]);
-    yield* command(repo, ["config", "user.name", "Cleanup test"]);
-    yield* fs.writeFileString(`${repo}/tracked.txt`, "original\n");
-    yield* fs.writeFileString(`${repo}/.gitignore`, ".env\ndist/\nnode_modules/\n");
-    yield* command(repo, ["add", "."]);
-    yield* command(repo, ["commit", "-m", "initial"]);
+    yield* Effect.sync(() => NodeFS.cpSync(repoTemplate, repo, { recursive: true }));
+    // Worktree metadata records absolute paths, so register it in the per-test copy.
     yield* fs.makeDirectory(config.worktreesDir, { recursive: true });
     const worktree = `${config.worktreesDir}/feature`;
     yield* command(repo, ["worktree", "add", "-b", "feature", worktree]);
