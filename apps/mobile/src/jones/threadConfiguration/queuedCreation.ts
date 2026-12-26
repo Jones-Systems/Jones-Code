@@ -1,4 +1,5 @@
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
 import { trimMessageText } from "@t3tools/shared/model";
 import { randomHex } from "../../lib/uuid";
@@ -24,6 +25,7 @@ export function buildQueuedThreadCreationStartTurnInput(input: {
   readonly serverSupportsRepoFreshness?: boolean;
   readonly serverSupportsAccountAutoRouting?: boolean;
   readonly inlineMessageContext?: boolean;
+  readonly group?: ThreadGroup;
 }) {
   const { message, creation, settings } = input;
   const start = buildProjectThreadStartTurnInput({
@@ -54,6 +56,7 @@ export function buildQueuedThreadCreationStartTurnInput(input: {
     ...(creation.startsFromRepositoryDefaults === undefined
       ? {}
       : { startsFromRepositoryDefaults: creation.startsFromRepositoryDefaults }),
+    ...(input.group ? { group: input.group } : {}),
     serverResolvesWorktreeBase: input.serverResolvesWorktreeBase,
     worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
   });

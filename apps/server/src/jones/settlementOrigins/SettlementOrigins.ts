@@ -1,5 +1,6 @@
 import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  SettlementAnswer,
   SettlementProjectRemaining,
   type SettlementOrigin,
   type SettlementOriginQuery,
@@ -12,6 +13,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -38,7 +40,7 @@ export class SettlementOriginsRetentionError extends Schema.TaggedError<Settleme
   }
 }
 
-/** Rows older than this are deleted from both origin tables. */
+/** Rows older than this are deleted from every origin table. */
 const SETTLEMENT_ORIGIN_RETENTION = Duration.days(30);
 /**
  * A missing marker proves `other` only inside this window, so a pruned client marker reads
@@ -83,6 +85,8 @@ const decodeProjectRemaining = Schema.decodeUnknownOption(
   Schema.fromJsonString(SettlementProjectRemaining),
 );
 
+const decodeAnswer = Schema.decodeUnknownOption(SettlementAnswer);
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = makeJonesTablePresence(sql);
@@ -113,7 +117,7 @@ const make = Effect.gen(function* () {
   const resolveOne = Effect.fnUntraced(function* (
     query: SettlementOriginQuery,
   ): Effect.fn.Return<
-    { origin: SettlementOrigin; projectRemaining?: readonly string[] },
+    { origin: SettlementOrigin; projectRemaining?: readonly string[]; answer?: string },
     SqlError.SqlError
   > {
     if (!(yield* threadExists(query.threadId))) return { origin: "unknown" };
@@ -152,21 +156,30 @@ const make = Effect.gen(function* () {
             : marker === undefined && !(Date.parse(row.occurred_at) >= trustedSinceMs)
               ? "unknown"
               : "other";
-        if (
-          row.self_command_id !== null &&
-          row.command_id === `${row.self_command_id}:settle` &&
-          (yield* tables("jones_self_settlement_project_items"))
-        ) {
+        if (row.self_command_id === null || row.command_id !== `${row.self_command_id}:settle`)
+          return { origin };
+        let projectRemaining: readonly string[] | undefined;
+        if (yield* tables("jones_self_settlement_project_items")) {
           const saved = yield* sql<{
             readonly items_json: string;
           }>`SELECT items_json FROM jones_self_settlement_project_items
             WHERE command_id = ${row.self_command_id} AND thread_id = ${query.threadId}`;
-          if (saved[0] !== undefined) {
-            const decoded = decodeProjectRemaining(saved[0].items_json);
-            if (decoded._tag === "Some") return { origin, projectRemaining: decoded.value };
-          }
+          if (saved[0] !== undefined)
+            projectRemaining = Option.getOrUndefined(decodeProjectRemaining(saved[0].items_json));
         }
-        return { origin };
+        let answer: string | undefined;
+        if (yield* tables("jones_self_settlement_answers")) {
+          const saved = yield* sql<{
+            readonly answer: string;
+          }>`SELECT answer FROM jones_self_settlement_answers
+            WHERE command_id = ${row.self_command_id} AND thread_id = ${query.threadId}`;
+          if (saved[0] !== undefined) answer = Option.getOrUndefined(decodeAnswer(saved[0].answer));
+        }
+        return {
+          origin,
+          ...(projectRemaining === undefined ? {} : { projectRemaining }),
+          ...(answer === undefined ? {} : { answer }),
+        };
       }
       if (rows.length < 64) return { origin: "unknown" };
       afterSequence = rows[rows.length - 1]!.sequence;
@@ -194,7 +207,7 @@ export const layer = Layer.effect(SettlementOrigins, make);
 export interface SettlementOriginRetention {
   /** Deletes rows older than the retention window, a bounded number per call. */
   readonly pruneExpired: Effect.Effect<
-    { readonly clientCommands: number; readonly projectItems: number },
+    { readonly clientCommands: number; readonly projectItems: number; readonly answers: number },
     SettlementOriginsRetentionError
   >;
 }
@@ -207,7 +220,10 @@ export const makeRetention = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = makeJonesTablePresence(sql);
   const pruneTable = Effect.fn("SettlementOrigins.pruneTable")(function* (
-    table: "jones_client_settlement_commands" | "jones_self_settlement_project_items",
+    table:
+      | "jones_client_settlement_commands"
+      | "jones_self_settlement_project_items"
+      | "jones_self_settlement_answers",
     cutoff: string,
   ) {
     if (!(yield* tables(table))) return 0;
@@ -233,6 +249,7 @@ export const makeRetention = Effect.gen(function* () {
     return {
       clientCommands: yield* pruneTable("jones_client_settlement_commands", cutoff),
       projectItems: yield* pruneTable("jones_self_settlement_project_items", cutoff),
+      answers: yield* pruneTable("jones_self_settlement_answers", cutoff),
     };
   }).pipe(Effect.mapError((cause) => new SettlementOriginsRetentionError({ cause })));
 
@@ -252,7 +269,7 @@ export const retentionLayer = Layer.effectDiscard(
     yield* forkParked(
       retention.pruneExpired.pipe(
         Effect.tap((pruned) =>
-          pruned.clientCommands + pruned.projectItems > 0
+          pruned.clientCommands + pruned.projectItems + pruned.answers > 0
             ? Effect.logInfo("Pruned expired settlement origin rows", pruned)
             : Effect.void,
         ),

@@ -2,6 +2,7 @@ import type { CommandId, MessageId, RunId, ThreadId } from "@t3tools/contracts/b
 import { AccountRoutingProvenance } from "@t3tools/contracts/jones/accountRouting";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Schema from "effect/Schema";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -45,7 +46,7 @@ export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesT
       FROM jones_mcp_client_launch_requests
       WHERE command_id = ${commandId} AND auto_admission IS NOT NULL`;
     return claim;
-  });
+  }, NodeSqliteClient.readOnly);
   const read = Effect.fn("AccountBindingStore.read")(function* (
     threadId: ThreadId,
     instanceId: ProviderInstanceId,
@@ -55,7 +56,7 @@ export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesT
       FROM jones_auto_account_bindings WHERE thread_id = ${threadId}
       AND provider_instance_id = ${instanceId}`;
     return rows[0]?.account_digest;
-  });
+  }, NodeSqliteClient.readOnly);
 
   const readProvenance = Effect.fn("AccountBindingStore.readProvenance")(function* (
     threadId: ThreadId,
@@ -64,7 +65,7 @@ export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesT
     const [row] = yield* sql<{ readonly provenance_json: string }>`SELECT provenance_json
       FROM jones_account_routing_provenance WHERE thread_id = ${threadId}`;
     return row === undefined ? undefined : yield* decodeProvenance(row.provenance_json);
-  });
+  }, NodeSqliteClient.readOnly);
   const listAccountKeys = Effect.fn("AccountBindingStore.listAccountKeys")(function* (
     instances: ReadonlyArray<ProviderInstanceId>,
   ) {
@@ -72,7 +73,7 @@ export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesT
     return yield* sql<{ readonly instanceId: ProviderInstanceId; readonly digest: string }>`
       SELECT DISTINCT provider_instance_id AS "instanceId", account_digest AS digest
       FROM jones_auto_account_bindings WHERE ${sql.in("provider_instance_id", instances)}`;
-  });
+  }, NodeSqliteClient.readOnly);
 
   // Called inside the event, receipt and outbox transaction for the fresh creation.
   const commit = Effect.fn("AccountBindingStore.commit")(function* (

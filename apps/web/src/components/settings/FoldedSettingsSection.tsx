@@ -13,7 +13,6 @@ export function FoldedSettingsSection({
   control,
   headerPlacement = "inside",
   wrapHeader = true,
-  collapsedContent,
   openKey,
   children,
 }: {
@@ -23,8 +22,6 @@ export function FoldedSettingsSection({
   readonly control?: ReactNode;
   readonly headerPlacement?: "inside" | "outside";
   readonly wrapHeader?: boolean;
-  /** Shown under the header only while folded. */
-  readonly collapsedContent?: ReactNode;
   /** Opens the fold each time this key changes to a new non-null value. The fold still starts closed. */
   readonly openKey?: string | null;
   readonly children: ReactNode;
@@ -109,9 +106,6 @@ export function FoldedSettingsSection({
             </div>
           ) : null}
         </div>
-        {!open && collapsedContent ? (
-          <div className="border-t border-border/50 empty:hidden">{collapsedContent}</div>
-        ) : null}
         <CollapsiblePanel>
           <div className="border-t border-border/50 *:not-first:border-t *:not-first:border-border/50">
             {children}

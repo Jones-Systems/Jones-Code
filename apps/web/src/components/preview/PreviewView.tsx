@@ -72,7 +72,7 @@ import { usePreviewStreamAccess } from "~/state/previewStream";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
 
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "~/keybindings";
 import { randomUUID } from "~/lib/utils";
@@ -340,9 +340,10 @@ export function PreviewView({
       focusPreviewPage(runtimeTabId);
       return activeProfileId;
     }
+    const openPanel = startPanelOpen();
     const result = await openPreviewSession({ openPreview: open, threadRef, url: resolvedUrl });
     if (result._tag === "Success") {
-      useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
+      openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       if (isBrowserSettingsReadError(error)) {
@@ -536,6 +537,7 @@ export function PreviewView({
   const openCopy = async (runtime: "desktop" | "server" | null, profileId: string | undefined) => {
     // A new tab is visible to agents. Keep private pages in place, and leave the original form intact.
     if (!runtime || !snapshot || snapshot.privateSignIn || privateSignIn?.busy) return;
+    const openPanel = startPanelOpen();
     const result = await openPreviewSession({
       openPreview: open,
       threadRef,
@@ -561,7 +563,7 @@ export function PreviewView({
       });
       return;
     }
-    useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
+    openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
   };
   const openOnOtherHost = () => void openCopy(moveTarget, snapshot?.profileId);
 

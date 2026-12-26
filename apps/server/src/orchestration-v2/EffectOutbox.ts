@@ -114,6 +114,7 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   // Jones: owned Stop variants keep the control lane's reservation.
   "provider-turn.interrupt-owned": "control",
   "delegated-tasks.stop-owned": "control",
+  "provider-thread.rollback": "control",
   "provider-turn.start": "turns",
   "provider-turn.restart": "turns",
   "provider-turn.steer": "turns",
@@ -121,7 +122,6 @@ const EFFECT_LANE_BY_TYPE: Record<OrchestrationEffectRequestV2["type"], EffectLa
   "provider-runtime.continue": "turns",
   "thread-title.generate": "titles",
   "checkpoint.capture": "housekeeping",
-  "provider-thread.rollback": "housekeeping",
   "scheduled-tasks.cleanup": "housekeeping",
   "terminal.cleanup": "housekeeping",
   "preview.cleanup": "housekeeping",
@@ -220,6 +220,9 @@ export interface EffectOutboxV2Shape {
     effectId: string,
   ) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
   readonly hasUnsettledCheckpointCapture: (
+    threadId: ThreadId,
+  ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly hasPendingRestartContinuation: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
   /** With a message id, only the steers that deliver that message. */
@@ -514,18 +517,10 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         FROM orchestration_v2_effect_outbox
         WHERE thread_id = ${threadId}
           AND status = 'pending'
-      `.pipe(Effect.map((rows) => lanesFromPendingRows(rows, settledEffectType)));
-    const pendingLanesForEffect = (effectId: string, settledEffectType: string) =>
-      sql<{ readonly effect_type: string }>`
-        SELECT DISTINCT effect_type
-        FROM orchestration_v2_effect_outbox
-        WHERE thread_id = (
-          SELECT thread_id
-          FROM orchestration_v2_effect_outbox
-          WHERE effect_id = ${effectId}
-        )
-          AND status = 'pending'
-      `.pipe(Effect.map((rows) => lanesFromPendingRows(rows, settledEffectType)));
+      `.pipe(
+        Effect.map((rows) => lanesFromPendingRows(rows, settledEffectType)),
+        Effect.orElseSucceed(() => EFFECT_LANES),
+      );
     const lanePredicate = (lane?: EffectLane) =>
       lane === undefined
         ? sql`1 = 1`
@@ -770,6 +765,26 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "await-completion", cause }),
           ),
         ),
+      hasPendingRestartContinuation: Effect.fn("EffectOutbox.hasPendingRestartContinuation")(
+        (threadId) =>
+          sql`
+            SELECT 1
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status IN ('pending', 'running')
+              AND effect_type = 'provider-runtime.continue'
+            LIMIT 1
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.map((rows) => rows.length > 0),
+            Effect.mapError(
+              (cause) =>
+                new EffectOutboxError({ operation: "has-pending-restart-continuation", cause }),
+            ),
+          ),
+      ),
       listUnsettledSteerEffectIds: Effect.fn("EffectOutbox.listUnsettledSteerEffectIds")(
         (threadId, messageId) =>
           sql<{ readonly effect_id: string }>`
@@ -1092,8 +1107,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
           // Idle claims return empty; tracing their full SQL on every poll overwhelms useful traces.
-          // Only a lane that can contain deletion cleanup looks past the first eligible job.
-          const demoteDeletedThreadCleanup = lane === undefined || lane === "housekeeping";
+          const canClaimDeletedThreadCleanup = lane === undefined || lane === "housekeeping";
           const chooseStatement = withDeletionWriterFence(sql`candidate.thread_id`, (allowed) => {
             const eligible = sql`
                 FROM orchestration_v2_effect_outbox AS candidate
@@ -1101,38 +1115,15 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                   AND ${allowed}
                   AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
               `;
-            const deletedThreadCleanup = sql`
-                candidate.effect_type IN (
-                  'scheduled-tasks.cleanup', 'terminal.cleanup', 'preview.cleanup',
-                  'attachment.cleanup', 'thread-content.purge'
-                )
-                AND EXISTS (
-                  SELECT 1 FROM orchestration_v2_effect_outbox AS purge
-                  WHERE purge.thread_id = candidate.thread_id
-                    AND purge.status IN ('pending', 'running')
-                    AND purge.effect_type = 'thread-content.purge'
-                )
-              `;
-            const first = sql`ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC LIMIT 1`;
-            if (!demoteDeletedThreadCleanup)
-              return sql<{
-                readonly effect_id: string;
-              }>`SELECT candidate.effect_id ${eligible} ${first}`;
-            return sql<{ readonly effect_id: string }>`
-            -- A deleted thread's cleanup yields to other threads' work. Only look past the first
-            -- eligible job when it is deletion cleanup: sorting by this priority would scan the
-            -- entire backlog on every claim.
-            WITH oldest AS MATERIALIZED (
-              SELECT candidate.effect_id, (${deletedThreadCleanup}) AS cleanup
-              ${eligible} ${first}
-            )
-            SELECT COALESCE((
-              SELECT candidate.effect_id ${eligible}
-                AND oldest.cleanup AND NOT (${deletedThreadCleanup})
-              ${first}
-            ), oldest.effect_id) AS effect_id
-            FROM oldest
-          `;
+            const first = sql`ORDER BY candidate.available_at, candidate.created_at, candidate.effect_id LIMIT 1`;
+            // Other threads' work goes ahead of deletion cleanup. Two indexed lookups, because
+            // sorting by that priority would scan the entire backlog on every claim.
+            return sql<{ readonly effect_id: string | null }>`
+              SELECT COALESCE(
+                (SELECT candidate.effect_id ${eligible} AND candidate.deleted_thread_cleanup = 0 ${first}),
+                ${canClaimDeletedThreadCleanup ? sql`(SELECT candidate.effect_id ${eligible} ${first})` : sql`NULL`}
+              ) AS effect_id
+            `;
           });
           // Jones: the claim transaction chooses first, then claims that effect. SQLite expands
           // the CTEs again for each RETURNING subquery, so a second copy of the Jones eligibility
@@ -1180,7 +1171,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             );
           const claim = chooseStatement.pipe(
             Effect.flatMap(([chosen]) =>
-              chosen === undefined
+              chosen?.effect_id == null
                 ? Effect.succeed<ReadonlyArray<ClaimRow>>([])
                 : claimChosen(chosen.effect_id),
             ),
@@ -1223,21 +1214,38 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 : recoveryStartDenial.withClaimTransaction(claim, settleDenied)
             ).pipe(Effect.withTracerEnabled(false));
           // Idle polls read on a reader without taking the global SQLite writer lock.
-          // Keep the pre-check lightweight so active claims run the full eligibility
-          // query once inside the writer transaction rather than twice.
+          // Keep the pre-check lightweight and index-backed (claim_live_idx first) so
+          // active claims run the full eligibility query once inside the writer transaction.
           if (Option.isNone(yield* Effect.serviceOption(sql.transactionService))) {
             const excluded = lane === "control" ? [] : capacityQueue.snapshot(now).excluded;
+            const precheckFilter = sql`
+              candidate.status = 'pending'
+              AND candidate.available_at <= ${nowIso}
+              ${excluded.length === 0 ? sql`` : sql`AND candidate.effect_id NOT IN ${sql.in(excluded)}`}
+              AND NOT (candidate.effect_type = 'provider-runtime.continue'
+                AND COALESCE(json_extract(candidate.payload_json, '$.preparedForRestart'), 0) = 1)
+              AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
+              AND ${lanePredicate(lane)}
+            `;
             const candidate = yield* sql`
               SELECT 1
-              FROM orchestration_v2_effect_outbox AS candidate
-              WHERE candidate.status = 'pending'
-                AND candidate.available_at <= ${nowIso}
-                ${excluded.length === 0 ? sql`` : sql`AND candidate.effect_id NOT IN ${sql.in(excluded)}`}
-                AND NOT (candidate.effect_type = 'provider-runtime.continue'
-                  AND COALESCE(json_extract(candidate.payload_json, '$.preparedForRestart'), 0) = 1)
-                AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
-                AND ${lanePredicate(lane)}
-              LIMIT 1
+              WHERE EXISTS (
+                SELECT 1
+                FROM orchestration_v2_effect_outbox AS candidate
+                WHERE ${precheckFilter}
+                  AND candidate.deleted_thread_cleanup = 0
+                LIMIT 1
+              )
+              ${
+                canClaimDeletedThreadCleanup
+                  ? sql`OR EXISTS (
+                      SELECT 1
+                      FROM orchestration_v2_effect_outbox AS candidate
+                      WHERE ${precheckFilter}
+                      LIMIT 1
+                    )`
+                  : sql``
+              }
             `.pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
             if (candidate.length === 0) return Option.none();
           }
@@ -1449,6 +1457,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             guardedRows(sql`orchestration_v2_effect_outbox.thread_id`, (allowed) =>
               Effect.gen(function* () {
                 const rows = yield* sql<{
+                  readonly thread_id: string;
                   readonly effect_type: string;
                   readonly command_id: CommandId;
                 }>`
@@ -1465,7 +1474,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND ${capturedClaim(claim)}
               AND ${guard}
               AND ${allowed}
-            RETURNING effect_type, command_id
+            RETURNING thread_id, effect_type, command_id
           `;
                 const row = rows[0];
                 if (row === undefined)
@@ -1473,11 +1482,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 if (isTaskStopEffect(row.effect_type))
                   yield* scopedStops.confirmEffect(row.command_id);
                 const lanes =
-                  claim !== undefined
-                    ? yield* pendingLanesForThread(claim.threadId, row.effect_type)
-                    : hasLaneConsumers
-                      ? yield* pendingLanesForEffect(effectId, row.effect_type)
-                      : EFFECT_LANES;
+                  claim !== undefined || hasLaneConsumers
+                    ? yield* pendingLanesForThread(
+                        claim?.threadId ?? row.thread_id,
+                        row.effect_type,
+                      )
+                    : EFFECT_LANES;
                 return { matched: true as const, lanes };
               }),
             );

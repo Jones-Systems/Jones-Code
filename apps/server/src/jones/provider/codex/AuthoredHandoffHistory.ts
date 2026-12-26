@@ -22,10 +22,19 @@ export function selectHandoffHistory(
     JSON.stringify(authored.text),
   ].join("\n");
   const omittedIds = omitted.map(({ itemId }) => itemId);
+  const kept: Array<{ message: (typeof input.messages)[number]; originalIndex: number }> = [];
+  input.messages.forEach((message, originalIndex) => {
+    if (!summarized.has(message.itemId)) kept.push({ message, originalIndex });
+  });
   const selected = selectHistory({
     ...input,
+    ...(input.attached === undefined
+      ? {}
+      : {
+          attached: (index, message) => input.attached!(kept[index]!.originalIndex, message),
+        }),
     coverage,
-    messages: input.messages.filter(({ itemId }) => !summarized.has(itemId)),
+    messages: kept.map(({ message }) => message),
     omittedItems: (input.omittedItems ?? 0) + omitted.length,
     omittedItemIds: [...(input.omittedItemIds ?? []), ...omittedIds],
   });

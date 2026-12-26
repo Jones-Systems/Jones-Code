@@ -38,6 +38,7 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
+import * as EnvironmentThreads from "./environmentThreads.ts";
 import {
   type EnvironmentRpcInput,
   subscribeDynamicWithInput,
@@ -275,6 +276,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
   const snapshotLoader = yield* ShellSnapshotLoader.ShellSnapshotLoader;
+  const threads = yield* EnvironmentThreads.EnvironmentThreads;
   const wakeups = yield* Effect.serviceOption(ConnectionWakeups.ConnectionWakeups);
   const registry = yield* Effect.serviceOption(EnvironmentRegistry.EnvironmentRegistry);
   const environmentId = supervisor.target.environmentId;
@@ -575,9 +577,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     const fromHttp = pendingLinkIds !== undefined;
     const now = yield* Clock.currentTimeMillis;
     const outcome = yield* SubscriptionRef.modify(state, (initial) => {
+      const deletedThreads = new Map<ThreadId, number>();
       if (!canCommit()) {
         return [
-          { receivedAuthoritativeSnapshot: false, snapshotRequired: false },
+          { receivedAuthoritativeSnapshot: false, snapshotRequired: false, deletedThreads },
           initial,
         ] as const;
       }
@@ -624,6 +627,13 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
               break;
             batch.push(delta);
             itemIndex++;
+          }
+          // Noted before the deltas apply: the full list that replaces dropped ones names no deletes.
+          const batchFloor = next.snapshot.value.snapshotSequence;
+          for (const delta of batch) {
+            if (delta.kind === "thread.removed" && delta.deleted && delta.sequence > batchFloor) {
+              deletedThreads.set(delta.threadId, delta.sequence);
+            }
           }
           // Deltas that precede `snapshot-required` are discarded with the rows they describe.
           const discarded = items[itemIndex]?.kind === "snapshot-required";
@@ -714,6 +724,14 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         const authoritative =
           item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined;
         const previousSnapshot = Option.getOrNull(next.snapshot);
+        if (
+          item.kind === "thread.removed" &&
+          item.deleted &&
+          item.sequence > (previousSnapshot?.snapshotSequence ?? 0) &&
+          !isThreadReplayBehindRefresh(item, refreshedAt)
+        ) {
+          deletedThreads.set(item.threadId, item.sequence);
+        }
         if (
           item.kind === "thread.patched" &&
           item.location === "active" &&
@@ -828,7 +846,6 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
               : new Map(next.removedAt).set(removal.threadId, removal.sequence),
         };
       }
-
       if (snapshotRequired) {
         // The rows stay on screen but reload before the next resume; the cache keeps the old
         // origin until that reload saves, which costs at most one more refusal.
@@ -859,9 +876,16 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       }
       if (snapshotRequired) Queue.offerUnsafe(reloadRequests, undefined);
       if (changed !== undefined) Queue.offerUnsafe(persistence, changed);
-      return [{ receivedAuthoritativeSnapshot, snapshotRequired }, next] as const;
+      return [{ receivedAuthoritativeSnapshot, snapshotRequired, deletedThreads }, next] as const;
     });
     if (outcome.snapshotRequired) yield* replaceActiveSubscription(null);
+    if (outcome.deletedThreads.size > 0) {
+      yield* Effect.forEach(
+        outcome.deletedThreads,
+        ([threadId, sequence]) => threads.forget({ environmentId, threadId }, sequence),
+        { discard: true },
+      ).pipe(Effect.forkIn(stateScope));
+    }
     return outcome.receivedAuthoritativeSnapshot;
   });
 

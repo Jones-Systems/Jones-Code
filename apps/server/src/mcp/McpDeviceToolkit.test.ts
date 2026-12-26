@@ -928,6 +928,26 @@ describe("device targeting across hosts", () => {
     );
   });
 
+  it.effect("closes the canonical emulator target when the caller uses its AVD name", () => {
+    const emulator = {
+      ...session("mac-mini", "emulator-5554", "android"),
+      openedAs: DeviceId.make("Pixel_API_35"),
+    };
+    return run(
+      [emulator],
+      ({ call, closed }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_close", { deviceId: emulator.openedAs });
+          expect(result.isError).toBe(false);
+          expect(closed).toEqual([{ hostId: emulator.hostId, deviceId: emulator.deviceId }]);
+        }),
+      {
+        locateSession: (input) =>
+          input.deviceId === emulator.openedAs ? Effect.succeedSome(emulator) : Effect.succeedNone,
+      },
+    );
+  });
+
   it.effect("advises calling device_list when locateDevice or open reports a listing failure", () =>
     Effect.gen(function* () {
       const listFailure = new DeviceService.DeviceListFailedError({
@@ -999,6 +1019,26 @@ describe("device targeting across hosts", () => {
       { screenshot: () => Effect.succeed({ device, png: invalidPng }) },
     );
   });
+
+  it.effect.each(["request_failed", "hub_rejected"] as const)(
+    "points a %s screenshot at the bound agent-device command",
+    (reason) =>
+      run(
+        [session("mac-mini", "MAC-UDID", "ios")],
+        ({ call }) =>
+          Effect.gen(function* () {
+            const result = yield* call("device_screenshot", { deviceId: "MAC-UDID" });
+            expect(result.isError).toBe(true);
+            expect(text(result)).toMatch(/agent-device.*screenshot/);
+          }),
+        {
+          screenshot: () =>
+            Effect.fail(
+              new DeviceOperationError({ operation: "screenshot", reason, cause: "hub failure" }),
+            ),
+        },
+      ),
+  );
 
   it.effect("closes an open device on its host and treats an unopened one as closed", () =>
     run([session("mac-mini", "MAC-UDID", "ios")], ({ closed, call }) =>

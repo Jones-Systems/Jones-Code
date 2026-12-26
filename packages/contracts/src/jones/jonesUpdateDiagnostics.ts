@@ -146,6 +146,7 @@ export const JonesDiagnosticFleet = Schema.Struct({
         "notBefore",
         "operationId",
         "planDirective",
+        "newerThanSource",
       ]),
     ),
   ),

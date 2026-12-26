@@ -1,4 +1,7 @@
-import { SettlementProjectRemaining } from "@t3tools/contracts/jones/settlementOrigins";
+import {
+  SettlementAnswer,
+  SettlementProjectRemaining,
+} from "@t3tools/contracts/jones/settlementOrigins";
 import * as Schema from "effect/Schema";
 import type {
   SettlementEntry,
@@ -9,6 +12,7 @@ import type {
 export const SETTLEMENT_STORAGE_PREFIX = "jones.settlementNotifications.v1.";
 const ENTRY_PREFIX = `${SETTLEMENT_STORAGE_PREFIX}entry.`;
 const PROJECT_REMAINING_PREFIX = `${SETTLEMENT_STORAGE_PREFIX}projectRemaining.`;
+const ANSWER_PREFIX = `${SETTLEMENT_STORAGE_PREFIX}answer.`;
 const ACK_PREFIX = `${SETTLEMENT_STORAGE_PREFIX}ack.`;
 const BASELINE_PREFIX = `${SETTLEMENT_STORAGE_PREFIX}baseline.`;
 
@@ -21,6 +25,7 @@ function parse(json: string | null): unknown {
 }
 
 const isProjectRemaining = Schema.is(SettlementProjectRemaining);
+const isAnswer = Schema.is(SettlementAnswer);
 
 function isEntry(value: unknown): value is SettlementEntry {
   if (typeof value !== "object" || value === null) return false;
@@ -36,6 +41,7 @@ function isEntry(value: unknown): value is SettlementEntry {
     Number.isFinite(row.detectedAtMs) &&
     typeof row.threadGone === "boolean" &&
     (row.projectRemaining === undefined || isProjectRemaining(row.projectRemaining)) &&
+    (row.answer === undefined || isAnswer(row.answer)) &&
     row.id === `${row.environmentId}:${row.threadId}:${row.settledAtMs}`
   );
 }
@@ -123,10 +129,22 @@ export function createLocalStorageSettlementStore(
           acknowledged.add(row.id);
       }
     }
+    for (const [id, entry] of entries) {
+      const record = parse(storage.getItem(ANSWER_PREFIX + encodeURIComponent(id)));
+      if (typeof record !== "object" || record === null) continue;
+      const row = record as Record<string, unknown>;
+      if (row.version === 1 && row.id === id && isAnswer(row.answer))
+        entries.set(id, { ...entry, answer: row.answer });
+    }
     const isDismissed = dismissalsOf(acknowledged);
     for (const [id, entry] of entries) {
       // Dismissing a later settlement deletes its text, which was all that hid this one.
-      if (!acknowledged.has(id) && isDismissed(encodeURIComponent(id))) {
+      // An answer is never hidden that way: it stays until it is dismissed itself.
+      if (
+        !acknowledged.has(id) &&
+        entry.answer === undefined &&
+        isDismissed(encodeURIComponent(id))
+      ) {
         entries.delete(id);
         continue;
       }
@@ -150,10 +168,17 @@ export function createLocalStorageSettlementStore(
       if (!inbox) throw new Error("Invalid settlement inbox");
       const storage = getStorage();
       // Separate tombstones survive stale snapshots, including saves from a closing tab.
-      for (const id of inbox.acknowledged) {
+      const acknowledged = new Set(inbox.acknowledged);
+      for (const id of acknowledged) {
         const key = ACK_PREFIX + encodeURIComponent(id);
         const value = JSON.stringify({ version: 1, id });
         if (storage.getItem(key) !== value) storage.setItem(key, value);
+        // The entry holds the answer's text too, so dismissing an answer clears both copies.
+        const answerKey = ANSWER_PREFIX + encodeURIComponent(id);
+        if (storage.getItem(answerKey) !== null) {
+          storage.removeItem(ENTRY_PREFIX + encodeURIComponent(id));
+          storage.removeItem(answerKey);
+        }
       }
       // Message drafts share this storage, so a dismissed notice keeps only its tombstone. Clear
       // once per page: an older tab writes these back, and clearing them again would never end.
@@ -163,14 +188,22 @@ export function createLocalStorageSettlementStore(
           const prefix = [ENTRY_PREFIX, PROJECT_REMAINING_PREFIX].find((item) =>
             key.startsWith(item),
           );
-          if (prefix !== undefined && isDismissed(key.slice(prefix.length)))
+          if (prefix === undefined) continue;
+          const id = key.slice(prefix.length);
+          // Dismissing an answer removes its copy above, so a copy still here is unread.
+          if (isDismissed(id) && storage.getItem(ANSWER_PREFIX + id) === null)
             storage.removeItem(key);
         }
         clearedDismissed = true;
       }
       for (const entry of inbox.entries) {
-        if (isDismissed(encodeURIComponent(entry.id))) continue;
-        // Older tabs replace whole v1 entries without these bullets; keep an additive copy.
+        // An answer stays until it is dismissed itself, so a later dismissal does not cover it.
+        if (
+          isDismissed(encodeURIComponent(entry.id)) &&
+          (entry.answer === undefined || acknowledged.has(entry.id))
+        )
+          continue;
+        // Older tabs replace whole v1 entries without these bullets or the answer; keep additive copies.
         if (entry.projectRemaining?.length) {
           const key = PROJECT_REMAINING_PREFIX + encodeURIComponent(entry.id);
           const value = JSON.stringify({
@@ -178,6 +211,11 @@ export function createLocalStorageSettlementStore(
             id: entry.id,
             projectRemaining: entry.projectRemaining,
           });
+          if (storage.getItem(key) !== value) storage.setItem(key, value);
+        }
+        if (entry.answer !== undefined && !acknowledged.has(entry.id)) {
+          const key = ANSWER_PREFIX + encodeURIComponent(entry.id);
+          const value = JSON.stringify({ version: 1, id: entry.id, answer: entry.answer });
           if (storage.getItem(key) !== value) storage.setItem(key, value);
         }
         const key = ENTRY_PREFIX + encodeURIComponent(entry.id);
@@ -257,6 +295,7 @@ export function createLocalStorageSettlementStore(
           !event.key.startsWith(ENTRY_PREFIX) &&
           !event.key.startsWith(ACK_PREFIX) &&
           !event.key.startsWith(PROJECT_REMAINING_PREFIX) &&
+          !event.key.startsWith(ANSWER_PREFIX) &&
           event.key !== `${SETTLEMENT_STORAGE_PREFIX}inbox`
         )
           return;

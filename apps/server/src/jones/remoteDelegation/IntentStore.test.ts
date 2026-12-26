@@ -1,6 +1,15 @@
-import { assert, it } from "@effect/vitest";
+import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CommandId, NodeId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -17,6 +26,17 @@ import * as Store from "./IntentStore.ts";
 import type { LinkedMessageOrigin } from "../peerTransport/LinkedMessageOrigin.ts";
 import { commandId, envelope, layer } from "./RemoteDelegation.testkit.ts";
 import { canonicalJson } from "./shared.ts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as DateTime from "effect/DateTime";
+import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 
 it.effect("persists the exact intent before dispatch and recovers it through a new store", () =>
   Effect.gen(function* () {
@@ -665,3 +685,183 @@ it.effect("B4: the earliest of two legacy intents for one thread and key wins", 
     assert.equal(prepared.commandId, earlier);
   }).pipe(Effect.provide(layer)),
 );
+
+describe("bound task reads", () => {
+  const instanceId = ProviderInstanceId.make("codex");
+  const modelSelection = { instanceId, model: "gpt-5.4" };
+  const adapter = {
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: () => Effect.die("No provider process needed for delegated task records"),
+  } as ProviderAdapter.ProviderAdapter["Service"];
+  const layerTest = Layer.mergeAll(
+    SqlitePersistence.layerMemory,
+    ProjectionStore.layer.pipe(
+      Layer.provide(NodeCrypto.layerDigest),
+      Layer.provide(SqlitePersistence.layerMemory),
+    ),
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "bound-task-reads" },
+      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      { databaseLayer: SqlitePersistence.layerMemory, runEffectWorker: false },
+    ),
+  );
+
+  const threadId = ThreadId.make("thread:bound-task-reads");
+  const taskCount = 12;
+
+  /** A live parent that already delegated `taskCount` tasks, returned in request order. */
+  const seedParent = Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make("command:create"),
+      threadId,
+      projectId: ProjectId.make("project:bound-task-reads"),
+      title: "Parent",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("command:start"),
+      messageId: MessageId.make("message:start"),
+      threadId,
+      text: "Delegate the work",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      dispatchMode: { type: "start_immediately" },
+    });
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:running"),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "running", startedAt: now },
+        },
+      ],
+    });
+    for (let index = 0; index < taskCount; index++)
+      yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make(`command:request:${index}`),
+        parentThreadId: threadId,
+        parentRunId: run.id,
+        parentNodeId: run.rootNodeId!,
+        task: `Task ${index}`,
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+      });
+    const { subagents } = yield* orchestrator.getThreadProjection(threadId);
+    return Array.from(
+      { length: taskCount },
+      (_, index) => subagents.find((task) => task.prompt === `Task ${index}`)!.id,
+    );
+  });
+
+  /** Every subagent, node and turn item payload read while `effect` runs: its rows and its plan. */
+  const payloadReads = Effect.fn("payloadReads")(function* <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const reads: Array<readonly [query: string, params: ReadonlyArray<unknown>]> = [];
+    const capture: Statement.Transformer = (statement) => {
+      const [query, params] = statement.compile();
+      if (
+        /^\s*SELECT (node\.)?payload_json\s+FROM \w+_projection_(subagents|nodes|turn_items)\b/.test(
+          query,
+        )
+      )
+        reads.push([query, params]);
+      return Effect.succeed(statement);
+    };
+    yield* effect.pipe(Effect.provideService(Statement.CurrentTransformer, capture));
+    return yield* Effect.forEach(reads, ([query, params]) =>
+      Effect.gen(function* () {
+        const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params);
+        return {
+          table: /projection_(\w+)/.exec(query)![1]!,
+          rows: (yield* sql.unsafe(query, params)).length,
+          plan: plan.map(({ detail }) => detail).join("\n"),
+        };
+      }),
+    );
+  });
+
+  const seeks: Record<string, RegExp> = {
+    subagents: /SEARCH subagent USING INDEX sqlite_autoindex_\w+_subagents_1 \(subagent_id=\?\)/,
+    nodes: /SEARCH node USING INDEX sqlite_autoindex_\w+_nodes_1 \(node_id=\?\)/,
+    turn_items: /SEARCH \w+ USING INDEX \w+_turn_items_node_ordinal_idx \(node_id=\?\)/,
+  };
+
+  it.effect.each([
+    { step: "bind", tables: ["nodes", "subagents", "turn_items"], status: "pending" },
+    { step: "hold", tables: ["subagents", "turn_items"], status: "waiting" },
+  ] as const)(
+    "a linked task's $step reads its own records, not every task of the parent",
+    ({ step, tables, status }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const taskIds = yield* seedParent;
+        const taskId = taskIds[5]!;
+        const before = yield* orchestrator.getThreadProjection(threadId);
+        const reads = yield* payloadReads(
+          orchestrator.dispatch(
+            step === "bind"
+              ? {
+                  type: "delegated_task.remote.bind",
+                  commandId: CommandId.make("command:bind"),
+                  parentThreadId: threadId,
+                  taskId,
+                  queued: true,
+                  remoteChild: {
+                    environmentId: EnvironmentId.make("environment:box"),
+                    threadId: ThreadId.make("thread:on-the-box"),
+                    label: "Box",
+                    runId: RunId.make("run:on-the-box"),
+                  },
+                }
+              : {
+                  type: "delegated_task.remote.hold",
+                  commandId: CommandId.make("command:hold"),
+                  parentThreadId: threadId,
+                  taskId,
+                  progress: "Still launching.",
+                },
+          ),
+        );
+        assert.deepEqual([...new Set(reads.map(({ table }) => table))].toSorted(), [...tables]);
+        for (const { table, rows, plan } of reads) {
+          assert.isAtMost(rows, 1, `${table}: ${plan}`);
+          assert.match(plan, seeks[table]!);
+        }
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const own = after.turnItems.find((item) => item.nodeId === taskId);
+        assert.equal(own?.type === "subagent" ? own.subagentId : undefined, taskId);
+        assert.equal(own?.status, status);
+        assert.equal(after.subagents.find((task) => task.id === taskId)?.status, status);
+        // Every sibling keeps exactly the records it had.
+        const siblings = (projection: typeof after) => [
+          projection.subagents.filter((task) => task.id !== taskId),
+          projection.nodes.filter((node) => node.id !== taskId),
+          projection.turnItems.filter((item) => item.nodeId !== taskId),
+        ];
+        assert.deepEqual(siblings(after), siblings(before));
+      }).pipe(Effect.provide(layerTest)),
+  );
+});

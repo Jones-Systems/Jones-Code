@@ -65,6 +65,10 @@ those routes. Simlock has no MJPEG, screenshot, or host command routes, so the
 panel offers only input there.
 Leases are renewed while tracked and released at the host's age limit; one a
 crashed server left behind ends on its own one TTL later, so there is no ledger.
+A release that neither agent-device nor the gateway confirms keeps the lease: it
+stops renewing, stays listed with its sessions, counts against the limit, and is
+retried every two minutes. A 404 or 410 confirms the end. The gateway does not
+tell T3 the TTL, so a lease unrenewed for an hour is taken to have expired.
 
 ## Each server's hub has its own serve-sim folder
 

@@ -28,6 +28,8 @@
     "packages/provider-acp-registry/vite.config.ts",
     "packages/provider-acp/package.json",
     "packages/provider-acp/vite.config.ts",
+    "packages/provider-copilot/package.json",
+    "packages/provider-copilot/vite.config.ts",
     "packages/provider-core/package.json",
     "packages/provider-core/vite.config.ts",
     "packages/provider-cursor/package.json",
@@ -54,6 +56,8 @@
     "packages/source-control-azure-devops/vite.config.ts",
     "packages/source-control-bitbucket/package.json",
     "packages/source-control-bitbucket/vite.config.ts",
+    "packages/source-control-bitbucket-data-center/package.json",
+    "packages/source-control-bitbucket-data-center/vite.config.ts",
     "packages/source-control-core/package.json",
     "packages/source-control-core/vite.config.ts",
     "packages/source-control-cursor-origin/package.json",
@@ -147,6 +151,10 @@
       "to": "scripts/jones/tsrs/task-cache.ts"
     },
     {
+      "from": "packages/provider-copilot/vite.config.ts",
+      "to": "scripts/jones/tsrs/task-cache.ts"
+    },
+    {
       "from": "packages/provider-core/vite.config.ts",
       "to": "scripts/jones/tsrs/task-cache.ts"
     },
@@ -196,6 +204,10 @@
     },
     {
       "from": "packages/source-control-bitbucket/vite.config.ts",
+      "to": "scripts/jones/tsrs/task-cache.ts"
+    },
+    {
+      "from": "packages/source-control-bitbucket-data-center/vite.config.ts",
       "to": "scripts/jones/tsrs/task-cache.ts"
     },
     {

@@ -5,6 +5,8 @@ import {
   type DeviceHubAccess,
   resolveDeviceHubAccess,
 } from "@t3tools/client-runtime/state/deviceHubAccess";
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
+import type { RemoteEnvironmentRequestError } from "@t3tools/client-runtime/rpc";
 import {
   createEnvironmentRpcQueryAtomFamily,
   provideAtomRuntime,
@@ -110,25 +112,57 @@ export function refreshDeviceHubAccess(environmentId: EnvironmentId): void {
   appAtomRegistry.refresh(deviceHubAccessAtom(environmentId));
 }
 
-/** Gets a private media ticket for a standby without refreshing the shared access atom. */
-export function mintDeviceHubAccess(
+const isAuthorizationDenied = (error: RemoteEnvironmentRequestError) => {
+  switch (error._tag) {
+    case "EnvironmentAuthInvalidError":
+    case "EnvironmentScopeRequiredError":
+    case "EnvironmentOperationForbiddenError":
+    case "EnvironmentConnectApprovalPendingError":
+      return true;
+    case "RemoteEnvironmentAuthUndeclaredStatusError":
+      return error.status === 401 || error.status === 403;
+    default:
+      return false;
+  }
+};
+
+/** "denied" when the environment refuses this client (401 or 403), null for any other failure. */
+export const renewHubAccess = (prepared: PreparedConnection, hostId: string) =>
+  resolveDeviceHubAccess({ prepared, hubBasePath: EMPTY_DEVICE_STATE.hubBasePath }).pipe(
+    Effect.map((access) => accessForHost(access, hostId)),
+    Effect.catch((error) =>
+      Effect.succeed(isAuthorizationDenied(error) ? ("denied" as const) : null),
+    ),
+  );
+
+/** Gets a private media ticket, saying when this client is refused one. See `renewHubAccess`. */
+export function renewPrivateDeviceHubAccess(
   environmentId: EnvironmentId,
   hostId: string,
   signal: AbortSignal,
-): Promise<DeviceHubAccess | null> {
+): Promise<DeviceHubAccess | "denied" | null> {
   const prepared = Option.getOrNull(
     appAtomRegistry.get(environmentSession.preparedConnectionValueAtom(environmentId)),
   );
   if (prepared === null) return Promise.resolve(null);
   return Effect.runPromise(
-    resolveDeviceHubAccess({ prepared, hubBasePath: EMPTY_DEVICE_STATE.hubBasePath }).pipe(
+    renewHubAccess(prepared, hostId).pipe(
       provideAtomRuntime(appAtomRegistry, connectionAtomRuntime),
-      Effect.map((access) => accessForHost(access, hostId)),
       Effect.orElseSucceed(() => null),
     ),
     { signal },
   );
 }
+
+/** Gets a private media ticket for a standby without refreshing the shared access atom. */
+export const mintDeviceHubAccess = (
+  environmentId: EnvironmentId,
+  hostId: string,
+  signal: AbortSignal,
+): Promise<DeviceHubAccess | null> =>
+  renewPrivateDeviceHubAccess(environmentId, hostId, signal).then((access) =>
+    access === "denied" ? null : access,
+  );
 
 /** Mints a fresh hub ticket for a one-off request that failed with 401. Resolves null on failure. */
 export function renewDeviceHubAccess(

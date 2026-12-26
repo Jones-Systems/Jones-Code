@@ -184,30 +184,41 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   // The options group is named by its question text.
   const questionTextId = useId();
 
+  const cardRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
   // An answer can bring the next question's options, which replace the focused one.
-  const refocusOptionsRef = useRef(false);
+  const refocusFromQuestionIdRef = useRef<string | null>(null);
   const handleOptionSelection = (questionId: string, optionValue: string) => {
     if (responseDisabled) return;
-    refocusOptionsRef.current = optionsRef.current?.contains(ownerDocument.activeElement) ?? false;
+    refocusFromQuestionIdRef.current =
+      !activeQuestion?.multiSelect &&
+      optionsRef.current?.contains(ownerDocument.activeElement) === true
+        ? questionId
+        : null;
     onToggleOption(questionId, optionValue);
   };
-  // Runs after each render: keyboard focus follows the answer onto the next question's options.
+  // Runs when the active question changes: keyboard focus follows the answer onto the next question's options.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Moves DOM focus onto the options that replaced the answered ones; it sets no state.
   useEffect(() => {
-    if (!refocusOptionsRef.current) return;
-    refocusOptionsRef.current = false;
+    const previousQuestionId = refocusFromQuestionIdRef.current;
+    if (previousQuestionId === null || activeQuestion?.id === previousQuestionId) return;
+    refocusFromQuestionIdRef.current = null;
     const options = optionsRef.current;
-    if (!options || options.contains(ownerDocument.activeElement)) return;
+    const active = ownerDocument.activeElement;
+    if (
+      !options ||
+      (active !== null && active !== ownerDocument.body && active !== cardRef.current)
+    ) {
+      return;
+    }
     (
       options.querySelector<HTMLElement>('[aria-pressed="true"]') ??
       options.querySelector<HTMLElement>("button")
     )?.focus();
-  });
+  }, [activeQuestion?.id, ownerDocument]);
 
   const selectOptionFromShortcut = useEffectEvent(handleOptionSelection);
   const backgroundThread = use(BackgroundThreadContext);
-  const cardRef = useRef<HTMLDivElement>(null);
   const navigation = useQuestionCardNavigation({
     cardRef,
     threadRef,

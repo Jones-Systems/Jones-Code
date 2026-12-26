@@ -150,6 +150,9 @@ vi.mock(import("~/state/sourceControlActions"), async (original) => ({
       return {
         _tag: "Success",
         value: {
+          action: input.action,
+          commit: { status: "created" },
+          push: { status: "skipped_not_requested" },
           pr: { status: "skipped_not_requested" },
           branch: input.featureBranch
             ? { status: "created", name: "feature" }

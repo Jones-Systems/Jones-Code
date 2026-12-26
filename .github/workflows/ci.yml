@@ -620,6 +620,8 @@ jobs:
             apps/server/src/jones/conversationWorkspace/*.node-test.mjs \
             apps/web/src/jones/storageCleanupResults/*.node-test.mjs \
             .github/scripts/asc-next-build-number.test.mjs \
+            .github/scripts/publish-release.test.cjs \
+            .github/scripts/release-version.test.cjs \
             .github/scripts/thread-transfer-report.test.cjs
 
       - name: Test physical-host transport routing

@@ -12,6 +12,7 @@ import {
   type HistoryMirrorGrant,
   type HistoryMirrorRoute,
   type HistoryMirrorSubscription,
+  type HistoryMirrorSyncReport,
   SetHistoryMirrorGrantInput,
   SetHistoryMirrorRouteInput,
   SetHistoryMirrorSubscriptionInput,
@@ -138,6 +139,23 @@ const grantLines = (grants: ReadonlyArray<HistoryMirrorGrant>) =>
         `    mirror environment: ${grant.mirrorEnvironmentId ?? "not bound yet"}`,
       ]);
 
+const formatMs = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`);
+
+export const syncLines = (name: string, sync: HistoryMirrorSyncReport | undefined) => {
+  if (sync === undefined) return [];
+  const { threads } = sync;
+  const slowest = Object.entries(sync.steps)
+    .filter(([, ms]) => ms >= 1)
+    .toSorted((left, right) => right[1] - left[1])
+    .slice(0, 3)
+    .map(([step, ms]) => `${step} ${formatMs(ms)}`);
+  return [
+    `    ${name}: ${sync.startedAt} · ${sync.mode} · ${sync.outcome} · took ${formatMs(sync.durationMs)}, ${formatMs(sync.waitMs)} of it waiting`,
+    `      ${threads.seen} threads (${threads.unchanged} unchanged, ${threads.refetched} refetched) · ${sync.messagesWritten} messages written · ${formatBytes(sync.responseBytes)} received`,
+    `      longest pause ${formatMs(sync.longestBlockMs)}${sync.longestBlockStep === null ? "" : ` (${sync.longestBlockStep})`}${slowest.length === 0 ? "" : ` · most work: ${slowest.join(", ")}`}`,
+  ];
+};
+
 const subscriptionLines = (
   subscriptions: ReadonlyArray<HistoryMirrorSubscription>,
   peers: PeerNames,
@@ -149,6 +167,13 @@ const subscriptionLines = (
         `    ${row.threadCount} threads · ${formatBytes(row.storedBytes)} of ${formatBytes(row.maxBytes)} · poll ${row.pollIntervalSeconds}s`,
         `    last synced ${row.lastSyncedAt ?? "never"} · lease until ${row.leaseExpiresAt ?? "none"}`,
         ...(row.lastError === null ? [] : [`    last error: ${row.lastError}`]),
+        ...syncLines("last sync", row.lastSync),
+        ...syncLines(
+          "slowest recent sync",
+          row.slowestRecentSync?.startedAt === row.lastSync?.startedAt
+            ? undefined
+            : row.slowestRecentSync,
+        ),
       ]);
 
 const routeLines = (routes: ReadonlyArray<HistoryMirrorRoute>, peers: PeerNames) =>

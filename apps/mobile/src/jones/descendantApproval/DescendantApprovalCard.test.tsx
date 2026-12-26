@@ -396,6 +396,27 @@ describe("DescendantApprovalCard", () => {
 });
 
 describe("ThreadChecklistRow", () => {
+  it("labels owner requests and expands the selected item’s details on demand", () => {
+    using screen = setup();
+    harness.hostScope = true;
+    const item = {
+      ...qa.items[0]!,
+      status: "needs_you" as const,
+      note: "Pick a plan",
+      details: "- One\n- Two",
+    };
+    screen.registry.set(checklists, { status: "live", value: [{ ...qa, items: [item] }] });
+    screen.render(parent, <ThreadChecklistRow {...parent} />);
+    act(() => screen.button("QA · 0/1").click());
+    expect(screen.container.textContent).toContain("Needs you");
+    expect(screen.container.textContent).toContain("Pick a plan");
+    expect(screen.container.textContent).not.toContain("- One");
+    act(() => screen.button("Details").click());
+    expect(screen.container.textContent).toContain("- One\n- Two");
+    act(() => screen.button("Hide").click());
+    expect(screen.container.textContent).not.toContain("- One");
+  });
+
   it("keeps the next item typed while the previous one is being added", async () => {
     using screen = setup();
     harness.hostScope = true;

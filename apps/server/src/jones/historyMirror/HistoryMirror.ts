@@ -15,6 +15,7 @@ import {
   type HistoryMirrorSearchQuery,
   type HistoryMirrorSubscription,
   type HistoryMirrorSubscriptionState,
+  type HistoryMirrorSyncReport,
   HistoryMirrorSyncResponse,
   type HistoryMirrorTicketClaims,
   type SetHistoryMirrorSubscriptionInput,
@@ -39,6 +40,7 @@ import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import * as HttpClient from "effect/http/HttpClient";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -60,8 +62,17 @@ import {
   searchFromReplica,
 } from "./reads.ts";
 import { inventoryDigest } from "./sourceExport.ts";
-import { Replica, ReplicaCorruptError, replicaPath } from "./replica.ts";
+import {
+  Replica,
+  ReplicaCorruptError,
+  type ReplicaMeta,
+  replicaPath,
+  type Slices,
+} from "./replica.ts";
 import * as Signals from "./signals.ts";
+import { recordSyncLine } from "./syncLog.ts";
+import { SyncMeter } from "./syncMeter.ts";
+import { decodeSyncResponse, nodeTurn } from "./syncResponse.ts";
 import { decodeKey, mirrorKeyName, readerTicketName, verifyTicket } from "./tickets.ts";
 import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 import { keepRunning } from "../liveness/keepRunning.ts";
@@ -73,7 +84,15 @@ export type MirrorOperation =
 
 /** Offline backoff between attempts, in seconds. */
 const OFFLINE_BACKOFF_SECONDS = [15, 30, 60, 120, 240, 300] as const;
-const MAX_PAGES_PER_BURST = 20;
+const MAX_PAGES_PER_BURST = 100;
+/**
+ * A snapshot page is whole threads, so it asks for few: an older source knows no other way to keep
+ * an answer small. A newer one also stops at `PAGE_BYTES`.
+ */
+const SNAPSHOT_THREADS_PER_PAGE = 10;
+const PAGE_BYTES = 1024 * 1024;
+/** Syncs the slowest recent one is picked from. */
+const RECENT_SYNCS = 50;
 /** Threads per targeted refetch; the sync request allows at most 50. */
 const TARGETED_BATCH = 50;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -191,6 +210,26 @@ export class HistoryMirror extends Context.Service<
   }
 >()("t3/jones/historyMirror/HistoryMirror") {}
 
+/** One sync's use of the peer and the copy. */
+interface SyncSession {
+  readonly source: EnvironmentId;
+  readonly row: SubscriptionRow;
+  readonly meter: SyncMeter;
+  readonly post: <A>(
+    route: string,
+    body: unknown,
+    schema: Schema.Decoder<A>,
+  ) => Effect.Effect<PeerPostOutcome<A>, CopyPurged>;
+  readonly postSync: (
+    body: Record<string, unknown>,
+  ) => Effect.Effect<PeerPostOutcome<HistoryMirrorSyncResponse>, CopyPurged>;
+  readonly write: <A, E>(write: Effect.Effect<A, E>) => Effect.Effect<A, E | CopyPurged>;
+  /** Runs sliced work on the copy, letting reads and everything else in between slices. */
+  readonly inSlices: <A>(
+    make: (replica: Replica) => Slices<A>,
+  ) => Effect.Effect<A, ReplicaFailure | CopyPurged>;
+}
+
 const unavailable = (cause?: unknown) =>
   new HistoryMirrorError({
     reason: "unavailable",
@@ -218,6 +257,16 @@ export const make = Effect.gen(function* () {
   /** Held across one sync write or one whole purge; taken before `lock`, never inside it. */
   const writes = yield* Semaphore.make(1);
   const purges = new Map<string, number>();
+  /** Held for one source's whole sync; taken before `writes`. A purge never waits for it. */
+  const syncs = new Map<string, Semaphore.Semaphore>();
+  const oneSyncAtATime = <A, E>(source: EnvironmentId, sync: Effect.Effect<A, E>) =>
+    Effect.suspend(() => {
+      let running = syncs.get(source);
+      if (running === undefined) syncs.set(source, (running = Semaphore.makeUnsafe(1)));
+      return running.withPermits(1)(sync);
+    });
+  /** Finished syncs by source, newest last. */
+  const recentSyncs = new Map<string, ReadonlyArray<HistoryMirrorSyncReport>>();
 
   /**
    * How a sync that starts now writes its copy. A purge answers at once instead of waiting for
@@ -233,8 +282,12 @@ export const make = Effect.gen(function* () {
       );
   };
 
-  /** The replica is empty: the next sync copies everything, and until then there is no copy. */
-  const resetCursor = (source: EnvironmentId) =>
+  /**
+   * The replica is empty: the next sync copies everything, and until then there is no copy. If that
+   * cannot be saved the file is closed again, so the next use finds it empty and retries; carrying
+   * on would let the old cursor call an empty copy complete.
+   */
+  const resetCursor = (source: EnvironmentId, replica: Replica) =>
     control
       .patchSubscription(source, {
         cursorJson: null,
@@ -242,7 +295,13 @@ export const make = Effect.gen(function* () {
         lastSyncedAt: null,
         syncState: "idle",
       })
-      .pipe(Effect.ignore);
+      .pipe(
+        Effect.mapError((cause) => {
+          replica.close();
+          replicas.delete(source);
+          return new ReplicaFailure({ corrupt: false, cause });
+        }),
+      );
 
   /** Whether the subscription is still on, read between pages so a disable stops a long round. */
   const stillEnabled = (source: EnvironmentId) =>
@@ -251,6 +310,16 @@ export const make = Effect.gen(function* () {
       Effect.map((current) => current !== null && current.enabled === 1),
       Effect.orElseSucceed(() => false),
     );
+
+  const openReplica = (source: EnvironmentId) =>
+    Effect.try({
+      try: () => {
+        const { replica } = Replica.open(config.stateDir, source);
+        replicas.set(source, replica);
+        return replica;
+      },
+      catch: (cause) => new ReplicaFailure({ corrupt: false, cause }),
+    });
 
   /** Runs inside `lock`. */
   const attempt = <A>(source: EnvironmentId, replica: Replica, run: () => A) =>
@@ -264,10 +333,12 @@ export const make = Effect.gen(function* () {
         (error) =>
           Effect.gen(function* () {
             yield* Effect.logWarning("History mirror replica was corrupt; rebuilding it.");
-            replica.destroy();
             replicas.delete(source);
-            replicas.set(source, Replica.open(config.stateDir, source).replica);
-            yield* resetCursor(source);
+            yield* Effect.try({
+              try: () => replica.destroy(),
+              catch: (cause) => new ReplicaFailure({ corrupt: false, cause }),
+            });
+            yield* resetCursor(source, yield* openReplica(source));
             return yield* error;
           }),
       ),
@@ -285,34 +356,84 @@ export const make = Effect.gen(function* () {
         if (replica === undefined) {
           if (options?.create !== true && !Replica.exists(config.stateDir, source))
             return undefined;
-          replica = Replica.open(config.stateDir, source).replica;
-          replicas.set(source, replica);
+          replica = yield* openReplica(source);
           // No page was ever applied to this file: it is new, or it replaced one that was lost,
           // corrupt or written by a newer server. The saved cursor describes that other file.
           const opened = replica;
           if (yield* attempt(source, opened, () => opened.meta().syncedAt === null))
-            yield* resetCursor(source);
+            yield* resetCursor(source, opened);
         }
         const current = replica;
         return yield* attempt(source, current, () => use(current));
       }),
     );
 
+  /**
+   * Runs sliced work with the copy free between slices. Each slice is a write of its own, so a
+   * purge ends the rest. One that finds another file than the first slice used fails too: a read
+   * in between found that file corrupt and replaced it, and the cursor is reset.
+   */
+  const sliceRunner = (source: EnvironmentId, write: SyncSession["write"], meter: SyncMeter) => {
+    let bound: Replica | undefined;
+    const inSlices: SyncSession["inSlices"] = Effect.fnUntraced(function* <A>(
+      make: (replica: Replica) => Slices<A>,
+    ) {
+      let slices: Slices<A> | undefined;
+      while (true) {
+        const step = yield* write(
+          withReplica(
+            source,
+            (replica) => {
+              bound ??= replica;
+              if (replica !== bound) throw new Error("The history mirror copy was replaced.");
+              const running = (slices ??= make(replica));
+              return meter.block(() => running.next());
+            },
+            { create: true },
+          ),
+        );
+        yield* nodeTurn;
+        // `create` always finds or makes a copy.
+        if (step!.done === true) return step!.value;
+      }
+    });
+    /** Saves a cursor only while it still describes the file on disk; a reset waits for `lock`. */
+    const saveCursor = (changes: SubscriptionPatch) =>
+      write(
+        lock.withPermits(1)(
+          Effect.suspend((): Effect.Effect<void, SqlError.SqlError | ReplicaFailure> =>
+            replicas.get(source) === bound
+              ? control.patchSubscription(source, changes)
+              : Effect.fail(
+                  new ReplicaFailure({
+                    corrupt: false,
+                    cause: new Error("The history mirror copy was replaced."),
+                  }),
+                ),
+          ),
+        ),
+      );
+    return { inSlices, saveCursor };
+  };
+
   const purge: HistoryMirror["Service"]["purge"] = Effect.fn("HistoryMirror.purge")(
     function* (source, reason) {
       purges.set(source, (purges.get(source) ?? 0) + 1);
-      const existed = yield* lock
+      const deletion = yield* lock
         .withPermits(1)(
-          Effect.sync(() => {
-            const open = replicas.get(source);
-            replicas.delete(source);
-            const present = open !== undefined || Replica.exists(config.stateDir, source);
-            if (open !== undefined) open.destroy();
-            else Replica.removeFiles(replicaPath(config.stateDir, source));
-            return present;
+          Effect.try({
+            try: () => {
+              const open = replicas.get(source);
+              replicas.delete(source);
+              const present = open !== undefined || Replica.exists(config.stateDir, source);
+              if (open !== undefined) open.destroy();
+              else Replica.removeFiles(replicaPath(config.stateDir, source));
+              return present;
+            },
+            catch: (cause) => new ReplicaFailure({ corrupt: false, cause }),
           }),
         )
-        .pipe(Effect.orElseSucceed(() => false));
+        .pipe(Effect.result);
       yield* secrets.remove(mirrorKeyName(source)).pipe(Effect.ignore);
       yield* control
         .patchSubscription(source, {
@@ -321,22 +442,49 @@ export const make = Effect.gen(function* () {
           leaseExpiresAt: null,
           lastSyncedAt: null,
           evictedThreadCount: 0,
-          lastError: reason,
+          lastError:
+            deletion._tag === "Success"
+              ? reason
+              : "The copy could not be deleted from disk. It is no longer used.",
           syncState:
             reason === "grant_disabled" || reason === "session_revoked" ? "revoked" : "idle",
         })
         .pipe(Effect.ignore);
+      if (deletion._tag === "Failure") {
+        // The worker meets a file left behind again on its next pass; other sources still sync.
+        yield* Effect.logWarning("History mirror copy could not be deleted").pipe(
+          Effect.annotateLogs({ source, reason, error: String(deletion.failure.cause) }),
+        );
+        return false;
+      }
       yield* Effect.logInfo("History mirror purged").pipe(Effect.annotateLogs({ source, reason }));
-      return existed;
+      return deletion.success;
     },
     (effect) => writes.withPermits(1)(effect),
   );
 
-  const view = Effect.fn("HistoryMirror.view")(function* (row: SubscriptionRow) {
-    const stats = yield* withReplica(row.source_environment_id as EnvironmentId, (replica) => ({
-      bytes: replica.fileBytes(),
-      threads: replica.countThreads(),
-    })).pipe(Effect.orElseSucceed(() => undefined));
+  const view = Effect.fn("HistoryMirror.view")(function* (stored: SubscriptionRow) {
+    const source = stored.source_environment_id as EnvironmentId;
+    const opened = yield* Effect.result(
+      withReplica(source, (replica) => ({
+        bytes: replica.fileBytes(),
+        threads: replica.countThreads(),
+      })),
+    );
+    const stats = opened._tag === "Success" ? opened.success : undefined;
+    // Opening an empty or replaced file resets the row; a missing or unreadable one is no copy.
+    const current =
+      (yield* control.getSubscription(source).pipe(Effect.orElseSucceed(() => null))) ?? stored;
+    const row =
+      stats === undefined
+        ? {
+            ...current,
+            sync_state: current.sync_state === "fresh" ? "idle" : current.sync_state,
+            last_synced_at: null,
+          }
+        : current;
+    const recent = recentSyncs.get(source) ?? [];
+    const lastSync = recent.at(-1);
     return {
       sourceEnvironmentId: row.source_environment_id as EnvironmentId,
       enabled: row.enabled === 1,
@@ -351,6 +499,14 @@ export const make = Effect.gen(function* () {
       evictedThreadCount: row.evicted_thread_count,
       storedBytes: stats?.bytes ?? 0,
       threadCount: stats?.threads ?? 0,
+      ...(lastSync === undefined
+        ? {}
+        : {
+            lastSync,
+            slowestRecentSync: recent.reduce((slowest, sync) =>
+              sync.durationMs > slowest.durationMs ? sync : slowest,
+            ),
+          }),
     } satisfies HistoryMirrorSubscription;
   });
 
@@ -384,21 +540,28 @@ export const make = Effect.gen(function* () {
     yield* secrets.set(mirrorKeyName(source), bytes).pipe(Effect.ignore);
   });
 
+  /** When the source's retention ends the copy here; null when there is none. */
+  const copyExpiry = Effect.fn("HistoryMirror.copyExpiry")(function* (
+    source: EnvironmentId,
+    row: SubscriptionRow,
+  ) {
+    if (row.lease_expires_at !== null) return row.lease_expires_at;
+    // The first round never finished, so no lease was written. Its last page counts instead.
+    const meta = yield* withReplica(source, (replica) => replica.meta()).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    return meta === undefined || meta.syncedAt === null
+      ? null
+      : addMillis(meta.syncedAt, meta.offlineRetentionDays * DAY_MS);
+  });
+
   const offline = Effect.fn("HistoryMirror.offline")(function* (
     source: EnvironmentId,
     row: SubscriptionRow,
     message: string,
   ) {
     const now = yield* nowIso;
-    let expiresAt = row.lease_expires_at;
-    if (expiresAt === null) {
-      // The first round never finished, so no lease was written. Its last page counts instead.
-      const meta = yield* withReplica(source, (replica) => replica.meta()).pipe(
-        Effect.orElseSucceed(() => undefined),
-      );
-      if (meta !== undefined && meta.syncedAt !== null)
-        expiresAt = addMillis(meta.syncedAt, meta.offlineRetentionDays * DAY_MS);
-    }
+    const expiresAt = yield* copyExpiry(source, row);
     if (expiresAt !== null && expiresAt <= now) {
       yield* purge(source, "lease_expired");
       return "purged" as const;
@@ -426,15 +589,23 @@ export const make = Effect.gen(function* () {
     return "error" as const;
   });
 
-  const syncOnce: HistoryMirror["Service"]["syncOnce"] = Effect.fn("HistoryMirror.syncOnce")(
-    function* (source) {
+  const syncRound = Effect.fn("HistoryMirror.syncRound")(
+    function* (source: EnvironmentId, meter: SyncMeter) {
       const write = copyWriter(source);
       const patch = (changes: SubscriptionPatch) =>
         write(control.patchSubscription(source, changes));
       const initial = yield* control.getSubscription(source).pipe(backgroundRead);
       if (initial === null || initial.enabled !== 1) return "disabled" as const;
       // Opening first: a corrupt replica is rebuilt here and its cursor reset before it is read.
-      yield* write(withReplica(source, () => undefined, { create: true }).pipe(Effect.ignore));
+      // The round stays with this file, so one replaced during a request ends it.
+      const { inSlices, saveCursor } = sliceRunner(source, write, meter);
+      const open = inSlices(function* () {});
+      yield* open.pipe(
+        Effect.catchIf(
+          (error) => error instanceof ReplicaFailure && error.corrupt,
+          () => open,
+        ),
+      );
       const row = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? initial;
       const startedAt = yield* nowIso;
       yield* patch({ lastAttemptAt: startedAt });
@@ -465,11 +636,40 @@ export const make = Effect.gen(function* () {
         });
         return "unsupported" as const;
       }
-      const post = <A>(route: string, body: unknown, schema: Schema.Decoder<A>) =>
+      const options = {
+        maxBytes: HISTORY_MIRROR_LIMITS.syncResponseBytes,
+        timeout: Duration.toMillis(PEER_TIMEOUT),
+        onWait: (ms: number) => meter.waited(ms),
+        onAnswer: (bytes: number) => meter.answered(bytes),
+      };
+      const post: SyncSession["post"] = (route, body, schema) =>
         postPeer(http, links, link, route, body, schema, {
-          maxBytes: HISTORY_MIRROR_LIMITS.syncResponseBytes,
-          timeout: Duration.toMillis(PEER_TIMEOUT),
+          ...options,
+          decode: (text) =>
+            Effect.sync(() =>
+              meter.block(() =>
+                meter.step("decode", () =>
+                  Schema.decodeOption(Schema.fromJsonString(schema))(text),
+                ),
+              ),
+            ),
         }).pipe(Effect.tap(() => write(Effect.void)));
+      const postSync: SyncSession["postSync"] = (body) =>
+        postPeer(
+          http,
+          links,
+          link,
+          HISTORY_MIRROR_SYNC_ROUTE,
+          { mirrorEnvironmentId: self, acceptsThreadDeltas: true, pageBytes: PAGE_BYTES, ...body },
+          HistoryMirrorSyncResponse,
+          { ...options, decode: (text) => decodeSyncResponse(text, meter) },
+        ).pipe(
+          Effect.tap((outcome) => {
+            if (outcome._tag === "ok") meter.sourceSpent(outcome.value.sourceTimings);
+            return write(Effect.void);
+          }),
+        );
+      const session: SyncSession = { source, row, meter, post, postSync, write, inSlices };
 
       let state: CursorState =
         row.cursor_json === null
@@ -479,24 +679,21 @@ export const make = Effect.gen(function* () {
       let grantRevision = row.grant_revision;
       let retentionDays: number = HISTORY_MIRROR_LIMITS.defaultRetentionDays;
       let complete = false;
+      meter.mode = state.mode;
 
       const applySync = (page: HistoryMirrorSyncResponse) =>
-        write(
-          withReplica(source, (replica) => replica.applyPage(page, startedAt), { create: true }),
-        );
+        inSlices((replica) => replica.applyPageSlices(page, startedAt, { meter }));
 
       for (let pages = 0; pages < MAX_PAGES_PER_BURST; pages++) {
-        const outcome = yield* post(
-          HISTORY_MIRROR_SYNC_ROUTE,
-          {
-            mirrorEnvironmentId: self,
-            mode: state.mode,
-            cursor: state.cursor,
-            since: state.mode === "delta" ? state.since : null,
-            limit: HISTORY_MIRROR_LIMITS.threadsPerPage,
-          },
-          HistoryMirrorSyncResponse,
-        );
+        const outcome = yield* postSync({
+          mode: state.mode,
+          cursor: state.cursor,
+          since: state.mode === "delta" ? state.since : null,
+          limit:
+            state.mode === "delta"
+              ? HISTORY_MIRROR_LIMITS.threadsPerPage
+              : SNAPSHOT_THREADS_PER_PAGE,
+        });
         if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
         if (outcome._tag === "refused") return yield* refused(source, outcome);
         const page = outcome.value;
@@ -518,8 +715,9 @@ export const make = Effect.gen(function* () {
           grantRevision = page.grantRevision;
           if (state.mode !== "snapshot" || state.cursor !== null) {
             state = INITIAL_CURSOR;
+            meter.mode = state.mode;
             // Apply the exclusion and policy change from this page, then restart.
-            yield* applySync({ ...page, threads: [], deletedThreadIds: [] });
+            yield* applySync({ ...page, threads: [], threadDeltas: [], deletedThreadIds: [] });
             pages--;
             continue;
           }
@@ -528,8 +726,16 @@ export const make = Effect.gen(function* () {
         epoch = page.sourceEpoch;
         grantRevision = page.grantRevision;
         retentionDays = page.offlineRetentionDays;
-        yield* applySync(page);
+        const { refetch } = yield* applySync(page);
         yield* write(storeKey(source, page.mirrorKey));
+        // The cursor may only pass threads the copy now holds, so what a delta could not bring up
+        // to date is fetched whole before the cursor is saved.
+        for (const { reason } of refetch) meter.refetch(reason);
+        const fetched = yield* fetchThreads(
+          session,
+          refetch.map((thread) => thread.threadId),
+        );
+        if (fetched !== "ok") return fetched;
         const roundStartedAt = state.roundStartedAt ?? page.generatedAt;
         if (page.hasMore) {
           state = { ...state, cursor: page.nextCursor, roundStartedAt };
@@ -542,7 +748,7 @@ export const make = Effect.gen(function* () {
             lastInventoryAt: state.lastInventoryAt,
           };
         }
-        yield* patch({
+        yield* saveCursor({
           cursorJson: encodeCursor(state),
           sourceEpoch: epoch,
           grantRevision,
@@ -565,24 +771,30 @@ export const make = Effect.gen(function* () {
       const inventoryDue =
         state.lastInventoryAt === null ||
         nowMs - Date.parse(state.lastInventoryAt) >= INVENTORY_INTERVAL_MS;
+      let leftOut: ReadonlyArray<string> | undefined;
       if (inventoryDue) {
-        const reconciled = yield* reconcile(source, post, write);
-        if (reconciled !== "ok") return reconciled;
+        const reconciled = yield* reconcile(session);
+        if (typeof reconciled === "string") return reconciled;
+        leftOut = reconciled.leftOut;
         state = { ...state, lastInventoryAt: yield* nowIso };
       }
 
       const subscription = (yield* control.getSubscription(source).pipe(backgroundRead)) ?? row;
-      const eviction = yield* write(
-        withReplica(source, (replica) => replica.evict(subscription.max_bytes, inventoryDue)),
+      const eviction = yield* inSlices((replica) =>
+        replica.evictSlices(
+          subscription.max_bytes,
+          { leftOut, counted: subscription.evicted_thread_count },
+          { meter },
+        ),
       );
       const finishedAt = yield* nowIso;
-      yield* patch({
+      yield* saveCursor({
         cursorJson: encodeCursor(state),
         lastSyncedAt: finishedAt,
         lastError: null,
-        syncState: eviction === undefined || eviction.withinBudget ? "fresh" : "error",
+        syncState: eviction.withinBudget ? "fresh" : "error",
         leaseExpiresAt: addMillis(finishedAt, retentionDays * DAY_MS),
-        ...(eviction?.evictedThreadCount === undefined
+        ...(eviction.evictedThreadCount === undefined
           ? {}
           : { evictedThreadCount: eviction.evictedThreadCount }),
       });
@@ -618,16 +830,60 @@ export const make = Effect.gen(function* () {
       ),
   );
 
-  /** Purges what the source no longer lists and refetches what differs, even if older. */
-  const reconcile = Effect.fn("HistoryMirror.reconcile")(function* (
-    source: EnvironmentId,
-    post: <A>(
-      route: string,
-      body: unknown,
-      schema: Schema.Decoder<A>,
-    ) => Effect.Effect<PeerPostOutcome<A>, CopyPurged>,
-    write: ReturnType<typeof copyWriter>,
+  const syncOnce: HistoryMirror["Service"]["syncOnce"] = Effect.fn("HistoryMirror.syncOnce")(
+    function* (source) {
+      const startedAt = yield* nowIso;
+      const meter = new SyncMeter();
+      const outcome = yield* syncRound(source, meter);
+      // A subscription that was already off was no sync.
+      if (outcome === "disabled" && meter.responses === 0) return outcome;
+      const report = meter.report(startedAt, outcome);
+      recentSyncs.set(source, [...(recentSyncs.get(source) ?? []), report].slice(-RECENT_SYNCS));
+      yield* recordSyncLine(config.serverTracePath, { role: "mirror", source, ...report });
+      return outcome;
+    },
+    // "Sync now" and the worker can meet. Interleaved, the older answer could land last and move
+    // the cursor back.
+    (effect, source) => oneSyncAtATime(source, effect),
+  );
+
+  /** Fetches the given threads whole, a batch at a time, and applies them. */
+  const fetchThreads = Effect.fn("HistoryMirror.fetchThreads")(function* (
+    { source, row, postSync, inSlices, meter }: SyncSession,
+    threadIds: ReadonlyArray<string>,
   ) {
+    for (let index = 0; index < threadIds.length; index += TARGETED_BATCH) {
+      if (index > 0 && !(yield* stillEnabled(source))) return "disabled" as const;
+      let batch = threadIds.slice(index, index + TARGETED_BATCH);
+      // A source stops a targeted page at its byte or time budget and omits the rest, but
+      // always admits one exportable thread. Ask again for what is missing while each answer
+      // makes progress; an empty answer means the rest was deleted or excluded meanwhile.
+      while (batch.length > 0) {
+        const outcome = yield* postSync({
+          mode: "delta",
+          cursor: null,
+          since: null,
+          threadIds: batch,
+        });
+        if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
+        if (outcome._tag === "refused") return yield* refused(source, outcome);
+        const startedAt = yield* nowIso;
+        yield* inSlices((replica) => replica.applyPageSlices(outcome.value, startedAt, { meter }));
+        const returned = new Set<string>(outcome.value.threads.map((thread) => thread.threadId));
+        const missing = batch.filter((threadId) => !returned.has(threadId));
+        if (missing.length === batch.length) break;
+        batch = missing;
+      }
+    }
+    return "ok" as const;
+  });
+
+  /**
+   * Purges what the source no longer lists and refetches what differs, even if older. `leftOut` is
+   * what eviction took and there is still no room for.
+   */
+  const reconcile = Effect.fn("HistoryMirror.reconcile")(function* (session: SyncSession) {
+    const { source, post, write, meter, inSlices } = session;
     const remote = new Map<string, string>();
     let after: string | null = null;
     const row = (yield* control.getSubscription(source).pipe(backgroundRead))!;
@@ -639,7 +895,10 @@ export const make = Effect.gen(function* () {
       );
       if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
       if (outcome._tag === "refused") return yield* refused(source, outcome);
-      if (inventoryDigest(outcome.value.entries) !== outcome.value.digest) {
+      const digest = meter.block(() =>
+        meter.step("reconcile", () => inventoryDigest(outcome.value.entries)),
+      );
+      if (digest !== outcome.value.digest) {
         yield* write(
           control.patchSubscription(source, {
             syncState: "error",
@@ -653,42 +912,26 @@ export const make = Effect.gen(function* () {
       after = outcome.value.nextAfter;
       yield* Effect.yieldNow;
     }
-    const local = (yield* withReplica(source, (replica) => replica.inventory())) ?? new Map();
-    const gone = [...local.keys()].filter((threadId) => !remote.has(threadId));
-    const differ = [...remote].flatMap(([threadId, updatedAt]) =>
-      local.get(threadId) === updatedAt ? [] : [threadId],
-    );
-    yield* write(withReplica(source, (replica) => replica.deleteThreads(gone)));
-    for (let index = 0; index < differ.length; index += TARGETED_BATCH) {
-      if (index > 0 && !(yield* stillEnabled(source))) return "disabled" as const;
-      let batch = differ.slice(index, index + TARGETED_BATCH);
-      // A source stops a targeted page at its byte or time budget and omits the rest, but
-      // always admits one exportable thread. Ask again for what is missing while each answer
-      // makes progress; an empty answer means the rest was deleted or excluded meanwhile.
-      while (batch.length > 0) {
-        const outcome = yield* post(
-          HISTORY_MIRROR_SYNC_ROUTE,
-          {
-            mirrorEnvironmentId: self,
-            mode: "delta",
-            cursor: null,
-            since: null,
-            threadIds: batch,
-          },
-          HistoryMirrorSyncResponse,
-        );
-        if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
-        if (outcome._tag === "refused") return yield* refused(source, outcome);
-        const startedAt = yield* nowIso;
-        yield* write(withReplica(source, (replica) => replica.applyPage(outcome.value, startedAt)));
-        const returned = new Set<string>(outcome.value.threads.map((thread) => thread.threadId));
-        const missing = batch.filter((threadId) => !returned.has(threadId));
-        if (missing.length === batch.length) break;
-        batch = missing;
-        yield* Effect.yieldNow;
-      }
-    }
-    return "ok" as const;
+    // One slice: comparing two inventories of thousands of threads takes a few milliseconds.
+    // oxlint-disable-next-line require-yield -- it never needs to pause
+    const plan = yield* inSlices(function* (replica) {
+      return meter.step("reconcile", () => {
+        const local = replica.inventory();
+        const { leftOut, restore } = replica.planEvicted(remote, row.max_bytes);
+        return {
+          gone: [...local.keys()].filter((threadId) => !remote.has(threadId)),
+          differ: [...remote].flatMap(([threadId, updatedAt]) =>
+            (local.get(threadId) === updatedAt && !restore.has(threadId)) || leftOut.has(threadId)
+              ? []
+              : [threadId],
+          ),
+          leftOut: [...leftOut],
+        };
+      });
+    });
+    yield* inSlices((replica) => replica.deleteThreadsSlices(plan.gone, { meter }));
+    const fetched = yield* fetchThreads(session, plan.differ);
+    return fetched === "ok" ? { leftOut: plan.leftOut } : fetched;
   });
 
   const syncNow: HistoryMirror["Service"]["syncNow"] = (source) =>
@@ -810,32 +1053,37 @@ export const make = Effect.gen(function* () {
     Effect.orElseSucceed(() => false),
   );
 
-  const mirrorContext = Effect.fn("HistoryMirror.mirrorContext")(function* (
+  const mirrorContext = (
     source: EnvironmentId,
     row: SubscriptionRow,
+    meta: ReplicaMeta,
     extra: ReadonlyArray<string>,
-  ) {
-    const meta = yield* withReplica(source, (replica) => replica.meta());
-    const excluded = [...new Set([...(meta?.excludedProjectIds ?? []), ...extra])];
+    nowMs: number,
+  ): MirrorContext => {
+    const excluded = [...new Set([...meta.excludedProjectIds, ...extra])];
     return {
       sourceEnvironmentId: source,
       mirrorEnvironmentId: self,
-      syncedAt: row.last_synced_at ?? meta?.syncedAt ?? null,
+      syncedAt: row.last_synced_at ?? meta.syncedAt,
       leaseExpiresAt: row.lease_expires_at,
       pollIntervalSeconds: row.poll_interval_seconds,
       subscriptionState: row.sync_state,
       partial: row.sync_state === "error" && row.last_synced_at !== null,
       excluded,
       extraExclusions: extra.length > 0,
-      nowMs: yield* Clock.currentTimeMillis,
-    } satisfies MirrorContext;
-  });
+      nowMs,
+    };
+  };
 
-  /** The local replica's answer, or undefined when there is no usable replica for `source`. */
+  /**
+   * The local replica's answer, or undefined when there is no usable replica for `source`. The
+   * source's exclusions and the reader's are read in the same step as the answer: a sync applies
+   * them first and removes the rows afterwards, with reads in between.
+   */
   const readLocal = Effect.fn("HistoryMirror.readLocal")(function* (
     source: EnvironmentId,
     operation: MirrorOperation,
-    extraExclusions: ReadonlyArray<string>,
+    readerExclusions: (replica: Replica) => ReadonlyArray<string>,
   ) {
     // Opening first, as a sync does: a replaced file resets the row before it is read.
     yield* withReplica(source, () => undefined).pipe(Effect.ignore);
@@ -846,11 +1094,10 @@ export const make = Effect.gen(function* () {
       yield* purge(source, "lease_expired");
       return undefined;
     }
-    const context = yield* mirrorContext(source, row, extraExclusions).pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
-    if (context === undefined) return undefined;
+    const nowMs = yield* Clock.currentTimeMillis;
     const answer = yield* withReplica(source, (replica) => {
+      const extra = readerExclusions(replica);
+      const context = mirrorContext(source, row, replica.meta(), extra, nowMs);
       switch (operation.type) {
         case "list":
           return listFromReplica(replica, context, operation.input);
@@ -918,7 +1165,7 @@ export const make = Effect.gen(function* () {
 
   const mirrorRead: HistoryMirror["Service"]["mirrorRead"] = Effect.fn("HistoryMirror.mirrorRead")(
     function* (source, operation) {
-      const local = yield* readLocal(source, operation, []);
+      const local = yield* readLocal(source, operation, () => []);
       const answer = local ?? (yield* queryRoute(source, operation));
       if (answer === undefined)
         return yield* failure(
@@ -959,9 +1206,10 @@ export const make = Effect.gen(function* () {
       const row = yield* control.getSubscription(source).pipe(Effect.orElseSucceed(() => null));
       if (row === null || row.lease_expires_at === null || row.lease_expires_at <= now)
         return yield* deny("lease_expired", "The mirror's lease for that source has expired.");
-      const answer = yield* readLocal(source, operation, [
+      const answer = yield* readLocal(source, operation, (replica) => [
         ...claims.excludedProjectIds,
-        ...policy.excludedProjectIds,
+        // Withdrawn since the check above: this reader may see nothing.
+        ...(replica.readerPolicy(claims.readerSessionId)?.excludedProjectIds ?? ["*"]),
       ]);
       if (answer === undefined)
         return yield* deny("mirror_unavailable", "No mirror of that source.", 404);
@@ -1002,9 +1250,18 @@ export const make = Effect.gen(function* () {
       for (const row of rows) {
         const source = row.source_environment_id as EnvironmentId;
         if (row.enabled !== 1) continue;
-        // Lease expiry purges even while no attempt runs.
-        if (row.lease_expires_at !== null && row.lease_expires_at <= isoAt(nowMs)) {
-          yield* purge(source, "lease_expired");
+        // Expiry purges even while no attempt runs, or while the source answers but refuses.
+        const expired = (current: SubscriptionRow) =>
+          copyExpiry(source, current).pipe(
+            Effect.map((expiresAt) => expiresAt !== null && expiresAt <= isoAt(nowMs)),
+          );
+        if (yield* expired(row)) {
+          // "Sync now" may have renewed it while this pass was busy with another source.
+          const latest = yield* control.getSubscription(source).pipe(
+            backgroundRead,
+            Effect.orElseSucceed(() => null),
+          );
+          if (latest !== null && (yield* expired(latest))) yield* purge(source, "lease_expired");
         }
         if ((due.get(source) ?? 0) > nowMs) continue;
         const outcome = yield* syncOnce(source);

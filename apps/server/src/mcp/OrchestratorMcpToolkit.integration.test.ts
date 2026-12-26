@@ -49,7 +49,7 @@ import {
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadSendResult,
-  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadReadPage,
   type OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpCreateThreadsResult,
   OrchestratorMcpTaskCancelResult,
@@ -178,7 +178,7 @@ const delegatedResult = "Delegated API boundary inspected.";
 const cancellationPrompt = "Remain active until the parent cancels this delegated task.";
 const queuedFollowupPrompt = "Complete the queued follow-up and return the final result.";
 const queuedFollowupResult = "Queued delegated follow-up completed.";
-const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
+const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadPage);
 const longFollowupResult = "Long delegated follow-up line. ".repeat(1_500);
 
 const decodeDelegateTaskResult = Schema.decodeUnknownEffect(OrchestratorMcpDelegateTaskResult);
@@ -284,7 +284,7 @@ const decodeTaskCancelResult = Schema.decodeUnknownEffect(OrchestratorMcpTaskCan
 
 const decodeThreadListResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadListResult);
 
-const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
+const decodeThreadReadResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadPage);
 
 const decodeThreadWaitResult = Schema.decodeUnknownEffect(OrchestratorMcpThreadWaitResult);
 
@@ -1253,7 +1253,10 @@ describe("orchestrator MCP toolkit", () => {
             textOffset: result.length,
           });
         } else {
-          expect(read.structuredContent).toEqual(parentlessRead.structuredContent);
+          const parentlessPage = yield* decodeThreadRead(parentlessRead.structuredContent);
+          expect(firstPage.items.map((item) => [item.itemId, item.text])).toEqual(
+            parentlessPage.items.map((item) => [item.itemId, item.text]),
+          );
         }
         let text = finalItem!.text ?? "";
         let nextTextOffset = finalItem?.nextTextOffset ?? null;
@@ -2075,7 +2078,7 @@ describe("orchestrator MCP toolkit", () => {
             );
             // Upstream omits a finished item's offset instead of sending null.
             expect(remainder.items[0]?.nextTextOffset).toBeUndefined();
-            expect(firstChunk.text + (remainder.items[0]?.text ?? "")).toBe(
+            expect((firstChunk.text ?? "") + (remainder.items[0]?.text ?? "")).toBe(
               `Claude completed: ${upstreamActorHeader}\n\nComplete before a parent reads this child result directly.`,
             );
             expect(
@@ -2096,9 +2099,9 @@ describe("orchestrator MCP toolkit", () => {
               {
                 type: "assistant_message",
                 text: `Claude completed: ${upstreamActorHeader}\n\nComplete before a parent reads this child result directly.`,
-                textTruncated: false,
               },
             ]);
+            expect(terminalResultRead.items[0]?.textTruncated).toBeUndefined();
             const longText = "界🧪\n".repeat(20_000) + "FINAL_CONSTRAINT";
             const childProjection = yield* orchestrator.getThreadProjection(directChildThreadId);
             const sourceItem = childProjection.turnItems.find(
@@ -2132,11 +2135,11 @@ describe("orchestrator MCP toolkit", () => {
                 textOffset,
                 maxCharsPerItem: 50_000,
               });
-              const page: OrchestratorMcpThreadReadResult = yield* decodeThreadReadResult(
+              const page: OrchestratorMcpThreadReadPage = yield* decodeThreadReadResult(
                 pageCall.structuredContent,
               ).pipe(Effect.orDie);
               expect(page.items).toHaveLength(1);
-              recovered += page.items[0]!.text;
+              recovered += page.items[0]!.text ?? "";
               textOffset = page.items[0]!.nextTextOffset ?? null;
             }
             expect(recovered).toBe(longText);
@@ -3299,11 +3302,17 @@ describe("orchestrator MCP toolkit", () => {
               metadataList.threads.find((thread) => thread.threadId === emptyThread.threadId),
             ).toMatchObject({
               title: "Metadata-managed thread",
-              linkedPullRequest: null,
               pullRequests: [expect.objectContaining(expectedLink)],
-              settled: false,
               settledAt: null,
             });
+            expect(
+              metadataList.threads.find((thread) => thread.threadId === emptyThread.threadId)
+                ?.linkedPullRequest,
+            ).toBeUndefined();
+            expect(
+              metadataList.threads.find((thread) => thread.threadId === emptyThread.threadId)
+                ?.settled,
+            ).toBeUndefined();
             expect(metadataRead.thread).toMatchObject({ settled: false, settledAt: null });
 
             yield* orchestrator.dispatch({
@@ -3330,7 +3339,6 @@ describe("orchestrator MCP toolkit", () => {
               emptyThread.threadId,
             ]);
             expect(settledList.threads[0]).toMatchObject({
-              settled: true,
               settledAt: "2026-01-01T00:00:00.000Z",
             });
             const activeListCall = yield* invoke("t3_thread_list", { settled: false, limit: 100 });
@@ -3362,7 +3370,6 @@ describe("orchestrator MCP toolkit", () => {
               emptyThread.threadId,
             ]);
             expect(snoozedList.threads[0]).toMatchObject({
-              snoozed: true,
               snoozedUntil: "2099-01-01T00:00:00.000Z",
             });
             const snoozedReadCall = yield* invoke("t3_thread_read", {
@@ -3383,18 +3390,20 @@ describe("orchestrator MCP toolkit", () => {
             });
 
             const unlinkedCall = yield* invokePullRequest("unlink_pull_request", prTarget);
-            expect(yield* decodeUnlinked(unlinkedCall.structuredContent)).toEqual({
+            expect(yield* decodeUnlinked(unlinkedCall.structuredContent)).toMatchObject({
               host: prIdentity.host,
               repository: prIdentity.repository,
               number: prIdentity.number,
               wasLinked: true,
+              next: expect.stringContaining("t3_thread_organize unsettle"),
             });
             const repeatedUnlink = yield* invokePullRequest("unlink_pull_request", prTarget);
-            expect(yield* decodeUnlinked(repeatedUnlink.structuredContent)).toEqual({
+            expect(yield* decodeUnlinked(repeatedUnlink.structuredContent)).toMatchObject({
               host: prIdentity.host,
               repository: prIdentity.repository,
               number: prIdentity.number,
               wasLinked: false,
+              next: expect.stringContaining("t3_thread_organize unsettle"),
             });
             const afterUnlinkRead = yield* decodeThreadReadResult(
               (yield* invoke("t3_thread_read", { threadId: emptyThread.threadId }))
@@ -3403,13 +3412,13 @@ describe("orchestrator MCP toolkit", () => {
             const afterUnlinkList = yield* decodeThreadListResult(
               (yield* invoke("t3_thread_list", { limit: 100 })).structuredContent,
             );
-            // t3_thread_read omits empty pull request fields to stay brief; the list keeps [].
+            // In-agent t3_thread_read and t3_thread_list both omit empty pull request fields.
             expect(afterUnlinkRead.thread.pullRequests).toBeUndefined();
             expect(afterUnlinkRead.thread.pullRequestCount).toBeUndefined();
             expect(
               afterUnlinkList.threads.find((thread) => thread.threadId === emptyThread.threadId)
                 ?.pullRequests,
-            ).toEqual([]);
+            ).toBeUndefined();
             expect(afterUnlinkRead.thread.linkedPullRequest).toBeNull();
 
             // Replay historical metadata independently of the current plural PR tools.
@@ -3485,7 +3494,7 @@ describe("orchestrator MCP toolkit", () => {
             expect(
               legacyList.threads
                 .find((thread) => thread.threadId === emptyThread.threadId)
-                ?.pullRequests?.some((link) => link.number === 8690),
+                ?.pullRequests?.some((link) => link.number === 8690) ?? false,
             ).toBe(false);
 
             const regenerateCall = yield* invoke("t3_thread_update", {

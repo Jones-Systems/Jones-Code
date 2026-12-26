@@ -394,6 +394,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
             ...(generated.needsRefinement === true ? { needsRefinement: true } : {}),
           }
         : {}),
+      ...("declined" in generated && generated.declined ? { declined: true } : {}),
     };
   });
   const generateTranscriptionPostProcessing: ProviderTextGeneration["generateTranscriptionPostProcessing"] =

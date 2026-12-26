@@ -23,7 +23,7 @@ export type StageStatus = "pending" | "active" | "done" | "failed" | "held" | "s
  */
 export type StageStepsSource = "live" | "history" | "plan" | "unavailable";
 
-export type StageSkipReason = "not-needed" | "already-staged";
+export type StageSkipReason = "not-needed" | "already-staged" | "newer-build";
 
 /** What the step list renderer needs; a host record's `InstallProgressView` satisfies it. */
 export type StageStepsView = Pick<
@@ -361,6 +361,8 @@ export function deviceStageTimeline(
   options: {
     readonly now?: number;
     readonly targetSource?: string;
+    /** The host already runs a newer build, so its refused download was never needed. */
+    readonly runsNewerBuild?: boolean;
     readonly resolve?: M;
   } = {},
 ): StageTimelineView {
@@ -385,9 +387,11 @@ export function deviceStageTimeline(
             ? "not-needed"
             : undefined,
         ),
-    download !== undefined
-      ? hostStage("download", download, state, receivedAt, now, resolve)
-      : unstarted("download", install !== undefined || staged ? "already-staged" : undefined),
+    options.runsNewerBuild === true
+      ? unstarted("download", "newer-build")
+      : download !== undefined
+        ? hostStage("download", download, state, receivedAt, now, resolve)
+        : unstarted("download", install !== undefined || staged ? "already-staged" : undefined),
     install !== undefined
       ? hostStage("install", install, state, receivedAt, now, resolve)
       : unstarted("install"),

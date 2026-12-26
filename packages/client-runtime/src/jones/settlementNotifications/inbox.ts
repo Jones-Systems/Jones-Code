@@ -15,12 +15,24 @@ function compareText(a: string, b: string): number {
 // as commutative. A confirmed shell observation refreshes labels after merging.
 function compareEntry(a: SettlementEntry, b: SettlementEntry): number {
   return (
+    Number(a.answer !== undefined) - Number(b.answer !== undefined) ||
     Number((a.projectRemaining?.length ?? 0) > 0) - Number((b.projectRemaining?.length ?? 0) > 0) ||
     a.detectedAtMs - b.detectedAtMs ||
     compareText(a.title, b.title) ||
     Number(a.threadGone) - Number(b.threadGone) ||
-    compareText(JSON.stringify(a.projectRemaining ?? []), JSON.stringify(b.projectRemaining ?? []))
+    compareText(
+      JSON.stringify(a.projectRemaining ?? []),
+      JSON.stringify(b.projectRemaining ?? []),
+    ) ||
+    compareText(a.answer ?? "", b.answer ?? "")
   );
+}
+
+/** Entries outlive their dismissal, so a dismissed one gives back the space its answer took. */
+function withoutAnswer(entry: SettlementEntry): SettlementEntry {
+  if (entry.answer === undefined) return entry;
+  const { answer: _answer, ...rest } = entry;
+  return rest;
 }
 
 export function mergeInbox(a: SettlementInboxState, b: SettlementInboxState): SettlementInboxState {
@@ -29,10 +41,13 @@ export function mergeInbox(a: SettlementInboxState, b: SettlementInboxState): Se
     const existing = entries.get(entry.id);
     if (existing === undefined || compareEntry(existing, entry) < 0) entries.set(entry.id, entry);
   }
+  const acknowledged = new Set([...a.acknowledged, ...b.acknowledged]);
   return {
     version: 1,
-    entries: [...entries.values()].sort((left, right) => compareText(left.id, right.id)),
-    acknowledged: [...new Set([...a.acknowledged, ...b.acknowledged])].sort(compareText),
+    entries: [...entries.values()]
+      .map((entry) => (acknowledged.has(entry.id) ? withoutAnswer(entry) : entry))
+      .sort((left, right) => compareText(left.id, right.id)),
+    acknowledged: [...acknowledged].sort(compareText),
   };
 }
 
@@ -107,7 +122,12 @@ export function visibleEntries(inbox: SettlementInboxState): SettlementEntry[] {
   const acknowledged = new Set(inbox.acknowledged);
   // Select the latest before filtering acknowledgements: dismissing a re-settle
   // must never uncover an older, superseded notification for that thread.
-  return [...latest.values()]
-    .filter((entry) => !acknowledged.has(entry.id))
+  // An answer is not superseded: it stays until it is dismissed itself.
+  const latestIds = new Set([...latest.values()].map((entry) => entry.id));
+  return inbox.entries
+    .filter(
+      (entry) =>
+        !acknowledged.has(entry.id) && (entry.answer !== undefined || latestIds.has(entry.id)),
+    )
     .sort((a, b) => b.settledAtMs - a.settledAtMs || compareText(a.id, b.id));
 }
