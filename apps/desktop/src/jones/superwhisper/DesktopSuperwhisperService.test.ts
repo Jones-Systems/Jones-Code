@@ -278,7 +278,7 @@ describe("DesktopSuperwhisperService", () => {
         if (stallNextRead) {
           stallNextRead = false;
           yield* Deferred.succeed(stalled, undefined);
-          yield* Effect.never;
+          return yield* Effect.never;
         }
         return DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
       }),
