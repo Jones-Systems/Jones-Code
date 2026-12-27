@@ -20,6 +20,10 @@ Configure defaults in **Settings → Browser**:
 - **Viewport, zoom & appearance**: Set **Default browser viewport** (fill, freeform, or phone/tablet presets with portrait/landscape rotation), **Default browser zoom**, and **Default browser appearance** (system/light/dark).
 - **Links & search**: Configure **Open links in** and **Search engine**.
 
+New tabs on this computer use your desktop default. Streamed tabs and new agent tabs use the server’s default. An upgrade keeps the server’s previous choice. If no one has chosen a default or you archive it, new agent tabs use Incognito. Changing a desktop default leaves the server’s choice alone.
+
+Clearing or removing a desktop profile keeps separate server copies. To clear a server copy, open a tab in that profile on the server and select **Clear cookies** and **Clear cache** from the tab menu. Older servers that share the desktop profile still delete its data when you clear or remove it.
+
 ## Use installed Google Chrome (Mac)
 
 Some sites refuse the small browser that draws streamed tabs. On a Mac, those tabs can use the computer's own Google Chrome instead. It is off by default.
@@ -28,7 +32,7 @@ Some sites refuse the small browser that draws streamed tabs. On a Mac, those ta
 2. Open a new tab. Tabs that are already open keep the browser they started with.
 3. Select the computer name below the address bar to see the browser and profile.
 
-Chrome runs hidden, with its own profile folders. It never uses your own Chrome's profile, windows, or sign-ins. A browser profile here starts signed out in Chrome, and turning the setting off returns you to the earlier sign-ins. Clearing a legacy profile clears both stores when Jones Code can verify ownership of the Chrome folder. If the folder has no matching ownership marker, the server leaves both stores intact.
+Chrome runs hidden, with its own profile folders. It never uses your own Chrome's profile, windows, or sign-ins. A browser profile here starts signed out in Chrome, and turning the setting off returns you to the earlier sign-ins. An older desktop can clear both stores for an unchanged imported profile when Jones Code can verify ownership of the Chrome folder. If the folder has no matching ownership marker, the server leaves both stores intact.
 
 A Chrome profile quits after five minutes without tabs. Sites you stay signed in to keep working, but a sign-in that a site ends when the browser closes ends then too.
 

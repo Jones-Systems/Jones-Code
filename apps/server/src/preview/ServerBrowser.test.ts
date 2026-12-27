@@ -59,9 +59,13 @@ import {
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
 import { ServerBrowserContexts } from "./ServerBrowserContexts.ts";
+import { EngineContexts } from "../jones/browserEngine/EngineContexts.ts";
 import { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
 import * as ProfileCatalog from "../jones/browserProfiles/ProfileCatalog.ts";
-import { prepareManagedDirectory } from "../jones/browserProfiles/profileDirectories.ts";
+import {
+  prepareInstalledDirectory,
+  prepareManagedDirectory,
+} from "../jones/browserProfiles/profileDirectories.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import {
@@ -4647,10 +4651,6 @@ it.effect(
       const file = path.join(dir, "profiles-catalog.json");
       const saved = JSON.parse(yield* fs.readFileString(file));
       expect(saved.version).toBe(1);
-      yield* fs.writeFileString(file, JSON.stringify({ ...saved, version: undefined }));
-      const unversioned = yield* load;
-      yield* unversioned.rpc.renameProfile({ profileId: "old", name: "Migrated" });
-      expect(JSON.parse(yield* fs.readFileString(file)).version).toBe(1);
       yield* fs.writeFileString(file, JSON.stringify({ ...saved, version: 2 }));
       const future = yield* load;
       expect(yield* future.rpc.listProfiles({}).pipe(Effect.flip)).toMatchObject({
@@ -4661,36 +4661,178 @@ it.effect(
     }).pipe(Effect.provide(dependencies)),
 );
 
-it.effect.each(["selection", "report"] as const)(
-  "a fresh agent uses persistent Default after a Default %s",
-  (source) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const browser = yield* ServerBrowser.ServerBrowser;
-        yield* Effect.yieldNow;
-        const open = () =>
-          invokeAs(scope)<PreviewAutomationStatus>("open", {
-            reuseExistingTab: false,
-            show: false,
-          });
-        const initial = yield* open();
-        expect(initial.profileName).toBe("Incognito");
-        expect(contextRequests.at(-1)?.isolated).toBe(true);
-        if (source === "report") {
-          const report = yield* browser.profileReporter;
-          yield* report({ profiles: [], defaultProfileId: "default" });
-        } else {
-          yield* browser.setDefaultProfile({ profileId: "default" });
-        }
-        expect(yield* open()).toMatchObject({
-          defaultProfileId: "default",
-          profileId: "default",
-          profileName: "Default",
-        });
-        expect(contextRequests.at(-1)).toEqual({ profileId: "default", isolated: false });
-        expect(initial.defaultProfileId).toBeUndefined();
-      }),
-    ).pipe(Effect.provide(layer)),
+it.effect("legacy profile clears only delete unchanged imports across restarts", () =>
+  Effect.gen(function* () {
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // Run the legacy RPC through both real stores with no browser processes.
+    const stores = ServerBrowser.layer.pipe(
+      Layer.provide(
+        Layer.succeed(ServerBrowser.ServerBrowserContextsProvider, {
+          grantPreviewPermissions: async () => {},
+          presentAsChrome: async () => {},
+          create: (options, profile) =>
+            new EngineContexts(options, {
+              profile,
+              useInstalledChrome: async () => false,
+              find: async () => null,
+            }),
+        }),
+      ),
+    );
+    const installed = path.join(stateDir, "server-browser", "installed-chrome", "profiles");
+    const ids = ["untouched", "renamed", "restored", "archived", "selected", "preexisting"];
+    const profiles = ids.map((id) => ({ id, name: id, kind: "persistent" as const }));
+    const input = { profiles, defaultProfileId: "default" };
+    const login = (id: string) =>
+      path.join(stateDir, "server-browser", "profiles", id, "synthetic-cookie");
+    // A first live report cannot prove the origin of preexisting server files.
+    yield* fs.makeDirectory(path.dirname(login("preexisting")), { recursive: true });
+    yield* fs.writeFileString(login("preexisting"), "existing login");
+    yield* Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      yield* (yield* browser.profileReporter)(input);
+      yield* browser.renameProfile({ profileId: "renamed", name: "Home" });
+      yield* browser.renameProfile({ profileId: "restored", name: "Away" });
+      yield* browser.renameProfile({ profileId: "restored", name: "restored" });
+      yield* browser.archiveProfile({ profileId: "archived" });
+      yield* browser.setDefaultProfile({ profileId: "selected" });
+      yield* browser.setDefaultProfile({ profileId: "default" });
+    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(stores)));
+    yield* Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      yield* (yield* browser.profileReporter)(input);
+      for (const id of [...ids, "unknown", "default"]) {
+        yield* fs.makeDirectory(path.dirname(login(id)), { recursive: true });
+        yield* fs.writeFileString(login(id), "test");
+        yield* Effect.promise(() => prepareInstalledDirectory(installed, id));
+        const chromeLogin = path.join(installed, id, "synthetic-cookie");
+        yield* fs.writeFileString(chromeLogin, "test");
+        yield* browser.clearProfile(id);
+        expect.soft(yield* fs.exists(chromeLogin), id).toBe(id !== "untouched");
+        expect.soft(yield* fs.exists(login(id)), id).toBe(id !== "untouched");
+      }
+    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(stores)));
+  }).pipe(Effect.provide(dependencies)),
+);
+
+it.effect("preserves main's on-disk Default for agents, ignoring later client choices", () =>
+  Effect.gen(function* () {
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = path.join(stateDir, "server-browser");
+    yield* fs.makeDirectory(dir, { recursive: true });
+    yield* fs.writeFileString(
+      path.join(dir, "reported-profiles.json"),
+      JSON.stringify({ profiles: [], defaultProfileId: "default" }),
+    );
+    yield* Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      yield* (yield* browser.profileReporter)({
+        profiles: [{ id: "work", name: "Work", kind: "persistent" }],
+        defaultProfileId: "work",
+      });
+      yield* Effect.yieldNow;
+      const opened = yield* invokeAs(scope)<PreviewAutomationStatus>("open", {
+        reuseExistingTab: false,
+        show: false,
+      });
+      expect(opened).toMatchObject({ profileId: "default", defaultProfileId: "default" });
+      expect(contextRequests.at(-1)).toEqual({ profileId: "default", isolated: false });
+    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ServerBrowser.layer)));
+  }).pipe(Effect.provide(dependencies)),
+);
+
+it.effect("an archived default stays off after a restart and automatic client reports", () =>
+  Effect.gen(function* () {
+    const report = {
+      profiles: [{ id: "work", name: "Work", kind: "persistent" as const }],
+      defaultProfileId: "default",
+    };
+    yield* Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      yield* (yield* browser.profileReporter)(report);
+      yield* browser.setDefaultProfile({ profileId: "work" });
+      yield* browser.archiveProfile({ profileId: "work" });
+    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ServerBrowser.layer)));
+    yield* Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      yield* (yield* browser.profileReporter)(report);
+      yield* Effect.yieldNow;
+      const opened = yield* invokeAs(scope)<PreviewAutomationStatus>("open", {
+        reuseExistingTab: false,
+        show: false,
+      });
+      expect(opened.defaultProfileId).toBeUndefined();
+      expect(contextRequests.at(-1)).toEqual({ profileId: "incognito", isolated: true });
+    }).pipe(Effect.scoped, Effect.provide(Layer.fresh(ServerBrowser.layer)));
+  }).pipe(Effect.provide(dependencies)),
+);
+
+it.effect("a fresh agent stays temporary until a person selects Default", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      yield* Effect.yieldNow;
+      const open = () =>
+        invokeAs(scope)<PreviewAutomationStatus>("open", { reuseExistingTab: false, show: false });
+      yield* (yield* browser.profileReporter)({ profiles: [], defaultProfileId: "default" });
+      expect((yield* open()).profileName).toBe("Incognito");
+      expect(manager.runtime!()!.status(threadId).defaultProfileId).toBe("default");
+      yield* browser.setDefaultProfile({ profileId: "default" });
+      expect(yield* open()).toMatchObject({
+        profileId: "default",
+        profileName: "Default",
+        defaultProfileId: "default",
+      });
+      expect(contextRequests.at(-1)).toEqual({ profileId: "default", isolated: false });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("publishes Incognito before native attachment when the agent has no default", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const manager = yield* Manager.PreviewManager;
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const { profile } = yield* browser.createProfile({ name: "Server", storeClass: "built-in" });
+      yield* browser.setDefaultProfile({ profileId: profile.id });
+      yield* browser.archiveProfile({ profileId: profile.id });
+      desktopRendersNext = true;
+      const events = yield* manager.subscribeEvents;
+      const opened = yield* invokeAs(scope)<PreviewAutomationStatus>("open", {
+        reuseExistingTab: false,
+        show: false,
+      });
+      const first = yield* PubSub.take(events);
+      expect(desktopConnections).toHaveLength(1);
+      expect(first).toMatchObject({ type: "opened", snapshot: { profileId: "incognito" } });
+      expect(opened).toMatchObject({ profileId: "incognito", profileName: "Incognito" });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("an archived server import cannot veto a native desktop profile", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      const profileId = "work";
+      yield* (yield* browser.profileReporter)({
+        profiles: [{ id: profileId, name: "Work", kind: "persistent" }],
+        defaultProfileId: "default",
+      });
+      yield* browser.archiveProfile({ profileId });
+      desktopRendersNext = true;
+      const opened = yield* manager.open({ threadId, runtime: "server", profileId });
+      yield* browser.attachViewer(viewerInput(opened.tabId, true));
+      expect(desktopConnections).toHaveLength(1);
+      expect((yield* sessionOf(opened.tabId))?.profileId).toBe(profileId);
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
 it.effect("keeps the current profile name on an open tab when its old name is reused", () =>
@@ -4707,6 +4849,8 @@ it.effect("keeps the current profile name on an open tab when its old name is re
       });
       const tabId = PreviewTabId.make(opened.tabId!);
       expect(opened.profileName).toBe("Work");
+      const events = yield* manager.subscribeEvents;
+      const other = yield* manager.projectEventsFor("other-viewer");
       yield* browser.renameProfile({ profileId, name: "Home" });
       yield* browser.createProfile(work);
       const expected = { profileId, profileName: "Home" };
@@ -4715,6 +4859,9 @@ it.effect("keeps the current profile name on an open tab when its old name is re
       expect(status.tabs).toMatchObject([expected]);
       expect(manager.runtime!()!.status(threadId).tabs).toMatchObject([expected]);
       expect(yield* sessionOf(tabId)).toMatchObject(expected);
+      expect((yield* PubSub.takeUpTo(events, 100)).map(other)).toContainEqual(
+        expect.objectContaining({ snapshot: expect.objectContaining({ ...expected, tabId }) }),
+      );
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -4733,7 +4880,7 @@ it.effect(
           profiles: [{ id: "profile-work", name: "Work", kind: "persistent" }],
           defaultProfileId: "profile-work",
         });
-        expect((yield* browser.listProfiles({})).defaultProfileId).toBe("default");
+        expect((yield* browser.listProfiles({})).defaultProfileId).toBeUndefined();
         yield* browser.setDefaultProfile({ profileId: "profile-work" });
         yield* reportProfiles({ profiles: [], defaultProfileId: "incognito" });
         const openWith = (profileId?: string) =>

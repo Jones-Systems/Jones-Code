@@ -178,6 +178,10 @@ it("shows a live server rename in an open tab and hides the managed ID during lo
   } as const;
   const live = { id: snapshot.profileId, name: "Renamed", storeClass: "managed-chrome" };
   expect(browserIdentity(snapshot, []).profile).toBe("Managed Chrome");
+  expect(
+    browserIdentity({ ...snapshot, storeClass: "managed-chrome", profileName: "Newest" }, [live])
+      .profile,
+  ).toBe("Newest");
   expect(browserIdentity({ ...snapshot, profileName: "Old" }, [live]).profile).toBe("Renamed");
 });
 

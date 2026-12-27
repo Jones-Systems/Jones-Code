@@ -1,15 +1,15 @@
-import { DEFAULT_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
+import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { getMessages, msg } from "gt-react";
 import { toastManager } from "~/components/ui/toast";
 import * as Schema from "effect/Schema";
 
-import { serverProfileSelection } from "~/jones/browserEngine/serverProfiles";
+import { browserOpenTarget } from "~/jones/browserEngine/serverProfiles";
 import { resolveBrowserDefaults } from "~/browser/browserDefaults";
 import { isWebUrl, resolveBrowserLinkTargetPreference } from "~/browser/browserLinkTarget";
 import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
-import { isPreviewAvailableFor, previewRuntimeFor } from "~/browser/previewRuntime";
+import { isPreviewAvailableFor } from "~/browser/previewRuntime";
 import { recordVisitForThread } from "~/browserHistoryStore";
 import { applyPreviewServerSnapshot } from "~/previewStateStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -63,21 +63,17 @@ export async function openTerminalLinkInPreview<E>(
   };
 
   const defaults = await resolveBrowserDefaults();
-  const profileId = defaults.profileId;
-  const runtime = previewRuntimeFor(input.threadRef.environmentId, {
-    url: input.url,
-    managedProfile: profileId !== DEFAULT_BROWSER_PROFILE_ID,
-  });
+  const target = browserOpenTarget(input.threadRef.environmentId, defaults.profileId, input);
   const result = await input.openPreview({
     environmentId: input.threadRef.environmentId,
     input: {
       threadId: input.threadRef.threadId,
       url: input.url,
       viewport: defaults.viewport,
-      ...serverProfileSelection(input.threadRef.environmentId, runtime, undefined, profileId),
-      ...(runtime === undefined
+      ...target,
+      ...(target.runtime === undefined
         ? {}
-        : { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }),
+        : { zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }),
     },
   });
   if (result._tag === "Failure") {
@@ -91,7 +87,7 @@ export async function openTerminalLinkInPreview<E>(
       }),
     );
     if (
-      runtime === "server" &&
+      target.runtime === "server" &&
       input.threadRef.environmentId !== appAtomRegistry.get(primaryEnvironmentIdAtom)
     ) {
       const messages = await getMessages();
@@ -102,7 +98,8 @@ export async function openTerminalLinkInPreview<E>(
     } else input.fallbackToBrowser();
     return;
   }
-  recordVisitForThread(input.threadRef, input.url);
+  if (result.value.profileId !== INCOGNITO_BROWSER_PROFILE_ID && !result.value.privateSignIn)
+    recordVisitForThread(input.threadRef, input.url);
   applyPreviewServerSnapshot(input.threadRef, result.value);
   openPanel(() => useRightPanelStore.getState().openBrowser(input.threadRef, result.value.tabId));
 }

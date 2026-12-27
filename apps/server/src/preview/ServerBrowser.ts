@@ -994,7 +994,9 @@ const make = Effect.gen(function* () {
               (open) =>
                 open ||
                 !!contexts.managed?.inUse(id) ||
-                [...tabs.values()].some((tab) => tab.profileId === id && !tab.closing),
+                [...tabs.values()].some(
+                  (tab) => !tab.desktop && tab.profileId === id && !tab.closing,
+                ),
             ),
           ),
       setupOpen: (id) => contexts.managed?.setupOpen(id) === true,
@@ -1719,8 +1721,7 @@ const make = Effect.gen(function* () {
     const isolated =
       adopted === undefined &&
       desktop === null &&
-      ((snapshot.automationOwner !== undefined && snapshot.profileId === undefined) ||
-        snapshot.profileId === INCOGNITO_BROWSER_PROFILE_ID);
+      snapshot.profileId === INCOGNITO_BROWSER_PROFILE_ID;
     const context =
       adopted?.page.context() ??
       desktop?.page.context() ??
@@ -1744,7 +1745,13 @@ const make = Effect.gen(function* () {
     const nameId =
       snapshot.profileId ??
       (isolatedContext ? INCOGNITO_BROWSER_PROFILE_ID : DEFAULT_BROWSER_PROFILE_ID);
-    const profileName = () => catalog.find(nameId)?.name ?? nameId;
+    const profileName = () =>
+      desktop &&
+      !snapshot.automationOwner &&
+      nameId !== DEFAULT_BROWSER_PROFILE_ID &&
+      nameId !== INCOGNITO_BROWSER_PROFILE_ID
+        ? nameId
+        : (catalog.find(nameId)?.name ?? nameId);
     await runPromise(
       manager
         .markHeadless({
@@ -3692,7 +3699,8 @@ const make = Effect.gen(function* () {
               {
                 threadId: request.threadId,
                 ...(url ? { url } : {}),
-                ...(profileId === undefined ? {} : { profileId }),
+                // Electron fixes its partition at attachment, before a headless fallback exists.
+                profileId: profileId ?? INCOGNITO_BROWSER_PROFILE_ID,
                 runtime: "server",
                 reveal: false,
                 automationOwner: request.agentSessionId,
@@ -5349,17 +5357,26 @@ const make = Effect.gen(function* () {
     stopUnwatchedTabs();
   }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
   const environmentId = yield* environment.getEnvironmentId;
+  const dedicatedProfile = (id: string) => id.startsWith("managed-") || id.startsWith("server-");
+  // A desktop partition can use the same ID as an unrelated, even archived, import.
+  const desktopProfile = (input: Parameters<typeof manager.open>[0]) =>
+    input.profileId !== undefined &&
+    !dedicatedProfile(input.profileId) &&
+    (input.runtime !== "server" ||
+      (desktopChannel.available && input.automationOwner === undefined));
   yield* manager.registerRuntime({
     profileName: (id) => catalog.find(id)?.name,
     withProfile: (input, open) => {
+      if (desktopProfile(input)) return open(input);
       // Resolve the default once so a settings change cannot move the open to a different lock.
       const id =
         input.profileId ??
-        (input.runtime === "server" && !input.automationOwner
-          ? (catalog.defaultId() ?? DEFAULT_BROWSER_PROFILE_ID)
+        (input.runtime === "server"
+          ? (catalog.defaultId() ??
+            (input.automationOwner ? INCOGNITO_BROWSER_PROFILE_ID : DEFAULT_BROWSER_PROFILE_ID))
           : undefined);
-      if (!id || !catalog.find(id)) return open(input);
-      return catalog.withLifecycle(id, open({ ...input, profileId: id }));
+      const resolved = id ? { ...input, profileId: id } : input;
+      return id && catalog.find(id) ? catalog.withLifecycle(id, open(resolved)) : open(resolved);
     },
     privateOwner: privacy.owner,
     privateEpoch: privacy.epoch,
@@ -5380,9 +5397,9 @@ const make = Effect.gen(function* () {
           ),
     resolveProfile: Effect.fn("ServerBrowser.resolveProfile")(function* (input) {
       const profileId = input.profileId;
-      if (!profileId) return {};
+      if (!profileId || desktopProfile(input)) return {};
       const profile = catalog.find(profileId);
-      const dedicated = profileId.startsWith("managed-") || profileId.startsWith("server-");
+      const dedicated = dedicatedProfile(profileId);
       if (profile?.archived || (!profile && dedicated))
         return yield* new PreviewProfileError({ message: "Choose an active browser profile." });
       const managed = contexts.managed;
@@ -5493,14 +5510,17 @@ const make = Effect.gen(function* () {
   );
 
   const clearProfile = (profileId: string) =>
-    Effect.tryPromise({
-      try: async () => {
-        if (hasPrivateTab(profileId))
-          throw new Error("End private sign-in before clearing this profile.");
-        await contexts.clearProfile(profileId);
-      },
-      catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
-    });
+    catalog.clearSharedImport(
+      profileId,
+      Effect.tryPromise({
+        try: async () => {
+          if (hasPrivateTab(profileId))
+            throw new Error("End private sign-in before clearing this profile.");
+          await contexts.clearProfile(profileId);
+        },
+        catch: (cause) => new PreviewClearProfileError({ profileId, cause }),
+      }),
+    );
 
   const setPrivateSignIn: ServerBrowser["Service"]["setPrivateSignIn"] = Effect.fn(
     "ServerBrowser.setPrivateSignIn",
@@ -5539,6 +5559,11 @@ const make = Effect.gen(function* () {
   return ServerBrowser.of({
     attachViewer,
     ...catalog.rpc,
+    renameProfile: Effect.fn("ServerBrowser.renameProfile")((input) =>
+      catalog.rpc
+        .renameProfile(input)
+        .pipe(Effect.tap(() => manager.announceProfile(input.profileId))),
+    ),
     setPrivateSignIn,
     clearProfile,
     profileReporter,

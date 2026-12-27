@@ -34,6 +34,10 @@
     },
     {
       "from": "apps/server/src/preview/ServerBrowser.test.ts",
+      "to": "apps/server/src/jones/browserEngine/EngineContexts.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
       "to": "apps/server/src/jones/browserEngine/ManagedChrome.ts"
     },
     {

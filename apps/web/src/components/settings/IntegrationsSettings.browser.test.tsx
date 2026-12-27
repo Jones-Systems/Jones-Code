@@ -112,6 +112,12 @@ vi.mock(import("../../state/entities"), async (original) => ({
   useServerConfigs: () => new Map([[environmentId, config]]),
 }));
 
+const clearServer = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" })));
+vi.mock("~/state/use-atom-command", async (original) => ({
+  ...(await original<typeof import("../../state/use-atom-command")>()),
+  useAtomCommand: () => clearServer,
+}));
+
 vi.mock("~/components/preview/previewBridge", async (original) => ({
   ...(await original<typeof import("../preview/previewBridge")>()),
   previewBridge: {
@@ -144,6 +150,46 @@ const [group] = buildSidebarProjectSnapshots({
   resolveEnvironmentLabel: () => "Desk",
 });
 const isInert = (element: Element) => element.closest("[inert]") !== null;
+
+it.each([true, false])(
+  "clears only shared server copies with managed profiles %s",
+  async (managed) => {
+    clearServer.mockClear();
+    const prior = config.environment.capabilities.previewManagedProfiles;
+    Object.assign(config.environment.capabilities, { previewManagedProfiles: managed });
+    try {
+      await ensureClientSettingsHydrated();
+      await persistClientSettingsPatch(
+        { browserProfiles: [{ id: "work", name: "Work", kind: "persistent" }] },
+        async () => {},
+      );
+      await using screen = await render(
+        <SettingsScopeProvider search={{}} onChange={() => {}}>
+          <BrowserSettingsPanel />
+        </SettingsScopeProvider>,
+        { router: "/settings/browser" },
+      );
+      const notice = managed
+        ? /Separate server copies are kept/
+        : /Servers that share the profile delete its data/;
+      await screen.getByRole("button", { name: "Work options" }).click();
+      await page.getByRole("menuitem", { name: "Clear cookies and cache" }).click();
+      await expect.element(page.getByText(notice)).toBeVisible();
+      await page.getByRole("button", { name: "Clear data" }).click();
+      expect(previewBridge?.clearCookies).toHaveBeenCalledWith(environmentId, "work");
+      expect(previewBridge?.clearCache).toHaveBeenCalledWith(environmentId, "work");
+      expect(clearServer).toHaveBeenCalledTimes(managed ? 0 : 1);
+      await screen.getByRole("button", { name: "Work options" }).click();
+      await page.getByRole("menuitem", { name: "Remove profile and data" }).click();
+      await expect.element(page.getByText(notice)).toBeVisible();
+      await page.getByRole("button", { name: "Remove profile", exact: true }).click();
+      await expect.poll(() => getClientSettings().browserProfiles.length).toBe(0);
+      expect(clearServer).toHaveBeenCalledTimes(managed ? 0 : 2);
+    } finally {
+      Object.assign(config.environment.capabilities, { previewManagedProfiles: prior });
+    }
+  },
+);
 
 it("allows desktop profile edits and removal at capacity alongside a managed server catalog", async () => {
   await ensureClientSettingsHydrated();

@@ -1,3 +1,4 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { viewerMetadata } from "../jones/previewPrivacy/ViewerMetadata.ts";
 import type { PreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
 import type { ServerBrowserOperationError } from "./ServerBrowserPage.ts";
@@ -122,6 +123,7 @@ export class PreviewManager extends Context.Service<
       handler: (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
     readonly profileInUse: (id: string) => Effect.Effect<boolean>;
+    readonly announceProfile: (id: string) => Effect.Effect<void>;
     readonly projectEventsFor: (
       viewer: string,
     ) => Effect.Effect<(event: PreviewEvent) => PreviewEvent>;
@@ -205,11 +207,14 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>
   >();
   let runtime: ServerTabRuntime | undefined;
+  const serverProfileId = (snapshot: PreviewSessionSnapshot) =>
+    snapshot.runtime === "server" &&
+    (snapshot.storeClass !== "desktop" || snapshot.automationOwner !== undefined)
+      ? snapshot.profileId
+      : undefined;
   const currentProfile = (snapshot: PreviewSessionSnapshot) => {
-    const profileName =
-      snapshot.runtime === "server" && snapshot.profileId
-        ? runtime?.profileName?.(snapshot.profileId)
-        : undefined;
+    const id = serverProfileId(snapshot);
+    const profileName = id ? runtime?.profileName?.(id) : undefined;
     return profileName && profileName !== snapshot.profileName
       ? { ...snapshot, profileName }
       : snapshot;
@@ -706,7 +711,16 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     runtime: () => runtime,
     profileInUse: Effect.fn("PreviewManager.profileInUse")(function* (id: string) {
       const state = yield* SynchronizedRef.get(stateRef);
-      return [...state.sessions.values()].some((session) => session.profileId === id);
+      return [...state.sessions.values()].some((session) => serverProfileId(session) === id);
+    }),
+    announceProfile: Effect.fn("PreviewManager.announceProfile")(function* (id: string) {
+      const state = yield* SynchronizedRef.get(stateRef);
+      for (const session of state.sessions.values()) {
+        if (serverProfileId(session) === id)
+          yield* announce({ threadId: ThreadId.make(session.threadId), tabId: session.tabId }).pipe(
+            Effect.ignore,
+          );
+      }
     }),
     // Bind once per subscription. The projection still checks current ownership on every delivery.
     projectEventsFor: Effect.fn("PreviewManager.projectEventsFor")((viewer: string) =>

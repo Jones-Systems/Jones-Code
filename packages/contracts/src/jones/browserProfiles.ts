@@ -42,7 +42,7 @@ export type ServerBrowserProfileSummary = typeof ServerBrowserProfileSummary.Typ
 
 export const PreviewListProfilesInput = Schema.Struct({});
 export const PreviewListProfilesResult = Schema.Struct({
-  defaultProfileId: id,
+  defaultProfileId: Schema.optional(id),
   managedChromeAvailable: Schema.Boolean,
   profiles: Schema.Array(ServerBrowserProfileSummary),
 });

@@ -1229,26 +1229,23 @@ function BrowserProfilesSetting({
   const runClearServerProfile = useAtomCommand(previewEnvironment.clearProfile, {
     reportFailure: false,
   });
+  // Only legacy servers share the desktop catalog. Both clear and remove use this list.
   const serverProfileData: ServerProfileData = {
     environmentIds: environments
-      .map((environment) => environment.environmentId)
-      .filter(
-        (environmentId) =>
-          serverConfigs.get(environmentId)?.environment.capabilities.serverBrowser === true,
-      ),
+      .map(({ environmentId }) => environmentId)
+      .filter((id) => {
+        const capabilities = serverConfigs.get(id)?.environment.capabilities;
+        return capabilities?.serverBrowser && !capabilities.previewManagedProfiles;
+      }),
     clear: async (environmentId, profileId) => {
       const result = await runClearServerProfile({ environmentId, input: { profileId } });
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     },
   };
-  // Legacy servers shared the desktop catalog. Removing a desktop profile
-  // must not delete a managed server's independent copy of the same ID.
-  const removalTargets = {
-    ...serverProfileData,
-    environmentIds: serverProfileData.environmentIds.filter(
-      (id) => !serverConfigs.get(id)?.environment.capabilities.previewManagedProfiles,
-    ),
-  };
+  const shared = serverProfileData.environmentIds.length > 0;
+  const serverDataNotice = serverManaged
+    ? gt`Separate server copies are kept. To clear one, open a tab in that profile on the server and choose Clear cookies and Clear cache from the tab menu.`
+    : null;
   const removalAvailable = browserProfileRemovalAvailable(
     previewBridge !== null,
     environmentsReady,
@@ -1330,7 +1327,7 @@ function BrowserProfilesSetting({
         previewBridge,
         environmentsReady ? environments.map((environment) => environment.environmentId) : [],
         id,
-        removalTargets,
+        serverProfileData,
       );
     } catch {
       setProfileRemovalError(gt`Profile data could not be deleted. Try again.`);
@@ -1556,7 +1553,7 @@ function BrowserProfilesSetting({
                   <MenuItem
                     disabled={!settingsHydrated || !removalAvailable}
                     onClick={() => {
-                      if (serverProfileData.environmentIds.length > 0) {
+                      if (shared || serverManaged) {
                         setProfilePendingClear(profile);
                       } else clearProfileData(profile.id, profile.name);
                     }}
@@ -1607,9 +1604,10 @@ function BrowserProfilesSetting({
               </T>
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {removalTargets.environmentIds.length > 0
-                ? gt`Its cookies and logins are deleted. Desktop tabs stay open until you close them. Tabs on servers that share this profile close now.`
-                : gt`Its desktop cookies and logins are deleted. Open desktop tabs stay open until you close them.`}
+              {shared
+                ? gt`This removes the desktop profile and clears its cookies, other site data and cache. Servers that share the profile delete its data and close its tabs. Desktop tabs stay open.`
+                : gt`This removes the desktop profile and clears its cookies, other site data and cache. Desktop tabs stay open.`}{" "}
+              {serverDataNotice}
             </AlertDialogDescription>
             {profileRemovalError ? (
               <p aria-live="polite" className="text-sm text-destructive">
@@ -1653,13 +1651,14 @@ function BrowserProfilesSetting({
           <AlertDialogHeader>
             <AlertDialogTitle>
               <T>
-                Clear “<Var>{profilePendingClear?.name}</Var>”’s cookies and cache?
+                Clear data for “<Var>{profilePendingClear?.name}</Var>”?
               </T>
             </AlertDialogTitle>
             <AlertDialogDescription>
-              <T>
-                You are signed out of its sites. Server browser tabs open in this profile close now.
-              </T>
+              {shared
+                ? gt`This clears cookies, other site data and cache for this desktop profile. Servers that share the profile delete its data and close its tabs.`
+                : gt`This clears cookies, other site data and cache for this desktop profile and signs you out of its sites.`}{" "}
+              {serverDataNotice}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

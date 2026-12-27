@@ -49,6 +49,15 @@ describe("closedViewStore", () => {
     ).toEqual(["after", "before"]);
   });
 
+  it("does not offer an agent's temporary tab for reopening even in memory", () => {
+    useClosedViewStore.getState().remember({
+      kind: "browser",
+      threadRef: refA,
+      snapshot: { ...snapshot, automationOwner: "agent" },
+    });
+    expect(useClosedViewStore.getState().entries).toEqual([]);
+  });
+
   it("keeps private tabs available in memory without saving their metadata", async () => {
     const store = useClosedViewStore.getState();
     const publicId = store.remember(diff(refA));

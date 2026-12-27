@@ -5,7 +5,6 @@ import {
   BrowserProfile,
   BrowserProfileId,
   BUILT_IN_BROWSER_PROFILES,
-  DEFAULT_BROWSER_PROFILE_ID,
   INCOGNITO_BROWSER_PROFILE_ID,
   isBuiltInBrowserProfileId,
 } from "@t3tools/contracts/browserProfile";
@@ -27,18 +26,18 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { profilePresence } from "./profileDirectories.ts";
+import { profilePresence, verifyClearDirectory } from "./profileDirectories.ts";
 
 const legacy = Schema.fromJsonString(
   Schema.Struct({ profiles: Schema.Array(BrowserProfile), defaultProfileId: BrowserProfileId }),
 );
 const catalog = Schema.fromJsonString(
   Schema.Struct({
-    version: Schema.optionalKey(Schema.Literal(1)),
+    version: Schema.Literal(1),
     profiles: Schema.Array(ServerBrowserProfile),
-    defaultProfileId: BrowserProfileId,
-    // Older catalogs also stored "default" before anyone had selected a profile.
-    defaultSelected: Schema.optionalKey(Schema.Boolean),
+    defaultProfileId: Schema.optional(BrowserProfileId),
+    // Only untouched imports still share deletion with pre-catalog desktop clients.
+    sharedImports: Schema.Array(BrowserProfileId),
   }),
 );
 type Catalog = typeof catalog.Type;
@@ -58,12 +57,12 @@ interface ManagedHost {
   readonly setup: (profile: ServerBrowserProfile) => Promise<"opened" | "already-open">;
 }
 
-function mergeLegacy(
+function newImports(
   current: Catalog,
   profiles: ReadonlyArray<BrowserProfile>,
   createdAt: string,
   isolated: boolean,
-): Catalog {
+) {
   const seen = new Set(current.profiles.map((p) => p.id));
   const added: ServerBrowserProfile[] = [];
   for (const { id, name } of profiles) {
@@ -72,7 +71,7 @@ function mergeLegacy(
     seen.add(id);
     added.push({ id, name, createdAt, storeClass: isolated ? "isolated-chrome" : "built-in" });
   }
-  return added.length ? { ...current, profiles: [...current.profiles, ...added] } : current;
+  return added;
 }
 
 const read = Effect.fn("ProfileCatalog.read")(function* (file: string) {
@@ -115,7 +114,7 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
       Effect.andThen(
         writeFileStringAtomically({
           filePath: file,
-          contents: encode({ ...next, version: 1 }),
+          contents: encode(next),
           mode: 0o600,
         }),
       ),
@@ -130,10 +129,14 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
       const ids = new Set(parsed.profiles.map((p) => p.id));
       if (
         ids.size !== parsed.profiles.length ||
-        !parsed.profiles.some(
-          (p) =>
-            p.id === parsed.defaultProfileId && !p.archived && p.storeClass !== "managed-chrome",
-        ) ||
+        (parsed.defaultProfileId !== undefined &&
+          !parsed.profiles.some(
+            (p) =>
+              p.id === parsed.defaultProfileId &&
+              !p.archived &&
+              p.storeClass !== "managed-chrome" &&
+              p.id !== INCOGNITO_BROWSER_PROFILE_ID,
+          )) ||
         parsed.profiles.some(
           (p) => (p.storeClass === "managed-chrome") !== p.id.startsWith("managed-"),
         )
@@ -143,7 +146,8 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
     }
     const createdAt = yield* now;
     const initial: Catalog = {
-      defaultProfileId: DEFAULT_BROWSER_PROFILE_ID,
+      version: 1,
+      sharedImports: [],
       profiles: BUILT_IN_BROWSER_PROFILES.map(({ id, name }) => ({
         id,
         name,
@@ -165,18 +169,23 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
         Effect.orElseSucceed(() => undefined),
       );
       if (previous) {
-        next = mergeLegacy(
+        const imported = newImports(
           initial,
           previous.profiles,
           createdAt,
           yield* Effect.promise(useInstalled),
         );
+        next = {
+          ...initial,
+          profiles: [...initial.profiles, ...imported],
+          sharedImports: imported.map(({ id }) => id),
+        };
         if (
           next.profiles.some(
             (p) => p.id === previous.defaultProfileId && p.id !== INCOGNITO_BROWSER_PROFILE_ID,
           )
         )
-          next = { ...next, defaultProfileId: previous.defaultProfileId, defaultSelected: true };
+          next = { ...next, defaultProfileId: previous.defaultProfileId };
       }
     }
     yield* save(next);
@@ -286,9 +295,11 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
         const next = {
           ...before,
           profiles: before.profiles.map((p) => (p.id === profileId ? edited : p)),
-          ...(edited.archived && before.defaultProfileId === profileId
-            ? { defaultProfileId: DEFAULT_BROWSER_PROFILE_ID, defaultSelected: false }
-            : {}),
+          sharedImports: before.sharedImports.filter((id) => id !== profileId),
+          defaultProfileId:
+            edited.archived && before.defaultProfileId === profileId
+              ? undefined
+              : before.defaultProfileId,
         };
         return [next, edited] as const;
       }),
@@ -351,7 +362,11 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
               message: "Choose Managed Chrome explicitly when opening a tab.",
             });
           return [
-            { ...before, defaultProfileId: profileId, defaultSelected: true },
+            {
+              ...before,
+              defaultProfileId: profileId,
+              sharedImports: before.sharedImports.filter((id) => id !== profileId),
+            },
             { defaultProfileId: profileId },
           ] as const;
         }),
@@ -387,28 +402,58 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
     setupOpen,
     find,
     active,
-    defaultId: () =>
-      current?.defaultProfileId === DEFAULT_BROWSER_PROFILE_ID && !current.defaultSelected
-        ? undefined
-        : current?.defaultProfileId,
+    defaultId: () => current?.defaultProfileId,
+    // Serialize deletion with catalog edits. An old desktop sends only an ID,
+    // so a matching name or directory cannot establish ownership.
+    clearSharedImport: <E>(id: string, clear: Effect.Effect<void, E>) =>
+      lock.withPermits(1)(
+        Effect.uninterruptible(
+          Effect.suspend(() => {
+            const profile = find(id);
+            return profile &&
+              !profile.archived &&
+              !isBuiltInBrowserProfileId(id) &&
+              !id.startsWith("server-") &&
+              profile.storeClass !== "managed-chrome" &&
+              current?.sharedImports.includes(id)
+              ? clear
+              : Effect.void;
+          }),
+        ),
+      ),
     report: (input: PreviewReportProfilesInput) =>
       update((before) =>
         Effect.gen(function* () {
-          const next = mergeLegacy(
+          const imported = newImports(
             before,
             input.profiles,
             yield* now,
             input.profiles.length > 0 && (yield* Effect.promise(useInstalled)),
           );
-          // A legacy report of Default opts into its persistent store. A client
-          // cannot redirect the server to another profile or override a choice.
-          if (
-            input.defaultProfileId === DEFAULT_BROWSER_PROFILE_ID &&
-            next.defaultProfileId === DEFAULT_BROWSER_PROFILE_ID &&
-            !next.defaultSelected
-          )
-            return [{ ...next, defaultSelected: true }, undefined] as const;
-          return [next, undefined] as const;
+          if (!imported.length) return [before, undefined] as const;
+          // A live report cannot claim an existing directory in either engine,
+          // or select a default. Only the on-disk migration has that history.
+          const sharedImports = [...before.sharedImports];
+          for (const { id } of imported) {
+            const empty = yield* Effect.promise(async () => {
+              try {
+                return (
+                  !(await verifyClearDirectory(NodePath.join(folder, "profiles"), id)) &&
+                  !(await verifyClearDirectory(
+                    NodePath.join(folder, "installed-chrome", "profiles"),
+                    id,
+                  ))
+                );
+              } catch {
+                return false;
+              }
+            });
+            if (empty) sharedImports.push(id);
+          }
+          return [
+            { ...before, profiles: [...before.profiles, ...imported], sharedImports },
+            undefined,
+          ] as const;
         }),
       ).pipe(Effect.catch(() => Effect.logWarning("Could not save legacy browser profiles."))),
   };

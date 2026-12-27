@@ -312,7 +312,9 @@ export function PreviewView({
     snapshot?.profileId?.startsWith("managed-") === true;
   // IPC interprets undefined profile ids as all profiles.
   const activeProfileId = snapshot?.profileId ?? DEFAULT_BROWSER_PROFILE_ID;
-  const identity = snapshot ? browserIdentity(snapshot, profiles, messages) : null;
+  const identity = snapshot
+    ? browserIdentity(snapshot, isServerTab ? profiles : browserDefaults.profiles, messages)
+    : null;
   const environmentMachine = useEnvironmentMachine(threadRef.environmentId);
   const serverBrowserName = environmentLabel ?? gt`Server`;
   const remoteDesktop =
@@ -548,7 +550,7 @@ export function PreviewView({
     moveTarget === "server"
       ? gt`Open on ${{ host: serverBrowserName }}`
       : gt`Open on this computer`;
-  const openCopy = async (runtime: "desktop" | "server" | null, profileId: string | undefined) => {
+  const openCopy = async (runtime: "desktop" | "server" | null, profileId?: string) => {
     // A new tab is visible to agents. Keep private pages in place, and leave the original form intact.
     if (!runtime || !snapshot || snapshot.privateSignIn || privateSignIn?.busy) return;
     const openPanel = startPanelOpen();
@@ -564,7 +566,7 @@ export function PreviewView({
           }
         : {}),
       viewport,
-      ...(profileId === undefined ? {} : { profileId }),
+      ...(profileId === undefined ? { profileFromOtherHost: snapshot.profileId } : { profileId }),
       runtime,
     });
     if (result._tag === "Failure") {
@@ -579,7 +581,7 @@ export function PreviewView({
     }
     openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
   };
-  const openOnOtherHost = () => void openCopy(moveTarget, snapshot?.profileId);
+  const openOnOtherHost = () => void openCopy(moveTarget);
 
   const handlePictureInPicture = () => {
     if (!tabId) return;

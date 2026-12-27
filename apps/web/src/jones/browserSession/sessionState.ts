@@ -173,8 +173,21 @@ export function browserIdentity(
   const { profileId, profileName } = snapshot;
   const transient = snapshot.automationOwner !== undefined && profileId === undefined;
   const local = profiles.find((item) => item.id === (profileId ?? DEFAULT_BROWSER_PROFILE_ID));
-  // Only the host catalog supersedes its snapshot. Older clients may have unrelated local names.
-  const live = local && "storeClass" in local ? local.name : undefined;
+  // Revisioned session events can be newer than the chooser cache. Keep its
+  // disambiguating suffix only while it still describes this profile name.
+  const hostName = snapshot.storeClass && snapshot.storeClass !== "desktop";
+  const named =
+    typeof profileName === "string" &&
+    (hostName || profileName !== profileId) &&
+    profileName.trim();
+  const live =
+    local &&
+    "storeClass" in local &&
+    (!hostName ||
+      !named ||
+      local.name === (local.nameSuffix ? named + " " + local.nameSuffix : named))
+      ? local.name
+      : undefined;
   const fallback = profileId?.startsWith("managed-")
     ? m(msg("Managed Chrome"))
     : profileId?.startsWith("server-")
@@ -184,7 +197,7 @@ export function browserIdentity(
     ...(live && !transient && local?.nameSuffix ? { profileSuffix: local.nameSuffix } : {}),
     profile:
       (!transient && live) ||
-      (typeof profileName === "string" && profileName !== profileId && profileName.trim()) ||
+      named ||
       (transient ? m(msg("Temporary")) : (local?.name ?? fallback ?? m(msg("Default")))),
     engine:
       previewEngineLabel(snapshot) ??
