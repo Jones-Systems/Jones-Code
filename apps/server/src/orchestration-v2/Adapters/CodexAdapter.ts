@@ -5669,6 +5669,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.withSpan("CodexAdapter.completeProviderRetry"));
         });
 
+        const interruptedSteers = makeInterruptedSteerReads();
         const registerRootTurn = Effect.fn("CodexAdapter.registerRootTurn")(function* (input: {
           readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
           readonly continuationAllowed?: boolean;
@@ -5814,6 +5815,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               completedAt: null,
             },
           });
+          if (
+            nativeThreadId != null &&
+            ownsNativeBinding(producer, nativeThreadId, context.providerThread.id)
+          ) {
+            for (const receipt of interruptedSteers.replacementReads(
+              producer.generation,
+              nativeThreadId,
+              context,
+            ))
+              yield* emitProviderEvent(receipt.update, receipt.origin);
+          }
           yield* rememberRootProviderThread(input.turnInput.providerThread);
           if (input.turnInput.runtimePolicy.cwd !== null) {
             threadCwds.set(input.turnInput.providerThread.id, input.turnInput.runtimePolicy.cwd);
@@ -7609,7 +7621,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }),
         });
 
-        const interruptedSteers = makeInterruptedSteerReads();
         const recordInterruptedSteer = Effect.fnUntraced(function* (
           producer: CodexRuntimeProducer,
           {

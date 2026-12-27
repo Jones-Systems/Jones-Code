@@ -104,6 +104,8 @@ const safeToken = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,96}$
 const currentInputMarker = (text) => {
   if (typeof text !== "string" || Buffer.byteLength(text) > 65536) return null;
   // Distinguish a combined offer and an accidental replay without logging prompt text.
+  if (text.includes("SYNTHETIC_READ_A") && text.includes("SYNTHETIC_READ_B"))
+    return "SYNTHETIC_READ_BATCH";
   if (text.includes("SYNTHETIC_ONE") && text.includes("SYNTHETIC_TWO"))
     return text.includes("SYNTHETIC_RESTART") ? "SYNTHETIC_DUPLICATE_BOTH" : "SYNTHETIC_BOTH";
   if (text.includes("SYNTHETIC_ONE") && text.includes("SYNTHETIC_RESTART"))
@@ -797,9 +799,13 @@ const handle = ({ id, method, params = {} }) => {
       };
     };
     const read = () => record()();
+    if (options["--steer"] === "mixed") {
+      if (currentInputMarker(params.input[0].text) === "SYNTHETIC_READ_BATCH") read();
+      return respond({ turnId: active.id });
+    }
     if (sparseInterrupt) {
       if (options["--steer"] !== "sparse-unreported") {
-        // Report the original user item only after seeing the replacement prompt.
+        // The interrupt omits the read. Its item arrives separately.
         delayedRead = record();
         active.items.pop();
       }
@@ -876,6 +882,11 @@ const handle = ({ id, method, params = {} }) => {
     trace(method);
     respond({});
     finish("interrupted");
+    if (options["--steer"] === "sparse-before-start" && delayedRead) {
+      trace("synthetic/late-read");
+      delayedRead();
+      delayedRead = undefined;
+    }
     if (options["--steer"] === "timeout-after" && delayedSteer) {
       trace("synthetic/late-ack");
       write(delayedSteer);

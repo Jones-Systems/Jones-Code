@@ -80,6 +80,25 @@ export function pendingSteerBatchRestoration(sql: SqlClient.SqlClient) {
     AND status IN ('pending', 'running') AND completed_at IS NULL`;
 }
 
+// Only the first item gets a receipt for the combined offer. A provider can
+// cancel it before Stop settles. After the run ends, give pending recovery the
+// normal retention window from that terminal, even for a much older offer.
+export function unresolvedSteerBatch(sql: SqlClient.SqlClient, cutoff: string) {
+  return sql`settled.effect_type = 'provider-turn.steer-batch' AND json_valid(settled.payload_json) AND EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_turn_items AS head
+      INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+    JOIN orchestration_v2_projection_runs AS run ON run.run_id = head.run_id
+    WHERE head.thread_id = settled.thread_id
+      AND head.type IN ('user_message', 'assistant_message') AND json_valid(head.payload_json)
+      AND head.type = 'user_message'
+      AND json_extract(head.payload_json, '$.messageId') = json_extract(settled.payload_json, '$.messageId')
+      AND head.provider_turn_id = json_extract(settled.payload_json, '$.providerTurnId')
+      AND head.status IN ('pending', 'cancelled')
+      AND (run.status IN ('preparing', 'starting', 'running', 'waiting')
+        OR (head.status = 'pending' AND run.completed_at >= ${cutoff}))
+  )`;
+}
+
 export function hasSteerBatchRestoration(effect: OrchestrationEffectV2) {
   return (
     effect.request.type === "provider-turn.steer-batch" &&
