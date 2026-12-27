@@ -128,6 +128,9 @@ const decodeEnvelope = Schema.decodeUnknownEffect(Envelope);
 const decodeToolResult = Schema.decodeUnknownEffect(ToolResult);
 const decodeInitialization = Schema.decodeUnknownEffect(Initialization);
 const decodeFailure = Schema.decodeUnknownOption(Failure);
+const invalidLinkedOrigin = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.Literal("invalid_linked_message_origin") })),
+);
 const decodeTextFailure = Schema.decodeUnknownOption(Schema.fromJsonString(Failure));
 /**
  * Failures the peer itself answered with: an authenticated reply that refuses
@@ -739,6 +742,16 @@ export const make = Effect.gen(function* () {
               "The linked environment lost the MCP session (HTTP 404). The call was not replayed. Reconcile its outcome before explicitly retrying with the same operation key.",
           });
         }
+        if (
+          response.status === 400 &&
+          (input.origin?.thread?.threadId.length ?? 0) > 256 &&
+          Option.isSome(invalidLinkedOrigin(response.text))
+        )
+          return yield* peerRefusal({
+            code: "capability_denied",
+            message:
+              "The linked environment rejected the long sender thread ID. Update both environments before retrying.",
+          });
         if (response.status !== 200)
           return yield* new OrchestratorMcpFailure({
             code: "orchestration_error",

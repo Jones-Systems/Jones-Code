@@ -1,3 +1,4 @@
+import { MAX_THREAD_TOOL_ID_LENGTH } from "@t3tools/contracts/jones/threadToolIds";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Option from "effect/Option";
@@ -6,18 +7,20 @@ import * as Schema from "effect/Schema";
 import type { McpClientCaller, McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 
 export const LINKED_MESSAGE_ORIGIN_HEADER = "t3-linked-message-origin";
-const MAX_HEADER_LENGTH = 4096;
-const identity = Schema.String.check(
-  Schema.isMaxLength(256),
-  Schema.isPattern(/\S/u),
-  Schema.isPattern(/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+$/u),
-);
+// Allow a base64url-encoded tool ID plus origin metadata within the peer header budget.
+const MAX_HEADER_LENGTH = 6144;
+const identity = (maxLength: number) =>
+  Schema.String.check(
+    Schema.isMaxLength(maxLength),
+    Schema.isPattern(/\S/u),
+    Schema.isPattern(/^[^\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+$/u),
+  );
 const Origin = Schema.Struct({
   schemaVersion: Schema.Literal("t3.linked-message-origin/v1"),
-  environmentId: identity,
+  environmentId: identity(256),
   thread: Schema.optionalKey(
     Schema.Struct({
-      threadId: identity,
+      threadId: identity(MAX_THREAD_TOOL_ID_LENGTH),
       title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
     }),
   ),
@@ -36,8 +39,15 @@ export const IncomingLinkedMessage = Context.Reference<boolean>(
   { defaultValue: () => false },
 );
 
-export const encodeLinkedMessageOrigin = (origin: LinkedMessageOrigin): string =>
+const encodeOrigin = (origin: LinkedMessageOrigin) =>
   Buffer.from(JSON.stringify(origin), "utf8").toString("base64url");
+
+export const encodeLinkedMessageOrigin = (origin: LinkedMessageOrigin): string => {
+  const encoded = encodeOrigin(origin);
+  // Only the display title is optional. Never shorten the identity to fit the header.
+  if (encoded.length <= MAX_HEADER_LENGTH || origin.thread?.title === undefined) return encoded;
+  return encodeOrigin({ ...origin, thread: { threadId: origin.thread.threadId } });
+};
 
 /** Bind only after authentication. The peer asserts these labels; its session remains the authority. */
 export const withLinkedMessageOrigin = (

@@ -23,6 +23,12 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-27 EST from `b65dbbe954` plus the
+runtime-only length checks for opaque IDs and observation tokens. Removed
+those `maxLength` entries from the advertised inputs of `t3_thread_send`,
+`t3_thread_request_fulfill`, `t3_thread_request_observe`,
+`t3_thread_dependency_release` and `t3_remote_admission_recovery_status`.
+
 Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the
 sidebar profile tools. Added `t3_profiles_list`, `t3_profile_create`,
 `t3_profile_update` and `t3_profile_members_set`. The 197 existing entries

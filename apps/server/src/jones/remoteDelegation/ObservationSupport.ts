@@ -1,3 +1,4 @@
+import { MAX_THREAD_TOOL_ID_LENGTH } from "@t3tools/contracts/jones/threadToolIds";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   OrchestratorMcpCapabilitiesInput,
@@ -18,6 +19,7 @@ export const linkedMessagePolicy: NonNullable<
   schemaVersion: "t3.linked-message-policy/v1",
   authenticatedOrigin: true,
   incomingAcceptance: true,
+  maxThreadIdLength: MAX_THREAD_TOOL_ID_LENGTH,
 };
 
 export const capabilities = Tool.make("orchestrator_capabilities", {
