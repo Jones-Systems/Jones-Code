@@ -15236,5 +15236,10 @@
   "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
   "4938373e171f4874": ["Pobieranie · ", ["transfer"]],
   "e87792b9a2a066be": "Weryfikowanie i przygotowywanie pobranego pliku",
-  "c2c5ed314378949e": ["Pobieranie aktualizacji · ", ["progress"]]
+  "c2c5ed314378949e": ["Pobieranie aktualizacji · ", ["progress"]],
+  "a030c60f01fdb91c": "Wybierz ikonę profilu",
+  "460d65c96e464656": "Użyj pierwszej litery",
+  "b60de9dcd105373f": "Użyj ikony",
+  "c6dcd6ef762068be": "Edytuj profil…",
+  "d6c85250b5f791ca": "Połącz się ze środowiskiem, które obsługuje ikony profili i umożliwia zapis."
 }

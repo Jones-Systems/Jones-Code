@@ -20,8 +20,8 @@ export interface SeedExchange {
   readonly assistant: string;
 }
 
-/** `running` streams its last reply; `settled` and `woke` are sidebar states. */
-export type SeedThreadState = "idle" | "running" | "settled" | "woke";
+/** `input` waits for an answer, and `done` leaves the last reply unread. */
+export type SeedThreadState = "idle" | "running" | "settled" | "woke" | "input" | "done";
 
 export interface SeedThread {
   /** Also the route segment; make it unique per scene and theme. */
@@ -119,7 +119,12 @@ function buildThread(
   projectIds: ReadonlyMap<string, ProjectId>,
   ignored: Set<string>,
 ): FakeEnv.FakeThread {
-  const base = FakeEnv.threadWithHistory(seed.id, seed.exchanges.length);
+  const base =
+    seed.state === "input" && hasFakeExport("threadWithQuestion")
+      ? FakeEnv.threadWithQuestion(seed.id, "Which option should I use?")
+      : FakeEnv.threadWithHistory(seed.id, seed.exchanges.length);
+  const question = seed.state === "input" ? base.runtimeRequests?.[0] : undefined;
+  if (seed.state === "input" && !question) ignored.add("thread.state=input");
   const items: FakeEnv.FakeThread["items"] = base.items.map((item, index) => {
     const exchange = seed.exchanges[Math.floor(index / 2)];
     if (exchange === undefined) return item;
@@ -159,6 +164,16 @@ function buildThread(
     ...(projectId === undefined ? {} : { projectId }),
     ...(seed.state === "settled" ? { settled: true as const } : {}),
     ...(seed.state === "woke" ? { woke: true as const } : {}),
+    ...(seed.state === "done" ? { lastVisitedAt: null } : {}),
+    ...(question
+      ? {
+          pendingRuntimeRequest: {
+            id: question.id,
+            kind: question.kind,
+            createdAt: question.createdAt,
+          },
+        }
+      : {}),
     ...(seed.sideChatOf === undefined ? {} : { sideChatOf: ThreadId.make(seed.sideChatOf) }),
   };
 }

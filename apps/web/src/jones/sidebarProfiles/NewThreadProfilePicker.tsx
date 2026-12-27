@@ -36,7 +36,8 @@ export function NewThreadProfilePicker({
   });
   if (!canChoose && value === null) return null;
   const colors = profileColors(profiles.profiles);
-  const name = profiles.profiles.find((profile) => profile.id === value)?.name;
+  const profile = profiles.profiles.find((profile) => profile.id === value);
+  const name = profile?.name;
   return (
     <Menu>
       <MenuTrigger
@@ -52,10 +53,10 @@ export function NewThreadProfilePicker({
         data-composer-context-control
         data-new-thread-profile
       >
-        {value === null ? (
-          <CircleUserRoundIcon aria-hidden className="size-3.5 shrink-0 text-inherit" />
+        {profile ? (
+          <ProfileSwatch color={colors.get(profile.id)!} icon={profile.icon} />
         ) : (
-          <ProfileSwatch color={colors.get(value)!} />
+          <CircleUserRoundIcon aria-hidden className="size-3.5 shrink-0 text-inherit" />
         )}
         <ComposerContextLabel>{name ?? gt`No profile`}</ComposerContextLabel>
       </MenuTrigger>

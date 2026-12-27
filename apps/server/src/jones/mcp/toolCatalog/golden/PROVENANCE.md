@@ -23,6 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-27 EST from `1dd72e7be2` plus sidebar
+profile icons. Only `t3_profile_create` and `t3_profile_update` changed their
+input schemas. Both accept a Lucide icon, an emoji, or an explicit null.
+
 Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the
 sidebar profile tools. Added `t3_profiles_list`, `t3_profile_create`,
 `t3_profile_update` and `t3_profile_members_set`. The 197 existing entries

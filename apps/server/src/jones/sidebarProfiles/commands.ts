@@ -7,16 +7,20 @@ import {
 import { pinOrderKeyBetween, planPinnedReorder } from "@t3tools/shared/jones/pinOrder";
 import * as Schema from "effect/Schema";
 
+const iconInput = Schema.optionalKey(Schema.NullOr(P.SidebarProfileIcon));
+
 export const Create = Schema.Struct({
   id: P.SidebarProfileId,
   name: P.SidebarProfileName,
   color: Schema.optionalKey(PersonalWorkstreamColor),
+  icon: iconInput,
 });
 export const Update = Schema.Struct({
   id: P.SidebarProfileId,
   expectedSequence: NonNegativeInt,
   name: Schema.optionalKey(P.SidebarProfileName),
   color: Schema.optionalKey(PersonalWorkstreamColor),
+  icon: iconInput,
   position: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   delete: Schema.optionalKey(Schema.Boolean),
 });
@@ -90,7 +94,7 @@ export class ProfileCommandError extends Schema.TaggedError<ProfileCommandError>
       case "thread_in_workstream":
         return `Thread ${this.id} belongs to Workstream ${this.workstreamId}. The Workstream's profile decides where it appears. Move the Workstream instead.`;
       case "invalid_update":
-        return "Supply a name, color or position, or request deletion alone.";
+        return "Supply a name, color, icon or position, or request deletion alone.";
       case "invalid_members":
         return `Supply 1 to ${P.SIDEBAR_PROFILES_PUT_LIMIT} Workstream and thread IDs in total.`;
       case "invalid_position":
@@ -196,7 +200,11 @@ export function planChange(
   if (input.kind === "create") {
     const color = input.color ?? null;
     if (old) {
-      if (old.name !== input.name || old.color !== color)
+      if (
+        old.name !== input.name ||
+        old.color !== color ||
+        (input.icon !== undefined && !P.sameSidebarProfileIcon(old.icon, input.icon))
+      )
         return new ProfileCommandError({ code: "id_conflict", id: old.id });
       return { profiles: [old], memberships: [] };
     }
@@ -208,6 +216,7 @@ export function planChange(
           id: input.id,
           name: input.name,
           color,
+          ...(input.icon === undefined ? {} : { icon: input.icon }),
           orderKey,
           createdAt: updatedAt,
           deletedAt: null,
@@ -217,8 +226,9 @@ export function planChange(
       memberships: [],
     };
   }
-  const { name, color, position } = input;
-  const hasPatch = name !== undefined || color !== undefined || position !== undefined;
+  const { name, color, icon, position } = input;
+  const hasPatch =
+    name !== undefined || color !== undefined || icon !== undefined || position !== undefined;
   if (hasPatch === (input.delete === true))
     return new ProfileCommandError({ code: "invalid_update" });
   const keys = new Map<string, string>();
@@ -241,14 +251,20 @@ export function planChange(
   for (const row of live) {
     const target = row.id === input.id;
     if (!target && !keys.has(row.id)) continue;
+    const iconPatch = target && icon !== undefined && !P.sameSidebarProfileIcon(icon, row.icon);
     const next = {
-      ...row,
+      ...P.withoutSidebarProfileIcon(row),
       name: target && name !== undefined ? name : row.name,
       color: target && color !== undefined ? color : row.color,
       orderKey: keys.get(row.id) ?? row.orderKey,
       deletedAt: target && input.delete ? updatedAt : null,
+      ...(iconPatch ? { icon } : {}),
     };
-    profiles.push(P.compareSidebarProfiles(next, row) === 0 ? row : { ...next, ...stamp(row.rev) });
+    profiles.push(
+      !iconPatch && P.compareSidebarProfiles(next, row) === 0
+        ? row
+        : P.mergeSidebarProfile(row, { ...next, ...stamp(row.rev) }),
+    );
   }
   return { profiles, memberships: [] };
 }

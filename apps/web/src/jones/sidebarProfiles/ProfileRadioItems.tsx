@@ -26,7 +26,7 @@ export function ProfileRadioItems({
       {profiles.map((profile) => (
         <MenuRadioItem key={profile.id} value={profile.id} closeOnClick>
           <span className="flex items-center gap-2">
-            <ProfileSwatch color={colors.get(profile.id)!} />
+            <ProfileSwatch color={colors.get(profile.id)!} icon={profile.icon} />
             <span
               className="min-w-0 flex-1 truncate"
               // Names the profile in full on hover only when it is cut off.

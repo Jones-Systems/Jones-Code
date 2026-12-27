@@ -616,6 +616,7 @@ it.effect(
         memberships: [],
       };
       const calls: unknown[] = [];
+      let legacyProfileServer = false;
       const run = (args: string[]) =>
         Command.runWith(profileCommand, { version: "0.0.0" })([
           ...args,
@@ -627,16 +628,36 @@ it.effect(
         ]).pipe(
           provideToolSession((tool, input) => {
             calls.push([tool, input]);
+            const icon = input?.icon;
+            const profiles =
+              icon !== undefined && !legacyProfileServer
+                ? [
+                    {
+                      id: "work",
+                      name: "Work",
+                      color: null,
+                      orderKey: "n",
+                      icon,
+                      createdAt: "2026-12-27T10:00:00.000Z",
+                      updatedAt: "2026-12-27T10:00:00.000Z",
+                      deletedAt: null,
+                      rev: 1,
+                      origin: "env:remote",
+                    },
+                  ]
+                : [];
             return Effect.succeed({
-              structuredContent: tool === "t3_profiles_list" ? list : receipt,
+              structuredContent: tool === "t3_profiles_list" ? list : { ...receipt, profiles },
             });
           }),
         );
       yield* run(["list"]);
       assert.equal((yield* TestConsole.logLines).at(-1), JSON.stringify(list));
-      yield* run(["create", " Work ", "--id", "work", "--color", "#aabbcc"]);
+      yield* run(["create", " Work ", "--id", "work", "--color", "#aabbcc", "--icon", "bot"]);
       yield* run(["rename", "work", "Office"]);
       yield* run(["recolor", "work", "none"]);
+      yield* run(["icon", "work", "emoji:🌳"]);
+      yield* run(["icon", "work", "none"]);
       yield* run(["reorder", "work", "2"]);
       yield* run(["assign", "work", "--workstream", "a", "--thread", "one", "--thread", "two"]);
       yield* run(["unassign", "--workstream", "a", "--expected-sequence", "7"]);
@@ -646,11 +667,24 @@ it.effect(
       const update = { environmentId, expectedSequence: 4, id: "work" };
       assert.deepEqual(calls, [
         read,
-        ["t3_profile_create", { environmentId, id: "work", name: "Work", color: "#AABBCC" }],
+        [
+          "t3_profile_create",
+          {
+            environmentId,
+            id: "work",
+            name: "Work",
+            color: "#AABBCC",
+            icon: { kind: "lucide", name: "bot" },
+          },
+        ],
         read,
         ["t3_profile_update", { ...update, name: "Office" }],
         read,
         ["t3_profile_update", { ...update, color: null }],
+        read,
+        ["t3_profile_update", { ...update, icon: { kind: "emoji", emoji: "🌳" } }],
+        read,
+        ["t3_profile_update", { ...update, icon: null }],
         read,
         ["t3_profile_update", { ...update, position: 2 }],
         read,
@@ -676,6 +710,11 @@ it.effect(
         ],
         ["t3_profile_update", { ...update, expectedSequence: 8, delete: true }],
       ]);
+      legacyProfileServer = true;
+      const failed = yield* run(["create", "Work", "--id", "work", "--icon", "bot"]).pipe(
+        Effect.flip,
+      );
+      assert.include(failed.message, "This server did not save the profile icon");
     }).pipe(
       Effect.scoped,
       Effect.provide(

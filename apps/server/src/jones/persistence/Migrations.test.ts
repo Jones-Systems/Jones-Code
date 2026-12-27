@@ -556,6 +556,7 @@ it.effect(
           [216, "SelfSettlementAnswers"],
           [217, "ThreadChecklistDetails"],
           [218, "UnofferedClaudePrompts"],
+          [221, "SidebarProfileIcons"],
         ],
       );
       assert.deepStrictEqual(
@@ -576,6 +577,36 @@ it.effect(
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* readLedger, after);
     }).pipe(Effect.provide(memory)),
+);
+
+it.effect("adds sparse icons to a database with v1 sidebar profiles and memberships", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
+    yield* runJonesMigrations(jonesMigrationEntries.filter(([id]) => id < 221));
+    yield* sql`INSERT INTO jones_sidebar_profiles VALUES (
+      'work', 'Work', '#123456', 'n', '2026-12-27T10:00:00.000Z', '2026-12-27T10:00:00.000Z', NULL, 1, 'mini')`;
+    yield* sql`INSERT INTO jones_sidebar_profile_members VALUES (
+      'workstream', 'billing', 'work', '2026-12-27T10:00:00.000Z', 1, 'mini')`;
+    yield* sql`UPDATE jones_sidebar_profile_meta SET value = 4 WHERE key = 'sequence'`;
+    const profiles = yield* sql`SELECT * FROM jones_sidebar_profiles`;
+    const members = yield* sql`SELECT * FROM jones_sidebar_profile_members`;
+    const upstream = yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`;
+
+    yield* runMigrations();
+
+    assert.deepEqual(yield* sql`SELECT * FROM jones_sidebar_profiles`, profiles);
+    assert.deepEqual(yield* sql`SELECT * FROM jones_sidebar_profile_members`, members);
+    assert.deepEqual(yield* sql`SELECT * FROM jones_sidebar_profile_meta`, [
+      { key: "sequence", value: 4 },
+    ]);
+    assert.deepEqual(yield* sql`SELECT * FROM jones_sidebar_profile_icons`, []);
+    assert.deepEqual(
+      yield* sql`SELECT * FROM effect_sql_migrations ORDER BY migration_id`,
+      upstream,
+    );
+    assert.equal((yield* readLedger).at(-1)?.name, "SidebarProfileIcons");
+  }).pipe(Effect.provide(memory)),
 );
 
 it.effect("rejects a future ledger gap instead of skipping a pending lower registered ID", () =>
@@ -849,6 +880,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [216, "SelfSettlementAnswers"],
       [217, "ThreadChecklistDetails"],
       [218, "UnofferedClaudePrompts"],
+      [221, "SidebarProfileIcons"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

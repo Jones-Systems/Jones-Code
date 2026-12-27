@@ -35,7 +35,7 @@ export function NewWorkstreamProfilePicker({
         disabled={disabled || !canEdit}
       >
         {selected ? (
-          <ProfileSwatch color={profileColors(profiles).get(selected.id)!} />
+          <ProfileSwatch color={profileColors(profiles).get(selected.id)!} icon={selected.icon} />
         ) : (
           <CircleUserRoundIcon aria-hidden />
         )}

@@ -28,19 +28,19 @@ export const toolkit = Toolkit.make(
   Tool.make("t3_profiles_list", {
     ...common,
     description:
-      "List live sidebar profiles with their Workstreams, loose thread IDs and current sequence on this or a linked environment.",
+      "List live sidebar profiles, icons, Workstreams, loose thread IDs and the current sequence on this or a linked environment.",
     parameters: Schema.Struct(target),
     success: Commands.List,
   }).annotate(Tool.Readonly, true),
   Tool.make("t3_profile_create", {
     ...common,
-    description: `Create a sidebar profile. Reuse the same caller-chosen id and settings on retry. ${scope}`,
+    description: `Create a sidebar profile with an optional Lucide or emoji icon. Reuse the same caller-chosen id and settings on retry. ${scope}`,
     parameters: Schema.Struct({ ...target, ...Commands.Create.fields }),
     success: Commands.Receipt,
   }).annotate(Tool.Readonly, false),
   Tool.make("t3_profile_update", {
     ...common,
-    description: `Rename, recolor (null clears), move to a 1-based position, or delete a sidebar profile permanently. Use expectedSequence from t3_profiles_list. ${scope}`,
+    description: `Rename, recolor, change the icon, move to a 1-based position, or delete a sidebar profile permanently. Null clears the color or icon. Use expectedSequence from t3_profiles_list. ${scope}`,
     parameters: Schema.Struct({ ...target, ...Commands.Update.fields }),
     success: Commands.Receipt,
   }).annotate(Tool.Readonly, false),

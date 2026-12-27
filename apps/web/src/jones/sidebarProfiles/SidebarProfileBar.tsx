@@ -1,7 +1,7 @@
 import type { SidebarProfile } from "@t3tools/contracts/jones/sidebarProfiles";
 import { plural, useGT } from "gt-react";
 import { ArrowLeftIcon, ArrowRightIcon, PencilIcon, PlusIcon, TrashIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Menu, MenuItem, MenuPopup, MenuSeparator } from "../../components/ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
@@ -9,8 +9,8 @@ import { ensureLocalApi } from "../../localApi";
 import { personalStatusFilterColors } from "../workstreams/PersonalSidebarGroupHeader";
 import type { ProfileMark, ProfileMarks } from "./filter";
 import { showProfileFailure } from "./notices";
-import { profileColors, profileInitial } from "./presentation";
-import { ProfileEditor } from "./ProfileEditor";
+import { profileCircleStyle, profileColors, profileInitial } from "./presentation";
+import { ProfileGlyph } from "./ProfileGlyph";
 import { ProfileSwitchMotion } from "./ProfileSwitchMotion";
 import {
   selectSidebarProfile,
@@ -20,6 +20,9 @@ import {
 } from "./state";
 
 const NO_MARK: ProfileMark = { input: 0, done: 0 };
+const ProfileEditor = lazy(() =>
+  import("./ProfileEditor").then(({ ProfileEditor }) => ({ default: ProfileEditor })),
+);
 
 /** The row of circles that chooses which profile the sidebar shows. */
 export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
@@ -88,7 +91,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
               setMenuOpen(true);
             }}
           >
-            {profileInitial(profile.name)}
+            <ProfileGlyph icon={profile.icon} fallback={profileInitial(profile.name)} />
           </ProfileCircle>
         ))}
       </div>
@@ -125,7 +128,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
               disabled={!canEdit}
               onClick={() => setEditing({ profile: menuProfile, anchor: menu.anchor })}
             >
-              <PencilIcon aria-hidden /> {gt`Rename or change color…`}
+              <PencilIcon aria-hidden /> {gt`Edit profile…`}
             </MenuItem>
             <MenuItem disabled={!canEdit || menuIndex === 0} onClick={() => void move(-1)}>
               <ArrowLeftIcon aria-hidden /> {gt`Move left`}
@@ -144,11 +147,13 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
         </Menu>
       ) : null}
       {editing ? (
-        <ProfileEditor
-          key={editing.profile?.id ?? "new"}
-          {...editing}
-          onClose={() => setEditing(null)}
-        />
+        <Suspense fallback={null}>
+          <ProfileEditor
+            key={editing.profile?.id ?? "new"}
+            {...editing}
+            onClose={() => setEditing(null)}
+          />
+        </Suspense>
       ) : null}
       <ProfileSwitchMotion
         name={active?.name ?? gt`All`}
@@ -218,19 +223,7 @@ function ProfileCircle({
                 ? "text-foreground ring-2 ring-inset forced-colors:outline-2 forced-colors:-outline-offset-2"
                 : "text-foreground/65 hover:text-foreground",
             )}
-            style={
-              color === null
-                ? selected
-                  ? {
-                      ["--tw-ring-color" as string]:
-                        "color-mix(in srgb, var(--foreground) 65%, transparent)",
-                    }
-                  : undefined
-                : {
-                    backgroundColor: `color-mix(in srgb, ${color} ${selected ? 38 : 20}%, transparent)`,
-                    ["--tw-ring-color" as string]: color,
-                  }
-            }
+            style={profileCircleStyle(color, selected)}
           />
         }
       >

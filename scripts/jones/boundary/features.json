@@ -1379,6 +1379,8 @@
     {
       "id": "sidebar-profiles",
       "tests": [
+        "packages/contracts/src/jones/sidebarProfiles.test.ts",
+        "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/server/src/cli/thread.test.ts",
         "apps/server/src/cli/deferredImports.test.ts",
         "apps/server/src/jones/mcp/registrationInventory.test.ts",
@@ -1391,12 +1393,13 @@
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/web/src/jones/environmentFilters/environmentFilters.test.ts",
+        "apps/web/src/jones/sidebarProfiles/SidebarProfileBar.browser.test.tsx",
         "apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx",
         "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
         "apps/web/src/components/HistorySwipeNavigation.browser.test.tsx",
         "apps/web/src/hooks/useHandleNewThread.test.ts"
       ],
-      "scope": "Server-owned sidebar profiles group Workstreams and unassigned threads in sparse jones_ tables keyed by upstream IDs. A Workstream's profile decides for its threads, deletion keeps the work, and definitions converge across connected environments. The shared sidebar filters every section, switches by circle or by a desktop trackpad swipe that shares the history gesture recognizer, seeds new threads, and stays unchanged with no profiles or an older server."
+      "scope": "Server-owned sidebar profiles group Workstreams and unassigned threads. Profile icons and explicit clears use sparse Jones storage and converge independently of edits made by version 1 peers. The editor reuses the shared project picker with color and monogram controls omitted. Browser coverage exercises icon choice, keyboard focus, cancellation and the first-letter fallback."
     },
     {
       "id": "environment-sidebar-filters",

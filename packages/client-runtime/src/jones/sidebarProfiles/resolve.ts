@@ -7,6 +7,8 @@ export interface SidebarProfilesState {
   readonly supported: boolean;
   /** A connected environment accepts profile changes now. */
   readonly canEdit: boolean;
+  /** A connected writable environment can store icon choices. */
+  readonly canEditIcons: boolean;
   /** Live profiles, left to right. */
   readonly profiles: readonly SidebarProfile[];
   /** Only memberships in live profiles. */
