@@ -13,6 +13,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type PrivateReleaseNotice,
+  SetPrivateSignInRpc,
+} from "@t3tools/contracts/jones/privateSignIn";
 import type { PreviewSavedDownload } from "@t3tools/contracts/jones/previewDownloads";
 import { type PreviewEvent, PreviewTabId } from "@t3tools/contracts/preview";
 import type {
@@ -26,6 +30,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -5794,18 +5799,22 @@ it.live(
           }
           return send(method, params);
         };
-        const end = () => owner.input({ type: "endPrivateSignIn" });
+        let releaseWarningId: string | undefined;
+        const end = () => owner.input({ type: "endPrivateSignIn", releaseWarningId });
         // A fresh start resets the previous refusal.
         for (let i = 0; i < 2; i++) {
           if (i) yield* set(true);
           yield* end();
-          expect(yield* Queue.clear(owner.output)).toContainEqual(
-            expect.objectContaining({
-              controller: "you",
-              privateReleaseFailed: true,
-              privateReleaseNotice: "changed",
-            }),
+          const warning = (yield* Queue.clear(owner.output)).findLast(
+            (item) => item._tag === "control",
           );
+          expect(warning).toMatchObject({
+            controller: "you",
+            privateReleaseFailed: true,
+            privateReleaseNotice: "changed",
+            releaseWarningId: expect.any(String),
+          });
+          releaseWarningId = warning?.releaseWarningId;
           expect(other.mayView?.()).toBe(false);
           yield* assertPrivate;
         }
@@ -5823,6 +5832,77 @@ it.live(
       }),
     ).pipe(Effect.provide(layer)),
 );
+
+it.live.each(["floating", "legacy", "lost reply"] as const)(
+  "Chromium requires the %s RPC client to acknowledge a changed page before clearing it",
+  (client) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, page, tabId, sessions, set, assertPrivate, assertPublic } =
+          yield* privateChromium;
+        const { origin, pending } = yield* privateOrigin;
+        const owner = yield* browser.attachViewer({
+          ...viewerInput(tabId, true),
+          viewerSessionId: "one",
+        });
+        yield* set(true);
+        yield* owner.input({ type: "takeControl" });
+        yield* Effect.promise(() => page.goto(origin + "/form"));
+        // The first of two POSTs completes during End. The next page still has an editable form.
+        const cdp = sessions[0]!;
+        const send = cdp.send.bind(cdp);
+        cdp.send = async (method, params) => {
+          if (method === "Page.resetNavigationHistory" && pending.has("/fetch")) {
+            const previous = page.url();
+            pending.get("/fetch")!.end();
+            pending.clear();
+            await page.waitForURL((url) => url.href !== previous);
+            await page.locator("input").fill("unsaved");
+          }
+          return send(method, params);
+        };
+        let releaseWarningId: string | null = null;
+        for (let i = 0; i < 2; i++) {
+          yield* Effect.promise(async () => {
+            await page.evaluate(`
+              fetch("/xhr", { method: "POST" });
+              fetch("/fetch", { method: "POST" }).then(() => location.assign("/${privateMarker}/${i}"));
+              void 0`);
+            await vi.waitFor(() => expect(pending.size).toBe(2));
+          });
+          if (client === "legacy") {
+            expect(yield* set(false).pipe(Effect.flip)).toMatchObject({
+              _tag: "PreviewControlRequiredError",
+            });
+          } else {
+            const reply: PrivateReleaseNotice | void = yield* browser.setPrivateSignIn(
+              { threadId, tabId, private: false, releaseWarningId },
+              "one",
+            );
+            const codec = Schema.toCodecJson(SetPrivateSignInRpc.successSchema);
+            const notice: PrivateReleaseNotice | void = yield* Schema.encodeEffect(codec)(
+              reply,
+            ).pipe(Effect.flatMap(Schema.decodeEffect(codec)));
+            if (i && client === "floating") {
+              expect(notice).toEqual({ outcome: "cleared" });
+              expect(page.url()).toBe("about:blank");
+              yield* assertPublic;
+              return;
+            }
+            expect(notice).toMatchObject({ outcome: "changed", warningId: expect.any(String) });
+            if (client === "floating" && notice?.outcome === "changed")
+              releaseWarningId = notice.warningId;
+          }
+          expect(
+            (yield* Queue.clear(owner.output)).findLast((item) => item._tag === "control"),
+          ).toMatchObject({ controller: "you" });
+          expect(yield* Effect.promise(() => page.locator("input").inputValue())).toBe("unsaved");
+          yield* assertPrivate;
+        }
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.live("an unanswered key-up keeps Chromium private and the owner can retry", () =>
   Effect.scoped(
     Effect.gen(function* () {

@@ -7,6 +7,7 @@
     "apps/server/src/jones/previewPrivacy/redactPrivateTabs.ts",
     "apps/web/src/jones/previewPrivacy/PrivateSignInBar.tsx",
     "apps/web/src/jones/previewPrivacy/privateSignInTyping.ts",
+    "apps/web/src/jones/previewPrivacy/showPrivateReleaseNotice.tsx",
     "apps/web/src/jones/previewPrivacy/usePrivateSignIn.ts"
   ],
   "hookPaths": [
@@ -31,6 +32,14 @@
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/web/src/browser/ServerBrowserSurface.tsx",
+      "to": "apps/web/src/jones/previewPrivacy/showPrivateReleaseNotice.tsx"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
+      "to": "packages/contracts/src/jones/privateSignIn.ts"
+    },
     {
       "from": "apps/web/src/components/preview/PreviewView.browser.test.tsx",
       "to": "apps/web/src/jones/previewPrivacy/PrivateSignInBar.tsx"

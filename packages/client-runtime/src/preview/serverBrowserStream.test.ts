@@ -93,6 +93,7 @@ describe("preview stream control", () => {
       droppedInputs: 2,
       privateReleaseFailed: true,
       privateReleaseNotice: "changed",
+      releaseWarningId: "first",
       holdRemainingMs: 0,
     };
     control(details);

@@ -37,7 +37,7 @@ export function watchPrivateNavigation(cdp: CDPSession, main: string) {
     if (frameId === main) pending = false;
   });
   return {
-    retryAfterChange: false,
+    releaseWarningId: undefined as string | undefined,
     get commits() {
       return commits;
     },
@@ -68,7 +68,7 @@ export function watchPrivateNavigation(cdp: CDPSession, main: string) {
 
 export class PrivatePageChanged extends Schema.TaggedError<PrivatePageChanged>()(
   "PrivatePageChanged",
-  {},
+  { warningId: Schema.String },
 ) {}
 export interface PrivateRelease {
   readonly signal: AbortSignal;
@@ -95,7 +95,7 @@ interface Family {
   starts: number;
   waits?: AbortController;
   inputDropped?: boolean;
-  ending?: { readonly starts: number; readonly done: Promise<void> };
+  ending?: { readonly starts: number; readonly done: Promise<"cleared" | void> };
 }
 
 /**
@@ -114,7 +114,6 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     isPrivate: boolean,
     navStatus?: PreviewNavStatus,
   ) => Promise<void>;
-  readonly cleared?: (tabKey: string, sessionId: string) => void;
   /** Returns only the document the owner is sharing. Validate the entire group before opening it. */
   readonly prepareRelease: (
     tab: Tab,
@@ -315,7 +314,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       family.epoch ??= Symbol();
       family.starts += 1;
       for (const tab of openTabs(family))
-        if (tab.privateNavigation) tab.privateNavigation.retryAfterChange = false;
+        if (tab.privateNavigation) tab.privateNavigation.releaseWarningId = undefined;
       delete family.inputDropped;
       family.waits?.abort();
       delete family.waits;
@@ -330,7 +329,11 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       ]);
     },
 
-    end: (tabKey: string, sessionId: string): Promise<void> => {
+    end: (
+      tabKey: string,
+      sessionId: string,
+      warningId?: string | null,
+    ): Promise<"cleared" | void> => {
       const family = families.get(tabKey);
       if (!family?.private) return family?.ending?.done ?? Promise.resolve();
       const owned = () =>
@@ -348,8 +351,9 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
         const tabs = openTabs(family);
         const begin = (tab: Tab): PrivateRelease => {
           const navigation = tab.privateNavigation;
-          const retry = navigation?.retryAfterChange === true;
-          if (navigation) navigation.retryAfterChange = false;
+          // A lost reply or a client that cannot display the warning cannot authorize a clear.
+          const retry = !!warningId && navigation?.releaseWarningId === warningId;
+          if (navigation) navigation.releaseWarningId = undefined;
           return {
             signal: release.signal,
             changes: navigation?.changes ?? 0,
@@ -395,10 +399,10 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
         delete family.epoch;
         delete family.exclusivePrivateViewerSessionId;
         changedHands(family);
-        if (pages.some(({ tab }) => attempts.get(tab)?.cleared)) host.cleared?.(tabKey, sessionId);
         await Promise.all(
           pages.map(({ key, document }) => host.publish(key, false, document.navStatus)),
         );
+        if (pages.some(({ tab }) => attempts.get(tab)?.cleared)) return "cleared" as const;
       })().finally(() => {
         release.abort();
         if (family.ending?.done === done) delete family.ending;

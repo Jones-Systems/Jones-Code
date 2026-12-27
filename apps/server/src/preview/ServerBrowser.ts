@@ -33,7 +33,10 @@ import {
   type PreviewViewportSetting,
   type PreviewAppearancePreference,
 } from "@t3tools/contracts/preview";
-import type { PrivateSignInInput } from "@t3tools/contracts/jones/privateSignIn";
+import type {
+  PrivateReleaseNotice,
+  PrivateSignInInput,
+} from "@t3tools/contracts/jones/privateSignIn";
 import type { PreviewSaveDownloadInput } from "@t3tools/contracts/jones/previewDownloads";
 import {
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
@@ -307,6 +310,7 @@ export type ServerBrowserViewerOutput =
       readonly droppedInputs?: number;
       readonly privateReleaseFailed?: boolean;
       readonly privateReleaseNotice?: "changed" | "cleared";
+      readonly releaseWarningId?: string;
       readonly dialog: {
         readonly dialogId: string;
         readonly type: string;
@@ -413,7 +417,10 @@ export class ServerBrowser extends Context.Service<
     readonly setPrivateSignIn: (
       input: PrivateSignInInput,
       viewerSessionId?: string,
-    ) => Effect.Effect<void, PreviewSessionLookupError | PreviewControlRequiredError>;
+    ) => Effect.Effect<
+      void | PrivateReleaseNotice,
+      PreviewSessionLookupError | PreviewControlRequiredError
+    >;
   }
 >()("t3/preview/ServerBrowser") {}
 
@@ -801,8 +808,8 @@ const make = Effect.gen(function* () {
           check();
           const changed = attempt.changes !== navigation.changes;
           if (changed && !attempt.retry) {
-            navigation.retryAfterChange = true;
-            throw new PrivatePageChanged();
+            navigation.releaseWarningId = NodeCrypto.randomUUID();
+            throw new PrivatePageChanged({ warningId: navigation.releaseWarningId });
           }
           await navigation.stopPending();
           check();
@@ -909,10 +916,6 @@ const make = Effect.gen(function* () {
     controllerSession: (tab) =>
       [...tab.viewers].find((viewer) => viewer.id === tab.control.controller)?.sessionId,
     prepareRelease,
-    cleared: (key, sessionId) => {
-      const tab = tabs.get(key);
-      if (tab) broadcastControl(tab, { sessionId, outcome: "cleared" });
-    },
     publish: async (key, privateSignIn, navStatus): Promise<void> => {
       const becamePrivate = privateSignIn ? undefined : privacy.watch(key);
       const [threadId, tabId] = key.split("\u0000") as [string, string];
@@ -1090,7 +1093,7 @@ const make = Effect.gen(function* () {
 
   const broadcastControl = (
     tab: ServerTab,
-    release?: { sessionId: string; outcome: "changed" | "cleared" | "failed" },
+    release?: PrivateReleaseNotice & { sessionId: string },
   ) => {
     updateFileChooserInterception(tab);
     for (const viewer of tab.viewers)
@@ -1113,10 +1116,36 @@ const make = Effect.gen(function* () {
           ? {
               ...(release.outcome !== "cleared" ? { privateReleaseFailed: true } : {}),
               ...(release.outcome !== "failed" ? { privateReleaseNotice: release.outcome } : {}),
+              ...(release.outcome === "changed" ? { releaseWarningId: release.warningId } : {}),
             }
           : {}),
         dialog: viewerDialogStatus(tab),
       });
+  };
+
+  const endPrivateSignIn = async (
+    key: string,
+    sessionId: string,
+    warningId?: string | null,
+  ): Promise<PrivateReleaseNotice | void> => {
+    const tab = tabs.get(key);
+    const viewer = tab && [...tab.viewers].find((item) => item.id === tab.control.controller);
+    try {
+      if (await privacy.end(key, sessionId, warningId)) return { outcome: "cleared" };
+    } catch (error) {
+      if (!privacy.owns(key, sessionId)) throw error;
+      // Preparing the page can fail after the owner's input has drained and control was released.
+      if (
+        viewer?.sessionId === sessionId &&
+        tab?.control.controller === null &&
+        tab.viewers.has(viewer)
+      )
+        await tab.control.take(viewer.id).catch(Function.constVoid);
+      if (tab) broadcastControl(tab);
+      return isPrivatePageChanged(error)
+        ? { outcome: "changed", warningId: error.warningId }
+        : { outcome: "failed" };
+    }
   };
 
   const resolveDialog = async (tab: ServerTab, input: DialogResponse) => {
@@ -5246,8 +5275,14 @@ const make = Effect.gen(function* () {
         } else if (ending) {
           if (tab.control.controller !== viewer.id) throw new BrowserControlInterrupted();
           // Clients that do not know private sign-in end it with their release button.
-          if (privacy.isPrivate(key)) await privacy.end(key, viewerSessionId);
-          else if (message.type === "releaseControl") await viewer.release();
+          if (privacy.isPrivate(key)) {
+            const notice = await endPrivateSignIn(
+              key,
+              viewerSessionId,
+              typeof message.releaseWarningId === "string" ? message.releaseWarningId : undefined,
+            );
+            if (notice) broadcastControl(tab, { sessionId: viewerSessionId, ...notice });
+          } else if (message.type === "releaseControl") await viewer.release();
         } else if (
           message.type === "dialog" &&
           tab.control.controller === viewer.id &&
@@ -5303,16 +5338,10 @@ const make = Effect.gen(function* () {
             await copyRead?.();
           }
         }
-      } catch (error) {
+      } catch {
         // A failed release (for example a key-up) is itself retryable. Failed input is not.
         if (ending && privacy.owns(key, viewerSessionId)) {
-          const changed = isPrivatePageChanged(error);
-          if (changed && tab.control.controller === null && tab.viewers.has(viewer))
-            await tab.control.take(viewer.id).catch(Function.constVoid);
-          broadcastControl(tab, {
-            sessionId: viewerSessionId,
-            outcome: changed ? "changed" : "failed",
-          });
+          broadcastControl(tab, { sessionId: viewerSessionId, outcome: "failed" });
           return;
         }
         if (admitted) privacy.inputDropped(key);
@@ -5499,12 +5528,15 @@ const make = Effect.gen(function* () {
 
   const setPrivateSignIn: ServerBrowser["Service"]["setPrivateSignIn"] = Effect.fn(
     "ServerBrowser.setPrivateSignIn",
-  )(function* ({ threadId, tabId, private: isPrivate, afterSeq }, viewerSessionId = "") {
+  )(function* (
+    { threadId, tabId, private: isPrivate, afterSeq, releaseWarningId },
+    viewerSessionId = "",
+  ) {
     const { sessions } = yield* manager.list({ threadId });
     if (!sessions.some((session) => session.tabId === tabId && session.runtime === "server"))
       return yield* new PreviewSessionLookupError({ threadId, tabId });
     const key = tabKey(threadId, tabId);
-    yield* Effect.tryPromise({
+    return yield* Effect.tryPromise({
       try: async () => {
         if (isPrivate) return privacy.start(key, viewerSessionId);
         if (privacy.isPrivate(key) && !privacy.owns(key, viewerSessionId))
@@ -5520,7 +5552,9 @@ const make = Effect.gen(function* () {
           if (!stillPrivate() || generation !== tab.control.generation)
             throw new BrowserControlInterrupted();
         }
-        await privacy.end(key, viewerSessionId);
+        const notice = await endPrivateSignIn(key, viewerSessionId, releaseWarningId);
+        if (notice && releaseWarningId === undefined) throw new BrowserControlInterrupted();
+        return notice;
       },
       catch: () => new PreviewControlRequiredError({ tabId }),
     });
