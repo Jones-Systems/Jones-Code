@@ -1,69 +1,34 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { sidebarProfileSwitchAtom, stepSidebarProfile, type SwitchDirection } from "./state";
-import { registerSidebarSwipe } from "./swipe";
+import { sidebarProfileSwitchAtom } from "./state";
 
-const FOLLOW_PX = 20;
-const SLIDE_PX = 32;
-const SLIDE_MS = 240;
 const LABEL_MS = 750;
-const EASE_OUT = "cubic-bezier(0.22, 1, 0.36, 1)";
+const LABEL_POSITION = "absolute inset-x-0 top-1/3";
 
-const reducesMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-/** Content comes from the side the owner is moving toward, as pages do. */
-const side = (direction: SwitchDirection) => (direction === "forward" ? 1 : -1);
-
-/**
- * Slides the thread list on a profile switch and briefly names the profile over it. It moves the
- * list's own scroll container, so rows do not render again while the fingers move.
- */
 export function ProfileSwitchMotion({
   name,
   color,
-  swipeEnabled,
 }: {
   readonly name: string;
   readonly color: string | null;
-  readonly swipeEnabled: boolean;
 }) {
   const markerRef = useRef<HTMLSpanElement>(null);
   const latest = useAtomValue(sidebarProfileSwitchAtom);
   const [shown, setShown] = useState(latest.sequence);
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- finds the sidebar this bar was mounted in and registers it for swipes
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- render the temporary label in this sidebar's overlay
   useLayoutEffect(() => {
-    const root = markerRef.current?.closest<HTMLElement>('[data-slot="sidebar"]') ?? null;
-    setSidebar(root);
-    if (!root || !swipeEnabled) return;
-    return registerSidebarSwipe(root, {
-      step: stepSidebarProfile,
-      follow: (direction, progress) => {
-        const list = listOf(root);
-        if (!list) return;
-        list.style.translate =
-          progress === null || reducesMotion()
-            ? ""
-            : `${-side(direction) * progress * FOLLOW_PX}px`;
-      },
-    });
-  }, [swipeEnabled]);
+    setSidebar(markerRef.current?.closest<HTMLElement>('[data-slot="sidebar"]') ?? null);
+  }, []);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the slide once per switch, then retires the label
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire each switch label once
   useLayoutEffect(() => {
     if (latest.sequence === shown) return;
-    if (sidebar && !reducesMotion())
-      listOf(sidebar)?.animate(
-        [
-          { translate: `${side(latest.direction) * SLIDE_PX}px`, opacity: 0.2 },
-          { translate: "0px", opacity: 1 },
-        ],
-        { duration: SLIDE_MS, easing: EASE_OUT },
-      );
     const timer = setTimeout(() => setShown(latest.sequence), LABEL_MS);
     return () => clearTimeout(timer);
-  }, [latest, shown, sidebar]);
+  }, [latest, shown]);
 
   const container = sidebar?.querySelector<HTMLElement>('[data-slot="sidebar-container"]');
   return (
@@ -74,7 +39,7 @@ export function ProfileSwitchMotion({
             <div
               role="status"
               data-sidebar-profile-label
-              className="pointer-events-none absolute inset-x-0 top-1/3 z-30 flex justify-center px-4"
+              className={`${LABEL_POSITION} pointer-events-none z-30 flex justify-center px-4`}
             >
               {latest.sequence === shown ? null : (
                 <span
@@ -98,6 +63,3 @@ export function ProfileSwitchMotion({
     </>
   );
 }
-
-const listOf = (sidebar: Element) =>
-  sidebar.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');

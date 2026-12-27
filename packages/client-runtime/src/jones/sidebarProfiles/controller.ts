@@ -347,6 +347,25 @@ export function createSidebarProfilesController(options: {
     }
     return save({ profiles }, iconEdit);
   };
+  const reorder = async (
+    id: string,
+    destination: (from: number) => number,
+  ): Promise<SidebarProfilesResult<void>> => {
+    const profiles = liveProfiles(merged("display").profiles);
+    const from = profiles.findIndex((profile) => profile.id === id);
+    const to = destination(from);
+    if (from < 0) return { ok: false, reason: "profile_not_found" };
+    if (!Number.isInteger(to) || to === from || to < 0 || to >= profiles.length)
+      return { ok: true, value: undefined };
+    const orderedIds = profiles.map((profile) => profile.id);
+    orderedIds.splice(to, 0, ...orderedIds.splice(from, 1));
+    const plan = planPinnedReorder({
+      orderedIds,
+      keysById: new Map(profiles.map((profile) => [profile.id, profile.orderKey])),
+      movedId: id,
+    });
+    return edit(new Map(plan.map((row) => [row.id, { orderKey: row.orderKey }])));
+  };
   const isLive = (profileId: string | null) =>
     profileId === null || merged("display").profiles.get(profileId)?.deletedAt === null;
 
@@ -393,21 +412,9 @@ export function createSidebarProfilesController(options: {
         ]),
       ),
     remove: (id: string) => edit(new Map([[id, { deletedAt: now() }]])),
-    move: async (id: string, offset: -1 | 1): Promise<SidebarProfilesResult<void>> => {
-      const profiles = liveProfiles(merged("display").profiles);
-      const from = profiles.findIndex((profile) => profile.id === id);
-      const to = from + offset;
-      if (from < 0) return { ok: false, reason: "profile_not_found" };
-      if (to < 0 || to >= profiles.length) return { ok: true, value: undefined };
-      const orderedIds = profiles.map((profile) => profile.id);
-      orderedIds.splice(to, 0, ...orderedIds.splice(from, 1));
-      const plan = planPinnedReorder({
-        orderedIds,
-        keysById: new Map(profiles.map((profile) => [profile.id, profile.orderKey])),
-        movedId: id,
-      });
-      return edit(new Map(plan.map((row) => [row.id, { orderKey: row.orderKey }])));
-    },
+    move: (id: string, offset: -1 | 1) => reorder(id, (from) => from + offset),
+    /** Zero-based position among saved profiles. All is a client-only choice. */
+    moveTo: (id: string, index: number) => reorder(id, () => index),
     assignWorkstreams: async (
       ids: readonly string[],
       profileId: string | null,
