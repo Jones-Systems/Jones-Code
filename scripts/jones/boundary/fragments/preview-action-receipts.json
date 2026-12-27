@@ -1,0 +1,37 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "preview-action-receipts",
+  "jonesOwnedPaths": ["apps/server/src/jones/previewActions/ActionReceipts.ts"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/PreviewAutomationBroker.ts",
+      "to": "apps/server/src/jones/previewActions/ActionReceipts.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/PreviewAutomationBroker.ts",
+      "to": "packages/contracts/src/jones/previewActions.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/preview/tools.ts",
+      "to": "packages/contracts/src/jones/previewActions.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "apps/server/src/jones/previewActions/ActionReceipts.ts"
+    },
+    {
+      "from": "packages/contracts/src/previewAutomation.ts",
+      "to": "packages/contracts/src/jones/previewActions.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/PreviewAutomationBroker.test.ts",
+      "to": "apps/server/src/jones/previewActions/ActionReceipts.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/preview/handlers.test.ts",
+      "to": "apps/server/src/jones/previewActions/ActionReceipts.ts"
+    }
+  ]
+}

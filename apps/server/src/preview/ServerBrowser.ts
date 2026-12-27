@@ -102,6 +102,7 @@ import { PENDING_ATTACHMENT_THREAD_SEGMENT } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { ActionReceipts } from "../jones/previewActions/ActionReceipts.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
@@ -953,6 +954,17 @@ const make = Effect.gen(function* () {
       }
       broadcastControl(tab);
     },
+  });
+  const actionReceipts = new ActionReceipts((threadId, tabId, agentSessionId) => {
+    const key = tabKey(threadId, tabId);
+    const tab = tabs.get(key);
+    return (
+      !!tab &&
+      !tab.closing &&
+      tab.control.isOpen &&
+      !privacy.isPrivate(key) &&
+      tab.control.agentMayAct(agentSessionId)
+    );
   });
   const pendingTabs = new Map<
     string,
@@ -4309,6 +4321,7 @@ const make = Effect.gen(function* () {
           },
         }),
       }),
+      Effect.tap((outcome) => Effect.sync(() => actionReceipts.finish(request, outcome))),
       Effect.flatMap((outcome) =>
         broker.respond({
           clientId: SERVER_HOST_CLIENT_ID,
@@ -4332,6 +4345,7 @@ const make = Effect.gen(function* () {
       const key = tabKey(event.threadId, event.tabId);
       const tab = tabs.get(key);
       if (event.type === "closed") {
+        actionReceipts.close(event.threadId, event.tabId);
         handoff.forget(key);
         privacy.forget(key);
       }
@@ -5535,7 +5549,7 @@ const make = Effect.gen(function* () {
         environmentId,
         supportedOperations: [...PREVIEW_AUTOMATION_SERVER_OPERATIONS],
       },
-      { preferred: true },
+      { preferred: true, actionReceipts },
     )
     .pipe(
       Effect.flatMap((events) =>

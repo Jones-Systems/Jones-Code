@@ -1,3 +1,8 @@
+import {
+  PreviewActionLookup,
+  PreviewActionReceipt,
+  PreviewActionRefusal,
+} from "@t3tools/contracts/jones/previewActions";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   BrowserNavigationTarget,
@@ -40,7 +45,11 @@ const dependencies = [
   PreviewAutomationBroker.PreviewAutomationBroker,
 ];
 
-const PreviewToolFailure = Schema.Union([PreviewAutomationError, OrchestratorMcpFailure]);
+const PreviewToolFailure = Schema.Union([
+  PreviewAutomationError,
+  OrchestratorMcpFailure,
+  PreviewActionRefusal,
+]);
 
 const presentationFields = { toolIcon: Schema.optional(ToolActivityIcon) };
 
@@ -60,6 +69,17 @@ const safeBrowserTool = <T extends Tool.Any>(tool: T): T =>
 
 const readonlyBrowserTool = <T extends Tool.Any>(tool: T): T =>
   safeBrowserTool(tool).annotate(Tool.Readonly, true).annotate(Tool.Idempotent, true) as T;
+
+const PreviewActionStatusTool = readonlyBrowserTool(
+  Tool.make("preview_action_status", {
+    description:
+      "Check your actionId on its original tab after a lost reply. Returns state: not_started, running, completed, failed (errorCode), or unknown. Completed means the browser performed the action, not that the site accepted it. Never infer safety to retry from failed or unknown. Repeating an ID returns only its state; changing the action is refused.",
+    parameters: PreviewActionLookup,
+    success: PreviewActionReceipt,
+    failure: PreviewToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Check browser action"),
+);
 
 const PreviewStatusTool = Tool.make("preview_status", {
   description:
@@ -112,7 +132,7 @@ const PreviewDialogTool = browserTool(
     description:
       "Answer `preview_status` dialogs with `promptText` for prompts. HTTP sign-in is user-only. Dismiss it with its `authChallengeId`.",
     parameters: PreviewAutomationDialogInput,
-    success: PreviewAutomationStatus,
+    success: Schema.Union([PreviewActionReceipt, PreviewAutomationStatus]),
     failure: PreviewToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Resolve browser dialog"),
@@ -134,7 +154,7 @@ const PreviewNavigateTool = safeBrowserTool(
     description:
       "Navigate the chosen tab. Pass `url` for a website, or `target:{kind:'environment-port',port}` for a dev server. Exactly one of `url` and `target`.",
     parameters: PreviewAutomationNavigateInput,
-    success: PreviewAutomationStatus,
+    success: Schema.Union([PreviewActionReceipt, PreviewAutomationStatus]),
     failure: PreviewToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Navigate browser preview"),
@@ -145,7 +165,10 @@ const PreviewResizeTool = safeBrowserTool(
     description:
       "Resize the chosen tab: {mode:'fill'}, {mode:'freeform',width,height}, or {mode:'preset',preset,orientation}. Changes CSS size only, not the user agent.",
     parameters: PreviewAutomationResizeInput,
-    success: Schema.Struct({ ...PreviewAutomationResizeResult.fields, ...presentationFields }),
+    success: Schema.Union([
+      PreviewActionReceipt,
+      Schema.Struct({ ...PreviewAutomationResizeResult.fields, ...presentationFields }),
+    ]),
     failure: PreviewToolFailure,
     dependencies,
   })
@@ -158,10 +181,13 @@ const PreviewSetAppearanceTool = safeBrowserTool(
     description:
       "Set `prefers-color-scheme` for the chosen tab: 'dark', 'light', or 'system' to clear the override.",
     parameters: PreviewAutomationSetColorSchemeInput,
-    success: Schema.Struct({
-      ...PreviewAutomationSetColorSchemeResult.fields,
-      ...presentationFields,
-    }),
+    success: Schema.Union([
+      PreviewActionReceipt,
+      Schema.Struct({
+        ...PreviewAutomationSetColorSchemeResult.fields,
+        ...presentationFields,
+      }),
+    ]),
     failure: PreviewToolFailure,
     dependencies,
   })
@@ -205,6 +231,7 @@ const PreviewActTool = browserTool(
       "Act on the chosen tab. Target with `locator='aria-ref=<ref>'` from `preview_snapshot`; `x` and `y` go together. `timeoutMs` defaults to 15000. click: `button`, `clickCount` 1 to 3. type: literal `text`, `clear=true` replaces it. hover: shows menus or tooltips. select: `values` in one native <select>, by value or label; for a custom dropdown, click it open, then click the option. drag: `source` onto `target`. upload: absolute `paths` answer the file picker `preview_status` reports, [] cancels it, or a `locator` sets an <input type=file>. press: one `key`, such as 'Enter', with `modifiers`, to the focused element; click a field first to focus it. scroll: the tab, or one container with a locator; positive `deltaY` scrolls down, positive `deltaX` right.",
     parameters: PreviewAutomationActInput,
     success: Schema.Union([
+      PreviewActionReceipt,
       Schema.Struct({ ...PreviewAutomationSelectResult.fields, ...presentationFields }),
       PreviewActionResult,
     ]),
@@ -226,7 +253,7 @@ const PreviewEvaluateTool = browserTool(
     description:
       "Run JavaScript in the page. It can change page state. Returns `{value}`, up to 64 KB. Needs your tab, or an unclaimed one. To read a tab the user drives, use `preview_snapshot`. Page tools write only on user request. Show results with `html_render`, never page tools.",
     parameters: PreviewAutomationEvaluateInput,
-    success: PreviewEvaluateResult,
+    success: Schema.Union([PreviewActionReceipt, PreviewEvaluateResult]),
     failure: PreviewToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Evaluate JavaScript in preview"),
@@ -272,6 +299,7 @@ export const PreviewToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewPrivateSignInTool,
   PreviewStatusTool,
+  PreviewActionStatusTool,
   PreviewSelectTabTool,
   PreviewOpenTool,
   PreviewNavigateTool,
@@ -290,6 +318,7 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewPrivateSignInTool,
   PreviewStatusTool,
+  PreviewActionStatusTool,
   PreviewSelectTabTool,
   PreviewOpenTool,
   PreviewNavigateTool,

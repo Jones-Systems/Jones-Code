@@ -23,6 +23,11 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-27 EST from `901281b494` plus browser
+action receipts. Added `preview_action_status`. The optional `actionId` changed
+the schemas of `preview_act`, `preview_navigate`, `preview_dialog`,
+`preview_evaluate`, `preview_resize` and `preview_set_appearance`.
+
 Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the
 sidebar profile tools. Added `t3_profiles_list`, `t3_profile_create`,
 `t3_profile_update` and `t3_profile_members_set`. The 197 existing entries

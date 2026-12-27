@@ -16,6 +16,7 @@ import {
   PreviewStreamControlPhase,
   PreviewHandoffOutcome,
 } from "./jones/browserHandoff.ts";
+import { OptionalPreviewActionId } from "./jones/previewActions.ts";
 import { PreviewDownloadState } from "./jones/previewDownloads.ts";
 
 const BoundedUrl = Schema.String.check(Schema.isTrimmed())
@@ -180,6 +181,7 @@ export const PreviewAutomationStatus = Schema.Struct({
 export type PreviewAutomationStatus = typeof PreviewAutomationStatus.Type;
 
 export const PreviewAutomationDialogInput = Schema.Struct({
+  actionId: OptionalPreviewActionId,
   ...PreviewAutomationTabTargetFields,
   accept: Schema.Boolean,
   promptText: Schema.optional(Schema.String),
@@ -246,6 +248,7 @@ export const BrowserNavigationTarget = Schema.Union([
 export type BrowserNavigationTarget = typeof BrowserNavigationTarget.Type;
 
 export const PreviewAutomationNavigateInput = Schema.Struct({
+  actionId: OptionalPreviewActionId,
   ...PreviewAutomationTabTargetFields,
   url: Schema.optional(BoundedUrl).annotate({
     description: `Website URL. ${URL_GUIDANCE} For public pages.`,
@@ -265,6 +268,7 @@ export const PreviewAutomationNavigateInput = Schema.Struct({
 export type PreviewAutomationNavigateInput = typeof PreviewAutomationNavigateInput.Type;
 
 export const PreviewAutomationResizeInput = Schema.Struct({
+  actionId: OptionalPreviewActionId,
   ...PreviewAutomationTabTargetFields,
   mode: Schema.Literals(["fill", "freeform", "preset"]),
   preset: Schema.optional(PreviewViewportPresetId),
@@ -312,6 +316,7 @@ export const PreviewAutomationColorScheme = Schema.Literals(["system", "light", 
 export type PreviewAutomationColorScheme = typeof PreviewAutomationColorScheme.Type;
 
 export const PreviewAutomationSetColorSchemeInput = Schema.Struct({
+  actionId: OptionalPreviewActionId,
   ...PreviewAutomationTabTargetFields,
   colorScheme: PreviewAutomationColorScheme,
 });
@@ -482,6 +487,7 @@ export type PreviewAutomationAction = keyof typeof PreviewAutomationActInputs;
 
 /** One flat shape for every page action. The server decodes it with the action's strict input. */
 export const PreviewAutomationActInput = Schema.Struct({
+  actionId: OptionalPreviewActionId,
   action: Schema.Literals([
     "click",
     "type",
@@ -514,6 +520,7 @@ export const PreviewAutomationActInput = Schema.Struct({
 export type PreviewAutomationActInput = typeof PreviewAutomationActInput.Type;
 
 export const PreviewAutomationEvaluateInput = Schema.Struct({
+  actionId: OptionalPreviewActionId,
   ...PreviewAutomationTabTargetFields,
   expression: TrimmedNonEmptyString.check(Schema.isMaxLength(64_000)),
   awaitPromise: Schema.optional(Schema.Boolean.annotate({ description: "Default true." })),

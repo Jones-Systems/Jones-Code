@@ -1,3 +1,8 @@
+import type {
+  PreviewActionLookup,
+  PreviewActionReceipt,
+  PreviewActionRefusal,
+} from "@t3tools/contracts/jones/previewActions";
 import { PreviewTabId } from "@t3tools/contracts/preview";
 import {
   PREVIEW_AUTOMATION_V1_OPERATIONS,
@@ -40,6 +45,12 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
+import {
+  unavailable,
+  type ActionDispatch,
+  type ActionResponse,
+  type ActionReceipts,
+} from "../jones/previewActions/ActionReceipts.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 const HOST_RESPONSE_GRACE_MS = 1_000;
@@ -60,6 +71,7 @@ export interface PreviewAutomationInvokeInput {
 
 export interface PreviewAutomationConnectOptions {
   readonly preferred?: boolean;
+  readonly actionReceipts?: ActionReceipts;
 }
 
 export class PreviewAutomationBroker extends Context.Service<
@@ -73,6 +85,13 @@ export class PreviewAutomationBroker extends Context.Service<
     readonly respond: (
       response: PreviewAutomationResponse,
     ) => Effect.Effect<void, PreviewAutomationError>;
+    readonly actionStatus: (
+      scope: McpInvocationContext.McpThreadInvocationScope,
+      lookup: PreviewActionLookup,
+    ) => Effect.Effect<PreviewActionReceipt>;
+    readonly invokeAction: <A>(
+      request: PreviewAutomationInvokeInput & PreviewActionLookup,
+    ) => Effect.Effect<ActionResponse<A>, PreviewAutomationError | PreviewActionRefusal>;
     readonly invoke: <A = unknown>(
       request: PreviewAutomationInvokeInput,
     ) => Effect.Effect<A, PreviewAutomationError>;
@@ -86,6 +105,7 @@ interface ClientConnection {
   readonly supportedOperations: ReadonlySet<PreviewAutomationOperation>;
   readonly focused: boolean;
   readonly preferred: boolean;
+  readonly actionReceipts: ActionReceipts | undefined;
   readonly liveTabs: NonNullable<PreviewAutomationHostFocus["liveTabs"]>;
   readonly focusOrder: number;
   readonly queue: Queue.Queue<PreviewAutomationStreamEvent, Cause.Done>;
@@ -441,6 +461,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       supportedOperations: new Set(host.supportedOperations ?? PREVIEW_AUTOMATION_V1_OPERATIONS),
       focused: false,
       preferred: options?.preferred ?? false,
+      actionReceipts: options?.actionReceipts,
       liveTabs: [],
       focusOrder: 0,
       queue,
@@ -549,7 +570,8 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
   });
 
   const invoke = Effect.fn("PreviewAutomationBroker.invoke")(function* <A = unknown>(
-    input: Parameters<PreviewAutomationBroker["Service"]["invoke"]>[0],
+    input: PreviewAutomationInvokeInput,
+    dispatch?: ActionDispatch,
   ): Effect.fn.Return<A, PreviewAutomationError> {
     const deferred = yield* Deferred.make<unknown, PreviewAutomationError>();
     const route = yield* SynchronizedRef.modify(state, (current) => {
@@ -595,7 +617,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
                     Number(right.focused) - Number(left.focused) ||
                     right.focusOrder - left.focusOrder,
                 )[0];
-      if (!connection) {
+      if (!connection || (dispatch && connection.actionReceipts !== dispatch.ledger)) {
         if (!hasLiveAssignment) assignments.delete(assignmentKey);
         return [undefined, { ...current, assignments }] as const;
       }
@@ -672,7 +694,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         ) {
           return Effect.succeed([false, current] as const);
         }
-        return Queue.offer(connection.queue, {
+        const event: PreviewAutomationStreamEvent = {
           type: "request",
           connectionId: connection.connectionId,
           request: {
@@ -686,7 +708,15 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
             input: input.input,
             timeoutMs,
           },
-        }).pipe(Effect.map((offered) => [offered, current] as const));
+        };
+        if (!dispatch)
+          return Queue.offer(connection.queue, event).pipe(
+            Effect.map((offered) => [offered, current] as const),
+          );
+        // An unbounded queue accepts synchronously. Record that boundary before either fiber can yield.
+        const offered = Queue.offerUnsafe(connection.queue, event);
+        if (offered) dispatch.offered(event.request);
+        return Effect.succeed([offered, current] as const);
       });
       if (!offered) {
         const completion = yield* Deferred.poll(deferred);
@@ -804,7 +834,50 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     return result;
   });
 
-  return PreviewAutomationBroker.of({ connect, focusHost, respond, invoke });
+  const target = (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    lookup: PreviewActionLookup,
+  ) => ({
+    actionId: lookup.actionId,
+    tabId: lookup.tabId,
+    threadId: scope.thread.threadId,
+    agentSessionId: hostAssignmentKey(scope),
+    providerInstanceId: scope.thread.providerInstanceId,
+  });
+  const ledgerFor = (
+    current: BrokerState,
+    scope: McpInvocationContext.McpThreadInvocationScope,
+  ) => {
+    const host = current.clients.get(SERVER_BROWSER_AUTOMATION_CLIENT_ID);
+    return host?.environmentId === scope.environmentId ? host.actionReceipts : undefined;
+  };
+  const actionStatus: PreviewAutomationBroker["Service"]["actionStatus"] = Effect.fn(
+    "PreviewAutomationBroker.actionStatus",
+  )(function* (scope, lookup) {
+    const ledger = ledgerFor(yield* SynchronizedRef.get(state), scope);
+    return ledger?.read(target(scope, lookup)) ?? { state: "unknown" as const };
+  });
+  const invokeAction = Effect.fn("PreviewAutomationBroker.invokeAction")(function* <A>(
+    request: PreviewAutomationInvokeInput & PreviewActionLookup,
+  ) {
+    const ledger = ledgerFor(yield* SynchronizedRef.get(state), request.scope);
+    if (!ledger) return yield* unavailable();
+    return yield* ledger.run(
+      target(request.scope, request),
+      request.operation,
+      request.input,
+      (dispatch) => invoke<A>(request, dispatch),
+    );
+  });
+
+  return PreviewAutomationBroker.of({
+    connect,
+    focusHost,
+    respond,
+    invoke,
+    actionStatus,
+    invokeAction,
+  });
 }).pipe(Effect.withSpan("PreviewAutomationBroker.make"));
 
 export const layer = Layer.effect(PreviewAutomationBroker, make);
