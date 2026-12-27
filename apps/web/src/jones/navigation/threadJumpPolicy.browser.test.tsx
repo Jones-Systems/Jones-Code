@@ -153,6 +153,7 @@ const PROFILES = [fakeProfile("work", "Work", "a0"), fakeProfile("home", "Home",
 const PROFILE_OWNER = EnvironmentId.make("work-profile-owner");
 const {
   bindSidebarProfiles,
+  readActiveSidebarProfile,
   readSidebarProfiles,
   SELECTED_SIDEBAR_PROFILE_KEY,
   sidebarProfilesController,
@@ -297,6 +298,17 @@ const openThread = (app: Awaited<ReturnType<typeof openApp>>, threadId: string) 
   });
 
 const savedProfile = () => localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+
+function openOtherProfileWindow() {
+  const frame = document.createElement("iframe");
+  frame.hidden = true;
+  document.body.append(frame);
+  return {
+    storage: frame.contentWindow!.localStorage,
+    [Symbol.dispose]: () => frame.remove(),
+  };
+}
+
 const threadMembership = (threadId: ThreadId) =>
   readSidebarProfiles().profileIdByThreadKey.get(
     personalThreadKey({ environmentId: ENVIRONMENT_ID, id: threadId }),
@@ -435,6 +447,7 @@ describe("sidebar profiles", () => {
     expect(savedProfile()).toBe("work");
 
     await userEvent.click(circle("Work"));
+    expect(selected()).toBe("Show Work");
     await showsOnly(["Work loose"], ["Garden"]);
     expect(app.path()).toBe(`/${ENVIRONMENT_ID}/t-garden`);
 
@@ -499,6 +512,7 @@ describe("sidebar profiles", () => {
     );
     await userEvent.click(circle("Work"));
     await openThread(app, "t-home");
+    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
     await showsOnly(["Home loose", "Work loose"], ["Garden"]);
     expect(selected()).toBe("Show Work");
     expect(savedProfile()).toBe("work");
@@ -776,6 +790,63 @@ describe("sidebar profiles", () => {
     expect(server.names()).toEqual(["Home"]);
     expect(savedProfile()).toBe("home");
     await showsOnly(["Home loose"], ["Work loose"]);
+  });
+
+  it.each([
+    ["before deletion starts", "before"],
+    ["while deletion is pending", "during"],
+    ["after deletion finishes", "after"],
+    ["while reconnecting before deletion", "reconnect"],
+  ] as const)("preserves the profile another window saves %s", async (_label, when) => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const put: typeof server.put = (input) =>
+      Effect.promise(() => {
+        started.resolve();
+        return finish.promise;
+      }).pipe(Effect.andThen(server.put(input)));
+    using removal = vi.spyOn(sidebarProfilesController, "remove");
+    await using _app = await openApp({ server, putProfiles: put });
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Work loose"], ["Home loose"]);
+
+    using otherWindow = openOtherProfileWindow();
+    const { storage } = otherWindow;
+    expect(storage).not.toBe(localStorage);
+    expect(storage.getItem(SELECTED_SIDEBAR_PROFILE_KEY)).toBe("work");
+    const chooseHome = () => storage.setItem(SELECTED_SIDEBAR_PROFILE_KEY, "home");
+    if (when === "before") chooseHome();
+    if (when === "reconnect") {
+      await act(() => bindProfileSessions(server, false));
+      expect(readSidebarProfiles().canEdit).toBe(false);
+      chooseHome();
+      await act(() => bindProfileSessions({ ...server, put }, true));
+      await vi.waitFor(() => expect(readSidebarProfiles().canEdit).toBe(true));
+    }
+
+    await userEvent.click(circle("Work"), { button: "right" });
+    await userEvent.click(page.getByRole("menuitem", { name: "Delete profile…" }));
+    await userEvent.click(page.getByRole("alertdialog").getByRole("button").last());
+    try {
+      await started.promise;
+      if (when === "during") chooseHome();
+    } finally {
+      finish.resolve();
+    }
+    await expect(removal.mock.results[0]!.value).resolves.toMatchObject({ ok: true });
+    expect(server.names()).toEqual(["Home"]);
+
+    if (when === "after") {
+      expect(savedProfile()).toBeNull();
+      chooseHome();
+    } else {
+      expect(savedProfile()).toBe("home");
+      expect(readActiveSidebarProfile()?.id).toBe("home");
+      await showsOnly(["Home loose"], ["Work loose"]);
+      expect(selected()).toBe("Show Home");
+    }
+    expect(savedProfile()).toBe("home");
   });
 
   it("marks a profile whose thread needs an answer until that profile is open", async () => {

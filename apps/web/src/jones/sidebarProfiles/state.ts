@@ -78,15 +78,7 @@ const selectedProfileIdAtom = Atom.writable<string | null, string | null>(
       return null;
     }
   },
-  (ctx, id) => {
-    try {
-      if (id === null) localStorage.removeItem(SELECTED_SIDEBAR_PROFILE_KEY);
-      else localStorage.setItem(SELECTED_SIDEBAR_PROFILE_KEY, id);
-    } catch {
-      /* The choice still applies until this window reloads. */
-    }
-    ctx.setSelf(id);
-  },
+  (ctx, id) => ctx.setSelf(id),
 ).pipe(Atom.keepAlive);
 
 /**
@@ -137,6 +129,12 @@ export function selectSidebarProfile(id: string | null, direction?: SwitchDirect
       swipeDirection: direction ?? null,
     }));
     const from = readActiveSidebarProfile()?.id ?? null;
+    try {
+      if (id === null) localStorage.removeItem(SELECTED_SIDEBAR_PROFILE_KEY);
+      else localStorage.setItem(SELECTED_SIDEBAR_PROFILE_KEY, id);
+    } catch {
+      /* The choice still applies until this window reloads. */
+    }
     appAtomRegistry.set(selectedProfileIdAtom, id);
     if (from !== id) moveEmptyDrafts(from, id);
   });
@@ -168,7 +166,14 @@ export function stepSidebarProfile(
   selectSidebarProfile(order[to] ?? null, direction);
 }
 
-/** A deletion may finish after the owner has picked a different profile. */
+/** Reconcile with shared storage when a deletion finishes, since another window can pick a profile. */
 export function clearDeletedSidebarProfile(id: string): void {
-  if (appAtomRegistry.get(selectedProfileIdAtom) === id) selectSidebarProfile(null);
+  let saved = appAtomRegistry.get(selectedProfileIdAtom);
+  try {
+    saved = localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+    if (saved === id) localStorage.removeItem(SELECTED_SIDEBAR_PROFILE_KEY);
+  } catch {
+    /* The in-window choice still works when storage is unavailable. */
+  }
+  appAtomRegistry.set(selectedProfileIdAtom, saved === id ? null : saved);
 }
