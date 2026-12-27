@@ -280,6 +280,61 @@ describe("exact-source action", () => {
     });
   });
 
+  it("keeps live bytes out of the status role on both the downloading and watching clients", async () => {
+    await using _fixture = await setupFixture1();
+    const world = createHost(hostState());
+    const acknowledge = Promise.withResolvers<void>();
+    world.handlers.run = async (request) => {
+      expect(request).toEqual({ action: "downloadExact", input: { targetSource: target } });
+      const { capability } = hostState();
+      const downloading = hostState({
+        phase: "downloading",
+        provenance: build(target),
+        capability: { ...capability, downloadProgress: 1 },
+        downloadProgress: {
+          receivedBytes: 142 * 1024 ** 2,
+          totalBytes: 269 * 1024 ** 2,
+          bytesPerSecond: 768 * 1024,
+          stalled: false,
+        },
+      });
+      await world.set(downloading);
+      await acknowledge.promise;
+      return AsyncResult.success(downloading);
+    };
+    await root.rerender(
+      <>
+        <section aria-label="Starting client">
+          <FixtureAction world={world} targetProps={{}} />
+        </section>
+        <section aria-label="Watching client">
+          <FixtureAction world={world} targetProps={{}} />
+        </section>
+      </>,
+    );
+    try {
+      const start = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Starting client"] button',
+      )!;
+      expect(start.textContent).toBe("Download aaaaaaa");
+      await act(async () => start.click());
+      expect(world.requests).toHaveLength(1);
+      const liveReadout = "142 MB of 269 MB, 768 KB/s";
+      for (const client of ["Starting client", "Watching client"]) {
+        if (client === "Watching client") await act(async () => acknowledge.resolve());
+        const section = container.querySelector(`[aria-label="${client}"]`)!;
+        await vi.waitFor(() => expect(section.textContent).toContain(liveReadout));
+        expect(
+          [...section.querySelectorAll('[role="status"], [aria-live]')]
+            .map((node) => node.textContent)
+            .join(" "),
+        ).not.toContain(liveReadout);
+      }
+    } finally {
+      await act(async () => acknowledge.resolve());
+    }
+  });
+
   it("refuses an install when the host changed while the dialog was open", async () => {
     await using _fixture = await setupFixture1();
     const world = createHost(stagedTarget());

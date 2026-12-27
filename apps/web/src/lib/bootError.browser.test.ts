@@ -105,45 +105,54 @@ it("keeps the recovery button concise and describes live transfer samples below 
   expect(note.hidden).toBe(true);
 });
 
-it("keeps the stalled download failure and explains how to retry", () => {
+it("keeps the stalled download failure and retries the displayed build", async () => {
   using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
   using bootShell = mountBootShell();
-  let publish: (state: Partial<DesktopUpdateState>) => void = () => undefined;
-  const downloadUpdate = vi.fn(() => new Promise(() => undefined));
-  using _bridge = stubGlobal("desktopBridge", {
-    getClientPlatform: () => "linux",
-    cliCommand: { getState: () => Promise.resolve(null) },
-    onUpdateState: (listener: typeof publish) => {
-      publish = listener;
-      return () => undefined;
-    },
-    getUpdateState: () => new Promise(() => undefined),
-    downloadUpdate,
-  });
-  showBootError(new Error("boom"));
-  const failure: Partial<DesktopUpdateState> = {
+  const selection = { artifactId: 19, sourceSha: "a".repeat(40) };
+  const failure = {
     status: "available",
     availableVersion: "0.1.4",
     canRetry: true,
     errorContext: "download",
+    message: "Download failed (no data for 2 minutes). Try downloading the update again.",
     jones: {
       source: "jones-actions",
       channel: "jones-main",
       phase: "error",
       capability: { check: true, download: true, install: false },
+      provenance: selection,
     },
-    message:
-      "Download failed (no data for 2 minutes). Retry to check for a newer build and download again.",
-  };
-  publish(failure);
+  } as const;
+  const downloadUpdate = vi.fn(async () => ({
+    accepted: true,
+    completed: false,
+    state: {
+      ...failure,
+      status: "downloading",
+      downloadPercent: null,
+      message: null,
+      errorContext: null,
+      jones: { ...failure.jones, phase: "downloading" },
+    },
+  }));
+  using _bridge = stubGlobal("desktopBridge", {
+    getClientPlatform: () => "darwin",
+    cliCommand: { getState: () => Promise.resolve(null) },
+    onUpdateState: () => () => undefined,
+    getUpdateState: () => Promise.resolve(failure),
+    downloadUpdate,
+  });
+
+  showBootError(new Error("boom"));
   const button = bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
   const note = bootShell.querySelector<HTMLParagraphElement>("#boot-error-update-note")!;
-  expect(button.textContent).toBe("Retry download");
+  await vi.waitFor(() => expect(button.textContent).toBe("Retry download"));
   expect(note.textContent).toContain("Download failed (no data for 2 minutes).");
   expect(button.getAttribute("aria-describedby")).toBe(note.id);
+  button.focus();
   button.click();
-  expect(downloadUpdate).toHaveBeenCalledOnce();
-  publish({ status: "downloading", downloadPercent: null, errorContext: null });
-  expect(button.textContent).toBe("Downloading update");
+  expect(downloadUpdate).toHaveBeenCalledExactlyOnceWith(selection);
+  await vi.waitFor(() => expect(button.textContent).toBe("Downloading update"));
+  expect(document.activeElement).toBe(button);
   expect(note.hidden).toBe(true);
 });

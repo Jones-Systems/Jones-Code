@@ -2850,7 +2850,7 @@ describe("gh archive downloads from a loopback server", () => {
     vi.useRealTimers();
   });
 
-  async function open(totalBytes?: number, contentLength = totalBytes) {
+  async function open(totalBytes?: number, contentLength: number | null | undefined = totalBytes) {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
     });
@@ -2896,7 +2896,7 @@ describe("gh archive downloads from a loopback server", () => {
         (error: unknown) => ({ error }),
       );
     const response = await request.promise;
-    response.writeHead(200, contentLength === undefined ? {} : { "Content-Length": contentLength });
+    response.writeHead(200, contentLength == null ? {} : { "Content-Length": contentLength });
     response.flushHeaders();
     return {
       child,
@@ -2998,6 +2998,22 @@ describe("gh archive downloads from a loopback server", () => {
     transfer.finish();
     expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
     expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects a successful EOF past the idle deadline even if every qualified byte arrived", async () => {
+    const transfer = await open(1, null);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(transfer.samples.at(-1)).toMatchObject({
+      receivedBytes: 1,
+      totalBytes: 1,
+      stalled: true,
+    });
+    using _clock = vi.spyOn(performance, "now").mockReturnValue(120_900);
+    transfer.finish();
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(await transfer.contents()).toBe("a");
     expect(vi.getTimerCount()).toBe(0);
   });
 

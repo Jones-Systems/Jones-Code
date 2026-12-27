@@ -537,35 +537,38 @@ export function ExactSourceUpdateAction({
   };
 
   const state = host.snapshot.observation.state;
+  const progress =
+    observedFreshness === "fresh" ? jonesDownloadProgressText(state, messages) : undefined;
   const transfer =
-    working === "download" &&
-    observedFreshness === "fresh" &&
-    state?.provenance?.sourceSha === targetSource
-      ? jonesDownloadProgressText(state, messages)
-      : undefined;
-  const status =
+    working === "download" && state?.provenance?.sourceSha === targetSource ? progress : undefined;
+  const observingTransfer =
+    alternative === undefined &&
+    progress !== undefined &&
+    decision.status === "unavailable" &&
+    decision.reason === "busy";
+  const status: (Pick<Report, "tone" | "text"> & { readonly announce?: boolean }) | null =
     working !== null
       ? null
       : unresolved !== undefined
-        ? { tone: "info" as const, text: unresolved.message }
+        ? { tone: "info", text: unresolved.message }
         : report?.tone === "error"
           ? report
           : decision.status === "unavailable"
-            ? ({ tone: "info", text: decision.message } as const)
+            ? { tone: "info", text: decision.message, announce: !observingTransfer }
             : report;
   return (
     <>
       {transfer !== undefined ? (
         <ExactSourceStatus tone="info" text={transfer} announce={false} />
       ) : status && (!compact || report !== null) ? (
-        <ExactSourceStatus tone={status.tone} text={status.text} />
+        <ExactSourceStatus {...status} />
       ) : null}
       {working !== null || decision.status === "ready" || buttonLabel !== undefined ? (
         <ExactActionButton
           reason={
             unresolved !== undefined
               ? unresolved.message
-              : working !== null
+              : working !== null || observingTransfer
                 ? "An update request is in progress."
                 : decision.status === "unavailable"
                   ? decision.message

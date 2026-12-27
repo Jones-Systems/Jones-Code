@@ -735,7 +735,11 @@ function DownloadAnnouncements({ state }: { readonly state: JonesUpdateState | n
           ? gt`Download resumed`
           : phase === "complete" && wasDownloading
             ? gt`Download complete`
-            : "";
+            : phase === "waiting" || phase === "moving"
+              ? wasDownloading
+                ? previous.text
+                : gt`downloading`
+              : "";
     setPrevious({ phase, text });
   }
   return (

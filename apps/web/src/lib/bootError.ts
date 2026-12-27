@@ -49,8 +49,15 @@ export async function resolveTriageCommand(bridge: DesktopBridge | undefined) {
 /** The update button only appears when the desktop updater has a newer build to offer. */
 function updateActionFor(state: DesktopUpdateState | null | undefined) {
   switch (state?.status) {
-    case "available":
-      return { kind: "download" } as const;
+    case "available": {
+      if (state.jones === undefined) return { kind: "download", selection: undefined } as const;
+      const provenance = state.jones.provenance;
+      if (!state.jones.capability.download || provenance === undefined) return null;
+      return {
+        kind: "download",
+        selection: { artifactId: provenance.artifactId, sourceSha: provenance.sourceSha },
+      } as const;
+    }
     case "downloading": {
       const transfer = jonesDownloadProgressSourceText(state.jones);
       const percent = state.downloadPercent === null ? null : Math.round(state.downloadPercent);
@@ -251,7 +258,9 @@ function mountUpdateButton(
       action?.kind === "install"
         ? bridge.installUpdate()
         : action?.kind === "download"
-          ? bridge.downloadUpdate()
+          ? action.selection === undefined
+            ? bridge.downloadUpdate()
+            : bridge.downloadUpdate(action.selection)
           : undefined;
     run?.then(
       (result) => render(result.state),

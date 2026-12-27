@@ -2714,7 +2714,7 @@ export class JonesDesktopUpdateController {
       await this.#publish(
         "error",
         "available",
-        `Download failed (${downloadFailureCategory(cause)}). Retry to check for a newer build and download again.`,
+        `Download failed (${downloadFailureCategory(cause)}). Try downloading the update again.`,
         "download",
       );
       return { accepted: true, completed: false };

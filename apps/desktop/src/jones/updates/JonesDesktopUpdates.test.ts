@@ -764,7 +764,7 @@ describe("Jones desktop updates", () => {
         status: "available",
         canRetry: true,
         errorContext: "download",
-        message: `Download failed (${category}). Retry to check for a newer build and download again.`,
+        message: `Download failed (${category}). Try downloading the update again.`,
       });
       await controller.check();
       expect(controller.state.errorContext).toBeNull();

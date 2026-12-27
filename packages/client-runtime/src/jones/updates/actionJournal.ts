@@ -721,12 +721,7 @@ export function createJonesActionJournal(storage: JonesActionStorage) {
               settled = true;
               return [];
             }
-            if (
-              !receiptSettled &&
-              d.receipt !== undefined &&
-              sameRetainedJonesReceipt(d.receipt, receipt)
-            )
-              return [d];
+            if (d.receipt !== undefined && sameRetainedJonesReceipt(d.receipt, receipt)) return [d];
             changed = true;
             return [{ ...d, receipt }];
           });

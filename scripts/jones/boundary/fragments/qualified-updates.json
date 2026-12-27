@@ -24,6 +24,7 @@
     "apps/server/integration/jones-e2e/installRehearsal/trace.test.ts",
     "apps/server/integration/jones-e2e/installRehearsal/trace.ts",
     "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
+    "apps/desktop/src/jones/updates/startupRecoveryIpc.test.ts",
     "apps/desktop/src/jones/updates/JonesDesktopUpdates.ts",
     "apps/desktop/src/jones/updates/jonesActivation.ts",
     "apps/desktop/src/jones/updates/jonesMacStaging.test.ts",

@@ -39,8 +39,7 @@ const timedOutDownload = updateState({
     phase: "error",
     capability: { check: true, download: true, install: false },
   },
-  message:
-    "Download failed (no data for 2 minutes). Retry to check for a newer build and download again.",
+  message: "Download failed (no data for 2 minutes). Try downloading the update again.",
 });
 
 it("does not offer a downgrade after a startup failure", () => {
@@ -233,6 +232,7 @@ it.effect("patches transfer text and copies changed startup failures", () =>
       const rendered = yield* Queue.unbounded<{ kind: "document" | "text"; content: string }>();
       const updates = yield* Queue.unbounded<DesktopUpdateState>();
       const copied = yield* Deferred.make<string>();
+      let failNextPatch = false;
       let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
       const recovery = {
         isDestroyed: () => false,
@@ -244,6 +244,10 @@ it.effect("patches transfer text and copies changed startup failures", () =>
         webContents: {
           executeJavaScriptInIsolatedWorld: (_world: number, scripts: Electron.WebSource[]) => {
             Queue.offerUnsafe(rendered, { kind: "text", content: scripts[0]!.code });
+            if (failNextPatch) {
+              failNextPatch = false;
+              return Promise.reject(new Error("Synthetic isolated-world failure"));
+            }
             return Promise.resolve();
           },
           setWindowOpenHandler: () => {},
@@ -300,6 +304,14 @@ it.effect("patches transfer text and copies changed startup failures", () =>
                 changes: Stream.fromQueue(updates),
               }),
               check: () => Effect.void,
+              getState: Effect.succeed(timedOutDownload),
+              download: Queue.offer(updates, downloading).pipe(
+                Effect.as({
+                  accepted: true,
+                  completed: false,
+                  state: downloading,
+                }),
+              ),
             } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
           ),
         ),
@@ -325,19 +337,26 @@ it.effect("patches transfer text and copies changed startup failures", () =>
           downloadProgress: {
             ...downloading.jones!.downloadProgress!,
             receivedBytes: 2 * 1024 ** 2,
+            bytesPerSecond: 0,
+            stalled: true,
           },
         },
       });
       const sample = yield* Queue.take(rendered);
       expect(sample).toEqual({
         kind: "text",
-        content: expect.stringContaining("2.0 MB of 5.0 MB, 1.0 MB/s"),
+        content: expect.stringContaining("2.0 MB of 5.0 MB · No data for 30+ seconds"),
       });
       expect(sample.content).toContain(`document.getElementById("${descriptionId}")`);
+      failNextPatch = true;
       const { jones: _jones, ...legacy } = downloading;
       yield* Queue.offer(updates, { ...legacy, downloadPercent: null });
       expect(yield* Queue.take(rendered)).toEqual({
         kind: "text",
+        content: expect.stringContaining("Downloading 0.1.4."),
+      });
+      expect(yield* Queue.take(rendered)).toEqual({
+        kind: "document",
         content: expect.stringContaining("Downloading 0.1.4."),
       });
       yield* Queue.offer(updates, timedOutDownload);
@@ -345,6 +364,11 @@ it.effect("patches transfer text and copies changed startup failures", () =>
       expect(retry.kind).toBe("document");
       expect(retry.content).toContain("Download failed (no data for 2 minutes).");
       expect(retry.content).toContain("Retry update to 0.1.4");
+      navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/update");
+      expect(yield* Queue.take(rendered)).toEqual({
+        kind: "document",
+        content: expect.stringContaining("1.0 MB of 5.0 MB, 1.0 MB/s"),
+      });
       yield* SubscriptionRef.set(state.primaryBackendStartup, {
         _tag: "Failing",
         reason: "The server did not become ready after 3 restarts.",

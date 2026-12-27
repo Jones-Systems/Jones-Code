@@ -532,7 +532,8 @@ describe("durable client update duties", () => {
   });
 
   it("holds a terminal operation without a Stop result, then accepts only the monotone exact Stop refinement", async () => {
-    const journal = createJonesActionJournal(disk());
+    const storage = disk();
+    const journal = createJonesActionJournal(storage);
     await journal.reserve({
       id: id(3),
       environmentId,
@@ -550,6 +551,9 @@ describe("durable client update duties", () => {
     };
     expect(await journal.reconcileReceipt(partial)).toBe(false);
     expect(journal.getSnapshot().duties).toHaveLength(1);
+    const writes = storage.setItem.mock.calls.length;
+    expect(await journal.reconcileReceipt(partial)).toBe(false);
+    expect(storage.setItem).toHaveBeenCalledTimes(writes);
     expect(
       await journal.reconcileReceipt({
         ...partial,

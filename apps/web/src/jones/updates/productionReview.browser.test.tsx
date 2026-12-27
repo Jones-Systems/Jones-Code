@@ -611,11 +611,17 @@ describe("production web review authority", () => {
 
     const { stagedHandle: _stage, ...unstaged } = state(a, true);
     h.observations.set(a, { state: { ...unstaged, phase: "available" }, freshness: "fresh" });
+    const operation = h.operation.getMockImplementation()!;
+    h.operation.mockImplementationOnce(async (request) => {
+      const result = await operation(request);
+      if (request.input.action === "operationStart" && result._tag === "Success")
+        h.observations.set(a, { state: { ...unstaged, phase: "downloading" }, freshness: "fresh" });
+      return result;
+    });
     await draw("connections", a);
     await click("Download");
     expect(h.operation).toHaveBeenCalledOnce();
     const { operationId } = h.operation.mock.calls[0]![0].input.input as JonesOperationStartInput;
-    h.observations.set(a, { state: { ...unstaged, phase: "downloading" }, freshness: "fresh" });
     await draw("connections", a);
     expect(alerts()).toEqual([]);
     expect(container.querySelector('[role="status"]')?.textContent).toBe("downloading");

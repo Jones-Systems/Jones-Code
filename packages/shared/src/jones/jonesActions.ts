@@ -664,14 +664,21 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
     let isClosed = false;
     const closed = Promise.withResolvers<void>();
     const completion = Promise.withResolvers<void>();
+    let lastDataAt = performance.now();
     child.on("error", (error: NodeJS.ErrnoException) =>
       completion.reject(classifyGh("", error.code === "ENOENT")),
     );
     child.once("close", (code) => {
       isClosed = true;
       closed.resolve();
-      if (code === 0) completion.resolve();
-      else completion.reject(classifyGh(stderr));
+      if (code !== 0) completion.reject(classifyGh(stderr));
+      // The transfer must also finish within the idle window, even if every byte arrived.
+      else if (
+        destination !== undefined &&
+        performance.now() - lastDataAt >= DOWNLOAD_IDLE_LIMIT_MS
+      )
+        completion.reject(new JonesActionsError("download-stalled"));
+      else completion.resolve();
     });
     // Own cancellation through close. A spawn timeout only signals gh, and its abort
     // listener goes away on exit even when a descendant still holds the pipes.
@@ -679,7 +686,6 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
     signal?.addEventListener("abort", cancel, { once: true });
     child.stderr.on("error", cancel);
     let count = 0;
-    let lastDataAt = performance.now();
     let sampledAt = lastDataAt;
     let sampledBytes = 0;
     let sampledRate: number | undefined;

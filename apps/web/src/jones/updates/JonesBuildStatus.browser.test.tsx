@@ -121,8 +121,15 @@ describe("Jones build status", () => {
     expect(screen.container.textContent).toContain("2.0 MB of 10 MB, 1.0 MB/s");
   });
 
-  it("keeps byte counts readable and announces only stall, resume and completion", async () => {
-    await using screen = await renderStatus({ state: downloading });
+  it("announces a download once at start, then reports only stall, resume and completion", async () => {
+    await using screen = await renderStatus();
+    const announcement = screen.container.querySelector('[role="status"].sr-only');
+    expect(announcement?.textContent).toBe("");
+    const { downloadProgress: _progress, ...beforeBytes } = downloading;
+    await screen.rerender(statusUi({ state: beforeBytes }));
+    expect(announcement?.textContent).toBe("downloading");
+    await screen.rerender(statusUi({ state: downloading }));
+    expect(announcement?.textContent).toBe("downloading");
     const live = '[role="status"], [role="alert"], [aria-live]:not([aria-live="off"])';
     const transfer = [...screen.container.querySelectorAll("span")].find((span) =>
       span.textContent?.startsWith("Downloading · 2.0 MB of 10 MB"),
@@ -136,6 +143,7 @@ describe("Jones build status", () => {
     const announcements = () =>
       [...screen.container.querySelectorAll(live)].map((node) => node.textContent);
     await screen.rerender(statusUi({ state: { ...downloading, downloadProgress: newBytes } }));
+    expect(announcement?.textContent).toBe("downloading");
     expect(announcements().join(" ")).not.toMatch(/3\.0 MB|1\.0 MB\/s|resumed/i);
     const stalled = { ...newBytes, bytesPerSecond: 0, stalled: true };
     await screen.rerender(statusUi({ state: { ...downloading, downloadProgress: stalled } }));

@@ -217,7 +217,7 @@ export const listen: Effect.Effect<
     ),
   );
 
-  const render = Effect.gen(function* () {
+  const render: Effect.Effect<void> = Effect.gen(function* () {
     const currentWindow = yield* Ref.get(windowRef);
     const failure = yield* Ref.get(failureRef);
     if (Option.isNone(currentWindow) || Option.isNone(failure) || currentWindow.value.isDestroyed())
@@ -254,7 +254,12 @@ export const listen: Effect.Effect<
             },
           ]);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (rendered !== previous || previous.text !== description.text || window.isDestroyed())
+            return;
+          rendered = undefined;
+          runFork(render);
+        });
       return;
     }
     const descriptionId = `recovery-update-${++documentNumber}`;
@@ -283,7 +288,7 @@ export const listen: Effect.Effect<
         if (current._tag !== "Update") return;
         let state = yield* updates.getState;
         if (state.downloadedVersion === null) {
-          // The download re-checks first, so it can fetch a newer build than the one offered.
+          // Jones retries the qualified offer. The legacy updater may refresh its offer.
           const download = yield* updates.download;
           if (!download.completed) return;
           state = download.state;
