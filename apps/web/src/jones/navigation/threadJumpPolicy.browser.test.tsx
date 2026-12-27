@@ -38,7 +38,35 @@ import {
   fakeProfileServer,
   fakeWorkstreams,
 } from "../sidebarProfiles/fakeProfiles.test-support";
-import { selectSidebarProfile } from "../sidebarProfiles/state";
+import { readActiveSidebarProfile, selectSidebarProfile } from "../sidebarProfiles/state";
+
+const observed = vi.hoisted(() => ({ rows: vi.fn(), advanceOwners: 0 }));
+vi.mock(import("~/components/sidebar/SidebarThreadRow"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    NonSortableThreadRow: (props: Parameters<typeof actual.NonSortableThreadRow>[0]) => {
+      observed.rows(props.thread.id);
+      return <actual.NonSortableThreadRow {...props} />;
+    },
+  };
+});
+vi.mock(import("~/advanceToNextThread"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    registerAdvanceToNextThread: (
+      handler: Parameters<typeof actual.registerAdvanceToNextThread>[0],
+    ) => {
+      observed.advanceOwners++;
+      const release = actual.registerAdvanceToNextThread(handler);
+      return () => {
+        observed.advanceOwners--;
+        release();
+      };
+    },
+  };
+});
 
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
@@ -163,6 +191,7 @@ const SEED = {
 async function openApp(options: {
   readonly server: ReturnType<typeof fakeProfileServer>;
   readonly threads?: readonly FakeThread[];
+  readonly workstreams?: Parameters<typeof fakeWorkstreams>[1];
   readonly supported?: boolean;
 }) {
   const threads = options.threads ?? ROSTER;
@@ -177,10 +206,13 @@ async function openApp(options: {
     answerRpc("workstreamsPersonal.subscribe", () =>
       Stream.concat(
         Stream.succeed(
-          fakeWorkstreams(ENVIRONMENT_ID, [
-            { id: "release", name: "Release", threads: ["t-release"] },
-            { id: "garden", name: "Garden", threads: ["t-garden"] },
-          ]),
+          fakeWorkstreams(
+            ENVIRONMENT_ID,
+            options.workstreams ?? [
+              { id: "release", name: "Release", threads: ["t-release"] },
+              { id: "garden", name: "Garden", threads: ["t-garden"] },
+            ],
+          ),
         ),
         Stream.never,
       ),
@@ -234,7 +266,8 @@ const circle = (name: string) =>
   page
     .getByRole("group", { name: "Sidebar profiles" })
     .getByRole("button", { name: new RegExp(`^Show ${name}`) });
-const listed = (title: string) => sidebar()?.textContent.includes(title) === true;
+const activePane = () => sidebar()!.querySelector<HTMLElement>("[data-profile-pane]:not([inert])");
+const listed = (title: string) => activePane()?.textContent.includes(title) === true;
 const selected = () =>
   bar()?.querySelector('[aria-pressed="true"]')?.getAttribute("aria-label") ?? null;
 const showsOnly = (shown: readonly string[], hidden: readonly string[]) =>
@@ -272,7 +305,7 @@ const wheel = (target: Element, deltaX: number, deltaY = 0) =>
   target.dispatchEvent(
     new WheelEvent("wheel", { deltaX, deltaY, bubbles: true, composed: true, cancelable: true }),
   );
-const listRow = () => sidebar()!.querySelector('[data-slot="scroll-area-viewport"] *')!;
+const listRow = () => activePane()!.querySelector('[data-slot="scroll-area-viewport"] *')!;
 
 /** Fingers move, lift, and macOS momentum decays; the next gesture starts after `end`. */
 function trackpad() {
@@ -290,6 +323,8 @@ function trackpad() {
   const momentum = Array.from({ length: 24 }, (_, index) => 48 * 0.85 ** index);
   return {
     bridge,
+    begin: () => begin(),
+    end: () => end(),
     gesture,
     swipe: (target: Element, sign: 1 | -1) =>
       gesture(
@@ -328,7 +363,7 @@ describe("sidebar profiles", () => {
     await showsOnly([...work, ...home, "Loose open thread"], []);
     expect(selected()).toBe("Show All");
     const shelfCounts = () =>
-      [...sidebar()!.querySelectorAll("button")]
+      [...activePane()!.querySelectorAll("button")]
         .map((button) => button.textContent!.trim())
         .filter((text) => /^(Settled|Snoozed)/.test(text));
     await vi.waitFor(() => expect(shelfCounts().join()).toMatch(/Settled.*2/));
@@ -346,6 +381,41 @@ describe("sidebar profiles", () => {
 
     await userEvent.click(circle("All"));
     await showsOnly([...work, ...home, "Loose open thread"], []);
+  });
+
+  it("finishes only the latest roster when another profile interrupts a large switch", async () => {
+    const groups = Array.from({ length: 16 }, (_, index) => ({
+      id: `group-${index}`,
+      name: `Group [${index}]`,
+      threads: [`member-${index}`],
+    }));
+    const work = groups.slice(0, 8);
+    const home = groups.slice(8);
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      profiles: PROFILES,
+      workstreams: Object.fromEntries(
+        groups.map(({ id }, index) => [id, index < 8 ? "work" : "home"]),
+      ),
+    });
+    await using _app = await openApp({
+      server,
+      threads: [OPEN, ...groups.map(({ threads, id }) => named(threads[0]!, `Member of ${id}`))],
+      workstreams: groups,
+    });
+    const titles = (items: typeof groups) => items.map(({ name }) => name);
+    await showsOnly(titles(groups), []);
+    await userEvent.click(circle("Work"));
+    await showsOnly(titles(work), titles(home));
+    await userEvent.click(circle("Home"));
+    await vi.waitFor(() => expect(listed(home[0]!.name)).toBe(true));
+    await userEvent.click(circle("Work"));
+    await showsOnly(titles(work), titles(home));
+    await userEvent.click(circle("All"));
+    await showsOnly(titles(groups), []);
+    const slots = [...activePane()!.querySelectorAll("[data-workstream-group-slot]")];
+    expect(slots.map((slot) => slot.getAttribute("data-workstream-group-slot")).sort()).toEqual(
+      ["", ...groups.map(({ id }) => id)].sort(),
+    );
   });
 
   it("keeps the selected profile when a thread of another one opens", async () => {
@@ -399,6 +469,74 @@ describe("sidebar profiles", () => {
     await showsOnly(["Work loose", "Garden", "Loose open thread"], []);
   });
 
+  it("drags across circles without selecting or swiping, then allows a click and keyboard move", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      profiles: [...PROFILES, fakeProfile("other", "Other", "a2")],
+    });
+    await using _app = await openApp({ server });
+    await expect.element(circle("Other")).toBeVisible();
+    const { bridge, swipe } = trackpad();
+    await using swipes = await renderSwipes(bridge);
+    const order = () => [...bar()!.querySelectorAll("[aria-pressed]")].map((el) => el.textContent);
+    const start = circle("Other").element() as HTMLElement;
+    const target = circle("Work").element();
+    const from = start.getBoundingClientRect();
+    const to = target.getBoundingClientRect();
+    const pointer = (type: string, x: number) =>
+      start.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+          button: 0,
+          buttons: type === "pointerup" ? 0 : 1,
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: from.y + from.height / 2,
+        }),
+      );
+    pointer("pointerdown", from.x + from.width / 2);
+    pointer("pointermove", from.x);
+    await vi.waitFor(() =>
+      expect(bar()!.querySelector("[data-sidebar-profile-dragging]")).not.toBeNull(),
+    );
+    swipe(listRow(), 1);
+    expect(readActiveSidebarProfile()).toBeNull();
+    pointer("pointermove", to.x + to.width / 2);
+    await vi.waitFor(() => expect(target.getBoundingClientRect().x).toBeGreaterThan(to.x + 4));
+    pointer("pointerup", to.x + to.width / 2);
+    start.click();
+    await vi.waitFor(() => expect(order()).toEqual(["All", "O", "W", "H"]));
+    expect(selected()).toBe("Show All");
+    expect(swipes.history()).toEqual({ back: 0, forward: 0 });
+    expect(server.snapshot().profiles.find(({ id }) => id === "other")?.rev).toBe(2);
+    await userEvent.click(circle("Other"));
+    await vi.waitFor(() => expect(selected()).toBe("Show Other"));
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    await userEvent.click(page.getByRole("menuitem", { name: "Move right" }));
+    await vi.waitFor(() => expect(order()).toEqual(["All", "W", "O", "H"]));
+    expect(selected()).toBe("Show Other");
+  });
+
+  it("leaves an overflowing circle row available for horizontal scrolling", async () => {
+    const profiles = Array.from({ length: 16 }, (_, index) =>
+      fakeProfile(`id-${index}`, `Profile ${index}`, `a${index.toString(36)}`),
+    );
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, { profiles }) });
+    await expect.element(circle("All")).toBeVisible();
+    const { bridge, swipe } = trackpad();
+    await using swipes = await renderSwipes(bridge);
+    const row = bar()!.querySelector<HTMLElement>('[role="group"]')!;
+    expect(row.scrollWidth).toBeGreaterThan(row.clientWidth);
+    swipe(circle("All").element(), 1);
+    expect(readActiveSidebarProfile()).toBeNull();
+    expect(swipes.history()).toEqual({ back: 0, forward: 0 });
+    swipe(listRow(), -1);
+    await vi.waitFor(() => expect(row.scrollLeft).toBeGreaterThan(0));
+    expect(selected()).toBe("Show Profile 15");
+  });
+
   it("marks a profile whose thread needs an answer until that profile is open", async () => {
     const waiting = threadWithQuestion("t-home", "Which color?");
     const pendingRuntimeRequest = {
@@ -429,7 +567,7 @@ describe("sidebar profiles", () => {
   it("moves a loose thread from its menu; a Workstream's thread follows the Workstream", async () => {
     const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
     await using _app = await openApp({ server });
-    const row = (title: string) => page.elementLocator(sidebar()!).getByText(title).first();
+    const row = (title: string) => page.elementLocator(activePane()!).getByText(title).first();
     const moveToProfile = page.getByRole("menuitem", { name: /^Move to profile/ });
     // Rows ignore presses for a moment after the list moves.
     const openMenu = (title: string) =>
@@ -545,6 +683,220 @@ describe("sidebar profiles", () => {
     await showsOnly(["Unfiled"], []);
   });
 
+  it("has one advance owner and only updates cards belonging to the changed thread", async () => {
+    const threads = [...ROSTER];
+    await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED), threads });
+    await expect.element(circle("Home")).toBeVisible();
+    await vi.waitFor(
+      () => expect(sidebar()!.querySelectorAll("[data-profile-pane]")).toHaveLength(3),
+      { timeout: 5000 },
+    );
+    expect(observed.advanceOwners).toBe(1);
+    const release = threads.findIndex((thread) => thread.id === "t-release");
+    observed.rows.mockClear();
+    threads[release] = { ...threads[release]!, title: "Release updated" };
+    await refreshFakeShell();
+    await showsOnly(["Release updated"], ["Release task"]);
+    expect(observed.rows.mock.calls.map(([id]) => id)).toContain("t-release");
+    expect(observed.rows.mock.calls.map(([id]) => id)).not.toContain("t-garden");
+    expect(new Set(observed.rows.mock.calls.map(([id]) => id))).toEqual(new Set(["t-release"]));
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Release updated"], ["Garden task"]);
+    expect(observed.advanceOwners).toBe(1);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    await userEvent.keyboard("{Meta>}{Shift>}]{/Shift}{/Meta}");
+    await vi.waitFor(() => expect(app.path()).toMatch(/\/t-(work|release)/));
+  });
+
+  it("prepares both neighbours, keeps only one list interactive and follows a short swipe back", async () => {
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await showsOnly(["Release", "Garden"], []);
+    const { bridge, begin, end } = trackpad();
+    await using _swipes = await renderSwipes(bridge);
+    await expect.element(circle("Home")).toBeVisible();
+    await vi.waitFor(
+      () => expect(sidebar()!.querySelectorAll("[data-profile-pane]")).toHaveLength(3),
+      { timeout: 5000 },
+    );
+    const all = activePane()!;
+    const work = sidebar()!.querySelector<HTMLElement>('[data-profile-pane="work"]')!;
+    const home = sidebar()!.querySelector<HTMLElement>('[data-profile-pane="home"]')!;
+    const row = work.querySelector<HTMLElement>('[data-thread-item$=":t-release"]')!;
+    expect(row.textContent).toContain("Release task");
+    expect(home.textContent).toContain("Garden task");
+    const ids = Array.from(sidebar()!.querySelectorAll("[id]"), (n) => n.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    const checkOwner = (owner: HTMLElement) => {
+      expect(activePane()).toBe(owner);
+      expect(sidebar()!.querySelectorAll("[data-thread-title-sidebar]")).toHaveLength(1);
+      expect(owner.querySelector("[data-thread-title-sidebar]")).not.toBeNull();
+      for (const pane of [all, work, home]) {
+        expect(pane.inert).toBe(pane !== owner);
+        expect(pane.getAttribute("aria-hidden")).toBe(pane !== owner ? "true" : null);
+        if (pane !== owner) {
+          pane.querySelector("button")!.focus();
+          expect(pane.contains(document.activeElement)).toBe(false);
+        }
+      }
+    };
+    checkOwner(all);
+    const viewport = (pane: HTMLElement) =>
+      pane.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    begin();
+    wheel(viewport(all), 32);
+    expect(viewport(all).style.translate).toBe("-32px");
+    expect(viewport(work).style.translate).toContain("100% - 32px");
+    expect(getComputedStyle(viewport(work)).visibility).toBe("visible");
+    end();
+    await vi.waitFor(() => expect(viewport(work).style.translate).toBe(""));
+    expect(viewport(all).style.translate).toBe("");
+    checkOwner(all);
+    begin();
+    wheel(viewport(all), -40);
+    expect(viewport(home).style.translate).toContain("-100%");
+    end();
+    await userEvent.click(circle("Work"));
+    // The rest of the sidebar follows once the list is on screen.
+    await vi.waitFor(() => checkOwner(work));
+    expect(work.querySelector('[data-thread-item$=":t-release"]')).toBe(row);
+    expect(
+      sidebar()!.querySelectorAll(
+        '[data-profile-pane]:not([inert]) [data-thread-item$=":t-release"]',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("slides to a prepared list before the sidebar renders, also when switches overlap", async () => {
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await showsOnly(["Release", "Garden"], []);
+    const { bridge, begin, end } = trackpad();
+    await using _swipes = await renderSwipes(bridge);
+    await vi.waitFor(
+      () => expect(sidebar()!.querySelectorAll("[data-profile-pane]")).toHaveLength(3),
+      { timeout: 5000 },
+    );
+    const pane = (id: string) =>
+      sidebar()!.querySelector<HTMLElement>(`[data-profile-pane="${id}"]`)!;
+    const viewport = (host: HTMLElement) =>
+      host.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    const shown = () => sidebar()!.querySelector("[data-profile-pane]:not([data-profile-hidden])");
+    const shield = sidebar()!.querySelector<HTMLElement>("[data-profile-shield]")!;
+    const rendered = (host: HTMLElement) =>
+      host.querySelector("[data-thread-title-sidebar]") !== null;
+    const swipe = (from: HTMLElement, distance: number) => {
+      begin();
+      wheel(viewport(from), distance);
+      end();
+    };
+    const [all, work, home] = [pane(""), pane("work"), pane("home")];
+
+    // No awaits: nothing here may depend on a React render.
+    swipe(all, 130);
+    expect(shown()).toBe(work);
+    expect(shield.hidden).toBe(false);
+    expect(viewport(work).getAnimations()).toHaveLength(1);
+    expect(rendered(all)).toBe(true);
+    swipe(work, 130);
+    expect(shown()).toBe(home);
+    expect(readActiveSidebarProfile()?.id).toBe("home");
+    expect(rendered(all)).toBe(true);
+    await vi.waitFor(() => expect(rendered(home)).toBe(true));
+    expect(rendered(work)).toBe(false);
+    expect(activePane()).toBe(home);
+    expect(shield.hidden).toBe(true);
+
+    // Away and straight back leaves the first list usable.
+    swipe(home, -130);
+    swipe(work, 130);
+    expect(shown()).toBe(home);
+    await vi.waitFor(() => expect(shield.hidden).toBe(true));
+    expect(activePane()).toBe(home);
+    expect(home.getAttribute("aria-hidden")).toBeNull();
+    expect(rendered(home)).toBe(true);
+    expect(work.inert).toBe(true);
+  });
+
+  it("restores the same visible thread after a click, a hidden insertion and a pane eviction, and clamps on shrink", async () => {
+    const profiles = Array.from({ length: 6 }, (_, i) =>
+      fakeProfile("scroll-" + i, "List " + i, "a" + i),
+    );
+    const groups = Array.from({ length: 18 }, (_, i) => ({
+      id: "scroll-group-" + i,
+      name: "Section " + i,
+      threads: ["scroll-item-" + i],
+    }));
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      profiles,
+      workstreams: Object.fromEntries(groups.map((g) => [g.id, "scroll-0"])),
+    });
+    const threads = [OPEN, ...groups.map((g, i) => named(g.threads[0]!, "Visible " + i))];
+    await using app = await openApp({ server, threads, workstreams: groups });
+    await showsOnly(["Visible 17"], []);
+    const { bridge, swipe } = trackpad();
+    await using _swipes = await renderSwipes(bridge);
+    const open = async (name: string, id: string) => {
+      await userEvent.click(circle(name));
+      await vi.waitFor(() => expect(activePane()?.dataset.profilePane).toBe(id));
+    };
+    const viewport = () =>
+      activePane()!.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    const target = () =>
+      viewport().querySelector<HTMLElement>('[data-thread-item$=":scroll-item-8"]')!;
+    const offset = () =>
+      target().getBoundingClientRect().top - viewport().getBoundingClientRect().top;
+    await open("List 0", "scroll-0");
+    await vi.waitFor(() => expect(viewport().scrollTop).toBe(0));
+    const first = viewport();
+    first.scrollTop = offset() + 4;
+    const top = first.scrollTop;
+    expect(top).toBeGreaterThan(200);
+    const before = offset();
+    await open("All", "");
+    viewport().scrollTop = 111;
+    await open("List 0", "scroll-0");
+    expect(viewport()).toBe(first);
+    expect(viewport().scrollTop).toBe(top);
+    await open("All", "");
+    expect(viewport().scrollTop).toBe(111);
+    // Grow a group above the visible row while the list is parked.
+    const prior = first.querySelector<HTMLElement>(
+      '[data-workstream-group-slot="scroll-group-0"]',
+    )!;
+    prior.style.paddingTop = "120px";
+    swipe(listRow(), 1);
+    await vi.waitFor(() => expect(activePane()?.dataset.profilePane).toBe("scroll-0"));
+    expect(Math.abs(offset() - before)).toBeLessThan(2);
+    expect(viewport().scrollTop).toBeGreaterThan(top);
+    await open("List 3", "scroll-3");
+    expect(first.isConnected).toBe(false);
+    await open("List 0", "scroll-0");
+    expect(viewport()).not.toBe(first);
+    expect(Math.abs(offset() - before)).toBeLessThan(2);
+    // An external route to a thread above this viewport overrides the bookmark.
+    await app.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: "scroll-item-0" },
+    });
+    await vi.waitFor(() => {
+      const bounds = viewport().getBoundingClientRect();
+      // Route reveal scrolls the focusable row. Its outer list item also has
+      // two pixels of spacing above and below the card.
+      const row = viewport()
+        .querySelector<HTMLElement>('[data-sidebar-row$=":scroll-item-0"][aria-current="page"]')!
+        .getBoundingClientRect();
+      expect(row.height).toBeGreaterThan(0);
+      expect(Math.round(row.top)).toBeGreaterThanOrEqual(Math.round(bounds.top));
+      expect(Math.round(row.bottom)).toBeLessThanOrEqual(Math.round(bounds.bottom));
+    });
+    viewport().scrollTop = top;
+    const short = viewport();
+    await open("All", "");
+    for (const slot of short.querySelectorAll<HTMLElement>("[data-workstream-group-slot]"))
+      slot.hidden = true;
+    await open("List 0", "scroll-0");
+    expect(viewport().scrollTop).toBe(0);
+  });
+
   it("switches one profile per swipe over the sidebar, wraps, and leaves history to the thread", async () => {
     await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
     await vi.waitFor(() => expect(circle("Home").query()).not.toBeNull());
@@ -567,6 +919,71 @@ describe("sidebar profiles", () => {
     swipe(thread, -1);
     expect(swipes.history()).toEqual({ back: 1, forward: 0 });
     expect(selected()).toBe("Show Work");
+  });
+
+  it("switches at the threshold once per gesture, even on a fast second swipe, and defers history to release", async () => {
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await expect.element(circle("Home")).toBeVisible();
+    const { bridge, begin, end } = trackpad();
+    await using swipes = await renderSwipes(bridge);
+    await vi.waitFor(
+      () => expect(sidebar()!.querySelectorAll("[data-profile-pane]")).toHaveLength(3),
+      { timeout: 5000 },
+    );
+    // The list on screen, which changes before the sidebar renders for it.
+    const shown = () =>
+      sidebar()!.querySelector<HTMLElement>(
+        '[data-profile-pane]:not([data-profile-hidden]) [data-slot="scroll-area-viewport"]',
+      )!;
+    let viewport = shown();
+    const track = () => {
+      viewport = shown();
+      begin();
+      wheel(viewport, 20);
+      expect(viewport.style.translate).not.toBe("");
+      wheel(viewport, 99);
+    };
+    track();
+    expect(readActiveSidebarProfile()).toBeNull();
+    wheel(viewport, 1);
+    expect(readActiveSidebarProfile()?.id).toBe("work");
+    for (const delta of [150, 130, 95, 80, 68, 57, 48, 0]) wheel(viewport, delta);
+    end();
+    expect(readActiveSidebarProfile()?.id).toBe("work");
+    track();
+    wheel(viewport, 12);
+    expect(readActiveSidebarProfile()?.id).toBe("home");
+    end();
+    await vi.waitFor(() => expect(selected()).toBe("Show Home"));
+    begin();
+    wheel(document.querySelector('[data-slot="sidebar-inset"]')!, -131);
+    expect(swipes.history()).toEqual({ back: 0, forward: 0 });
+    end();
+    expect(swipes.history()).toEqual({ back: 1, forward: 0 });
+  });
+
+  it("keeps the profile label but skips finger tracking and slides with reduced motion", async () => {
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await expect.element(circle("Home")).toBeVisible();
+    const { bridge, begin, end } = trackpad();
+    await using _swipes = await renderSwipes(bridge);
+    const original = window.matchMedia.bind(window);
+    using _query = vi
+      .spyOn(window, "matchMedia")
+      .mockImplementation((query) =>
+        original(query === "(prefers-reduced-motion: reduce)" ? "all" : query),
+      );
+    const viewport = sidebar()!.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    using animate = vi.spyOn(viewport, "animate");
+    begin();
+    wheel(viewport, 25);
+    expect(viewport.style.translate).toBe("");
+    wheel(viewport, 100);
+    end();
+    await vi.waitFor(() =>
+      expect(sidebar()!.querySelector("[data-sidebar-profile-label]")?.textContent).toBe("Work"),
+    );
+    expect(animate).not.toHaveBeenCalled();
   });
 
   it("ignores vertical scrolling and short swipes over the sidebar", async () => {

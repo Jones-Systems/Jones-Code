@@ -2,7 +2,11 @@ import { ArrowLeftIcon, ArrowRightIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { cn, isMacPlatform } from "../lib/utils";
-import { sidebarSwipeTarget, type SidebarSwipeTarget } from "../jones/sidebarProfiles/swipe";
+import {
+  isDraggingSidebarProfile,
+  sidebarSwipeTarget,
+  type SidebarSwipeTarget,
+} from "../jones/sidebarProfiles/swipe";
 import { canNavigateHistory, navigateHistory, type HistoryDirection } from "../navigationHistory";
 
 const SWIPE_TRIGGER_DISTANCE = 120;
@@ -109,7 +113,7 @@ function lockSwipeAxis(
   ) {
     return { kind: "ignored" };
   }
-  if (hasHorizontalScroller(path)) return { kind: "ignored" };
+  if (isDraggingSidebarProfile() || hasHorizontalScroller(path)) return { kind: "ignored" };
   const direction = sumX < 0 ? "back" : "forward";
   const sidebar = sidebarSwipeTarget(path);
   if (!sidebar && !canNavigateHistory(direction)) return { kind: "ignored" };
@@ -157,17 +161,20 @@ export function HistorySwipeNavigation() {
       if (gesture?.kind === "tracking") gesture.sidebar?.follow(gesture.direction, null);
       setSwipe((current) => (current === null ? null : { ...current, tracking: false }));
     };
-    // The fingers lifted: navigate if the swipe went far enough, then ignore its momentum.
+    // History waits for lift. Profiles commit at the threshold and consume the same momentum tail.
     const release = () => {
-      hideIndicator();
       if (
         gesture?.kind === "tracking" &&
         !gesture.notchesOnly &&
-        gesture.distance >= SWIPE_TRIGGER_DISTANCE
+        gesture.distance >= SWIPE_TRIGGER_DISTANCE &&
+        !isDraggingSidebarProfile()
       ) {
         if (gesture.sidebar) gesture.sidebar.step(gesture.direction);
-        else navigateHistory(gesture.direction);
-      }
+        else {
+          hideIndicator();
+          navigateHistory(gesture.direction);
+        }
+      } else hideIndicator();
       gesture = { kind: "ignored" };
     };
     // Chromium brackets each trackpad scroll, momentum included, with these.
@@ -222,7 +229,14 @@ export function HistorySwipeNavigation() {
       }
       if (gesture.notchesOnly) return;
       const progress = Math.min(1, gesture.distance / SWIPE_TRIGGER_DISTANCE);
-      if (gesture.sidebar) return gesture.sidebar.follow(gesture.direction, progress);
+      if (gesture.sidebar) {
+        gesture.sidebar.follow(
+          gesture.direction,
+          Math.min(gesture.distance, SWIPE_TRIGGER_DISTANCE),
+        );
+        if (progress === 1) release();
+        return;
+      }
       setSwipe({
         direction: gesture.direction,
         progress,

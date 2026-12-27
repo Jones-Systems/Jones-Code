@@ -185,6 +185,11 @@ export function useThreadStatusSelection(
     retainedThreadKey: null as string | null,
   });
   const visits = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const classified: Record<"working" | "done" | "input", SidebarThreadSummary[]> = {
+    working: [],
+    done: [],
+    input: [],
+  };
   const selection = (() => {
     const observedNow = new Date(observedNowMs).toISOString();
     const classify = (thread: SidebarThreadSummary, recent = true) => {
@@ -212,7 +217,16 @@ export function useThreadStatusSelection(
       thread.pinnedAt != null &&
       thread.settledOverride !== "settled" &&
       !effectiveSnoozed(thread, { now: observedNow });
-    const result = selectThreadStatus(topLevelThreads, statusFilter, classify, isPinned);
+    const result = selectThreadStatus(
+      topLevelThreads,
+      statusFilter,
+      (thread) => {
+        const status = classify(thread);
+        if (status !== null) classified[status].push(thread);
+        return status;
+      },
+      isPinned,
+    );
     if (statusFilter === "all" || statusFilter === "recent")
       return { ...result, threads: scopedThreads };
     return statusFilter === "hide-working"
@@ -249,9 +263,10 @@ export function useThreadStatusSelection(
   if (!sameSelection || retention.retainedThreadKey !== retainedThreadKey) {
     setRetention({ windowIdentity, statusFilter, layout, activeThreadKey, retainedThreadKey });
   }
-  if (retainedThreadKey === null || activeQualifies) return selection;
+  if (retainedThreadKey === null || activeQualifies) return { ...selection, classified };
   const selected = new Set(selection.threads);
   return {
+    classified,
     counts: selection.counts,
     threads: scopedThreads.filter(
       (thread) =>
