@@ -214,12 +214,33 @@ export function RemoteRequestsSection({
   );
 }
 
+type Readback = "idle" | "failed" | "missing" | "held";
+
+// Kept outside the component: React Compiler cannot compile conditionals inside try/catch.
+async function readOutcome(
+  controller: PhoneReview,
+  id: string,
+  bindingDigest: string,
+): Promise<Readback> {
+  try {
+    const exact = await controller.lookup(id, bindingDigest);
+    if (exact?.record.status !== "held") return "idle";
+    await controller.load();
+    return "held";
+  } catch (error) {
+    return typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "item_unavailable"
+      ? "missing"
+      : "failed";
+  }
+}
+
 function RequestCard({ inbox, item }: { inbox: Inbox; item: Item }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
-  const [readback, setReadback] = useState<"idle" | "reading" | "failed" | "missing" | "held">(
-    "idle",
-  );
+  const [readback, setReadback] = useState<Readback | "reading">("idle");
   const { controller, state } = inbox;
   const sessionId = useEnvironmentSessionId(inbox.receiver);
   const { record } = item;
@@ -257,20 +278,7 @@ function RequestCard({ inbox, item }: { inbox: Inbox; item: Item }) {
     void controller.mutate({ action: "decide", input: { id, bindingDigest, decision } });
   const refresh = async () => {
     setReadback("reading");
-    try {
-      const exact = await controller.lookup(id, bindingDigest);
-      setReadback(exact?.record.status === "held" ? "held" : "idle");
-      if (exact?.record.status === "held") await controller.load();
-    } catch (error) {
-      setReadback(
-        typeof error === "object" &&
-          error !== null &&
-          "code" in error &&
-          error.code === "item_unavailable"
-          ? "missing"
-          : "failed",
-      );
-    }
+    setReadback(await readOutcome(controller, id, bindingDigest));
   };
   const dismiss = () =>
     appAtomRegistry.update(inboxes, (all) =>

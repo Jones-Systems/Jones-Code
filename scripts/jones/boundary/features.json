@@ -4067,8 +4067,7 @@
         "packages/client-runtime/src/jones/threadShellCompatibility.test.ts",
         "apps/server/src/jones/remoteDelegation/ShellRetention.composition.test.ts",
         "apps/web/src/jones/remoteDelegation/Sidebar.delegateRequests.browser.test.tsx",
-        "apps/mobile/src/jones/remoteDelegation/threadList.delegateRequests.test.ts",
-        "apps/mobile/src/jones/remoteDelegation/thread-order.delegateRequests.test.ts"
+        "apps/mobile/src/jones/remoteDelegation/threadList.delegateRequests.test.ts"
       ],
       "scope": "Reduced HTTP and WebSocket snapshots retain existing active owners of bound remote tasks in the snapshot reader transaction, preserving local ancestry and older-settled counts. A shared attention rule keeps asking remote delegates eligible for navigation when the loaded local parent chain is settled, incomplete, cyclic, or itself delegated. Existing orphan, environment, list placement and notification policies remain; no wire, schema, index or installed-runtime changes."
     },
