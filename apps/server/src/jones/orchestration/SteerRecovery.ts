@@ -411,7 +411,8 @@ type SteeringEffect = OrchestrationEffectV2 & { readonly request: SteeringReques
 
 // A later sweep can revisit cancelled messages after the outbox was pruned.
 // Recover the original order from accepted promotions only in that case, once
-// per sweep. A subsequent promotion of the same message supersedes the first.
+// per sweep. Restoring a steer clears its provider turn. Only a promotion can
+// put it back, and a later single promotion makes the message its own head.
 function prunedSteerBatchHeads(sql: SqlClient.SqlClient, threadId: SteeringEffect["threadId"]) {
   return sql<{ messageId: MessageId; head: MessageId; turnId: string }>`
     SELECT json_extract(e.payload_json, '$.messageId') AS messageId,
@@ -419,9 +420,11 @@ function prunedSteerBatchHeads(sql: SqlClient.SqlClient, threadId: SteeringEffec
       first_value(json_extract(e.payload_json, '$.messageId'))
         OVER (PARTITION BY e.command_id ORDER BY e.sequence) AS head
     FROM orchestration_command_receipts AS receipt
-    CROSS JOIN orchestration_events AS e ON e.command_id = receipt.command_id
+    CROSS JOIN orchestration_events AS e INDEXED BY idx_orch_events_command_id
+      ON e.command_id = receipt.command_id
     WHERE receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = ${threadId}
-      AND receipt.status = 'accepted' AND receipt.command_type = 'queued-message.promote-batch-to-steer'
+      AND receipt.status = 'accepted'
+      AND receipt.command_type IN ('queued-message.promote-batch-to-steer', 'queued-message.promote-to-steer')
       AND e.aggregate_kind = 'thread' AND e.stream_id = ${threadId}
       AND e.application_event_version = 2 AND e.event_type = 'turn-item.updated'
       AND json_extract(e.payload_json, '$.type') = 'user_message'
