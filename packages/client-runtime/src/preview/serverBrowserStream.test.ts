@@ -105,6 +105,7 @@ describe("preview stream control", () => {
       handoffOutcome: "settled",
       lastInputSeq: 12,
       droppedInputs: 2,
+      privateReleaseFailed: true,
       holdRemainingMs: 0,
     };
     control(details);

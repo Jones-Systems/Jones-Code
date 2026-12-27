@@ -1,3 +1,4 @@
+import type { PreviewNavStatus } from "@t3tools/contracts/preview";
 import type { PreviewAutomationStatus } from "@t3tools/contracts/previewAutomation";
 
 import { BrowserControlInterrupted, type SessionControl } from "../../preview/SessionControl.ts";
@@ -33,7 +34,16 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
   readonly isStreamed?: (tab: Tab) => boolean;
   readonly controllerSession?: (tab: Tab) => string | undefined;
   /** Tells clients whether the tab is private, also while its page is still being opened. */
-  readonly publish: (tabKey: string, isPrivate: boolean) => Promise<void>;
+  readonly publish: (
+    tabKey: string,
+    isPrivate: boolean,
+    navStatus?: PreviewNavStatus,
+  ) => Promise<void>;
+  /** Returns only the document the owner is sharing. Validate the entire group before opening it. */
+  readonly prepareRelease: (tab: Tab) => Promise<{
+    readonly navStatus: PreviewNavStatus;
+    readonly current: () => boolean;
+  }>;
   /** Throws away what a recording holds, finished or not. */
   readonly discardRecording: (tab: Tab) => Promise<void>;
   /** Lets the person's input finish, then takes control back from their viewer. */
@@ -255,11 +265,37 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
         if (family.starts !== starts) return;
         if (!owned()) throw new BrowserControlInterrupted();
         assertInputComplete(tabKey);
+        // A pop-up can join while input drains. No viewer or agent may see
+        // any member until every member has crossed the browser barrier.
+        const pages = await Promise.all(
+          [...family.keys].map(async (key) => {
+            const tab = host.tabs.get(key);
+            if (!tab) throw new BrowserControlInterrupted();
+            const document = await host.prepareRelease(tab);
+            return { key, tab, document };
+          }),
+        );
+        if (family.starts !== starts) return;
+        if (
+          !owned() ||
+          pages.length !== family.keys.size ||
+          pages.some(
+            ({ key, tab, document }) =>
+              !family.keys.has(key) ||
+              host.tabs.get(key) !== tab ||
+              tab.control.controller !== null ||
+              !document.current(),
+          )
+        )
+          throw new BrowserControlInterrupted();
+        assertInputComplete(tabKey);
         family.private = false;
         delete family.epoch;
         delete family.exclusivePrivateViewerSessionId;
         changedHands(family);
-        await publish(family);
+        await Promise.all(
+          pages.map(({ key, document }) => host.publish(key, false, document.navStatus)),
+        );
       })().finally(() => {
         if (family.ending?.done === done) delete family.ending;
       });

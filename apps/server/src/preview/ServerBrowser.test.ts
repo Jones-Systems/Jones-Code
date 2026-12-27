@@ -318,6 +318,14 @@ function makeContext(onClose?: (context: BrowserContext) => void, initialUrl = "
       const send = session.send.getMockImplementation()!;
       // A desktop close listens for `pagehide` through a binding on this session.
       session.send.mockImplementation(async (method, input) => {
+        if (method === "Page.getNavigationHistory")
+          return { currentIndex: 0, entries: [{ url: page.url() }] };
+        if (
+          method === "Runtime.evaluate" &&
+          (input as { expression?: string }).expression ===
+            "({ url: document.URL, title: document.title })"
+        )
+          return { result: { value: { url: page.url(), title: await page.title() } } };
         const binding = (input as { expression?: string } | undefined)?.expression?.match(
           /pagehide", \(\) => (\w+)\(/,
         )?.[1];
@@ -5737,6 +5745,7 @@ it.effect("a popup stays hidden when the agent tab that opened it is hidden", ()
 it("rechecks the claimed tab after draining input before releasing its popups", async () => {
   const drained = Promise.withResolvers<void>();
   const privacy = makePrivateSignIn({
+    prepareRelease: async () => ({ navStatus: { _tag: "Idle" as const }, current: () => true }),
     tabs: new Map([["tab", { control: new SessionControl(null) }]]),
     publish: async () => {},
     releaseViewer: () => drained.promise,
@@ -5757,6 +5766,7 @@ it("shares the end of private sign-in and preserves a newer start", async () => 
   const publish = vi.fn(async () => {});
   const releaseViewer = vi.fn(() => drained.promise);
   const privacy = makePrivateSignIn({
+    prepareRelease: async () => ({ navStatus: { _tag: "Idle" as const }, current: () => true }),
     tabs: new Map([["tab", { control: new SessionControl(null) }]]),
     publish,
     releaseViewer,
@@ -5950,6 +5960,256 @@ it.effect("looks up the preview projector once per subscription, including repla
 const privateMarker = "query-marker-2217";
 const privateAddress = "https://example.test/sign-in?code=" + privateMarker;
 
+const privateChromium = Effect.gen(function* () {
+  const chrome = yield* Effect.acquireRelease(
+    Effect.promise(() => chromium.launch({ headless: true })),
+    (instance) => Effect.promise(() => instance.close()),
+  );
+  const context = yield* Effect.promise(() => chrome.newContext());
+  realContextOverride = context;
+  const browser = yield* ServerBrowser.ServerBrowser;
+  const broker = yield* Broker.PreviewAutomationBroker;
+  yield* Effect.yieldNow;
+  const opened = yield* broker.invoke<PreviewAutomationStatus>({
+    scope,
+    operation: "open",
+    input: { reuseExistingTab: false, show: false, profileId: "default" },
+  });
+  const tabId = PreviewTabId.make(opened.tabId!);
+  const manager = yield* Manager.PreviewManager;
+  const page = context.pages()[0]!;
+  const site = "http://preview.test/";
+  const sensitive = site + privateMarker + "?secret=" + privateMarker;
+  const set = (active: boolean, owner = "one") =>
+    browser.setPrivateSignIn({ threadId, tabId, private: active }, owner);
+  const events = yield* manager.subscribeEvents;
+  const project = yield* manager.projectEventsFor("observer");
+  const agent = invokeAs(scope, tabId);
+  const assertPublic = Effect.gen(function* () {
+    yield* manager.announce({ threadId, tabId });
+    const viewer = yield* manager.list({ threadId }, "observer");
+    const reports = (yield* PubSub.takeUpTo(events, 500)).map(project);
+    const result = [
+      viewer,
+      reports,
+      yield* agent("status"),
+      yield* agent("snapshot", { pixelsRequired: false }),
+      yield* agent("snapshot", { diagnosticsOnly: true }),
+    ];
+    expect(JSON.stringify(result)).not.toContain(privateMarker);
+    const cdp = yield* Effect.promise(() => context.newCDPSession(context.pages().at(-1)!));
+    const history = yield* Effect.promise(() => cdp.send("Page.getNavigationHistory"));
+    yield* Effect.promise(() => cdp.detach());
+    expect(JSON.stringify(history)).not.toContain(privateMarker);
+    expect(history.entries).toHaveLength(1);
+    expect(viewer.sessions.some((session) => session.privateSignIn)).toBe(false);
+    expect(viewer.sessions.find((session) => session.tabId === tabId)).toMatchObject({
+      canGoBack: false,
+      canGoForward: false,
+    });
+  });
+  yield* Effect.promise(() =>
+    context.route("http://preview.test/**", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body:
+          "<title>" +
+          (route.request().url().includes(privateMarker) ? privateMarker : "Public") +
+          "</title><input>",
+      }),
+    ),
+  );
+  return { browser, tabId, context, page, site, sensitive, manager, set, assertPublic };
+});
+
+it.live.each(["pending", "redirect", "client redirect"])(
+  "Chromium stops a private %s before revealing the committed document",
+  (kind) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { page, site, sensitive, set, assertPublic, browser, tabId } = yield* privateChromium;
+        const viewer = yield* browser.attachViewer({
+          ...viewerInput(tabId, true),
+          viewerSessionId: "one",
+        });
+        yield* viewer.input({ type: "takeControl" });
+        yield* set(true);
+        const started = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => resume.resolve()));
+        yield* Effect.promise(async () => {
+          await page.goto(site + "done");
+          await page.locator("input").fill("still here");
+          await page.evaluate("sessionStorage.setItem('state','signed in')");
+          await page.route(sensitive, async (route) => {
+            started.resolve();
+            await resume.promise;
+            await route
+              .fulfill(
+                kind === "redirect"
+                  ? { status: 302, headers: { location: sensitive + "&redirected=1" } }
+                  : { contentType: "text/html", body: "<title>" + privateMarker + "</title>" },
+              )
+              .catch(() => {});
+          });
+          if (kind === "client redirect") await page.evaluate(`location.assign("${sensitive}")`);
+          else if (kind === "pending") void page.goto(sensitive).catch(() => {});
+        });
+        if (kind === "redirect") yield* viewer.input({ type: "navigate", url: sensitive });
+        yield* Effect.promise(() => started.promise);
+        yield* set(false);
+        resume.resolve();
+        yield* Effect.promise(async () => {
+          await page.waitForLoadState("load");
+          expect(page.url()).toBe(site + "done");
+          expect(await page.locator("input").inputValue()).toBe("still here");
+          expect(await page.evaluate("sessionStorage.state")).toBe("signed in");
+        });
+        yield* assertPublic;
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.live(
+  "Chromium forgets private pushState, hash, pop-up and forward entries across rapid transfers",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { page, site, sensitive, set, assertPublic, manager, tabId, context, browser } =
+          yield* privateChromium;
+        yield* set(true);
+        const events = yield* manager.subscribeEvents;
+        const popup = yield* Effect.promise(async () => {
+          await page.goto(sensitive);
+          await page.goto(site + "done");
+          await page.evaluate(`{
+        history.pushState({}, "", "${sensitive}");
+        location.hash = "hash";
+        history.pushState({}, "", "/shared");
+        history.pushState({}, "", "${sensitive}");
+      }`);
+          await page.goBack();
+          const opened = page.waitForEvent("popup");
+          await page.evaluate(`void window.open("${sensitive}")`);
+          return opened;
+        });
+        const child = yield* nextPopup(events, false);
+        yield* browser.attachViewer({
+          ...viewerInput(child.tabId, false),
+          viewerSessionId: "observer",
+        });
+        yield* Effect.promise(() => popup.goto(site + "popup"));
+        yield* set(false);
+        yield* set(true, "two");
+        yield* set(false, "two");
+        yield* set(true, "three");
+        yield* set(false, "three");
+        yield* assertPublic;
+        expect(
+          (yield* manager.list({ threadId }, "observer")).sessions.find(
+            (s) => s.tabId === child.tabId,
+          ),
+        ).toMatchObject({
+          navStatus: { _tag: "Success", url: site + "popup", title: "Public" },
+          canGoBack: false,
+          canGoForward: false,
+        });
+        yield* Effect.promise(async () => {
+          for (const tab of [page, popup]) {
+            expect(await tab.goBack()).toBeNull();
+            expect(await tab.goForward()).toBeNull();
+          }
+          expect(page.url()).toBe(site + "shared");
+          expect(popup.url()).toBe(site + "popup");
+          const cdp = await context.newCDPSession(page);
+          expect(JSON.stringify(await cdp.send("Page.getNavigationHistory"))).not.toContain(
+            privateMarker,
+          );
+          await cdp.detach();
+          await page.goto(site + "later");
+          await page.goBack();
+          expect(page.url()).toBe(site + "shared");
+          await page.goForward();
+          expect(page.url()).toBe(site + "later");
+        });
+        expect((yield* sessionOf(tabId))?.privateSignIn).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.live.each(["failure", "crash"])("Chromium cannot reload a private %s after release", (kind) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { page, sensitive, set, assertPublic, manager, tabId, context, browser } =
+        yield* privateChromium;
+      yield* set(true);
+      const attempts: string[] = [];
+      context.on("request", (request) => attempts.push(request.url()));
+      if (kind === "failure") {
+        yield* Effect.promise(async () => {
+          await page.route(sensitive, (route) => route.abort("connectionrefused"));
+          await expect(page.goto(sensitive)).rejects.toThrow(privateMarker);
+          await page.waitForURL("chrome-error://**", { timeout: 3000 });
+        });
+      } else {
+        yield* Effect.promise(async () => {
+          await page.goto(sensitive);
+          const session = await context.newCDPSession(page);
+          const replacement = context.waitForEvent("page");
+          void session.send("Page.crash").catch(() => {});
+          await replacement;
+        });
+        yield* browser.attachViewer({ ...viewerInput(tabId, false), viewerSessionId: "observer" });
+      }
+      attempts.length = 0;
+      yield* set(false);
+      yield* manager.adjust({ threadId, tabId, reload: true });
+      yield* assertPublic;
+      expect((yield* sessionOf(tabId))?.navStatus).toEqual({ _tag: "Idle" });
+      expect(attempts.join(" ")).not.toContain(privateMarker);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.live("a failed Chromium release stays private and reports failure to the owner", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { page, site, set, assertPublic, browser, tabId, manager } = yield* privateChromium;
+      const viewer = yield* browser.attachViewer({
+        ...viewerInput(tabId, true),
+        viewerSessionId: "one",
+      });
+      const other = yield* browser.attachViewer({
+        ...viewerInput(tabId, true),
+        viewerSessionId: "other",
+      });
+      yield* set(true);
+      yield* viewer.input({ type: "takeControl" });
+      yield* Effect.promise(() => page.goto(site + "done"));
+      const dialog = page.waitForEvent("dialog");
+      void page.evaluate("alert('" + privateMarker + "')").catch(() => {});
+      yield* Effect.promise(() => dialog);
+      yield* viewer.input({ type: "endPrivateSignIn" });
+      expect(yield* Queue.clear(viewer.output)).toContainEqual(
+        expect.objectContaining({ privateReleaseFailed: true }),
+      );
+      expect(other.mayView?.()).toBe(false);
+      expect((yield* manager.list({ threadId }, "other")).sessions[0]).toMatchObject({
+        privateSignIn: true,
+        navStatus: { _tag: "Idle" },
+      });
+      expect(yield* invokeAs(scope, tabId)("snapshot").pipe(Effect.flip)).toMatchObject({
+        reason: "privateSignIn",
+      });
+      yield* viewer.input({ type: "takeControl" });
+      yield* viewer.input({ type: "dialog", accept: true });
+      yield* set(false);
+      expect(other.mayView?.()).toBe(true);
+      yield* assertPublic;
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect(
   "disconnect, idle timeout, close and a fresh manager never release private metadata",
   () =>
@@ -6023,9 +6283,10 @@ it.effect("a new sign-in cannot inherit a kept snapshot while release reads the 
       const project = yield* manager.projectEventsFor("second");
       const ending = yield* set("first", false).pipe(Effect.forkScoped);
       yield* Effect.promise(() => read.promise);
-      yield* set("second", true);
+      yield* set("second", true).pipe(Effect.flip);
       allow.resolve(privateMarker);
       yield* Fiber.join(ending);
+      yield* set("second", true);
       yield* manager.announce({ threadId, tabId });
       const delivered = (yield* PubSub.takeUpTo(events, 100)).map(project);
       expect(delivered.length).toBeGreaterThan(0);
@@ -6199,38 +6460,26 @@ it.effect("a late claimant can map the first click without resizing", () =>
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect(
-  "release restores the public title and history without requiring another navigation",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const url = "http://localhost:5173/done";
-        const { browser, tabId } = yield* openAt(url);
-        yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
-        const { page, sessions } = contexts[0]!;
-        page.title.mockResolvedValue("Signed in");
-        for (const session of sessions) {
-          const send = session.send.getMockImplementation()!;
-          session.send.mockImplementation(async (method, input) =>
-            method === "Page.getNavigationHistory"
-              ? {
-                  currentIndex: 1,
-                  entries: [{ url: "http://localhost:5173/start" }, { url }, { url }],
-                }
-              : send(method, input),
-          );
-        }
-        yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
-        expect(yield* sessionOf(tabId)).toMatchObject({
-          navStatus: { _tag: "Success", url, title: "Signed in" },
-          canGoBack: true,
-          canGoForward: true,
-        });
-      }),
-    ).pipe(Effect.provide(layer)),
+it.effect("release shares the committed title and clears the private history", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const url = "http://localhost:5173/done";
+      const { browser, tabId } = yield* openAt(url);
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
+      const { page, sessions } = contexts[0]!;
+      page.title.mockResolvedValue("Signed in");
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
+      expect(yield* sessionOf(tabId)).toMatchObject({
+        navStatus: { _tag: "Success", url, title: "Signed in" },
+        canGoBack: false,
+        canGoForward: false,
+      });
+      expect(sessions[0]!.send).toHaveBeenCalledWith("Page.resetNavigationHistory");
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
-it.effect("release keeps a private crash retryable without publishing its URL", () =>
+it.effect("release forgets a private crash and leaves an idle blank tab", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { browser, tabId } = yield* openAt(privateAddress);
@@ -6238,7 +6487,7 @@ it.effect("release keeps a private crash retryable without publishing its URL", 
       yield* Effect.promise(() => contexts[0]!.page.emitAsync("crash"));
       yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
       const session = yield* sessionOf(tabId);
-      expect(session?.navStatus).toMatchObject({ _tag: "LoadFailed", description: "Page crashed" });
+      expect(session?.navStatus).toEqual({ _tag: "Idle" });
       const agent = invokeAs(scope, tabId);
       const outputs = [
         session,

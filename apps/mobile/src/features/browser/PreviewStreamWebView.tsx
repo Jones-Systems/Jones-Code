@@ -422,6 +422,14 @@ function PreviewStreamDocumentView({
             if (message === null) return;
             switch (message.type) {
               case "control": {
+                if (message.privateReleaseFailed)
+                  Dialog.alert(
+                    messages(
+                      msg(
+                        "Private sign-in is still on. Wait for the page to settle, then try again or close the tab.",
+                      ),
+                    ),
+                  );
                 setControl(message);
                 if (message.controller !== "you") setSelectMenu(null);
                 const previousDialog = dialogRef.current;

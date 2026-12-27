@@ -364,7 +364,15 @@ export function ServerBrowserSurface(props: {
     onViewport?.(viewport),
   );
   const controlBarResized = useEffectEvent((height: number) => onControlBarHeight?.(height));
-  const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => onControl?.(next));
+  const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => {
+    if (next?.privateReleaseFailed)
+      toastManager.add({
+        type: "error",
+        title: gt`Private sign-in is still on`,
+        description: gt`Wait for the page to settle, then try again or close the tab.`,
+      });
+    onControl?.(next);
+  });
   const popupOpened = useEffectEvent((popupTabId: string) => onPopup?.(popupTabId));
   // A ref, not state: a new cap goes to the open stream, since reconnecting drops control.
   // Bumping the generation reconnects with it when the stream cannot take it in place.
