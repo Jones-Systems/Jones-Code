@@ -116,6 +116,7 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
     platform: "darwin",
     initialState: yield* Ref.get(updateStateRef),
     disabledByEnv: input.disabledByEnv,
+    onDownloadProgressState: (state) => Effect.runPromiseWith(context)(setState(state)),
     onState: async (state) => {
       await Effect.runPromiseWith(context)(setState(state));
       // Native state changes wake all windows; no renderer observation is accepted as Laptop proof.
@@ -153,7 +154,9 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
       Effect.map((result) => ({ ...result, state: controller.state })),
     );
   return DesktopUpdates.of({
-    getState: Ref.get(updateStateRef),
+    getState: Effect.promise(() => controller.refreshStageAvailability()).pipe(
+      Effect.andThen(Ref.get(updateStateRef)),
+    ),
     isActionActive: Effect.sync(() => controller.busy !== null),
     isInstallActive: Effect.sync(() => controller.busy === "install"),
     subscribe: stateMutex.withPermits(1)(

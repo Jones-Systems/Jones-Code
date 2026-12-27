@@ -330,6 +330,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   serverBrowser: Schema.optionalKey(Schema.Boolean),
   /** Jones: people can start and end private sign-in on a server browser tab. */
   previewPrivateSignIn: Schema.optionalKey(Schema.Boolean),
+  /** Only the claiming session may see a private stream or its navigation metadata. */
+  previewExclusivePrivateSignIn: Schema.optionalKey(Schema.Boolean),
   previewHandoffV2: Schema.optionalKey(Schema.Boolean),
   /** Server links to other environments (`PeerLink`) and its agents can work
       in them. Absent on servers from before linking, which clients must not

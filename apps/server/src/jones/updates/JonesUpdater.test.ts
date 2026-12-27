@@ -197,6 +197,55 @@ describe("installed Jones build time", () => {
 const compiledDecodeSync1 = Schema.decodeSync(JonesUpdateState);
 
 describe("host-owned Jones updater", () => {
+  it("wakes a status reader on byte progress without recording another durable step", async () => {
+    const observing = Promise.withResolvers<Parameters<JonesUpdaterHost["prepare"]>[1]>();
+    const finish = Promise.withResolvers<void>();
+    const record = vi.fn();
+    const f = fixture({
+      reportsDownloadProgress: true,
+      stateChanged: record,
+      prepare: async (_candidate, options) => {
+        observing.resolve(options);
+        await finish.promise;
+        options.onVerifying();
+        return {
+          stagedHandle: "fixed-handle",
+          version: candidate.version,
+          payloadSha256: "e".repeat(64),
+        };
+      },
+    });
+    await f.updater.check();
+    const result = f.updater.download({
+      artifactId: candidate.artifactId,
+      sourceSha: candidate.source,
+    });
+    const { onDownloadProgress } = await observing.promise;
+    const initial = f.updater.snapshot();
+    const observed = f.updater.observe(initial.revision);
+    record.mockClear();
+    const sample = { receivedBytes: 4, totalBytes: 10, bytesPerSecond: 2, stalled: false };
+    onDownloadProgress(sample);
+    const state = await observed;
+    expect(state).toMatchObject({
+      capability: { downloadProgress: 1 },
+      revision: initial.revision! + 1,
+      statusRevision: initial.statusRevision,
+      progress: initial.progress,
+      downloadProgress: sample,
+    });
+    onDownloadProgress({ ...sample });
+    expect(f.updater.snapshot().revision).toBe(state.revision);
+    expect(record).not.toHaveBeenCalled();
+    finish.resolve();
+    expect((await result).phase).toBe("staged");
+    expect(record.mock.calls.map(([published]) => published.phase)).toEqual([
+      "verifying",
+      "staged",
+    ]);
+    expect(f.updater.snapshot()).not.toHaveProperty("downloadProgress");
+  });
+
   it.each([undefined, { pendingUpstream: [], pendingJones: [122, 123] }])(
     "shows only the offered candidate's migration plan: %j",
     async (migrationPlan) => {

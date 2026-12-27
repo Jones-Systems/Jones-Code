@@ -157,7 +157,7 @@ it.effect.each([
     );
     const server = Context.get(services, HttpServer.HttpServer);
     const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
-    const { ticket } = yield* issueMediaTicket(auth, scopes);
+    const { ticket, sessionId } = yield* issueMediaTicket(auth, scopes);
     const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
     const resource = `/api/preview-stream/ws?threadId=thread&tabId=tab&wsTicket=${ticket}${interactive ? "" : "&interactive=false"}`;
     const received = Promise.withResolvers<void>();
@@ -195,6 +195,7 @@ it.effect.each([
     expect(inputs).toEqual(canOperate ? [...mutations, null] : []);
     expect(attachments).toEqual([
       {
+        viewerSessionId: sessionId,
         threadId: "thread",
         tabId: "tab",
         maxWidth: 1280,
@@ -210,7 +211,10 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
   Effect.gen(function* () {
     const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
     const released: number[] = [];
-    const frame = (id: number): ServerBrowser.ServerBrowserViewerOutput => ({
+    let visible = true;
+    let generation = 0;
+    const frame = (id: number, captured = generation): ServerBrowser.ServerBrowserViewerOutput => ({
+      isCurrent: () => captured === generation,
       _tag: "frame",
       data: new Uint8Array([id]),
       ack: Effect.sync(() => {
@@ -239,6 +243,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
       attachViewer: () =>
         Effect.succeed({
           output,
+          mayView: () => visible,
           setPaused: () => Effect.void,
           setFrameCap: () => Effect.void,
           input: () => Effect.void,
@@ -320,7 +325,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
         }
       });
     yield* Queue.offerAll(output, [
-      ...[5, 6, 7, 8, 9, 10, 11, 12].map(frame),
+      ...[5, 6, 7, 8, 9, 10, 11, 12].map((id) => frame(id)),
       { _tag: "probe", x: 0, y: 0, editable: false },
     ]);
     yield* receivedCount(10);
@@ -330,6 +335,24 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     ackProbeAndFrame();
     yield* receivedCount(11);
     expect(received).toEqual([1, "probe", 4, 5, 6, 7, 8, 9, 10, "probe", 12]);
+    // A different session began signing in. The stream must acknowledge a hidden frame
+    // without writing it to the socket, even when it still has send credit.
+    visible = false;
+    yield* Queue.offerAll(output, [frame(13), { _tag: "probe", x: 0, y: 0, editable: false }]);
+    yield* receivedCount(12);
+    expect(received.at(-1)).toBe("probe");
+    expect(received).not.toContain(13);
+    yield* releasedCount(13);
+    expect(released).toContain(13);
+    // The same viewer may see the stream again after release, but not a queued private frame.
+    const stale = frame(14);
+    generation++;
+    visible = true;
+    yield* Queue.offerAll(output, [stale, { _tag: "probe", x: 0, y: 0, editable: false }]);
+    yield* receivedCount(13);
+    yield* releasedCount(14);
+    expect(received).not.toContain(14);
+    expect(released).toContain(14);
 
     const closed = new Promise<void>((resolve) =>
       socket.addEventListener("close", () => resolve(), { once: true }),
@@ -605,7 +628,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
     );
     const server = Context.get(services, HttpServer.HttpServer);
     const auth = Context.get(services, EnvironmentAuth.EnvironmentAuth);
-    const { ticket } = yield* issueMediaTicket(auth, [AuthOrchestrationReadScope]);
+    const { ticket, sessionId } = yield* issueMediaTicket(auth, [AuthOrchestrationReadScope]);
     const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
     const receivedFrames: number[] = [];
     const receivedControl: string[] = [];
@@ -642,6 +665,7 @@ it.effect("pauses, resumes and resizes frame streaming over the wire for read-on
     yield* Effect.promise(() => opened.promise);
     expect(attachments).toEqual([
       {
+        viewerSessionId: sessionId,
         threadId: "thread",
         tabId: "tab",
         maxWidth: 1280,

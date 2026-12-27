@@ -45,6 +45,7 @@ import * as Effect from "effect/Effect";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { useMessages } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { ProductionExactSourceUpdateAction } from "./ProductionExactSourceUpdateAction";
@@ -121,6 +122,7 @@ export function JonesUpdateControls({
   /** A compact control placed before Check and Download, such as automatic updates. */
   readonly extraAction?: ReactNode;
 }) {
+  const resolve = useMessages();
   const observed = useAtomValue(jonesUpdates.observation(environmentId));
   const journal = useJonesExecutionJournal();
   const pendingOperationIds = pendingJonesOperationIds(environmentId, journal);
@@ -203,6 +205,7 @@ export function JonesUpdateControls({
   const authority = useWebReviewAuthority(environmentId, allowed);
   const status = jonesTargetStatus(observation, {
     canOperate: allowed,
+    resolve,
     ...(observation.state?.operation?.correlation === undefined
       ? {}
       : { planId: observation.state.operation.correlation.planId }),

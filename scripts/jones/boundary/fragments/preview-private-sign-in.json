@@ -2,13 +2,24 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "preview-private-sign-in",
   "jonesOwnedPaths": [
+    "apps/server/src/jones/previewPrivacy/ViewerMetadata.ts",
     "apps/server/src/jones/previewPrivacy/PrivateSignIn.ts",
     "apps/server/src/jones/previewPrivacy/redactPrivateTabs.ts",
     "apps/web/src/jones/previewPrivacy/PrivateSignInBar.tsx",
     "apps/web/src/jones/previewPrivacy/privateSignInTyping.ts",
+    "apps/web/src/jones/previewPrivacy/showPrivateReleaseNotice.tsx",
     "apps/web/src/jones/previewPrivacy/usePrivateSignIn.ts"
   ],
   "hookPaths": [
+    "apps/mobile/src/features/browser/PreviewStreamWebView.tsx",
+    "apps/mobile/src/features/browser/LocalPreviewRouteScreen.test.tsx",
+    "apps/web/src/browserHistoryStore.test.ts",
+    "apps/web/src/browserHistoryStore.ts",
+    "apps/web/src/closedViewStore.test.ts",
+    "apps/web/src/components/RightPanelTabs.browser.test.tsx",
+    "apps/web/src/components/preview/usePreviewBridge.ts",
+    "apps/web/src/previewStateStore.test.ts",
+    "apps/web/src/previewStateStore.ts",
     "apps/server/src/mcp/toolkits/previewControls/handlers.ts",
     "apps/web/src/browser/ElectronBrowserHost.tsx",
     "apps/web/src/browser/ServerBrowserSurface.tsx",
@@ -21,6 +32,22 @@
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/web/src/browser/ServerBrowserSurface.tsx",
+      "to": "apps/web/src/jones/previewPrivacy/showPrivateReleaseNotice.tsx"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
+      "to": "packages/contracts/src/jones/privateSignIn.ts"
+    },
+    {
+      "from": "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+      "to": "apps/web/src/jones/previewPrivacy/PrivateSignInBar.tsx"
+    },
+    {
+      "from": "apps/server/src/preview/Manager.ts",
+      "to": "apps/server/src/jones/previewPrivacy/ViewerMetadata.ts"
+    },
     {
       "from": "apps/server/src/preview/ServerBrowser.test.ts",
       "to": "apps/server/src/jones/previewPrivacy/PrivateSignIn.ts"

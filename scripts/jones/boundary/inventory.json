@@ -437,6 +437,7 @@
     "apps/desktop/src/app/DesktopUserData.ts": "accepted-shared",
     "apps/desktop/src/app/DesktopUserDataOverride.test.ts": "jones-owned",
     "apps/desktop/src/app/DesktopUserDataOverride.ts": "jones-owned",
+    "apps/desktop/src/app/startupRecovery.html": "accepted-shared",
     "apps/desktop/src/backend/DesktopBackendConfiguration.test.ts": "jones-tests-in-upstream",
     "apps/desktop/src/backend/DesktopBackendConfiguration.ts": "hook",
     "apps/desktop/src/backend/DesktopBackendManager.test.ts": "jones-tests-in-upstream",
@@ -1833,6 +1834,7 @@
     "apps/web/src/bootstrap.workQueue.test.ts": "jones-owned",
     "apps/web/src/branding.ts": "accepted-shared",
     "apps/web/src/browser/HostedBrowserWebview.browser.test.tsx": "upstream-deleted",
+    "apps/web/src/bundledDev.test.ts": "accepted-shared",
     "apps/web/src/components/BranchToolbar.logic.test.ts": "jones-tests-in-upstream",
     "apps/web/src/components/BranchToolbar.logic.ts": "accepted-shared",
     "apps/web/src/components/BranchToolbar.panel.browser.test.tsx": "upstream-deleted",
@@ -2002,6 +2004,7 @@
     "apps/web/src/components/settings/AboutVersionTitle.tsx": "accepted-shared",
     "apps/web/src/components/settings/AcpRegistrySearchStep.browser.test.tsx": "accepted-shared",
     "apps/web/src/components/settings/AcpSessionManagementSection.browser.test.tsx": "accepted-shared",
+    "apps/web/src/components/settings/ConnectionsSettings.logic.ts": "accepted-shared",
     "apps/web/src/components/settings/ConnectionsSettings.tsx": "hook",
     "apps/web/src/components/settings/DeviceHostEditor.tsx": "accepted-shared",
     "apps/web/src/components/settings/EnvironmentRow.tsx": "accepted-shared",
@@ -2034,6 +2037,7 @@
     "apps/web/src/components/sidebar/SidebarThreadHeader.tsx": "accepted-shared",
     "apps/web/src/components/sidebar/SidebarThreadRow.browser.test.tsx": "jones-owned",
     "apps/web/src/components/sidebar/SidebarThreadRow.tsx": "accepted-shared",
+    "apps/web/src/components/sidebar/SidebarUpdateCapsule.tsx": "accepted-shared",
     "apps/web/src/components/sidebar/SidebarUpdatePill.test.tsx": "upstream-deleted",
     "apps/web/src/components/sidebar/SidebarUpdatePill.tsx": "hook",
     "apps/web/src/components/sidebar/UpdateEverythingDialog.tsx": "accepted-shared",
@@ -2951,6 +2955,10 @@
     "packages/shared/src/composerTrigger.ts": "hook",
     "packages/shared/src/git.test.ts": "jones-tests-in-upstream",
     "packages/shared/src/git.ts": "accepted-shared",
+    "packages/shared/src/htmlRender.ts": "accepted-shared",
+    "packages/shared/src/htmlRender/assets.generated.ts": "accepted-shared",
+    "packages/shared/src/htmlRender/selection.js": "accepted-shared",
+    "packages/shared/src/htmlRender/shortcuts.js": "accepted-shared",
     "packages/shared/src/httpObservability.test.ts": "upstream-deleted",
     "packages/shared/src/httpObservability.ts": "accepted-shared",
     "packages/shared/src/jones/buildTime.test.ts": "jones-owned",
@@ -2963,6 +2971,7 @@
     "packages/shared/src/jones/desktopNativeOwner.ts": "jones-owned",
     "packages/shared/src/jones/documentMarkdownAst.test.ts": "jones-owned",
     "packages/shared/src/jones/documentMarkdownAst.ts": "jones-owned",
+    "packages/shared/src/jones/downloadProgressText.ts": "jones-owned",
     "packages/shared/src/jones/jonesActions.test.ts": "jones-owned",
     "packages/shared/src/jones/jonesActions.ts": "jones-owned",
     "packages/shared/src/jones/packaging/pnpmProjectLockfile.ts": "jones-owned",
@@ -4720,6 +4729,14 @@
     "scripts/jones/boundary/fragments/experimental-typecheck.json"
   ],
   "allowedImports": [
+    {
+      "from": "apps/desktop/src/app/DesktopStartupRecovery.ts",
+      "to": "packages/shared/src/jones/downloadProgressText.ts"
+    },
+    {
+      "from": "apps/web/src/lib/bootError.ts",
+      "to": "packages/shared/src/jones/downloadProgressText.ts"
+    },
     {
       "from": "packages/contracts/src/orchestratorMcp.ts",
       "to": "packages/contracts/src/jones/destructiveGuardHold.ts"

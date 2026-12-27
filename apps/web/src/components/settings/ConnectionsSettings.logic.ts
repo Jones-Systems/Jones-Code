@@ -18,6 +18,7 @@ import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
 import type { ServerDirectEndpoint } from "@t3tools/contracts/server";
 import {
   getDesktopUpdateDownloadedVersion,
+  getJonesDesktopDownloadMessage,
   resolveDesktopUpdateButtonAction,
 } from "../desktopUpdate.logic";
 
@@ -65,9 +66,12 @@ export function resolveLocalVersionStatusLabel(
 ): string {
   if (!state) return resolve(msg("Up to date"));
   if (state.status === "downloading") {
-    return state.availableVersion
-      ? resolve(msg`Downloading update ${{ version: state.availableVersion }}`)
-      : resolve(msg("Downloading update"));
+    return (
+      getJonesDesktopDownloadMessage(state, resolve) ??
+      (state.availableVersion
+        ? resolve(msg`Downloading update ${{ version: state.availableVersion }}`)
+        : resolve(msg("Downloading update")))
+    );
   }
   const action = resolveDesktopUpdateButtonAction(state);
   if (
