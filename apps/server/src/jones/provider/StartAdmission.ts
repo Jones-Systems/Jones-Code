@@ -11,6 +11,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type {
   ProviderAdapterError,
+  ProviderAdapterEvent,
   ProviderAdapterSessionRuntime,
   ProviderAdapterTurnInput,
 } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -22,6 +23,8 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
+import { CurrentEffectClaim } from "../workspaceLifecycle/ActiveEffectClaim.ts";
 
 // Codex emits this locally when admission fails before thread/start enqueue.
 // oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
@@ -46,7 +49,7 @@ export const CurrentPromptStop = Context.Reference<
 
 // A running publication leaves its start claim live. The synchronous gate is scoped
 // to one start in one event sink, including any in-flight SDK reopen in that start.
-interface ClaudeStart {
+export interface ClaudeStart {
   readonly threadId: ThreadId;
   readonly runId: RunId;
   readonly attemptId: RunAttemptId;
@@ -154,6 +157,37 @@ export const makeClaudeStarts = () => {
     }),
   };
 };
+
+export const withClaudeStart =
+  (
+    starts: ReturnType<typeof makeClaudeStarts> | undefined,
+    run: OrchestrationV2Run,
+    attemptId: RunAttemptId,
+  ) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+    if (!starts?.during) return effect;
+    return Effect.flatMap(Effect.serviceOption(CurrentEffectClaim), (current) => {
+      const claim = Option.isSome(current) ? current.value.cancellation : undefined;
+      return starts.during(
+        { threadId: run.threadId, runId: run.id, attemptId, ...(claim && { claim }) },
+        effect,
+      );
+    });
+  };
+
+// This local fact belongs to the exact attempt even if its producer retires
+// before publication. Both guarded writes still require the current run.
+export function unofferedClaudePrompt(
+  terminal: Extract<ProviderAdapterEvent, { type: "turn.terminal" }>,
+) {
+  return terminal.status === "interrupted" &&
+    terminal.driver === "claudeAgent" &&
+    terminal.evidenceKind === "local_failure" &&
+    terminal.promptNeverOffered &&
+    terminal.promptDropped
+    ? { unofferedClaudeTurnId: terminal.providerTurnId }
+    : {};
+}
 
 const isStartError = Schema.is(ProviderAdapterTurnStartError);
 

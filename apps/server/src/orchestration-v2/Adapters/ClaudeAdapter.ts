@@ -1,10 +1,11 @@
 import { withLostConnection } from "../../jones/provider/silenceContinuation/policy.ts";
+import { CurrentClaudeStart, atClaudeEntry } from "../../jones/provider/StartAdmission.ts";
 import {
-  CurrentClaudeStart,
-  atClaudeEntry,
-  claudeStartCancelled,
-  CurrentPromptStop,
-} from "../../jones/provider/StartAdmission.ts";
+  beforeClaudeOffer,
+  type ClaudePromptOffer,
+  offerClaudePrompt,
+  settleClaudeRefusal,
+} from "../../jones/provider/claudePromptOffer.ts";
 import * as QueryExitObserver from "../../jones/provider/claudeQueryExitObserver.ts";
 import { STOP_CHILD_BUDGET_MS } from "../../jones/provider/stopBudgets.ts";
 import {
@@ -23,7 +24,6 @@ import {
   silenceNowMs,
   retireSilentClaudeQuery,
   waitForClaudeSilence,
-  offerWithinClaudeBudget,
 } from "../../jones/provider/claudeSilenceWatch.ts";
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
@@ -6590,6 +6590,7 @@ interface ActiveClaudeTurnContext {
   // (queued, init, hook progress) restart the silence budget instead of clearing it.
   awaitingPromptStart?: boolean | undefined;
   runningPublished?: true;
+  readonly promptOffer?: ClaudePromptOffer;
   promptOfferCommitted?: true;
   promptNeverOffered?: true;
   promptOfferAbandoned?: true;
@@ -12847,11 +12848,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
           }
           const liveQuery = yield* Ref.get(queryContext);
-          // Agents and background tasks outlive a failed turn while the process that ran it stays open.
+          // A refused input never stopped the live process that owns earlier
+          // tasks and wakeups. Its local interruption has the same lifetime as a failure.
           const processKeepsTasks =
-            input.status === "failed" &&
+            (input.status === "failed" || input.context.promptNeverOffered === true) &&
             liveQuery !== null &&
-            !liveQuery.stopping &&
+            !hasClaudeQueryEnded(liveQuery) &&
             liveQuery.lastTurn === input.context;
           // Agents do not outlive a stalled turn, whose process T3 is closing, or a replayed failure
           // from a process that has since exited.
@@ -13391,10 +13393,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           // A replacement query can reuse the native thread id; only this query's turn is ours.
           const context = closedQuery.lastTurn;
           if (context === null) return;
-          const interrupted =
-            nativeTerminationConfirmed &&
-            closedQuery.nativeSessionFailure === undefined &&
-            (retirementRequested || (yield* Ref.get(interruptedTurns)).has(context.providerTurnId));
+          const refusal = current === context ? yield* settleClaudeRefusal(context) : undefined;
+          const interrupted = refusal
+            ? refusal.status === "interrupted"
+            : nativeTerminationConfirmed &&
+              closedQuery.nativeSessionFailure === undefined &&
+              (retirementRequested ||
+                (yield* Ref.get(interruptedTurns)).has(context.providerTurnId));
           const streamFailure = cause === undefined ? undefined : Cause.squash(cause);
           // Finalization can yield to a replacement process; capture ownership and outcomes first.
           const subagents = yield* Ref.get(sessionSubagentsByTaskId);
@@ -13403,9 +13408,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             yield* finalizeActiveTurn({
               context,
               status: interrupted ? "interrupted" : "failed",
-              evidenceKind: interrupted ? "attributed_abort" : "local_failure",
+              evidenceKind:
+                refusal?.evidenceKind ?? (interrupted ? "attributed_abort" : "local_failure"),
               completedAt: yield* DateTime.now,
-              ...(claudeQueryLeftNoSession(closedQuery) || context.promptOfferAbandoned
+              ...(refusal || claudeQueryLeftNoSession(closedQuery) || context.promptOfferAbandoned
                 ? { promptDropped: true as const }
                 : {}),
               // Jones: session retirement awaits this reader; an exited CLI flushes nothing more.
@@ -19141,7 +19147,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               turnInput.modelSelection,
               querySession.launchArgSettings,
             );
+            const start = yield* CurrentClaudeStart;
+            const promptOffer: ClaudePromptOffer = { start, entered: false, stopped: false };
             const context: ActiveClaudeTurnContext = {
+              ...(userMessage !== null && { promptOffer }),
               nativeSessionProof,
               input:
                 querySession.nativeThreadId === nativeThreadId
@@ -19237,10 +19246,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ) {
               yield* Deferred.succeed(context.canPrepareCompaction, false);
             }
+            // The reader settles this exact turn even if it has already cleared
+            // activeTurn. Failing the start would cancel its ingestion fiber.
+            const readerSettles = () =>
+              beforeClaudeOffer(context) &&
+              querySession.lastTurn === context &&
+              querySession.streamEnded &&
+              querySession.nativeSessionFailure === undefined;
             const detachUnsentTurn = () =>
               Ref.update(activeTurn, (current) => {
                 if (
                   current !== context ||
+                  readerSettles() ||
                   context.nativeWakeStarted ||
                   context.promptOfferCommitted
                 )
@@ -19363,7 +19380,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               yield* announceAutoFallback(context, querySession);
             });
             // A failed start can restore lastTurn in memory, but cannot retract a persisted turn.
-            const start = yield* CurrentClaudeStart;
             const publishRunning = Effect.gen(function* () {
               if (start) start.turnId = context.providerTurnId;
               yield* emitProviderEvent({
@@ -19390,38 +19406,25 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             };
             const checkAutoOffer = Effect.gen(function* () {
               if (!autoGuard) return;
-              // Admission and the attached turn's events can outlive the allowance check.
-              // Keep all asynchronous admission work ahead of this final read.
               const refusal = yield* claudeAutoOfferRefusal(autoGuard).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
-                Effect.onError(detachUnsentTurn),
               );
-              if (refusal) {
-                yield* detachUnsentTurn();
-                return yield* queryRunnerError(refusal, "verifyAutoAllowance");
-              }
+              if (refusal) return yield* queryRunnerError(refusal, "verifyAutoAllowance");
             });
             const attached = () =>
               Ref.getUnsafe(activeTurn) === context &&
               Ref.getUnsafe(queryContext) === querySession &&
               !hasClaudeQueryEnded(querySession);
-            const stillAttached = Effect.gen(function* () {
-              if (!attached()) {
-                if (context.runningPublished && querySession.lastTurn === context) {
-                  // A published turn must settle. Do not use the transient
-                  // pre-publication refusal that can start the attempt again.
-                  yield* detachUnsentTurn();
-                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: CLAUDE_PROVIDER,
-                    detail: "Claude exited after turn publication and before prompt offer.",
-                  });
-                }
-                return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: CLAUDE_PROVIDER,
-                  detail: CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
-                });
-              }
-            });
+            // Exit and publication are ordered by the SDK lock. The reader
+            // can still hold it after queuing its terminal, so check on both sides.
+            const unlessReaderSettles = <E>(effect: Effect.Effect<void, E>) =>
+              Effect.suspend(() => {
+                if (readerSettles()) return Effect.void;
+                if (nativeSessionProof !== undefined || turnInput.resume) return effect;
+                return sdkMessageLock.withPermits(1)(
+                  Effect.suspend(() => (readerSettles() ? Effect.void : effect)),
+                );
+              });
             // True when the offer never returned within the pre-start budget and was abandoned.
             const offerUserMessage = Effect.gen(function* () {
               if (userMessage === null) return false;
@@ -19430,8 +19433,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               );
               if (autoGuard) {
                 yield* revalidateAttached;
-                yield* checkAutoOffer;
-                yield* stillAttached;
+                yield* checkAutoOffer.pipe(Effect.onError(detachUnsentTurn));
+                if (readerSettles()) return false;
+                if (!attached()) {
+                  yield* detachUnsentTurn();
+                  return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: CLAUDE_PROVIDER,
+                    detail: CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
+                  });
+                }
               }
               // Read when offered: an adopted native session can replace the opened id.
               yield* startUserTurnForWakeReports(context.nativeThreadId);
@@ -19442,78 +19452,51 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   querySession.hasSkillHooks = true;
                 }
               }
-              yield* publishRunning;
+              yield* unlessReaderSettles(publishRunning);
+              if (!context.runningPublished) return false;
               const offerStartedAtMs = yield* silenceNowMs;
-              // Stop after publication can queue an interrupt while the start claim
-              // remains live. Settle the published turn without sending its input.
-              yield* revalidateAttached;
-              const promptStopped = yield* CurrentPromptStop;
-              const stopBeforeOffer = Effect.gen(function* () {
-                if (
-                  (yield* Ref.get(activeTurn)) === context &&
-                  !querySession.stopping &&
-                  !context.promptOfferCommitted &&
-                  !context.nativeWakeStarted
-                ) {
-                  context.promptNeverOffered = true;
-                  yield* finalizeActiveTurn({
-                    context,
-                    status: "interrupted",
-                    completedAt: yield* DateTime.now,
-                    promptDropped: true,
-                  });
-                }
+              const result = yield* Effect.result(
+                offerClaudePrompt({
+                  context,
+                  offer: promptOffer,
+                  revalidate: turnInput.revalidateStartAdmission ?? Effect.void,
+                  checkAuto: checkAutoOffer,
+                  attached,
+                  cancelled: () => queryRunnerError("cancelled", "offer"),
+                  send: (canQueue) => {
+                    if (!turnInput.resume) context.awaitingPromptStart = true;
+                    return querySession.query.offer(userMessage, commitOffer, canQueue);
+                  },
+                  commit: commitOffer,
+                }),
+              );
+              if (result._tag === "Failure" || result.success === "stopped") {
+                yield* unlessReaderSettles(
+                  Effect.gen(function* () {
+                    const refusal =
+                      attached() && (start || result._tag === "Success")
+                        ? yield* settleClaudeRefusal(context)
+                        : undefined;
+                    if (refusal) {
+                      yield* finalizeActiveTurn({
+                        context,
+                        ...refusal,
+                        completedAt: yield* DateTime.now,
+                        ...(result._tag === "Failure" &&
+                          refusal.status === "failed" && {
+                            failure: makeProviderFailure({ cause: result.failure }),
+                          }),
+                      });
+                      return;
+                    }
+                    if (result._tag === "Success") return;
+                    if (beforeClaudeOffer(context)) yield* detachUnsentTurn();
+                    return yield* result.failure;
+                  }),
+                );
                 return false;
-              });
-              if (
-                promptStopped &&
-                (yield* promptStopped(context.providerTurnId).pipe(
-                  Effect.onError(detachUnsentTurn),
-                ))
-              )
-                return yield* stopBeforeOffer;
-              yield* checkAutoOffer;
-              yield* stillAttached;
-              if (!turnInput.resume) context.awaitingPromptStart = true;
-              // The offer is inside the budget too: a write to a wedged CLI never returns.
-              let refusedAtQueue = false;
-              const offer = atClaudeEntry(
-                start,
-                revalidateAttached.pipe(
-                  Effect.andThen(checkAutoOffer),
-                  Effect.andThen(stillAttached),
-                ),
-                (allowed) => {
-                  const canQueue = () => {
-                    if (context.promptOfferCommitted) return false;
-                    refusedAtQueue = !allowed() || !attached();
-                    return !refusedAtQueue;
-                  };
-                  return Effect.suspend(() =>
-                    canQueue()
-                      ? querySession.query.offer(userMessage, commitOffer, canQueue)
-                      : Effect.fail(queryRunnerError("cancelled", "offer")),
-                  );
-                },
-              );
-              const hung = yield* Effect.uninterruptibleMask((restore) =>
-                restore(offerWithinClaudeBudget(offer)).pipe(
-                  Effect.tap((abandoned) => (abandoned ? Effect.void : Effect.sync(commitOffer))),
-                  Effect.catchIf(
-                    () =>
-                      refusedAtQueue &&
-                      !context.promptOfferCommitted &&
-                      (claudeStartCancelled(start) || !attached()),
-                    () =>
-                      claudeStartCancelled(start)
-                        ? Effect.succeed(false)
-                        : stillAttached.pipe(Effect.as(false)),
-                  ),
-                ),
-              );
-              if (refusedAtQueue && claudeStartCancelled(start) && !context.promptOfferCommitted)
-                return yield* stopBeforeOffer;
-              if (hung) {
+              }
+              if (result.success === "hung") {
                 if (!context.promptOfferCommitted) context.promptOfferAbandoned = true;
                 return true;
               }
@@ -19530,6 +19513,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const offer = attachTurn.pipe(
                 Effect.andThen(revalidateAttached),
                 Effect.andThen(offerUserMessage),
+                Effect.catchIf(readerSettles, () => Effect.succeed(false)),
               );
               const hungOffer = yield* nativeSessionProof === undefined
                 ? offer

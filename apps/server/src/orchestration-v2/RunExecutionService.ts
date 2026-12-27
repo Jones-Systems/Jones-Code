@@ -1,4 +1,4 @@
-import { refusedClaudePrompt } from "../jones/provider/StartAdmission.ts";
+import { refusedClaudePrompt, unofferedClaudePrompt } from "../jones/provider/StartAdmission.ts";
 import { makeSilenceAdmission } from "../jones/provider/silenceContinuation/admission.ts";
 import {
   isRecoverableTerminal,
@@ -1374,15 +1374,11 @@ export const layer: Layer.Layer<
           ],
         } satisfies Parameters<typeof eventSink.writeWithEffects>[0];
         if (input.writeIfRunCurrent !== undefined) {
+          const unoffered =
+            providerSettlement === null ? unofferedClaudePrompt(input.terminal) : {};
           const finalWrite = {
             ...keepCursorBackgroundRoster,
-            ...(input.terminal.status === "interrupted" &&
-            input.terminal.driver === "claudeAgent" &&
-            input.terminal.promptNeverOffered &&
-            input.terminal.promptDropped &&
-            providerSettlement === null
-              ? { unofferedClaudeTurnId: input.terminal.providerTurnId }
-              : {}),
+            ...unoffered,
             threadId: input.run.threadId,
             runId: input.run.id,
             activeAttemptId: input.writeIfRunCurrent.activeAttemptId,
@@ -1435,6 +1431,7 @@ export const layer: Layer.Layer<
             if (runtimeEvidence === undefined) return false;
             const lostEvidenceWrite = {
               ...keepCursorBackgroundRoster,
+              ...unoffered,
               runtimeEvidence,
               settleRunOnLostRuntimeEvidence: true as const,
               ...(finalWrite.unlessInterruptRequested === undefined

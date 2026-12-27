@@ -5510,22 +5510,11 @@ export const layer: Layer.Layer<
       );
       const withNativeStartContext = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         effect.pipe(
-          (start) => {
-            const starts = eventSink.claudeStarts;
-            if (session.driver !== "claudeAgent" || !starts?.during) return start;
-            return Effect.flatMap(Effect.serviceOption(CurrentEffectClaim), (current) => {
-              const claim = Option.isSome(current) ? current.value.cancellation : undefined;
-              return starts.during(
-                {
-                  threadId: run.threadId,
-                  runId: run.id,
-                  attemptId: attempt.id,
-                  ...(claim && { claim }),
-                },
-                start,
-              );
-            });
-          },
+          StartAdmission.withClaudeStart(
+            session.driver === "claudeAgent" ? eventSink.claudeStarts : undefined,
+            run,
+            attempt.id,
+          ),
           Effect.provideService(RequiredNativeSession, requiredNativeSession),
           Effect.provideService(StartAdmission.CurrentPromptStop, (id) =>
             runControls.promptStopped(id).pipe(Effect.mapError(admissionError)),

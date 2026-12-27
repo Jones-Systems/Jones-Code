@@ -24,6 +24,7 @@ import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 import type { PendingOrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
+import { processLossCancellation } from "../orchestration/SteerRecovery.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import * as Schema from "effect/Schema";
 
@@ -351,12 +352,34 @@ export const makeTaskStopStore = (sql: SqlClient.SqlClient) => {
     confirmed: Effect.fnUntraced(function* (threadId: ThreadId, commandId: CommandId) {
       if (!(yield* available) || !(yield* evidenceAvailable)) return false;
       const localProof = (yield* unofferedAvailable) ? unoffered : sql`0`;
+      // Process loss cancels a pending interrupt without decrementing the Stop's
+      // counter. Only the sole remaining obligation can be this exact root
+      // interrupt. A shell, another effect or an unconfirmed target still blocks.
+      const recoveredInterrupt = sql`owned.unsettled_effects = 1 AND EXISTS (
+        SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+        JOIN json_each(owned.attempt_ids_json) AS captured
+        JOIN orchestration_v2_projection_run_attempts AS attempt
+          ON attempt.thread_id = owned.thread_id AND attempt.attempt_id = captured.value
+        JOIN orchestration_v2_projection_provider_turns AS turn
+          ON turn.thread_id = attempt.thread_id AND turn.run_attempt_id = attempt.attempt_id
+          AND turn.provider_thread_id = attempt.provider_thread_id
+        WHERE effect.command_id = owned.command_id AND effect.thread_id = owned.thread_id
+          AND effect.effect_type = 'provider-turn.interrupt-owned'
+          AND effect.status = 'cancelled' AND effect.last_error = ${processLossCancellation}
+          AND json_type(effect.payload_json, '$.backgroundTaskId') IS NULL
+          AND json_extract(effect.payload_json, '$.runId') = attempt.run_id
+          AND json_extract(effect.payload_json, '$.attemptId') = attempt.attempt_id
+          AND json_extract(effect.payload_json, '$.providerThreadId') = turn.provider_thread_id
+          AND json_extract(effect.payload_json, '$.providerTurnId') = turn.provider_turn_id
+          AND (${localProof})
+      )`;
       const rows = yield* sql`SELECT 1 FROM jones_task_owned_stops AS root
         WHERE root.command_id = ${commandId} AND root.thread_id = ${threadId}
           AND root.root_command_id = root.command_id
           AND NOT EXISTS (
             SELECT 1 FROM jones_task_owned_stops AS owned
             WHERE owned.root_command_id = root.command_id AND owned.unsettled_effects > 0
+              AND NOT (${recoveredInterrupt})
           )
           AND NOT EXISTS (
             SELECT 1

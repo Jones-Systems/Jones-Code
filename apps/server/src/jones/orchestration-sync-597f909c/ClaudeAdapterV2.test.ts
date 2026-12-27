@@ -1800,23 +1800,61 @@ describe("ClaudeAdapter background wake turns", () => {
       "after publication",
       "late refusal",
       "owned Stop",
+      "owned Stop with background task",
+      "stream exit before publication",
       "stream exit",
+      "stream exit after root settlement",
+      "stream exit during refusal",
+      "owned Stop then stream exit",
+      "process loss before proof",
+      "process loss after proof",
     ] as const)(
       "worker cancellation or refusal during %s leaves the Claude prompt unsent",
       (phase) =>
         Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
+          const earlyExit = phase === "stream exit before publication";
+          const settledExit =
+            phase === "stream exit after root settlement" ||
+            phase === "stream exit during refusal" ||
+            phase === "owned Stop then stream exit";
+          const recovery =
+            phase === "process loss before proof" || phase === "process loss after proof";
+          const keepTask = phase === "owned Stop with background task";
+          const owned =
+            keepTask ||
+            phase === "owned Stop" ||
+            phase === "owned Stop then stream exit" ||
+            recovery;
           const published =
             phase === "after publication" ||
             phase === "late refusal" ||
-            phase === "owned Stop" ||
+            owned ||
+            settledExit ||
             phase === "stream exit";
           const ended = yield* Deferred.make<void>();
           const exit = yield* Deferred.make<void>();
+          const ingest = yield* Deferred.make<void>();
+          const pendingTerminal = yield* Deferred.make<void>();
           let revoked = false;
           const gate =
-            !published && phase !== "before publication" ? yield* launchBarrier(phase) : undefined;
-          const h = yield* makeWakeHarnessWithOptions({ ...gate, freshQueueOnReopen: true });
+            !published && !earlyExit && phase !== "before publication"
+              ? yield* launchBarrier(phase)
+              : undefined;
+          let closes = 0;
+          const stoppedTasks: string[] = [];
+          const h = yield* makeWakeHarnessWithOptions({
+            ...gate,
+            freshQueueOnReopen: true,
+            close: (queue) =>
+              Effect.sync(() => {
+                closes++;
+              }).pipe(Effect.andThen(Queue.shutdown(queue))),
+            stopTask: (id) =>
+              Effect.sync(() => {
+                stoppedTasks.push(id);
+              }),
+          });
           const blocked = yield* Deferred.make<void>();
           const resumed = yield* Deferred.make<void>();
           const release = Deferred.succeed(resumed, undefined);
@@ -1827,6 +1865,7 @@ describe("ClaudeAdapter background wake turns", () => {
           // Hold it until ingestion and the Stop command have committed independently.
           const clock = yield* Clock.Clock;
           let offering = false;
+          let warmup = keepTask;
           let interrupted = false;
           const registry = ProviderAdapterRegistry.layerSingle({
             ...h.adapter,
@@ -1834,6 +1873,15 @@ describe("ClaudeAdapter background wake turns", () => {
               h.adapter.openSession(input).pipe(
                 Effect.map((session) => ({
                   ...session,
+                  events: session.events.pipe(
+                    Stream.tap((event) =>
+                      event.type === "turn.terminal" && phase === "process loss before proof"
+                        ? Deferred.succeed(pendingTerminal, undefined).pipe(
+                            Effect.andThen(Deferred.await(ingest)),
+                          )
+                        : Effect.void,
+                    ),
+                  ),
                   startTurn: (turn) =>
                     session
                       .startTurn({
@@ -1845,10 +1893,10 @@ describe("ClaudeAdapter background wake turns", () => {
                         ),
                         onPromptOffer: (turn.onPromptOffer ?? Effect.void).pipe(
                           Effect.andThen(
-                            phase === "before publication"
+                            phase === "before publication" || earlyExit
                               ? barrier
                               : Effect.sync(() => {
-                                  offering = true;
+                                  offering = !warmup;
                                 }),
                           ),
                         ),
@@ -1856,11 +1904,15 @@ describe("ClaudeAdapter background wake turns", () => {
                       .pipe(
                         Effect.provideService(Clock.Clock, {
                           ...clock,
-                          monotonicTimeNanos: Effect.suspend(() =>
-                            offering
-                              ? barrier.pipe(Effect.andThen(clock.monotonicTimeNanos))
-                              : clock.monotonicTimeNanos,
-                          ),
+                          sleep: (duration) => clock.sleep(duration),
+                          currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+                          currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+                          monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+                          monotonicTimeNanos: Effect.suspend(() => {
+                            if (!offering) return clock.monotonicTimeNanos;
+                            offering = false;
+                            return barrier.pipe(Effect.andThen(clock.monotonicTimeNanos));
+                          }),
                         }),
                         Effect.ensuring(Deferred.succeed(exit, undefined)),
                         Effect.onInterrupt(() =>
@@ -1892,6 +1944,45 @@ describe("ClaudeAdapter background wake turns", () => {
               creationSource: "web",
             });
             yield* worker.drain();
+            const tasks = orchestrator
+              .getThreadProjection(threadId)
+              .pipe(
+                Effect.map((view) =>
+                  view.providerThreads.flatMap(
+                    (provider) => provider.pendingBackgroundTasks?.map((task) => task.taskId) ?? [],
+                  ),
+                ),
+              );
+            if (keepTask) {
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make("first"),
+                threadId,
+                messageId: MessageId.make("first"),
+                text: "first",
+                attachments: [],
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "user",
+                creationSource: "web",
+              });
+              yield* worker.drain();
+              assert.lengthOf(h.offeredMessages, 1);
+              const completed = yield* orchestrator.acquireDomainEvents;
+              yield* h.offerAndWait(wakeTurnInit);
+              yield* h.offerAndWait(wakeTaskStarted);
+              yield* h.offerAndWait(turnOneResult);
+              yield* completed.pipe(
+                Stream.filter(
+                  (event) => event.type === "run.updated" && event.payload.status === "completed",
+                ),
+                Stream.take(1),
+                Stream.runDrain,
+              );
+              yield* worker.drain();
+              assert.deepEqual(yield* tasks, [WAKE_TASK_ID]);
+              warmup = false;
+            }
+            const before = h.offeredMessages.length;
             const commandId = CommandId.make("start-claude");
             const committed = yield* orchestrator.acquireDomainEvents;
             yield* orchestrator.dispatch({
@@ -1905,7 +1996,11 @@ describe("ClaudeAdapter background wake turns", () => {
               createdBy: "user",
               creationSource: "web",
             });
-            const start = yield* worker.drain().pipe(Effect.forkChild);
+            const start = yield* (
+              keepTask || recovery
+                ? worker.runOnce({ lane: "turns" }).pipe(Effect.asVoid)
+                : worker.drain().pipe(Effect.asVoid)
+            ).pipe(Effect.forkChild);
             yield* gate?.wait ?? Deferred.await(blocked);
             if (published) {
               yield* committed.pipe(
@@ -1917,11 +2012,17 @@ describe("ClaudeAdapter background wake turns", () => {
                 Stream.runDrain,
               );
             }
-            assert.isEmpty(h.offeredMessages);
+            assert.lengthOf(h.offeredMessages, before);
             const terminal = yield* orchestrator.acquireDomainEvents;
             const stopId = CommandId.make("stop-claude");
             if (phase === "late refusal") revoked = true;
-            else if (phase === "stream exit") {
+            else if (
+              phase === "stream exit during refusal" ||
+              earlyExit ||
+              phase === "stream exit" ||
+              phase === "stream exit after root settlement"
+            ) {
+              if (phase === "stream exit during refusal") revoked = true;
               yield* Queue.shutdown(h.sdkMessages);
               yield* Deferred.await(ended);
             } else {
@@ -1930,30 +2031,45 @@ describe("ClaudeAdapter background wake turns", () => {
                 commandId: stopId,
                 threadId,
               });
-              yield* phase === "owned Stop"
+              yield* owned
                 ? stop.pipe(
                     Effect.provideService(ScopedTaskStop, {
                       kind: "linked",
-                      originalRunId: (yield* orchestrator.getThreadProjection(threadId)).runs[0]!
-                        .id,
+                      originalRunId: (yield* orchestrator.getThreadProjection(threadId)).runs.at(
+                        -1,
+                      )!.id,
                       verify: () => Effect.succeed(true),
                     }),
                   )
                 : stop;
+              if (settledExit) {
+                yield* Queue.shutdown(h.sdkMessages);
+                yield* Deferred.await(ended);
+              }
             }
             const claim = (yield* outbox.listByCommandId(commandId)).find(
               (row) => row.request.type === "provider-turn.start",
             );
-            assert.equal(claim?.status, published ? "running" : "cancelled");
+            assert.equal(claim?.status, published || earlyExit ? "running" : "cancelled");
             if (gate) yield* gate.release;
-            if (published) yield* release;
+            if (published || earlyExit) yield* release;
             yield* Fiber.join(start);
             yield* Deferred.succeed(exit, undefined);
-            assert.isEmpty(
+            assert.lengthOf(
               h.offeredMessages,
+              before,
               "worker allowed an offer after a committed Stop or refusal",
             );
-            if (published) {
+            if (phase === "process loss before proof") {
+              // Exercise the real recovery transaction before the interrupted
+              // turn can commit proof. The cancelled effect alone proves nothing.
+              yield* Deferred.await(pendingTerminal);
+              yield* outbox.reconcileAfterProcessLoss;
+              assert.isEmpty(yield* sql`SELECT * FROM jones_task_stop_unoffered_prompts`);
+              assert.isFalse(yield* makeTaskStopStore(sql).confirmed(threadId, stopId));
+              yield* Deferred.succeed(ingest, undefined);
+            }
+            if (published || earlyExit) {
               yield* terminal.pipe(
                 Stream.filter(
                   (event) => event.type === "run.updated" && event.payload.status !== "running",
@@ -1963,23 +2079,56 @@ describe("ClaudeAdapter background wake turns", () => {
               );
             }
             const projection = yield* orchestrator.getThreadProjection(threadId);
-            const status = revoked || phase === "stream exit" ? "failed" : "interrupted";
+            const status =
+              earlyExit ||
+              revoked ||
+              phase === "stream exit" ||
+              phase === "stream exit after root settlement"
+                ? "failed"
+                : "interrupted";
             assert.deepEqual(
-              projection.runs.map((run) => run.status),
+              projection.runs.slice(before).map((run) => run.status),
               [status],
             );
             assert.deepEqual(
-              projection.providerTurns.map((turn) => [turn.status, turn.promptDropped]),
-              published ? [[status, true]] : [],
+              projection.providerTurns
+                .slice(before)
+                .map((turn) => [turn.status, turn.promptDropped]),
+              published || earlyExit ? [[status, true]] : [],
             );
-            if (phase === "owned Stop") {
+            if (!owned) assert.isEmpty(yield* sql`SELECT * FROM jones_task_stop_unoffered_prompts`);
+            if (owned) {
+              if (phase === "process loss after proof") {
+                assert.lengthOf(yield* sql`SELECT * FROM jones_task_stop_unoffered_prompts`, 1);
+                assert.deepEqual(
+                  (yield* outbox.listByCommandId(stopId)).map((row) => row.status),
+                  ["pending"],
+                );
+                assert.isFalse(yield* makeTaskStopStore(sql).confirmed(threadId, stopId));
+                yield* outbox.reconcileAfterProcessLoss;
+              }
               yield* worker.drain();
               const proof = makeTaskStopStore(sql);
-              const turn = projection.providerTurns[0]!;
-              const attempt = projection.attempts[0]!;
+              const turn = projection.providerTurns.at(-1)!;
+              const attempt = projection.attempts.at(-1)!;
               assert.isNull(attempt.providerSettlement);
               assert.isTrue(yield* proof.wasNeverOffered(threadId, turn, attempt));
+              if (keepTask) {
+                assert.equal(closes, 0);
+                assert.isEmpty(stoppedTasks);
+                assert.deepEqual(yield* tasks, [WAKE_TASK_ID]);
+              }
               assert.isTrue(yield* proof.confirmed(threadId, stopId));
+              if (phase === "process loss after proof") {
+                // The cancelled root interrupt can discharge only its own obligation.
+                yield* sql`UPDATE jones_task_owned_stops SET unsettled_effects = 2 WHERE command_id = ${stopId}`;
+                assert.isFalse(yield* proof.confirmed(threadId, stopId));
+                yield* sql`UPDATE jones_task_owned_stops SET unsettled_effects = 1 WHERE command_id = ${stopId}`;
+                yield* sql`UPDATE jones_task_stop_unoffered_prompts SET provider_turn_id = 'other-turn'`;
+                assert.isFalse(yield* proof.confirmed(threadId, stopId));
+                yield* sql`UPDATE jones_task_stop_unoffered_prompts SET provider_turn_id = ${turn.id}`;
+                assert.isTrue(yield* proof.confirmed(threadId, stopId));
+              }
               yield* sql`UPDATE jones_task_stop_unoffered_prompts SET attempt_id = 'other-attempt'`;
               assert.isFalse(yield* proof.wasNeverOffered(threadId, turn, attempt));
               assert.isFalse(yield* proof.confirmed(threadId, stopId));
@@ -1987,13 +2136,13 @@ describe("ClaudeAdapter background wake turns", () => {
                 (yield* outbox.listByCommandId(stopId))
                   .filter((row) => row.request.type === "provider-turn.interrupt-owned")
                   .map((row) => row.status),
-                ["succeeded"],
+                [recovery ? "cancelled" : "succeeded"],
               );
             }
             gate?.verify();
-            assert.equal(interrupted, !published);
+            assert.equal(interrupted, !published && !earlyExit);
             yield* release;
-            if (published) {
+            if (!gate && !recovery) {
               revoked = false;
               yield* orchestrator.dispatch({
                 type: "message.dispatch",
@@ -2007,8 +2156,13 @@ describe("ClaudeAdapter background wake turns", () => {
                 creationSource: "web",
               });
               yield* worker.drain();
-              assert.lengthOf(h.offeredMessages, 1);
-              assert.include(JSON.stringify(h.offeredMessages[0]?.message), "allowed");
+              assert.lengthOf(h.offeredMessages, before + 1);
+              assert.include(JSON.stringify(h.offeredMessages[before]?.message), "allowed");
+              if (phase.includes("stream exit")) assert.lengthOf(h.openedInputs, 2);
+              if (keepTask) {
+                assert.lengthOf(h.openedInputs, 1);
+                assert.deepEqual(yield* tasks, [WAKE_TASK_ID]);
+              }
               const completed = yield* orchestrator.acquireDomainEvents;
               yield* h.offerAndWait(makeResultFrame({ uuid: "allowed", result: "done" }));
               yield* completed.pipe(
@@ -2022,11 +2176,14 @@ describe("ClaudeAdapter background wake turns", () => {
           }).pipe(
             Effect.provideService(QueryExitObserver.ClaudeQueryExitObserver, {
               observe: ({ phase: observation }) =>
-                phase === "stream exit" && observation === "source_exited"
+                (earlyExit || settledExit) && observation === "after_root_settlement"
                   ? Deferred.succeed(ended, undefined).pipe(Effect.andThen(Deferred.await(exit)))
-                  : Effect.void,
+                  : phase === "stream exit" && observation === "source_exited"
+                    ? Deferred.succeed(ended, undefined).pipe(Effect.andThen(Deferred.await(exit)))
+                    : Effect.void,
             }),
             Effect.ensuring(gate?.release ?? release),
+            Effect.ensuring(Deferred.succeed(ingest, undefined)),
             Effect.ensuring(Deferred.succeed(exit, undefined)),
             Effect.provide(
               Replay.layerWithRegistryAndServices({ name: "stop-claude" }, registry, {
@@ -2035,7 +2192,11 @@ describe("ClaudeAdapter background wake turns", () => {
               }),
             ),
           );
-        }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+        }).pipe(Effect.provide(SqlitePersistence.layerMemory), (effect) =>
+          phase.includes("stream exit")
+            ? Effect.provideService(effect, Clock.Clock, Clock.Clock.defaultValue())
+            : effect,
+        ),
     );
     it.effect.each(["match", "mismatch", "output before init"] as const)(
       "new Resume preserves exact SDK proof: %s",
@@ -2861,7 +3022,13 @@ describe("ClaudeAdapter background wake turns", () => {
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 
-    it.effect.each(["late Auto refusal", "Stop during final Auto access"] as const)(
+    const autoScenarios = [
+      "late Auto refusal",
+      "Stop during final Auto access",
+      "owned Stop with access revoked",
+      "final access revoked",
+    ] as const;
+    it.effect.each(autoScenarios)(
       "keeps a warm Claude query usable after %s through orchestration",
       (scenario) =>
         Effect.gen(function* () {
@@ -2878,6 +3045,7 @@ describe("ClaudeAdapter background wake turns", () => {
           let published = false;
           let finalReads = 0;
           const clock = yield* Clock.Clock;
+          const owned = scenario === "owned Stop with access revoked";
           const h = yield* makeWakeHarnessWithOptions({
             freshQueueOnReopen: true,
             environment,
@@ -2886,6 +3054,11 @@ describe("ClaudeAdapter background wake turns", () => {
               if (pauseOffer && (scenario === "late Auto refusal" || ++finalReads === 2)) {
                 yield* Deferred.succeed(checkingOffer, undefined);
                 yield* Deferred.await(resume);
+                if (
+                  scenario === "owned Stop with access revoked" ||
+                  scenario === "final access revoked"
+                )
+                  return false;
               }
               return true;
             }),
@@ -3005,7 +3178,7 @@ describe("ClaudeAdapter background wake turns", () => {
             const running = yield* orchestrator.acquireDomainEvents;
             const starting = yield* dispatch("refused").pipe(Effect.forkChild);
             yield* Deferred.await(checkingOffer);
-            if (scenario === "Stop during final Auto access") {
+            if (scenario !== "late Auto refusal") {
               yield* running.pipe(
                 Stream.filter(
                   (event) =>
@@ -3015,24 +3188,49 @@ describe("ClaudeAdapter background wake turns", () => {
                 Stream.runDrain,
               );
               const terminal = yield* orchestrator.acquireDomainEvents;
-              yield* orchestrator.dispatch({
+              const stop = orchestrator.dispatch({
                 type: "thread.stop",
                 commandId: CommandId.make("auto-stop"),
                 threadId,
               });
+              if (owned)
+                yield* stop.pipe(
+                  Effect.provideService(ScopedTaskStop, {
+                    kind: "linked",
+                    originalRunId: (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1)!
+                      .id,
+                    verify: () => Effect.succeed(true),
+                  }),
+                );
+              else if (scenario !== "final access revoked") yield* stop;
               yield* Deferred.succeed(resume, undefined);
               yield* Fiber.join(starting);
               assert.lengthOf(h.offeredMessages, 1);
               yield* terminal.pipe(
                 Stream.filter(
-                  (event) => event.type === "run.updated" && event.payload.status === "interrupted",
+                  (event) => event.type === "run.updated" && event.payload.status !== "running",
                 ),
                 Stream.take(1),
                 Stream.runDrain,
               );
               const stopped = yield* orchestrator.getThreadProjection(threadId);
-              assert.equal(stopped.providerTurns.at(-1)?.status, "interrupted");
+              assert.equal(
+                stopped.providerTurns.at(-1)?.status,
+                scenario === "final access revoked" ? "failed" : "interrupted",
+              );
               assert.isTrue(stopped.providerTurns.at(-1)?.promptDropped);
+              yield* worker.drain();
+              if (owned) {
+                const proof = makeTaskStopStore(sql);
+                assert.isTrue(
+                  yield* proof.wasNeverOffered(
+                    threadId,
+                    stopped.providerTurns.at(-1)!,
+                    stopped.attempts.at(-1)!,
+                  ),
+                );
+                assert.isTrue(yield* proof.confirmed(threadId, CommandId.make("auto-stop")));
+              } else assert.isEmpty(yield* sql`SELECT * FROM jones_task_stop_unoffered_prompts`);
               yield* complete("next", 2);
               return;
             }
