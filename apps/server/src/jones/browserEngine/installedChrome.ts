@@ -71,19 +71,18 @@ export const findManagedChrome = async (
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 export function watchdogScript(executable: string, serverPid: number, profilesDir = "") {
-  const source = NodeURL.fileURLToPath(import.meta.url);
-  const bootstrap = NodePath.resolve(
-    NodePath.dirname(source),
-    source.endsWith(".ts") ? "../../bin.ts" : "bin.mjs",
-  );
-  const command = [
-    process.execPath,
-    ...(NodeSea.isSea() ? [] : [bootstrap]),
-    "__jones-chrome-watchdog",
-    String(serverPid),
-    executable,
-    profilesDir,
-  ];
+  const command = [process.execPath];
+  if (!NodeSea.isSea()) {
+    // Bundled Node and Electron relaunch the current CLI. Source tests run under Vitest.
+    const bootstrap = import.meta.url.endsWith(".ts")
+      ? NodeURL.fileURLToPath(import.meta.resolve("../../bin.ts"))
+      : process.argv[1];
+    if (!bootstrap || !NodePath.isAbsolute(bootstrap)) {
+      throw new Error("Missing Chrome watchdog entry point.");
+    }
+    command.push(bootstrap);
+  }
+  command.push("__jones-chrome-watchdog", String(serverPid), executable, profilesDir);
   return `#!/bin/sh
 ELECTRON_RUN_AS_NODE=1 exec ${command.map(quote).join(" ")} "$@"
 `;

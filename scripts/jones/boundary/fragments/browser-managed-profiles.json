@@ -17,7 +17,7 @@
       "to": "apps/web/src/jones/browserSession/sessionState.ts"
     },
     {
-      "from": "apps/server/src/bin.ts",
+      "from": "apps/server/src/binMain.ts",
       "to": "apps/server/src/jones/browserEngine/ChromeProcess.ts"
     },
     {
