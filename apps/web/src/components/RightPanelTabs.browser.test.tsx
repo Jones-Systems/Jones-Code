@@ -194,6 +194,29 @@ describe("add surface launcher", () => {
   });
 });
 
+it("does not request an external favicon for a private sign-in host", async () => {
+  const { faviconUrlForOrigin } = await import("@t3tools/shared/favicon");
+  const url = "https://accounts.example.com/private";
+  await using screen = await render(
+    panel(BROWSER_SURFACE, undefined, {
+      previewSessions: {
+        "tab-1": {
+          threadId: "thread-1",
+          tabId: "tab-1",
+          privateSignIn: true,
+          runtime: "server",
+          navStatus: { _tag: "Success", url, title: "Private" },
+          canGoBack: false,
+          canGoForward: false,
+          updatedAt: "2026-07-13T00:00:00.000Z",
+        },
+      },
+    }),
+  );
+  expect(faviconUrlForOrigin(url)).not.toBeNull();
+  expect(screen.container.querySelector('img[src*="faviconV2"]')).toBeNull();
+});
+
 describe("preview file tab context menu", () => {
   it("offers Keep open on preview file tabs and omits it on kept file tabs", async () => {
     showContextMenu.mockReset();

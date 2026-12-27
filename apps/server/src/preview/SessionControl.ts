@@ -277,6 +277,7 @@ export class SessionControl {
       deadline: number,
     ) => Promise<PreviewHandoffOutcome | void> = async () => {},
     changed: () => void = () => {},
+    beforeNavigationDrain?: () => Promise<void>,
   ) {
     this.assertOpen();
     if (this.owner !== viewerId || this.releasingViewer !== null) {
@@ -296,6 +297,8 @@ export class SessionControl {
         if (!current()) return;
         this.phase_ = "releasing-navigation";
         changed();
+        if (beforeNavigationDrain) await beforeNavigationDrain();
+        if (!current()) return;
         const deadline = performance.now() + 5200;
         await drainNavigations(this.handoff, abort.signal, deadline);
         if (!current()) return;
