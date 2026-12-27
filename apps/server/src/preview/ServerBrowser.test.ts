@@ -2473,6 +2473,74 @@ it.effect(
       }),
     ).pipe(Effect.provide(layer)),
 );
+it.effect.each(["before control", "after resize"] as const)(
+  "repairs Chrome's window-sized picture before the first click after reconnect (%s)",
+  (arrival) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        drawsWindow = true;
+        yield* Effect.addFinalizer(() => Effect.sync(() => (drawsWindow = false)));
+        const { browser, tabId } = yield* ready;
+        const { page, sessions } = contexts[0]!;
+        const attach = Effect.gen(function* () {
+          const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
+          const session = sessions.at(-1)!;
+          const receive = Stream.fromQueue(viewer.output).pipe(
+            Stream.filter((item) => item._tag === "frame"),
+            Stream.runHead,
+            Effect.map((frame) => Option.getOrThrow(frame).onReceived?.()),
+          );
+          yield* receive;
+          return { viewer, session, receive };
+        });
+        const watcher = yield* attach;
+        const panel = yield* attach;
+        const cdp = sessions[0]!;
+        const size =
+          arrival === "before control" ? page.viewportSize()! : { width: 539, height: 819 };
+        if (arrival === "after resize") {
+          yield* panel.viewer.input({ type: "takeControl" });
+          yield* panel.viewer.input({ type: "resize", ...size });
+        }
+        cdp.send.mockClear();
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+
+        // Both viewers see Chrome's window after the page has already taken the new size.
+        for (const { session, receive } of [watcher, panel]) {
+          session.emit("Page.screencastFrame", {
+            data: makeJpeg(size.width + 2, size.height + 39),
+            sessionId: 1,
+            metadata: { deviceWidth: size.width + 2, deviceHeight: size.height + 39 },
+          });
+          yield* receive;
+        }
+        if (arrival === "before control") yield* panel.viewer.input({ type: "takeControl" });
+        yield* watcher.viewer.input({ type: "resize", width: 721, height: 555 });
+        const repaint = vi.fn(async () => {
+          panel.session.emit("Page.screencastFrame", {
+            data: makeJpeg(size.width, size.height),
+            sessionId: 2,
+            metadata: { deviceWidth: size.width, deviceHeight: size.height },
+          });
+        });
+        heldStill = repaint;
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(250));
+        expect(
+          cdp.send.mock.calls.filter(([method]) => method === "Emulation.setDeviceMetricsOverride"),
+        ).toEqual([["Emulation.setDeviceMetricsOverride", expect.objectContaining(size)]]);
+        expect(repaint).toHaveBeenCalledTimes(1);
+        yield* panel.receive;
+        yield* panel.viewer.input({ type: "mouse", action: "down", button: "left", x: 136, y: 92 });
+        expect(panel.session.send).toHaveBeenCalledWith(
+          "Input.dispatchMouseEvent",
+          expect.objectContaining({ type: "mousePressed", x: 136, y: 92 }),
+        );
+        expect(page.viewportSize()).toEqual(size);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect("sends a resized page's size again to a browser that draws its window instead", () =>
   Effect.scoped(
     Effect.gen(function* () {
