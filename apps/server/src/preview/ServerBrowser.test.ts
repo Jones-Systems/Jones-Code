@@ -1,9 +1,12 @@
 import * as NodeEvents from "node:events";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Real Chromium needs loopback HTTP for service workers and streamed responses.
+import * as NodeHttp from "node:http";
 import * as NodeVM from "node:vm";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Playwright download mocks perform real file operations outside the Effect runtime.
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { WebSocketServer } from "@effect/platform-node/NodeWS";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { it } from "@effect/vitest";
@@ -34,7 +37,13 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+} from "playwright-core";
 import { beforeEach, describe, expect, vi } from "vite-plus/test";
 
 import {
@@ -5366,10 +5375,19 @@ const privateAddress = "https://example.test/sign-in?code=" + privateMarker;
 
 const privateChromium = Effect.gen(function* () {
   const chrome = yield* Effect.acquireRelease(
-    Effect.promise(() => chromium.launch({ headless: true })),
+    Effect.promise(() =>
+      chromium.launch({ headless: true, ignoreDefaultArgs: ["--disable-back-forward-cache"] }),
+    ),
     (instance) => Effect.promise(() => instance.close()),
   );
   const context = yield* Effect.promise(() => chrome.newContext());
+  const sessions: CDPSession[] = [];
+  const openSession = context.newCDPSession.bind(context);
+  context.newCDPSession = async (target) => {
+    const session = await openSession(target);
+    sessions.push(session);
+    return session;
+  };
   realContextOverride = context;
   const browser = yield* ServerBrowser.ServerBrowser;
   const broker = yield* Broker.PreviewAutomationBroker;
@@ -5389,6 +5407,16 @@ const privateChromium = Effect.gen(function* () {
   const events = yield* manager.subscribeEvents;
   const project = yield* manager.projectEventsFor("observer");
   const agent = invokeAs(scope, tabId);
+  const assertPrivate = Effect.gen(function* () {
+    yield* manager.announce({ threadId, tabId });
+    const viewer = yield* manager.list({ threadId }, "observer");
+    const reports = (yield* PubSub.takeUpTo(events, 500)).map(project);
+    const status = yield* agent("status");
+    const blocked = yield* agent("snapshot").pipe(Effect.flip);
+    expect(blocked).toMatchObject({ reason: "privateSignIn" });
+    expect(viewer.sessions[0]).toMatchObject({ privateSignIn: true, navStatus: { _tag: "Idle" } });
+    expect(JSON.stringify([viewer, reports, status, blocked])).not.toContain(privateMarker);
+  });
   const assertPublic = Effect.gen(function* () {
     yield* manager.announce({ threadId, tabId });
     const viewer = yield* manager.list({ threadId }, "observer");
@@ -5423,8 +5451,288 @@ const privateChromium = Effect.gen(function* () {
       }),
     ),
   );
-  return { browser, tabId, context, page, site, sensitive, manager, set, assertPublic };
+  return {
+    browser,
+    tabId,
+    context,
+    page,
+    site,
+    sensitive,
+    manager,
+    set,
+    assertPublic,
+    assertPrivate,
+    sessions,
+  };
 });
+
+// Loopback gives Chromium a secure origin for a real service worker and live HTTP/WS sockets.
+const privateOrigin = Effect.gen(function* () {
+  const pending = new Map<string, NodeHttp.ServerResponse>();
+  const server = NodeHttp.createServer((request, response) => {
+    const path = request.url!.split("?")[0]!;
+    if (path === "/worker.js") {
+      response.setHeader("Content-Type", "application/javascript");
+      response.end(`
+        addEventListener("activate", e => e.waitUntil(clients.claim()));
+        addEventListener("fetch", e => {
+          if (e.request.mode === "navigate") e.respondWith(fetch("/held"));
+        });
+      `);
+    } else if (["/held", "/fetch", "/xhr", "/stream"].includes(path)) {
+      pending.set(path, response);
+      if (path === "/stream") response.write("first");
+    } else {
+      response.setHeader("Content-Type", "text/html");
+      response.end(
+        "<title>" + (path.includes(privateMarker) ? privateMarker : "Public") + "</title><input>",
+      );
+    }
+  });
+  const sockets = new WebSocketServer({ server });
+  sockets.on("connection", (socket) =>
+    socket.on("message", (data) => socket.send(data.toString())),
+  );
+  yield* Effect.addFinalizer(() =>
+    Effect.promise(async () => {
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }),
+  );
+  yield* Effect.promise(
+    () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+  );
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a loopback listener");
+  return { origin: "http://127.0.0.1:" + address.port, pending };
+});
+
+it.live(
+  "Chromium keeps a committed page's fetch, XHR, stream and WebSocket alive through release",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { origin, pending } = yield* privateOrigin;
+        const { page, set, assertPublic } = yield* privateChromium;
+        yield* set(true);
+        yield* Effect.promise(async () => {
+          await page.goto(origin + "/account");
+          await page.evaluate(`(async () => {
+            const suffix = "?code=${privateMarker}";
+            const xhr = new XMLHttpRequest();
+            xhr.open("GET", "/xhr" + suffix);
+            const reply = new Promise(resolve => xhr.onloadend = () => resolve(xhr.responseText));
+            xhr.send();
+            const data = fetch("/fetch" + suffix).then(r => r.text()).catch(String);
+            window.socket = new WebSocket(location.origin.replace("http", "ws") + "/socket" + suffix);
+            await new Promise(resolve => socket.onopen = resolve);
+            const stream = (await fetch("/stream" + suffix)).body.getReader();
+            const read = async () => new TextDecoder().decode((await stream.read()).value);
+            window.first = await read();
+            window.result = Promise.all([data, reply, read().catch(String)]);
+          })()`);
+          await vi.waitFor(() => expect(pending.size).toBe(3));
+        });
+        yield* set(false);
+        yield* Effect.promise(async () => {
+          for (const [path, response] of pending) response.end(path);
+          expect(
+            await page.evaluate(`(async () => {
+              const echoed = new Promise(resolve => socket.onmessage = e => resolve(e.data));
+              socket.send("still connected");
+              return [first, ...await result, await echoed];
+            })()`),
+          ).toEqual(["first", "/fetch", "/xhr", "/stream", "still connected"]);
+        });
+        yield* assertPublic;
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.live.each(["timer", "meta refresh", "service worker", "iframe"])(
+  "Chromium blocks a private %s navigation at release",
+  (kind) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { origin, pending } = yield* privateOrigin;
+        const { page, set, assertPublic, assertPrivate } = yield* privateChromium;
+        const target =
+          origin +
+          (kind === "service worker" ? "/" + privateMarker : "/held") +
+          "?code=" +
+          privateMarker;
+        yield* set(true);
+        yield* Effect.promise(async () => {
+          await page.goto(origin + "/account");
+          if (kind === "service worker") {
+            await page.evaluate(`(async () => {
+              await navigator.serviceWorker.register("/worker.js");
+              await navigator.serviceWorker.ready;
+              if (!navigator.serviceWorker.controller)
+                await new Promise(resolve => navigator.serviceWorker.oncontrollerchange = resolve);
+            })()`);
+            await page.evaluate(`location.assign("${target}")`);
+          } else if (kind === "iframe") {
+            await page.evaluate(
+              `document.body.appendChild(document.createElement("iframe")).src = "${target}"`,
+            );
+          } else if (kind === "meta refresh") {
+            await page.evaluate(`{
+              const meta = document.createElement("meta");
+              meta.httpEquiv = "refresh";
+              meta.content = "0;url=${target}";
+              document.head.appendChild(meta);
+            }`);
+          } else await page.evaluate(`setTimeout(() => location.assign("${target}"), 0)`);
+          await vi.waitFor(() => expect(pending.has("/held")).toBe(true), { timeout: 3000 });
+        });
+        if (kind === "iframe") {
+          yield* set(false).pipe(Effect.flip);
+          yield* assertPrivate;
+          yield* Effect.promise(() => page.evaluate('document.querySelector("iframe").remove()'));
+        }
+        yield* set(false);
+        pending.get("/held")!.end("<title>" + privateMarker + "</title>" + privateMarker);
+        yield* Effect.promise(() => page.waitForLoadState("load"));
+        expect(page.url()).toBe(origin + "/account");
+        yield* assertPublic;
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.live("Chromium blocks a private out-of-process iframe until its navigation ends", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { origin } = yield* privateOrigin;
+      const { page, site, sensitive, set, assertPrivate, assertPublic } = yield* privateChromium;
+      const held = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      yield* Effect.addFinalizer(() => Effect.sync(() => resume.resolve()));
+      yield* set(true);
+      yield* Effect.promise(async () => {
+        await page.goto(origin + "/account");
+        await page.evaluate(`new Promise(resolve => {
+          const frame = document.createElement("iframe");
+          frame.onload = resolve;
+          frame.src = "${site}child";
+          document.body.appendChild(frame);
+        })`);
+        await page.route(sensitive, async (route) => {
+          held.resolve();
+          await resume.promise;
+          await route.fulfill({ contentType: "text/html", body: privateMarker }).catch(() => {});
+        });
+        await page.frames()[1]!.evaluate(`location.assign("${sensitive}")`);
+        await held.promise;
+      });
+      yield* set(false).pipe(Effect.flip);
+      yield* assertPrivate;
+      yield* Effect.promise(() => page.evaluate('document.querySelector("iframe").remove()'));
+      resume.resolve();
+      yield* set(false);
+      yield* assertPublic;
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+it.live.each(["timer", "back/forward cache"])(
+  "Chromium rejects a racing %s navigation and simultaneous MCP action during release",
+  (kind) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { origin, pending } = yield* privateOrigin;
+        const { page, set, tabId, assertPrivate, assertPublic, sessions } = yield* privateChromium;
+        const session = sessions[0]!;
+        yield* set(true);
+        yield* Effect.promise(async () => {
+          await page.goto(origin + "/" + privateMarker);
+          await page.evaluate("onpageshow = e => window.restored = e.persisted");
+          await page.goto(origin + "/account");
+        });
+        // Keep real browser commands and events. Hold the history reset so we can
+        // deterministically race the final check, after any initial Stop decision.
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        yield* Effect.addFinalizer(() => Effect.sync(() => resume.resolve()));
+        const send = session.send.bind(session);
+        session.send = async (method, params) => {
+          if (method === "Page.resetNavigationHistory") {
+            entered.resolve();
+            await resume.promise;
+          }
+          return send(method, params);
+        };
+        const release = yield* set(false).pipe(Effect.flip, Effect.forkScoped);
+        yield* Effect.promise(() => entered.promise);
+        yield* Effect.promise(async () => {
+          if (kind === "timer") {
+            await page.evaluate(
+              `setTimeout(() => location.assign("/held?code=${privateMarker}"), 0)`,
+            );
+            await vi.waitFor(() => expect(pending.has("/held")).toBe(true), { timeout: 3000 });
+          } else {
+            await page.goBack({ waitUntil: "commit" });
+            await vi.waitFor(async () => expect(await page.evaluate("window.restored")).toBe(true));
+          }
+        });
+        const denied = yield* invokeAs(scope, tabId)("evaluate", {
+          expression: "document.title",
+        }).pipe(Effect.flip);
+        expect(denied).toMatchObject({ reason: "privateSignIn" });
+        expect(JSON.stringify(denied)).not.toContain(privateMarker);
+        resume.resolve();
+        expect(yield* Fiber.join(release)).toMatchObject({ _tag: "PreviewControlRequiredError" });
+        yield* assertPrivate;
+        yield* Effect.promise(async () => {
+          await page.goto(origin + "/shared");
+          pending.get("/held")?.end(privateMarker);
+        });
+        yield* set(false);
+        yield* assertPublic;
+        yield* Effect.promise(async () => {
+          await page.evaluate('setTimeout(() => location.assign("/after"), 0)');
+          await page.waitForURL(origin + "/after");
+        });
+        expect(yield* invokeAs(scope, tabId)("status")).toMatchObject({ url: origin + "/after" });
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.live("an unanswered key-up keeps Chromium private and the owner can retry", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { page, sessions, site, set, browser, tabId, assertPrivate, assertPublic } =
+        yield* privateChromium;
+      const viewer = yield* browser.attachViewer({
+        ...viewerInput(tabId, true),
+        viewerSessionId: "one",
+      });
+      yield* set(true);
+      yield* viewer.input({ type: "takeControl" });
+      yield* Effect.promise(() => page.goto(site + "account"));
+      yield* viewer.input({ type: "key", action: "down", key: "Shift", code: "ShiftLeft" });
+      const session = sessions.at(-1)!;
+      const send = session.send.bind(session);
+      const delayed = Promise.withResolvers<void>();
+      let acknowledgements = 0;
+      session.send = async (method, params) => {
+        const result = await send(method, params);
+        if (method === "Input.dispatchKeyEvent" && ++acknowledgements === 1) await delayed.promise;
+        return result;
+      };
+      yield* viewer.input({ type: "endPrivateSignIn" });
+      expect(yield* Queue.clear(viewer.output)).toContainEqual(
+        expect.objectContaining({ privateReleaseFailed: true }),
+      );
+      yield* assertPrivate;
+      yield* viewer.input({ type: "endPrivateSignIn" });
+      delayed.resolve();
+      expect(acknowledgements).toBe(2);
+      yield* assertPublic;
+    }),
+  ).pipe(Effect.provide(layer)),
+);
 
 it.live.each(["pending", "redirect", "client redirect"])(
   "Chromium stops a private %s before revealing the committed document",

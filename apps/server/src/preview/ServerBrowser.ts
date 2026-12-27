@@ -113,7 +113,11 @@ import {
   ServerBrowserContexts,
 } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
-import { makePrivateSignIn, privateTabStatus } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import {
+  makePrivateSignIn,
+  privateTabStatus,
+  watchPrivateNavigation,
+} from "../jones/previewPrivacy/PrivateSignIn.ts";
 import {
   saveDownloadToThread,
   UnfinishedDownloads,
@@ -566,6 +570,7 @@ interface ServerTab {
   desktopResize: PromiseWithResolvers<void>;
   /** The last resize failed undrawn, so the tab's setting is a size the page never took. */
   desktopResizeUndrawn: boolean;
+  readonly privateNavigation: ReturnType<typeof watchPrivateNavigation>;
   openingPopups: number;
   loading: boolean;
   loadError: PreviewAutomationLoadError | undefined;
@@ -782,13 +787,21 @@ const make = Effect.gen(function* () {
     };
     const prepare = async () => {
       check();
-      await tab.cdp.send("Page.stopLoading");
+      const navigation = tab.privateNavigation;
+      let commits = navigation.commits;
+      // Flush prior navigation events, including a history traversal with no
+      // network request. Never send Stop from an expired release attempt.
+      await tab.cdp.send("Page.getNavigationHistory");
       check();
+      await navigation.stopPending();
+      check();
+      if (commits !== navigation.commits) throw new BrowserControlInterrupted();
       if (tab.crash || tab.loadError || (await committedDocument(tab)).failed) {
         check();
         await tab.page.goto("about:blank", { waitUntil: "load", timeout: 3000 });
         check();
         if (tab.page.url() !== "about:blank") throw new BrowserControlInterrupted();
+        commits = navigation.commits;
         tab.crash = tab.crashRetry = tab.loadError = undefined;
       }
       check();
@@ -800,8 +813,11 @@ const make = Effect.gen(function* () {
       clearAbortedNavigation(tab);
       const generation = tab.navigationGeneration;
       await tab.cdp.send("Page.resetNavigationHistory");
-      const history = await tab.cdp.send("Page.getNavigationHistory");
+      if (!navigation.settled || commits !== navigation.commits)
+        throw new BrowserControlInterrupted();
       const document = await committedDocument(tab);
+      // Order the handoff after all navigation starts Chrome saw before this read.
+      const history = await tab.cdp.send("Page.getNavigationHistory");
       check();
       if (
         history.currentIndex !== 0 ||
@@ -827,6 +843,8 @@ const make = Effect.gen(function* () {
           !tab.crash &&
           !tab.loadError &&
           !tab.dialog &&
+          commits === navigation.commits &&
+          navigation.settled &&
           generation === tab.navigationGeneration &&
           tab.page.url() === document.url,
       };
@@ -1692,6 +1710,11 @@ const make = Effect.gen(function* () {
       desktopResize: Promise.withResolvers<void>(),
       desktopResizeUndrawn: false,
       loading: false,
+      privateNavigation: watchPrivateNavigation(
+        page,
+        cdp,
+        (await cdp.send("Page.getFrameTree")).frameTree.frame.id,
+      ),
       openingPopups: 0,
       loadError: undefined,
       // The page a crash left behind is blank; the session still names what crashed.
@@ -4302,19 +4325,38 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const releaseViewerInput = async (viewer: ViewerState, session: CDPSession) => {
+  const releaseViewerInput = async (
+    viewer: ViewerState,
+    session: CDPSession,
+    deadline?: number,
+  ) => {
+    // Bound each acknowledgement inside the control queue. A late reply must
+    // never clear held input belonging to a retry or the next viewer.
+    const acknowledge = async (sent: Promise<unknown>) => {
+      if (deadline === undefined) return sent;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new BrowserControlInterrupted()),
+          Math.max(0, deadline - performance.now()),
+        );
+      });
+      return Promise.race([sent, timeout]).finally(() => clearTimeout(timer));
+    };
     for (const { key, code } of viewer.pressedKeys.values()) {
-      await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code });
+      await acknowledge(session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }));
     }
     viewer.pressedKeys.clear();
     for (const [button, point] of viewer.pressedButtons) {
-      await session.send("Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        button,
-        ...point,
-        buttons: 0,
-        clickCount: 1,
-      });
+      await acknowledge(
+        session.send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          button,
+          ...point,
+          buttons: 0,
+          clickCount: 1,
+        }),
+      );
     }
     viewer.pressedButtons.clear();
     const press = viewer.selectPress;
@@ -4755,8 +4797,8 @@ const make = Effect.gen(function* () {
       }
     };
     let releasing: Promise<void> | undefined;
-    const finishInput = async () => {
-      await releaseViewerInput(viewer, session);
+    const finishInput = async (deadline?: number) => {
+      await releaseViewerInput(viewer, session, deadline);
       const resized = viewer.requestedSize !== null;
       viewer.requestedSize = null;
       if (tab.closing) return;
@@ -4905,7 +4947,7 @@ const make = Effect.gen(function* () {
         const release = tab.control.release(
           viewer.id,
           async (signal, deadline) => {
-            await finishInput();
+            await finishInput(privacy.owns(key, viewerSessionId) ? deadline : undefined);
             const outcome = await tab.submission.settle(
               () => tab.loading && !tab.dialog,
               signal,
@@ -4921,9 +4963,8 @@ const make = Effect.gen(function* () {
           privacy.owns(key, viewerSessionId)
             ? async () => {
                 if (tab.dialog) throw new BrowserControlInterrupted();
-                if (!tab.loading && !tab.control.hasPendingViewerNavigation) return;
                 const stopped = await withinStatusDeadline(
-                  tab.cdp.send("Page.stopLoading").then(() => true),
+                  tab.privateNavigation.stopPending().then(() => true),
                   () => false,
                 );
                 if (!stopped) throw new BrowserControlInterrupted();

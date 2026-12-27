@@ -1,11 +1,79 @@
+import type { CDPSession, Frame, Page, Request } from "playwright-core";
 import type { PreviewNavStatus } from "@t3tools/contracts/preview";
 import type { PreviewAutomationStatus } from "@t3tools/contracts/previewAutomation";
 
 import { BrowserControlInterrupted, type SessionControl } from "../../preview/SessionControl.ts";
 
+/** Observe document transitions on the same CDP session as the final history read.
+ * A committed document may still be loading resources. Only a provisional
+ * top-level navigation warrants Stop, which also tears down unrelated fetches.
+ */
+export function watchPrivateNavigation(page: Page, cdp: CDPSession, main: string) {
+  const pending = new Set<string>();
+  const scheduled = new Set<string>();
+  let commits = 0;
+  // Out-of-process frames have their own CDP targets. Playwright forwards
+  // their document requests to the page even before their own session attaches.
+  const children = new Map<Frame | Request, Request>();
+  page.on("request", (request) => {
+    if (!request.isNavigationRequest()) return;
+    try {
+      const frame = request.frame();
+      if (frame !== page.mainFrame()) children.set(frame, request);
+    } catch {
+      // A request can precede its frame. In doubt, wait for completion.
+      children.set(request, request);
+    }
+  });
+  const finished = (request: Request) => {
+    if (!children.size || !request.isNavigationRequest()) return;
+    for (const [frame, current] of children) if (current === request) children.delete(frame);
+  };
+  page.on("requestfinished", finished);
+  page.on("requestfailed", finished);
+  page.on("framedetached", (frame) => children.delete(frame));
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame()) {
+      children.delete(frame);
+      commits++;
+    }
+  });
+  const clear = ({ frameId }: { frameId: string }) => {
+    pending.delete(frameId);
+    scheduled.delete(frameId);
+  };
+  cdp.on("Page.frameScheduledNavigation", ({ frameId }) => scheduled.add(frameId));
+  cdp.on("Page.frameClearedScheduledNavigation", ({ frameId }) => scheduled.delete(frameId));
+  cdp.on("Page.frameStartedNavigating", ({ frameId, navigationType }) => {
+    if (navigationType !== "sameDocument" && navigationType !== "historySameDocument")
+      pending.add(frameId);
+  });
+  cdp.on("Page.frameNavigated", ({ frame }) => {
+    commits++;
+    clear({ frameId: frame.id });
+  });
+  cdp.on("Page.navigatedWithinDocument", () => commits++);
+  cdp.on("Page.frameStoppedLoading", ({ frameId }) => pending.delete(frameId));
+  cdp.on("Page.frameDetached", clear);
+  return {
+    get commits() {
+      return commits;
+    },
+    get settled() {
+      return !pending.size && !scheduled.size && !children.size;
+    },
+    async stopPending() {
+      if (pending.has(main)) await cdp.send("Page.stopLoading");
+      // A child frame cannot be stopped in isolation. Let the owner retry.
+      if (!this.settled) throw new BrowserControlInterrupted();
+    },
+  };
+}
+
 /** The part of a server browser tab that private sign-in works with. */
 interface PrivateTab {
   readonly control: SessionControl;
+  readonly privateNavigation?: ReturnType<typeof watchPrivateNavigation>;
 }
 
 /** A tab and every pop-up that led from it. Their pages can script each other. */
@@ -261,9 +329,13 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
         if (ending) await ending.done;
         if (family.starts !== starts) return;
         if (!owned()) throw new BrowserControlInterrupted();
-        await Promise.all(openTabs(family).map(host.releaseViewer));
+        const tabs = openTabs(family);
+        const commits = tabs.map((tab) => tab.privateNavigation?.commits);
+        await Promise.all(tabs.map(host.releaseViewer));
         if (family.starts !== starts) return;
         if (!owned()) throw new BrowserControlInterrupted();
+        if (tabs.some((tab, i) => tab.privateNavigation?.commits !== commits[i]))
+          throw new BrowserControlInterrupted();
         assertInputComplete(tabKey);
         // A pop-up can join while input drains. No viewer or agent may see
         // any member until every member has crossed the browser barrier.
