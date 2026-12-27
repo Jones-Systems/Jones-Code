@@ -801,6 +801,8 @@
     "apps/server/src/environment/NativePlacementTrust.ts": "jones-owned",
     "apps/server/src/environment/NativeStoreAuthority.test.ts": "jones-owned",
     "apps/server/src/environment/NativeStoreAuthority.ts": "jones-owned",
+    "apps/server/src/environment/RemoteOpenTargets.test.ts": "accepted-shared",
+    "apps/server/src/environment/RemoteOpenTargets.ts": "accepted-shared",
     "apps/server/src/environment/ServerEnvironment.test.ts": "jones-tests-in-upstream",
     "apps/server/src/environment/ServerEnvironment.ts": "accepted-shared",
     "apps/server/src/environment/nativeStoreAuthorityPath.ts": "jones-owned",

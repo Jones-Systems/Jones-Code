@@ -2013,6 +2013,52 @@ it.effect(
     ).pipe(Effect.provide(layer)),
 );
 
+it.effect.each(["open", "closed"] as const)(
+  "releases a viewer even when Chromium stops responding and the tab is %s",
+  (tabState) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const manager = yield* Manager.PreviewManager;
+        const viewerScope = yield* Scope.fork(yield* Effect.scope);
+        const viewer = yield* browser
+          .attachViewer(viewerInput(tabId, false))
+          .pipe(Scope.provide(viewerScope));
+        const cdp = contexts[0]!.sessions.at(-1)!;
+        const reply = Promise.withResolvers<void>();
+        const send = cdp.send.getMockImplementation()!;
+        cdp.send.mockClear();
+        cdp.send.mockImplementation((method, input) =>
+          method === "Page.stopScreencast" ? reply.promise.then(() => ({})) : send(method, input),
+        );
+        cdp.detach.mockReturnValue(reply.promise);
+
+        if (tabState === "closed") {
+          yield* manager.close({ threadId: scope.thread.threadId, tabId });
+          yield* Stream.fromQueue(viewer.output).pipe(
+            Stream.filter((item) => item._tag === "gone"),
+            Stream.runHead,
+          );
+        }
+
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const release = yield* Scope.close(viewerScope, Exit.void).pipe(Effect.forkChild);
+        try {
+          yield* Effect.promise(() => vi.advanceTimersByTimeAsync(4_000));
+          expect(
+            cdp.send.mock.calls.filter(([method]) => method === "Page.stopScreencast"),
+          ).toHaveLength(tabState === "closed" ? 0 : 1);
+          expect(cdp.detach).toHaveBeenCalledOnce();
+          expect(release.pollUnsafe()).toBeDefined();
+        } finally {
+          reply.resolve();
+          vi.useRealTimers();
+          yield* Fiber.join(release);
+        }
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a new frame cap restarts the screencast for the same viewer, which keeps control", () =>
   Effect.scoped(
     Effect.gen(function* () {
