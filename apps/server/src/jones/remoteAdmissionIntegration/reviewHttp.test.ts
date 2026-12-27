@@ -23,7 +23,9 @@ import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import { RemoteAdmissionIntakeError } from "./RemoteAdmissionIntake.ts";
 import { RemoteAdmissionReviewService } from "./ReviewService.ts";
 import { remoteAdmissionReviewHttpApiLayer } from "./http.ts";
-import { isRemoteAdmissionOwner } from "./owner.ts";
+import { makeDpopKey } from "../../auth/dpop.testkit.ts";
+import * as DateTime from "effect/DateTime";
+import { canReviewRemoteRequests, isRemoteAdmissionOwner } from "./owner.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -44,6 +46,7 @@ function fixture(
     authenticateHttpRequest: () =>
       Effect.succeed({
         sessionId: AuthSessionId.make("synthetic-review-session"),
+        ...(method === "dpop-access-token" ? { proofKeyThumbprint: "synthetic-key" } : {}),
         subject,
         method,
         scopes,
@@ -140,6 +143,11 @@ describe("V2 review HTTP owner boundary", () => {
   );
   it.each([
     ["mcp-client", "bearer-access-token", AuthAdministrativeScopes],
+    ["mcp-client", "dpop-access-token", AuthAdministrativeScopes],
+    ["mcp-approval:full-access", "dpop-access-token", AuthAdministrativeScopes],
+    ["mcp-approval:full-access", "browser-session-cookie", AuthAdministrativeScopes],
+    ["one-time-token", "dpop-access-token", [AuthSettingsWriteScope]],
+    ["one-time-token", "dpop-access-token", [AuthAccessWriteScope]],
     [REQUESTS_CLI_SUBJECT, "bearer-access-token", [AuthRequestsManageScope]],
     ["mcp-client", "browser-session-cookie", AuthAdministrativeScopes],
     ["desktop-bootstrap", "browser-session-cookie", [AuthAccessWriteScope]],
@@ -168,6 +176,25 @@ describe("V2 review HTTP owner boundary", () => {
       }
     },
   );
+  it("admits key-bound owner decisions but refuses restore, retry and recheck", async () => {
+    const server = fixture("one-time-token", "dpop-access-token", AuthAdministrativeScopes);
+    try {
+      for (const [kind, path, payload] of mutations) {
+        const response = await server.handler(
+          new Request(base + path, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload),
+          }),
+        );
+        // This fixture fails once a mutation reaches the service.
+        expect(response.status).toBe(kind === "decision" ? 500 : 403);
+      }
+      expect(server.calls).toEqual({ decision: 2, restore: 0, retry: 0, recheck: 0 });
+    } finally {
+      await server.dispose();
+    }
+  });
   it.each(["browser-session-cookie", "bearer-access-token"] as const)(
     "exact owner %s reaches each requested mutation service",
     async (method) => {
@@ -213,6 +240,44 @@ describe("remote admission owner", () => {
     Layer.provide(ServerEnvironment.layerIdentity),
     Layer.provide(config),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+
+  it.effect(
+    "only a proof-bound direct pairing with both owner scopes can review from a phone",
+    () =>
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const key = makeDpopKey();
+        const url = base + "/review/decision";
+        const method = "POST";
+        const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1000);
+        for (const administrative of [false, true]) {
+          const pairing = yield* auth.issuePairingCredential(
+            administrative ? { scopes: [AuthSettingsWriteScope, AuthAccessWriteScope] } : {},
+          );
+          const { access_token: token } = yield* auth.exchangeBootstrapCredentialForAccessToken(
+            pairing.credential,
+            undefined,
+            { deviceType: "mobile" },
+            { proofKeyThumbprint: key.thumbprint },
+          );
+          const session = yield* auth.authenticateHttpRequest(
+            HttpServerRequest.fromWeb(
+              new Request(url, {
+                method,
+                headers: {
+                  host: "localhost",
+                  authorization: "DPoP " + token,
+                  dpop: key.sign({ method, url, token, iat }),
+                },
+              }),
+            ),
+          );
+          const principal = { ...session, scopes: new Set(session.scopes) };
+          expect(isRemoteAdmissionOwner(principal)).toBe(false);
+          expect(canReviewRemoteRequests(principal)).toBe(administrative);
+        }
+      }).pipe(Effect.provide(authLayer)),
   );
 
   it.effect(

@@ -4,11 +4,22 @@ import { INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT } from "../../auth/Environmen
 import { classifyIngressSession } from "../ingressProvenance/principal.ts";
 
 export const isRemoteAdmissionOwner = (principal: EnvironmentSessionPrincipalShape): boolean =>
-  (principal.method === "browser-session-cookie" ||
+  ((principal.method === "browser-session-cookie" &&
+    (principal.subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT ||
+      classifyIngressSession(principal).kind === "interactive_ui")) ||
     (principal.method === "bearer-access-token" && principal.subject === "desktop-bootstrap")) &&
-  principal.subject !== "mcp-client" &&
   principal.scopes.has(AuthAccessWriteScope) &&
   principal.scopes.has(AuthSettingsWriteScope);
+
+// Direct pairing binds the session to the device key. Peer-issued pairings and Connect
+// have at most standard scopes, which deliberately exclude access:write.
+export const canReviewRemoteRequests = (principal: EnvironmentSessionPrincipalShape) =>
+  isRemoteAdmissionOwner(principal) ||
+  (principal.method === "dpop-access-token" &&
+    principal.subject === "one-time-token" &&
+    Boolean(principal.proofKeyThumbprint) &&
+    principal.scopes.has(AuthAccessWriteScope) &&
+    principal.scopes.has(AuthSettingsWriteScope));
 
 /**
  * Whether a session may see that this receiver screens incoming requests, never change it.

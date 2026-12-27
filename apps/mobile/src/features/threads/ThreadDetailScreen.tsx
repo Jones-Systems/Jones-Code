@@ -26,6 +26,7 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import { createMobileThreadVisitTracker } from "../../jones/threadVisits/tracker";
 import { useFocusedRoutedArrivalDwell } from "../../jones/threadVisits/useFocusedRoutedArrivalDwell";
 import { useDescendantApproval } from "../../jones/descendantApproval/useDescendantApproval";
+import { useThreadRequests } from "../../jones/remoteAdmission/Requests";
 import { DescendantApprovalCard } from "../../jones/descendantApproval/DescendantApprovalCard";
 import {
   PendingApprovalStack,
@@ -714,6 +715,7 @@ function ThreadDetailBody(
   const hasSubagents = useThreadHasSubagents(props.selectedThreadDetailRef);
   const messageOrigins = useThreadMessageOrigins(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
+  const remoteRequests = useThreadRequests(props.selectedThreadDetailRef, turnSubagents);
   const agentsSegment = hasSubagents ? resolveSubagentPillSegment(turnSubagents, messages) : null;
   const defaultComposerEditorRef = useRef<ComposerEditorHandle>(null);
   const composerEditorRef = props.draftMode?.editorRef ?? defaultComposerEditorRef;
@@ -1323,6 +1325,7 @@ function ThreadDetailBody(
   const activeUserInputRequestId = props.activePendingUserInput?.requestId ?? null;
   const questionInFlow = Platform.OS === "android" && activeUserInputRequestId !== null;
   const stackPendingRequests =
+    remoteRequests !== null ||
     descendantApproval.state !== null ||
     (activeUserInputRequestId !== null && props.activePendingApproval !== null);
   const redirectApproval = approvalRedirectTarget(
@@ -2322,7 +2325,8 @@ function ThreadDetailBody(
                       environmentId={props.environmentId}
                       threadId={props.selectedThread.id}
                     />
-                    {descendantApproval.state ||
+                    {remoteRequests ||
+                    descendantApproval.state ||
                     props.activePendingApproval ||
                     props.activePendingUserInput ? (
                       <Animated.View
@@ -2344,6 +2348,7 @@ function ThreadDetailBody(
                           enabled={stackPendingRequests}
                           maxHeight={pendingApprovalStackMaxHeight}
                         >
+                          {remoteRequests}
                           {descendantApproval.state ? (
                             <DescendantApprovalCard
                               state={descendantApproval.state}

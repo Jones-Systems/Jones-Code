@@ -52,7 +52,11 @@ export const RemoteAdmissionReviewFeatures = Schema.Struct({
 export const RemoteAdmissionReviewCapabilities = Schema.Struct({
   version: Schema.Literal(REMOTE_ADMISSION_REVIEW_VERSION),
   features: RemoteAdmissionReviewFeatures,
-  principal: Schema.Struct({ canDecide: Schema.Boolean }),
+  principal: Schema.Struct({
+    canDecide: Schema.Boolean,
+    /** V2 review and single-request decisions only. Absence never upgrades a paired client. */
+    canDecideOnce: Schema.optionalKey(Schema.Boolean),
+  }),
   /** Whether this receiver screens incoming requests. Older receivers, and sessions that may not
    * read it, get no value: absence is never "off". */
   screeningEnabled: Schema.optionalKey(Schema.Boolean),

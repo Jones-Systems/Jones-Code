@@ -14,7 +14,7 @@ import {
   requireEnvironmentScope,
 } from "../../auth/http.ts";
 import * as RemoteAdmissionIntake from "./RemoteAdmissionIntake.ts";
-import { isRemoteAdmissionOwner } from "./owner.ts";
+import { canReviewRemoteRequests, isRemoteAdmissionOwner } from "./owner.ts";
 
 const owner = Effect.gen(function* () {
   const principal = yield* requireEnvironmentScope(AuthAccessWriteScope);
@@ -68,16 +68,19 @@ const reviewPrincipal = Effect.gen(function* () {
   );
   return yield* EnvironmentAuthenticatedPrincipal;
 });
-const reviewOwnerPrincipal = reviewPrincipal.pipe(
-  Effect.filterOrFail(
-    isRemoteAdmissionOwner,
-    () =>
-      ({
-        code: "owner_required",
-        message: "Receiving owner access is required.",
-      }) satisfies RemoteAdmissionReviewForbidden,
-  ),
-);
+const requireReviewer = (allowed: typeof isRemoteAdmissionOwner) =>
+  reviewPrincipal.pipe(
+    Effect.filterOrFail(
+      allowed,
+      () =>
+        ({
+          code: "owner_required",
+          message: "Receiving owner access is required.",
+        }) satisfies RemoteAdmissionReviewForbidden,
+    ),
+  );
+const reviewOwnerPrincipal = requireReviewer(isRemoteAdmissionOwner);
+const requestReviewer = requireReviewer(canReviewRemoteRequests);
 export const remoteAdmissionReviewHttpApiLayer = HttpApiBuilder.group(
   EnvironmentHttpApi,
   "remoteAdmissionReview",
@@ -88,19 +91,19 @@ export const remoteAdmissionReviewHttpApiLayer = HttpApiBuilder.group(
     return handlers
       .handle("capabilities", () => reviewPrincipal.pipe(Effect.flatMap(review.capabilities)))
       .handle("review", ({ query }) =>
-        reviewOwnerPrincipal.pipe(
+        requestReviewer.pipe(
           Effect.flatMap((p) => review.page(query, p)),
           Effect.catchTags({ RemoteAdmissionIntakeError: internal }),
         ),
       )
       .handle("item", ({ query }) =>
-        reviewOwnerPrincipal.pipe(
+        requestReviewer.pipe(
           Effect.flatMap((p) => review.item(query.id, p)),
           Effect.catchTags({ RemoteAdmissionIntakeError: internal }),
         ),
       )
       .handle("decision", ({ payload }) =>
-        reviewOwnerPrincipal.pipe(
+        requestReviewer.pipe(
           Effect.flatMap((p) => review.decide(payload, p)),
           Effect.catchTags({ RemoteAdmissionIntakeError: internal }),
         ),
@@ -142,7 +145,7 @@ export const remoteAdmissionReviewHttpApiLayer = HttpApiBuilder.group(
         ),
       )
       .handle("changes", ({ query }) =>
-        reviewOwnerPrincipal.pipe(
+        requestReviewer.pipe(
           Effect.flatMap((p) => review.changes(query, p)),
           Effect.catchTags({ RemoteAdmissionIntakeError: internal }),
         ),

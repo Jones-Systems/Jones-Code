@@ -234,9 +234,19 @@ problem or invalid response. Older holds may contain only a generic reason;
 changing the evaluator does not retry or release them.
 This warning does not establish that the machine has no evaluator providers.
 
-Changing screening and reviewing requests require an owner session on the
-receiving environment: that machine's own Jones Code app or signed-in browser. A
-working linked connection does not grant that permission. From another computer,
+On mobile, open the sending conversation or **Settings → Sharing & access → Requests**.
+Choose **Full request** to inspect the message and parameters. **Approve** applies
+only to that request. Check the outcome on the card before sending anything again.
+
+The phone must be paired directly to the receiving computer with **Manage access**
+and **Change environment settings**. These permissions also allow managing other
+clients and editing settings. Only grant them to your own device. Standard pairing,
+T3 Connect alone and links between computers do not grant approval access. If your
+phone lacks either permission, create a new pairing link on the receiving computer
+under **Sharing & access** and pair again. Both apps must support mobile review.
+
+To change screening, use the receiving computer's own Jones Code app or an
+owner browser session. From another computer,
 Settings shows whether each one screens requests, without controls to change it.
 If it can't tell, it says why instead of guessing. A computer running an older
 version doesn't report its status until it is updated.

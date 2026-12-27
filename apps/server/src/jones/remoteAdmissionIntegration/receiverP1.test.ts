@@ -496,3 +496,64 @@ it.effect("agents, CLI tokens and narrow or unknown sessions learn nothing about
       expect(yield* review.capabilities(principal)).not.toHaveProperty("screeningEnabled");
   }).pipe(Effect.provide(receiverP1Layer)),
 );
+
+it.effect.each(["approve", "deny"] as const)(
+  "a key-bound owner phone can %s only the exact held launch, once",
+  (decision) =>
+    Effect.gen(function* () {
+      const { intake, review, admissions } = yield* p1Services;
+      const phone = {
+        ...session("one-time-token", "dpop-access-token", [...p1Owner.scopes]),
+        proofKeyThumbprint: "synthetic-key",
+      };
+      let launches = 0;
+      intake.register(
+        "t3_thread_launch",
+        () => Effect.sync(() => ({ launches: ++launches })),
+        target,
+      );
+      yield* intake.invoke("t3_thread_launch", scratch, p1Scope).pipe(Effect.asVoid, Effect.flip);
+      expect((yield* review.capabilities(phone)).principal).toMatchObject({
+        canDecide: false,
+        canDecideOnce: true,
+      });
+      const [held] = (yield* review.page({ view: "current" }, phone)).items;
+      const { id, bindingDigest } = held!.record;
+      const input = { id, bindingDigest, decision };
+      for (const other of [
+        { ...phone, subject: "mcp-client" },
+        { ...phone, subject: "mcp-approval:full-access" },
+        session("one-time-token", "dpop-access-token", [...p1Owner.scopes]),
+        session("one-time-token", "dpop-access-token"),
+        session("one-time-token", "bearer-access-token", [...p1Owner.scopes]),
+        { ...phone, subject: "cloud-connect" },
+      ]) {
+        expect((yield* review.capabilities(other)).principal.canDecideOnce).toBe(false);
+        expect(yield* review.decide(input, other).pipe(Effect.flip)).toMatchObject({
+          code: "owner_required",
+        });
+      }
+      expect(
+        yield* review.decide({ ...input, bindingDigest: "0".repeat(64) }, phone).pipe(Effect.flip),
+      ).toMatchObject({ code: "conflict", reason: "binding_changed" });
+      expect(
+        yield* review
+          .decide({ ...input, decision: "approve", grant: { durationSeconds: 3600 } }, phone)
+          .pipe(Effect.flip),
+      ).toMatchObject({ code: "owner_required" });
+      expect((yield* admissions.get(id))?.status).toBe("held");
+      expect(launches).toBe(0);
+      const result = yield* review.decide(input, phone);
+      expect(result.record).toMatchObject({
+        id,
+        bindingDigest,
+        resolvedBy: phone.sessionId,
+        status: decision === "approve" ? "approved" : "denied",
+      });
+      if (decision === "approve") yield* awaitDispatched(id);
+      expect((yield* review.item(id, phone)).record.status).toBe(
+        decision === "approve" ? "dispatched" : "denied",
+      );
+      expect(launches).toBe(decision === "approve" ? 1 : 0);
+    }).pipe(Effect.provide(receiverP1Layer)),
+);

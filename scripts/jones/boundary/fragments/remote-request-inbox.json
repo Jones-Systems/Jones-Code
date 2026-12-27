@@ -1,8 +1,8 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "remote-request-inbox",
-  "jonesOwnedPaths": ["apps/web/src/routes/requests.tsx"],
-  "hookPaths": [],
+  "jonesOwnedPaths": ["apps/web/src/routes/requests.tsx", "apps/mobile/src/jones/remoteAdmission/"],
+  "hookPaths": ["apps/mobile/src/features/settings/access/SettingsAccessRouteScreen.tsx"],
   "tombstones": [],
   "allowedImports": [
     {
@@ -32,6 +32,18 @@
     {
       "from": "apps/server/src/peer/PeerForwarding.ts",
       "to": "apps/server/src/jones/peerTransport/RequestContextSender.ts"
+    },
+    {
+      "from": "apps/mobile/src/App.tsx",
+      "to": "apps/mobile/src/jones/remoteAdmission/Requests.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/settings/access/SettingsAccessRouteScreen.tsx",
+      "to": "apps/mobile/src/jones/remoteAdmission/Requests.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/remoteAdmission/Requests.tsx"
     }
   ]
 }
