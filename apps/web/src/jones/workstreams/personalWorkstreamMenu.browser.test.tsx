@@ -257,17 +257,6 @@ function section(container: HTMLElement, name: string | null) {
       element.dataset.nativeWorkstream === JSON.stringify(name === null ? null : `menu-${name}`),
   )!;
 }
-// Chromium may still size a slot from its content-visibility placeholder after mount.
-async function waitForWorkstreamLayout(container: HTMLElement) {
-  await expect
-    .poll(() =>
-      groups.every(({ name }) => {
-        const group = section(container, name);
-        return group.offsetHeight <= group.parentElement!.offsetHeight;
-      }),
-    )
-    .toBe(true);
-}
 function header(container: HTMLElement, name: string | null) {
   return section(container, name).querySelector<HTMLButtonElement>("button")!;
 }
@@ -1120,13 +1109,12 @@ describe("Workstream options and header ordering", () => {
 
   it("scrolls upward and finds an offscreen Workstream beneath a stationary drag", async () => {
     using setup = fixture();
+    using _timers = fakeTimers();
     const viewport = document.createElement("div");
     viewport.dataset.slot = "scroll-area-viewport";
     viewport.style.cssText =
       "position:fixed;top:60px;left:8px;width:360px;height:220px;overflow:auto";
     await using _screen = await render(setup.ui, { container: viewport });
-    await waitForWorkstreamLayout(viewport);
-    using _timers = fakeTimers();
     const bounds = viewport.getBoundingClientRect();
     const x = bounds.left + bounds.width / 2;
     const y = bounds.top + 28;
@@ -1209,7 +1197,6 @@ describe("Workstream options and header ordering", () => {
   it("keeps Unassigned fixed and supports dropping after the last named Workstream", async () => {
     using setup = fixture();
     await using screen = await render(setup.ui);
-    await waitForWorkstreamLayout(screen.container);
     const transfer = await startDrag(screen.container, "Alpha");
     const unassigned = section(screen.container, null);
     const headerY = unassigned.querySelector("button")!.getBoundingClientRect().top + 2;
