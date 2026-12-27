@@ -16,7 +16,7 @@ import type { PersonalWorkstream } from "@t3tools/contracts/jones/workstreamsPer
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { makeThreadFixture } from "../../test-fixtures";
 import { summarizePersonalThreads } from "./personalPresentation";
-import { act, render } from "../../../test/render";
+import { act, renderPainted as render } from "../../../test/render";
 import type { SidebarProfilesState } from "@t3tools/client-runtime/jones/sidebarProfiles";
 import { fakeProfile } from "../sidebarProfiles/fakeProfiles.test-support";
 import { sidebarProfilesController } from "../sidebarProfiles/state";

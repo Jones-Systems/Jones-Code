@@ -14,7 +14,7 @@ import {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { act, render, fakeTimers } from "../../../test/render";
+import { act, renderPainted as render, fakeTimers } from "../../../test/render";
 import {
   WorkstreamNativeSidebar,
   type NativeThreadExternalDrop,
