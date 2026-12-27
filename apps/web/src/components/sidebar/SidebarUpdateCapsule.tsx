@@ -6,7 +6,7 @@ import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentUpdateStatesAtom } from "~/state/server";
-import { useServerUpdate } from "../ServerUpdateAction";
+import { ServerUpdateErrorText, useServerUpdate } from "../ServerUpdateAction";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
@@ -64,14 +64,18 @@ function localStatusLabel(
   local: UpdateRunLocalState,
   now: number,
   resolve: MessageResolver,
+  downloadMessage: string | undefined,
 ) {
   const seconds = restartSecondsLeft(run, now);
   if (seconds !== null) return resolve(msg`restarts in ${{ seconds }}s`);
   if (run.phase === "installing") return resolve(msg("restarting"));
   if (local?.status === "downloading") {
-    return local.percent === null
-      ? resolve(msg("downloading"))
-      : resolve(msg`downloading ${{ percent: Math.floor(local.percent) }}%`);
+    return (
+      downloadMessage ??
+      (local.percent === null
+        ? resolve(msg("downloading"))
+        : resolve(msg`downloading ${{ percent: Math.floor(local.percent) }}%`))
+    );
   }
   return resolve(msg("restarts after the servers"));
 }
@@ -80,6 +84,7 @@ export function SidebarUpdateCapsule({
   run,
   current,
   local,
+  downloadMessage,
   icon,
   onRestart,
 }: {
@@ -87,6 +92,7 @@ export function SidebarUpdateCapsule({
   /** Every server as it is now, to rebuild the retry of a row restored after a relaunch. */
   readonly current: ReadonlyArray<UpdateEverythingMachine>;
   readonly local: UpdateRunLocalState;
+  readonly downloadMessage?: string | undefined;
   readonly icon: ReactNode;
   readonly onRestart?: () => Promise<void>;
 }) {
@@ -191,7 +197,7 @@ export function SidebarUpdateCapsule({
                 <T>This app</T>
               </span>
               <span className="text-muted-foreground tabular-nums">
-                {localStatusLabel(run, local, now, m)}
+                {localStatusLabel(run, local, now, m, downloadMessage)}
               </span>
             </div>
           ) : onRestart ? (
@@ -223,7 +229,9 @@ export function SidebarUpdateCapsule({
                 </span>
               </div>
               {machine.failure !== null ? (
-                <span className="break-words text-muted-foreground">{machine.failure}</span>
+                <span className="break-words text-muted-foreground">
+                  <ServerUpdateErrorText message={machine.failure} />
+                </span>
               ) : null}
             </div>
           ))}

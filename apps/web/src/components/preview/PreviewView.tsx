@@ -3,7 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { AuthOrchestrationOperateScope, AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import {
   DEFAULT_BROWSER_PROFILE_ID,
   INCOGNITO_BROWSER_PROFILE_ID,
@@ -33,7 +33,7 @@ import {
   previewPdfAssetUrl,
   resolveSearchUrlTemplate,
 } from "@t3tools/shared/preview";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import {
@@ -48,7 +48,6 @@ import { readComposerImageBytes } from "../chat/composerAttachmentFiles";
 import { ensureLocalApi } from "~/localApi";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { getClientSettings } from "~/hooks/useSettings";
-import { textDirection } from "~/textDirection";
 import {
   previewNavStatus,
   rememberPreviewUrl,
@@ -65,6 +64,7 @@ import { useEnvironmentSupportsServerBrowser } from "~/state/entities";
 import {
   useEnvironmentHttpBaseUrl,
   useEnvironmentMachine,
+  useEnvironmentLabel,
   usePrimaryEnvironmentId,
 } from "~/state/environments";
 import { previewEnvironment } from "~/state/preview";
@@ -72,7 +72,7 @@ import { usePreviewStreamAccess } from "~/state/previewStream";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { browserMiniPlayerSource, usePreviewMiniPlayerStore } from "~/previewMiniPlayerStore";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
-import { useRightPanelStore } from "~/rightPanelStore";
+import { startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
 
 import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "~/keybindings";
 import { randomUUID } from "~/lib/utils";
@@ -80,8 +80,6 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { PreviewAnnotationSpeech } from "./PreviewAnnotationSpeech";
 import { previewBridge } from "./previewBridge";
 import { subscribePreviewAction } from "./previewActionBus";
-import { isHiddenFromPanel } from "./agentOpenedPreviews";
-import { closePreviewSession } from "./closePreviewSession";
 import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
 import { PreviewChromeRow } from "./PreviewChromeRow";
@@ -96,15 +94,11 @@ import { useBrowserLayoutZoomFactor } from "~/browser/useBrowserLayoutZoomFactor
 import { previewRuntimeTabId } from "~/browser/previewRuntimeTabId";
 import { isBrowserSettingsReadError } from "~/browser/openFileInPreview";
 import { PreviewFileNotShown, PreviewUnreachable } from "./PreviewUnreachable";
-import type { MessageResolver } from "~/i18n/messages";
 import { revealInFileExplorerLabel } from "./fileExplorerLabel";
-import { EnvironmentMachineIcon } from "~/components/EnvironmentMachineIcon";
-import { Badge } from "~/components/ui/badge";
 import { BrowserSurfaceSlot } from "~/browser/BrowserSurfaceSlot";
 import { toggleDesktopTabDevTools } from "~/browser/desktopTabLifetime";
 import {
   alternatePreviewRuntime,
-  rendersServerTabNatively,
   useDesktopLoadsLoopback,
   useRendersServerTabNatively,
 } from "~/browser/previewRuntime";
@@ -112,6 +106,7 @@ import { ServerBrowserSurface, type ServerBrowserHandle } from "~/browser/Server
 import { cn } from "~/lib/utils";
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
 import { usePreviewSession } from "./usePreviewSession";
+import { closePreviewSession } from "./closePreviewSession";
 import { ZoomIndicator } from "./ZoomIndicator";
 import { AgentBrowserCursor } from "./AgentBrowserCursor";
 import { PreviewFindBar } from "./PreviewFindBar";
@@ -131,8 +126,13 @@ import {
 } from "@t3tools/client-runtime/state/attachments";
 import { observeResize } from "~/lib/observeResize";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
-import { PrivateSignInBar } from "~/jones/previewPrivacy/PrivateSignInBar";
+import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
+import { BrowserSessionBar } from "~/jones/browserSession/BrowserSessionBar";
+import {
+  browserIdentity,
+  navigationBlockReason,
+  type StreamState,
+} from "~/jones/browserSession/sessionState";
 import { usePrivateSignIn } from "~/jones/previewPrivacy/usePrivateSignIn";
 
 type SavedCaptureArtifact = Pick<
@@ -150,16 +150,6 @@ interface Props {
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
   ) => void;
-}
-
-function previewProfileName(
-  profiles: ReadonlyArray<{ readonly id: string; readonly name: string }>,
-  profileId: string,
-  resolve: MessageResolver,
-): string {
-  return (
-    profiles.find((profile) => profile.id === profileId)?.name ?? resolve(msg("Removed profile"))
-  );
 }
 
 const localApi = typeof window === "undefined" ? null : ensureLocalApi();
@@ -237,6 +227,7 @@ export function PreviewView({
   const environmentHttpBaseUrl = useEnvironmentHttpBaseUrl(threadRef.environmentId);
   const open = useAtomCommand(previewEnvironment.open);
   const closePreview = useAtomCommand(previewEnvironment.close, "preview close");
+  const canClose = useEnvironmentScope(threadRef.environmentId, AuthPreviewOperateScope);
   const environmentLabel = useAtomValue(
     environmentCatalog.catalogValueAtom,
     (catalog) => catalog.entries.get(threadRef.environmentId)?.target.label ?? null,
@@ -278,9 +269,20 @@ export function PreviewView({
       setServerToolbarWidth(Math.max(1, Math.round(entry?.contentRect.width ?? 0))),
     );
   }, [serverToolbarShown]);
-  const [serverControlledTabId, setServerControlledTabId] = useState<string | null>(null);
-  const serverInputDisabled = isServerTab && serverControlledTabId !== runtimeTabId;
-  const [serverStreamSettledTabId, setServerStreamSettledTabId] = useState<string | null>(null);
+  const [stream, setStream] = useState<StreamState>("connecting");
+  const [control, setControl] = useState<PreviewStreamControl | null>(null);
+  const [agentViewport, setAgentViewport] = useState(false);
+  const [fitPage, setFitPage] = useState(false);
+  const [streamTab, setStreamTab] = useState(runtimeTabId);
+  if (streamTab !== runtimeTabId) {
+    setStreamTab(runtimeTabId);
+    setControl(null);
+    setStream("connecting");
+    setAgentViewport(false);
+    setFitPage(false);
+  }
+  const blocked = isServerTab ? navigationBlockReason(control, messages) : null;
+  const serverInputDisabled = isServerTab && (blocked !== null || control?.controller !== "you");
   // A desktop page that mounted before its tab went headless leaves its stale state here.
   const desktopOverlay =
     tabId && !isServerTab ? (previewState.desktopByTabId[tabId] ?? null) : null;
@@ -292,9 +294,7 @@ export function PreviewView({
   const canGoForward = desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false;
   const refreshDisabled = navStatus._tag === "Idle";
   const isUnreachable = navStatus._tag === "LoadFailed";
-  const showEmptyState = navStatus._tag === "Idle";
-  const serverStreamPending =
-    isServerTab && !showEmptyState && !isUnreachable && serverStreamSettledTabId !== runtimeTabId;
+  const showEmptyState = navStatus._tag === "Idle" && !snapshot?.privateSignIn;
   const controller = desktopOverlay?.controller ?? "none";
   const viewport = snapshot?.viewport ?? FILL_PREVIEW_VIEWPORT;
   const serverLockedAspectRatio = lockedViewportAspectRatio(serverAspectRatio, viewport);
@@ -304,61 +304,49 @@ export function PreviewView({
   const browserDefaults = useBrowserDefaults();
   // IPC interprets undefined profile ids as all profiles.
   const activeProfileId = snapshot?.profileId ?? DEFAULT_BROWSER_PROFILE_ID;
-  const activeProfileName = previewProfileName(browserDefaults.profiles, activeProfileId, messages);
-  // Desktop and server browsers keep separate cookies under the same profile name.
-  // Only the desktop app can show both.
-  const hasTabInOtherBrowser =
-    isElectron &&
-    snapshot !== null &&
-    Object.values(previewState.sessions).some(
-      (session) =>
-        !isHiddenFromPanel(session, previewState.closingTabIds) &&
-        isServerTab !==
-          (session.runtime === "server" &&
-            !rendersServerTabNatively(threadRef.environmentId, primaryEnvironmentId, session)),
-    );
+  const identity = snapshot ? browserIdentity(snapshot, browserDefaults.profiles, messages) : null;
   const environmentMachine = useEnvironmentMachine(threadRef.environmentId);
-  const serverBrowserName =
-    (threadRef.environmentId === primaryEnvironmentId ? null : environmentLabel) ??
-    messages(msg("Server"));
-  const profileLocation =
-    !isElectron || snapshot === null
-      ? null
-      : isServerTab
-        ? serverBrowserName
-        : messages(msg("Desktop app"));
-  const profileLabel = (
-    <>
-      <bdi>{activeProfileName}</bdi>
-      {profileLocation === null ? null : (
-        <>
-          {" · "}
-          <bdi>{profileLocation}</bdi>
-        </>
-      )}
-    </>
-  );
+  const serverBrowserName = environmentLabel ?? gt`Server`;
+  const remoteDesktop =
+    isElectron &&
+    primaryEnvironmentId !== null &&
+    threadRef.environmentId !== primaryEnvironmentId &&
+    snapshot !== null &&
+    !serverOwnsRendering;
+  const localHost = useEnvironmentLabel(primaryEnvironmentId);
+  const localMachine = useEnvironmentMachine(primaryEnvironmentId);
+  const host = remoteDesktop ? (localHost ?? gt`This computer`) : serverBrowserName;
+  const agentOwned = snapshot?.automationOwner !== undefined || agentViewport;
+  const reportNavigationFailure = () => {
+    toastManager.add({
+      type: "error",
+      title: blocked ?? gt`Could not control this tab. Reconnect and try again.`,
+    });
+  };
   const panelRect = useBrowserSurfaceStore((state) =>
     runtimeTabId ? (state.byTabId[runtimeTabId]?.rect ?? null) : null,
   );
 
   /** Resolves to the profile of the tab that loaded the URL, or null when nothing opened. */
   const navigateToResolvedUrl = async (resolvedUrl: string) => {
-    if (isServerTab && serverSurfaceRef.current) {
-      if (serverInputDisabled) return null;
-      serverSurfaceRef.current.navigate(resolvedUrl);
-      rememberPreviewUrl(threadRef, resolvedUrl);
+    if (isServerTab) {
+      if (!(await serverSurfaceRef.current?.navigate(resolvedUrl))) {
+        reportNavigationFailure();
+        return null;
+      }
+      if (isHistoryProfile(activeProfileId)) rememberPreviewUrl(threadRef, resolvedUrl);
       return activeProfileId;
     }
     if (runtimeTabId && previewBridge) {
       await previewBridge.navigate(runtimeTabId, resolvedUrl);
-      rememberPreviewUrl(threadRef, resolvedUrl);
+      if (isHistoryProfile(activeProfileId)) rememberPreviewUrl(threadRef, resolvedUrl);
       focusPreviewPage(runtimeTabId);
       return activeProfileId;
     }
+    const openPanel = startPanelOpen();
     const result = await openPreviewSession({ openPreview: open, threadRef, url: resolvedUrl });
     if (result._tag === "Success") {
-      useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
+      openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       if (isBrowserSettingsReadError(error)) {
@@ -374,9 +362,9 @@ export function PreviewView({
       : null;
   };
 
-  // Incognito visits stay out of the project's persisted history.
+  // Neither recents nor persisted history should remember a sign-in address.
   const isHistoryProfile = (profileId: string | null) =>
-    profileId !== null && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
+    !snapshot?.privateSignIn && profileId !== null && profileId !== INCOGNITO_BROWSER_PROFILE_ID;
 
   const handleSubmitUrl = async (next: string) => {
     try {
@@ -415,14 +403,17 @@ export function PreviewView({
     }
   };
 
-  const handleRefresh = () => {
-    if (isServerTab) serverSurfaceRef.current?.reload();
-    else if (previewBridge && runtimeTabId) void previewBridge.refresh(runtimeTabId);
+  const handleRefresh = async () => {
+    // The server's reload uses its saved crash URL. It can run before the first frame.
+    if (isServerTab) {
+      if (!(await serverSurfaceRef.current?.reload())) reportNavigationFailure();
+    } else if (previewBridge && runtimeTabId) void previewBridge.refresh(runtimeTabId);
   };
 
-  const handleStopLoading = () => {
-    if (isServerTab) serverSurfaceRef.current?.stopLoading();
-    else if (previewBridge && runtimeTabId) void previewBridge.stopLoading(runtimeTabId);
+  const handleStopLoading = async () => {
+    if (isServerTab) {
+      if (!(await serverSurfaceRef.current?.stopLoading())) reportNavigationFailure();
+    } else if (previewBridge && runtimeTabId) void previewBridge.stopLoading(runtimeTabId);
   };
 
   const adjustServerTab = async (change: Omit<PreviewAdjustInput, "threadId" | "tabId">) => {
@@ -532,53 +523,52 @@ export function PreviewView({
     void localApi.shell.openExternal(externalUrl).catch(() => undefined);
   };
 
-  const privateSignIn = usePrivateSignIn(threadRef, snapshot);
-  // Moving opens the page in a new tab, which agents could see.
-  const moveTarget = snapshot?.privateSignIn
-    ? null
-    : alternatePreviewRuntime(
-        threadRef.environmentId,
-        primaryEnvironmentId,
-        serverBrowser,
-        desktopLoadsLoopback,
-        snapshot,
-      );
+  const privateSignIn = usePrivateSignIn(threadRef, snapshot, () =>
+    serverSurfaceRef.current?.endPrivateSignIn(),
+  );
+  const moveTarget = alternatePreviewRuntime(
+    threadRef.environmentId,
+    primaryEnvironmentId,
+    serverBrowser,
+    desktopLoadsLoopback,
+    snapshot,
+  );
   const moveLabel =
     moveTarget === "server"
-      ? environmentLabel === null
-        ? gt`Open in the environment's browser`
-        : gt`Open in ${{ environment: environmentLabel }}'s browser`
+      ? gt`Open on ${{ host: serverBrowserName }}`
       : gt`Open on this computer`;
-  const handleMoveTab = async () => {
-    if (!moveTarget || !tabId || !snapshot) return;
+  const openCopy = async (runtime: "desktop" | "server" | null, profileId: string | undefined) => {
+    // A new tab is visible to agents. Keep private pages in place, and leave the original form intact.
+    if (!runtime || !snapshot || snapshot.privateSignIn || privateSignIn?.busy) return;
+    const openPanel = startPanelOpen();
     const result = await openPreviewSession({
       openPreview: open,
       threadRef,
       ...(url
         ? {
             url:
-              moveTarget === "desktop"
+              runtime === "desktop"
                 ? resolveDiscoveredServerUrl(threadRef.environmentId, url)
                 : url,
           }
         : {}),
       viewport,
-      ...(snapshot.profileId === undefined ? {} : { profileId: snapshot.profileId }),
-      runtime: moveTarget,
+      ...(profileId === undefined ? {} : { profileId }),
+      runtime,
     });
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) return;
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt`Unable to move the browser tab`,
+        title: gt`Unable to open the browser tab`,
         description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
       });
       return;
     }
-    useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId);
-    await closePreviewSession({ closePreview, snapshot, tabId, threadRef });
+    openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
   };
+  const openOnOtherHost = () => void openCopy(moveTarget, snapshot?.profileId);
 
   const handlePictureInPicture = () => {
     if (!tabId) return;
@@ -973,7 +963,7 @@ export function PreviewView({
     (action: Parameters<Parameters<typeof subscribePreviewAction>[0]>[0]) => {
       switch (action) {
         case "refresh":
-          handleRefresh();
+          void handleRefresh();
           return;
         case "back":
           handleBack();
@@ -1066,18 +1056,19 @@ export function PreviewView({
       ) : null}
       <PreviewChromeRow
         url={url}
-        loading={loading || serverStreamPending}
+        loading={loading}
         canGoBack={canGoBack && !serverInputDisabled}
         canGoForward={canGoForward && !serverInputDisabled}
-        refreshDisabled={refreshDisabled || serverInputDisabled}
-        inputDisabled={serverInputDisabled}
+        refreshDisabled={refreshDisabled || blocked !== null}
+        refreshDisabledReason={blocked}
+        inputDisabled={blocked !== null}
         urlInputRef={urlInputRef}
         onBack={handleBack}
         onForward={handleForward}
-        onRefresh={handleRefresh}
-        onStopLoading={handleStopLoading}
+        onRefresh={() => void handleRefresh()}
+        onStopLoading={() => void handleStopLoading()}
         onSubmit={(next) => void handleSubmitUrl(next)}
-        onOpenInBrowser={tabId ? handleOpenInBrowser : undefined}
+        onOpenInBrowser={tabId && url ? handleOpenInBrowser : undefined}
         onCapture={previewBridge && tabId && !isServerTab ? handleCapture : undefined}
         captureDisabled={!desktopOverlay || isUnreachable}
         recording={recordingRuntimeTabId !== null}
@@ -1095,24 +1086,6 @@ export function PreviewView({
             ? gt`Page didn't load. Pick is unavailable until the page renders`
             : undefined
         }
-        leadingActions={
-          activeProfileId !== browserDefaults.profileId || hasTabInOtherBrowser ? (
-            <SharedTooltipTrigger
-              render={<Badge variant="outline" className="max-w-28 shrink-0" />}
-              label={profileLabel}
-            >
-              <span className="truncate" dir={textDirection(activeProfileName)}>
-                {activeProfileName}
-              </span>
-              {isElectron && isServerTab ? (
-                <EnvironmentMachineIcon aria-hidden kind={environmentMachine} />
-              ) : null}
-              {profileLocation === null ? null : (
-                <span className="sr-only">, {profileLocation}</span>
-              )}
-            </SharedTooltipTrigger>
-          ) : null
-        }
         trailingActions={
           moreMenuActions ? (
             <PreviewMoreMenu
@@ -1121,11 +1094,18 @@ export function PreviewView({
                 (serverOwnsRendering || (desktopOverlay?.hasWebContents ?? false))
               }
               actions={moreMenuActions}
-              {...(moveTarget
-                ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
-                : {})}
-              privateSignIn={privateSignIn}
-              profileLabel={profileLabel}
+              protectedActionReason={
+                control?.controller === "agent" || controller === "agent"
+                  ? gt`Take control before changing the agent's page.`
+                  : blocked
+              }
+              privateSignIn={
+                privateSignIn?.active &&
+                (control?.canOperate === false || control?.controller === "unclaimed")
+                  ? null
+                  : privateSignIn
+              }
+              profileLabel={identity ? [identity.profile, host].join(" · ") : null}
               findShortcutLabel={shortcutLabelForCommand(keybindings, "preview.find", {
                 context: { previewFocus: true },
               })}
@@ -1145,7 +1125,51 @@ export function PreviewView({
         }
       />
 
-      <PrivateSignInBar threadRef={threadRef} snapshot={snapshot} />
+      {snapshot && identity ? (
+        <BrowserSessionBar
+          {...identity}
+          host={host}
+          machine={remoteDesktop ? localMachine : environmentMachine}
+          stream={isServerTab ? stream : null}
+          control={isServerTab ? control : null}
+          desktopAgent={controller === "agent"}
+          tunnelHost={remoteDesktop && moveTarget === "server" ? serverBrowserName : null}
+          privateSignIn={snapshot.privateSignIn === true}
+          privateWarning={privateSignIn?.warning}
+          canClose={canClose}
+          busy={privateSignIn?.busy}
+          profileHost={serverBrowser ? serverBrowserName : host}
+          profiles={browserDefaults.profiles.filter((profile) => profile.id !== activeProfileId)}
+          onOpenProfile={(id) => void openCopy(serverBrowser ? "server" : "desktop", id)}
+          move={moveTarget ? { label: moveLabel, open: openOnOtherHost } : undefined}
+          fit={
+            isServerTab && viewport._tag === "fill" && agentOwned && control?.controller === "you"
+              ? { checked: fitPage, change: setFitPage }
+              : undefined
+          }
+          onAction={(action) => {
+            switch (action) {
+              case "closeTab":
+                if (canClose)
+                  void closePreviewSession({
+                    closePreview,
+                    snapshot,
+                    tabId: snapshot.tabId,
+                    threadRef,
+                  });
+                return;
+              case "openOnHost":
+                return openOnOtherHost();
+              case "endPrivateSignIn":
+                return privateSignIn?.set(false);
+              case "reconnect":
+                return serverSurfaceRef.current?.reconnect();
+              default:
+                if (!serverSurfaceRef.current?.[action]()) reportNavigationFailure();
+            }
+          }}
+        />
+      ) : null}
       <div ref={serverBodyRef} className="relative min-h-0 flex-1 overflow-hidden">
         {runtimeTabId && snapshot && isServerTab ? (
           <>
@@ -1186,11 +1210,13 @@ export function PreviewView({
                 }
                 visible={visible}
                 privateSignIn={snapshot.privateSignIn === true}
-                onFirstFrame={() => setServerStreamSettledTabId(runtimeTabId)}
-                onNoFrames={() => setServerStreamSettledTabId(runtimeTabId)}
-                onControl={(control) =>
-                  setServerControlledTabId(control?.controller === "you" ? runtimeTabId : null)
-                }
+                followSize={viewport._tag === "fill" && (!agentOwned || fitPage)}
+                onStreamState={setStream}
+                onControl={(next) => {
+                  setControl(next);
+                  if (next?.controller === "agent") setAgentViewport(true);
+                  if (next?.controller !== "you") setFitPage(false);
+                }}
                 onPopup={(popupTabId) => showPreviewPopup(threadRef, popupTabId, "panel")}
                 // Stays connected under the empty state so a URL picked there reaches the page.
                 className="absolute inset-0 h-full w-full"
@@ -1244,9 +1270,10 @@ export function PreviewView({
               url={navStatus.url}
               code={navStatus.code}
               description={navStatus.description}
-              onReload={handleRefresh}
-              {...(moveTarget === "server"
-                ? { move: { label: moveLabel, onMove: () => void handleMoveTab() } }
+              onReload={() => void handleRefresh()}
+              reloadDisabledReason={blocked}
+              {...(moveTarget === "server" && !snapshot?.privateSignIn
+                ? { move: { label: moveLabel, onMove: openOnOtherHost } }
                 : {})}
             />
           </div>

@@ -26,6 +26,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import * as McpHttpServer from "../../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import { liveThreadsLayer } from "../../mcp/McpToolAccess.testkit.ts";
 import * as McpToolAccess from "../../mcp/McpToolAccess.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import {
@@ -287,30 +288,31 @@ it.effect("waiting on a worktree publish request keeps the later end it answers 
       );
       const publish = Context.get(
         yield* WorktreePublishClient.layer.pipe(
+          Layer.provide(liveThreadsLayer),
           Layer.provide(Layer.succeed(PeerLinks.PeerLinks, pair.links)),
           Layer.provide(FetchHttpClient.layer),
           Layer.build,
         ),
         WorktreePublishClient.WorktreePublishClient,
       );
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: descriptorOf("context-source", "Source").environmentId,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+        requestNamespace: "fixture",
+        thread: undefined,
+        client: { sessionId: "reader", label: "Reader", access: "read-only" },
+      };
+      const request = {
+        sourceEnvironmentId: pair.target.environmentId,
+        requestId: status.requestId,
+      };
+      yield* linkTo(pair.links, pair.peer, "read-only");
+      const writer = { sessionId: "writer", label: "Writer", access: "auto" } as const;
+      const denied = yield* publish.cancel({ ...scope, client: writer }, request).pipe(Effect.flip);
+      expect(denied.code).toBe("capability_denied");
       yield* TestClock.adjust("20 days");
-      expect(
-        yield* publish.getStatus(
-          {
-            environmentId: descriptorOf("context-source", "Source").environmentId,
-            capabilities: new Set(),
-            issuedAt: 0,
-            requestNamespace: "fixture",
-            thread: undefined,
-            client: undefined,
-          },
-          {
-            sourceEnvironmentId: pair.target.environmentId,
-            requestId: status.requestId,
-            waitMs: 1_000,
-          },
-        ),
-      ).toEqual(status);
+      expect(yield* publish.getStatus(scope, { ...request, waitMs: 1_000 })).toEqual(status);
       expect(yield* pair.storedDays).toBe(50);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

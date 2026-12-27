@@ -309,6 +309,58 @@ it("does not repeat a failure that finished in the read that first saw it", () =
   assert.deepEqual(result.owedChecks, []);
 });
 
+it("keeps a held check unresolved until it has a result", () => {
+  const failed = check("lint", "failure");
+  const held = check("deploy", "action-required");
+  const first = evaluateObservedChecks({ ...initial, checks: [failed, held] });
+  assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [failed] }]);
+  assert.deepEqual(first.failedChecks, ["lint"]);
+  assert.deepEqual(first.owedChecks, ["lint"]);
+  assert.isFalse(
+    classifyCheckObservation("head", [check("lint", "success"), held], observation).ready,
+  );
+
+  const finished = { ...initial, ...first, checks: [failed, check("deploy", "success")] };
+  const next = evaluateObservedChecks(finished);
+  assert.deepEqual(next.changes, [{ kind: "checks-finished", passed: 1, failing: [failed] }]);
+  assert.deepEqual(evaluateObservedChecks({ ...finished, ...next }).changes, []);
+});
+
+it("counts a held advisory check toward completion only after approval and success", () => {
+  const required = check("Check", "success", true);
+  const bound = {
+    ...observation,
+    requiredSetKnown: true,
+    requiredState: "success" as const,
+    requiredChecks: [required.name],
+  };
+  const first = evaluateObservedChecks({
+    ...initial,
+    observation: bound,
+    checks: [required, check("deploy", "action-required")],
+  });
+  assert.isDefined(first.pass);
+  assert.deepEqual(first.changes, [first.pass!]);
+  assert.deepEqual(first.passedChecks, [required.name]);
+  // A first read still reports the gate that passed while the watch waited; nothing later would.
+  const late = evaluateObservedChecks({
+    ...initial,
+    observation: bound,
+    checks: [required, check("deploy", "action-required")],
+    baseline: true,
+    baselineIsNews: true,
+  });
+  assert.deepEqual(late.changes, [first.pass!]);
+
+  const next = evaluateObservedChecks({
+    ...initial,
+    ...first,
+    observation: bound,
+    checks: [required, check("deploy", "success")],
+  });
+  assert.deepEqual(next.pass?.observed, { successful: 2, skipped: 0, neutral: 0 });
+});
+
 it("treats a host with no check summary yet as awaiting checks, not as a known baseline", () => {
   assert.isTrue(startsAwaitingChecks(null, undefined));
   assert.isTrue(startsAwaitingChecks("pending", undefined));

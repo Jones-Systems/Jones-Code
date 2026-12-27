@@ -114,6 +114,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
     Effect.gen(function* () {
       const attached = yield* browser
         .attachViewer({
+          viewerSessionId: session.sessionId,
           threadId,
           tabId,
           canOperate,
@@ -177,8 +178,8 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
       const window = makePreviewFrameWindow();
       let streamPaused = paused;
       let pending: Frame | null = null;
-      // Chromium's ack for each unacked frame, or null once it has been released.
-      const held: Array<Effect.Effect<void> | null> = [];
+      // Each unacked frame, with Chromium's ack unless it has been released.
+      const held: Array<{ readonly frame: Frame; readonly ack: Effect.Effect<void> | null }> = [];
       const disconnectSlowViewer = Effect.sync(() => transport.destroy()).pipe(
         Effect.andThen(Effect.interrupt),
       );
@@ -198,6 +199,8 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
       yield* write(FRAME_CAP_SUPPORTED);
       // Frames are frequent and share the session span.
       const sendFrame = Effect.fnUntraced(function* (frame: Frame, now: number) {
+        // A frame may have been waiting for credit when another session started signing in.
+        if (viewer.mayView?.() === false || frame.isCurrent?.() === false) return yield* frame.ack;
         // Viewers ack every binary message and cannot decode an empty one, so it paints
         // nothing and its ack times the link without an image on it.
         const probing = window.idle();
@@ -206,7 +209,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         // On a fast link Chromium is released at once: waiting for the viewer would cap
         // capture at the frames Chromium leaves unacked per round trip.
         const release = window.fast();
-        held.push(release ? null : frame.ack);
+        held.push({ frame, ack: release ? null : frame.ack });
         // One write, so no other frame can come between the empty message and its image.
         yield* writeAll(probing ? [LATENCY_PROBE, frame.data] : [frame.data]);
         if (release) yield* Effect.forkScoped(frame.ack);
@@ -215,7 +218,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         Effect.flatMap(([output, now]) => {
           switch (output._tag) {
             case "frame": {
-              if (streamPaused) {
+              if (streamPaused || viewer.mayView?.() === false || output.isCurrent?.() === false) {
                 return Effect.forkScoped(output.ack).pipe(Effect.asVoid);
               }
               // A waiting frame is older, so a newer one replaces it and never follows it.
@@ -273,17 +276,27 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         }
         // Ownership serializes actions in the service. Keep reading so dialog
         // replies and takeover can unblock an action already waiting on the page.
-        if (!isAck(message))
-          return yield* canOperate
-            ? viewer.input(message).pipe(Effect.forkScoped, Effect.asVoid)
-            : Effect.void;
+        if (!isAck(message)) {
+          if (!canOperate) return;
+          // Admit the frame before yielding. Only the wait for completion may
+          // race the next frame, including a Release or Keep control request.
+          const pendingInput = viewer.enqueueInput?.(message);
+          const completion = pendingInput
+            ? Effect.promise(() => pendingInput)
+            : viewer.input(message);
+          return yield* completion.pipe(
+            Effect.forkScoped({ startImmediately: true }),
+            Effect.asVoid,
+          );
+        }
         const now = yield* Clock.currentTimeMillis;
-        const ack = window.acked(now) === "frame" ? held.shift() : null;
+        const received = window.acked(now) === "frame" ? held.shift() : undefined;
+        received?.frame.onReceived?.();
         const next = !streamPaused && window.canSend(now) ? pending : null;
         if (next !== null) pending = null;
         // Forked: Chromium acks are paced and must not hold up input.
         return yield* Effect.andThen(
-          ack ? Effect.forkScoped(ack) : Effect.void,
+          received?.ack ? Effect.forkScoped(received.ack) : Effect.void,
           next ? sendFrame(next, now) : Effect.void,
         );
       });
@@ -296,8 +309,8 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
     }),
   ).pipe(
     Effect.catchTags({
-      ServerBrowserLaunchError: (error) =>
-        Effect.logWarning("server preview browser failed to start", { cause: error.cause }).pipe(
+      ServerBrowserLaunchError: () =>
+        Effect.logWarning("server preview browser failed to start").pipe(
           Effect.as(HttpServerResponse.text("Service Unavailable", { status: 503 })),
         ),
     }),
@@ -345,8 +358,9 @@ const serveDownload = Effect.fnUntraced(function* (
   browser: ServerBrowser.ServerBrowser["Service"],
   params: URLSearchParams,
 ) {
-  yield* authenticateMediaRequest(AuthOrchestrationReadScope);
+  const session = yield* authenticateMediaRequest(AuthOrchestrationReadScope);
   const download = yield* browser.openDownload({
+    viewerSessionId: session.sessionId,
     threadId: params.get("threadId") ?? "",
     tabId: params.get("tabId") ?? "",
     downloadId: params.get("id") ?? "",
@@ -370,7 +384,7 @@ const UPLOAD_MAX_FILES = 20;
 // The request span already covers this upload route.
 const receiveUpload = Effect.fnUntraced(
   function* (browser: ServerBrowser.ServerBrowser["Service"], params: URLSearchParams) {
-    yield* authenticateMediaRequest(AuthPreviewOperateScope);
+    const session = yield* authenticateMediaRequest(AuthPreviewOperateScope);
     const request = yield* HttpServerRequest.HttpServerRequest;
     const fs = yield* FileSystem.FileSystem;
     const parts = yield* request.multipart.pipe(
@@ -398,6 +412,7 @@ const receiveUpload = Effect.fnUntraced(
         ),
     );
     const answered = yield* browser.answerFileChooser({
+      viewerSessionId: session.sessionId,
       threadId: params.get("threadId") ?? "",
       tabId: params.get("tabId") ?? "",
       chooserId: params.get("chooser") ?? "",

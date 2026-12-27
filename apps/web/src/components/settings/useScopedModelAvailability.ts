@@ -1,3 +1,5 @@
+import { chooseSeparateModel } from "@t3tools/client-runtime/provider-instance-settings";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
@@ -17,17 +19,19 @@ import { useGT } from "gt-react";
 
 import { getClientSettings, mergeEnvironmentSettings } from "../../hooks/useSettings";
 import {
-  type createModelSelectionResolver,
+  createModelSelectionResolver,
   isCorrespondingModelKey,
   scopedModelDisabledReason,
 } from "../../jones/settings/modelSelectionCorrespondence";
 import {
   getCustomModelOptionsByInstance,
   getTextGenerationModelOptionsByInstance,
+  resolveAppModelSelectionState,
 } from "../../modelSelection";
 import {
   applyProviderInstanceSettings,
   deriveProviderInstanceEntries,
+  isProviderInstancePickerReady,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import {
@@ -133,6 +137,46 @@ export function targetsLackingModel(
         getClientSettings(),
       );
     });
+  });
+}
+
+/** `chooseSeparateModel` over the selected environments: `preferred`, then each ready provider's. */
+export function separateModelSeed(input: {
+  readonly key: ModelSettingKey;
+  readonly targets: readonly ScopedSettingsTarget[];
+  readonly source: ScopedSettingsTarget | null;
+  readonly settings: UnifiedSettings;
+  readonly providers: readonly ServerProvider[];
+  readonly entries: readonly ProviderInstanceEntry[];
+  readonly preferred: ModelSelection;
+}): ModelSelection {
+  const { key, targets, source, settings, providers, entries, preferred } = input;
+  if (source === null) return preferred;
+  const ready = new Set(
+    entries.filter(isProviderInstancePickerReady).map((entry) => entry.instanceId),
+  );
+  const providersByEnvironment = new Map<EnvironmentId, ReadonlyArray<ServerProvider>>();
+  for (const target of [source, ...targets]) {
+    const list = readEnvironmentProviders(target.environmentId);
+    if (list !== undefined) providersByEnvironment.set(target.environmentId, list);
+  }
+  const resolve = createModelSelectionResolver({
+    representative: source,
+    targets,
+    providersByEnvironment,
+    settingsForDestination: (destination) =>
+      mergeEnvironmentSettings(destination.settings, settings),
+  });
+  return chooseSeparateModel({
+    candidates: [
+      preferred,
+      ...providers
+        .filter((provider) => ready.has(provider.instanceId))
+        .map((provider) => resolveAppModelSelectionState(settings, [provider])),
+    ],
+    shownTarget: source,
+    targetsLacking: (selection) =>
+      targetsLackingModel(targets, source, { [key]: selection }, resolve),
   });
 }
 

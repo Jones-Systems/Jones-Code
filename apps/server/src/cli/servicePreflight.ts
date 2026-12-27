@@ -24,7 +24,6 @@ import { databaseLiveBytes } from "../persistence/databaseMigrationHead.ts";
 import { migrationPrefetchBytes } from "../persistence/Migrations.ts";
 import { AGENT_THREAD_ENV } from "../preview/PortScanner.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { serviceTaskName } from "../serviceLauncher.ts";
 import { hostShellWord } from "./invocation.ts";
 
 // Remote and local updates pass the same arguments, but only the server's own request runs here
@@ -49,10 +48,10 @@ export const trialUnderLauncher = Effect.fn("cli.service_preflight.trial")(funct
   // T3CODE_HOME cannot redirect the update away from this service.
   const path = yield* Path.Path;
   const baseDir = path.dirname(path.dirname(databasePath));
+  const home = `--base-dir ${hostShellWord(platform, baseDir)}`;
   return {
-    updateCommand: `t3 update ${packageJson.version} --yes --base-dir ${hostShellWord(platform, baseDir)}`,
-    platform,
-    windowsTask: serviceTaskName(environment.USERDOMAIN ?? "", environment.USERNAME ?? ""),
+    updateCommand: `t3 update ${packageJson.version} --yes ${home}`,
+    restartCommand: `t3 service restart ${home}`,
     serviceUnit: environment[SERVICE_UNIT_ENV],
     runningLauncherVersion: rollsBackQualified({
       launcher,
@@ -61,6 +60,10 @@ export const trialUnderLauncher = Effect.fn("cli.service_preflight.trial")(funct
     })
       ? undefined
       : running,
+    // A server whose launcher cannot be told may not run under the service at all.
+    nextLauncherVersion: running
+      ? yield* installedLauncherVersion(baseDir).pipe(Effect.provide(ProcessRunner.layer))
+      : undefined,
     launcherVersion:
       launcherProtocol === 3
         ? yield* installedLauncherVersion().pipe(Effect.provide(ProcessRunner.layer))

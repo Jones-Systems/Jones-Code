@@ -85,6 +85,19 @@ describe("preparation requests", () => {
 });
 
 describe("preparation events", () => {
+  it("accepts optional transfer data on a legacy heartbeat and ignores invalid samples", () => {
+    const heartbeat = { type: "heartbeat", phase: "downloading" };
+    const downloadProgress = { receivedBytes: 10, bytesPerSecond: 0, stalled: true };
+    expect(decodePreparationEvent(JSON.stringify({ ...heartbeat, downloadProgress }))).toEqual({
+      ...heartbeat,
+      downloadProgress,
+    });
+    for (const sample of [undefined, { ...downloadProgress, receivedBytes: -1 }])
+      expect(
+        decodePreparationEvent(JSON.stringify({ ...heartbeat, downloadProgress: sample })),
+      ).toEqual(heartbeat);
+  });
+
   it("accepts only the ready handshake, known phases and heartbeats", () => {
     expect(decodePreparationEvent('{"type":"ready","protocol":1,"pid":42,"priority":19}')).toEqual({
       type: "ready",

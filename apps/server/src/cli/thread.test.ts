@@ -24,6 +24,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import * as Command from "effect/cli/Command";
 import { vi } from "vite-plus/test";
 
+import { profileCommand } from "../jones/sidebarProfiles/cli.ts";
 import { routingCommand } from "../jones/cli/accountRouting.ts";
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
 import {
@@ -592,6 +593,103 @@ it.effect("list resolves external tracked folders without overriding registered 
 );
 
 it.effect(
+  "profile commands target one environment and guard edits with the user's sequence or a fresh read",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-profile-cli-" });
+      yield* persistServerRuntimeState({
+        path: path.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const environmentId = "remote";
+      const list = { environmentId, sequence: 4, profiles: [] };
+      const receipt = {
+        environmentId,
+        sequence: 5,
+        outcome: "applied",
+        profiles: [],
+        memberships: [],
+      };
+      const calls: unknown[] = [];
+      const run = (args: string[]) =>
+        Command.runWith(profileCommand, { version: "0.0.0" })([
+          ...args,
+          "--environment-id",
+          environmentId,
+          "--json",
+          "--base-dir",
+          baseDir,
+        ]).pipe(
+          provideToolSession((tool, input) => {
+            calls.push([tool, input]);
+            return Effect.succeed({
+              structuredContent: tool === "t3_profiles_list" ? list : receipt,
+            });
+          }),
+        );
+      yield* run(["list"]);
+      assert.equal((yield* TestConsole.logLines).at(-1), JSON.stringify(list));
+      yield* run(["create", " Work ", "--id", "work", "--color", "#aabbcc"]);
+      yield* run(["rename", "work", "Office"]);
+      yield* run(["recolor", "work", "none"]);
+      yield* run(["reorder", "work", "2"]);
+      yield* run(["assign", "work", "--workstream", "a", "--thread", "one", "--thread", "two"]);
+      yield* run(["unassign", "--workstream", "a", "--expected-sequence", "7"]);
+      yield* run(["delete", "work", "--expected-sequence", "8"]);
+      assert.equal((yield* TestConsole.logLines).at(-1), JSON.stringify(receipt));
+      const read = ["t3_profiles_list", { environmentId }];
+      const update = { environmentId, expectedSequence: 4, id: "work" };
+      assert.deepEqual(calls, [
+        read,
+        ["t3_profile_create", { environmentId, id: "work", name: "Work", color: "#AABBCC" }],
+        read,
+        ["t3_profile_update", { ...update, name: "Office" }],
+        read,
+        ["t3_profile_update", { ...update, color: null }],
+        read,
+        ["t3_profile_update", { ...update, position: 2 }],
+        read,
+        [
+          "t3_profile_members_set",
+          {
+            environmentId,
+            expectedSequence: 4,
+            profileId: "work",
+            workstreamIds: ["a"],
+            threadIds: ["one", "two"],
+          },
+        ],
+        [
+          "t3_profile_members_set",
+          {
+            environmentId,
+            expectedSequence: 7,
+            profileId: null,
+            workstreamIds: ["a"],
+            threadIds: [],
+          },
+        ],
+        ["t3_profile_update", { ...update, expectedSequence: 8, delete: true }],
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        ),
+      ),
+    ),
+);
+
+it.effect(
   "workstream commands share the scoped owner session and preserve remote tool arguments",
   () =>
     Effect.gen(function* () {
@@ -918,6 +1016,7 @@ it.effect(
         .makeTempDirectoryScoped({ prefix: "t3-thread-project-path-" })
         .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
       const home = path.join(root, "home");
+      const homeId = ProjectId.make("00000000-0000-4000-8000-000000000001");
       const cwd = path.join(root, "current");
       const workspaceRoot = path.join(home, "My Project");
       const aliasRoot = path.join(home, "My Project Alias");
@@ -938,7 +1037,7 @@ it.effect(
       );
       const projects = [
         { id: ProjectId.make("current-project"), title: "Current", workspaceRoot: cwd },
-        { id: ProjectId.make("home-project"), title: "Home", workspaceRoot: home },
+        { id: homeId, title: "Home", workspaceRoot: home },
         { id: ProjectId.make("alias-project"), title: "Alias", workspaceRoot: aliasRoot },
         { id: ProjectId.make("intended-project"), title: "Intended", workspaceRoot },
         { id: ProjectId.make("nested-project"), title: "Nested", workspaceRoot: nestedRoot },
@@ -981,6 +1080,7 @@ it.effect(
 
       for (const [identifier, expectedProjectId] of [
         ["intended-project", "intended-project"],
+        [`${homeId}\r`, homeId],
         ["~/literal-id", "~/literal-id"],
         [workspaceRoot, "intended-project"],
         [path.relative(cwd, workspaceRoot), "intended-project"],
@@ -996,7 +1096,7 @@ it.effect(
         [path.join(cwd, "models", "new.ts"), "intended-project"],
         [".", "current-project"],
         ["~/My Project", "intended-project"],
-        ["~", "home-project"],
+        ["~", homeId],
         ["~/My Project/nested", "nested-project"],
         ["~/My Project/missing", "intended-project"],
       ] as const) {
@@ -1474,6 +1574,75 @@ it.effect("start sends each --option as a typed model option", () =>
       ],
     });
   }),
+);
+
+it.effect("start --local asks for the project folder and rejects worktree flags", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-start-local-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const projectId = ProjectId.make("sample");
+    const strategies: Array<unknown> = [];
+    const start = (...flags: ReadonlyArray<string>) =>
+      Command.runWith(threadCommand, { version: "0.0.0" })([
+        "start",
+        projectId,
+        "Fix it",
+        ...flags,
+        "--base-dir",
+        baseDir,
+      ]).pipe(
+        provideToolSession((tool, args) => {
+          if (tool === "t3_project_list") {
+            return Effect.succeed({
+              structuredContent: {
+                projects: [{ id: projectId, title: "Sample", workspaceRoot: baseDir }],
+                nextCursor: null,
+              },
+            });
+          }
+          if (tool !== "t3_thread_launch") return Effect.die(`unexpected ${tool} call`);
+          strategies.push(args.workspaceStrategy);
+          return Effect.succeed({ structuredContent: { threadId, projectId, runId } });
+        }),
+      );
+
+    yield* start();
+    yield* start("--local");
+    yield* start("--worktree", "main", "--branch", "fix");
+    const launched = [
+      undefined,
+      { type: "root" },
+      { type: "worktree", baseRef: "main", branch: "fix" },
+    ];
+    assert.deepStrictEqual(strategies, launched);
+
+    for (const flags of [
+      ["--worktree", "main"],
+      ["--branch", "fix"],
+    ]) {
+      const error = yield* Effect.flip(start("--local", ...flags));
+      assert.strictEqual(error.message, "--local can't be combined with --worktree or --branch.");
+    }
+    assert.deepStrictEqual(strategies, launched);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+      ),
+    ),
+  ),
 );
 
 it.effect("configure sets the model, then prints what the thread now uses", () =>

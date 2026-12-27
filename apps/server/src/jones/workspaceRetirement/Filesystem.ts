@@ -42,13 +42,25 @@ export async function physicalPath(path: string): Promise<string> {
   return NodePath.join(await NodeFSP.realpath(existing), NodePath.relative(existing, path));
 }
 
+const lstatIfPresent = (path: string) =>
+  NodeFSP.lstat(path, { bigint: true }).catch((cause: NodeJS.ErrnoException) => {
+    if (cause.code !== "ENOENT") throw cause;
+    return null;
+  });
+
+const directoryId = (stat: NodeFS.BigIntStats) => `${stat.dev}:${stat.ino}`;
+
+export async function checkoutDirectoryId(root: string) {
+  const stat = await lstatIfPresent(root);
+  return stat?.isDirectory() ? directoryId(stat) : null;
+}
+
 // A link under the checkout can point back out. Neither the stored spelling
 // nor realpath alone records that removing the link would break the binding.
-export async function dependsOnCheckout(path: string, roots: readonly string[]): Promise<boolean> {
-  const protectedPath = (value: string) => roots.some((root) => inside(value, root));
-  if (protectedPath(path)) return true;
+export async function checkoutDependencies(path: string) {
   const physical = await physicalPath(path);
-  if (protectedPath(physical)) return true;
+  const prefixes = new Set<string>();
+  const directories = new Set<string>();
   const pending = path.split(NodePath.sep).reverse();
   let current = NodePath.parse(path).root;
   let links = 0;
@@ -62,13 +74,8 @@ export async function dependsOnCheckout(path: string, roots: readonly string[]):
       continue;
     }
     const next = NodePath.join(current, part);
-    if (protectedPath(next)) return true;
-    const stat = await NodeFSP.lstat(next, { bigint: true }).catch(
-      (cause: NodeJS.ErrnoException) => {
-        if (cause.code !== "ENOENT") throw cause;
-        return null;
-      },
-    );
+    prefixes.add(next);
+    const stat = await lstatIfPresent(next);
     if (!stat) {
       // physicalPath has already rejected dangling links and loops. Only
       // a missing suffix of the original spelling may be projected.
@@ -76,6 +83,8 @@ export async function dependsOnCheckout(path: string, roots: readonly string[]):
       break;
     }
     if (!stat.isSymbolicLink()) {
+      // Let the filesystem decide whether differently cased names are the same directory.
+      if (stat.isDirectory()) directories.add(directoryId(stat));
       current = next;
       continue;
     }
@@ -93,6 +102,16 @@ export async function dependsOnCheckout(path: string, roots: readonly string[]):
   }
   if (current !== physical || (links && (await physicalPath(path)) !== physical))
     throw new Error("identity_mismatch");
+  return (root: string, id: string | null) =>
+    inside(physical, root) || prefixes.has(root) || (id !== null && directories.has(id));
+}
+
+export async function dependsOnCheckout(path: string, roots: readonly string[]): Promise<boolean> {
+  if (roots.some((root) => inside(path, root))) return true;
+  const depends = await checkoutDependencies(path);
+  for (const root of roots) {
+    if (depends(root, await checkoutDirectoryId(root))) return true;
+  }
   return false;
 }
 export const snapshot = (s: NodeFS.BigIntStats) =>

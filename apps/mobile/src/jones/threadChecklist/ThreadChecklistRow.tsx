@@ -9,6 +9,7 @@ import {
   createThreadChecklistAtoms,
   groupThreadChecklistItems,
   nextToggledChecklistStatus,
+  supportsEnhancedThreadChecklists,
   supportsMultipleThreadChecklists,
   supportsThreadChecklists,
 } from "@t3tools/client-runtime/jones/thread-checklist";
@@ -65,6 +66,7 @@ function ThreadChecklistSheet(props: {
   const updateItem = useAtomCommand(threadChecklistAtoms.updateItem, { reportFailure: false });
   const addItem = useAtomCommand(threadChecklistAtoms.addItem, { reportFailure: false });
   const removeItem = useAtomCommand(threadChecklistAtoms.removeItem, { reportFailure: false });
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [draftText, setDraftText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -230,8 +232,10 @@ function ThreadChecklistSheet(props: {
                               : item.status === "blocked"
                                 ? "accent-danger-foreground"
                                 : item.status === "waiting"
-                                  ? "accent-warning-foreground"
-                                  : "accent-foreground-muted"
+                                  ? "accent-adaptive-blue-600-400"
+                                  : item.status === "needs_you"
+                                    ? "accent-warning-foreground"
+                                    : "accent-foreground-muted"
                           }
                         />
                       </Pressable>
@@ -244,20 +248,45 @@ function ThreadChecklistSheet(props: {
                         >
                           {item.text}
                         </Text>
-                        {item.status === "waiting" || item.status === "blocked" ? (
+                        {item.status === "waiting" ||
+                        item.status === "blocked" ||
+                        item.status === "needs_you" ? (
                           <Text
                             className={cn(
                               "text-xs font-medium",
                               item.status === "blocked"
                                 ? "text-danger-foreground"
-                                : "text-warning-foreground",
+                                : item.status === "waiting"
+                                  ? "text-adaptive-blue-600-400"
+                                  : "text-warning-foreground",
                             )}
                           >
-                            {item.status === "blocked" ? gt`Blocked` : gt`Waiting`}
-                            {item.note ? ` · ${item.note}` : ""}
+                            {item.status === "blocked"
+                              ? gt`Blocked`
+                              : item.status === "needs_you"
+                                ? gt`Needs you`
+                                : gt`Waiting`}
                           </Text>
-                        ) : item.note ? (
+                        ) : null}
+                        {item.note ? (
                           <Text className="text-xs text-foreground-muted">{item.note}</Text>
+                        ) : null}
+                        {item.details ? (
+                          <>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityState={{ expanded: expandedId === item.id }}
+                              onPress={() => setExpandedId(expandedId === item.id ? null : item.id)}
+                              className="self-start py-2"
+                            >
+                              <Text className="text-xs font-medium text-primary-text">
+                                {expandedId === item.id ? gt`Hide` : gt`Details`}
+                              </Text>
+                            </Pressable>
+                            {expandedId === item.id ? (
+                              <Text className="text-xs text-foreground-muted">{item.details}</Text>
+                            ) : null}
+                          </>
                         ) : null}
                       </View>
                       {props.canEdit ? (
@@ -325,6 +354,9 @@ export function ThreadChecklistRow(props: {
   const canRead = useEnvironmentScope(props.environmentId, AuthOrchestrationReadScope);
   const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const supported = supportsThreadChecklists(environment?.serverConfig?.environment);
+  const enhancedSupported = supportsEnhancedThreadChecklists(
+    environment?.serverConfig?.environment,
+  );
   const multipleSupported = supportsMultipleThreadChecklists(
     environment?.serverConfig?.environment,
   );
@@ -336,7 +368,10 @@ export function ThreadChecklistRow(props: {
     subscribed
       ? threadChecklistAtoms.subscription({
           environmentId: props.environmentId,
-          input: { threadId: props.threadId },
+          input: {
+            threadId: props.threadId,
+            ...(enhancedSupported ? { acceptsEnhancedChecklist: true } : {}),
+          },
         })
       : INACTIVE_ATOM,
   );
@@ -376,7 +411,7 @@ export function ThreadChecklistRow(props: {
           {withItems.map((entry) => {
             const summary = summarizeThreadChecklist(entry);
             const allDone = summary.done === summary.total;
-            const hasAttention = summary.blocked > 0 || summary.waiting > 0;
+            const hasAttention = summary.needsYou > 0 || summary.blocked > 0 || summary.waiting > 0;
             return (
               <Pressable
                 key={entry.checklistId}
@@ -399,7 +434,11 @@ export function ThreadChecklistRow(props: {
                   <View
                     className={cn(
                       "h-1.5 w-1.5 rounded-full",
-                      summary.blocked > 0 ? "bg-danger-foreground" : "bg-warning-foreground",
+                      summary.needsYou > 0
+                        ? "bg-warning-foreground"
+                        : summary.blocked > 0
+                          ? "bg-danger-foreground"
+                          : "bg-adaptive-blue-600-400",
                     )}
                   />
                 ) : null}

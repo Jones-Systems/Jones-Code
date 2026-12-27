@@ -358,8 +358,15 @@ it("hides a request from the stack without answering it", async () => {
 it("offers Pop out in the dock and Dock back in the pop-out, and nothing when it cannot", async () => {
   await using inDock = await render(dock());
   await expect.element(inDock.getByRole("button", { name: "Pop out" })).toBeVisible();
-  await using inPopout = await render(dock({ surface: "popout" }));
+  const onTogglePopout = vi.fn();
+  const onHide = vi.fn();
+  await using inPopout = await render(dock({ surface: "popout", onTogglePopout, onHide }));
   await expect.element(inPopout.getByRole("button", { name: "Dock back" })).toBeVisible();
+  await inPopout.getByRole("button", { name: "Close pop-out" }).click();
+  expect(onTogglePopout).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ requestId: "request-a" }),
+  );
+  expect(onHide).not.toHaveBeenCalled();
   await using without = await render(dock({ onTogglePopout: undefined }));
   expect(without.container.querySelector('[data-slot="attention-popout"]')).toBeNull();
 });
@@ -471,6 +478,28 @@ it("pins a destructive hold first in the queue and draws its pill in a quiet ros
   expect(hold.querySelector('[data-slot="attention-pill-warning"]')).not.toBeNull();
   expect(pills[1]!.className).not.toContain("error");
   expect(pills[1]!.querySelector('[data-slot="attention-pill-warning"]')).toBeNull();
+});
+
+it("names batches from one thread and warns when a destructive request is waiting behind a minimized question", async () => {
+  const hold = holdEntry();
+  if (hold.kind !== "destructive") throw new Error("Missing destructive fixture");
+  const other = {
+    ...hold,
+    key: "env:hold-2",
+    requestId: "hold-2",
+    batch: { ...hold.batch, id: "batch-2", shortTitle: "Laptop" },
+  };
+  await using screen = await render(dock({ entries: [hold, other, inputEntry("a")] }));
+  expect(
+    [...screen.container.querySelectorAll('[data-slot="attention-pill"]')].map(
+      (pill) => pill.textContent,
+    ),
+  ).toEqual(["Clean up disk", "Laptop", "Thread a"]);
+  await screen.getByRole("button", { name: "Thread a" }).click();
+  await screen.getByRole("button", { name: "Minimize" }).click();
+  await expect
+    .element(screen.getByRole("img", { name: "Destructive approval pending" }))
+    .toBeVisible();
 });
 
 it("offers a quick hide on input pills only", async () => {

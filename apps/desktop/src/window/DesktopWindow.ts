@@ -27,6 +27,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopPrimaryPaste from "../app/DesktopPrimaryPaste.ts";
 import { makeComponentLogger } from "../app/DesktopObservability.ts";
 import * as DesktopState from "../app/DesktopState.ts";
+import { writeClipboardPng } from "../electron/ElectronClipboard.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import { getDesktopOrigin, getDesktopUrl } from "../electron/ElectronProtocol.ts";
@@ -57,11 +58,16 @@ import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as WslImagePaste from "./WslImagePaste.ts";
 import { makeAltMenuTap } from "./AltMenuTap.ts";
+import { linuxTrayHostAvailable } from "./LinuxTrayHost.ts";
 import { watchMacKeyHold } from "./MacKeyHold.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { attachAttentionPanel } from "../jones/attentionPanel/attach.ts";
-import type { AttentionPanelManager } from "../jones/attentionPanel/manager.ts";
+import {
+  attentionPanelWindowOptions,
+  isAttentionPanel,
+  manageAttentionPanel,
+} from "../jones/attentionPanel/manager.ts";
 import { installMainWindowNetworkDiagnostics } from "../jones/networkDiagnostics.ts";
 import { attachFocusDisplay } from "../jones/focusDisplay/attach.ts";
 import type { FocusDisplayHost } from "../jones/focusDisplay/host.ts";
@@ -530,6 +536,7 @@ export const make = Effect.gen(function* () {
   const context = yield* Effect.context<DesktopWindowRuntimeServices>();
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
+  const runSync = Effect.runSyncWith(context);
   const mainWindowMutex = yield* Semaphore.make(1);
   const pendingMainReveals = new WeakMap<Electron.BrowserWindow, Effect.Effect<void>>();
   let remoteRequestHeaderOwner: Electron.BrowserWindow | null = null;
@@ -538,14 +545,11 @@ export const make = Effect.gen(function* () {
   );
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
   const threadMonitors = new Set<ThreadMonitorHost>();
-  const attentionPanels = new Set<AttentionPanelManager>();
   const focusDisplays = new Set<FocusDisplayHost>();
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       for (const monitor of threadMonitors) monitor.dispose();
       threadMonitors.clear();
-      for (const panel of attentionPanels) panel.dispose();
-      attentionPanels.clear();
       for (const display of focusDisplays) display.dispose();
       focusDisplays.clear();
     }),
@@ -680,23 +684,7 @@ export const make = Effect.gen(function* () {
     );
     threadMonitors.add(threadMonitor);
     focusDisplays.add(attachFocusDisplay(window));
-    attentionPanels.add(
-      attachAttentionPanel({
-        main: window,
-        applicationUrl,
-        preloadPath: environment.preloadPath,
-        platform: environment.platform,
-        backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
-        iconPath: "icon" in iconOption ? iconOption.icon : undefined,
-        openExternal: (url) => {
-          void runPromise(electronShell.openExternal(url));
-        },
-        isWebUrl: (url) => Option.isSome(ElectronShell.parseWebExternalUrl(url)),
-        revealMain: () => {
-          void runPromise(revealMain(window));
-        },
-      }),
-    );
+    attachAttentionPanel(window.webContents);
 
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
@@ -895,7 +883,10 @@ export const make = Effect.gen(function* () {
             click: () => {
               void runPromise(
                 Effect.tryPromise({
-                  try: () => copyContextMenuImage(contents, params),
+                  try: () =>
+                    copyContextMenuImage(contents, params, (png) =>
+                      runPromise(writeClipboardPng(png)),
+                    ),
                   catch: (cause) => new ContextMenuImageCopyError({ cause }),
                 }).pipe(Effect.catch(() => logWindowWarning("failed to copy context-menu image"))),
               );
@@ -958,7 +949,18 @@ export const make = Effect.gen(function* () {
       if (details.url !== "about:blank" || !allowedThreadPopoutNames.delete(details.frameName)) {
         return openWebLink(details);
       }
-      const { workAreaSize } = Electron.screen.getDisplayMatching(window.getBounds());
+      const { workAreaSize, workArea } = Electron.screen.getDisplayMatching(window.getBounds());
+      if (isAttentionPanel(details.frameName)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: attentionPanelWindowOptions({
+            platform: environment.platform,
+            workArea,
+            backgroundColor: window.getBackgroundColor(),
+            iconPath: "icon" in iconOption ? iconOption.icon : undefined,
+          }),
+        };
+      }
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
@@ -1040,7 +1042,9 @@ export const make = Effect.gen(function* () {
       // timers and resize observers, which would freeze every pop-out it draws.
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
       popout.webContents.setZoomLevel(window.webContents.getZoomLevel());
-      if (environment.platform === "darwin") {
+      if (isAttentionPanel(frameName)) {
+        manageAttentionPanel(window, popout, frameName, environment.platform);
+      } else if (environment.platform === "darwin") {
         syncMacosWindowButtons(popout);
         // The page that draws the pop-out runs in this window, so it hears the pop-out's state here.
         // A pop-out opened from a full screen window starts full screen without an enter event.
@@ -1131,6 +1135,20 @@ export const make = Effect.gen(function* () {
       quitShortcutHandler(event, input);
       if (window.isDestroyed()) return;
       altMenuTap?.onKey(input);
+      // The advertised exit key takes priority over a custom binding while fullscreen.
+      if (
+        environment.platform !== "darwin" &&
+        input.type === "keyDown" &&
+        input.key === "F11" &&
+        !input.control &&
+        !input.meta &&
+        !input.shift &&
+        !input.alt &&
+        (input.isAutoRepeat || window.isFullScreen())
+      ) {
+        event.preventDefault();
+        if (!input.isAutoRepeat) window.setFullScreen(false);
+      }
       // Cmd/Ctrl+W reaches the renderer; DevTools uses the native menu shortcut.
       window.webContents.setIgnoreMenuShortcuts(
         (environment.platform === "darwin" ? input.meta : input.control) &&
@@ -1171,8 +1189,40 @@ export const make = Effect.gen(function* () {
     window.on("move", scheduleBoundsPersist);
     window.on("maximize", scheduleBoundsPersist);
     window.on("unmaximize", scheduleBoundsPersist);
-    window.on("close", () => {
+    const shouldHideOnClose = Effect.gen(function* () {
+      if (yield* Ref.get(desktopState.quitting)) return false;
+      return yield* Ref.get(desktopState.closeToTray);
+    });
+    let sessionEnding = false;
+    // A session-end query can be canceled; bypass the tray only once logoff is final.
+    window.on("session-end", () => {
+      sessionEnding = true;
+    });
+    let trayHostCheck: "none" | "pending" | "missing" = "none";
+    window.on("close", (event) => {
       runFork(flushBoundsPersist);
+      if (sessionEnding || trayHostCheck === "missing" || !runSync(shouldHideOnClose)) return;
+      event.preventDefault();
+      if (environment.platform !== "linux") {
+        window.hide();
+        return;
+      }
+      if (trayHostCheck === "pending") return;
+      trayHostCheck = "pending";
+      runFork(
+        Effect.gen(function* () {
+          const canHide = yield* linuxTrayHostAvailable;
+          if (window.isDestroyed()) return;
+          if (canHide && (yield* shouldHideOnClose)) {
+            trayHostCheck = "none";
+            window.hide();
+            return;
+          }
+          // Hidden without an icon, the app would run with no way to see or stop it.
+          trayHostCheck = "missing";
+          window.close();
+        }),
+      );
     });
     // While a pop-out holds throttling off, this page reads as visible even when minimized or hidden.
     const sendHiddenState = () => {
@@ -1197,14 +1247,14 @@ export const make = Effect.gen(function* () {
         if (direction === "left" && history.canGoBack()) history.goBack();
         else if (direction === "right" && history.canGoForward()) history.goForward();
       });
-      window.on("enter-full-screen", () => {
-        window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, true);
-      });
-      window.on("leave-full-screen", () => {
-        syncMacosWindowButtons(window);
-        window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, false);
-      });
     }
+    window.on("enter-full-screen", () => {
+      window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, true);
+    });
+    window.on("leave-full-screen", () => {
+      if (environment.platform === "darwin") syncMacosWindowButtons(window);
+      window.webContents.send(WINDOW_FULLSCREEN_STATE_CHANNEL, false);
+    });
 
     let developmentLoadRetryIndex = 0;
     let developmentLoadRetryFiber: Fiber.Fiber<void, never> | undefined;
@@ -1541,7 +1591,14 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(window) || window.value.isDestroyed()) return;
     const targetWindow = window.value;
     const send = Effect.sync(() => {
-      if (!targetWindow.isDestroyed()) targetWindow.webContents.send(channel, payload);
+      if (targetWindow.isDestroyed()) return;
+      if (Option.isNone(existingWindow) && payload === "open-settings") {
+        // A new window starts listening only after this load, so its address carries the request.
+        const url = `${getDesktopUrl(environment.isDevelopment)}#/settings`;
+        void targetWindow.loadURL(url).catch(() => undefined);
+        return;
+      }
+      targetWindow.webContents.send(channel, payload);
     });
     // Send before best-effort reveal; another process may refuse to yield foreground focus.
     const dispatch = reveal
@@ -1644,7 +1701,9 @@ export const make = Effect.gen(function* () {
     }),
     revealThreadPopout: Effect.fn("desktop.window.revealThreadPopout")(function* (name) {
       const popout = threadPopouts.get(name);
-      if (popout && !popout.isDestroyed()) yield* electronWindow.reveal(popout);
+      if (!popout || popout.isDestroyed()) return;
+      if (isAttentionPanel(name)) popout.showInactive();
+      else yield* electronWindow.reveal(popout);
     }),
     threadPopout: Effect.fn("desktop.window.threadPopout")(function* (name) {
       const popout = yield* Effect.sync(() => threadPopouts.get(name));
@@ -1666,8 +1725,13 @@ export const make = Effect.gen(function* () {
         syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
       );
       // Chromium makes a pop-out's window, so ElectronWindow does not know it has an overlay.
-      for (const popout of threadPopouts.values()) {
-        yield* syncWindowAppearance(popout, true, shouldUseDarkColors, environment.platform);
+      for (const [name, popout] of threadPopouts) {
+        yield* syncWindowAppearance(
+          popout,
+          !isAttentionPanel(name),
+          shouldUseDarkColors,
+          environment.platform,
+        );
       }
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
   });

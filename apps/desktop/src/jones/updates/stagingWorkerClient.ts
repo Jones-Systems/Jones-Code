@@ -1,6 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns forked preparation processes outside Effect fibers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import {
+  readJonesUpdateDownloadProgress,
+  type JonesUpdateDownloadProgress,
+} from "@t3tools/contracts/jones/jonesUpdates";
 import { JonesActionsError } from "@t3tools/shared/jones/jonesActions";
 import type { JonesStagingJob, JonesStagingJobResults } from "./stagingJobs.ts";
 import {
@@ -85,16 +89,19 @@ export type JonesPreparationCancel =
   | "not-running"
   | "not-stoppable-phase"
   | "exit-unproved";
+interface JonesStagingWorkerHooks {
+  readonly onDownloadProgress?: (progress: JonesUpdateDownloadProgress | undefined) => void;
+  readonly onStarted?: (worker: {
+    readonly pid: number;
+    readonly processGroup: number;
+  }) => Promise<void>;
+}
+
 export interface JonesStagingWorker {
   readonly run: <K extends JonesStagingJob["kind"]>(
     job: Extract<JonesStagingJob, { readonly kind: K }>,
     onVerifying?: () => void | Promise<void>,
-    options?: {
-      readonly onStarted?: (worker: {
-        readonly pid: number;
-        readonly processGroup: number;
-      }) => Promise<void>;
-    },
+    options?: JonesStagingWorkerHooks,
   ) => Promise<JonesStagingJobResults[K]>;
   readonly cancel: (token: string) => Promise<JonesPreparationCancel>;
   readonly reaped: (token: string) => boolean;
@@ -174,12 +181,7 @@ export function createJonesStagingWorker(
   const execute = (
     job: JonesStagingJob,
     onVerifying?: () => void | Promise<void>,
-    hooks?: {
-      readonly onStarted?: (worker: {
-        readonly pid: number;
-        readonly processGroup: number;
-      }) => Promise<void>;
-    },
+    hooks?: JonesStagingWorkerHooks,
   ) => {
     let current: Running | undefined;
     const outcome = new Promise<unknown>((resolve, reject) => {
@@ -334,6 +336,20 @@ export function createJonesStagingWorker(
                   }
                 }
               });
+          }
+        } else if (
+          message.type === "download-progress" &&
+          target.kind === "prepare" &&
+          !target.stopRequested &&
+          !target.admitted
+        ) {
+          const progress = readJonesUpdateDownloadProgress(message.progress);
+          if (message.progress === null || progress !== undefined) {
+            try {
+              hooks?.onDownloadProgress?.(progress);
+            } catch {
+              // A progress observer cannot affect stage admission.
+            }
           }
         } else if (message.type === "result") {
           target.hasResult = true;

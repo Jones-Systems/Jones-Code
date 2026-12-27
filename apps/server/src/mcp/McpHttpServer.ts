@@ -20,6 +20,7 @@ import * as ThreadSelfConfigurationTools from "../jones/threadConfiguration/tool
 import { ThreadChecklistService } from "../jones/threadChecklists/ThreadChecklistService.ts";
 import * as ThreadChecklistTools from "../jones/threadChecklists/mcpTools.ts";
 import * as AgentWorkstreams from "../jones/workstreams/personal/agentService.ts";
+import * as SidebarProfileTools from "../jones/sidebarProfiles/mcpTools.ts";
 import { WorkstreamToolkit } from "../jones/mcp/workstreams/tools.ts";
 import { handlers as workstreamHandlers } from "../jones/mcp/workstreams/handlers.ts";
 import * as WorkstreamFleetPeerTools from "../jones/workstreams/personal/fleetPeerTools.ts";
@@ -1226,9 +1227,18 @@ const registerDeviceScreenshot = Effect.fn("McpHttpServer.registerDeviceScreensh
           ? error.message
           : (parameterValidationMessage(error) ?? "Device screenshot failed.");
       }
-      return error._tag === "DeviceOperationError" && error.reason === "hub_rejected"
-        ? `${error.message} Call device_list to check the device state, and device_open if it needs to be reopened.`
-        : error.message;
+      if (error._tag !== "DeviceOperationError" || error.operation !== "screenshot") {
+        return error.message;
+      }
+      return [
+        error.message,
+        ...(error.reason === "hub_rejected"
+          ? [
+              "Call device_list to check the device state, and device_open if it needs to be reopened.",
+            ]
+          : []),
+        "If the device is still open, try once with the agent-device command device_open returned: screenshot <path> (after open <app>), then read the file. If that fails too, report both failures and stop.",
+      ].join(" ");
     },
   );
 });
@@ -2034,6 +2044,7 @@ export const layerTools = Layer.mergeAll(
     }),
   ),
   layerWorkstreamToolkit,
+  toolkitRegistration(SidebarProfileTools.toolkit, SidebarProfileTools.handlers),
   layerAgentSettingsToolkit,
   toolkitRegistration(UserResponseRequestToolkit, userResponseRequestHandlers).pipe(
     Layer.provide(UserResponseRequest.layer),

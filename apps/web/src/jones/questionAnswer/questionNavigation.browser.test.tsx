@@ -7,6 +7,7 @@ import "~/components/ChatView";
 import "~/index.css";
 import { threadWithHistory, type FakeDriver } from "../../../test/fakeEnvironment";
 import { makeQuestion, openThreads, path, threadWithQuestions } from "./questionAppFixtures";
+import "../superwhisper/composerCursor.cases";
 import "../superwhisper/enterAttach.cases";
 import "../superwhisper/enterCue.cases";
 

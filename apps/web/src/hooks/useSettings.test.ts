@@ -303,3 +303,21 @@ describe("History navigation buttons client preference", () => {
     });
   });
 });
+
+describe("Keep running in tray client preference", () => {
+  it("defaults to false, decodes boolean patches, and persists turning it on across hydration", async () => {
+    expect(decodeWorkButtonClientSettings({}).keepRunningInTray).toBe(false);
+    expect(decodeWorkButtonClientPatch({ keepRunningInTray: true })).toEqual({
+      keepRunningInTray: true,
+    });
+    expect(() => decodeWorkButtonClientPatch({ keepRunningInTray: "true" })).toThrow();
+
+    await persistClientSettingsPatch({ keepRunningInTray: true });
+    const saved = persistenceMocks.setClientSettings.mock.lastCall![0];
+    expect(saved.keepRunningInTray).toBe(true);
+    __resetClientSettingsPersistenceForTests();
+    persistenceMocks.getClientSettings.mockResolvedValue(saved);
+    await ensureClientSettingsHydrated();
+    expect(getClientSettings().keepRunningInTray).toBe(true);
+  });
+});

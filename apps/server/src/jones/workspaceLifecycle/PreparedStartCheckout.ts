@@ -118,11 +118,11 @@ const isOrdinaryStart = (commandType: string) =>
 const hasBirth = (identity: Target["directoryIdentity"] | null) =>
   identity !== null && /^[1-9][0-9]*$/.test(identity.birth);
 
-const supportsRecovery = (target: Target, cwd: string, ordinary: boolean) => {
+const supportsRecovery = (target: Target, cwd: string, allowPlainRoot: boolean) => {
   if (cwd !== target.cwd || cwd !== target.checkoutKey || !hasBirth(target.directoryIdentity))
     return false;
   if (target.gitCommonDirectory === null && target.gitDirectory === null)
-    return ordinary && target.worktreePath === null && target.branch === null;
+    return allowPlainRoot && target.worktreePath === null && target.branch === null;
   return (
     target.branch !== null &&
     target.gitCommonDirectory !== null &&
@@ -224,7 +224,7 @@ const make = Effect.gen(function* () {
       canonical(binding(record.target)) !== canonical(binding(snapshot)) ||
       record.runtimeMode !== snapshot.runtimeMode ||
       record.interactionMode !== snapshot.interactionMode ||
-      !supportsRecovery(record.target, cwd, ordinary)
+      !supportsRecovery(record.target, cwd, ordinary || row.command_type === "prepared-run.release")
     )
       return yield* unavailable();
     return { row, record, snapshot, cwd };
@@ -463,6 +463,7 @@ const make = Effect.gen(function* () {
       !(
         ("scheduledTaskId" in message && message.scheduledTaskId !== undefined) ||
         (message.createdBy === "agent" && message.creationSource === "mcp") ||
+        (message.createdBy === "system" && message.creationSource === "server") ||
         // A planned restart can send a user's first message again. Later ones wait for the user.
         (message.createdBy === "user" && !promoted && start.payload.ordinal === 1)
       )
@@ -547,6 +548,8 @@ const make = Effect.gen(function* () {
           AND (json_extract(payload_json, '$.scheduledTaskId') IS NOT NULL
             OR (json_extract(payload_json, '$.createdBy') = 'agent'
               AND json_extract(payload_json, '$.creationSource') = 'mcp')
+            OR (json_extract(payload_json, '$.createdBy') = 'system'
+              AND json_extract(payload_json, '$.creationSource') = 'server')
             OR (json_extract(payload_json, '$.createdBy') = 'user' AND ${start.payload.ordinal} = 1))
       `;
       if (resendable.length !== 1) return;
@@ -557,7 +560,7 @@ const make = Effect.gen(function* () {
         (strategy.type === "existing_worktree" && strategy.worktreePath !== snapshot.worktreePath)
       )
         return;
-      const witness = yield* captureWitness(snapshot, scope.payload.cwd);
+      const witness = yield* captureWitness(snapshot, scope.payload.cwd, strategy.type === "root");
       if (witness === undefined) return;
       return ({ receipt, storedEvents }: AcceptedRelease) =>
         holdOnError(

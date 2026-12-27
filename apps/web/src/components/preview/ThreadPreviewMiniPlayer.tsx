@@ -63,6 +63,7 @@ import {
   PREVIEW_MINI_PLAYER_CORNER_RADIUS,
   PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX,
   type PreviewMiniPlayerFrame,
+  type PreviewMiniPlayerSourceSize,
   resolveDeviceMiniPlayerCornerRadius,
   resolveDeviceMiniPlayerSourceSize,
 } from "./previewMiniPlayerLayout";
@@ -70,6 +71,7 @@ import {
   miniPlayerDeviceViewId,
   streamedSourceKey,
   useBrowserMiniPlayerSource,
+  useControlBarHeight,
   useHeldSourceSize,
   useStreamedSourceSize,
 } from "./threadPreviewMiniPlayerState";
@@ -136,6 +138,7 @@ function BrowserMiniPlayer({
     recordingTabIds.has(runtimeTabId) ||
     findActiveBrowserRecordingRuntimeTabId(threadRef, tabId) !== null;
   const serverSurfaceRef = useRef<ServerBrowserHandle | null>(null);
+  const [canOperate, setCanOperate] = useState<boolean | undefined>();
   const serverPictureInPicture =
     useServerPictureInPictureKey() === serverPictureInPictureKey(threadRef.threadId, tabId);
   const viewportKey = streamedSourceKey(
@@ -221,6 +224,7 @@ function BrowserMiniPlayer({
             style={{ zIndex: PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX }}
           >
             <PrivateSignInBar
+              canEnd={canOperate === true}
               threadRef={threadRef}
               snapshot={snapshot}
               className="visible z-20 bg-background"
@@ -235,6 +239,9 @@ function BrowserMiniPlayer({
               privateSignIn={snapshot.privateSignIn === true}
               followSize={false}
               controlPosition="bottom"
+              onControl={(control) =>
+                setCanOperate(control?.canOperate && control.controller !== "unclaimed")
+              }
               onViewport={(viewport) =>
                 useStreamedSourceSize.setState(
                   (state) =>
@@ -246,6 +253,7 @@ function BrowserMiniPlayer({
                   true,
                 )
               }
+              onControlBarHeight={(height) => useControlBarHeight.setState(height, true)}
               onPopup={(popupTabId) =>
                 foreign
                   ? whenPreviewTabKnown(threadRef, popupTabId, () =>
@@ -368,7 +376,7 @@ function MiniPlayerShell({
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly miniPlayer: PreviewMiniPlayerState;
-  readonly sourceSize: PreviewMiniPlayerSize;
+  readonly sourceSize: PreviewMiniPlayerSourceSize;
   readonly label: string;
   /** Absent for another thread's browser, which the host's panel cannot hold. */
   readonly onOpenInPanel: (() => void) | undefined;

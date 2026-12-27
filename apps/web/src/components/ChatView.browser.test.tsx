@@ -5,13 +5,21 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import {
+  BearerConnectionCredential,
+  BearerConnectionProfile,
+  BearerConnectionRegistration,
+  BearerConnectionTarget,
+} from "@t3tools/client-runtime/connection";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  EnvironmentId,
   EventId,
   MessageId,
+  ProjectId,
   ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
-  EnvironmentId,
 } from "@t3tools/contracts/baseSchemas";
 import type { HostStatusSnapshot } from "@t3tools/contracts/hostStatus";
 import {
@@ -52,6 +60,8 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 import "~/components/ChatView";
 import { AppRoot } from "~/AppRoot";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
+import { environmentCatalog } from "~/connection/catalog";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
 import {
@@ -61,7 +71,6 @@ import {
   readComposerDraftPrompt,
   useComposerDraftStore,
 } from "~/composerDraftStore";
-import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { buildMessageContext } from "~/lib/composerContextRecords";
 import {
   forgetVoiceRecording,
@@ -91,6 +100,7 @@ import {
   installFakeEnvironment,
   refreshFakeShell,
   pushThreadEvent,
+  refusedLaunchError,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
@@ -99,6 +109,7 @@ import {
   answerAssetUrls,
 } from "../../test/fakeEnvironment";
 import { openApp } from "../../test/openApp";
+import { trackPendingWorkspaceDefault } from "~/lib/draftWorkspaceDefaults";
 import { act, render, fakeTimers, stubGlobal } from "../../test/render";
 // Sidebar chrome positions its width probe with these utilities; unstyled, it covers the composer.
 import "~/index.css";
@@ -160,7 +171,10 @@ const insertText = (text: string) => cdp().send("Input.insertText", { text });
 /** Holds every call to `method` until `release`, then ends it with `end`, until disposed. */
 class LaunchRefused extends Schema.TaggedError<LaunchRefused>()("LaunchRefused", {}) {}
 
-function holdRpc<Input>(method: string, end: Effect.Effect<never, Error>) {
+function holdRpc<Input>(
+  method: string,
+  end: Effect.Effect<never, Error> | ((input: Input) => Effect.Effect<never, Error>),
+) {
   let release = () => {};
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -168,7 +182,9 @@ function holdRpc<Input>(method: string, end: Effect.Effect<never, Error>) {
   const calls: Input[] = [];
   const answer = answerRpc(method, (input: Input) => {
     calls.push(input);
-    return Effect.promise(() => held).pipe(Effect.andThen(end));
+    return Effect.promise(() => held).pipe(
+      Effect.andThen(typeof end === "function" ? end(input) : end),
+    );
   });
   return { calls, release, [Symbol.dispose]: () => answer[Symbol.dispose]() };
 }
@@ -614,6 +630,269 @@ it("a first New worktree send reaches launch while Git status is pending", async
     .element(page.getByText("Start without waiting for status", { exact: true }).first())
     .toBeVisible();
 });
+
+it("reports a first send that stopped because the user left, and keeps the draft", async () => {
+  using _environment = installFakeEnvironment([]);
+  const workspace = Promise.withResolvers<{
+    envMode: "local" | "worktree";
+    startFromOrigin: boolean;
+  }>();
+  // A worktree launch waits for the project's layout commands.
+  using _layoutCommands = answerRpc(WS_METHODS.workspaceLayoutCommands, () =>
+    Effect.succeed({ commands: [] }),
+  );
+  const draftId = DraftId.make("draft-leave-after-send");
+  const projectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
+  const other = threadWithHistory("leave-after-send-other", 1);
+  useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, {
+    threadId: ThreadId.make("thread-leave-after-send"),
+    envMode: "local",
+  });
+  using _refs = answerRpc(WS_METHODS.vcsListRefs, () =>
+    Effect.succeed({
+      refs: [],
+      isRepo: true,
+      hasPrimaryRemote: false,
+      nextCursor: null,
+      totalCount: 0,
+    }),
+  );
+  const launch = vi.fn(() => Effect.never);
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, launch);
+  await using app = await openApp(`/draft/${draftId}`);
+  trackPendingWorkspaceDefault(
+    draftId,
+    projectRef,
+    { envMode: "local", startFromOrigin: false },
+    workspace.promise,
+  );
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("send after leaving");
+  await userEvent.keyboard("{Enter}");
+  await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+  await vi.waitFor(() =>
+    expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${other.id}`),
+  );
+  workspace.resolve({ envMode: "worktree", startFromOrigin: false });
+  await expect.element(page.getByText("Message not sent")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Open draft", exact: true }));
+  await expect.element(editor).toHaveTextContent("send after leaving");
+  expect(launch).not.toHaveBeenCalled();
+
+  await userEvent.click(editor);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launch).toHaveBeenCalledOnce());
+  await expect.element(page.getByText("Message not sent")).not.toBeInTheDocument();
+});
+
+it("a waiting send follows Auto balance to another machine, but not a project switch", async () => {
+  const other = EnvironmentId.make("environment-render-other");
+  using _environment = installFakeEnvironment([], {
+    extraProjects: [{ id: ProjectId.make("project-docs"), title: "docs" }],
+    repositoryIdentity: {
+      canonicalKey: "github.com/render/render",
+      locator: {
+        source: "git-remote",
+        remoteName: "origin",
+        remoteUrl: "https://github.com/render/render",
+      },
+    },
+  });
+  let busy = other;
+  let reading: Promise<unknown> = Promise.resolve();
+  using _resources = answerRpc(WS_METHODS.serverGetHostResources, (_input, environmentId) =>
+    Effect.promise(() => reading).pipe(
+      Effect.as({
+        sampledAt: 0,
+        cpuUtilization: environmentId === busy ? 0.9 : 0.1,
+        cpuCount: 8,
+        availableMemoryBytes: 8_000,
+        totalMemoryBytes: 16_000,
+      }),
+    ),
+  );
+  const launchedOn: EnvironmentId[] = [];
+  using _launch = answerRpc(ORCHESTRATION_V2_WS_METHODS.launchThread, (_input, environmentId) => {
+    launchedOn.push(environmentId);
+    return Effect.never;
+  });
+  const draftId = DraftId.make("draft-auto-moves");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("thread-auto-moves"),
+      envMode: "local",
+      workspaceExplicit: true,
+    });
+  await using cleanup = new AsyncDisposableStack();
+  cleanup.defer(async () => {
+    await runAtomCommand(appAtomRegistry, environmentCatalog.remove, other);
+  });
+  await using app = await openApp(`/draft/${draftId}`);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    loadBalancingEnabled: true,
+  });
+  const connectionId = "bearer:other";
+  await runAtomCommand(
+    appAtomRegistry,
+    environmentCatalog.register,
+    new BearerConnectionRegistration({
+      target: new BearerConnectionTarget({ environmentId: other, label: "Other", connectionId }),
+      profile: new BearerConnectionProfile({
+        connectionId,
+        environmentId: other,
+        label: "Other",
+        httpBaseUrl: "http://other.test",
+        wsBaseUrl: "ws://other.test",
+      }),
+      credential: new BearerConnectionCredential({ token: "token" }),
+    }),
+  );
+  const draft = () => useComposerDraftStore.getState().getDraftSession(draftId);
+  await vi.waitFor(() => expect(draft()?.loadBalancedEnvironmentId).toBe(ENVIRONMENT_ID));
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("run where there is room");
+  busy = ENVIRONMENT_ID;
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(launchedOn).toEqual([other]));
+  expect(page.getByText("Message not sent").query()).toBeNull();
+
+  using _files = answerRpc(WS_METHODS.projectsReadFile, () =>
+    Effect.succeed({
+      relativePath: "t3.json",
+      contents: "",
+      byteLength: 0,
+      truncated: false,
+      exists: false,
+    }),
+  );
+  const projectRef = scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID);
+  const store = useComposerDraftStore.getState();
+  const changedNotice = page.getByText(/^Draft changed while preparing this message/);
+  for (const wait of ["pick", "base"] as const) {
+    const switched = DraftId.make(`draft-project-switch-${wait}`);
+    const loaded = Promise.withResolvers<void>();
+    store.setProjectDraftThreadId(projectRef, switched, {
+      threadId: ThreadId.make(`thread-project-switch-${wait}`),
+      envMode: "worktree",
+      workspaceExplicit: true,
+      environmentSelection: "auto",
+      loadBalancedEnvironmentId: ENVIRONMENT_ID,
+    });
+    // A model picked by hand moves along, so the switch itself is no edit.
+    store.setModelSelection(
+      switched,
+      { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+      { explicit: true },
+    );
+    const listRefs = vi.fn((_input: never, _environmentId: EnvironmentId) =>
+      Effect.promise(() => loaded.promise).pipe(Effect.as({ refs: [] })),
+    );
+    using _refs = answerRpc(WS_METHODS.vcsListRefs, listRefs);
+    if (wait === "pick") reading = loaded.promise;
+    await app.router.navigate({ to: "/draft/$draftId", params: { draftId: switched } });
+    await expect.element(editor).toHaveTextContent("");
+    await userEvent.click(editor);
+    await insertText("start in the right place");
+    await userEvent.keyboard("{Enter}");
+    if (wait === "base")
+      await vi.waitFor(() => expect(listRefs).toHaveBeenCalledWith(expect.anything(), other));
+    await userEvent.click(page.getByRole("combobox", { name: "render" }));
+    await userEvent.click(page.getByRole("option", { name: /docs\s*On / }));
+    await vi.waitFor(() => expect(store.getDraftSession(switched)?.environmentId).toBe(other));
+    loaded.resolve();
+    // The message was meant for the first project, so nothing may start in the picked one.
+    await expect.element(changedNotice).toBeVisible();
+    expect(launchedOn).toEqual([other]);
+  }
+});
+
+it.each(["image only", "text with an image"] as const)(
+  "a failed first send (%s) keeps the new draft and lets the user copy any failed message text",
+  async (kind) => {
+    using _environment = installFakeEnvironment([]);
+    const slug = kind.replaceAll(" ", "-");
+    const draftId = DraftId.make(`draft-${slug}-refused`);
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+        threadId: ThreadId.make(`thread-${slug}-refused`),
+      });
+    // A refusal fails at once; an interrupted launch would wait for a reconnect and be resent.
+    using launch = holdRpc<OrchestrationV2ThreadLaunchInput>(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      (input) => Effect.fail(refusedLaunchError(input)),
+    );
+    await using _app = await openApp(`/draft/${draftId}`);
+    using _uploads = acceptAttachmentUploads();
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    // The send needs the project, which arrives with the shell snapshot.
+    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+
+    // Each case starts blank, so the pasted image sits beside the text rather than inline.
+    expect(editor.element().textContent).toBe("");
+    await userEvent.click(editor);
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([PNG], "shot.png", { type: "image/png" }));
+    editor
+      .element()
+      .dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+      );
+    await expect.element(page.getByRole("img", { name: "shot.png" })).toBeVisible();
+    if (kind === "text with an image") await insertText("Describe this");
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+    await userEvent.keyboard("next draft");
+    await expect.element(editor).toHaveTextContent("next draft");
+    launch.release();
+
+    await expect.element(page.getByText("Message not sent")).toBeVisible();
+    await expect.element(editor).toHaveTextContent("next draft");
+    if (kind === "image only") {
+      // With no text there is nothing to copy.
+      expect(page.getByText("Copy message", { exact: true }).query()).toBeNull();
+      return;
+    }
+
+    const copied = new DataTransfer();
+    using _copyText = vi
+      .spyOn(navigator.clipboard, "writeText")
+      .mockImplementation(async (text) => {
+        copied.setData("text/plain", text);
+      });
+    using _copy = vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => {
+      for (const item of items) {
+        for (const type of item.types) {
+          const blob = await item.getType(type);
+          if (type.startsWith("image/")) copied.items.add(new File([blob], "shot.png", { type }));
+          else copied.setData(type, await blob.text());
+        }
+      }
+    });
+    await page.getByRole("button", { name: "Copy message", exact: true }).click();
+    await vi.waitFor(() => expect(copied.getData("text/plain")).toContain("Describe this"));
+    await editor.click();
+    await act(() =>
+      editor
+        .element()
+        .dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData: copied, bubbles: true, cancelable: true }),
+        ),
+    );
+    expect(editor.element().textContent).toContain("Describe this");
+    await vi.waitFor(() =>
+      expect(page.getByRole("img", { name: "shot.png" }).elements()).toHaveLength(1),
+    );
+  },
+);
 
 it("an interrupted image-only first send of a new thread says it may not have been sent", async () => {
   await using _viewport = await chatViewport();
@@ -2430,4 +2709,28 @@ it("a tool call's start and finish reach the timeline without rendering the chat
   await vi.waitFor(() => expect(delivered()).toContainEqual(["second", "completed"]));
   await expect.element(page.getByText("Ran ls")).toBeVisible();
   expect(renders, "ChatView rendered for a tool status change").not.toHaveBeenCalled();
+});
+
+// regression: #65493
+it("opening the sidebar sheet with its shortcut closes the composer model picker", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  const thread = threadWithHistory("thread-65493", 1);
+  using _environment = installFakeEnvironment([thread]);
+  await page.viewport(700, 800);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const trigger = document.querySelector<HTMLElement>("[data-chat-provider-model-picker]");
+  if (!trigger) throw new Error("composer model picker trigger missing");
+  await userEvent.click(trigger);
+  const search = page.getByPlaceholder("Search models...");
+  await expect.element(search).toBeVisible();
+
+  await userEvent.keyboard("{ControlOrMeta>}b{/ControlOrMeta}");
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-mobile="true"][data-open]')).not.toBeNull(),
+  );
+  await expect.element(search).not.toBeInTheDocument();
 });

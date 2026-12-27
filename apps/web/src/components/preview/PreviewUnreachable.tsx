@@ -1,6 +1,7 @@
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Button } from "~/components/ui/button";
 
 import { describePreviewError } from "./errorCodeMessages";
@@ -10,6 +11,7 @@ interface Props {
   code: number;
   description: string;
   onReload: () => void;
+  reloadDisabledReason?: string | null;
   move?: { readonly label: string; readonly onMove: () => void };
 }
 
@@ -56,7 +58,14 @@ export function PreviewFileNotShown({
   );
 }
 
-export function PreviewUnreachable({ url, code, description, onReload, move }: Props) {
+export function PreviewUnreachable({
+  url,
+  code,
+  description,
+  onReload,
+  reloadDisabledReason,
+  move,
+}: Props) {
   const gt = useGT();
   const m = useMessages();
   const [showDetails, setShowDetails] = useState(false);
@@ -72,12 +81,18 @@ export function PreviewUnreachable({ url, code, description, onReload, move }: P
           <T>This site can&rsquo;t be reached</T>
         </h1>
         <p className="text-sm leading-relaxed text-muted-foreground">
-          <T>
-            <span className="font-semibold text-foreground">
-              <Var>{host}</Var>
-            </span>
-            : <Var>{friendly}</Var>.
-          </T>
+          {host ? (
+            <T>
+              <span className="font-semibold text-foreground">
+                <Var>{host}</Var>
+              </span>
+              : <Var>{friendly}</Var>.
+            </T>
+          ) : (
+            <T>
+              <Var>{friendly}</Var>.
+            </T>
+          )}
         </p>
 
         {showDetails ? (
@@ -123,9 +138,21 @@ export function PreviewUnreachable({ url, code, description, onReload, move }: P
               {move.label}
             </Button>
           ) : null}
-          <Button type="button" size="sm" onClick={onReload}>
+          <SharedTooltipTrigger
+            label={reloadDisabledReason}
+            disabled={!reloadDisabledReason}
+            render={
+              <Button
+                type="button"
+                size="sm"
+                aria-disabled={reloadDisabledReason ? true : undefined}
+                aria-description={reloadDisabledReason ?? undefined}
+                onClick={reloadDisabledReason ? undefined : onReload}
+              />
+            }
+          >
             <T>Reload</T>
-          </Button>
+          </SharedTooltipTrigger>
         </div>
       </div>
     </div>

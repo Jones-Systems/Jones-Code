@@ -22,6 +22,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Scope from "effect/Scope";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
@@ -874,6 +875,32 @@ describe("device targeting across hosts", () => {
     ).pipe(Effect.provideService(HostProcess.Platform, "win32")),
   );
 
+  it.effect("fails the open scope before reporting a launcher setup failure", () => {
+    const exits: string[] = [];
+    return run(
+      [],
+      ({ call }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_open", { deviceId: "MAC-UDID" });
+          expect(result.isError).toBe(true);
+          expect(exits).toEqual(["Failure"]);
+        }),
+      {
+        open: (input, context) =>
+          Effect.gen(function* () {
+            if (!context?.failureScope) return yield* Effect.die("Missing device open scope");
+            yield* Scope.addFinalizerExit(context.failureScope, (exit) =>
+              Effect.sync(() => {
+                exits.push(exit._tag);
+              }),
+            );
+            return session(input.hostId ?? "local", input.deviceId, input.platform);
+          }),
+        agentLauncher: () => Effect.succeedNone,
+      },
+    );
+  });
+
   it.effect("binds the launcher to the id the device booted with", () => {
     const targets: Array<string> = [];
     return run(
@@ -897,6 +924,26 @@ describe("device targeting across hosts", () => {
             targets.push(target.deviceId);
             return Option.some("/state/device/targets/thread-device/agent-device");
           }),
+      },
+    );
+  });
+
+  it.effect("closes the canonical emulator target when the caller uses its AVD name", () => {
+    const emulator = {
+      ...session("mac-mini", "emulator-5554", "android"),
+      openedAs: DeviceId.make("Pixel_API_35"),
+    };
+    return run(
+      [emulator],
+      ({ call, closed }) =>
+        Effect.gen(function* () {
+          const result = yield* call("device_close", { deviceId: emulator.openedAs });
+          expect(result.isError).toBe(false);
+          expect(closed).toEqual([{ hostId: emulator.hostId, deviceId: emulator.deviceId }]);
+        }),
+      {
+        locateSession: (input) =>
+          input.deviceId === emulator.openedAs ? Effect.succeedSome(emulator) : Effect.succeedNone,
       },
     );
   });
@@ -972,6 +1019,26 @@ describe("device targeting across hosts", () => {
       { screenshot: () => Effect.succeed({ device, png: invalidPng }) },
     );
   });
+
+  it.effect.each(["request_failed", "hub_rejected"] as const)(
+    "points a %s screenshot at the bound agent-device command",
+    (reason) =>
+      run(
+        [session("mac-mini", "MAC-UDID", "ios")],
+        ({ call }) =>
+          Effect.gen(function* () {
+            const result = yield* call("device_screenshot", { deviceId: "MAC-UDID" });
+            expect(result.isError).toBe(true);
+            expect(text(result)).toMatch(/agent-device.*screenshot/);
+          }),
+        {
+          screenshot: () =>
+            Effect.fail(
+              new DeviceOperationError({ operation: "screenshot", reason, cause: "hub failure" }),
+            ),
+        },
+      ),
+  );
 
   it.effect("closes an open device on its host and treats an unopened one as closed", () =>
     run([session("mac-mini", "MAC-UDID", "ios")], ({ closed, call }) =>

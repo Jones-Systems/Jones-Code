@@ -134,17 +134,32 @@ describe("runMigrations", () => {
         )
       `;
 
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 184 });
 
-      const indexes = yield* sql<{ readonly name: string }>`
+      const readIndexNames = sql<{ readonly name: string }>`
         SELECT name FROM sqlite_master
         WHERE type = 'index' AND tbl_name = 'orchestration_events' AND sql IS NOT NULL
-      `;
-      const indexNames = indexes.map((row) => row.name);
-      assert.notInclude(indexNames, "idx_orch_events_correlation_id");
+      `.pipe(Effect.map((indexes) => indexes.map((row) => row.name)));
+
+      const pre185IndexNames = yield* readIndexNames;
+      assert.notInclude(pre185IndexNames, "idx_orch_events_correlation_id");
       for (const kept of [
         "idx_orch_events_stream_version",
         "idx_orch_events_stream_sequence",
+        "idx_orch_events_command_id",
+        "idx_orchestration_events_agent_stream_sequence",
+      ]) {
+        assert.include(pre185IndexNames, kept);
+      }
+
+      yield* runMigrations();
+
+      const indexNames = yield* readIndexNames;
+      assert.notInclude(indexNames, "idx_orch_events_correlation_id");
+      // Upstream migration 185 drops idx_orch_events_stream_sequence once covered by the agent-stream index.
+      assert.notInclude(indexNames, "idx_orch_events_stream_sequence");
+      for (const kept of [
+        "idx_orch_events_stream_version",
         "idx_orch_events_command_id",
         "idx_orchestration_events_agent_stream_sequence",
       ]) {
@@ -293,6 +308,29 @@ describe("runMigrations", () => {
       const details = rows.map((row) => row.detail).join("\n");
       assert.include(details, "orchestration_v2_projection_provider_threads_native_id_idx");
       assert.include(details, "<expr>=?");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("builds the authored and resuming message indexes past a malformed user message", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 183 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('broken', 'thread-a', 'user', 0, '2026-01-01', '2026-01-01', 'not json')
+      `;
+
+      yield* runMigrations({ toMigrationInclusive: 186 });
+
+      const indexes = yield* sql`PRAGMA index_list(orchestration_v2_projection_messages)`;
+      assert.includeMembers(
+        indexes.map((index) => index.name),
+        [
+          "orchestration_v2_projection_messages_latest_authored_idx",
+          "orchestration_v2_projection_messages_resuming_idx",
+        ],
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 

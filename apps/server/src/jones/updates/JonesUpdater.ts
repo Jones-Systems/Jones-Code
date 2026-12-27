@@ -10,6 +10,7 @@ import {
   sameJonesUpdateAlternative,
   type JonesUpdatePolicy,
   type JonesUpdateState,
+  type JonesUpdateDownloadProgress,
   type JonesUpdateDownloadInput,
   type JonesUpdateExactInput,
   type JonesUpdateInstallInput,
@@ -85,6 +86,7 @@ export interface JonesUpdaterHost {
     options: {
       readonly signal: AbortSignal;
       readonly onVerifying: () => void;
+      readonly onDownloadProgress: (progress: JonesUpdateDownloadProgress | undefined) => void;
       readonly onReserved?: (jobId: string) => Promise<void>;
       readonly onStarted?: (settled: Promise<PreparationJoin>) => void;
       readonly onAdopting?: () => Promise<void>;
@@ -100,6 +102,7 @@ export interface JonesUpdaterHost {
   }>;
   readonly retireStaged?: (input: JonesStagedRetirementInput) => Promise<void>;
   readonly stateChanged?: (state: JonesUpdateState) => void;
+  readonly reportsDownloadProgress?: boolean;
   /**
    * Earlier finished progress records, newest first, excluding `activeOperationId`. Providing it
    * advertises `capability.progressHistory`; a host without it serves only the current record.
@@ -307,6 +310,8 @@ export class JonesUpdater {
     return "requested";
   }
   private readonly listeners = new Set<() => void>();
+  private downloadProgress: JonesUpdateDownloadProgress | undefined;
+  private statusRevision = 0;
 
   private readonly host: JonesUpdaterHost;
   private readonly actions: Pick<JonesActionsClient, "check">;
@@ -326,14 +331,24 @@ export class JonesUpdater {
         ? undefined
         : this.host.startupOutcome?.();
     const history = this.host.progressHistory?.(this.state.progress?.operationId);
+    const reportsDownloadProgress = this.host.reportsDownloadProgress === true;
     return {
       ...this.state,
-      ...(history === undefined
+      ...(history === undefined && !reportsDownloadProgress
         ? {}
         : {
-            capability: { ...this.state.capability, progressHistory: 1 as const },
-            ...(history.length === 0 ? {} : { progressHistory: history }),
+            capability: {
+              ...this.state.capability,
+              ...(history === undefined ? {} : { progressHistory: 1 as const }),
+              ...(reportsDownloadProgress ? { downloadProgress: 1 as const } : {}),
+            },
+            ...(history === undefined || history.length === 0 ? {} : { progressHistory: history }),
           }),
+      ...(this.downloadProgress !== undefined &&
+      this.preparation?.controller.signal.aborted !== true
+        ? { downloadProgress: this.downloadProgress }
+        : {}),
+      ...(reportsDownloadProgress ? { statusRevision: this.statusRevision } : {}),
       ...(outcome === undefined
         ? {}
         : {
@@ -395,6 +410,22 @@ export class JonesUpdater {
   ): void {
     const next = transition(this.state.progress, new Date().toISOString());
     if (next !== undefined) this.state = { ...this.state, progress: next };
+  }
+
+  private reportDownloadProgress(progress: JonesUpdateDownloadProgress | undefined): void {
+    const current = this.downloadProgress;
+    if (
+      this.state.phase !== "downloading" ||
+      (current?.receivedBytes === progress?.receivedBytes &&
+        current?.bytesPerSecond === progress?.bytesPerSecond &&
+        current?.totalBytes === progress?.totalBytes &&
+        current?.stalled === progress?.stalled)
+    )
+      return;
+    this.downloadProgress = progress;
+    // Observers get their own revision without invoking the durable state recorder.
+    this.revision += 1;
+    for (const listener of this.listeners) listener();
   }
 
   recordOperation(operation: JonesOperationReceipt): void {
@@ -519,7 +550,9 @@ export class JonesUpdater {
     )
       this.clearAlternative();
     this.state = { ...this.state, ...patch };
+    if (this.state.phase !== "downloading") this.downloadProgress = undefined;
     this.revision += 1;
+    this.statusRevision = this.revision;
     this.host.stateChanged?.(this.snapshot());
     for (const listener of this.listeners) listener();
     return this.snapshot();
@@ -1152,6 +1185,9 @@ export class JonesUpdater {
       const authority = replacementAuthority?.(candidate.source, candidate.tree);
       const staged = await this.host.prepare(candidate, {
         signal,
+        onDownloadProgress: (progress) => {
+          if (!signal.aborted) this.reportDownloadProgress(progress);
+        },
         ...(operation === undefined ? {} : { onReserved: operation.onReserved }),
         onStarted: (join) => {
           if (this.preparation !== undefined) this.preparation.join = join;

@@ -1,6 +1,11 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
+import { SafeAreaView } from "react-native-safe-area-context";
 import type { MenuAction } from "@react-native-menu/menu";
+import {
+  previewEngineLabel,
+  type PreviewStreamControl,
+} from "@t3tools/client-runtime/preview/server-browser-stream";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PREVIEW_ZOOM_FACTOR,
@@ -13,10 +18,11 @@ import {
 import { PREVIEW_VIEWPORT_PRESETS } from "@t3tools/shared/previewViewport";
 import { msg, useGT, useMessages } from "gt-react-native";
 
+import { AppText } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { Menu } from "../../components/ui/Menu";
 
-import { useEnvironmentPreviewTunnelOff } from "../../state/entities";
+import { useEnvironmentPreviewTunnelOff, useEnvironmentServerConfig } from "../../state/entities";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { browserTabUrl, loopbackUrlForDevice } from "./browserTabs";
@@ -52,23 +58,45 @@ const VIEWPORTS = [
   }),
 ];
 
+export function PrivateSignInWarning({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const config = useEnvironmentServerConfig(environmentId);
+  const gt = useGT();
+  if (config?.environment.capabilities.previewExclusivePrivateSignIn === true) return null;
+  return (
+    <SafeAreaView edges={["top"]}>
+      <AppText accessibilityRole="alert" className="px-4 py-2 text-sm">
+        {gt`This server only blocks agents. Other viewers may see this page.`}
+      </AppText>
+    </SafeAreaView>
+  );
+}
+
 export function BrowserTabMenu({
   environmentId,
   tab,
   streaming,
+  control,
+  onTakeControl,
   onPaste,
   onReleaseControl,
+  onEndPrivateSignIn,
+  onCancelRelease,
 }: {
   readonly environmentId: EnvironmentId;
   readonly tab: PreviewSessionSnapshot;
   readonly streaming: boolean;
+  readonly control: PreviewStreamControl | null;
+  readonly onTakeControl: () => void;
   readonly onPaste?: () => void;
-  readonly onReleaseControl?: () => void;
+  readonly onReleaseControl?: (() => void) | undefined;
+  readonly onEndPrivateSignIn?: (() => void) | undefined;
+  readonly onCancelRelease?: (() => void) | undefined;
 }) {
   const openLocalPreview = useOpenLocalPreview();
   const tunnelOff = useEnvironmentPreviewTunnelOff(environmentId);
   const adjust = useAtomCommand(previewEnvironment.adjust, "browser tab change");
   const resize = useAtomCommand(previewEnvironment.resize, "browser viewport change");
+  const setPrivate = useAtomCommand(previewEnvironment.setPrivateSignIn, "private sign-in");
   const close = useAtomCommand(previewEnvironment.close, "browser tab close");
   const canClose = useAtomValue(previewEnvironment.close.permissionAtom(environmentId));
   const gt = useGT();
@@ -94,18 +122,45 @@ export function BrowserTabMenu({
     image: "xmark",
     attributes: { destructive: true, disabled: !canClose },
   };
-  const deviceUrl = tunnelOff ? null : loopbackUrlForDevice(browserTabUrl(tab));
+  const deviceUrl =
+    tunnelOff || tab.privateSignIn ? null : loopbackUrlForDevice(browserTabUrl(tab));
   // The device preview has its own webview and tunnel, so it doesn't wait for the stream.
   const openOnDevice: MenuAction[] = deviceUrl
     ? [{ id: "open-on-device", title: gt`Open on this device`, image: "iphone" }]
     : [];
-  const actions: MenuAction[] = [
+  const profileName = "profileName" in tab ? tab.profileName : undefined;
+  const identity = [previewEngineLabel(tab), typeof profileName === "string" ? profileName : null]
+    .filter(Boolean)
+    .join(" · ");
+  // Control arrives independently of paint. A paused page can still be handed back.
+  const ownsPrivate = tab.privateSignIn && control?.canOperate && control.controller === "you";
+  const canClaim = tab.privateSignIn && control?.canOperate && control.controller === "unclaimed";
+  const privateAction: MenuAction = ownsPrivate
+    ? { id: "end-private", title: gt`End private sign-in`, image: "lock.open" }
+    : canClaim
+      ? { id: "take-control", title: gt`Take control`, image: "hand.raised" }
+      : {
+          id: "private-blocked",
+          title: control
+            ? gt`Private sign-in is active in another viewer.`
+            : gt`Waiting for browser control…`,
+          attributes: { disabled: true },
+        };
+  const sessionActions: MenuAction[] = [
+    ...(identity ? [{ id: "identity", title: identity, attributes: { disabled: true } }] : []),
     ...openOnDevice,
+    ...(onCancelRelease
+      ? [{ id: "keep-control", title: gt`Keep control`, image: "hand.raised" }]
+      : tab.privateSignIn
+        ? [privateAction]
+        : onReleaseControl
+          ? [{ id: "release-control", title: gt`Release control`, image: "hand.raised" }]
+          : []),
+  ];
+  const actions: MenuAction[] = [
+    ...sessionActions,
     ...(onPaste
       ? [{ id: "paste", title: gt({ context: "verb" })`Paste`, image: "doc.on.clipboard" }]
-      : []),
-    ...(onReleaseControl
-      ? [{ id: "release-control", title: gt`Release control`, image: "hand.raised" }]
       : []),
     { id: "hard-reload", title: gt`Hard reload`, image: "arrow.clockwise.circle" },
     {
@@ -168,6 +223,16 @@ export function BrowserTabMenu({
       return openLocalPreview({ environmentId, threadId: tab.threadId }, deviceUrl);
     }
     if (id === "paste") return onPaste?.();
+    if (id === "keep-control") return onCancelRelease?.();
+    if (id === "take-control" && canClaim) return onTakeControl();
+    if (id === "end-private" && ownsPrivate) {
+      if (onEndPrivateSignIn) return onEndPrivateSignIn();
+      void setPrivate({ environmentId, input: { ...target, private: false } }).then((result) => {
+        if (result._tag === "Failure")
+          Dialog.alert(resolveMessage(msg("Private sign-in is still on")));
+      });
+      return;
+    }
     if (id === "release-control") return onReleaseControl?.();
     if (id === "hard-reload") return void run({ hardReload: true });
     if (id === "zoom:in") return void run({ zoomFactor: zoomTo(1) });
@@ -196,11 +261,11 @@ export function BrowserTabMenu({
     <Menu
       // Remount when streaming changes, so an open menu never keeps offering
       // the other state's actions.
-      key={streaming ? "streaming" : "idle"}
+      key={[tab.tabId, streaming, ...sessionActions.map((action) => action.id)].join(":")}
       accessible
       accessibilityLabel={gt`Browser tab options`}
       accessibilityRole="button"
-      actions={streaming ? actions : [...openOnDevice, closeAction]}
+      actions={streaming ? actions : [...sessionActions, closeAction]}
       onPressAction={({ nativeEvent }) => onAction(nativeEvent.event)}
     >
       <ControlPill icon="ellipsis" accessibilityLabel={gt`Browser tab options`} />

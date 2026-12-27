@@ -20,6 +20,7 @@ import {
   READS_LIMIT_MS,
   superviseWatches,
   type WatchFailure,
+  type WatchLoops,
   watchFailedMessage,
 } from "../jones/pullRequestWatch/watchSupervision.ts";
 import { makeWakeSender } from "../jones/pullRequestWatch/wakeSender.ts";
@@ -71,7 +72,9 @@ import {
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as AgentPullRequestEnds from "./AgentPullRequestEnds.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
@@ -309,6 +312,7 @@ function watchesEqual(left: ThreadPullRequestWatch, right: ThreadPullRequestWatc
     left.awaitingBaseline === right.awaitingBaseline &&
     left.checksAwaitedSince === right.checksAwaitedSince &&
     left.checksPending === right.checksPending &&
+    left.checksExpected === right.checksExpected &&
     left.until === right.until
   );
 }
@@ -340,6 +344,7 @@ export class PullRequestWatchSource extends Context.Service<
 /** @public */
 export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource")(function* (
   source: PullRequestWatchSource["Service"],
+  setSweepIssue: WatchLoops<never>["setSweepIssue"] = () => Effect.void,
 ) {
   const pullRequests = makeHostReadsAnswer(source);
   const engine = yield* Orchestrator.OrchestratorV2;
@@ -407,17 +412,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
   // A pass reads watches and records new ones, so passes must not overlap.
   const passes = Semaphore.makeUnsafe(1);
   const lastReads = new Map<string, LastRead>();
-  /**
-   * Each thread's merge and close commands, by item, with the pull requests each names. One stays
-   * while it runs and, if it succeeded, until the read at its end is done.
-   */
-  const agentEnds = new Map<
-    ThreadId,
-    Map<string, { readonly named: ReadonlySet<number> | "any"; readonly succeeded: boolean }>
-  >();
+  const { byThread: agentEnds } = yield* AgentPullRequestEnds.AgentPullRequestEnds;
   const agentEndsOf = (target: WatchTarget) =>
-    [...(agentEnds.get(target.thread.id)?.values() ?? [])].filter(
-      ({ named }) => named === "any" || named.has(target.link.number),
+    [...(agentEnds.get(target.thread.id)?.values() ?? [])].filter((end) =>
+      AgentPullRequestEnds.endsPullRequest(end, target.link.number),
     );
   const threadTails = new Map<
     string,
@@ -1053,7 +1051,9 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       return;
     }
     held = [];
-    const threads = yield* projections.getThreadsWithPullRequests();
+    const threads = yield* projections.getThreadsWithPullRequests(undefined, {
+      watchCandidatesOnly: true,
+    });
     const targets = threads.flatMap((thread) =>
       visibleThreadPullRequests(thread.pullRequests ?? []).flatMap((link) =>
         link.watch === undefined ||
@@ -1337,6 +1337,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       awaited,
       readFresh,
       wasRead: ({ groupKey }) => lastReads.has(groupKey),
+      setSweepIssue,
       giveUp: (failures) =>
         bounded(giveUpOnWatcher(failures), PASS_LIMIT_MS).pipe(
           Effect.map(Option.getOrElse((): ReadonlySet<ThreadId> => new Set())),
@@ -1478,4 +1479,11 @@ export const makeFromSource = Effect.flatMap(PullRequestWatchSource, makeWithSou
 /** @public */
 export const make = Effect.flatMap(PullRequestService.PullRequestService, makeWithSource);
 
-export const layer = Layer.effect(PullRequestWatchReactor, make);
+export const layer = Layer.effect(
+  PullRequestWatchReactor,
+  Effect.gen(function* () {
+    const source = yield* PullRequestService.PullRequestService;
+    const settings = yield* ServerSettings.ServerSettingsService;
+    return yield* makeWithSource(source, settings.setPullRequestWatchIssue);
+  }),
+);

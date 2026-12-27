@@ -136,6 +136,7 @@ import {
   type ServerLifecycleStreamEvent,
   type ServerProvider,
   compactProviderModelCapabilities,
+  replaceServerConfigIssues,
   serverConfigSnapshotDigest,
   serverConfigSnapshotUnchangedEvent,
   serverProviderCheckStamps,
@@ -319,7 +320,11 @@ import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodi
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
-import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
+import {
+  dispatchErrorCode,
+  userFacingDatabaseErrorMessage,
+  userFacingDispatchErrorMessage,
+} from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import { consumeResetCredit } from "./jones/mcp/providerUsageLimits/consumeResetCredit.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
@@ -344,7 +349,11 @@ import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makeDestinationShellLaunch } from "./jones/cleanup/RuntimeUseTerminal.ts";
-import { subscribeSettingsChanges } from "./jones/settingsHealth/SettingsFileHealth.ts";
+import {
+  applySettingsChange,
+  type SettingsRevision,
+  subscribeSettingsChanges,
+} from "./jones/settingsHealth/SettingsFileHealth.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
@@ -403,6 +412,7 @@ import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as UsageService from "./usage/UsageService.ts";
+import * as WrappedService from "./wrapped/WrappedService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -633,14 +643,29 @@ export const withLateConfigDiscovery = <E, R>(
             return [next, [{ version: 1, type: "snapshot", config: next }]];
           }
           case "keybindingsUpdated":
-            return [{ ...current, ...event.payload }, [event]];
+            return [
+              {
+                ...current,
+                ...event.payload,
+                issues: replaceServerConfigIssues(
+                  current.issues,
+                  event.payload.issues,
+                  "keybindings",
+                ),
+              },
+              [event],
+            ];
           case "providerStatuses":
             return [{ ...current, providers: event.payload.providers }, [event]];
           case "settingsUpdatedWithLabel": {
-            const { settings, settingsIssues: _, ...telemetryStatus } = event.event.payload;
+            const { settings, settingsIssues, ...telemetryStatus } = event.event.payload;
             const updated = {
               ...current,
               settings,
+              issues:
+                settingsIssues === undefined
+                  ? current.issues
+                  : replaceServerConfigIssues(current.issues, settingsIssues, "settings"),
               observability: { ...current.observability, ...telemetryStatus },
             };
             if (event.label === current.environment.label) return [updated, [event.event]];
@@ -995,7 +1020,7 @@ const withCompactServerConfigStream = (options: {
           ];
         }
         case "settingsUpdated": {
-          const { settings: nextSettings, settingsIssues: _, ...telemetryStatus } = event.payload;
+          const { settings: nextSettings, ...extras } = event.payload;
           if (!options.sparseSettings || lastSentSettings === undefined) {
             return [nextSettings, [event]];
           }
@@ -1007,7 +1032,7 @@ const withCompactServerConfigStream = (options: {
                 type: "settingsPatched",
                 payload: {
                   ...diffServerSettingsWire(lastSentSettings, nextSettings),
-                  ...telemetryStatus,
+                  ...extras,
                 },
               },
             ],
@@ -1662,16 +1687,15 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.thread_id": input.threadId,
     });
-    yield* threadManagement.ensureLegacyTranscript(input.threadId).pipe(
-      Effect.mapError(
-        (cause) =>
-          new OrchestrationV2GetThreadProjectionError({
-            threadId: input.threadId,
-            message: `Failed to hydrate migrated thread ${input.threadId}`,
-            cause,
-          }),
-      ),
-    );
+    const threadError = (message: string) => (cause: unknown) =>
+      new OrchestrationV2GetThreadProjectionError({
+        threadId: input.threadId,
+        message: userFacingDatabaseErrorMessage(cause) ?? message,
+        cause,
+      });
+    yield* threadManagement
+      .ensureLegacyTranscript(input.threadId)
+      .pipe(Effect.mapError(threadError(`Failed to hydrate migrated thread ${input.threadId}`)));
 
     const eventStreamFrom = (afterSequence: number) =>
       threadManagement
@@ -1697,12 +1721,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
           coalesceThreadLiveStream,
           Stream.mapError(
-            (cause) =>
-              new OrchestrationV2GetThreadProjectionError({
-                threadId: input.threadId,
-                message: `Failed while streaming orchestration V2 thread ${input.threadId}`,
-                cause,
-              }),
+            threadError(`Failed while streaming orchestration V2 thread ${input.threadId}`),
           ),
         );
 
@@ -1729,12 +1748,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           Stream.runCollect,
           Effect.map((items) => Array.from(items)),
           Effect.mapError(
-            (cause) =>
-              new OrchestrationV2GetThreadProjectionError({
-                threadId: input.threadId,
-                message: `Failed while replaying orchestration V2 thread ${input.threadId}`,
-                cause,
-              }),
+            threadError(`Failed while replaying orchestration V2 thread ${input.threadId}`),
           ),
         );
 
@@ -1774,14 +1788,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             })
           : threadManagement.getThreadSnapshot(input.threadId)
       ).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestrationV2GetThreadProjectionError({
-              threadId: input.threadId,
-              message: `Failed to load orchestration V2 thread ${input.threadId}`,
-              cause,
-            }),
-        ),
+        Effect.mapError(threadError(`Failed to load orchestration V2 thread ${input.threadId}`)),
       );
       if (preloadAdapter)
         yield* preloadAdapter(snapshot.projection.thread.modelSelection.instanceId);
@@ -1823,24 +1830,16 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       ) {
         return yield* snapshotThenLive();
       }
-      const highWater = yield* applicationEvents.latestAgentSequence(input.threadId).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestrationV2GetThreadProjectionError({
-              threadId: input.threadId,
-              message: `Failed to prepare orchestration V2 thread ${input.threadId} replay`,
-              cause,
-            }),
-        ),
-      );
+      const highWater = yield* applicationEvents
+        .latestAgentSequence(input.threadId)
+        .pipe(
+          Effect.mapError(
+            threadError(`Failed to prepare orchestration V2 thread ${input.threadId} replay`),
+          ),
+        );
       const prunedThrough = yield* applicationEvents.prunedThroughSequence.pipe(
         Effect.mapError(
-          (cause) =>
-            new OrchestrationV2GetThreadProjectionError({
-              threadId: input.threadId,
-              message: `Failed to prepare orchestration V2 thread ${input.threadId} replay`,
-              cause,
-            }),
+          threadError(`Failed to prepare orchestration V2 thread ${input.threadId} replay`),
         ),
       );
       // An idle thread's cursor sits at its own high-water: nothing was missed, so replay nothing.
@@ -1874,16 +1873,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       });
       if (missed === undefined) return yield* snapshotThenLive();
       if (missed.hasCreateEvent) {
-        const shell = yield* threadManagement.getThreadShell(input.threadId).pipe(
-          Effect.mapError(
-            (cause) =>
-              new OrchestrationV2GetThreadProjectionError({
-                threadId: input.threadId,
-                message: `Failed to locate recreated orchestration V2 thread ${input.threadId}`,
-                cause,
-              }),
-          ),
-        );
+        const shell = yield* threadManagement
+          .getThreadShell(input.threadId)
+          .pipe(
+            Effect.mapError(
+              threadError(`Failed to locate recreated orchestration V2 thread ${input.threadId}`),
+            ),
+          );
         // Retained creation events may describe deleted threads; replace replay only if a snapshot exists.
         if (shell !== null) return yield* snapshotThenLive();
       }
@@ -1894,12 +1890,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         input.afterSequence <
           (yield* applicationEvents.prunedThroughSequence.pipe(
             Effect.mapError(
-              (cause) =>
-                new OrchestrationV2GetThreadProjectionError({
-                  threadId: input.threadId,
-                  message: `Failed to prepare orchestration V2 thread ${input.threadId} replay`,
-                  cause,
-                }),
+              threadError(`Failed to prepare orchestration V2 thread ${input.threadId} replay`),
             ),
           ))
       ) {
@@ -2297,6 +2288,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         applicationEvents,
         input.afterSequence,
         yield* applicationEvents.latestApplicationSequence,
+        threadManagement.listActiveSubagentThreadIds(),
         input.eventLogId,
       );
       yield* Effect.annotateCurrentSpan({
@@ -2522,8 +2514,8 @@ export const layerServerConfigWsRpc = (options: {
       const config = yield* ServerConfig.ServerConfig;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const tokenAccounting = yield* TokenAccountingService.TokenAccountingService;
-      // Jones: settings.json problems join the keybindings issues clients already receive.
-      const settingsFileIssues: Effect.Effect<ReadonlyArray<ServerConfigIssue>> =
+      // Jones: environment issues from the settings stream join keybindings issues in snapshots.
+      const settingsConfigIssues: Effect.Effect<ReadonlyArray<ServerConfigIssue>> =
         serverSettings.issues ?? Effect.succeed([]);
       // Jones: while settings.json is unreadable, the snapshot carries the last settings and the issue.
       const settingsForClients = serverSettings.getSettingsForClients ?? serverSettings.getSettings;
@@ -2646,7 +2638,7 @@ export const layerServerConfigWsRpc = (options: {
           homeDirectory: yield* HostProcess.HomeDirectory,
           keybindingsConfigPath: config.keybindingsConfigPath,
           keybindings: keybindingsConfig.keybindings,
-          issues: [...keybindingsConfig.issues, ...(yield* settingsFileIssues)],
+          issues: [...keybindingsConfig.issues, ...(yield* settingsConfigIssues)],
           providers,
           ...discovery,
           observability: {
@@ -2917,7 +2909,7 @@ export const layerServerConfigWsRpc = (options: {
               const keybindingsChanges = omitKeybindings
                 ? Stream.empty
                 : yield* keybindings.subscribeChanges;
-              // Jones: each change arrives with the settings.json issues it was published with.
+              // Jones: each settings update carries the config issues it was published with.
               const settingsChanges = yield* subscribeSettingsChanges(serverSettings);
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
@@ -3032,32 +3024,40 @@ export const layerServerConfigWsRpc = (options: {
               const snapshotObservability = telemetryObservability(
                 serverConfig.observability.telemetry,
               );
-              // Seeded from the snapshot this subscription sent first, so it always has a value.
-              const lastSettings = yield* Ref.make(serverConfig.settings);
               const telemetryUpdates = analytics.statusChanges.pipe(
                 Stream.map(telemetryObservability),
-                Stream.dropWhile((extra) => Equal.equals(extra, snapshotObservability)),
-                // A status change still reaches the client when the settings read fails: it goes
-                // out with the last settings this subscription saw.
-                Stream.mapEffect((extra) =>
+                Stream.dropWhile((telemetry) => Equal.equals(telemetry, snapshotObservability)),
+                Stream.mapEffect((telemetry) =>
                   serverSettings.getSettings.pipe(
-                    Effect.tap((settings) => Ref.set(lastSettings, settings)),
-                    Effect.catch(() => Ref.get(lastSettings)),
-                    Effect.map((settings) => ({ settings, extra })),
+                    Effect.option,
+                    Effect.map((settings) => ({
+                      settings: Option.getOrUndefined(settings),
+                      telemetry,
+                    })),
                   ),
                 ),
               );
-              const settingsUpdates = Stream.merge(
-                settingsChanges.pipe(
-                  Stream.tap(({ settings }) => Ref.set(lastSettings, settings)),
-                  // Jones: a telemetry push omits the issues, so the client keeps the ones it has.
-                  Stream.map(({ settings, issues }) => ({
-                    settings,
-                    extra: { settingsIssues: issues },
-                  })),
+              const settingsUpdates = Stream.merge(settingsChanges, telemetryUpdates).pipe(
+                // Track settings in send order. Watcher warnings and telemetry read failures
+                // reuse the last settings this subscription sent, including a reload's fallback.
+                Stream.mapAccum(
+                  (): SettingsRevision => ({
+                    settings: serverConfig.settings,
+                    issues: serverConfig.issues.filter(
+                      ({ kind }) => !kind.startsWith("keybindings."),
+                    ),
+                  }),
+                  (previous, change) => {
+                    const next =
+                      "telemetry" in change
+                        ? { ...previous, settings: change.settings ?? previous.settings }
+                        : applySettingsChange(previous, change);
+                    // Telemetry pushes omit issues so the client keeps the ones it has.
+                    const extra =
+                      "telemetry" in change ? change.telemetry : { settingsIssues: next.issues };
+                    return [next, [{ settings: next.settings, extra }]];
+                  },
                 ),
-                telemetryUpdates,
-              ).pipe(
                 Stream.map(({ settings, extra }) => ({
                   version: 1 as const,
                   type: "settingsUpdated" as const,
@@ -3638,6 +3638,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                               }),
                               Effect.flatMap((deliveryEvidence) => {
                                 const detail = userFacingDispatchErrorMessage(cause);
+                                const code = dispatchErrorCode(detail);
                                 return Effect.fail(
                                   new OrchestrationV2DispatchCommandError({
                                     commandId: command.commandId,
@@ -3645,6 +3646,7 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                                     message:
                                       detail ?? "Failed to dispatch orchestration V2 command",
                                     ...(detail === undefined ? {} : { detail }),
+                                    ...(code === undefined ? {} : { code }),
                                     deliveryEvidence,
                                     cause,
                                   }),
@@ -3851,6 +3853,7 @@ export const layerWsRpc = (
                 Effect.orElseSucceed(() => null),
               );
         const usage = yield* UsageService.UsageService;
+        const wrapped = yield* WrappedService.WrappedService;
         const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
         const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
         const repositoryIdentityResolver =
@@ -4930,6 +4933,7 @@ export const layerWsRpc = (
             processResourceMonitor.readHistory(input),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
+          [WS_METHODS.serverGetWrappedHistory]: () => wrapped.read(),
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
@@ -5455,23 +5459,32 @@ export const layerWsRpc = (
             ).pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
           [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
           [WS_METHODS.vcsCreateWorktree]: (input) =>
-            // A project that tracks repositories gets a task folder, as its new worktree threads do.
-            taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
-              Effect.mapError(
-                (cause) =>
+            input.ahead
+              ? Effect.fail(
                   new GitCommandError({
-                    operation: "TaskFolders.create",
+                    operation: "GitVcsDriver.createWorktree",
                     command: "git worktree add",
                     cwd: input.cwd,
-                    detail: cause.detail,
+                    detail: "Early worktree creation requires Jones admission and custody.",
                   }),
-              ),
-              Effect.filterOrElse(
-                (created) => created !== null,
-                () => gitWorkflow.createWorktree(input),
-              ),
-              Effect.tap(() => refreshStatusForCwd(input.cwd)),
-            ),
+                )
+              : // A project that tracks repositories gets a task folder, as its new worktree threads do.
+                taskFolders.createForProjectFolder(input, { projectCommands }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new GitCommandError({
+                        operation: "TaskFolders.create",
+                        command: "git worktree add",
+                        cwd: input.cwd,
+                        detail: cause.detail,
+                      }),
+                  ),
+                  Effect.filterOrElse(
+                    (created) => created !== null,
+                    () => gitWorkflow.createWorktree(input),
+                  ),
+                  Effect.tap(() => refreshStatusForCwd(input.cwd)),
+                ),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>
             taskFolders.removeForProjectFolder(input, projectCommands).pipe(
               Effect.catchTags({
@@ -5519,16 +5532,18 @@ export const layerWsRpc = (
               .pipe(Effect.tap(() => refreshStatusForCwd(input.cwd))),
           [WS_METHODS.reviewGetBranchCommits]: (input) => review.getBranchCommits(input),
           [WS_METHODS.reviewGetDiffFileContents]: (input) => review.getDiffFileContents(input),
-          [WS_METHODS.previewOpen]: (input) => previewManager.open(input),
-          [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
-          [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
-          [WS_METHODS.previewClose]: (input) => previewManager.close(input),
-          [WS_METHODS.previewList]: (input) => previewManager.list(input),
+          [WS_METHODS.previewOpen]: (input) => previewManager.open(input, currentSessionId),
+          [WS_METHODS.previewResize]: (input) => previewManager.resize(input, currentSessionId),
+          [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input, currentSessionId),
+          [WS_METHODS.previewClose]: (input) => previewManager.close(input, currentSessionId),
+          [WS_METHODS.previewList]: (input) => previewManager.list(input, currentSessionId),
           [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
           [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
-          "preview.setPrivateSignIn": (input) => serverBrowser.setPrivateSignIn(input),
+          "preview.setPrivateSignIn": (input) =>
+            serverBrowser.setPrivateSignIn(input, currentSessionId),
           [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
-          [WS_METHODS.subscribePreviewEvents]: (_input) => previewManager.events,
+          [WS_METHODS.subscribePreviewEvents]: (_input) =>
+            PreviewManager.eventsForViewer(previewManager, currentSessionId),
           [WS_METHODS.subscribeHtmlPreviewTheme]: ({ threadId, theme }) =>
             threadViewers.watchPreviewTheme(threadId, theme),
           [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),

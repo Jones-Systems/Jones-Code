@@ -58,6 +58,7 @@ t3 thread list
 ```
 
 - Pass `--worktree <base-branch>`, `--title` / `--generate-title`, `--provider <id> --model <slug>`, `--option id=value` (e.g. `reasoningEffort=high` for Codex, `effort=high` for Claude), or `-` to read the prompt from stdin.
+- Without `--worktree`, a thread starts where the project's new threads do by default. Pass `--local` to start it in the project folder even when that default is a new worktree.
 - Use `--family` with `codex`, `claudeAgent`, or `antigravity` and pass `--model <slug>` to choose an account automatically. You can combine this with `--worktree <base-branch>`. The older `--account-routing auto --provider <id> --model <slug>` form uses the provider ID as a family hint.
 - Use `t3 routing status codex` to read the policy revision and `t3 routing preview codex . <slug>` to see the account the policy would choose for that project and model. The `burn`, `phases`, `exclude`, `off`, and `rearm` commands require the current `--expected-revision` from status.
   Baseline Auto prioritizes eligible accounts whose weekly quota resets within 24 hours, starting with the earliest reset. For Claude, only weekly windows resetting within 24 hours can use their reserve. The five-hour session and other weekly limits still apply.

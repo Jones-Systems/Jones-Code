@@ -6,6 +6,7 @@ import type {
   PreviewStreamEvents,
   PreviewStreamInput,
 } from "@t3tools/client-runtime/preview/server-browser-stream";
+import { createRef } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -35,7 +36,7 @@ vi.mock(import("~/state/previewStream"), async (original) => ({
   usePreviewStreamAccess: () => mocks.access as never,
 }));
 
-import { ServerBrowserSurface } from "./ServerBrowserSurface";
+import { ServerBrowserSurface, type ServerBrowserHandle } from "./ServerBrowserSurface";
 
 function setup() {
   mocks.sent.length = 0;
@@ -44,7 +45,10 @@ function setup() {
   mocks.setFrameCap.mockReset().mockReturnValue(true);
   mocks.stopClient.mockReset();
   mocks.createClient.mockReset().mockImplementation(() => ({
-    send: (input: PreviewStreamInput) => mocks.sent.push(input),
+    send: (input: PreviewStreamInput) => {
+      mocks.sent.push(input);
+      return true;
+    },
     setPaused: mocks.setPaused,
     setFrameCap: mocks.setFrameCap,
     stop: mocks.stopClient,
@@ -59,9 +63,11 @@ async function renderSurface(
   const container = document.createElement("div");
   container.style.cssText = "width: 400px; height: 300px; display: flex;";
   await using stack = new AsyncDisposableStack();
+  const ref = createRef<ServerBrowserHandle>();
   const screen = stack.use(
     await render(
       <ServerBrowserSurface
+        ref={ref}
         environmentId={EnvironmentId.make("environment-copy")}
         threadId="thread-copy"
         tabId="tab-copy"
@@ -75,6 +81,10 @@ async function renderSurface(
   );
   await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalled());
   const handlers = mocks.createClient.mock.calls.at(-1)![1];
+  await act(() => {
+    handlers.onConnectedChange(true);
+    mocks.painted?.();
+  });
   await act(() =>
     handlers.onControl?.({ canOperate: true, controller, generation: 1, dialog: null }),
   );
@@ -82,7 +92,7 @@ async function renderSurface(
   const input = container.querySelector("textarea")!;
   const canvas = container.querySelector("canvas")!;
   stack.move();
-  return { screen, input, canvas };
+  return { screen, input, canvas, ref };
 }
 
 const keys = () => mocks.sent.filter((input) => input.type === "key");
@@ -150,6 +160,117 @@ describe("ServerBrowserSurface page copies without the async clipboard", () => {
 });
 
 describe("ServerBrowserSurface frames", () => {
+  it("waits for a grant to reload a crashed page before paint and preserves its agent viewport", async () => {
+    setup();
+    const { screen, ref } = await renderSurface("agent");
+    await using _screen = screen;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    const agent = { canOperate: true, controller: "agent", generation: 2, dialog: null } as const;
+    await act(() => {
+      handlers.onConnectedChange(false);
+      handlers.onConnectedChange(true);
+      handlers.onViewport({ width: 1280, height: 800 });
+      handlers.onControl?.(agent);
+    });
+    const result = ref.current!.reload();
+    expect(mocks.sent).toEqual([{ type: "takeControl" }]);
+    await act(() => handlers.onControl?.({ ...agent, controller: "you", generation: 3 }));
+    expect(await result).toBe(true);
+    expect(mocks.sent).toEqual([{ type: "takeControl" }, { type: "reload" }]);
+    expect(ref.current!.endPrivateSignIn()).toBe(false);
+    await act(() =>
+      handlers.onControl?.({ ...agent, controller: "you", generation: 3, phase: "idle" }),
+    );
+    expect(ref.current!.endPrivateSignIn()).toBe(true);
+    expect(mocks.sent.at(-1)).toEqual({ type: "endPrivateSignIn" });
+    await act(() =>
+      handlers.onControl?.({
+        ...agent,
+        controller: "you",
+        generation: 3,
+        phase: "releasing-navigation",
+      }),
+    );
+    expect(ref.current!.cancelRelease()).toBe(true);
+    expect(mocks.sent.at(-1)).toEqual({ type: "cancelRelease" });
+  });
+
+  it.each(["auth", "challenge", "pdf"] as const)(
+    "suspends first-frame warnings during %s and re-arms after dismissal",
+    async (mode) => {
+      setup();
+      const container = document.createElement("div");
+      container.style.cssText = "width: 400px; height: 300px; display: flex;";
+      const onStreamState = vi.fn();
+      const onNoFrames = vi.fn();
+      const view = (pdf: boolean) => (
+        <ServerBrowserSurface
+          environmentId={EnvironmentId.make("environment-frames")}
+          threadId="thread-frames"
+          tabId="tab-frames"
+          visible
+          followSize={false}
+          pdfUrl={pdf ? "data:application/pdf," : null}
+          onStreamState={onStreamState}
+          onNoFrames={onNoFrames}
+          className="flex-1"
+        />
+      );
+      await using screen = await render(view(false), { container });
+      await vi.waitFor(() => expect(mocks.createClient).toHaveBeenCalled());
+      const handlers = mocks.createClient.mock.calls.at(-1)![1];
+      const control = {
+        canOperate: true,
+        controller: "agent",
+        generation: 1,
+        dialog: null,
+      } as const;
+      using _timers = fakeTimers();
+      await act(() => handlers.onConnectedChange(true));
+      expect(onStreamState).toHaveBeenLastCalledWith("waiting");
+      await act(() => vi.advanceTimersByTime(5_000));
+      if (mode === "pdf") await screen.rerender(view(true));
+      else
+        await act(() =>
+          handlers.onControl?.({
+            ...control,
+            dialog: {
+              type: mode === "auth" ? "auth" : "prompt",
+              ...(mode === "challenge" ? { authChallengeId: "challenge" } : {}),
+              message: "Sign in",
+              defaultValue: "",
+            },
+          }),
+        );
+      await act(() => vi.advanceTimersByTime(15_000));
+      expect(onNoFrames).not.toHaveBeenCalled();
+      expect(onStreamState).toHaveBeenLastCalledWith("presenting");
+      expect(onStreamState).not.toHaveBeenCalledWith("stale");
+      expect(onStreamState).not.toHaveBeenCalledWith("stalled");
+      if (mode === "pdf") await screen.rerender(view(false));
+      else await act(() => handlers.onControl?.(control));
+      await act(() => vi.advanceTimersByTime(9_999));
+      expect(onNoFrames).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTime(1));
+      expect(onStreamState).toHaveBeenLastCalledWith("stalled");
+      expect(onNoFrames).toHaveBeenCalledOnce();
+      await act(() => mocks.painted?.());
+      expect(onStreamState).toHaveBeenLastCalledWith("fresh");
+      const canvas = container.querySelector("canvas")!;
+      expect(getComputedStyle(canvas).opacity).toBe("1");
+      await act(() => handlers.onConnectedChange(false));
+      expect(onStreamState).toHaveBeenLastCalledWith("disconnected");
+      expect(Number(getComputedStyle(canvas).opacity)).toBeLessThan(1);
+      await act(() => handlers.onConnectedChange(true));
+      expect(onStreamState).toHaveBeenLastCalledWith("refreshing");
+      await act(() => vi.advanceTimersByTime(10_000));
+      expect(onStreamState).toHaveBeenLastCalledWith("stale");
+      await act(() => mocks.painted?.());
+      expect(getComputedStyle(canvas).opacity).toBe("1");
+      expect(mocks.createClient).toHaveBeenCalledOnce();
+    },
+  );
+
   it("reports a connected stream that never delivers a frame until one arrives", async () => {
     setup();
     const onNoFrames = vi.fn();
@@ -181,6 +302,43 @@ describe("ServerBrowserSurface frames", () => {
 
     await act(() => mocks.painted?.());
     expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("blocks stale pixels and typing and re-arms the watchdog after a successful paint", async () => {
+    setup();
+    const { screen, input, canvas } = await renderSurface("you");
+    await using _screen = screen;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    using _timers = fakeTimers();
+    await act(() => {
+      handlers.onConnectedChange(false);
+      handlers.onConnectedChange(true);
+      handlers.onViewport({ width: 1280, height: 800 });
+      handlers.onControl?.({ canOperate: true, controller: "you", generation: 2, dialog: null });
+    });
+    expect(input.disabled).toBe(true);
+    const rect = canvas.getBoundingClientRect();
+    canvas.setPointerCapture = () => undefined;
+    const press = () =>
+      canvas.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          button: 0,
+          buttons: 1,
+          pointerType: "mouse",
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+        }),
+      );
+    press();
+    input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "a", code: "KeyA" }));
+    expect(mocks.sent).toEqual([]);
+    await act(() => vi.advanceTimersByTime(10_000));
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    await act(() => mocks.painted?.());
+    expect(input.disabled).toBe(false);
+    press();
+    expect(mocks.sent.at(-1)).toMatchObject({ type: "mouse", action: "down" });
   });
 
   it("pauses frame streaming while document.hidden is true without detaching the viewer", async () => {

@@ -13,6 +13,8 @@ export type ComposerSlashCommand = "model" | "plan" | "default";
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
   query: string;
+  /** What to search for while no result shows that `query`, typed on across a space, is still a name. */
+  searchQuery?: string;
   rangeStart: number;
   rangeEnd: number;
 }
@@ -92,9 +94,10 @@ function isPathWord(
 }
 
 // News style writes millions, billions and trillions as `$40mn`, `£1.2bn` and `$3tn`.
-const AMOUNT = String.raw`[0-9][0-9,._]*(?:[kK]|[mMbBtT]n?|[eE][0-9]+)?`;
+// The lookahead stops a long run of separators from being retried at every length.
+const AMOUNT = String.raw`\p{Nd}[\p{Nd},._٫٬]*(?![\p{Nd},._٫٬])(?:[kK]|[mMbBtT]n?|[eE]\p{Nd}+)?`;
 const CURRENCY_AMOUNT_QUERY = new RegExp(
-  String.raw`^\.?${AMOUNT}(?:[-–]\p{Sc}?(?:${AMOUNT})?)?(?:\+[A-Za-z]*|%)?(?:\/(?:[0-9]+(?:\.[0-9]+)?)?[A-Za-z]*)*[.,;:!?\p{Pe}*~"'«“‘‹’”»›…]*$`,
+  String.raw`^[.٫]?${AMOUNT}(?:[-–]\p{Sc}?(?:${AMOUNT})?)?(?:\+[A-Za-z]*|%)?(?:\/(?:\p{Nd}+(?:[.٫]\p{Nd}+)?)?[A-Za-z]*)*[.,;:!?\p{Pe}*~"'«“‘‹’”»›…]*$`,
   "u",
 );
 
@@ -108,7 +111,7 @@ function isCurrencyAmountQuery(query: string): boolean {
 }
 
 /** `@table.tsx:266-271` and `@terminal-1:12` already name lines, so there is no file left to search for. */
-function isLineReferenceQuery(query: string): boolean {
+export function isLineReferenceQuery(query: string): boolean {
   return /[^:]:\d+(?:-\d+)?[^\w/\\]*$/u.test(query);
 }
 
@@ -184,7 +187,8 @@ function detectComposerPathTrigger(token: string, tokenStart: number, cursor: nu
 
 const WHITESPACE_SCAN_CHUNK = 1024;
 
-export function detectComposerTrigger(
+/** Single-token trigger at `cursor`, without Jones's multiword thread fallback across spaces. */
+export function detectSingleTokenComposerTrigger(
   text: string,
   cursorInput: number,
   isWhitespaceChar?: (char: string) => boolean,
@@ -220,8 +224,18 @@ export function detectComposerTrigger(
   if (pullRequestTrigger) return pullRequestTrigger;
   const skillTrigger = detectComposerSkillTrigger(token, tokenStart, cursor);
   if (skillTrigger !== undefined) return skillTrigger;
-  const pathTrigger = detectComposerPathTrigger(token, tokenStart, cursor);
-  if (pathTrigger) return pathTrigger;
+  return detectComposerPathTrigger(token, tokenStart, cursor);
+}
+
+export function detectComposerTrigger(
+  text: string,
+  cursorInput: number,
+  isWhitespaceChar?: (char: string) => boolean,
+): ComposerTrigger | null {
+  const single = detectSingleTokenComposerTrigger(text, cursorInput, isWhitespaceChar);
+  if (single) return single;
+  const cursor = clampCursor(text, cursorInput);
+  const wsCheck = isWhitespaceChar ?? isWhitespace;
   // Jones: `@name with one space` keeps the thread picker open past a single space.
   const threadQuery = oneSpaceThreadQuery(text, cursor, wsCheck);
   return threadQuery ? { kind: "path", ...threadQuery } : null;

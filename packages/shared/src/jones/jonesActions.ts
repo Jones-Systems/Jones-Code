@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Node-only launcher/desktop transport and receipt boundary; clock is injected for qualification tests.
+import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 import { parseJonesBuildStartedAt } from "./buildTime.ts";
 import { makePrivateDirectory } from "./privateUpdateDirectory.ts";
 import { publishPrivateFile } from "./privateJournal.ts";
@@ -27,6 +28,9 @@ const JONES_ACTIONS_REPOSITORY = "Jones-Systems/Jones-Code";
 export const JONES_ACTIONS_RECEIPT_FILE = "jones-actions-stage.json";
 export const JONES_ACTIONS_DOWNLOAD_WORKER_FILE = "download-worker.json";
 const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
+const DOWNLOAD_SAMPLE_MS = 2_000;
+const DOWNLOAD_STALL_WARNING_MS = 30_000;
+const DOWNLOAD_IDLE_LIMIT_MS = 120_000;
 const SHA = /^[a-f0-9]{40}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const ANCESTRY_MEMO_LIMIT = 256;
@@ -41,6 +45,7 @@ export type JonesActionsBlockedReason =
   | "authentication-required"
   | "rate-limited"
   | "unavailable"
+  | "download-stalled"
   | "unqualified"
   | "target-older-than-installed"
   | "integrity"
@@ -52,7 +57,11 @@ export type JonesActionsBlockedReason =
 export class JonesActionsError extends Error {
   readonly reason: JonesActionsBlockedReason;
   constructor(reason: JonesActionsBlockedReason) {
-    super(`Jones main update blocked: ${reason}.`);
+    super(
+      reason === "download-stalled"
+        ? "Download stopped after 2 minutes without data. Retry the download."
+        : `Jones main update blocked: ${reason}.`,
+    );
     this.name = "JonesActionsError";
     this.reason = reason;
   }
@@ -383,7 +392,18 @@ function runFrontier(run: Record<string, unknown>): RunFrontier | undefined {
 /** Adapters own authentication and redirect following; neither enters the updater model. */
 export interface JonesActionsTransport {
   api(endpoint: string, signal?: AbortSignal): Promise<unknown>;
-  download(artifactId: number, destination: string): Promise<void>;
+  download(
+    artifactId: number,
+    destination: string,
+    options?: JonesActionsDownloadOptions,
+  ): Promise<void>;
+}
+
+interface JonesActionsDownloadOptions {
+  readonly signal?: AbortSignal;
+  readonly totalBytes?: number;
+  /** Undefined clears the last sample when the transfer ends. */
+  readonly onProgress?: (progress: JonesUpdateDownloadProgress | undefined) => void;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -610,45 +630,132 @@ function classifyGh(stderr: string, missing = false): JonesActionsError {
   return new JonesActionsError("unavailable");
 }
 
+function waitForGhShutdown(event: Promise<void>, timeoutMs: number): Promise<void> {
+  const timeout = Promise.withResolvers<void>();
+  // oxlint-disable-next-line effecttsgo/global-timers -- The native subprocess may never report exit or close.
+  const timer = setTimeout(timeout.resolve, timeoutMs);
+  return Promise.race([event, timeout.promise]).finally(() => clearTimeout(timer));
+}
+
+function spawnGh(endpoint: string) {
+  return NodeChildProcess.spawn(
+    "gh",
+    ["api", "--hostname", "github.com", "--method", "GET", endpoint],
+    { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
+  );
+}
+
 /** Fixed host and repository. gh alone reads its auth and follows the download redirect. */
-function createGhJonesActionsTransport(): JonesActionsTransport {
+export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTransport {
   const invoke = async (
     endpoint: string,
     destination?: string,
     signal?: AbortSignal,
+    download?: JonesActionsDownloadOptions,
   ): Promise<unknown> => {
+    if (signal?.aborted) throw new JonesActionsError("unavailable");
     if (!endpoint.startsWith(`${API_ROOT}/`) || /[\r\n]/.test(endpoint))
       throw new JonesActionsError("unqualified");
-    const child = NodeChildProcess.spawn(
-      "gh",
-      ["api", "--hostname", "github.com", "--method", "GET", endpoint],
-      {
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        timeout: destination ? 15 * 60 * 1000 : 30000,
-        ...(signal === undefined ? {} : { signal }),
-      },
-    );
+    const child = spawn(endpoint);
     let stderr = "";
     child.stderr.on("data", (chunk: Buffer) => {
       if (stderr.length < 16384) stderr += chunk.toString("utf8");
     });
-    const completion = new Promise<void>((resolve, reject) => {
-      child.once("error", (error: NodeJS.ErrnoException) =>
-        reject(classifyGh("", error.code === "ENOENT")),
-      );
-      child.once("close", (code) => (code === 0 ? resolve() : reject(classifyGh(stderr))));
+    let isClosed = false;
+    const closed = Promise.withResolvers<void>();
+    const completion = Promise.withResolvers<void>();
+    let lastDataAt = performance.now();
+    child.on("error", (error: NodeJS.ErrnoException) =>
+      completion.reject(classifyGh("", error.code === "ENOENT")),
+    );
+    child.once("close", (code) => {
+      isClosed = true;
+      closed.resolve();
+      if (code !== 0) completion.reject(classifyGh(stderr));
+      // The transfer must also finish within the idle window, even if every byte arrived.
+      else if (
+        destination !== undefined &&
+        performance.now() - lastDataAt >= DOWNLOAD_IDLE_LIMIT_MS
+      )
+        completion.reject(new JonesActionsError("download-stalled"));
+      else completion.resolve();
     });
+    // Own cancellation through close. A spawn timeout only signals gh, and its abort
+    // listener goes away on exit even when a descendant still holds the pipes.
+    const cancel = () => completion.reject(new JonesActionsError("unavailable"));
+    signal?.addEventListener("abort", cancel, { once: true });
+    child.stderr.on("error", cancel);
     let count = 0;
+    let sampledAt = lastDataAt;
+    let sampledBytes = 0;
+    let sampledRate: number | undefined;
+    let sampledStall = false;
+    const report = (progress: JonesUpdateDownloadProgress | undefined) => {
+      try {
+        download?.onProgress?.(progress);
+      } catch {
+        // Transfer telemetry is best effort.
+      }
+    };
+    const sampleDownload = () => {
+      const now = performance.now();
+      const stalled = now - lastDataAt >= DOWNLOAD_STALL_WARNING_MS;
+      const bytesPerSecond = Math.round(
+        ((count - sampledBytes) * 1000) / Math.max(1, now - sampledAt),
+      );
+      if (count !== sampledBytes || bytesPerSecond !== sampledRate || stalled !== sampledStall) {
+        report({
+          receivedBytes: count,
+          ...(download?.totalBytes === undefined ? {} : { totalBytes: download.totalBytes }),
+          bytesPerSecond,
+          stalled,
+        });
+      }
+      sampledAt = now;
+      sampledBytes = count;
+      sampledRate = bytesPerSecond;
+      sampledStall = stalled;
+    };
+    // oxlint-disable-next-line effecttsgo/global-timers -- Bound metadata requests independently of any caller's clock.
+    const deadline = destination === undefined ? setTimeout(cancel, 30_000) : undefined;
+    let idleDeadline: ReturnType<typeof setTimeout> | undefined;
+    const checkIdle = () => {
+      const remaining = DOWNLOAD_IDLE_LIMIT_MS - (performance.now() - lastDataAt);
+      if (remaining <= 0) {
+        completion.reject(new JonesActionsError("download-stalled"));
+      } else {
+        // Rearm only when the deadline wakes to find newer bytes. The worker owns the job deadline.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Bound the native transfer independently of progress sampling.
+        idleDeadline = setTimeout(checkIdle, Math.ceil(remaining));
+      }
+    };
+    if (destination !== undefined) checkIdle();
+    const monitor =
+      // oxlint-disable-next-line effecttsgo/global-timers -- Sample the clock of the native subprocess transport.
+      destination === undefined ? undefined : setInterval(sampleDownload, DOWNLOAD_SAMPLE_MS);
+    const maxBytes =
+      destination === undefined
+        ? 8 * 1024 * 1024
+        : Math.min(download?.totalBytes ?? MAX_ARCHIVE_BYTES, MAX_ARCHIVE_BYTES);
     const limit = new NodeStream.Transform({
       transform(chunk: Buffer, _encoding, callback) {
+        if (count + chunk.length > maxBytes) {
+          const error = new JonesActionsError("integrity");
+          completion.reject(error);
+          callback(error);
+          return;
+        }
+        if (destination !== undefined && chunk.length > 0) {
+          // The pipe may deliver late data before Node runs an overdue timer callback.
+          const now = performance.now();
+          if (now - lastDataAt >= DOWNLOAD_IDLE_LIMIT_MS) {
+            callback(new JonesActionsError("download-stalled"));
+            return;
+          }
+          lastDataAt = now;
+        }
         count += chunk.length;
-        callback(
-          count > (destination ? MAX_ARCHIVE_BYTES : 8 * 1024 * 1024)
-            ? new JonesActionsError("integrity")
-            : null,
-          chunk,
-        );
+        callback(null, chunk);
       },
     });
     try {
@@ -659,24 +766,50 @@ function createGhJonesActionsTransport(): JonesActionsTransport {
             limit,
             NodeFS.createWriteStream(destination, { flags: "wx", mode: 0o600 }),
           ),
-          completion,
+          completion.promise,
         ]);
         return undefined;
       }
       const chunks: Buffer[] = [];
       limit.on("data", (chunk: Buffer) => chunks.push(chunk));
-      await Promise.all([NodeStreamPromises.pipeline(child.stdout, limit), completion]);
+      await Promise.all([NodeStreamPromises.pipeline(child.stdout, limit), completion.promise]);
       return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
     } catch (error) {
-      // This PID was spawned here; stop bounded failed transports rather than orphaning them.
-      if (!child.killed) child.kill();
+      clearInterval(monitor);
+      clearTimeout(idleDeadline);
+      if (!isClosed) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        // Only signal our own child. A successful kill() does not prove that it exited.
+        const running = () => child.exitCode === null && child.signalCode === null;
+        if (running()) {
+          const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+          child.kill("SIGTERM");
+          await waitForGhShutdown(Promise.race([exited, closed.promise]), 2_000);
+          if (running()) child.kill("SIGKILL");
+        }
+        // Hold the caller's slot through close, with a final bound even for a stuck kernel wait.
+        if (!isClosed) await waitForGhShutdown(closed.promise, 1_000);
+        if (!isClosed) child.unref();
+      }
       throw safeTransportError(error);
+    } finally {
+      clearInterval(monitor);
+      clearTimeout(deadline);
+      clearTimeout(idleDeadline);
+      signal?.removeEventListener("abort", cancel);
+      if (download !== undefined) report(undefined);
     }
   };
   return {
     api: (endpoint, signal) => invoke(endpoint, undefined, signal),
-    download: async (artifactId, destination) => {
-      await invoke(`${API_ROOT}/actions/artifacts/${positive(artifactId)}/zip`, destination);
+    download: async (artifactId, destination, options) => {
+      await invoke(
+        `${API_ROOT}/actions/artifacts/${positive(artifactId)}/zip`,
+        destination,
+        options?.signal,
+        options,
+      );
     },
   };
 }
@@ -1031,11 +1164,16 @@ export class JonesActionsClient {
    * `head`, "behind" for the reverse. It says nothing about main membership or channel order.
    * Throws a sanitized `JonesActionsError` when GitHub cannot prove one relation for this pair.
    */
-  async relation(base: string, head: string): Promise<JonesSourceRelationKind> {
+  async relation(
+    base: string,
+    head: string,
+    signal?: AbortSignal,
+  ): Promise<JonesSourceRelationKind> {
     if (source(base) === source(head)) return "identical";
     try {
+      signal?.throwIfAborted();
       const comparison = record(
-        await this.transport.api(`${API_ROOT}/compare/${base}...${head}?per_page=1`),
+        await this.transport.api(`${API_ROOT}/compare/${base}...${head}?per_page=1`, signal),
       );
       return provedSourceRelation(comparison, base, head);
     } catch (error) {
@@ -1085,6 +1223,7 @@ export class JonesActionsClient {
     candidate: JonesActionsCandidate,
     cacheRoot: string,
     worker?: { readonly pid: number; readonly bootSession: string },
+    download?: Omit<JonesActionsDownloadOptions, "totalBytes">,
   ): Promise<JonesStagedArtifact> {
     validateJonesActionsCandidate(candidate);
     if (Date.parse(candidate.expiresAt) <= this.now()) throw new JonesActionsError("unavailable");
@@ -1164,7 +1303,10 @@ export class JonesActionsClient {
           }) + "\n",
         );
       const archive = NodePath.join(working, "github-artifact.zip");
-      await this.transport.download(candidate.artifactId, archive);
+      await this.transport.download(candidate.artifactId, archive, {
+        ...download,
+        totalBytes: candidate.artifactBytes,
+      });
       const archiveStat = await NodeFSP.lstat(archive);
       if (
         !archiveStat.isFile() ||

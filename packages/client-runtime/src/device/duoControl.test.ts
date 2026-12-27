@@ -36,6 +36,12 @@ it.each([
     true,
   ],
   [
+    "vertical phone, cover active with a 0.4 degree readback",
+    { screenId: 1, orientation: "portrait", hingeAngle: 0.4 },
+    "closed",
+    true,
+  ],
+  [
     "vertical phone opened as a book",
     { screenId: 3, orientation: "landscape_left", hingeAngle: 180 },
     "open",

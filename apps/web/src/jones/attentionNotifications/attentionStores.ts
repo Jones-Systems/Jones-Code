@@ -9,18 +9,54 @@ import {
   type AnswerSurface,
   type AttentionFocusScope,
   type DismissedNotificationsStore,
+  initialDestructiveSelection,
+  type DestructiveBatchView,
+  type DestructiveSelection,
 } from "@t3tools/client-runtime/jones/attention-notifications";
-import { useEffect, useId, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 
+import { useOwnerWindow } from "../../lib/ownerWindow";
+import { mirrorGuardDrafts } from "./attentionPanelBridge";
 import { readLocalAnswerDraft } from "./answerDraftBridge";
 
 let answerDrafts: AnswerDraftStore | null = null;
 let dismissed: DismissedNotificationsStore | null = null;
-let focusScope: AttentionFocusScope | null = null;
+const focusScopes = new WeakMap<Window, AttentionFocusScope>();
 
 /** The window's answer drafts, mirrored to the same app's other windows. */
 export function getAnswerDraftStore(): AnswerDraftStore {
-  return (answerDrafts ??= createAnswerDraftStore({ readLocalDraft: readLocalAnswerDraft }));
+  if (!answerDrafts) {
+    answerDrafts = createAnswerDraftStore({ readLocalDraft: readLocalAnswerDraft });
+    mirrorGuardDrafts(answerDrafts);
+  }
+  return answerDrafts;
+}
+
+/** A real hold uses the shared window store. Standalone cards keep their own local state. */
+export function useGuardDraft(batch: DestructiveBatchView, key: string | undefined) {
+  const store = getAnswerDraftStore();
+  const [initial, setLocal] = useState(() => ({
+    selection: initialDestructiveSelection(batch.items),
+    note: "",
+  }));
+  const saved = useSyncExternalStore(
+    store.subscribe,
+    () => (key === undefined ? undefined : store.get(key)?.guardDraft),
+    () => undefined,
+  );
+  const update = (patch: Partial<typeof initial>) => {
+    if (key === undefined) setLocal((current) => ({ ...current, ...patch }));
+    else store.setGuardDraft(key, patch, initial.selection);
+  };
+  return {
+    selection: saved?.selection ?? initial.selection,
+    note: saved?.note ?? initial.note,
+    setNote: (note: string) => update({ note }),
+    setSelection: (change: (current: DestructiveSelection) => DestructiveSelection) => {
+      const latest = key === undefined ? undefined : store.get(key)?.guardDraft?.selection;
+      update({ selection: change(latest ?? initial.selection) });
+    },
+  };
 }
 
 /** Requests hidden from the notification stack; the requests themselves stay pending. */
@@ -36,8 +72,13 @@ export function getDismissedNotificationsStore(): DismissedNotificationsStore {
   }));
 }
 
-export function getAttentionFocusScope(): AttentionFocusScope {
-  return (focusScope ??= createAttentionFocusScope());
+export function getAttentionFocusScope(view: Window = window): AttentionFocusScope {
+  let scope = focusScopes.get(view);
+  if (!scope) {
+    scope = createAttentionFocusScope();
+    focusScopes.set(view, scope);
+  }
+  return scope;
 }
 
 /** Requests this window submitted an answer to, so their resolution is not reported as remote. */
@@ -94,7 +135,7 @@ let draftsSnapshot: {
 } | null = null;
 
 /** Every draft by key, rebuilt only when the store changes so the snapshot stays stable. */
-function readDrafts(): ReadonlyMap<string, AnswerDraftEntry> {
+export function readDrafts(): ReadonlyMap<string, AnswerDraftEntry> {
   const store = getAnswerDraftStore();
   const version = store.version();
   if (
@@ -132,7 +173,7 @@ export function useDismissedNotificationKeys(): ReadonlySet<string> {
  */
 export function useAttentionShortcutScope(surface: AnswerSurface) {
   const id = useId();
-  const scope = getAttentionFocusScope();
+  const scope = getAttentionFocusScope(useOwnerWindow());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this panel with the window's shortcut arbiter for its mounted lifetime
   useEffect(() => scope.register(id, surface), [id, scope, surface]);
   // Subscribe to this panel's ownership itself rather than a change counter: the compiler derives

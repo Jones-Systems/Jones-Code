@@ -24,10 +24,15 @@ import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
 import { environmentThreadShells } from "../../state/threads";
 import { startAnswerDraftBridge } from "./answerDraftBridge";
 import { useAttentionInboxes } from "./attentionInbox";
+import { useFallbackHolds } from "./fallbackHolds";
 import {
   attentionKeysOf,
   deriveAttentionEntries,
   draftKeyOf,
+  guardAttentionEntry,
+  guardDraftKey,
+  guardDraftThread,
+  isGuardDraftKey,
   visibleAttentionEntries,
   type AttentionEntry,
   type AttentionThreadInput,
@@ -198,7 +203,8 @@ function sameAttentionEntries(
  * attention inbox is read from it, guard holds included; any other environment falls back to its
  * thread shells, where only questions with a request id (to hide and answer by) are listed.
  */
-function useAttentionEntries(): {
+function useAttentionEntries(drafts: ReturnType<typeof useAnswerDrafts>): {
+  readonly liveInboxes: ReadonlySet<string>;
   readonly entries: ReadonlyArray<AttentionEntry>;
   /** Environments that have reported everything, so a missing request there means it resolved. */
   readonly loadedEnvironmentIds: ReadonlySet<string>;
@@ -213,6 +219,7 @@ function useAttentionEntries(): {
   const m = useMessages();
   const shells = useAtomValue(quietAllThreadShellsAtom);
   const inboxes = useAttentionInboxes();
+  const liveInboxes = new Set(inboxes.byEnvironment.keys());
   const overlay = useGuardHoldOverlayState();
   const untitled = gt`Untitled thread`;
   const loadedEnvironmentIds = new Set<string>();
@@ -221,12 +228,18 @@ function useAttentionEntries(): {
   // Only inbox items need thread context. An absent shell leaves the server's title in use.
   const inboxThreadKeys = new Set<string>();
   const liveHoldKeys = new Set<string>();
+  const liveGuardDrafts = new Set<string>();
+  for (const key of drafts.keys()) {
+    const target = guardDraftThread(key);
+    if (target) inboxThreadKeys.add(`${target.environmentId}:${target.threadId}`);
+  }
   for (const inbox of inboxes.byEnvironment.values()) {
     loadedEnvironmentIds.add(inbox.environmentId);
     for (const item of inbox.items) {
       inboxThreadKeys.add(`${item.environmentId}:${item.threadId}`);
       if (item.kind === "guard_hold") {
         liveHoldKeys.add(dismissedNotificationKey(item.environmentId, item.hold.holdId));
+        liveGuardDrafts.add(guardDraftKey(item.hold));
       } else if (item.kind === "user_input") {
         pendingRequestKeys.add(dismissedNotificationKey(item.environmentId, item.requestId));
       }
@@ -293,29 +306,47 @@ function useAttentionEntries(): {
       snoozed: snoozedUntil !== null && isSnoozedForNotification(shell, null, now),
     }),
   );
-  const entries = deriveAttentionEntries({
-    threads: threadInputs,
-    inboxes: inboxes.byEnvironment,
-    context: {
-      threadOf: (environmentId, threadId) => threads.get(`${environmentId}:${threadId}`),
-      untitled,
-      acceptsGuardHolds: (environmentId) => inboxes.guardHoldEnvironments.has(environmentId),
-      holdOf: (key, hold) => applyGuardHoldOverlay(overlay, key, hold),
-      batchOf: (hold) => guardHoldBatchView(hold, m),
-    },
-  });
+  const entries = [
+    ...deriveAttentionEntries({
+      threads: threadInputs,
+      inboxes: inboxes.byEnvironment,
+      context: {
+        threadOf: (environmentId, threadId) => threads.get(`${environmentId}:${threadId}`),
+        untitled,
+        acceptsGuardHolds: (environmentId) => inboxes.guardHoldEnvironments.has(environmentId),
+        holdOf: (key, hold) => applyGuardHoldOverlay(overlay, key, hold),
+        batchOf: (hold) => guardHoldBatchView(hold, m),
+      },
+    }),
+  ];
+  const fallbackHolds = useFallbackHolds(inboxes, drafts, liveGuardDrafts, threads);
+  for (const [key, candidate] of fallbackHolds) {
+    const thread = threads.get(`${candidate.environmentId}:${candidate.threadId}`);
+    const hold = applyGuardHoldOverlay(overlay, key, candidate);
+    if (hold === null || thread?.archived) continue;
+    entries.push(
+      guardAttentionEntry(
+        hold,
+        guardHoldBatchView(hold, m),
+        thread?.title ?? untitled,
+        thread?.projectId ?? null,
+      ),
+    );
+  }
 
   const [stable, setStable] = useState<{
     readonly entries: ReadonlyArray<AttentionEntry>;
     readonly loadedEnvironmentIds: ReadonlySet<string>;
     readonly threadKeys: ReadonlySet<string>;
     readonly pendingRequestKeys: ReadonlySet<string>;
+    readonly liveInboxes: ReadonlySet<string>;
     readonly liveHoldKeys: ReadonlySet<string>;
   }>(() => ({
     entries,
     loadedEnvironmentIds,
     threadKeys,
     pendingRequestKeys,
+    liveInboxes,
     liveHoldKeys,
   }));
 
@@ -329,6 +360,9 @@ function useAttentionEntries(): {
   const nextPendingRequestKeys = sameStringSet(stable.pendingRequestKeys, pendingRequestKeys)
     ? stable.pendingRequestKeys
     : pendingRequestKeys;
+  const nextLiveInboxes = sameStringSet(stable.liveInboxes, liveInboxes)
+    ? stable.liveInboxes
+    : liveInboxes;
   const nextLiveHoldKeys = sameStringSet(stable.liveHoldKeys, liveHoldKeys)
     ? stable.liveHoldKeys
     : liveHoldKeys;
@@ -338,6 +372,7 @@ function useAttentionEntries(): {
     nextLoadedEnvironmentIds !== stable.loadedEnvironmentIds ||
     nextThreadKeys !== stable.threadKeys ||
     nextPendingRequestKeys !== stable.pendingRequestKeys ||
+    nextLiveInboxes !== stable.liveInboxes ||
     nextLiveHoldKeys !== stable.liveHoldKeys
   ) {
     const next = {
@@ -345,6 +380,7 @@ function useAttentionEntries(): {
       loadedEnvironmentIds: nextLoadedEnvironmentIds,
       threadKeys: nextThreadKeys,
       pendingRequestKeys: nextPendingRequestKeys,
+      liveInboxes: nextLiveInboxes,
       liveHoldKeys: nextLiveHoldKeys,
     };
     setStable(next);
@@ -360,16 +396,22 @@ function useAttentionEntries(): {
 export function useAttentionStack() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors this window's answer drafts to the app's other windows for as long as it is mounted
   useEffect(() => startAnswerDraftBridge(getAnswerDraftStore()), []);
-  const { liveHoldKeys, ...attention } = useAttentionEntries();
+  const draftsByKey = useAnswerDrafts();
+  const { liveInboxes, liveHoldKeys, ...attention } = useAttentionEntries(draftsByKey);
   const dismissedKeys = useDismissedNotificationKeys();
   const activeThread = useThreadRouteRef();
-  const draftsByKey = useAnswerDrafts();
 
   // Holds this window answered stay hidden only until the server stops listing them.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forgets local answers and reloaded copies of holds the server no longer lists
   useEffect(() => {
-    getGuardHoldOverlay().retain(liveHoldKeys);
-  }, [liveHoldKeys]);
+    const overlay = getGuardHoldOverlay();
+    const { settled, replacements } = overlay.snapshot();
+    const retained = new Set(liveHoldKeys);
+    for (const key of [...settled, ...replacements.keys()]) {
+      if (!liveInboxes.has(environmentOfKey(key))) retained.add(key);
+    }
+    overlay.retain(retained);
+  }, [liveHoldKeys, liveInboxes]);
 
   return { ...attention, dismissedKeys, activeThread, draftsByKey };
 }
@@ -418,7 +460,11 @@ export function useAttentionSurface(
     drafts.prune(
       new Set([
         ...allEntries.map(draftKeyOf),
-        ...drafts.keys().filter((key) => !loadedEnvironmentIds.has(environmentOfKey(key))),
+        ...drafts
+          .keys()
+          .filter(
+            (key) => isGuardDraftKey(key) || !loadedEnvironmentIds.has(environmentOfKey(key)),
+          ),
       ]),
     );
   }, [allEntries, drafts, loadedEnvironmentIds, surface]);
@@ -443,7 +489,10 @@ export function useAttentionSurface(
     entries: visible,
     tombstones,
     dismissTombstone: tracker.dismiss,
-    hide: (entry: AttentionEntry) => getDismissedNotificationsStore().dismiss(entry.key),
+    hide: (entry: AttentionEntry) => {
+      getDismissedNotificationsStore().dismiss(entry.key);
+      if (surface === "popout" && entry.kind === "destructive") drafts.dockBack(draftKeyOf(entry));
+    },
     popOut: (entry: AttentionEntry) =>
       drafts.claimLease(draftKeyOf(entry), "popout", { force: true }),
     dockBack: (entry: AttentionEntry) => drafts.dockBack(draftKeyOf(entry)),

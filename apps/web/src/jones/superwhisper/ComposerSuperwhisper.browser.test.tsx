@@ -56,7 +56,6 @@ import { recordDeliveryStep } from "./captureRecords";
 import { ComposerSuperwhisperButton } from "./ComposerSuperwhisperButton";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
 import { prepareSuperwhisperTurn } from "./prepareSuperwhisperTurn";
-import { startQuestionCaptureFollower } from "./questionCaptureRelay";
 import { useQuestionCaptures } from "./questionCaptures";
 import { rehydrateQuestionMarksForTests, useQuestionMarks } from "./questionMarks";
 import { useSuperwhisperStore } from "./superwhisperStore";
@@ -99,13 +98,6 @@ vi.mock(import("../../state/threads"), async (original) => {
     },
   } as never;
 });
-// The pop-out is another window with its own copy of the captures. Applying what it receives to
-// this page's copy would publish it again, and two states in flight would then circle forever.
-const popoutCaptures = vi.hoisted(() => vi.fn());
-vi.mock(import("./questionCaptures"), async (original) => ({
-  ...(await original()),
-  applyQuestionCaptures: popoutCaptures,
-}));
 vi.mock(import("../../components/ChatMarkdown"), async (original) => ({
   ...(await original()),
   default: (({ text }: { text: string }) => <p>{text}</p>) as never,
@@ -1567,12 +1559,9 @@ describe("question cards", () => {
     expect(captureStatus()).toContain("Still to answer: 2.");
   });
 
-  it("relays the pop-out window's presses, and lets it send what it completed", async () => {
+  it("arms and sends once through the shared recorder while the request is popped out", async () => {
     using fixture = setupQuestions([text("color")]);
     await using _screen = await render(questionApp(fixture));
-    const finish = vi.fn(async () => {});
-    popoutCaptures.mockClear();
-    const stop = startQuestionCaptureFollower(finish);
     const key = answerDraftKey(localId, fixture.ref.threadId, fixture.requestId);
     try {
       getAnswerDraftStore().claimLease(key, "popout", { force: true });
@@ -1582,30 +1571,20 @@ describe("question cards", () => {
         { questionId: "color", pressedAt: START },
       ]);
       await vi.waitFor(() =>
-        expect(popoutCaptures).toHaveBeenLastCalledWith({
-          supported: true,
-          captures: {
-            [getSuperwhisperTargetKey(fixture.target)]: {
-              phase: "armed",
-              marks: [{ questionId: "color", pressedAt: START }],
-            },
-          },
+        expect(
+          useQuestionCaptures.getState().captures[getSuperwhisperTargetKey(fixture.target)],
+        ).toEqual({
+          phase: "armed",
+          marks: [{ questionId: "color", pressedAt: START }],
         }),
       );
       await fixture.deliver([["Blue.", 1]]);
-      await vi.waitFor(() => {
-        const { supported, captures } = useQuestionCaptures.getState();
-        expect(popoutCaptures).toHaveBeenLastCalledWith({ supported, captures });
-      });
-      await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(1));
-      expect(finish).toHaveBeenCalledWith(
-        expect.objectContaining({ answers: { color: "Blue." }, shared: false }),
-        true,
+      expect(respond).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          input: expect.objectContaining({ answers: { color: "Blue." } }),
+        }),
       );
-      // The pop-out holds the attachments, so this window leaves the sending to it.
-      expect(respond).not.toHaveBeenCalled();
     } finally {
-      stop();
       getAnswerDraftStore().remove(key);
     }
   });

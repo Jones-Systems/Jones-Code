@@ -253,6 +253,12 @@ const make = Effect.gen(function* () {
         modelSelection: settings.textGenerationModelSelection,
         projectId: projection.thread.projectId,
       });
+      if (result.declined) {
+        return {
+          status: "failed" as const,
+          message: "The model declined to write a title for this thread.",
+        };
+      }
       const generatedTitle = result.title.trim();
       // Annotated so the verdict keeps its exact union inside the returned outcome.
       const assessment: ThreadTitleVerdict | undefined = automatic

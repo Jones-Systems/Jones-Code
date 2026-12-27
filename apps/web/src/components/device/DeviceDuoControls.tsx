@@ -32,9 +32,9 @@ export function DeviceDuoControls(props: {
   const m = useMessages();
   const { fold, stand, phoneVertical: reportedVertical, settled } = duoFoldState(screen);
   const [settledVertical, setSettledVertical] = useState(reportedVertical);
-  if (settled && settledVertical !== reportedVertical) setSettledVertical(reportedVertical);
-  const [standVertical, setStandVertical] = useState(settledVertical);
-  const phoneVertical = stand ? standVertical : settledVertical;
+  if (!stand && settled && settledVertical !== reportedVertical)
+    setSettledVertical(reportedVertical);
+  const phoneVertical = stand || !settled ? settledVertical : reportedVertical;
   // Only one command can wait; defer fold controls until stand rotation and queued commands settle in the
   // correct display frame.
   const foldWaits = props.state.pending && (stand || props.state.requested?.control === "pose");
@@ -86,7 +86,7 @@ export function DeviceDuoControls(props: {
               if (stand)
                 props.onCommand({
                   control: "orientation",
-                  value: duoHoldOrientation(standVertical, screen.screenId),
+                  value: duoHoldOrientation(settledVertical, screen.screenId),
                 });
               props.onCommand({ control: "angle", value });
             },
@@ -101,10 +101,7 @@ export function DeviceDuoControls(props: {
             id,
             m(label),
             screen.hingePose === id,
-            () => {
-              if (!stand) setStandVertical(settledVertical);
-              props.onCommand({ control: "pose", value: id });
-            },
+            () => props.onCommand({ control: "pose", value: id }),
             <DeviceDuoGlyph pose={id} />,
           ),
         )}

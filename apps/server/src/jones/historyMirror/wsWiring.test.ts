@@ -560,6 +560,10 @@ describe("t3 jones history-mirror", () => {
       assert.isNotNull(body.lastAttemptAt);
       const text = yield* t.run(["sync-now", "--source", SOURCE]);
       assert.include(text.stdout, "Mirror synced:");
+      // The synthetic peer never answers, and the figures say so.
+      const status = yield* t.run(["status"]);
+      assert.include(status.stdout, "last sync:");
+      assert.include(status.stdout, "0 threads (0 unchanged, 0 refetched)");
     }).pipe(Effect.scoped),
   );
 

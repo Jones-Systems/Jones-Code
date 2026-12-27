@@ -20,7 +20,7 @@ export const readPreparedCheckout = Effect.fn("WorkspacePreparation.readPrepared
     WITH preparations AS (
       SELECT e.sequence, CASE WHEN a.command_type='message.dispatch' AND substr(e.command_id,-16)=':initial-message'
         THEN substr(e.command_id,1,length(e.command_id)-16) ELSE e.command_id END AS owner
-      FROM orchestration_events AS e INDEXED BY idx_orch_events_stream_sequence
+      FROM orchestration_events AS e INDEXED BY idx_orchestration_events_agent_stream_sequence
       JOIN orchestration_command_receipts a ON a.command_id=e.command_id
       WHERE e.aggregate_kind='thread' AND e.stream_id=${threadId} AND e.application_event_version=2
         AND a.aggregate_kind='thread' AND a.status='accepted'

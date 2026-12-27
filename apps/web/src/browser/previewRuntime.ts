@@ -27,10 +27,25 @@ const desktopLoadsLoopbackAtom = Atom.family((environmentId: EnvironmentId) =>
   }).pipe(Atom.withLabel(`preview:desktop-loads-loopback:${environmentId}`)),
 );
 
-export function previewRuntimeFor(environmentId: EnvironmentId): PreviewRuntime | undefined {
+function explicitLoopback(url: string | undefined): boolean {
+  if (!url) return false;
+  const target = URL.parse(url);
+  if (!target || (target.protocol !== "http:" && target.protocol !== "https:")) return false;
+  const host = target.hostname;
+  return (
+    host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "[::1]"
+  );
+}
+
+export function previewRuntimeFor(
+  environmentId: EnvironmentId,
+  options?: { url?: string | undefined; managedProfile?: boolean },
+): PreviewRuntime | undefined {
   if (!readEnvironmentSupportsServerBrowser(environmentId)) return undefined;
-  // Without its tunnel, another environment's tabs stream from it, as on the web.
+  // Only an explicit loopback target can opt into local capture over the desktop tunnel.
   if (
+    !options?.managedProfile &&
+    explicitLoopback(options?.url) &&
     isPreviewSupportedInRuntime() &&
     environmentId !== appAtomRegistry.get(primaryEnvironmentIdAtom) &&
     appAtomRegistry.get(desktopLoadsLoopbackAtom(environmentId))

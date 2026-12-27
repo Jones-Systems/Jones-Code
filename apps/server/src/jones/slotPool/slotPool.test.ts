@@ -1922,6 +1922,58 @@ describe("Server-Side Slot Pool", () => {
       }).pipe(Effect.provide(serviceLayer));
     });
 
+    it.effect.each(["recovers", "stays unreadable"] as const)(
+      "handles a leaf that ends during the eighth look when the saved task %s",
+      (reading) => {
+        const taskId = NodeId.make("task-found-last");
+        const finished = Deferred.makeUnsafe<void>();
+        let looks = 0;
+        let reads = 0;
+        const { launches, wakes, serviceLayer } = makeTestHarness({
+          onLaunch: () => ({ kind: "unknown", error: "Lost the launch reply." }),
+          onInspect: (_pool, slot) => {
+            if (++looks < 8) return unconfirmed(slot);
+            const running = confirmedLive({ ...slot, taskId });
+            return Deferred.await(finished).pipe(Effect.as(running));
+          },
+          onReadEnding: () =>
+            ++reads === 1 || reading === "stays unreadable" ? "unreadable" : ended("completed"),
+        });
+        return Effect.gen(function* () {
+          const poolId = "found-last" as SlotPoolId;
+          const { pools, status } = yield* openLost(poolId);
+          yield* pools.drainPool(makeCallerScope(), { poolId });
+          yield* TestClock.adjust("29 minutes");
+          expect(looks).toBe(8);
+          expect((yield* status).slots[0]).toMatchObject({ state: "UNKNOWN", taskId: null });
+          // The completion event arrives before the look attaches the task to the slot.
+          yield* pools.handleDomainEvent(
+            taskUpdated({
+              id: taskId,
+              origin: "app_owned",
+              status: "completed",
+              result: "Done.",
+            } as never),
+          );
+          yield* Deferred.succeed(finished, undefined);
+          yield* TestClock.adjust("1 hour");
+          if (reading === "recovers") {
+            expect(yield* status).toMatchObject({
+              state: "drained",
+              counts: { live: 0, completed: 1, quarantined: 0 },
+            });
+            expect(wakes.at(-1)?.kind).toBe("pool_drained");
+          } else {
+            expect((yield* status).slots[0]).toMatchObject({ state: "QUARANTINED", taskId });
+            expect(wakes.at(-1)?.kind).toBe("slot_quarantined");
+          }
+          expect(reads).toBeGreaterThan(1);
+          expect(looks).toBe(8);
+          expect(launches).toHaveLength(1);
+        }).pipe(Effect.provide(serviceLayer));
+      },
+    );
+
     it.effect.each(["a look", "a restart"] as const)(
       "is looked at again when %s finds it running but can't read whether it ended since",
       (finder) => {

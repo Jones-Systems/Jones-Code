@@ -713,9 +713,25 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  const quarantineUnlocked = Effect.fnUntraced(function* (ref: SlotRef) {
-    const found = yield* readSlot(ref);
-    if (found?.slot.state !== "UNKNOWN") return;
+  const finishWatchUnlocked = Effect.fnUntraced(function* (watch: SlotWatch) {
+    if (!isCurrentWatch(watch)) return;
+    let found = yield* readSlot(watch);
+    if (found === undefined || found.slot.state === "QUARANTINED") return;
+    if (found.slot.state !== "UNKNOWN") {
+      // The last look may have attached a running task but missed its ending. Retry the local
+      // read once before giving up the watch. An unreadable task still needs a way out.
+      if (!(yield* settleIfEndedUnlocked(watch))) {
+        yield* markUnknownUnlocked(
+          found.slot,
+          "Could not read the saved task after the final inspection.",
+          found.slot.lastEvidenceAt,
+        );
+      }
+      const { pool } = found.snapshot;
+      found = yield* readSlot(watch);
+      if (found === undefined && pool.state === "active") yield* scheduleRefill(pool.poolId);
+      if (found?.slot.state !== "UNKNOWN") return;
+    }
     const { snapshot, slot } = found;
     const now = yield* formatNowIso;
     yield* store.applySlotTransition({
@@ -777,13 +793,11 @@ const make = Effect.gen(function* () {
             poolLocks
               .withLock(
                 poolId,
-                Effect.suspend(() =>
-                  isCurrentWatch(watch) ? quarantineUnlocked(watch) : Effect.void,
-                ).pipe(Effect.andThen(Effect.sync(() => endWatch(watch)))),
+                finishWatchUnlocked(watch).pipe(Effect.andThen(Effect.sync(() => endWatch(watch)))),
               )
               .pipe(
                 Effect.tapCause((cause) =>
-                  Effect.logWarning("Slot pool could not quarantine a slot", {
+                  Effect.logWarning("Slot pool could not finish watching a slot", {
                     ...slotRef(watch),
                     cause,
                   }),

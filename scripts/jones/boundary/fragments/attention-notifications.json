@@ -10,6 +10,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/web/src/components/chat/ChatComposer.tsx",
+      "to": "apps/web/src/jones/attentionNotifications/InlineDestructiveGuardHoldPanel.tsx"
+    },
+    {
       "from": "apps/desktop/src/preload.ts",
       "to": "apps/desktop/src/jones/attentionPanel/bridge.ts"
     },
@@ -36,14 +40,6 @@
     {
       "from": "apps/web/src/routes/__root.tsx",
       "to": "apps/web/src/jones/attentionNotifications/AttentionNotificationCoordinator.tsx"
-    },
-    {
-      "from": "apps/web/src/routes/__root.tsx",
-      "to": "apps/web/src/jones/attentionNotifications/AttentionPanelWindow.tsx"
-    },
-    {
-      "from": "apps/web/src/routes/__root.tsx",
-      "to": "apps/web/src/jones/attentionNotifications/attentionPanelBridge.ts"
     }
   ]
 }

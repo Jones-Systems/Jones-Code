@@ -89,7 +89,7 @@ import {
   seedParent,
   delegateToBox,
   taskResult,
-  captureThreadReads,
+  captureOlderBoxReads,
 } from "./RemoteDelegationHarness.testkit.ts";
 
 it.effect("a task delegated to the box wakes the laptop's parent when it ends there", () =>
@@ -250,8 +250,8 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
       // Reviewed raw-SQL hashes are independent of the builder. The shell hash follows upstream's
-      // Shell query, re-pinned at ba148309.
-      const shellDigest = "437b266e6cdacab6a058377bea0f45ef74d32322902e46cb4c9455d1035cba05";
+      // Shell query, re-pinned at d36eb1d8.
+      const shellDigest = "1a0851343b99ee4cebd18d2bc212f39869b8e1c14bf7fe04650a5b36354e7039";
       const payloadDigest = "d4a13a6526b48adeb6863f36f7d3cb010b032dd94f39902d9b063bc60a03ded8";
       const shellParameters = [
         "/compact",
@@ -1332,7 +1332,7 @@ it.effect.each([
   "interrupted",
 ] as const)("reads a successful task with an aligned tail probe (%s)", (scenario) =>
   Effect.gen(function* () {
-    const { reads, fetch } = captureThreadReads(yield* FetchHttpClient.Fetch);
+    const { reads, fetch } = captureOlderBoxReads(yield* FetchHttpClient.Fetch);
     return yield* Effect.scoped(
       Effect.gen(function* () {
         const thread = yield* makeBoxThread;
@@ -2486,8 +2486,9 @@ it.effect.each(["original", "latest", "ambiguous", "replacement"] as const)(
           ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
         >([]);
         const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-        let initialHold = true;
-        const parkedAgain = yield* Deferred.make<void>();
+        const recoveryLookupStarted = yield* Deferred.make<void>();
+        const releaseRecoveryLookup = yield* Deferred.make<void>();
+        const recoveryOutcome = yield* Deferred.make<"parked" | "bound">();
         const a = yield* makeLaptop(
           database,
           offers,
@@ -2498,13 +2499,17 @@ it.effect.each(["original", "latest", "ambiguous", "replacement"] as const)(
           undefined,
           undefined,
           {
-            onReconciliationHold: Effect.suspend(() => {
-              if (initialHold) {
-                initialHold = false;
-                return Effect.void;
+            beforeLaunchLookup: Deferred.succeed(recoveryLookupStarted, undefined).pipe(
+              Effect.flatMap((first) =>
+                first ? Deferred.await(releaseRecoveryLookup) : Effect.void,
+              ),
+            ),
+            onReconciliationHold: Effect.gen(function* () {
+              if (yield* Deferred.isDone(recoveryLookupStarted)) {
+                yield* Deferred.succeed(recoveryOutcome, "parked");
               }
-              return Deferred.succeed(parkedAgain, undefined);
             }),
+            beforeFollow: Deferred.succeed(recoveryOutcome, "bound").pipe(Effect.asVoid),
           },
         );
         yield* linkTo(a.links, b, "full-access");
@@ -2514,6 +2519,9 @@ it.effect.each(["original", "latest", "ambiguous", "replacement"] as const)(
         yield* Ref.set(thread.reply, "Done before it was followed.");
 
         const delegated = yield* delegateToBox(a);
+        // Recovery owns the first receiver lookup. Hold it while the test sets up evidence
+        // and checks that the caller's lookup leaves the pending intent unchanged.
+        yield* Deferred.await(recoveryLookupStarted);
         const originalTask = (yield* a.orchestrator.getThreadProjection(
           parentThreadId,
         )).subagents.find((task) => task.id === delegated.taskId);
@@ -2591,8 +2599,12 @@ it.effect.each(["original", "latest", "ambiguous", "replacement"] as const)(
           yield* Ref.set(thread.status, "completed");
           yield* Deferred.succeed(thread.finished, undefined);
         }
+        yield* Deferred.succeed(releaseRecoveryLookup, undefined);
         const replayed = yield* delegateToBox(a);
         expect(replayed.taskId).toBe(delegated.taskId);
+        expect(yield* Deferred.await(recoveryOutcome)).toBe(
+          evidence === "original" ? "bound" : "parked",
+        );
         if (evidence === "original") {
           expect(yield* taskResult(a, delegated.taskId)).toMatchObject({
             status: "completed",
@@ -2619,7 +2631,6 @@ it.effect.each(["original", "latest", "ambiguous", "replacement"] as const)(
           expect(yield* Ref.get(thread.launchCalls)).toEqual(originalCalls);
           return;
         }
-        yield* Deferred.await(parkedAgain);
         const noticeCommand = CommandId.make(`${originalIntent.commandId}:reconciliation-notice`);
         const notice = yield* a.orchestrator
           .streamStoredEventsFrom({ threadId: parentThreadId, afterSequence: 0 })

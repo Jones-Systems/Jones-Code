@@ -50,6 +50,10 @@
       "to": "packages/client-runtime/src/jones/providerUpdates/index.ts"
     },
     {
+      "from": "apps/web/src/components/ProviderUpdateLaunchNotification.logic.test.ts",
+      "to": "apps/web/src/jones/updates/providerRunOutcomes.ts"
+    },
+    {
       "from": "apps/server/src/provider/providerMaintenanceRunner.ts",
       "to": "apps/server/src/jones/provider/providerUpdateVerification.ts"
     },

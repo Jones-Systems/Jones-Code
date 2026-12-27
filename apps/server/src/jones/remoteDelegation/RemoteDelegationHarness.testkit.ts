@@ -144,6 +144,7 @@ export interface BoxThread {
   readonly pageSize: Ref.Ref<number>;
   readonly holdRefill: Ref.Ref<boolean>;
   readonly beforeTail: Ref.Ref<Effect.Effect<void>>;
+  readonly beforeNextPage: Ref.Ref<Effect.Effect<void>>;
   readonly launched: Ref.Ref<ThreadId | null>;
   readonly launchCalls: Ref.Ref<ReadonlyArray<ThreadLaunch.ThreadLaunchInput>>;
   /** The link session that launched it, as the box stamps it. */
@@ -223,6 +224,7 @@ export const makeBoxThread = Effect.gen(function* () {
     pageSize: yield* Ref.make(1),
     holdRefill: yield* Ref.make(false),
     beforeTail: yield* Ref.make<Effect.Effect<void>>(Effect.void),
+    beforeNextPage: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     launched: yield* Ref.make<ThreadId | null>(null),
     launchCalls: yield* Ref.make<ReadonlyArray<ThreadLaunch.ThreadLaunchInput>>([]),
     linkOrigin: yield* Ref.make<{ readonly sessionId: string; readonly label: string } | null>(
@@ -689,6 +691,12 @@ export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
             yield* Ref.getAndSet(thread.beforeTail, Effect.void).pipe(Effect.flatten);
           }
           if (
+            options.beforePosition !== undefined &&
+            options.beforePosition < Number.MAX_SAFE_INTEGER
+          ) {
+            yield* Ref.getAndSet(thread.beforeNextPage, Effect.void).pipe(Effect.flatten);
+          }
+          if (
             (yield* Ref.get(thread.holdRead)) ||
             (options.itemId !== undefined && (yield* Ref.get(thread.holdRefill)))
           ) {
@@ -1073,6 +1081,7 @@ export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
       Layer.provide(
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([boxClaude]),
+          refreshWorkspaceSnapshot: () => Effect.succeed([boxClaude]),
         }),
       ),
       Layer.provide(
@@ -1091,6 +1100,7 @@ export const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
               projects: projects.slice(cursor, cursor + limit),
               nextCursor: cursor + limit < projects.length ? cursor + limit : null,
             }),
+          workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
         }),
       ),
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
@@ -1193,6 +1203,7 @@ export const makeLaptop = (
     readonly afterScopedStop?: Effect.Effect<void>;
     /** Runs as each follow attempt here starts, on its follower's fiber. */
     readonly beforeFollow?: Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
+    readonly beforeLaunchLookup?: Effect.Effect<void>;
     readonly onReconciliationHold?: Effect.Effect<void>;
   },
 ) =>
@@ -1242,7 +1253,8 @@ export const makeLaptop = (
       observeForwardedCall === undefined &&
       observeStopCall === undefined &&
       recoveryHooks?.read === undefined &&
-      recoveryHooks?.afterScopedStop === undefined
+      recoveryHooks?.afterScopedStop === undefined &&
+      recoveryHooks?.beforeLaunchLookup === undefined
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
@@ -1251,6 +1263,11 @@ export const makeLaptop = (
               const call: typeof forwarding.call = (scope, tool, environmentId, input, options) => {
                 observeForwardedCall?.(tool.name);
                 const forwarded = forwarding.call(scope, tool, environmentId, input, options);
+                if (
+                  tool.name === "t3_delegated_launch_lookup" &&
+                  recoveryHooks?.beforeLaunchLookup !== undefined
+                )
+                  return recoveryHooks.beforeLaunchLookup.pipe(Effect.andThen(forwarded));
                 if (tool.name !== "t3_delegated_task_stop") return forwarded;
                 observeStopCall?.(input as ScopedStopInput);
                 return forwarded.pipe(
@@ -1611,14 +1628,18 @@ export const taskResult = (
 
 export const captureThreadReads = (
   nativeFetch: typeof globalThis.fetch,
-  /** A read this answers true for fails as an unavailable box would answer it. */
-  dropRead?: (input: OrchestratorMcpThreadReadInput) => boolean,
+  /**
+   * Returning true fails the read as an unavailable box (503).
+   * Returning a string refuses the read with JSON-RPC -32602 carrying that message.
+   */
+  dropRead?: (input: OrchestratorMcpThreadReadInput) => boolean | string | undefined,
 ) => {
   const reads: Array<OrchestratorMcpThreadReadInput> = [];
   const fetch: typeof globalThis.fetch = (input, init) => {
     const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
     if (body?.startsWith("{")) {
       const rpc: {
+        id?: unknown;
         method?: string;
         params?: { name?: string; arguments?: OrchestratorMcpThreadReadInput };
       } = JSON.parse(body);
@@ -1628,12 +1649,53 @@ export const captureThreadReads = (
         rpc.params.arguments !== undefined
       ) {
         reads.push(rpc.params.arguments);
-        if (dropRead?.(rpc.params.arguments)) {
+        const outcome = dropRead?.(rpc.params.arguments);
+        if (outcome === true) {
           return Promise.resolve(new Response(null, { status: 503 }));
+        }
+        if (typeof outcome === "string") {
+          return Promise.resolve(
+            Response.json({
+              jsonrpc: "2.0",
+              id: rpc.id,
+              error: { code: -32602, message: outcome },
+            }),
+          );
         }
       }
     }
     return nativeFetch(input, init);
+  };
+  return { reads, fetch };
+};
+
+/** As `captureThreadReads`, for a box from before `beforePosition`, which refuses such a read. */
+export const captureOlderBoxReads = (nativeFetch: typeof globalThis.fetch) => {
+  const { reads, fetch: served } = captureThreadReads(nativeFetch);
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
+    if (body?.startsWith("{")) {
+      const rpc: {
+        id?: unknown;
+        params?: { name?: string; arguments?: OrchestratorMcpThreadReadInput };
+      } = JSON.parse(body);
+      if (
+        rpc.params?.name === "t3_thread_read" &&
+        rpc.params.arguments?.beforePosition !== undefined
+      ) {
+        return Promise.resolve(
+          Response.json({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            error: {
+              code: -32602,
+              message: `Invalid parameters for tool 't3_thread_read': Unknown argument "beforePosition". Accepted arguments: afterPosition, limit, view.`,
+            },
+          }),
+        );
+      }
+    }
+    return served(input, init);
   };
   return { reads, fetch };
 };

@@ -55,6 +55,7 @@ import * as PeerLinkRequests from "../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as Remote from "../../peer/RemoteDelegation.ts";
 import * as HandoffTestkit from "./handoffUnused.testkit.ts";
+import * as GuardStore from "../destructiveGuardHold/store.ts";
 import * as Projects from "../../project/ProjectService.ts";
 import * as Providers from "../../provider/ProviderRegistry.ts";
 import * as Scheduled from "../../scheduledTasks/ScheduledTaskService.ts";
@@ -1164,11 +1165,41 @@ it.effect(
 
           yield* Effect.gen(function* () {
             const chosen = yield* createPeer("chosen");
+            yield* GuardStore.insertHold({
+              threadId: chosen,
+              holdId: "guard-peer",
+              clientRequestId: undefined,
+              requestDigest: undefined,
+              createdAt: "1970-01-01T00:00:00.000Z",
+              expiresAt: "2999-01-01T00:00:00.000Z",
+              payload: {
+                environmentId: scope.environmentId,
+                origin: { channel: "interactive_ui", originLabel: "Test", isVoice: false },
+                items: [
+                  {
+                    itemId: "workspace",
+                    effectDigest: "a".repeat(64),
+                    title: "Remove workspace",
+                    shortExplanation: "No backup",
+                    reversibility: "irreversible",
+                  },
+                ],
+              },
+            });
+            for (const flag of [{}, { ownerSelected: false }]) {
+              const blocked = yield* organize({ threadId: chosen, action: "settle", ...flag });
+              assert.equal(blocked.code, "orchestration_error");
+              assert.isNull((yield* threads.getThreadProjection(chosen)).thread.settledAt);
+            }
             assert.isNumber(
               (yield* organize({ threadId: chosen, action: "settle", ownerSelected: true }))
                 .sequence,
             );
             assert.equal(yield* originOf(chosen), "client");
+            assert.deepEqual(
+              yield* GuardStore.pendingIds(chosen, DateTime.formatIso(yield* DateTime.now)),
+              ["guard-peer"],
+            );
 
             for (const [name, flag] of [
               ["ordinary", {}],

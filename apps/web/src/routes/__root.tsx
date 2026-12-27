@@ -2,8 +2,6 @@ import { PersonalWorkstreamsCoordinator } from "../jones/workstreams/personalEnv
 import { RemoteAdmissionNotifications } from "../jones/remoteAdmission/RemoteAdmissionNotifications";
 import { ReviewClientsCoordinator } from "../jones/remoteAdmission/ReviewClientsCoordinator";
 import { AttentionNotificationCoordinator } from "../jones/attentionNotifications/AttentionNotificationCoordinator";
-import { AttentionPanelWindow } from "../jones/attentionNotifications/AttentionPanelWindow";
-import { ATTENTION_PANEL_PATH } from "../jones/attentionNotifications/attentionPanelBridge";
 import { SettlementNotificationCoordinator } from "../jones/settlementNotifications/SettlementNotificationCoordinator";
 import { ProviderUpdateNotice } from "../jones/updates/ProviderUpdateNotice";
 import { RepoFreshnessNotice } from "../jones/repoFreshness/RepoFreshnessNotice";
@@ -31,7 +29,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { APP_DISPLAY_NAME, APP_VERSION } from "../branding";
 import { AppSidebarLayout } from "../components/AppSidebarLayout";
-import { CommandPalette } from "../components/CommandPalette";
+import { CommandPalette } from "../components/CommandPaletteHost";
 import { CustomSnoozeDialogHost, UseInAnotherAppDialogHost } from "../components/LazyRootDialogs";
 import { AddProjectToMachineDialogHost } from "../components/AddProjectToMachineDialog";
 import { ThreadHandoffDialogHost } from "../components/chat/ThreadHandoffDialog";
@@ -43,7 +41,7 @@ import { ConfirmDialogHost } from "../components/ConfirmDialogHost";
 import { WorktreeLayoutApprovalDialogHost } from "../components/WorktreeLayoutApprovalDialogHost";
 import { DevReplayHost } from "../components/DevReplayHost";
 import { FirstRunGate } from "../components/onboarding/FirstRunGate";
-import { ConnectOnboardingDialog } from "../components/cloud/ConnectOnboardingDialog";
+import { ConnectOnboardingDialogHost } from "../components/cloud/ConnectOnboardingDialogHost";
 import { RelayClientInstallDialog } from "../components/cloud/RelayClientInstallDialog";
 import { SshPasswordPromptDialog } from "../components/desktop/SshPasswordPromptDialog";
 import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
@@ -213,9 +211,6 @@ function RootRouteBranch() {
     return <Outlet />;
   }
 
-  // The desktop pop-out window shows only the notification stack, not the app shell.
-  if (pathname === ATTENTION_PANEL_PATH) return <AttentionPanelWindow />;
-
   // Settings can reopen /welcome mid-session, so it mounts everything the app does except the
   // first-run gate and the event router, whose first navigation would leave the page.
   const appHosts = (
@@ -226,7 +221,7 @@ function RootRouteBranch() {
       ) : null}
       {isElectron ? <RunningThreadKeepAlive /> : null}
       <RelayClientInstallDialog />
-      <ConnectOnboardingDialog />
+      <ConnectOnboardingDialogHost />
       <SshPasswordPromptDialog />
       <SnapShotCoordinator />
       <SuperwhisperCoordinator />

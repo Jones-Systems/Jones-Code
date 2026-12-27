@@ -1,4 +1,5 @@
 import type { JonesUpdateProgress } from "@t3tools/contracts/jones/jonesUpdates";
+import { mSource, msg } from "gt-i18n";
 
 export type InstallProgressStepStatus = "done" | "current" | "pending" | "failed" | "unconfirmed";
 
@@ -22,6 +23,8 @@ export interface InstallProgressView {
   readonly outcomeUnconfirmed: boolean;
   /** One-line row text without the timer; absent when the ledger text says more. */
   readonly text?: string;
+  /** The host's transfer sample supplies its own inactivity status. */
+  readonly liveDownload?: true;
   readonly stepIndex: number;
   readonly stepCount: number;
   readonly stepKey: string;
@@ -70,13 +73,14 @@ const ACTIVE_PHASES = new Set(["prep", "download", "install", "verify"]);
 function progressText(
   progress: JonesUpdateProgress,
   outcomeUnconfirmed: boolean,
+  downloadText: string | undefined,
 ): string | undefined {
   const of = `${progress.stepIndex} of ${progress.stepCount}`;
   switch (progress.phase) {
     case "prep":
       return `Preparing ${of}`;
     case "download":
-      return "Downloading";
+      return downloadText ?? mSource(msg("Downloading"));
     case "install":
       return progress.stepKey === "restart" ? "Restarting" : "Installing";
     case "verify":
@@ -105,18 +109,20 @@ function stepStatus(
 export function installProgressView(
   progress: JonesUpdateProgress,
   receivedAt: number | undefined,
+  downloadText?: string,
 ): InstallProgressView {
   const active = ACTIVE_PHASES.has(progress.phase);
   const outcomeUnconfirmed =
     progress.kind === "install" &&
     progress.phase === "failed" &&
     progress.error?.code === "outcome-unavailable";
-  const text = progressText(progress, outcomeUnconfirmed);
+  const text = progressText(progress, outcomeUnconfirmed, downloadText);
   return {
     kind: progress.kind,
     phase: progress.phase,
     ...(progress.operationId === undefined ? {} : { operationId: progress.operationId }),
     active,
+    ...(progress.phase === "download" && downloadText !== undefined ? { liveDownload: true } : {}),
     restarting: active && progress.stepKey === "restart",
     outcomeUnconfirmed,
     ...(text === undefined ? {} : { text }),

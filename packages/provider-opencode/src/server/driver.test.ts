@@ -75,11 +75,14 @@ const openCode2Runtime = {
 
 const noHttp = HttpClient.make(() => Effect.die("A local binary must not be probed over HTTP"));
 
+// Version advisories can start a real npm cache writer in the shared version-service scope.
+const testSettings = { ...DEFAULT_SERVER_SETTINGS, enableProviderUpdateChecks: false };
+
 const layer = Layer.mergeAll(
   IdAllocator.layer,
   McpProviderSessions.layer,
   ProviderLatestVersions.layer,
-  TestProviderHost.layer(),
+  TestProviderHost.layer({ settings: testSettings }),
   Layer.succeed(
     ProviderEventLoggers.ProviderEventLoggers,
     ProviderEventLoggers.NoOpProviderEventLoggers,
@@ -191,9 +194,7 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
   it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>
     Effect.gen(function* () {
       serverStarts.length = 0;
-      const instance = yield* create({}, noHttp).pipe(
-        Effect.provide(TestProviderHost.layer({ runBackgroundWork: false })),
-      );
+      const instance = yield* create({}, noHttp);
       yield* Effect.yieldNow;
       yield* instance.snapshot.refresh;
       serverStarts.length = 0;
@@ -205,7 +206,10 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         }),
       );
       assert.deepStrictEqual(serverStarts, ["start"]);
-    }),
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(TestProviderHost.layer({ runBackgroundWork: false, settings: testSettings })),
+    ),
   );
 
   it.effect.each([
@@ -231,11 +235,6 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           usageAccess: Effect.succeed(false),
           config: OpenCodeDriver.defaultConfig(),
         }).pipe(
-          Effect.provide(
-            TestProviderHost.layer({
-              settings: { ...DEFAULT_SERVER_SETTINGS, backgroundCompactionEnabled: enabled },
-            }),
-          ),
           Effect.provideService(HttpClient.HttpClient, noHttp),
           Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
             ...openCode2Runtime,
@@ -250,7 +249,14 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         const content = yield* Deferred.await(started);
         if (expected) assert.deepStrictEqual(JSON.parse(content ?? "null"), expected);
         else assert.strictEqual(content, config);
-      }).pipe(Effect.scoped),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          TestProviderHost.layer({
+            settings: { ...testSettings, backgroundCompactionEnabled: enabled },
+          }),
+        ),
+      ),
   );
 
   it.effect.each(["1.18.32", "opencode v2.2.4", "opencode v2.2.5"])(
@@ -578,7 +584,6 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           enabled: true,
           config: OpenCodeDriver.defaultConfig(),
         }).pipe(
-          Effect.provide(TestProviderHost.layer()),
           Effect.provideService(HttpClient.HttpClient, server),
           Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
         );
@@ -695,7 +700,6 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           enabled: true,
           config: OpenCodeDriver.defaultConfig(),
         }).pipe(
-          Effect.provide(TestProviderHost.layer()),
           Effect.provideService(HttpClient.HttpClient, server),
           Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, slowColdRuntime),
         );
@@ -940,12 +944,13 @@ const npmGlobalInstall = (prefix: string, packagePath: ReadonlyArray<string>, bi
   const link = NodePath.join(prefix, "bin", "opencode");
   NodeFS.mkdirSync(NodePath.dirname(link), { recursive: true });
   NodeFS.symlinkSync(target, link);
+  NodeFS.writeFileSync(NodePath.join(prefix, "bin", "npm"), "#!/bin/sh\n", { mode: 0o755 });
   return link;
 };
 const resolveUpdate = (generation: "v1" | "v2", binaryPath: string) =>
   ProviderMaintenance.resolveProviderMaintenanceCapabilitiesEffect(openCodeUpdateFor(generation), {
     binaryPath,
-    env: { PATH: "" },
+    env: { PATH: NodePath.dirname(binaryPath) },
   }).pipe(
     Effect.provideService(
       ChildProcessSpawner.ChildProcessSpawner,
@@ -1027,7 +1032,7 @@ const layerUpdate = Layer.mergeAll(
   IdAllocator.layer,
   McpProviderSessions.layer,
   ProviderLatestVersions.layer,
-  TestProviderHost.layer(),
+  TestProviderHost.layer({ settings: testSettings }),
   Layer.succeed(
     ProviderEventLoggers.ProviderEventLoggers,
     ProviderEventLoggers.NoOpProviderEventLoggers,

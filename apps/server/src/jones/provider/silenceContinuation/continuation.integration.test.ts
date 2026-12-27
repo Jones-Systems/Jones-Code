@@ -3,7 +3,7 @@ import * as StartRefusalProbe from "../../startRefusal/Probe.ts";
 import { RunId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import { OrchestrationEffectRequestV2 } from "../../../orchestration-v2/EffectOutboxEnqueue.ts";
-import { silenceBudgetAvailable, silenceEffect } from "./policy.ts";
+import { failedTurnContinuationDelayMs, silenceEffect } from "./policy.ts";
 import * as Effect from "effect/Effect";
 import type { ProviderEventBuilder } from "../../../../testkit/story/ProviderEvents.ts";
 import { assert, it } from "@effect/vitest";
@@ -130,25 +130,25 @@ it.effect(
           status: "cancelled" as const,
         };
         const child = { ...source, restartContinuationOfRunId: parent.id };
-        assert.isTrue(silenceBudgetAvailable(child, [parent, child], turnItems));
-        assert.isFalse(silenceBudgetAvailable(child, [child], turnItems));
-        assert.isFalse(
-          silenceBudgetAvailable(
+        assert.equal(failedTurnContinuationDelayMs(child, [parent, child], turnItems), 0);
+        assert.isUndefined(failedTurnContinuationDelayMs(child, [child], turnItems));
+        assert.isUndefined(
+          failedTurnContinuationDelayMs(
             child,
             [{ ...parent, restartContinuationOfRunId: child.id }, child],
             turnItems,
           ),
         );
-        assert.isFalse(
-          silenceBudgetAvailable(
+        assert.isUndefined(
+          failedTurnContinuationDelayMs(
             child,
             [parent, child, { ...source, id: RunId.make("later"), ordinal: source.ordinal + 1 }],
             turnItems,
           ),
         );
         const ancestor = { ...source, id: RunId.make("first"), ordinal: parent.ordinal - 1 };
-        assert.isFalse(
-          silenceBudgetAvailable(
+        assert.isUndefined(
+          failedTurnContinuationDelayMs(
             child,
             [ancestor, { ...parent, restartContinuationOfRunId: ancestor.id }, child],
             [...turnItems, { ...error, runId: ancestor.id }],
@@ -348,3 +348,113 @@ it.effect("a refusal that still applies at dispatch blocks continuation", () => 
     Story.projection(thread, () => assert.isTrue(checked)),
   );
 });
+
+const claude = {
+  providers: { claudeAgent: { driver: "claudeAgent" } },
+  continueThreadsAfterServerUpdate: false,
+} as const;
+const outageStory = Story.make({ name: "outage-continuation", ...claude });
+
+/** Claude's own result ended the turn. */
+function apiError(
+  code: string,
+  input: Partial<Parameters<typeof Provider.turnFailed>[1]> = {},
+  evidenceKind: "provider_result" | "local_failure" = "provider_result",
+): ProviderEventBuilder {
+  const failure = Provider.turnFailed(thread, { message: "API Error", code, ...input });
+  return {
+    ...failure,
+    build: (turn, ctx) =>
+      failure.build(turn, ctx).pipe(
+        Effect.map((result) => ({
+          ...result,
+          events: result.events.map((event) =>
+            event.type === "turn.terminal" ? { ...event, evidenceKind } : event,
+          ),
+        })),
+      ),
+  };
+}
+it.effect("continues after an outage three times with growing waits, then stays stopped", () =>
+  outageStory(
+    Story.runningTurn(thread, "long work"),
+    Story.emit(apiError("api_error_529")),
+    Story.advance("59 seconds"),
+    Story.runs(thread, ["failed"]),
+    Story.advance("1 second"),
+    Story.turnStarts(thread, /Before you repeat one that changes state/),
+    Story.emit(apiError("api_error_503")),
+    Story.advance("4 minutes"),
+    Story.runs(thread, ["failed", "failed"]),
+    Story.advance("1 minute"),
+    Story.turnStarts(thread, /Before you repeat/),
+    Story.emit(apiError("api_connection_lost")),
+    Story.advance("15 minutes"),
+    Story.turnStarts(thread, /Before you repeat/),
+    Story.emit(apiError("api_error_529")),
+    Story.advance("1 day"),
+    Story.runs(thread, ["failed", "failed", "failed", "failed"]),
+  ),
+);
+
+it.effect("a message during the wait starts at once and replaces the continuation", () =>
+  outageStory(
+    Story.runningTurn(thread, "long work"),
+    Story.emit(apiError("api_error_529")),
+    Story.runs(thread, ["failed"]),
+    Story.when(Thread.send(thread, "new task")),
+    Story.turnStarts(thread, "new task"),
+    Story.emit(Provider.turnCompleted(thread)),
+    Story.advance("1 hour"),
+    Story.runs(thread, ["failed", "completed"]),
+  ),
+);
+
+it.effect("Stop during the wait keeps the thread stopped", () =>
+  outageStory(
+    Story.runningTurn(thread, "long work"),
+    Story.emit(apiError("api_error_529")),
+    Story.runs(thread, ["failed"]),
+    Story.when(Thread.stop(thread)),
+    Story.advance("1 hour"),
+    Story.runs(thread, ["failed"]),
+  ),
+);
+
+it.effect("a server restart during the wait keeps the continuation", () =>
+  outageStory(
+    Story.runningTurn(thread, "long work"),
+    Story.emit(apiError("api_error_529")),
+    Story.runs(thread, ["failed"]),
+    Story.reconcile("startup"),
+    Story.advance("1 minute"),
+    Story.turnStarts(thread, /Before you repeat/),
+    Story.emit(Provider.turnCompleted(thread)),
+    Story.runs(thread, ["failed", "completed"]),
+  ),
+);
+
+it.effect.each([
+  ["a rejected request", apiError("api_error_400")],
+  ["a sign-in failure", apiError("api_error_401")],
+  ["an API error without proof of a lost connection", apiError("api_error")],
+  ["a usage limit", apiError("api_error_529", { class: "usage_limit" })],
+  ["a prompt that was never taken", apiError("api_error_529", { promptDropped: true })],
+  ["a failure Claude did not report", apiError("api_error_529", {}, "local_failure")],
+] as const)("stays stopped after %s", ([, failure]) =>
+  outageStory(
+    Story.runningTurn(thread, "long work"),
+    Story.emit(failure),
+    Story.advance("1 hour"),
+    Story.runs(thread, ["failed"]),
+  ),
+);
+
+it.effect("leaves an outage of another provider to that provider's own recovery", () =>
+  story(
+    Story.runningTurn(thread, "long work"),
+    Story.emit(apiError("api_error_529")),
+    Story.advance("1 hour"),
+    Story.runs(thread, ["failed"]),
+  ),
+);

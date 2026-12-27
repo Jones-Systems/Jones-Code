@@ -9,7 +9,7 @@ import type {
   JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesRecoveryPreflight } from "@t3tools/contracts/jones/jonesOperations";
-import type { JonesUpdateObservation } from "../updates/jonesUpdates.ts";
+import { jonesDownloadProgressText, type JonesUpdateObservation } from "../updates/jonesUpdates.ts";
 import { jonesTargetStatus } from "../updates/targetStatus.ts";
 import {
   deviceHasPriorInstallForLatestDownload,
@@ -80,15 +80,23 @@ const LEDGER_TEXT_WINS = new Set<InstallPlanDeviceState>([
   "fenced",
   "updated-elsewhere",
 ]);
+const RUNS_NEWER_BUILD_TEXT = "Already on a newer build than this plan";
 const ALREADY_RUNNING_TEXT = "Downloaded · already running this build";
 
 function rowProgress(
   observation: JonesUpdateObservation | undefined,
   latestOperationId: string | undefined,
   planless: boolean,
+  resolve: M | undefined,
 ): InstallProgressView | undefined {
   const progress = progressForOperation(observation?.state?.progress, latestOperationId, planless);
-  return progress === undefined ? undefined : installProgressView(progress, observation?.heardAt);
+  const downloadText =
+    observation?.freshness === "fresh"
+      ? jonesDownloadProgressText(observation.state, resolve)
+      : undefined;
+  return progress === undefined
+    ? undefined
+    : installProgressView(progress, observation?.heardAt, downloadText);
 }
 
 function settledInstallProgress(progress: InstallProgressView | undefined, committed: boolean) {
@@ -133,6 +141,29 @@ export function laptopInstallNeedsReopen(
     evidence.environmentId === plan?.laptop.environmentId &&
     operation?.step === "install" &&
     (status === undefined || status === "running" || status === "held")
+  );
+}
+
+/**
+ * The plan's download was refused because this host already runs a newer build. Only the host's
+ * own ancestry evidence counts; a refusal without it may be a real failure.
+ */
+function refusedForNewerBuild(
+  plan: JonesInstallPlan,
+  device: JonesInstallPlanDevice,
+  latest: JonesInstallPlanDevice["operations"][number] | undefined,
+  fleetStatus: FleetHostStatus | null | undefined,
+): boolean {
+  if (latest?.step !== "download") return false;
+  // The host compared both builds itself before it answered with this code.
+  if (latest.receipt?.code === "target-older-than-installed") return true;
+  return (
+    latest.receipt?.phase === "refused" &&
+    latest.receipt.code === "admission-route-changed" &&
+    fleetStatus?.environmentId === device.environmentId &&
+    fleetStatus.enrollment?.enrollmentId === device.enrollmentId &&
+    fleetStatus.follower?.state === "waiting-for-leader" &&
+    fleetStatus.follower.newerThanSource === plan.target.sourceSha
   );
 }
 
@@ -230,7 +261,12 @@ export function installPlanPresentation(
         receipt.updateId === operationId &&
         receipt.outcome?.status === "committed",
     );
-    const reportedProgress = rowProgress(observed?.observation, latest?.operationId, planless);
+    const reportedProgress = rowProgress(
+      observed?.observation,
+      latest?.operationId,
+      planless,
+      options.resolve,
+    );
     const pendingAttempt = latest !== undefined && operationOutstanding(latest);
     const installSettled = latest?.step === "install" && !pendingAttempt;
     const launcherRejected = receipt?.code === "launcher-rejected";
@@ -255,6 +291,8 @@ export function installPlanPresentation(
     const ledgerPhase = deviceLedgerState(plan, device, options.now);
     const phase = deviceStateWithRunningTarget(plan, device, runningTarget, options.now);
     const independentRunningTarget = phase === "updated-elsewhere" && phase !== ledgerPhase;
+    const runsNewerBuild =
+      phase === "not-updated" && refusedForNewerBuild(plan, device, latest, observed?.fleetStatus);
     const queueReason =
       !closed && nativeGate && (phase === "queued" || phase === "fenced")
         ? readOnly
@@ -362,6 +400,7 @@ export function installPlanPresentation(
       (receipt === undefined || pendingAttempt || observed?.observation.freshness === "fresh")
     )
       text = progress.text;
+    if (runsNewerBuild) text = RUNS_NEWER_BUILD_TEXT;
     if (launcherOutcomeUnconfirmed && phase !== "updated-elsewhere")
       text = progress?.text ?? "Install outcome unconfirmed";
     if (sourceHeadline && sourceText !== undefined) text = sourceText;
@@ -383,6 +422,8 @@ export function installPlanPresentation(
       targetBuildRunning,
       /** Fresh status shows this exact target source running, whatever this plan's ledger says. */
       runningTarget,
+      /** The host refused this plan's download because its own build is newer; it waits. */
+      runsNewerBuild,
       /** The latest attempt's raw receipt code, for technical details rather than the status line. */
       ...(receipt?.code === undefined ? {} : { code: receipt.code }),
       launcherOutcomeUnconfirmed,
@@ -397,6 +438,7 @@ export function installPlanPresentation(
       stages: deviceStageTimeline(device, hostState, observed?.observation.heardAt, {
         now: options.now,
         targetSource: plan.target.sourceSha,
+        runsNewerBuild,
         ...(options.resolve === undefined ? {} : { resolve: options.resolve }),
       }),
       ...(latest === undefined ? {} : { operationId: latest.operationId }),
@@ -425,6 +467,7 @@ export function installPlanPresentation(
                 observed.fleetStatus.releasableDirectiveId === appliedDirective.operationId))),
         download:
           mutable &&
+          !runsNewerBuild &&
           (["stopped", "not-updated", "fenced"].includes(phase) ||
             (retryInstall && !matchingRetryStage && hostState?.stagedHandle === undefined)) &&
           status?.actions.download === true,
@@ -514,6 +557,7 @@ export function installPlanPresentation(
     options.laptop?.freshness === "fresh" ? options.laptop : undefined,
     laptopOperation?.operationId,
     planless,
+    options.resolve,
   );
   const laptopCommitted = laptopPhase === "verified" || laptopPhase === "committedGatePending";
   const explicitLaptopOutcome =
@@ -545,6 +589,10 @@ export function installPlanPresentation(
             : laptopAlreadyRunning
               ? ALREADY_RUNNING_TEXT
               : (laptopCopy[laptopPhase] ?? "Not confirmed");
+  const laptopDownloadText =
+    laptopPhase === "downloading" && laptopState?.provenance?.sourceSha === plan.target.sourceSha
+      ? jonesDownloadProgressText(laptopState, options.resolve)
+      : undefined;
   const abandoningStage = plan.laptop.stageAbandonment;
   const laptopActions = {
     abandon:
@@ -605,9 +653,10 @@ export function installPlanPresentation(
       phase: laptopPhase,
       copyKey: `laptop.${laptopPhase}`,
       text:
-        laptopProgress?.text !== undefined && !explicitLaptopOutcome && laptopPhase !== "held"
+        laptopDownloadText ??
+        (laptopProgress?.text !== undefined && !explicitLaptopOutcome && laptopPhase !== "held"
           ? laptopProgress.text
-          : laptopText,
+          : laptopText),
       gateIssue,
       reopenToCheckInstall,
       hasRecoveryDuty: planHasLaptopRecoveryDuty(plan),
