@@ -30,7 +30,6 @@ export type ServerBrowserProfile = typeof ServerBrowserProfile.Type;
 
 export const ServerBrowserProfileSummary = Schema.Struct({
   ...ServerBrowserProfile.fields,
-  hasLocalProfileDir: Schema.Boolean,
   provisioningState: Schema.optionalKey(ServerBrowserProfileProvisioningState),
   detected1PasswordExtension: Schema.optionalKey(Schema.Boolean),
 });
@@ -42,10 +41,7 @@ export const PreviewListProfilesResult = Schema.Struct({
   profiles: Schema.Array(ServerBrowserProfileSummary),
 });
 export type PreviewListProfilesResult = typeof PreviewListProfilesResult.Type;
-export const PreviewCreateProfileInput = Schema.Struct({
-  name,
-  storeClass: ServerBrowserStoreClass,
-});
+export const PreviewCreateProfileInput = Schema.Struct({ name });
 export const PreviewRenameProfileInput = Schema.Struct({ profileId: id, name });
 export const PreviewProfileInput = Schema.Struct({ profileId: id });
 export const PreviewProfileResult = Schema.Struct({ profile: ServerBrowserProfileSummary });

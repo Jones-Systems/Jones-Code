@@ -1,4 +1,4 @@
-import { isManagedProfileId, openManagedProfile } from "~/jones/browserEngine/serverProfiles";
+import { isManagedChoice, openManagedProfile } from "~/jones/browserEngine/serverProfiles";
 import { PreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
@@ -47,7 +47,7 @@ export async function openPreviewSession<E>(
     return AsyncResult.failure(Cause.fail(defaults));
   }
   const profileId = input.profileId ?? defaults.profileId;
-  const managed = isManagedProfileId(profileId);
+  const managed = isManagedChoice(input.threadRef.environmentId, profileId, defaults.profiles);
   if (managed && input.profileId === undefined)
     return AsyncResult.failure(
       Cause.fail(

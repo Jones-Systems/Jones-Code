@@ -74,7 +74,7 @@ export function ServerProfilesSettings({
         void run(() =>
           id
             ? rename({ environmentId, input: { profileId: id, name: trimmed } })
-            : create({ environmentId, input: { name: trimmed, storeClass: "managed-chrome" } }),
+            : create({ environmentId, input: { name: trimmed } }),
         );
       }}
     >

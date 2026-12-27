@@ -1,6 +1,6 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { viewerMetadata } from "../jones/previewPrivacy/ViewerMetadata.ts";
-import { PreviewProfileError, isManagedProfileId } from "@t3tools/contracts/jones/browserProfiles";
+import { PreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
 import type { ServerBrowserOperationError } from "./ServerBrowserPage.ts";
 import type {
   PreviewCliOpenReceipt,
@@ -40,7 +40,7 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 interface ServerTabRuntime {
-  readonly profileName?: (profileId: string) => string | undefined;
+  readonly managedProfileName?: (profileId: string) => string | undefined;
   readonly privateEpoch?: (key: string) => symbol | undefined;
   readonly privateOwner?: (key: string) => string | null | undefined;
   readonly inheritPrivacy?: (snapshot: PreviewSessionSnapshot) => void;
@@ -206,7 +206,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     snapshot.storeClass === "managed-chrome" ? snapshot.profileId : undefined;
   const currentProfile = (snapshot: PreviewSessionSnapshot) => {
     const id = serverProfileId(snapshot);
-    const profileName = id ? runtime?.profileName?.(id) : undefined;
+    const profileName = id ? runtime?.managedProfileName?.(id) : undefined;
     return profileName && profileName !== snapshot.profileName
       ? { ...snapshot, profileName }
       : snapshot;
@@ -275,21 +275,22 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     });
 
   const openSession: PreviewManager["Service"]["open"] = Effect.fn("PreviewManager.open")(
-    function* (input, viewerSessionId) {
+    function* (input, viewerSessionId, source) {
       if (
         input.openerTabId &&
         viewerSessionId !== undefined &&
         runtime?.mayOperate?.(input.threadId, input.openerTabId, viewerSessionId) === false
       )
         return yield* new PreviewControlRequiredError({ tabId: input.openerTabId });
-      const profile = isManagedProfileId(input.profileId)
-        ? {
-            headless: true,
-            runtime: "server" as const,
-            storeClass: "managed-chrome" as const,
-            profileName: runtime?.profileName?.(input.profileId) ?? input.profileId,
-          }
-        : undefined;
+      const profile =
+        source === "managed" && input.profileId
+          ? {
+              headless: true,
+              runtime: "server" as const,
+              storeClass: "managed-chrome" as const,
+              profileName: runtime?.managedProfileName?.(input.profileId) ?? input.profileId,
+            }
+          : undefined;
       const targetRuntime = profile?.runtime ?? input.runtime;
       // Persisted client surfaces must not bind to a different tab after a server restart.
       const tabId = `${newPreviewTabId()}${targetRuntime === "server" ? `_${serverEpoch}` : ""}`;
@@ -357,13 +358,15 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   const open: PreviewManager["Service"]["open"] = (input, viewer, source) =>
     Effect.suspend(() => {
       const id = input.profileId;
-      if (!isManagedProfileId(id)) return openSession(input, viewer);
-      // Only the dedicated RPC can request this namespace. Server opens include popups.
-      if (viewer !== undefined && source !== "managed")
-        return Effect.fail(new PreviewControlRequiredError({ tabId: input.openerTabId ?? "" }));
-      if (!runtime?.withManagedProfile)
+      // Only an explicit managed RPC, agent choice or inherited popup can enter this store.
+      if (source !== "managed") {
+        if (id && runtime?.managedProfileName?.(id) !== undefined)
+          return Effect.fail(new PreviewControlRequiredError({ tabId: input.openerTabId ?? "" }));
+        return openSession(input, viewer);
+      }
+      if (!id || !runtime?.withManagedProfile)
         return Effect.fail(new PreviewProfileError({ message: "Managed Chrome is unavailable." }));
-      return runtime.withManagedProfile(id, openSession(input, viewer));
+      return runtime.withManagedProfile(id, openSession(input, viewer, source));
     });
 
   const reportStatus: PreviewManager["Service"]["reportStatus"] = Effect.fn(

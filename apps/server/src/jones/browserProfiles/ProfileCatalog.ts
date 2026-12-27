@@ -34,6 +34,7 @@ const missing = () => new PreviewProfileError({ message: "Choose an active brows
 
 interface ManagedHost {
   readonly available: () => Promise<boolean>;
+  readonly closeIdle: (id: string) => Promise<void>;
   readonly ownsStream?: (id: string) => boolean;
   readonly inUse?: (id: string) => Effect.Effect<boolean>;
   readonly setupOpen: (id: string) => boolean;
@@ -137,18 +138,17 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
     profile: ServerBrowserProfile,
   ): Effect.fn.Return<ServerBrowserProfileSummary, PreviewProfileError> {
     const {
-      hasLocalProfileDir,
+      ready,
       detected1PasswordExtension,
       setupOpen: persistedSetup,
     } = yield* presence(profile);
     return {
       ...profile,
-      hasLocalProfileDir,
       detected1PasswordExtension,
       provisioningState:
         persistedSetup || host.setupOpen(profile.id)
           ? "setup-open"
-          : hasLocalProfileDir
+          : ready
             ? "ready"
             : "uninitialized",
     };
@@ -209,16 +209,15 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
     }),
     createProfile: Effect.fn("ProfileCatalog.createProfile")(function* ({
       name,
-      storeClass,
     }: typeof PreviewCreateProfileInput.Type) {
-      if (storeClass !== "managed-chrome" || !(yield* Effect.promise(host.available)))
+      if (!(yield* Effect.promise(host.available)))
         return yield* new PreviewProfileError({
           message:
             "Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.",
         });
       const profile: ServerBrowserProfile = {
         name,
-        storeClass,
+        storeClass: "managed-chrome",
         id: "managed-" + (yield* random.uuidV4()),
         createdAt: yield* now,
       };
@@ -237,7 +236,19 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
     archiveProfile: ({ profileId }: ProfileInput) =>
       withLifecycle(
         profileId,
-        requireIdle(profileId).pipe(Effect.andThen(changeProfile(profileId))),
+        requireIdle(profileId).pipe(
+          Effect.andThen(
+            Effect.tryPromise({
+              try: () => host.closeIdle(profileId),
+              catch: () =>
+                new PreviewProfileError({
+                  message:
+                    "Could not close Managed Chrome. Close the profile’s tabs and try archiving again.",
+                }),
+            }),
+          ),
+          Effect.andThen(changeProfile(profileId)),
+        ),
       ).pipe(
         Effect.tap(() => Effect.sync(() => lifecycle.delete(profileId))),
         Effect.flatMap(result),

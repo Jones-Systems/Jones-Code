@@ -5,6 +5,7 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import {
   isManagedProfileId,
+  isPreviewProfileError,
   PreviewProfileError,
   type ServerBrowserProfile,
 } from "@t3tools/contracts/jones/browserProfiles";
@@ -19,11 +20,6 @@ const marker = Schema.Struct({
 });
 const decodeMarker = Schema.decodeSync(Schema.fromJsonString(marker));
 const extension = "aeblfdkhhhdcdjpifhhbdiojplfjncoa";
-
-export function profileLeaf(id: string) {
-  if (!id) throw new Error("A browser profile ID is required.");
-  return id === "." || id === ".." ? id.replaceAll(".", "%2E") : encodeURIComponent(id);
-}
 
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 const stat = (file: string) =>
@@ -100,9 +96,8 @@ export async function publishChromeDirectory(staging: string, folder: string) {
 
 // Only mark a directory we just created. Opening an old folder cannot confer deletion rights.
 async function prepareChromeFolder(root: string, id: string, createdAt: string) {
-  const leaf = profileLeaf(id);
-  const folder = NodePath.join(root, leaf);
-  if (await directory(root, [leaf])) return folder;
+  const folder = NodePath.join(root, id);
+  if (await directory(root, [id])) return folder;
   // A crash can leave an unused staging directory, never an unmarked profile
   // at the catalog path. A concurrent winner has a nonempty, marked directory.
   const staging = await NodeFSP.mkdtemp(NodePath.join(root, ".jones-new-"));
@@ -125,11 +120,10 @@ async function prepareChromeFolder(root: string, id: string, createdAt: string) 
       await NodeFSP.rmdir(staging);
     }
   }
-  if (!(await directory(root, [leaf]))) throw new Error("Missing Chrome profile.");
+  if (!(await directory(root, [id]))) throw new Error("Missing Chrome profile.");
   return folder;
 }
 
-const setupMarker = ".jones-setup-open";
 // Chromium stores a host-PID symlink. Read only the link itself, never its target.
 // Signal 0 checks existence without sending a signal. Only ESRCH proves a stale local lock.
 async function lockHeld(folder: string, name: string) {
@@ -147,29 +141,32 @@ async function lockHeld(folder: string, name: string) {
 }
 
 const managedParts = ["server-browser", "managed-chrome", "profiles"];
-export async function prepareManagedDirectory(stateDir: string, profile: ServerBrowserProfile) {
-  if (profile.storeClass !== "managed-chrome" || !isManagedProfileId(profile.id))
-    throw new Error("Invalid managed profile.");
-  const root = await directory(stateDir, managedParts, true);
-  if (!root) throw new Error("Cannot prepare the managed profile directory.");
-  await NodeFSP.chmod(root, 0o700);
-  let folder: string;
+export async function prepareManagedDirectory(
+  stateDir: string,
+  profile: ServerBrowserProfile,
+  onError?: (cause: unknown) => void,
+) {
   try {
-    folder = await prepareChromeFolder(root, profile.id, profile.createdAt);
+    if (profile.storeClass !== "managed-chrome" || !isManagedProfileId(profile.id))
+      throw new Error("Invalid managed profile.");
+    const root = await directory(stateDir, managedParts, true);
+    if (!root) throw new Error("Missing managed profile root.");
+    await NodeFSP.chmod(root, 0o700);
+    const folder = await prepareChromeFolder(root, profile.id, profile.createdAt);
     await checkMarker(folder, profile.id);
-  } catch {
+    if (chromeReserved(folder) || (await lockHeld(folder, "SingletonLock")))
+      throw new PreviewProfileError({
+        message: "Quit Chrome (⌘Q) in the setup window before opening this profile.",
+      });
+    await NodeFSP.chmod(folder, 0o700);
+    return folder;
+  } catch (cause) {
+    if (isPreviewProfileError(cause)) throw cause;
+    onError?.(cause);
     throw new PreviewProfileError({
       message: "The profile folder could not be verified. Create another profile.",
     });
   }
-  if (
-    chromeReserved(folder) ||
-    (await lockHeld(folder, "SingletonLock")) ||
-    (await lockHeld(folder, setupMarker))
-  )
-    throw new Error("Quit Chrome (⌘Q) in the setup window before opening this profile.");
-  await NodeFSP.chmod(folder, 0o700);
-  return folder;
 }
 
 export async function profilePresence(
@@ -179,21 +176,19 @@ export async function profilePresence(
 ) {
   let folder;
   try {
-    folder = await directory(stateDir, [...managedParts, profileLeaf(profile.id)]);
-    if (!folder) return { hasLocalProfileDir: !!folder, detected1PasswordExtension: false };
+    folder = await directory(stateDir, [...managedParts, profile.id]);
+    if (!folder) return { ready: false, detected1PasswordExtension: false };
     await checkMarker(folder, profile.id);
   } catch {
     // A bad entry is unavailable for display. Launch still verifies ownership strictly.
-    return { hasLocalProfileDir: false, detected1PasswordExtension: false };
+    return { ready: false, detected1PasswordExtension: false };
   }
   // Only directory existence. Never read extension files, preferences or any browser database.
   const detected = async (parts: string[]) =>
     !!(await directory(folder, [...parts, "Extensions", extension]).catch(() => undefined));
   return {
-    hasLocalProfileDir: true,
-    setupOpen:
-      (await lockHeld(folder, setupMarker)) ||
-      (!ownsStream && (chromeReserved(folder) || (await lockHeld(folder, "SingletonLock")))),
+    ready: true,
+    setupOpen: !ownsStream && (chromeReserved(folder) || (await lockHeld(folder, "SingletonLock"))),
     detected1PasswordExtension: (await detected(["Default"])) || (await detected([])),
   };
 }

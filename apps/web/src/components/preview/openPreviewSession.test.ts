@@ -106,6 +106,22 @@ describe("openPreviewSession", () => {
     expect(readThreadPreviewState(threadRef).sessions).toEqual({});
   });
 
+  it("opens a stored ordinary profile even when its ID looks like a managed UUID", async () => {
+    const profileId = "managed-00000000-0000-4000-a000-000000000001";
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      browserDefaultProfileId: profileId,
+      browserProfiles: [{ id: profileId, name: "Legacy", kind: "persistent" }],
+    });
+    const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
+    await openPreviewSession({ threadRef, openPreview });
+    await openPreviewSession({ threadRef, openPreview, profileId });
+    expect(openPreview).toHaveBeenCalledTimes(2);
+    expect(openPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ profileId }) }),
+    );
+  });
+
   it("never sends a saved Managed Chrome choice to a previous server's desktop or legacy open", async () => {
     const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
     const profileId = "managed-00000000-0000-4000-a000-000000000001";

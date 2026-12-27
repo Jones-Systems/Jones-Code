@@ -129,7 +129,7 @@ it("operates on the selected server and keeps managed profiles out of default an
   await screen.getByRole("button", { name: "Create profile" }).click();
   expect(server.command).toHaveBeenCalledWith(previewEnvironment.createProfile, {
     environmentId,
-    input: { name: "Home", storeClass: "managed-chrome" },
+    input: { name: "Home" },
   });
   expect(server.refresh).toHaveBeenCalledTimes(4);
   await expect.element(screen.getByText(/Installing 1Password is optional/)).toBeVisible();

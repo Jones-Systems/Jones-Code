@@ -86,17 +86,23 @@ let firstPaint: (() => void) | undefined;
 /** Whether the browser draws a resized page at its window's size, as full Chrome does. */
 let drawsWindow = false;
 const managedContexts = new WeakSet<BrowserContext>();
+const openingManaged = new Set<string>();
 let managedAvailable = true;
 let managedSetupOpen = false;
+const closeIdle = vi.fn(async (_profileId: string) => {});
 const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvider, {
   grantPreviewPermissions: async () => {},
   presentAsChrome: async () => {},
   create: (options) => ({
     managed: {
       available: async () => managedAvailable,
-      reserve: () => () => {},
+      reserve: (id) => {
+        openingManaged.add(id);
+        return () => openingManaged.delete(id);
+      },
       ownsStream: () => false,
       inUse: () => false,
+      closeIdle,
       setupOpen: () => managedSetupOpen,
       setup: async () => {
         managedSetupOpen = true;
@@ -118,8 +124,7 @@ const fakeContextsLayer = Layer.succeed(ServerBrowser.ServerBrowserContextsProvi
           throw setupFailure;
         };
       }
-      if (profileId.startsWith("managed-"))
-        managedContexts.add(context as unknown as BrowserContext);
+      if (openingManaged.has(profileId)) managedContexts.add(context as unknown as BrowserContext);
       contexts.push(context);
       return context as unknown as BrowserContext;
     },
@@ -614,6 +619,8 @@ beforeEach(() => {
   contexts.length = 0;
   managedAvailable = true;
   managedSetupOpen = false;
+  closeIdle.mockReset();
+  openingManaged.clear();
   encoderPageOverride = undefined;
   realContextOverride = undefined;
   contextRequests.length = 0;
@@ -4280,44 +4287,110 @@ it.effect("a session's own tab stays its default while other sessions' tabs are 
   ).pipe(Effect.provide(layer)),
 );
 
+const launchManagedPool = (root: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    // CI installs only the shell. Use the full Chromium build when present.
+    const executable = (yield* fs.exists(chromium.executablePath()))
+      ? chromium.executablePath()
+      : (yield* Effect.promise(() =>
+          vi.importActual<{
+            registry: {
+              registry: { findExecutable(name: string): { executablePath(): string } };
+            };
+          }>("playwright-core/lib/coreBundle"),
+        )).registry.registry
+          .findExecutable("chromium-headless-shell")
+          .executablePath();
+    const version = "156.0.0.0";
+    const pool = new ManagedChrome(
+      {
+        profilesDir: path.join(root, "server-browser", "profiles"),
+        chrome: { platform: "darwin", version },
+        executable: async () => executable,
+        env: { HOME: root, TMPDIR: root, T3CODE_SERVER_BROWSER_SANDBOX: "0" },
+      },
+      (options) => new ServerBrowserContexts(options),
+      async () => ({ executable, version }),
+    );
+    yield* Effect.addFinalizer(() => Effect.promise(() => pool.close()));
+    return pool;
+  });
+
+it.live("waits for the warm Chromium process to close before archiving and keeps its folder", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "mc-" });
+      const pool = yield* launchManagedPool(stateDir);
+      const { rpc: browser } = yield* ProfileCatalog.make(stateDir, {
+        available: () => pool.available(),
+        setupOpen: (id) => pool.setupOpen(id),
+        setup: (profile) => pool.setup(profile),
+        ownsStream: (id) => pool.ownsStream(id),
+        inUse: (id) => Effect.sync(() => pool.inUse(id)),
+        closeIdle: (id) => pool.closeIdle(id),
+      });
+      const { profile } = yield* browser.createProfile({ name: "Warm" });
+      const context = yield* Effect.promise(() => pool.contextFor(profile));
+      const chrome = context.browser()!;
+      yield* Effect.promise(async () => {
+        const tab = await context.newPage();
+        await tab.setContent("<title>Disposable</title>");
+        await tab.close();
+      });
+      expect(chrome.isConnected()).toBe(true);
+      yield* browser.archiveProfile({ profileId: profile.id });
+      expect(chrome.isConnected()).toBe(false);
+      expect(pool.ownsStream(profile.id)).toBe(false);
+      expect(
+        yield* fs.exists(
+          path.join(
+            stateDir,
+            "server-browser",
+            "managed-chrome",
+            "profiles",
+            profile.id,
+            ".jones-managed-profile",
+          ),
+        ),
+      ).toBe(true);
+    }),
+  ).pipe(Effect.provide(dependencies)),
+);
+
+it.effect("keeps a managed profile active if its idle Chrome cannot close", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const { profile } = yield* browser.createProfile({ name: "Warm" });
+      closeIdle.mockRejectedValueOnce(new Error("/private/folder"));
+      const archive = () => browser.archiveProfile({ profileId: profile.id });
+      const error = yield* archive().pipe(Effect.flip);
+      expect(error.message).toContain("close");
+      expect(error.message).not.toContain("/private");
+      expect((yield* browser.listProfiles({})).profiles).toMatchObject([{ id: profile.id }]);
+      yield* archive();
+      expect((yield* browser.listProfiles({})).profiles).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.live(
   "streams a managed persistent Chrome context at scale two across resize, reconnect and private sign-in",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "managed-stream-" });
-        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "mc-" });
         const browser = yield* ServerBrowser.ServerBrowser;
         const manager = yield* Manager.PreviewManager;
         const { profile } = yield* browser.createProfile({
           name: "Scale two",
-          storeClass: "managed-chrome",
         });
-        // CI installs only the shell. Use the full Chromium build when present.
-        const executable = (yield* fs.exists(chromium.executablePath()))
-          ? chromium.executablePath()
-          : (yield* Effect.promise(() =>
-              vi.importActual<{
-                registry: {
-                  registry: { findExecutable(name: string): { executablePath(): string } };
-                };
-              }>("playwright-core/lib/coreBundle"),
-            )).registry.registry
-              .findExecutable("chromium-headless-shell")
-              .executablePath();
-        const version = "156.0.0.0";
-        const pool = new ManagedChrome(
-          {
-            profilesDir: path.join(root, "server-browser", "profiles"),
-            chrome: { platform: "darwin", version },
-            executable: async () => executable,
-            env: { HOME: root, TMPDIR: root, T3CODE_SERVER_BROWSER_SANDBOX: "0" },
-          },
-          (options) => new ServerBrowserContexts(options),
-          async () => ({ executable, version }),
-        );
-        yield* Effect.addFinalizer(() => Effect.promise(() => pool.close()));
+        const pool = yield* launchManagedPool(root);
         const context = yield* Effect.promise(() => pool.contextFor(profile));
         realContextOverride = context;
         managedContexts.add(context);
@@ -4432,12 +4505,12 @@ it.effect("reserves active managed names and releases them on archive", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const browser = yield* ServerBrowser.ServerBrowser;
-      const managed = { name: "Office", storeClass: "managed-chrome" as const };
+      const managed = { name: "Office" };
       const first = yield* browser.createProfile(managed);
       expect(
         (yield* browser.createProfile({ ...managed, name: "OFFICE" }).pipe(Effect.flip)).message,
       ).toContain("already uses");
-      const second = yield* browser.createProfile({ name: "Home", storeClass: "managed-chrome" });
+      const second = yield* browser.createProfile({ name: "Home" });
       const rename = { profileId: second.profile.id, name: "office" };
       expect((yield* browser.renameProfile(rename).pipe(Effect.flip)).message).toContain(
         "already uses",
@@ -4455,10 +4528,9 @@ it.effect("holds a profile from publication through tab close against setup and 
       const manager = yield* Manager.PreviewManager;
       const { profile } = yield* browser.createProfile({
         name: "Busy",
-        storeClass: "managed-chrome",
       });
       const profileId = profile.id;
-      const { tabId } = yield* manager.open({ threadId, profileId });
+      const { tabId } = yield* manager.open({ threadId, profileId }, undefined, "managed");
       expect(yield* browser.openProfileSetupWindow({ profileId }).pipe(Effect.flip)).toMatchObject({
         _tag: "PreviewProfileError",
       });
@@ -4480,11 +4552,10 @@ it.effect(
         const manager = yield* Manager.PreviewManager;
         const { profile } = yield* browser.createProfile({
           name: "Work",
-          storeClass: "managed-chrome",
         });
         const profileId = profile.id;
         desktopRendersNext = true;
-        const tab = yield* manager.open({ threadId, profileId });
+        const tab = yield* manager.open({ threadId, profileId }, undefined, "managed");
         expect(tab).toMatchObject({
           runtime: "server",
           headless: true,
@@ -4534,7 +4605,9 @@ it.effect(
           _tag: "PreviewSessionLookupError",
         });
         yield* browser.openProfileSetupWindow({ profileId });
-        expect(yield* manager.open({ threadId, profileId }).pipe(Effect.flip)).toMatchObject({
+        expect(
+          yield* manager.open({ threadId, profileId }, undefined, "managed").pipe(Effect.flip),
+        ).toMatchObject({
           _tag: "PreviewProfileError",
         });
         expect(
@@ -4548,7 +4621,9 @@ it.effect(
         );
         managedSetupOpen = false;
         managedAvailable = false;
-        expect(yield* manager.open({ threadId, profileId }).pipe(Effect.flip)).toMatchObject({
+        expect(
+          yield* manager.open({ threadId, profileId }, undefined, "managed").pipe(Effect.flip),
+        ).toMatchObject({
           _tag: "PreviewProfileError",
         });
         expect(contextRequests).toHaveLength(1);
@@ -4573,12 +4648,12 @@ it.effect(
         });
         const { rpc } = yield* ProfileCatalog.make(stateDir, {
           available: async () => true,
+          closeIdle,
           setupOpen: () => open,
           setup,
         });
         const { profile } = yield* rpc.createProfile({
           name: "Work",
-          storeClass: "managed-chrome",
         });
         const input = { profileId: profile.id };
         const opening = yield* rpc.openProfileSetupWindow(input).pipe(Effect.forkScoped);
@@ -4604,7 +4679,7 @@ it.effect("keeps the current profile name on an open tab when its old name is re
     Effect.gen(function* () {
       const browser = yield* ServerBrowser.ServerBrowser;
       const manager = yield* Manager.PreviewManager;
-      const work = { name: "Work", storeClass: "managed-chrome" as const };
+      const work = { name: "Work" };
       const { profile } = yield* browser.createProfile(work);
       const profileId = profile.id;
       const opened = yield* invokeAs(scope)<PreviewAutomationStatus>("open", {
@@ -4621,7 +4696,7 @@ it.effect("keeps the current profile name on an open tab when its old name is re
       const status = yield* invokeAs(scope, tabId)<PreviewAutomationStatus>("status");
       expect(status).toMatchObject(expected);
       expect(status.tabs).toMatchObject([expected]);
-      expect(manager.runtime!()!.status(threadId).tabs).toMatchObject([expected]);
+      expect(manager.runtime!()!.status(threadId).tabs).toEqual([]);
       expect(yield* sessionOf(tabId)).toMatchObject(expected);
       expect((yield* PubSub.takeUpTo(events, 100)).map(other)).toContainEqual(
         expect.objectContaining({ snapshot: expect.objectContaining({ ...expected, tabId }) }),
@@ -4630,13 +4705,84 @@ it.effect("keeps the current profile name on an open tab when its old name is re
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect("keeps the ordinary default and requires an ID for a conflicting managed name", () =>
+it.effect("keeps CLI status and opens ordinary-only while agents discover managed profiles", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const runtime = (yield* Manager.PreviewManager).runtime!()!;
+      const { profile } = yield* browser.createProfile({ name: "Work" });
+      const report = yield* browser.profileReporter;
+      yield* report({
+        profiles: [{ id: "ordinary", name: "Work", kind: "persistent" }],
+        defaultProfileId: "ordinary",
+      });
+      const agent = yield* invokeAs(scope)<PreviewAutomationStatus>("open", {
+        profileId: profile.id,
+        show: false,
+      });
+      expect(agent.profiles).toContainEqual({ id: profile.id, name: "Work" });
+      const status = runtime.status(threadId);
+      expect(status.profiles.filter((p) => p.name === "Work")).toEqual([
+        { id: "ordinary", name: "Work" },
+      ]);
+      expect(status.tabs).toEqual([]);
+      const open = (profileId: string) =>
+        runtime.open({ threadId, url: "https://example.test/", profileId });
+      expect((yield* open("work")).profileId).toBe("ordinary");
+      expect((yield* open("Work")).profileId).toBe("ordinary");
+      yield* browser.renameProfile({ profileId: profile.id, name: "Only managed" });
+      expect((yield* open("Only managed").pipe(Effect.flip)).message).toContain(
+        "No browser profile",
+      );
+      expect((yield* open(profile.id).pipe(Effect.flip)).message).toContain("Managed Chrome");
+      expect(runtime.status(threadId).tabs).toHaveLength(2);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("rejects a managed ID on a direct CLI open before creating a tab", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      const { profile } = yield* browser.createProfile({ name: "Only managed" });
+      const error = yield* manager.runtime!()!
+        .open({ threadId, url: "https://example.test/", profileId: profile.id })
+        .pipe(Effect.flip);
+      expect(error.message).toContain("Managed Chrome");
+      yield* manager.open({ threadId, profileId: profile.id }).pipe(Effect.flip);
+      expect(contextRequests).toHaveLength(0);
+      expect((yield* manager.list({ threadId })).sessions).toHaveLength(0);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("keeps an ordinary managed-looking ID in reports, opens and Clear", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      const profileId = "managed-00000000-0000-4000-a000-000000000001";
+      yield* (yield* browser.profileReporter)({
+        profiles: [{ id: profileId, name: "Legacy", kind: "persistent" }],
+        defaultProfileId: profileId,
+      });
+      expect(manager.runtime!()!.status(threadId).defaultProfileId).toBe(profileId);
+      const opened = yield* manager.open({ threadId, profileId, runtime: "desktop" }, "legacy");
+      expect(opened.runtime).toBe("desktop");
+      yield* manager.close({ threadId, tabId: opened.tabId });
+      yield* browser.clearProfile(profileId);
+      expect((yield* browser.listProfiles({})).profiles).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("resolves ordinary names first and requires an ID for a conflicting managed name", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const browser = yield* ServerBrowser.ServerBrowser;
       const { profile } = yield* browser.createProfile({
         name: "Work",
-        storeClass: "managed-chrome",
       });
       const report = yield* browser.profileReporter;
       yield* report({
@@ -4649,12 +4795,10 @@ it.effect("keeps the ordinary default and requires an ID for a conflicting manag
           show: false,
           reuseExistingTab: false,
         });
-      const error = yield* open("Work").pipe(Effect.flip);
-      expect(error.message).toContain(profile.id);
-      expect(error.message).toContain("ordinary");
       expect((yield* open(profile.id)).profileId).toBe(profile.id);
       const unselected = yield* invokeAs(scope)<PreviewAutomationStatus>("open", { show: false });
       expect(unselected.profileId).toBe("ordinary");
+      expect((yield* open("Work")).profileId).toBe("ordinary");
       expect((yield* open("work")).profileId).toBe("ordinary");
       expect((yield* open("ordinary")).profileId).toBe("ordinary");
       expect((yield* open()).profileId).toBe("ordinary");
@@ -4687,7 +4831,6 @@ it.effect(
           const manager = yield* Manager.PreviewManager;
           const { profile } = yield* browser.createProfile({
             name: "Managed",
-            storeClass: "managed-chrome",
           });
           const profileId = profile.id;
           expect(profileId).toMatch(/^managed-/);
@@ -4758,6 +4901,7 @@ it.effect("verifies the managed folder before reopening setup", () =>
     let setupOpen = false;
     const host = {
       available: async () => true,
+      closeIdle,
       setupOpen: () => setupOpen,
       setup: async (profile: Parameters<typeof prepareManagedDirectory>[1]) => {
         await prepareManagedDirectory(stateDir, profile);
@@ -4770,7 +4914,6 @@ it.effect("verifies the managed folder before reopening setup", () =>
     expect(catalog.find("old")).toBeUndefined();
     const { profile } = yield* catalog.rpc.createProfile({
       name: "Sign in",
-      storeClass: "managed-chrome",
     });
     const profileId = profile.id;
     expect(profile.provisioningState).toBe("uninitialized");
@@ -4787,7 +4930,6 @@ it.effect("verifies the managed folder before reopening setup", () =>
     yield* fs.writeFileString(marker, "invalid");
     const damaged = yield* catalog.rpc.listProfiles({});
     expect(damaged.profiles.find((p) => p.id === profileId)).toMatchObject({
-      hasLocalProfileDir: false,
       provisioningState: "uninitialized",
     });
     expect(damaged.profiles.some((p) => p.id === "old")).toBe(false);

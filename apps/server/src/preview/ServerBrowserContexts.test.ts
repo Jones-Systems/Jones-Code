@@ -532,6 +532,21 @@ describe("installed Chrome", () => {
     createdAt: "2026-01-02T00:00:00.000Z",
   });
 
+  it("hides the host path when managed folder preparation fails before publication", async () => {
+    const obstacle = NodePath.join(directory, "private-host-name");
+    await NodeFSP.writeFile(obstacle, "not a directory");
+    const logged = vi.fn();
+    const failure = await prepareManagedDirectory(obstacle, managedProfile(1), logged).catch(
+      (cause: unknown) => cause,
+    );
+    expect(String(failure)).not.toContain(obstacle);
+    expect(String(logged.mock.calls[0]?.[0])).toContain(obstacle);
+    expect(failure).toMatchObject({
+      _tag: "PreviewProfileError",
+      message: expect.stringContaining("folder"),
+    });
+  });
+
   it("publishes only complete managed folders and never adopts an unknown directory", async () => {
     const root = NodePath.join(directory, "server-browser", "managed-chrome", "profiles");
     await NodeFSP.mkdir(NodePath.join(root, ".jones-new-interrupted"), { recursive: true });
@@ -646,6 +661,13 @@ describe("installed Chrome", () => {
     expect(pool.setupOpen(first.id)).toBe(false);
     await pool.contextFor(first);
     expect(opened).toHaveLength(4);
+    const warm = opened[3]!;
+    warm.close.mockRejectedValueOnce(new Error("Could not close Chrome."));
+    await expect(pool.closeIdle(first.id)).rejects.toThrow("Could not close Chrome.");
+    expect(await pool.contextFor(first)).toBe(warm);
+    await pool.closeIdle(first.id);
+    expect(warm.close).toHaveBeenCalledTimes(2);
+    expect(pool.ownsStream(first.id)).toBe(false);
     await pool.close();
   });
 
@@ -724,12 +746,9 @@ done
         profile.id,
         "SingletonLock",
       );
-      const marker = NodePath.join(NodePath.dirname(lock), ".jones-setup-open");
-      await NodeFSP.symlink("unknown-owner", marker);
+      await NodeFSP.symlink("unknown-owner", lock);
       await expect(next.setup(profile)).rejects.toThrow("setup window");
-      await NodeFSP.unlink(marker);
-      await NodeFSP.symlink(NodeOS.hostname() + "-2147483647", marker);
-      expect((await profilePresence(directory, profile)).setupOpen).toBe(false);
+      await NodeFSP.unlink(lock);
       await NodeFSP.symlink(NodeOS.hostname() + "-" + process.pid, lock);
       expect((await profilePresence(directory, profile)).setupOpen).toBe(true);
       expect((await profilePresence(directory, profile, true)).setupOpen).toBe(false);
@@ -770,6 +789,21 @@ done
     await expect(pool.setup(profile)).rejects.toThrow("could not keep the setup window open");
     expect(pool.setupOpen(profile.id)).toBe(false);
     await pool.close();
+  });
+
+  it("opens and clears ordinary profiles with managed-looking IDs in both ordinary stores", async () => {
+    const { engines, state, opened, cleared } = setupEngines();
+    const { id } = managedProfile(1);
+    await engines.contextFor(id);
+    state.on = true;
+    await engines.contextFor(id);
+    await engines.clearProfile(id);
+    expect(cleared).toEqual([
+      `/state/server-browser/profiles/${id}`,
+      `/state/server-browser/installed-chrome/profiles/${id}`,
+    ]);
+    expect(opened).toEqual(cleared);
+    await engines.close();
   });
 
   it("refuses managed launches on Linux and never clears a managed ID", async () => {

@@ -35,17 +35,38 @@ export function useBrowserProfiles(
       : null,
   );
 
-  const ordinary = legacy.filter(({ id }) => !isManagedProfileId(id));
   const managed = supported
-    ? query.data?.profiles.filter((profile) => !profile.archived && isManagedProfileId(profile.id))
+    ? query.data?.profiles.filter((profile) => !profile.archived)
     : undefined;
+  const ordinary = managed?.length
+    ? legacy.filter(({ id }) => !managed.some((profile) => profile.id === id))
+    : legacy;
   return {
     profiles: managed?.length ? [...ordinary, ...managed] : ordinary,
     refresh: supported ? query.refresh : undefined,
   };
 }
 
-export { isManagedProfileId };
+// A stored ordinary profile can have any historical ID. Only the host catalog
+// can override that classification. An orphaned managed choice still fails
+// closed on an older host instead of turning into an ordinary partition.
+export function isManagedChoice(
+  environmentId: EnvironmentId,
+  id: string,
+  ordinary: ReadonlyArray<BrowserProfile>,
+) {
+  if (!isManagedProfileId(id)) return false;
+  if (!ordinary.some((profile) => profile.id === id)) return true;
+  if (
+    !appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .previewManagedProfiles
+  )
+    return false;
+  const query = appAtomRegistry.get(previewEnvironment.listProfiles({ environmentId, input: {} }));
+  return (
+    AsyncResult.getOrElse(query, () => null)?.profiles.some((profile) => profile.id === id) ?? false
+  );
+}
 
 export async function openManagedProfile({
   environmentId,

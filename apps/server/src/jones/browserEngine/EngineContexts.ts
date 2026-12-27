@@ -8,7 +8,6 @@ import type { BrowserContext, CDPSession } from "playwright-core";
 
 import { ServerBrowserContexts } from "../../preview/ServerBrowserContexts.ts";
 import {
-  isManagedProfileId,
   PreviewProfileError,
   type ServerBrowserProfile,
 } from "@t3tools/contracts/jones/browserProfiles";
@@ -28,6 +27,7 @@ interface Engine {
   readonly profile?: (id: string) => ServerBrowserProfile | undefined;
   readonly find: () => Promise<InstalledChrome | null>;
   readonly onMissing?: () => void;
+  readonly onFolderError?: (cause: unknown) => void;
   readonly createPool?: (options: Options) => Pool;
 }
 
@@ -55,7 +55,10 @@ export class EngineContexts implements Pool {
     this.builtInLabel = `Built-in browser ${major(options.chrome.version)}`;
     const createPool = engine.createPool ?? ((input) => new ServerBrowserContexts(input));
     this.builtIn = createPool(options);
-    this.managed = new ManagedChrome(options, createPool);
+    this.managed = new ManagedChrome(
+      { ...options, onFolderError: engine.onFolderError },
+      createPool,
+    );
 
     const root = NodePath.join(NodePath.dirname(options.profilesDir), "installed-chrome");
     const requireChrome = async () => {
@@ -121,8 +124,8 @@ export class EngineContexts implements Pool {
     const profile = this.engine.profile?.(profileId);
     if (profile?.archived)
       throw new PreviewProfileError({ message: "This browser profile is archived." });
-    if (isManagedProfileId(profileId) || profile?.storeClass === "managed-chrome") {
-      if (!profile || profile.storeClass !== "managed-chrome" || isolationKey !== undefined)
+    if (profile) {
+      if (isolationKey !== undefined)
         throw new PreviewProfileError({ message: "Unknown managed Chrome profile." });
       const context = await this.managed.contextFor(profile);
       this.engines.set(context, { kind: "managed-chrome", label: "Managed Chrome" });
@@ -182,10 +185,7 @@ export class EngineContexts implements Pool {
   }
 
   async clearProfile(profileId: string) {
-    if (
-      isManagedProfileId(profileId) ||
-      this.engine.profile?.(profileId)?.storeClass === "managed-chrome"
-    )
+    if (this.engine.profile?.(profileId))
       throw new PreviewProfileError({ message: "Managed Chrome profiles cannot be cleared." });
     await this.retiring.get(profileId);
     await Promise.all([this.builtIn.clearProfile(profileId), this.chrome.clearProfile(profileId)]);

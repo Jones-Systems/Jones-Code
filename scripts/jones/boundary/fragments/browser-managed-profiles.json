@@ -9,9 +9,16 @@
     "apps/web/src/jones/browserEngine/ServerProfilesSettings.tsx",
     "apps/web/src/jones/browserEngine/serverProfiles.ts"
   ],
-  "hookPaths": ["apps/web/src/components/preview/openDiscoveredPort.ts"],
+  "hookPaths": [
+    "apps/server/src/preview/http.test.ts",
+    "apps/web/src/components/preview/openDiscoveredPort.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/preview/http.test.ts",
+      "to": "packages/contracts/src/jones/browserProfiles.ts"
+    },
     {
       "from": "apps/server/src/binMain.ts",
       "to": "apps/server/src/jones/browserEngine/ChromeProcess.ts"

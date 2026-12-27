@@ -6,6 +6,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import {
   annotateEnvironmentRequest,
   failEnvironmentInternal,
+  failEnvironmentInvalidRequest,
   requireEnvironmentScope,
 } from "../auth/http.ts";
 import { traceLocalHandlerWork } from "../cloud/traceRelayRequest.ts";
@@ -36,7 +37,15 @@ export const layer = HttpApiBuilder.group(
           return yield* threadBrowser.open(args.payload).pipe(
             Effect.map((receipt) => (typeof receipt === "string" ? { target: receipt } : receipt)),
             traceLocalHandlerWork,
-            Effect.catch((cause) => failEnvironmentInternal("preview_open_failed", cause)),
+            Effect.catch((cause) =>
+              Effect.gen(function* () {
+                if (cause._tag === "PreviewProfileError")
+                  return yield* failEnvironmentInvalidRequest(
+                    "managed_chrome_requires_profile_chooser",
+                  );
+                return yield* failEnvironmentInternal("preview_open_failed", cause);
+              }),
+            ),
           );
         }),
       );

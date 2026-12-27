@@ -66,15 +66,18 @@ export class ManagedChrome {
   private readonly windows = new Map<string, Promise<void>>();
   private closing = false;
   private readonly spawn: typeof openWindow;
+  private readonly prepare: (profile: ServerBrowserProfile) => Promise<string>;
 
   constructor(
-    options: Options,
+    options: Options & { readonly onFolderError?: ((cause: unknown) => void) | undefined },
     createPool: (options: Options) => Pool,
     find = findManagedChrome,
     spawn = openWindow,
   ) {
     this.spawn = spawn;
     this.stateDir = NodePath.dirname(NodePath.dirname(options.profilesDir));
+    this.prepare = (profile) =>
+      prepareManagedDirectory(this.stateDir, profile, options.onFolderError);
     const root = NodePath.join(this.stateDir, "server-browser", "managed-chrome");
     this.requireChrome = async () => {
       const chrome = options.chrome.platform === "darwin" ? await find("darwin") : null;
@@ -141,6 +144,31 @@ export class ManagedChrome {
     return this.openingTabs.has(id) || this.pending.has(id) || !!this.warm.get(id)?.pages().length;
   }
 
+  // Explicit archive waits for Chrome to release the profile. A failed close
+  // restores the warm entry so the same profile can be retried.
+  async closeIdle(id: string) {
+    await this.retiring.get(id);
+    if (this.inUse(id))
+      throw new PreviewProfileError({
+        message: "Close all tabs using this profile first.",
+      });
+    const context = this.warm.get(id);
+    if (context) await this.retire(id, context);
+  }
+
+  private retire(id: string, context: BrowserContext) {
+    this.warm.delete(id);
+    const closed = context
+      .close()
+      .catch((cause: unknown) => {
+        this.warm.set(id, context);
+        throw cause;
+      })
+      .finally(() => this.retiring.delete(id));
+    this.retiring.set(id, closed);
+    return closed;
+  }
+
   async setup(profile: ServerBrowserProfile) {
     const id = profile.id;
     const existing = this.windows.get(id);
@@ -148,19 +176,10 @@ export class ManagedChrome {
       await existing;
       return "already-open" as const;
     }
-    const assertIdle = () => {
-      if (this.inUse(id))
-        throw new PreviewProfileError({
-          message: "Close all tabs using this profile before opening setup.",
-        });
-    };
-    assertIdle();
     const opened = (async () => {
       const chrome = await this.requireChrome();
-      await this.retiring.get(id);
-      assertIdle();
-      await this.warm.get(id)?.close();
-      const directory = await prepareManagedDirectory(this.stateDir, profile);
+      await this.closeIdle(id);
+      const directory = await this.prepare(profile);
       if (this.closing) throw setupBusy();
       await this.spawn(chrome.executable, directory, () => {
         if (this.windows.get(id) === opened) this.windows.delete(id);
@@ -196,7 +215,7 @@ export class ManagedChrome {
     await this.retiring.get(id);
     let context = this.warm.get(id);
     if (!context) {
-      await prepareManagedDirectory(this.stateDir, profile);
+      await this.prepare(profile);
       if (this.closing || this.setupOpen(id)) throw setupBusy();
       context = await this.pool.contextFor(id);
       context.once("close", () => {
@@ -221,14 +240,7 @@ export class ManagedChrome {
         context.pages().length
       )
         continue;
-      this.warm.delete(id);
-      const closed = context
-        .close()
-        .catch(() => {
-          this.warm.set(id, context);
-        })
-        .finally(() => this.retiring.delete(id));
-      this.retiring.set(id, closed);
+      void this.retire(id, context).catch(() => undefined);
     }
   }
 
