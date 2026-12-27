@@ -38,6 +38,7 @@ export interface PreviewStreamControl {
   readonly lastInputSeq?: number;
   readonly droppedInputs?: number;
   readonly privateReleaseFailed?: boolean;
+  readonly privateReleaseNotice?: "changed" | "cleared";
   readonly holdRemainingMs?: number;
   readonly dialog: null | {
     readonly dialogId?: string;
@@ -391,6 +392,7 @@ export function createPreviewStreamClient(
         lastInputSeq,
         droppedInputs,
         privateReleaseFailed,
+        privateReleaseNotice,
         holdRemainingMs,
         sequence,
         tabId,
@@ -496,6 +498,9 @@ export function createPreviewStreamClient(
             : {}),
           ...(isCounter(lastInputSeq) ? { lastInputSeq } : {}),
           ...(privateReleaseFailed === true ? { privateReleaseFailed } : {}),
+          ...(privateReleaseNotice === "changed" || privateReleaseNotice === "cleared"
+            ? { privateReleaseNotice }
+            : {}),
           ...(isCounter(droppedInputs) ? { droppedInputs } : {}),
           ...(isCounter(holdRemainingMs) ? { holdRemainingMs } : {}),
         };

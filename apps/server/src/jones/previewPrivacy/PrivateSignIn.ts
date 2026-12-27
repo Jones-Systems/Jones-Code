@@ -1,73 +1,80 @@
-import type { CDPSession, Frame, Page, Request } from "playwright-core";
+import * as Schema from "effect/Schema";
+import type { CDPSession } from "playwright-core";
 import type { PreviewNavStatus } from "@t3tools/contracts/preview";
 import type { PreviewAutomationStatus } from "@t3tools/contracts/previewAutomation";
 
 import { BrowserControlInterrupted, type SessionControl } from "../../preview/SessionControl.ts";
 
-/** Observe document transitions on the same CDP session as the final history read.
- * A committed document may still be loading resources. Only a provisional
- * top-level navigation warrants Stop, which also tears down unrelated fetches.
- */
-export function watchPrivateNavigation(page: Page, cdp: CDPSession, main: string) {
-  const pending = new Set<string>();
-  const scheduled = new Set<string>();
+/** Only the top-level document is handed off. Stop cancels other traffic too,
+ * so never use it for child frames, scheduled refreshes or subresources. */
+export function watchPrivateNavigation(cdp: CDPSession, main: string) {
+  let pending = false;
   let commits = 0;
-  // Out-of-process frames have their own CDP targets. Playwright forwards
-  // their document requests to the page even before their own session attaches.
-  const children = new Map<Frame | Request, Request>();
-  page.on("request", (request) => {
-    if (!request.isNavigationRequest()) return;
-    try {
-      const frame = request.frame();
-      if (frame !== page.mainFrame()) children.set(frame, request);
-    } catch {
-      // A request can precede its frame. In doubt, wait for completion.
-      children.set(request, request);
-    }
-  });
-  const finished = (request: Request) => {
-    if (!children.size || !request.isNavigationRequest()) return;
-    for (const [frame, current] of children) if (current === request) children.delete(frame);
+  let changes = 0;
+  let address: string | undefined;
+  const committed = (url: string) => {
+    commits++;
+    if (url !== address) changes++;
+    address = url;
   };
-  page.on("requestfinished", finished);
-  page.on("requestfailed", finished);
-  page.on("framedetached", (frame) => children.delete(frame));
-  page.on("framenavigated", (frame) => {
-    if (frame !== page.mainFrame()) {
-      children.delete(frame);
-      commits++;
-    }
-  });
-  const clear = ({ frameId }: { frameId: string }) => {
-    pending.delete(frameId);
-    scheduled.delete(frameId);
-  };
-  cdp.on("Page.frameScheduledNavigation", ({ frameId }) => scheduled.add(frameId));
-  cdp.on("Page.frameClearedScheduledNavigation", ({ frameId }) => scheduled.delete(frameId));
   cdp.on("Page.frameStartedNavigating", ({ frameId, navigationType }) => {
-    if (navigationType !== "sameDocument" && navigationType !== "historySameDocument")
-      pending.add(frameId);
+    if (
+      frameId === main &&
+      navigationType !== "sameDocument" &&
+      navigationType !== "historySameDocument"
+    )
+      pending = true;
   });
   cdp.on("Page.frameNavigated", ({ frame }) => {
-    commits++;
-    clear({ frameId: frame.id });
+    if (frame.id !== main) return;
+    pending = false;
+    committed(frame.url + (frame.urlFragment ?? ""));
   });
-  cdp.on("Page.navigatedWithinDocument", () => commits++);
-  cdp.on("Page.frameStoppedLoading", ({ frameId }) => pending.delete(frameId));
-  cdp.on("Page.frameDetached", clear);
+  cdp.on("Page.navigatedWithinDocument", ({ frameId, url }) => {
+    if (frameId === main) committed(url);
+  });
+  cdp.on("Page.frameStoppedLoading", ({ frameId }) => {
+    if (frameId === main) pending = false;
+  });
   return {
+    retryAfterChange: false,
     get commits() {
       return commits;
     },
-    get settled() {
-      return !pending.size && !scheduled.size && !children.size;
+    get changes() {
+      return changes;
+    },
+    get pending() {
+      return pending;
     },
     async stopPending() {
-      if (pending.has(main)) await cdp.send("Page.stopLoading");
-      // A child frame cannot be stopped in isolation. Let the owner retry.
-      if (!this.settled) throw new BrowserControlInterrupted();
+      if (pending) await cdp.send("Page.stopLoading");
+    },
+    // A renderer read can hang for the entire provisional navigation.
+    async read<A>(run: () => Promise<A>) {
+      const started = Promise.withResolvers<null>();
+      const wake = ({ frameId }: { frameId: string }) => {
+        if (frameId === main) started.resolve(null);
+      };
+      cdp.on("Page.frameStartedNavigating", wake);
+      try {
+        return await Promise.race([run(), started.promise]);
+      } finally {
+        cdp.off("Page.frameStartedNavigating", wake);
+      }
     },
   };
+}
+
+export class PrivatePageChanged extends Schema.TaggedError<PrivatePageChanged>()(
+  "PrivatePageChanged",
+  {},
+) {}
+export interface PrivateRelease {
+  readonly signal: AbortSignal;
+  changes: number;
+  readonly retry: boolean;
+  cleared: boolean;
 }
 
 /** The part of a server browser tab that private sign-in works with. */
@@ -107,8 +114,13 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     isPrivate: boolean,
     navStatus?: PreviewNavStatus,
   ) => Promise<void>;
+  readonly cleared?: (tabKey: string, sessionId: string) => void;
   /** Returns only the document the owner is sharing. Validate the entire group before opening it. */
-  readonly prepareRelease: (tab: Tab) => Promise<{
+  readonly prepareRelease: (
+    tab: Tab,
+    attempt: PrivateRelease,
+    until: number,
+  ) => Promise<{
     readonly navStatus: PreviewNavStatus;
     readonly current: () => boolean;
   }>;
@@ -302,6 +314,8 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       family.private = true;
       family.epoch ??= Symbol();
       family.starts += 1;
+      for (const tab of openTabs(family))
+        if (tab.privateNavigation) tab.privateNavigation.retryAfterChange = false;
       delete family.inputDropped;
       family.waits?.abort();
       delete family.waits;
@@ -324,51 +338,69 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       if (!owned()) return Promise.reject(new BrowserControlInterrupted());
       const { starts, ending } = family;
       if (ending?.starts === starts) return ending.done;
+      // One failed tab also retires any sibling still preparing this attempt.
+      const release = new AbortController();
       const done = (async () => {
         // A release from an earlier sign-in may still be draining viewer input.
         if (ending) await ending.done;
         if (family.starts !== starts) return;
         if (!owned()) throw new BrowserControlInterrupted();
         const tabs = openTabs(family);
-        const commits = tabs.map((tab) => tab.privateNavigation?.commits);
+        const begin = (tab: Tab): PrivateRelease => {
+          const navigation = tab.privateNavigation;
+          const retry = navigation?.retryAfterChange === true;
+          if (navigation) navigation.retryAfterChange = false;
+          return {
+            signal: release.signal,
+            changes: navigation?.changes ?? 0,
+            retry,
+            cleared: false,
+          };
+        };
+        const attempts = new Map(tabs.map((tab) => [tab, begin(tab)]));
         await Promise.all(tabs.map(host.releaseViewer));
         if (family.starts !== starts) return;
         if (!owned()) throw new BrowserControlInterrupted();
-        if (tabs.some((tab, i) => tab.privateNavigation?.commits !== commits[i]))
-          throw new BrowserControlInterrupted();
         assertInputComplete(tabKey);
-        // A pop-up can join while input drains. No viewer or agent may see
-        // any member until every member has crossed the browser barrier.
-        const pages = await Promise.all(
-          [...family.keys].map(async (key) => {
-            const tab = host.tabs.get(key);
-            if (!tab) throw new BrowserControlInterrupted();
-            const document = await host.prepareRelease(tab);
-            return { key, tab, document };
-          }),
-        );
-        if (family.starts !== starts) return;
-        if (
-          !owned() ||
-          pages.length !== family.keys.size ||
-          pages.some(
-            ({ key, tab, document }) =>
-              !family.keys.has(key) ||
-              host.tabs.get(key) !== tab ||
-              tab.control.controller !== null ||
-              !document.current(),
+        // Validate the whole family synchronously. If a sibling navigates while
+        // another is preparing, repeat within the original release budget.
+        const deadline = performance.now() + 5000;
+        const prepare = async (key: string) => {
+          const tab = host.tabs.get(key);
+          if (!tab) throw new BrowserControlInterrupted();
+          const attempt = attempts.get(tab) ?? begin(tab);
+          attempts.set(tab, attempt);
+          const document = await host.prepareRelease(tab, attempt, deadline);
+          return { key, tab, document };
+        };
+        let pages;
+        do {
+          if (performance.now() >= deadline) throw new BrowserControlInterrupted();
+          pages = await Promise.all([...family.keys].map(prepare));
+          if (family.starts !== starts) return;
+          if (
+            !owned() ||
+            pages.length !== family.keys.size ||
+            pages.some(
+              ({ key, tab }) =>
+                !family.keys.has(key) ||
+                host.tabs.get(key) !== tab ||
+                tab.control.controller !== null,
+            )
           )
-        )
-          throw new BrowserControlInterrupted();
-        assertInputComplete(tabKey);
+            throw new BrowserControlInterrupted();
+          assertInputComplete(tabKey);
+        } while (pages.some(({ document }) => !document.current()));
         family.private = false;
         delete family.epoch;
         delete family.exclusivePrivateViewerSessionId;
         changedHands(family);
+        if (pages.some(({ tab }) => attempts.get(tab)?.cleared)) host.cleared?.(tabKey, sessionId);
         await Promise.all(
           pages.map(({ key, document }) => host.publish(key, false, document.navStatus)),
         );
       })().finally(() => {
+        release.abort();
         if (family.ending?.done === done) delete family.ending;
       });
       family.ending = { starts, done };

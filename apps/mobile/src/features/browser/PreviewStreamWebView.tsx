@@ -422,7 +422,23 @@ function PreviewStreamDocumentView({
             if (message === null) return;
             switch (message.type) {
               case "control": {
-                if (message.privateReleaseFailed)
+                if (message.privateReleaseNotice === "cleared")
+                  Dialog.alert(
+                    messages(
+                      msg(
+                        "Private sign-in ended. The page changed again, so it was cleared before sharing.",
+                      ),
+                    ),
+                  );
+                else if (message.privateReleaseNotice === "changed")
+                  Dialog.alert(
+                    messages(
+                      msg(
+                        "Private sign-in is still on. The page changed. Check it before ending again. If it changes during the next attempt, it will be cleared.",
+                      ),
+                    ),
+                  );
+                else if (message.privateReleaseFailed)
                   Dialog.alert(
                     messages(
                       msg(

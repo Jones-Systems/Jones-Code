@@ -361,11 +361,20 @@ export function ServerBrowserSurface(props: {
   );
   const controlBarResized = useEffectEvent((height: number) => onControlBarHeight?.(height));
   const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => {
-    if (next?.privateReleaseFailed)
+    if (next?.privateReleaseNotice === "cleared")
+      toastManager.add({
+        type: "info",
+        title: gt`Private sign-in ended`,
+        description: gt`The page changed again, so it was cleared before sharing.`,
+      });
+    else if (next?.privateReleaseFailed)
       toastManager.add({
         type: "error",
         title: gt`Private sign-in is still on`,
-        description: gt`Wait for the page to settle, then try again or close the tab.`,
+        description:
+          next.privateReleaseNotice === "changed"
+            ? gt`The page changed. Check it before ending again. If it changes during the next attempt, it will be cleared.`
+            : gt`Wait for the page to settle, then try again or close the tab.`,
       });
     onControl?.(next);
   });
