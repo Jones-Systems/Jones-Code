@@ -134,6 +134,7 @@ import type {
   PreviewTabEngineInfo,
   PreviewTabStoreClass,
 } from "@t3tools/contracts/jones/browserHandoff";
+import { makeGoneTabs, tabHealth } from "../jones/previewHealth/tabHealth.ts";
 import { IsolatedContext, makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
 import { installPdfDocumentNavigation, isPdfAssetUrl } from "./PdfDocumentNavigation.ts";
 import { rawAsset } from "../rawAsset.ts";
@@ -751,6 +752,7 @@ const make = Effect.gen(function* () {
 
   const tabs = new Map<string, ServerTab>();
   const handoff = makeTabHandoff();
+  const goneTabs = makeGoneTabs();
   // Playwright's synthetic loading title can contain a provisional URL. Read
   // both fields atomically from the same committed document in an isolated world.
   const committedDocument = async (tab: ServerTab) => {
@@ -1568,6 +1570,10 @@ const make = Effect.gen(function* () {
     // A desktop page outlives the connection unless its session closed with it.
     const end =
       (tab.desktop || reopening) && !closeSession && sessionOpen(tab) ? "reconnect" : "gone";
+    if (end === "gone" && !reopening) {
+      const unexpected = !tab.desktop && tab.control.isOpen && tab.page.isClosed();
+      goneTabs.remember(key, tab.control.agentId, unexpected ? tab.page.context().browser() : null);
+    }
     for (const viewer of tab.viewers) viewer.push({ _tag: end });
     void tab.control.close().catch(Function.constVoid);
     if (tab.desktop) void tab.desktop.close().catch(Function.constVoid);
@@ -2989,10 +2995,26 @@ const make = Effect.gen(function* () {
     tab: ServerTab | undefined,
     agentSessionId?: string,
     explicitReveal = false,
-    threadId = tab?.threadId,
+    options: {
+      readonly request?: PreviewAutomationRequest;
+      readonly reloaded?: boolean | undefined;
+    } = {},
   ): Promise<PreviewAutomationStatus> => {
     if (!tab) {
+      const threadId = options.request?.threadId;
+      const requestedTabId = options.request?.tabId;
+      const goneReason =
+        threadId && requestedTabId
+          ? goneTabs.reason(
+              tabKey(threadId, requestedTabId),
+              agentSessionId,
+              requestedTabId,
+              (await runPromise(manager.list({ threadId }))).serverEpoch,
+            )
+          : undefined;
       return {
+        ...(goneReason ? { goneReason } : {}),
+        ...(goneReason === "browserExited" ? { health: "browserUnavailable" } : {}),
         available: true,
         visible: false,
         tabId: null,
@@ -3026,22 +3048,30 @@ const make = Effect.gen(function* () {
           generation: tab.control.generation,
           tabs: threadTabs(visible),
         }),
+        health: "privateSignIn" as const,
       };
     };
     if (privacy.isPrivate(key)) return privateStatus();
     const loadError = loadErrorOf(tab);
     const statusUrl = statusUrlOf(tab, loadError);
+    // The existing title read needs a responsive renderer. Blank tabs can run scripts too.
     const [viewport, title] = await Promise.all([
       // A late measurement still lands in desktopViewport for the next status.
       tab.desktop
         ? withinStatusDeadline(desktopStatusViewport(tab), () => tab.desktopViewport)
         : layoutSize(tab),
-      statusUrl === null || tab.dialog || loadError?.url === "about:blank"
+      tab.dialog ||
+      tab.crash ||
+      loadError?.url === "about:blank" ||
+      (statusUrl === null && !options.request)
         ? null
-        : withinStatusDeadline(
-            committedTitle(tab, tab.page.url()).catch(() => ""),
-            () => "",
-          ).then((title) => title || null),
+        : withinStatusDeadline<string | null | undefined>(
+            (statusUrl === null
+              ? tab.cdp.send("Runtime.evaluate", { expression: "0" }).then(() => null)
+              : committedTitle(tab, tab.page.url())
+            ).catch(() => null),
+            () => undefined,
+          ),
     ]);
     tab.control.assertOpen();
     if (wasPrivate()) return privateStatus();
@@ -3060,7 +3090,15 @@ const make = Effect.gen(function* () {
       ...(tab.desktopMissed ? { profileWarning: DESKTOP_MISSED_WARNING } : {}),
       tabId: tab.tabId,
       url: statusUrl,
-      title,
+      title: title || null,
+      health: tabHealth({
+        human: tabOwner(tab) === "human",
+        crashed: !!tab.crash,
+        dialog: !!tab.dialog,
+        stalled: title === undefined,
+        loading: tab.loading,
+      }),
+      ...(options.reloaded ? { reloaded: true } : {}),
       loading: tab.loading,
       ...(loadError ? { loadError } : {}),
       control: {
@@ -3110,7 +3148,8 @@ const make = Effect.gen(function* () {
   ) => {
     tab.pendingInitialRequestUrl = null;
     const remaining = () => Math.max(1, timeout - (performance.now() - startedAt));
-    await leaveBusyPage(tab, tab.cdp, remaining() / 2);
+    const stopped = await leaveBusyPage(tab, tab.cdp, remaining() / 2);
+    const retry = stopped && url === tab.page.url();
     // Chromium would still open the page, although the agent hears that it did not.
     if (performance.now() - startedAt >= timeout)
       throw new DOMException("This navigation expired before it could start.", "TimeoutError");
@@ -3157,6 +3196,7 @@ const make = Effect.gen(function* () {
       });
     await ServerBrowserPage.orDialog(tab.page, loaded, Function.constVoid);
     assertNavigationSucceeded(tab);
+    return !!retry && !tab.dialog;
   };
 
   const withCaptureLock = <A>(tab: ServerTab, operation: () => Promise<A>): Promise<A> => {
@@ -3674,7 +3714,7 @@ const make = Effect.gen(function* () {
             : tabs.get(tabKey(request.threadId, request.tabId)),
           request.agentSessionId,
           false,
-          request.threadId,
+          { request },
         );
       case "selectTab": {
         const selected =
@@ -3778,9 +3818,10 @@ const make = Effect.gen(function* () {
                   "A browser dialog is pending. Read preview_status and use preview_dialog first.",
                 reason: "dialogPending",
               });
+            let reloaded = false;
             if (existing) {
               claimUnownedTab(tab, request.agentSessionId!);
-              if (url) await navigate(tab, url, "load", navigationTimeout);
+              if (url) reloaded = !!(await navigate(tab, url, "load", navigationTimeout));
             } else {
               // A failed open returns no tabId; a leftover hidden tab would block later reuse.
               await Promise.resolve(tab.initialNavigation)
@@ -3838,7 +3879,7 @@ const make = Effect.gen(function* () {
                 tab.onViewerActive = null;
               }
             }
-            return statusWithTitle(tab, request.agentSessionId, reveal === true);
+            return statusWithTitle(tab, request.agentSessionId, reveal === true, { reloaded });
           },
           deadlineMs,
         );
@@ -4024,7 +4065,7 @@ const make = Effect.gen(function* () {
     switch (request.operation) {
       case "navigate": {
         const navigateInput = request.input as PreviewAutomationNavigateInput;
-        await recordAction(tab, "navigate", () =>
+        const reloaded = await recordAction(tab, "navigate", () =>
           navigate(
             tab,
             resolveNavigationUrl(navigateInput),
@@ -4038,6 +4079,7 @@ const make = Effect.gen(function* () {
           tab,
           request.agentSessionId,
           PreviewAutomationBroker.explicitReveal in navigateInput,
+          { reloaded },
         );
       }
       case "resize": {
