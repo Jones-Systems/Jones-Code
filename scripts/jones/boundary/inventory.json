@@ -1986,7 +1986,6 @@
     "apps/web/src/components/device/deviceStreamSession.ts": "accepted-shared",
     "apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/files/AttachmentFilePreview.tsx": "accepted-shared",
-    "apps/web/src/components/files/BrowserDocumentFrame.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/files/BrowserDocumentFrame.tsx": "accepted-shared",
     "apps/web/src/components/files/FilePreviewPanel.tsx": "accepted-shared",
     "apps/web/src/components/files/FilePreviewPanel.browser.test.tsx": "jones-tests-in-upstream",

@@ -5086,11 +5086,8 @@
     },
     {
       "id": "assistant-citation",
-      "scope": "Placement of the Cite and Ask in side chat actions and shortcut focus while the sandboxed preview sends a selection to its host. The browser regression uses the existing upstream iframe harness to hold a shortcut configuration message.",
-      "tests": [
-        "apps/web/src/components/files/BrowserDocumentFrame.browser.test.tsx",
-        "apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"
-      ]
+      "scope": "Placement of the Cite and Ask in side chat actions at the start of the selected line, and Cite shortcut focus before an HTML preview receives its updated shortcut configuration.",
+      "tests": ["apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"]
     },
     {
       "id": "performance-fixtures",

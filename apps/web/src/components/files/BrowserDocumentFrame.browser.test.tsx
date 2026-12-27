@@ -121,44 +121,6 @@ describe("HtmlRenderDocument", () => {
     await vi.waitFor(() => expect(onCite).toHaveBeenCalledTimes(3));
   });
 
-  it("focuses the toolbar before the iframe receives the updated shortcut configuration", async () => {
-    const html = injectHtmlRenderBootstrap(`<!doctype html><html><body>
-      <span>Loading</span>
-      <script>
-        const text = document.querySelector("span");
-        window.addEventListener("message", (event) => {
-          if (event.source !== parent || event.data?.method !== "t3/notifications/shortcuts") return;
-          if (event.data.params.shortcuts.some((shortcut) => shortcut.key === "u")) {
-            event.stopImmediatePropagation();
-          } else if (text.textContent === "Loading") {
-            text.textContent = "Revenue";
-          }
-        }, true);
-      </script>
-    </body></html>`);
-    const src = URL.createObjectURL(
-      new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
-    );
-    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
-    const onCite = vi.fn(() => true);
-    await using screen = await render(
-      <HtmlRenderDocument src={src} title="Chart" onCite={onCite} />,
-    );
-    const frame = screen.getByTitle("Chart");
-    // The fixture makes the text selectable after the initial configuration and holds the update.
-    await page.frameLocator(frame).getByText("Revenue").dblClick();
-    const menu = screen.getByRole("toolbar", { name: "Selection actions" });
-    await expect.element(menu).toBeVisible();
-
-    await userEvent.keyboard("{Control>}{Shift>}{u>}");
-    try {
-      await expect.element(menu).toHaveFocus();
-    } finally {
-      await userEvent.keyboard("{/u}{/Shift}{/Control}");
-    }
-    await vi.waitFor(() => expect(onCite).toHaveBeenCalledExactlyOnceWith("Revenue"));
-  });
-
   it("focuses the fullscreen document and closes on an unhandled Escape", async () => {
     const reported = vi.fn();
     const listener = new AbortController();
