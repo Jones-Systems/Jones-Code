@@ -32,7 +32,10 @@ vi.mock("electron", async (importOriginal) => ({
         bounds: { x: 0, y: 0, width: 1920, height: 1080 },
       },
     ]),
-    getDisplayMatching: vi.fn(() => ({ workAreaSize: { width: 1024, height: 1040 } })),
+    getDisplayMatching: vi.fn(() => ({
+      workArea: { x: 0, y: 24, width: 1024, height: 1040 },
+      workAreaSize: { width: 1024, height: 1040 },
+    })),
   },
 }));
 
@@ -43,15 +46,6 @@ vi.mock("../jones/threadMonitor/host.ts", () => ({
     dispose: vi.fn(),
     setMainBackgroundThrottling: (enabled: boolean) =>
       main.webContents.setBackgroundThrottling(enabled),
-  }),
-}));
-
-// Likewise for the attention panel's Electron adapter: this suite's partial
-// `electron` mock has no `ipcMain`; manager behavior is covered by
-// jones/attentionPanel/manager.test.ts.
-vi.mock("../jones/attentionPanel/attach.ts", () => ({
-  attachAttentionPanel: () => ({
-    dispose: vi.fn(),
   }),
 }));
 
@@ -110,6 +104,7 @@ function makeFakeBrowserWindow() {
   let zoomLevel = 0;
   const webContents = {
     id: 1,
+    ipc: { on: vi.fn() },
     session: {
       setPermissionRequestHandler: vi.fn(),
       availableSpellCheckerLanguages: ["en-GB", "en-US"],
@@ -1099,6 +1094,20 @@ describe("DesktopWindow", () => {
           [1024, 800, "hiddenInset"],
         );
         assert.deepEqual(openHandler(popout), { action: "deny" });
+
+        const panel = { ...popout, frameName: "jones-attention:1" };
+        assert.deepEqual(openHandler(panel), { action: "deny" });
+        yield* desktopWindow.allowThreadPopout(panel.frameName);
+        assert.deepEqual(openHandler({ ...panel, url: "about:srcdoc" }), { action: "deny" });
+        const allowed = openHandler(panel);
+        assert.strictEqual(allowed.action, "allow");
+        const traits =
+          allowed.action === "allow" ? allowed.overrideBrowserWindowOptions : undefined;
+        assert.deepEqual(
+          [traits?.width, traits?.height, traits?.x, traits?.y, traits?.alwaysOnTop, traits?.show],
+          [440, 600, 568, 40, true, false],
+        );
+        assert.deepEqual(openHandler(panel), { action: "deny" });
 
         const answerPermission = vi.mocked(
           fakeWindow.window.webContents.session.setPermissionRequestHandler,
