@@ -147,20 +147,23 @@ it("starts the Cite actions at the line's left edge after a drag that ends far t
 });
 
 it("focuses the toolbar before the iframe receives the updated shortcut configuration", async () => {
-  const html = injectHtmlRenderBootstrap(`<!doctype html><html><body>
-    <span>Loading</span>
-    <script>
-      const text = document.querySelector("span");
+  const html = injectHtmlRenderBootstrap(
+    "<!doctype html><html><head></head><body><span>Loading</span></body></html>",
+  ).replace(
+    "<head>",
+    // Register first so the bootstrap never sees the held configuration.
+    `<head><script>
       window.addEventListener("message", (event) => {
         if (event.source !== parent || event.data?.method !== "t3/notifications/shortcuts") return;
         if (event.data.params.shortcuts.some((shortcut) => shortcut.key === "u")) {
           event.stopImmediatePropagation();
-        } else if (text.textContent === "Loading") {
-          text.textContent = "Revenue";
+          return;
         }
+        const text = document.querySelector("span");
+        if (text?.textContent === "Loading") text.textContent = "Revenue";
       }, true);
-    </script>
-  </body></html>`);
+    </script>`,
+  );
   const src = URL.createObjectURL(
     new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
   );
