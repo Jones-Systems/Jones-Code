@@ -2448,6 +2448,7 @@
     "packages/terminal-ghostty/src/surface.ts": "accepted-shared",
     "apps/web/src/test/reactElementTree.ts": "jones-owned",
     "apps/web/src/test/reactHookHarness.ts": "jones-owned",
+    "apps/web/src/threadPopoutStore.ts": "accepted-shared",
     "apps/web/src/uiStateStore.test.ts": "jones-tests-in-upstream",
     "apps/web/src/uiStateStore.ts": "accepted-shared",
     "apps/web/src/versionSkew.test.ts": "accepted-shared",

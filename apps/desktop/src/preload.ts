@@ -114,7 +114,7 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 
 // Its own global, so the shared desktop bridge contract stays unchanged.
 if (process.isMainFrame) {
-  contextBridge.exposeInMainWorld("jonesAttentionPanel", createAttentionPanelBridge());
+  contextBridge.exposeInMainWorld("jonesAttentionPopout", createAttentionPanelBridge());
   contextBridge.exposeInMainWorld("jonesFocusDisplay", createFocusDisplayBridge());
 }
 

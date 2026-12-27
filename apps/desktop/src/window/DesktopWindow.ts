@@ -63,7 +63,11 @@ import { watchMacKeyHold } from "./MacKeyHold.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
 import { attachAttentionPanel } from "../jones/attentionPanel/attach.ts";
-import type { AttentionPanelManager } from "../jones/attentionPanel/manager.ts";
+import {
+  attentionPanelWindowOptions,
+  isAttentionPanel,
+  manageAttentionPanel,
+} from "../jones/attentionPanel/manager.ts";
 import { installMainWindowNetworkDiagnostics } from "../jones/networkDiagnostics.ts";
 import { attachFocusDisplay } from "../jones/focusDisplay/attach.ts";
 import type { FocusDisplayHost } from "../jones/focusDisplay/host.ts";
@@ -541,14 +545,11 @@ export const make = Effect.gen(function* () {
   );
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
   const threadMonitors = new Set<ThreadMonitorHost>();
-  const attentionPanels = new Set<AttentionPanelManager>();
   const focusDisplays = new Set<FocusDisplayHost>();
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       for (const monitor of threadMonitors) monitor.dispose();
       threadMonitors.clear();
-      for (const panel of attentionPanels) panel.dispose();
-      attentionPanels.clear();
       for (const display of focusDisplays) display.dispose();
       focusDisplays.clear();
     }),
@@ -683,23 +684,7 @@ export const make = Effect.gen(function* () {
     );
     threadMonitors.add(threadMonitor);
     focusDisplays.add(attachFocusDisplay(window));
-    attentionPanels.add(
-      attachAttentionPanel({
-        main: window,
-        applicationUrl,
-        preloadPath: environment.preloadPath,
-        platform: environment.platform,
-        backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
-        iconPath: "icon" in iconOption ? iconOption.icon : undefined,
-        openExternal: (url) => {
-          void runPromise(electronShell.openExternal(url));
-        },
-        isWebUrl: (url) => Option.isSome(ElectronShell.parseWebExternalUrl(url)),
-        revealMain: () => {
-          void runPromise(revealMain(window));
-        },
-      }),
-    );
+    attachAttentionPanel(window.webContents);
 
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
@@ -964,7 +949,18 @@ export const make = Effect.gen(function* () {
       if (details.url !== "about:blank" || !allowedThreadPopoutNames.delete(details.frameName)) {
         return openWebLink(details);
       }
-      const { workAreaSize } = Electron.screen.getDisplayMatching(window.getBounds());
+      const { workAreaSize, workArea } = Electron.screen.getDisplayMatching(window.getBounds());
+      if (isAttentionPanel(details.frameName)) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: attentionPanelWindowOptions({
+            platform: environment.platform,
+            workArea,
+            backgroundColor: window.getBackgroundColor(),
+            iconPath: "icon" in iconOption ? iconOption.icon : undefined,
+          }),
+        };
+      }
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
@@ -1046,7 +1042,9 @@ export const make = Effect.gen(function* () {
       // timers and resize observers, which would freeze every pop-out it draws.
       holdBackgroundThrottlingOff(window.webContents, "thread-popouts", true);
       popout.webContents.setZoomLevel(window.webContents.getZoomLevel());
-      if (environment.platform === "darwin") {
+      if (isAttentionPanel(frameName)) {
+        manageAttentionPanel(window, popout, frameName, environment.platform);
+      } else if (environment.platform === "darwin") {
         syncMacosWindowButtons(popout);
         // The page that draws the pop-out runs in this window, so it hears the pop-out's state here.
         // A pop-out opened from a full screen window starts full screen without an enter event.
@@ -1703,7 +1701,9 @@ export const make = Effect.gen(function* () {
     }),
     revealThreadPopout: Effect.fn("desktop.window.revealThreadPopout")(function* (name) {
       const popout = threadPopouts.get(name);
-      if (popout && !popout.isDestroyed()) yield* electronWindow.reveal(popout);
+      if (!popout || popout.isDestroyed()) return;
+      if (isAttentionPanel(name)) popout.showInactive();
+      else yield* electronWindow.reveal(popout);
     }),
     threadPopout: Effect.fn("desktop.window.threadPopout")(function* (name) {
       const popout = yield* Effect.sync(() => threadPopouts.get(name));
@@ -1725,8 +1725,13 @@ export const make = Effect.gen(function* () {
         syncWindowAppearance(window, titleBarOverlay, shouldUseDarkColors, environment.platform),
       );
       // Chromium makes a pop-out's window, so ElectronWindow does not know it has an overlay.
-      for (const popout of threadPopouts.values()) {
-        yield* syncWindowAppearance(popout, true, shouldUseDarkColors, environment.platform);
+      for (const [name, popout] of threadPopouts) {
+        yield* syncWindowAppearance(
+          popout,
+          !isAttentionPanel(name),
+          shouldUseDarkColors,
+          environment.platform,
+        );
       }
     }).pipe(Effect.withSpan("desktop.window.syncAppearance")),
   });
