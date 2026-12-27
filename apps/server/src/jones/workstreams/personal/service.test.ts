@@ -5,7 +5,14 @@ import * as Access from "../../../mcp/McpToolAccess.ts";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  PlanId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { WorkstreamToolkit, assignmentResult } from "../../mcp/workstreams/tools.ts";
 import { handlers } from "../../mcp/workstreams/handlers.ts";
@@ -29,10 +36,20 @@ import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Config from "../../../config.ts";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import * as EventStore from "../../../orchestration-v2/EventStore.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import { runMigrations as runUpstreamMigrations } from "../../../persistence/Migrations.ts";
+import {
+  makeRun,
+  providerThreadUpdated,
+  runUpdated,
+  threadCreated,
+} from "../../orchestration/OrphanedRunRecords.testkit.ts";
 import { runMigrations as runJonesMigrations } from "../../persistence/JonesMigrations.ts";
 import peerLinksMigration from "../../persistence/Migrations/119_JonesPeerEnvironmentLinks.ts";
 import migration from "../../persistence/Migrations/153_JonesPersonalWorkstreams.ts";
@@ -43,6 +60,7 @@ import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkst
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
 import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
 import alwaysShowMigration from "../../persistence/Migrations/195_JonesWorkstreamAlwaysShow.ts";
+import * as SidebarProfileChanges from "../../sidebarProfiles/changes.ts";
 import * as ProfileTools from "../../sidebarProfiles/mcpTools.ts";
 import * as SidebarProfiles from "../../sidebarProfiles/service.ts";
 import { sidebarProfilesRpcHandlers } from "../../sidebarProfiles/ws.ts";
@@ -1556,6 +1574,17 @@ const profilesDependencies = Layer.mergeAll(
 ).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
 const profilesFixture = SidebarProfiles.layer.pipe(
   Layer.provideMerge(Personal.layer),
+  Layer.provideMerge(SidebarProfileChanges.layer),
+  Layer.provideMerge(profilesDependencies),
+);
+
+// Production constructs the sink before the sidebar profile service.
+const profilesAfterEventSink = SidebarProfiles.layer.pipe(
+  Layer.provideMerge(Personal.layer),
+  Layer.provideMerge(
+    EventSink.layer.pipe(Layer.provideMerge(Layer.merge(EventStore.layer, ProjectionStore.layer))),
+  ),
+  Layer.provideMerge(SidebarProfileChanges.layer),
   Layer.provideMerge(profilesDependencies),
 );
 
@@ -1580,6 +1609,223 @@ const threadMember = (id: ThreadId, profileId: string | null, rev = 1) =>
   ({ kind: "thread", id, profileId, updatedAt: now, rev, origin: "client-a" }) as const;
 const workstream = (id: string) =>
   P.newPersonalWorkstream({ id, name: id, orderKey: "n", now, origin: "client-a" });
+
+it.effect(
+  "commits and publishes inherited profiles for forks, agent launches and first plan runs",
+  () =>
+    Effect.gen(function* () {
+      const profiles = yield* SidebarProfiles.SidebarProfiles;
+      const personal = yield* Personal.PersonalWorkstreams;
+      const sink = yield* EventSink.EventSinkV2;
+      const at = DateTime.makeUnsafe(now);
+      const birth = (id: ThreadId, patch: Partial<OrchestrationV2AppThread> = {}) => {
+        const event = threadCreated(id, at, null);
+        if (event.type !== "thread.created") throw new Error("Expected a thread birth fixture");
+        return { ...event, payload: { ...event.payload, ...patch } };
+      };
+      const source = ThreadId.make("profile-source");
+      const fork = ThreadId.make("profile-fork");
+      const agent = ThreadId.make("profile-agent");
+      const plan = ThreadId.make("profile-plan");
+      const overridden = ThreadId.make("profile-overridden");
+      const peer = ThreadId.make("profile-peer");
+      yield* sink.write({ events: [birth(source), birth(plan), birth(overridden)] });
+      yield* personal.assign({
+        threadId: source,
+        workstream: workstream("release"),
+        expectedRevision: 0,
+      });
+      yield* profiles.put({
+        profiles: [profile("work"), profile("home")],
+        memberships: [
+          workstreamMember("release", "work"),
+          threadMember(threadId, "home"),
+          threadMember(overridden, null),
+        ],
+      });
+
+      const watching = yield* Deferred.make<void>();
+      const published = yield* profiles.changes.pipe(
+        Stream.tap(() => Deferred.succeed(watching, undefined)),
+        Stream.drop(1),
+        Stream.runHead,
+        Effect.timeoutOption("1 second"),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(watching);
+      yield* sink.write({
+        events: [
+          birth(fork, {
+            lineage: { parentThreadId: source, relationshipToParent: "fork", rootThreadId: source },
+          }),
+        ],
+      });
+      const inherited = (yield* profiles.snapshot).memberships.find(({ id }) => id === fork);
+      assert.equal(inherited?.profileId, "work");
+      yield* TestClock.adjust("1 second");
+      const delivered = Option.flatten(yield* Fiber.join(published));
+      assert.isTrue(Option.isSome(delivered), "the committed fork notified the profile subscriber");
+      assert.deepInclude(Option.getOrThrow(delivered).memberships, inherited);
+
+      yield* sink.write({
+        events: [
+          birth(agent, { createdBy: "agent", creationSource: "mcp", launchedFrom: { threadId } }),
+          birth(peer, {
+            createdBy: "agent",
+            creationSource: "mcp",
+            launchedFrom: {
+              threadId,
+              environmentId: EnvironmentId.make("profile-peer-environment"),
+            },
+          }),
+        ],
+      });
+      for (const target of [plan, overridden]) {
+        const provider = ProviderThreadId.make(`profile-provider:${target}`);
+        const run = runUpdated({
+          ...makeRun({
+            threadId: target,
+            providerThreadId: provider,
+            id: RunId.make(`profile-run:${target}`),
+            ordinal: 1,
+            status: "queued",
+            rootNodeId: null,
+            activeAttemptId: null,
+            now: at,
+          }),
+          sourcePlanRef: { threadId, planId: PlanId.make("source-plan") },
+        });
+        if (run.type !== "run.updated") throw new Error("Expected a run fixture");
+        yield* sink.write({
+          events: [providerThreadUpdated(target, provider, at), { ...run, type: "run.created" }],
+        });
+      }
+      const snapshot = yield* profiles.snapshot;
+      const byThread = new Map(
+        snapshot.memberships
+          .filter(({ kind }) => kind === "thread")
+          .map(({ id, profileId }) => [id, profileId]),
+      );
+      assert.equal(byThread.get(agent), "home");
+      assert.equal(byThread.get(plan), "home");
+      assert.equal(byThread.get(overridden), null);
+      assert.isFalse(byThread.has(peer));
+      assert.equal((yield* personal.readThread(fork)).assignment.workstreamId, null);
+    }).pipe(Effect.provide(profilesAfterEventSink)),
+);
+
+const inheritedFork = (id: ThreadId) => {
+  const birth = threadCreated(id, DateTime.makeUnsafe(now), null);
+  if (birth.type !== "thread.created") throw new Error("Expected a thread birth fixture");
+  return {
+    ...birth,
+    payload: {
+      ...birth.payload,
+      lineage: {
+        relationshipToParent: "fork" as const,
+        parentThreadId: threadId,
+        rootThreadId: threadId,
+      },
+    },
+  };
+};
+
+it.effect("publishes an inherited profile while another transaction owns the SQLite writer", () =>
+  Effect.gen(function* () {
+    const fork = ThreadId.make("profile-fork-with-overlapping-writer");
+    const publishing = yield* Deferred.make<void>();
+    const resumePublish = yield* Deferred.make<void>();
+    const holdingWriter = yield* Deferred.make<void>();
+    const releaseWriter = yield* Deferred.make<void>();
+    const published = yield* Deferred.make<void>();
+    const gatedStore = Layer.effect(
+      EventStore.EventStoreV2,
+      Effect.gen(function* () {
+        const store = yield* EventStore.EventStoreV2;
+        return EventStore.EventStoreV2.of({
+          ...store,
+          publishCommitted: (events) =>
+            (events.some((row) => "event" in row && row.event.threadId === fork)
+              ? Deferred.succeed(publishing, undefined).pipe(
+                  Effect.andThen(Deferred.await(resumePublish)),
+                )
+              : Effect.void
+            ).pipe(Effect.andThen(store.publishCommitted(events))),
+        });
+      }),
+    ).pipe(Layer.provide(EventStore.layer));
+    const connectedSink = EventSink.layer.pipe(
+      Layer.provideMerge(Layer.merge(gatedStore, ProjectionStore.layer)),
+      Layer.provideMerge(profilesFixture),
+    );
+
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const profiles = yield* SidebarProfiles.SidebarProfiles;
+      const sink = yield* EventSink.EventSinkV2;
+      yield* profiles.put({
+        profiles: [profile("work")],
+        memberships: [threadMember(threadId, "work")],
+      });
+      const first = yield* sink.write({ events: [inheritedFork(fork)] }).pipe(
+        Effect.tap(() => Deferred.succeed(published, undefined)),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(publishing);
+      const next = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`UPDATE jones_sidebar_profiles SET name = 'Concurrent edit' WHERE id = 'work'`;
+            yield* Deferred.succeed(holdingWriter, undefined);
+            yield* Deferred.await(releaseWriter);
+          }),
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(holdingWriter);
+
+      const finishedWhileWriterHeld = yield* Deferred.await(published).pipe(
+        Effect.timeoutOption("1 second"),
+        Effect.forkChild,
+      );
+      yield* Deferred.succeed(resumePublish, undefined);
+      yield* TestClock.adjust("1 second");
+      const result = yield* Fiber.join(finishedWhileWriterHeld);
+      // Always release the writer before checking, so a failing implementation can drain.
+      yield* Deferred.succeed(releaseWriter, undefined);
+      yield* Fiber.join(next);
+      yield* Fiber.join(first);
+
+      assert.isTrue(Option.isSome(result), "profile notification did not need the SQLite writer");
+      const snapshot = yield* profiles.snapshot;
+      assert.equal(snapshot.memberships.find(({ id }) => id === fork)?.profileId, "work");
+      assert.equal(snapshot.profiles.find(({ id }) => id === "work")?.name, "Concurrent edit");
+    }).pipe(Effect.provide(connectedSink));
+  }),
+);
+
+it.effect.each([
+  { choice: "assignment to another profile", profileId: "home" },
+  { choice: "clear", profileId: null },
+])("accepts a concurrent first explicit $choice after inheriting", ({ profileId }) =>
+  Effect.gen(function* () {
+    const profiles = yield* SidebarProfiles.SidebarProfiles;
+    const sink = yield* EventSink.EventSinkV2;
+    const fork = ThreadId.make("profile-fork-with-explicit-choice");
+    yield* profiles.put({
+      profiles: [profile("work"), profile("home")],
+      memberships: [threadMember(threadId, "work")],
+    });
+    yield* sink.write({ events: [inheritedFork(fork)] });
+
+    // This client chose before it saw the inherited revision, with an older clock.
+    const explicit = { ...threadMember(fork, profileId), updatedAt: "2026-12-23T11:59:59.000Z" };
+    const result = yield* profiles.put({ profiles: [], memberships: [explicit] });
+    assert.deepEqual(
+      result.snapshot.memberships.find(({ id }) => id === fork),
+      explicit,
+    );
+  }).pipe(Effect.provide(profilesAfterEventSink)),
+);
 
 it.effect("keeps profiles and members in the database for the next server start", () =>
   Effect.gen(function* () {

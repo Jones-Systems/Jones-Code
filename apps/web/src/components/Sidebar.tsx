@@ -672,6 +672,7 @@ function useSidebarThreads(input: {
   readonly boundDispatcherThreadKeys: ReadonlySet<string>;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
+  readonly profileRoute: Parameters<typeof useSidebarProfileFilter>[0]["route"];
   readonly departingThreadKey: string | null;
   readonly personalWorkstreams: ReturnType<typeof usePersonalWorkstreams>["state"];
   readonly workstreamsEnabled: boolean;
@@ -734,9 +735,10 @@ function useSidebarThreads(input: {
     counts: allCounts,
     threads: globallyVisibleThreads,
   } = useThreadStatusFilter(unprofiledThreads, "current", statusWakeAt, routeRowThreadKey);
-  // Jones: the selected profile limits every section below; with All selected it changes nothing.
+  // Jones: the displayed profile limits every section below.
   const profileFilter = useSidebarProfileFilter({
     profileId: input.profileId,
+    route: input.profileRoute,
     roster: unprofiledThreads,
     currentRoster: scopedThreads,
     heldThreads: threads,
@@ -747,7 +749,7 @@ function useSidebarThreads(input: {
     classified,
   });
 
-  const statusCounts = input.profileId === null ? allCounts : profileFilter.counts;
+  const statusCounts = profileFilter.profileId === null ? allCounts : profileFilter.counts;
   const personalVisibleThreads = usePersonalStatusSelection(
     unprofiledThreads,
     profileFilter.visibleWorkstreams,
@@ -799,7 +801,7 @@ function useSidebarThreads(input: {
   const settledLimitFor = (id: string | null) =>
     (settledTail.scopeKey === settledResetKey ? settledTail.counts.get(id) : undefined) ??
     THREAD_LIST_SETTLED_INITIAL_COUNT;
-  const settledVisibleCount = settledLimitFor(input.profileId);
+  const settledVisibleCount = settledLimitFor(profileFilter.profileId);
 
   const allSections = partitionSidebarThreads({
     threads,
@@ -946,7 +948,7 @@ function useSidebarThreads(input: {
       activeKeys: activeThreads.map(threadShellKey),
     };
   };
-  const selected = rosterFor(input.profileId);
+  const selected = rosterFor(profileFilter.profileId);
   const {
     pinnedThreads,
     activeThreads,
@@ -985,6 +987,8 @@ function useSidebarThreads(input: {
         allSections.snoozeNow,
       ),
     profileMarksKey: profileFilter.marksKey,
+    activeProfile: profileFilter.profile,
+    revealingProfile: profileFilter.revealing,
     // Menus offer every Workstream, so work can move out of the selected profile.
     visibleWorkstreamState: workstreamSnooze.visibleState,
     statusFilter,
@@ -1008,7 +1012,7 @@ function useSidebarThreads(input: {
       setSettledTail((current) => ({
         scopeKey: current.scopeKey,
         counts: new Map(current.counts).set(
-          input.profileId,
+          profileFilter.profileId,
           settledVisibleCount + THREAD_LIST_SETTLED_PAGE_COUNT,
         ),
       })),
@@ -1333,7 +1337,7 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
-  const activeProfile = useListedSidebarProfile();
+  const listedProfile = useListedSidebarProfile();
   const { profiles } = useSidebarProfiles();
   const gt = useGT();
   const messages = useMessages();
@@ -1852,7 +1856,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }),
         );
   const sidebarRoster = useSidebarThreads({
-    profileId: activeProfile?.id ?? null,
+    profileId: listedProfile?.id ?? null,
     excludedEnvironmentIds: jonesExcludedEnvironmentIds,
     excludedEnvironmentKey: jonesExcludedEnvironmentKey,
     projectScopeKey,
@@ -1864,6 +1868,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     boundDispatcherThreadKeys,
     delegatedUnderParent,
     routeRowThreadKey,
+    profileRoute: {
+      owner: routeReveal,
+      key: routeThreadKey ?? routeRevealKey,
+      threadKey: routeRowThreadKey,
+      inPlace: routeKeyInPlace,
+    },
     departingThreadKey,
     personalWorkstreams: workstreamController.state,
     workstreamsEnabled,
@@ -1896,6 +1906,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readWorkstreamOrderRoster,
     snoozedWorkstreams,
     profileMarksKey,
+    activeProfile,
+    revealingProfile,
     visibleWorkstreamState,
     settledVisibleCount,
     settledCount,
@@ -5060,6 +5072,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <ProfilePanes
             activeId={activeProfile?.id ?? null}
             searching={!showThreadList}
+            revealRoute={revealingProfile}
             header={
               <SidebarGroup
                 className="z-[1]"
@@ -5146,6 +5159,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ) : null}
                 <WorkstreamCreateForm
                   controller={workstreamController.controller}
+                  displayedProfileId={activeProfile?.id ?? null}
                   nameIconProjects={nameIconProjects}
                   canSetNameIcon={workstreamController.state.canSetNameIcon === true}
                   open={workstreamCreateOpen}

@@ -6,8 +6,10 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as Threads from "../../../orchestration-v2/ThreadManagementService.ts";
+import { makeSidebarProfileMemberships } from "../../sidebarProfiles/memberships.ts";
 import * as Personal from "../personal/service.ts";
 import * as Store from "./AutoRouteStore.ts";
 import * as Model from "./WorkstreamClassifierModel.ts";
@@ -51,6 +53,7 @@ export class WorkstreamAutoRoute extends Context.Service<
 
 const make = Effect.gen(function* () {
   const store = yield* Store.make;
+  const profiles = makeSidebarProfileMemberships(yield* SqlClient.SqlClient);
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const threads = yield* Threads.ThreadManagementService;
   const personal = yield* Personal.PersonalWorkstreams;
@@ -86,8 +89,12 @@ const make = Effect.gen(function* () {
     });
     const currentTime = Date.parse(yield* now);
     const definitions = yield* personal.readDefinitions();
+    const inProfile = yield* profiles.autoRouteScope(observation.threadId);
     const candidates = selectCandidates(
-      definitions.filter((workstream) => !isPersonalWorkstreamSnoozed(workstream, currentTime)),
+      definitions.filter(
+        (workstream) =>
+          inProfile(workstream) && !isPersonalWorkstreamSnoozed(workstream, currentTime),
+      ),
       excludedIds,
       stats,
     );

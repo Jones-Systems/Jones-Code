@@ -68,22 +68,27 @@ export function fakeProfileServer(
     profiles: [...profiles.values()],
     memberships: [...members.values()],
   });
+  const commit = (input: PutSidebarProfilesInput): PutSidebarProfilesResult => {
+    for (const row of input.profiles) {
+      const current = profiles.get(row.id);
+      if (!current || compareSidebarProfiles(row, current) > 0) profiles.set(row.id, row);
+    }
+    for (const row of input.memberships) {
+      const key = `${row.kind}:${row.id}`;
+      const current = members.get(key);
+      if (!current || compareSidebarProfileMemberships(row, current) > 0) members.set(key, row);
+    }
+    sequence++;
+    const committed = snapshot();
+    for (const queue of queues) Effect.runSync(Queue.offer(queue, committed));
+    return { snapshot: committed, missingThreadIds: [] };
+  };
   const put = (input: PutSidebarProfilesInput) =>
-    Effect.suspend((): Effect.Effect<PutSidebarProfilesResult, SidebarProfilesError> => {
-      if (rejecting) return Effect.fail(new SidebarProfilesError({ code: "storage_unavailable" }));
-      for (const row of input.profiles) {
-        const current = profiles.get(row.id);
-        if (!current || compareSidebarProfiles(row, current) > 0) profiles.set(row.id, row);
-      }
-      for (const row of input.memberships) {
-        const key = `${row.kind}:${row.id}`;
-        const current = members.get(key);
-        if (!current || compareSidebarProfileMemberships(row, current) > 0) members.set(key, row);
-      }
-      sequence++;
-      for (const queue of queues) Effect.runSync(Queue.offer(queue, snapshot()));
-      return Effect.succeed({ snapshot: snapshot(), missingThreadIds: [] });
-    });
+    Effect.suspend(() =>
+      rejecting
+        ? Effect.fail(new SidebarProfilesError({ code: "storage_unavailable" }))
+        : Effect.succeed(commit(input)),
+    );
   const subscribe = () =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -98,6 +103,10 @@ export function fakeProfileServer(
     put,
     subscribe,
     snapshot,
+    /** A server-created thread publishes its inherited membership on the same snapshot stream. */
+    commitThreadMembership: (threadId: ThreadId, profileId: string) => {
+      commit({ profiles: [], memberships: [member("thread", threadId, profileId)] });
+    },
     profileOf: (kind: "workstream" | "thread", id: string) =>
       members.get(`${kind}:${id}`)?.profileId ?? null,
     workstreamsIn: (profileId: string) =>

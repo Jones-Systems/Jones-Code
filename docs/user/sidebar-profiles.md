@@ -13,20 +13,23 @@ Drag a circle left or right to reorder your profiles. **All** always stays first
 with the keyboard, focus its circle, press **Shift+F10**, then choose **Move left** or **Move right**.
 
 Double-click a circle to change its name or color. Right-click it to edit, move or delete the profile.
-Deleting a profile keeps its Workstreams and threads, which then appear only in **All**.
+Deleting a profile keeps its Workstreams and threads. Browse them in **All**. An open thread can
+stay visible beside the chosen profile's threads.
 
 ## Put work in a profile
 
 - Right-click a Workstream and choose **Move to profile**. Its threads follow it.
 - Right-click a thread that has no Workstream and choose **Move to profile**. You can select several
   threads first.
-- A new Workstream joins the selected profile. To put it in another profile, or in none, use the profile
-  picker in the **New Workstream** form.
-- A new thread starts in the selected profile. Change it beside the Workstream picker before you send.
+- A new Workstream joins the profile shown in the sidebar. To put it in another profile, or in
+  none, use the profile picker in the **New Workstream** form.
+- A new thread starts in the last profile you chose. Change it beside the Workstream picker before you send.
   If you switch profiles while the new thread is still empty, it follows you.
+- Forks, threads started by an agent, and new threads started from a plan inherit the source
+  thread's profile when the source is on the same environment.
 
-A thread with a Workstream always uses the Workstream's profile. Threads and Workstreams without a
-profile appear only in **All**.
+A thread with a Workstream always uses the Workstream's profile. Automatic sorting considers only
+Workstreams in the new thread's profile. Use **All** to browse threads and Workstreams without a profile.
 
 ## Switch profiles
 
@@ -40,7 +43,12 @@ or swiping to pick up where you left off. Opening a thread takes priority so you
 Closing the window clears these scroll positions.
 
 A dot on a circle means a thread in that profile needs you or has finished. Point to the circle for the
-counts. Search, the command palette, the Dispatcher and attention cards always cover every profile.
+counts. Sidebar search follows the profile shown. The command palette, the Dispatcher and attention
+cards cover every profile.
+Opening a thread from another profile temporarily shows that profile, using the latest membership
+the app has. If the thread has no known profile yet, its row appears beside your selected profile's
+threads while the app waits for updates. Your saved choice stays the same. Selecting any circle
+while the thread is open, including the highlighted one, takes precedence until you navigate again.
 
 Profiles are saved on your environments, so your connected web and desktop clients share them. Each
 client remembers its own selected profile. If an environment does not support profiles yet, update it

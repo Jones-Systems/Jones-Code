@@ -63,6 +63,9 @@ export const SidebarProfileMembership = Schema.Union([
 ]);
 export type SidebarProfileMembership = typeof SidebarProfileMembership.Type;
 
+/** Reserved origin for a loose thread's creation-time default. */
+export const INHERITED_THREAD_PROFILE_ORIGIN = "thread-inherited";
+
 export const SidebarProfilesSnapshot = Schema.Struct({
   environmentId: EnvironmentId,
   sequence: NonNegativeInt,
@@ -111,4 +114,10 @@ export const compareSidebarProfiles = (a: SidebarProfile, b: SidebarProfile): -1
 export const compareSidebarProfileMemberships = (
   a: SidebarProfileMembership,
   b: SidebarProfileMembership,
-): -1 | 0 | 1 => compareVersions(a, b) || compare(a.profileId ?? "", b.profileId ?? "");
+): -1 | 0 | 1 =>
+  compare(
+    Number(b.kind === "thread" && b.origin === INHERITED_THREAD_PROFILE_ORIGIN),
+    Number(a.kind === "thread" && a.origin === INHERITED_THREAD_PROFILE_ORIGIN),
+  ) ||
+  compareVersions(a, b) ||
+  compare(a.profileId ?? "", b.profileId ?? "");

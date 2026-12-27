@@ -18,15 +18,17 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { cn } from "../../lib/utils";
 import { ensureLocalApi } from "../../localApi";
 import { personalStatusFilterColors } from "../workstreams/PersonalSidebarGroupHeader";
-import type { ProfileMark, ProfileMarks } from "./filter";
+import type { ProfileBarView, ProfileMark } from "./filter";
 import { showProfileFailure } from "./notices";
 import { profileColors, profileInitial } from "./presentation";
 import { ProfileEditor } from "./ProfileEditor";
 import { ProfileSwitchMotion } from "./ProfileSwitchMotion";
 import {
+  clearDeletedSidebarProfile,
   selectSidebarProfile,
   sidebarProfilesController,
   useActiveSidebarProfile,
+  useSidebarProfileChoice,
   useSidebarProfiles,
 } from "./state";
 
@@ -39,6 +41,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   const { profiles, supported, canEdit } = useSidebarProfiles();
   const active = useActiveSidebarProfile();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const choice = useSidebarProfileChoice();
   const [editing, setEditing] = useState<{
     readonly profile: SidebarProfile | null;
     readonly anchor: Element;
@@ -47,7 +50,11 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   const [menuOpen, setMenuOpen] = useState(false);
   if (!supported || (profiles.length === 0 && !canEdit)) return null;
 
-  const marks = JSON.parse(marksKey) as ProfileMarks;
+  const { marks, reveal } = JSON.parse(marksKey) as ProfileBarView;
+  const shown =
+    reveal?.choice === choice
+      ? (profiles.find(({ id }) => id === reveal.profileId) ?? active)
+      : active;
   const colors = profileColors(profiles);
   const menuIndex = profiles.findIndex((profile) => profile.id === menu?.id);
   const menuProfile = profiles[menuIndex];
@@ -75,7 +82,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
     if (!confirmed) return;
     const result = await sidebarProfilesController.remove(id);
     if (!result.ok) showProfileFailure(gt`${{ name }} was not deleted`, result.reason);
-    else if (active?.id === id) selectSidebarProfile(null);
+    else clearDeletedSidebarProfile(id);
   };
 
   return (
@@ -89,8 +96,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
         <ProfileCircle
           label={gt`All`}
           color={null}
-          selected={active === null}
-          mark={active === null ? NO_MARK : (marks[""] ?? NO_MARK)}
+          selected={shown === null}
+          mark={shown === null ? NO_MARK : (marks[""] ?? NO_MARK)}
           onSelect={() => selectSidebarProfile(null)}
         >
           <span className="text-3xs tracking-tight">{gt`All`}</span>
@@ -114,8 +121,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
                 <ProfileCircle
                   label={profile.name}
                   color={colors.get(profile.id)!}
-                  selected={active?.id === profile.id}
-                  mark={active?.id === profile.id ? NO_MARK : (marks[profile.id] ?? NO_MARK)}
+                  selected={shown?.id === profile.id}
+                  mark={shown?.id === profile.id ? NO_MARK : (marks[profile.id] ?? NO_MARK)}
                   onSelect={() => selectSidebarProfile(profile.id)}
                   onEdit={canEdit ? (anchor) => setEditing({ profile, anchor }) : undefined}
                   onMenu={(anchor) => {
@@ -189,8 +196,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
         />
       ) : null}
       <ProfileSwitchMotion
-        name={active?.name ?? gt`All`}
-        color={active ? colors.get(active.id)! : null}
+        name={shown?.name ?? gt`All`}
+        color={shown ? colors.get(shown.id)! : null}
       />
     </div>
   );

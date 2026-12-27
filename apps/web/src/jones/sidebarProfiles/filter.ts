@@ -97,8 +97,13 @@ export interface ProfileMark {
   readonly input: number;
   readonly done: number;
 }
-/** Marks by profile ID; the empty string is for threads in no profile, which only All shows. */
+/** Marks by profile ID; the empty string is for threads in no profile. */
 export type ProfileMarks = Readonly<Record<string, ProfileMark>>;
+
+export interface ProfileBarView {
+  readonly marks: ProfileMarks;
+  readonly reveal: { readonly profileId: string; readonly choice: number } | null;
+}
 
 export function profileMarks(
   profileOf: (thread: EnvironmentThreadShell) => string | null,

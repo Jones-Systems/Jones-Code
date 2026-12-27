@@ -13,6 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as PersonalWorkstreams from "../workstreams/personal/service.ts";
+import { SidebarProfileChanges } from "./changes.ts";
 import * as Commands from "./commands.ts";
 
 /**
@@ -59,7 +60,7 @@ const make = Effect.gen(function* () {
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
     .getEnvironmentId;
   const workstreams = yield* PersonalWorkstreams.PersonalWorkstreams;
-  const invalidations = yield* PubSub.unbounded<void>();
+  const invalidations = yield* SidebarProfileChanges;
 
   const readSequence = sql<{ value: number }>`
     SELECT value FROM jones_sidebar_profile_meta WHERE key = 'sequence'`.pipe(
@@ -241,15 +242,14 @@ const make = Effect.gen(function* () {
 
   // Leaving a Workstream can move a thread between memberships inside the Workstream write.
   let published = yield* readSequence.pipe(Effect.orElseSucceed(() => 0));
+  const notifyChanged = Effect.fn("SidebarProfiles.notifyChanged")(function* () {
+    const sequence = yield* readSequence;
+    if (sequence === published) return;
+    published = sequence;
+    yield* PubSub.publish(invalidations, undefined);
+  });
   yield* workstreams.changes.pipe(
-    Stream.runForEach(() =>
-      Effect.gen(function* () {
-        const sequence = yield* readSequence;
-        if (sequence === published) return;
-        published = sequence;
-        yield* PubSub.publish(invalidations, undefined);
-      }),
-    ),
+    Stream.runForEach(notifyChanged),
     Effect.retry({ schedule: Schedule.exponential("1 second"), times: 20 }),
     Effect.ignoreCause({ log: true }),
     Effect.forkScoped,

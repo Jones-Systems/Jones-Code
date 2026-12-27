@@ -3,6 +3,8 @@ import { memo, startTransition, useLayoutEffect, useRef, useState, type ReactNod
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   adjacentSidebarProfileId,
+  announceSidebarProfileSwitch,
+  directionBetweenProfiles,
   registerProfilePager,
   renderListedProfile,
   stepSidebarProfile,
@@ -203,6 +205,7 @@ function createDeck() {
   };
   return {
     register,
+    currentId: () => current?.id,
     setShield(element: HTMLElement | null) {
       shield = element;
     },
@@ -215,10 +218,11 @@ function createDeck() {
       scheduleRender();
       return true;
     },
-    select(id: ProfileId, searching: boolean) {
+    select(id: ProfileId, searching: boolean, revealRoute = false) {
       const next = panes.get(id);
       if (!next || current === next) return;
       const old = current;
+      const revealDirection = old && revealRoute ? directionBetweenProfiles(old.id, id) : null;
       if (old && !old.host.hasAttribute("data-profile-search"))
         remember(old.id, viewportOf(old.host));
       if (adjacent === next && settling.length === 0) {
@@ -226,9 +230,26 @@ function createDeck() {
       } else {
         clear();
         if (!searching) restore(next.id, viewportOf(next.host));
-        current = next;
+        if (
+          old &&
+          revealDirection &&
+          !searching &&
+          !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ) {
+          adjacent = next;
+          direction = revealDirection;
+          viewportOf(old.host).style.translate = "0px";
+          viewportOf(next.host).style.translate = revealDirection === "forward" ? "100%" : "-100%";
+          settle(true);
+        } else {
+          current = next;
+        }
       }
       reveal();
+      if (revealDirection) {
+        announceSidebarProfileSwitch(revealDirection);
+        scheduleRender();
+      }
     },
     follow(id: ProfileId, side: SwitchDirection, distance: number | null) {
       if (!current || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -269,11 +290,13 @@ export function ProfilePanes({
   header,
   children,
   searching,
+  revealRoute,
 }: {
   activeId: ProfileId;
   header: ReactNode;
   children: (id: ProfileId, selected: boolean) => ReactNode;
   searching: boolean;
+  revealRoute: boolean;
 }) {
   const { profiles } = useSidebarProfiles();
   const [deck] = useState(createDeck);
@@ -282,12 +305,18 @@ export function ProfilePanes({
   const index = order.indexOf(activeId);
   const relative = (offset: number) =>
     order[(index + offset + order.length) % order.length] ?? null;
+  const [view, setView] = useState<{ id: ProfileId; outgoing?: ProfileId }>({ id: activeId });
+  const outgoingId = view.id === activeId ? view.outgoing : view.id;
+  if (view.id !== activeId) setView({ id: activeId, outgoing: view.id });
+  // A route can reveal a distant profile. Keep the outgoing pane for the slide within the same
+  // preparation budget, after reserving an immediate neighbor on each side.
+  const outgoing =
+    revealRoute && outgoingId !== undefined && order.includes(outgoingId) ? [outgoingId] : [];
   const wanted = searching
     ? [activeId]
-    : [...new Set([activeId, relative(1), relative(-1), relative(2), relative(-2)])].slice(
-        0,
-        MAX_PANES,
-      );
+    : [
+        ...new Set([activeId, relative(1), relative(-1), ...outgoing, relative(2), relative(-2)]),
+      ].slice(0, MAX_PANES);
   const [prepared, setPrepared] = useState<readonly ProfileId[]>([activeId]);
   // Do not reorder the mounted DOM on every step. Moving an existing
   // scroll container can reset its offset, even if its React key is stable.
@@ -314,17 +343,24 @@ export function ProfilePanes({
   const follow = useStableCallback((side: SwitchDirection, distance: number | null) => {
     deck.follow(adjacentSidebarProfileId(side), side, distance);
   });
+  // A manual choice can clear the reveal while the deck is already moving and React is still held.
+  const selectCommitted = useStableCallback((id: ProfileId, isSearching: boolean) =>
+    deck.select(id, isSearching, revealRoute),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- switch the committed scroll container before route reveal's animation frame
   useLayoutEffect(() => {
-    deck.select(activeId, searching);
-  }, [activeId, deck, searching]);
+    selectCommitted(activeId, searching);
+  }, [activeId, searching, selectCommitted]);
   const enabled = order.length > 1;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one gesture owner for the entire sidebar
   useLayoutEffect(() => {
     const sidebar = root.current?.closest('[data-slot="sidebar"]');
     if (!sidebar || !enabled) return;
     const unregisterSwipe = registerSidebarSwipe(sidebar, { follow, step: stepSidebarProfile });
-    const unregisterPager = registerProfilePager((id) => deck.show(id));
+    const unregisterPager = registerProfilePager({
+      currentId: deck.currentId,
+      show: (id) => deck.show(id),
+    });
     return () => {
       unregisterSwipe();
       unregisterPager();

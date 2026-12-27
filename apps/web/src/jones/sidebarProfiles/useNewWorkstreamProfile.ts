@@ -1,16 +1,15 @@
 import { useState } from "react";
-import { useActiveSidebarProfile, useSidebarProfiles } from "./state";
+import { useSidebarProfiles } from "./state";
 
-/** The profile a new Workstream will join: the active one until the owner picks another. */
-export function useNewWorkstreamProfile() {
+/** Follow the sidebar's displayed profile until the owner picks another for this Workstream. */
+export function useNewWorkstreamProfile(displayedProfileId: string | null) {
   const { profiles } = useSidebarProfiles();
-  const active = useActiveSidebarProfile();
-  // Undefined follows the active profile; null is a chosen "No profile".
+  // Undefined follows the displayed profile; null is a chosen "No profile".
   const [picked, setPicked] = useState<string | null>();
   const follows =
     picked === undefined || (picked !== null && !profiles.some((profile) => profile.id === picked));
   return {
-    profileId: follows ? (active?.id ?? null) : picked,
+    profileId: follows ? displayedProfileId : picked,
     pick: setPicked,
     reset: () => setPicked(undefined),
   };
