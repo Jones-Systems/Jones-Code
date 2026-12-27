@@ -556,12 +556,17 @@ describe("sidebar profiles", () => {
     await userEvent.click(circle("Work"));
     await openThread(app, "t-garden");
     await expect.element(page.getByText("Answer 0 for t-garden.").first()).toBeVisible();
-    const savedWhileWaiting = savedProfile();
+    await vi.waitFor(() => expect(selected()).toBe("Show Work"));
+    expect(savedProfile()).toBe("work");
 
     ready.resolve();
-    expect(savedWhileWaiting).toBe("work");
-    await showsOnly(["Garden task"], ["Work loose"]);
-    expect(selected()).toBe("Show Home");
+    // During the prepared switch, the previous All pane can still satisfy the row checks.
+    await vi.waitFor(() => {
+      expect(selected()).toBe("Show Home");
+      expect(activePane()?.dataset.profilePane).toBe("home");
+      expect(listed("Garden task")).toBe(true);
+      expect(listed("Work loose")).toBe(false);
+    });
     expect(savedProfile()).toBe("work");
   });
 
