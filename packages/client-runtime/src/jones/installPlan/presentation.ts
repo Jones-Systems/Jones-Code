@@ -9,7 +9,7 @@ import type {
   JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesRecoveryPreflight } from "@t3tools/contracts/jones/jonesOperations";
-import type { JonesUpdateObservation } from "../updates/jonesUpdates.ts";
+import { jonesDownloadProgressText, type JonesUpdateObservation } from "../updates/jonesUpdates.ts";
 import { jonesTargetStatus } from "../updates/targetStatus.ts";
 import {
   deviceHasPriorInstallForLatestDownload,
@@ -87,9 +87,16 @@ function rowProgress(
   observation: JonesUpdateObservation | undefined,
   latestOperationId: string | undefined,
   planless: boolean,
+  resolve: M | undefined,
 ): InstallProgressView | undefined {
   const progress = progressForOperation(observation?.state?.progress, latestOperationId, planless);
-  return progress === undefined ? undefined : installProgressView(progress, observation?.heardAt);
+  const downloadText =
+    observation?.freshness === "fresh"
+      ? jonesDownloadProgressText(observation.state, resolve)
+      : undefined;
+  return progress === undefined
+    ? undefined
+    : installProgressView(progress, observation?.heardAt, downloadText);
 }
 
 function settledInstallProgress(progress: InstallProgressView | undefined, committed: boolean) {
@@ -254,7 +261,12 @@ export function installPlanPresentation(
         receipt.updateId === operationId &&
         receipt.outcome?.status === "committed",
     );
-    const reportedProgress = rowProgress(observed?.observation, latest?.operationId, planless);
+    const reportedProgress = rowProgress(
+      observed?.observation,
+      latest?.operationId,
+      planless,
+      options.resolve,
+    );
     const pendingAttempt = latest !== undefined && operationOutstanding(latest);
     const installSettled = latest?.step === "install" && !pendingAttempt;
     const launcherRejected = receipt?.code === "launcher-rejected";
@@ -545,6 +557,7 @@ export function installPlanPresentation(
     options.laptop?.freshness === "fresh" ? options.laptop : undefined,
     laptopOperation?.operationId,
     planless,
+    options.resolve,
   );
   const laptopCommitted = laptopPhase === "verified" || laptopPhase === "committedGatePending";
   const explicitLaptopOutcome =
@@ -576,6 +589,10 @@ export function installPlanPresentation(
             : laptopAlreadyRunning
               ? ALREADY_RUNNING_TEXT
               : (laptopCopy[laptopPhase] ?? "Not confirmed");
+  const laptopDownloadText =
+    laptopPhase === "downloading" && laptopState?.provenance?.sourceSha === plan.target.sourceSha
+      ? jonesDownloadProgressText(laptopState, options.resolve)
+      : undefined;
   const abandoningStage = plan.laptop.stageAbandonment;
   const laptopActions = {
     abandon:
@@ -636,9 +653,10 @@ export function installPlanPresentation(
       phase: laptopPhase,
       copyKey: `laptop.${laptopPhase}`,
       text:
-        laptopProgress?.text !== undefined && !explicitLaptopOutcome && laptopPhase !== "held"
+        laptopDownloadText ??
+        (laptopProgress?.text !== undefined && !explicitLaptopOutcome && laptopPhase !== "held"
           ? laptopProgress.text
-          : laptopText,
+          : laptopText),
       gateIssue,
       reopenToCheckInstall,
       hasRecoveryDuty: planHasLaptopRecoveryDuty(plan),

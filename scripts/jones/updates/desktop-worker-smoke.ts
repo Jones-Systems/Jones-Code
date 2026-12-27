@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
+import { readJonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 import {
   createJonesStageAttempt,
   JONES_ACTIONS_RECEIPT_FILE,
@@ -32,6 +33,7 @@ type JonesStagingJob =
 type JonesStagingWorkerMessage =
   | { type: "admit-request"; jobId: string }
   | { type: "phase"; jobId: string; phase: "verifying" }
+  | { type: "download-progress"; jobId: string; progress: unknown }
   | { type: "result"; jobId: string; value: unknown }
   | { type: "error"; jobId: string; error: { name: string; reason?: string } };
 type JonesPreparedStage = {
@@ -294,9 +296,18 @@ export async function runJob(
         message.type === "phase" &&
         message.phase === "verifying" &&
         evidence.phases.length < 4
-      )
+      ) {
         evidence.phases.push(message.phase);
-      else if (message.type === "result" || message.type === "error") {
+      } else if (message.type === "download-progress") {
+        requireProof(
+          job.kind === "prepare" &&
+            admissions === 0 &&
+            terminalReplies === 0 &&
+            (message.progress === null ||
+              readJonesUpdateDownloadProgress(message.progress) !== undefined),
+          "Unexpected packaged worker download progress.",
+        );
+      } else if (message.type === "result" || message.type === "error") {
         terminalReplies++;
         reply = message;
         evidence.reply = message.type;

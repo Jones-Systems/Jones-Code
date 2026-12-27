@@ -40,6 +40,7 @@ import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateIdleTooltip,
   getDesktopUpdateInstallConfirmationMessage,
+  getJonesDesktopDownloadMessage,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
   manualUpdateGuidance,
@@ -543,6 +544,8 @@ function SidebarUpdateControl() {
   const idleTooltip =
     !showUpdateDetails && !showCheckIcon ? getDesktopUpdateIdleTooltip(state, updatesDenial) : null;
   const opensInstallStatus = canOpenInstallStatusPill(installPlan.native, state, hasUpdates);
+  const downloadMessage =
+    state?.status === "downloading" ? getJonesDesktopDownloadMessage(state, messages) : undefined;
   const tooltip = opensInstallStatus
     ? "Open Install status"
     : runsEverything
@@ -789,6 +792,7 @@ function SidebarUpdateControl() {
             run={run}
             current={everything.machines}
             local={local}
+            downloadMessage={downloadMessage}
             icon={statusIcon}
             {...(run.localVersion === null &&
             action === "install" &&
@@ -913,7 +917,10 @@ function SidebarUpdateControl() {
                       <div className="text-muted-foreground">{idleTooltip.detail}</div>
                     </div>
                   ) : (
-                    <span className="whitespace-pre-line">{tooltip}</span>
+                    <span className="whitespace-pre-line">
+                      {tooltip}
+                      {opensInstallStatus && downloadMessage ? `\n${downloadMessage}` : null}
+                    </span>
                   )}
                 </TooltipPopup>
               ) : null}

@@ -36,11 +36,14 @@ export function createJonesDesktopPreparation(input: {
       forkJonesStagingChild(NodePath.join(input.bundleDirectory, JONES_STAGING_WORKER_FILE)),
     );
   const controllerOptions = {
-    prepareStage: (candidate, roots, onVerifying, { token, onStarted }) =>
+    prepareStage: (candidate, roots, onVerifying, { token, onStarted, onDownloadProgress }) =>
       worker.run(
         { kind: "prepare", token, candidate, roots, platform: input.platform },
         onVerifying,
-        onStarted === undefined ? {} : { onStarted },
+        {
+          ...(onStarted === undefined ? {} : { onStarted }),
+          onDownloadProgress,
+        },
       ),
     cancelPreparation: (token) => worker.cancel(token),
     preparationWorker: () => worker.heldWorker(),

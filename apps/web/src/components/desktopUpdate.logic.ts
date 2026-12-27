@@ -13,12 +13,14 @@ import { channelSwitchLabel } from "./sidebar/updateEverything.logic";
 import {
   desktopUpdateVersionLabel,
   getJonesDesktopUpdateBlockedMessage,
+  getJonesDesktopDownloadMessage,
   getJonesDesktopUpdateOutcomeMessage,
   getJonesDesktopUpdateRefusal,
   isJonesDesktopUpdatePending,
 } from "../jones/updates/localDesktopUpdate";
 
 export type DesktopUpdateButtonAction = "download" | "install" | "none";
+export { getJonesDesktopDownloadMessage };
 
 const DEFAULT_DESKTOP_RELEASE_REPOSITORY = "pingdotgg/t3code";
 const GITHUB_REPOSITORY_SEGMENT = /^[A-Za-z0-9._-]+$/u;
@@ -154,6 +156,8 @@ export function getDesktopUpdateButtonTooltip(
     return `Update ${state.availableVersion ? desktopUpdateVersionLabel(state, state.availableVersion) : "available"} ready to download`;
   }
   if (state.status === "downloading") {
+    const jones = getJonesDesktopDownloadMessage(state, resolve);
+    if (jones !== undefined) return jones;
     return typeof state.downloadPercent === "number"
       ? resolve(msg`Downloading update (${{ percent: Math.floor(state.downloadPercent) }}%)`)
       : resolve(msg("Downloading update"));

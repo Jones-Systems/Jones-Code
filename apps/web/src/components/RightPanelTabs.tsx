@@ -778,6 +778,8 @@ function previewFaviconOf(
 ): { url: string | null; capturedUrl: string | null } {
   const snapshot =
     surface.kind === "preview" && surface.resourceId ? sessions[surface.resourceId] : null;
+  // The fallback favicon service receives the hostname, even for an authorized viewer.
+  if (snapshot?.privateSignIn) return { url: null, capturedUrl: null };
   const url = !snapshot || snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
   const favicon = snapshot ? (desktopByTabId[snapshot.tabId]?.favicon ?? null) : null;
   const capturedUrl = favicon && url && sameOrigin(favicon.pageUrl, url) ? favicon.dataUrl : null;

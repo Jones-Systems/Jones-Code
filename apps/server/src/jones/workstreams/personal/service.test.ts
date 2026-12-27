@@ -43,6 +43,7 @@ import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkst
 import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
 import descriptionsMigration from "../../persistence/Migrations/200_JonesWorkstreamDescriptions.ts";
 import alwaysShowMigration from "../../persistence/Migrations/195_JonesWorkstreamAlwaysShow.ts";
+import * as ProfileTools from "../../sidebarProfiles/mcpTools.ts";
 import * as SidebarProfiles from "../../sidebarProfiles/service.ts";
 import { sidebarProfilesRpcHandlers } from "../../sidebarProfiles/ws.ts";
 import * as Personal from "./service.ts";
@@ -1766,4 +1767,214 @@ it.effect(
         [unassignedId, null],
       ]);
     }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("sidebar profile creation is retryable and a stale delete cannot undo a newer edit", () =>
+  Effect.gen(function* () {
+    const service = yield* SidebarProfiles.SidebarProfiles;
+    const create = { kind: "create", id: "work", name: "Work" } as const;
+    const created = yield* Effect.all([service.edit(create), service.edit(create)], {
+      concurrency: 2,
+    });
+    assert.deepEqual(created.map((r) => r.outcome).sort(), ["already_satisfied", "applied"]);
+    assert.equal(created[0].sequence, 1);
+    assert.deepEqual(created[0].profiles, created[1].profiles);
+    assert.equal(
+      (yield* service.edit({ ...create, name: "Other" }).pipe(Effect.flip)).code,
+      "id_conflict",
+    );
+
+    const { sequence } = yield* service.edit({ kind: "create", id: "home", name: "Home" });
+    const edit = { kind: "update", id: "home", expectedSequence: sequence } as const;
+    const published = yield* service.changes.pipe(
+      Stream.filter((s) => s.sequence > sequence),
+      Stream.take(1),
+      Stream.runCollect,
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const updated = yield* service.edit({
+      ...edit,
+      name: "Personal",
+      color: "#CC00FF",
+      position: 1,
+    });
+    assert.equal(updated.sequence, sequence + 1);
+    assert.deepEqual(yield* Fiber.join(published), [yield* service.snapshot]);
+    assert.equal(
+      (yield* service.edit({ ...edit, delete: true }).pipe(Effect.flip)).code,
+      "precondition_failed",
+    );
+    const list = yield* service.list;
+    assert.deepEqual(
+      list.profiles.map((p) => [p.id, p.name, p.color, p.rev]),
+      [
+        ["home", "Personal", "#CC00FF", 2],
+        ["work", "Work", null, 1],
+      ],
+    );
+    yield* service.edit({ ...edit, expectedSequence: list.sequence, delete: true });
+    assert.deepEqual(
+      (yield* service.list).profiles.map((p) => p.id),
+      ["work"],
+    );
+    assert.equal(
+      (yield* service.edit({ ...create, id: "home" }).pipe(Effect.flip)).code,
+      "profile_deleted",
+    );
+  }).pipe(Effect.scoped, Effect.provide(profilesFixture)),
+);
+
+it.effect("sidebar membership batches validate every target and follow Workstream ownership", () =>
+  Effect.gen(function* () {
+    const service = yield* SidebarProfiles.SidebarProfiles;
+    const personal = yield* Personal.PersonalWorkstreams;
+    yield* personal.put(workstream("billing"));
+    const { sequence } = yield* service.edit({ kind: "create", id: "work", name: "Work" });
+    const assign = {
+      kind: "set",
+      profileId: "work",
+      expectedSequence: sequence,
+      workstreamIds: ["billing"],
+      threadIds: [threadId],
+    } as const;
+    assert.equal(
+      (yield* service.edit({ ...assign, profileId: "unknown" }).pipe(Effect.flip)).code,
+      "profile_not_found",
+    );
+    assert.equal(
+      (yield* service.edit({ ...assign, workstreamIds: ["missing"] }).pipe(Effect.flip)).code,
+      "workstream_not_found",
+    );
+    const missing = yield* service
+      .edit({ ...assign, threadIds: [threadId, ThreadId.make("missing")] })
+      .pipe(Effect.flip);
+    assert.equal(missing.code, "thread_not_found");
+    assert.include(missing.message, "missing");
+    assert.deepEqual((yield* service.snapshot).memberships, []);
+    const saved = yield* service.edit(assign);
+    assert.equal(saved.sequence, sequence + 1);
+    const listed = (yield* service.list).profiles[0]!;
+    assert.deepEqual(listed.threadIds, [threadId]);
+    assert.deepEqual(listed.workstreams, [{ id: "billing", name: "billing" }]);
+    assert.equal(
+      (yield* service.edit({ ...assign, profileId: null }).pipe(Effect.flip)).code,
+      "precondition_failed",
+    );
+    const cleared = yield* service.edit({
+      ...assign,
+      expectedSequence: saved.sequence,
+      profileId: null,
+    });
+    assert.deepEqual(
+      cleared.memberships.map((m) => [m.profileId, m.rev]),
+      [
+        [null, 2],
+        [null, 2],
+      ],
+    );
+    const restored = yield* service.edit({ ...assign, expectedSequence: cleared.sequence });
+    yield* personal.assign({ threadId, workstream: workstream("billing"), expectedRevision: 0 });
+    const inherited = yield* service.list;
+    assert.deepEqual(inherited.profiles[0]?.threadIds, []);
+    assert.deepEqual(inherited.profiles[0]?.workstreams, listed.workstreams);
+    const refused = yield* service
+      .edit({ ...assign, profileId: null, expectedSequence: restored.sequence })
+      .pipe(Effect.flip);
+    assert.equal(refused.code, "thread_in_workstream");
+    assert.include(refused.message, "Workstream billing");
+    assert.include(refused.message, "Workstream's profile decides");
+    assert.deepEqual(yield* service.list, inherited);
+  }).pipe(Effect.scoped, Effect.provide(profilesFixture)),
+);
+
+it.effect(
+  "profile MCP reads allow read-only clients, and mixed writes respect the shared link fence",
+  () =>
+    Effect.gen(function* () {
+      const forwarded: unknown[] = [];
+      const forwarding = Layer.mock(PeerForwarding.PeerForwarding)({
+        call: (_scope, tool, target, params) => {
+          forwarded.push([tool.name, target, params]);
+          return Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Peer offline.",
+            }),
+          );
+        },
+      });
+      const tools = yield* ProfileTools.toolkit.pipe(
+        Effect.provide(
+          Access.HandlersLayer.layer(ProfileTools.handlers).pipe(Layer.provide(forwarding)),
+        ),
+      );
+      const service = yield* SidebarProfiles.SidebarProfiles;
+      const readOnly = { ...scope, client: { ...scope.client!, access: "read-only" as const } };
+      const list = yield* tools
+        .handle("t3_profiles_list", {})
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provideService(Invocation.McpInvocationContext, readOnly),
+        );
+      assert.deepEqual(list.at(-1)?.result, { environmentId, sequence: 0, profiles: [] });
+      const input = { id: "work", name: "Work" };
+      const denied = yield* tools
+        .handle("t3_profile_create", input)
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provideService(Invocation.McpInvocationContext, readOnly),
+        );
+      assert.equal(denied.at(-1)?.isFailure, true);
+      assert.equal((yield* service.snapshot).sequence, 0);
+      const created = yield* tools
+        .handle("t3_profile_create", input)
+        .pipe(Stream.unwrap, Stream.runCollect);
+      assert.equal(created.at(-1)?.isFailure, false);
+      const personal = yield* Personal.PersonalWorkstreams;
+      yield* personal.put(workstream("billing"));
+      const mixed = {
+        profileId: "work",
+        expectedSequence: 1,
+        threadIds: [threadId],
+        workstreamIds: ["billing"],
+      };
+      const fenced = yield* tools.handle("t3_profile_members_set", mixed).pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.provideService(Invocation.McpInvocationContext, {
+          ...scope,
+          client: { ...scope.client!, linked: true, access: "auto" },
+        }),
+      );
+      assert.equal(fenced.at(-1)?.isFailure, true);
+      assert.deepEqual((yield* service.snapshot).memberships, []);
+      const assigned = yield* tools
+        .handle("t3_profile_members_set", mixed)
+        .pipe(Stream.unwrap, Stream.runCollect);
+      assert.equal(assigned.at(-1)?.isFailure, false);
+      assert.equal((yield* service.snapshot).memberships.length, 2);
+      yield* personal.assign({ threadId, workstream: workstream("billing"), expectedRevision: 0 });
+      const grouped = yield* tools
+        .handle("t3_profile_members_set", { ...mixed, expectedSequence: 2, profileId: null })
+        .pipe(Stream.unwrap, Stream.runCollect);
+      assert.equal(grouped.at(-1)?.isFailure, true);
+      assert.include(JSON.stringify(grouped.at(-1)?.encodedResult), "Workstream's profile decides");
+      const update = {
+        id: "work",
+        environmentId: EnvironmentId.make("missing-peer"),
+        expectedSequence: 2,
+        delete: true,
+      };
+      const remote = yield* tools
+        .handle("t3_profile_update", update)
+        .pipe(Stream.unwrap, Stream.runCollect);
+      assert.equal(remote.at(-1)?.isFailure, true);
+      assert.deepEqual(forwarded, [["t3_profile_update", update.environmentId, update]]);
+      assert.equal((yield* service.list).profiles[0]?.id, "work");
+    }).pipe(
+      Effect.provideService(Invocation.McpInvocationContext, scope),
+      Effect.provide(Layer.merge(threads, profilesFixture)),
+    ),
 );

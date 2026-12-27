@@ -128,9 +128,10 @@ export function PreviewMoreMenu({
         {privateSignIn ? (
           <MenuItem
             onClick={() => privateSignIn.set(!privateSignIn.active)}
-            disabled={disabled || privateSignIn.busy}
+            disabled={disabled || privateSignIn.busy || !!privateSignIn.unavailable}
           >
-            {privateSignIn.active ? gt`End private sign-in` : gt`Sign in privately`}
+            {privateSignIn.unavailable ??
+              (privateSignIn.active ? gt`End private sign-in` : gt`Sign in privately`)}
           </MenuItem>
         ) : null}
         {protectedItem(gt`Hard reload`, actions.hardReload, disabled)}

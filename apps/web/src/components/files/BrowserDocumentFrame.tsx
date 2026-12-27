@@ -423,7 +423,12 @@ export function HtmlRenderDocument(props: {
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }) {
   const theme = useHtmlRenderTheme();
-  const [selection, setSelection] = useState<ReturnType<typeof readHtmlRenderSelection>>(null);
+  const [{ selection, revision }, setSelectionState] = useState<{
+    selection: Exclude<ReturnType<typeof readHtmlRenderSelection>, undefined>;
+    revision: number;
+  }>({ selection: null, revision: 0 });
+  const clearSelection = () =>
+    setSelectionState((state) => (state.selection ? { ...state, selection: null } : state));
   const tooLong = selection && selection.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
   const menuRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
@@ -435,7 +440,7 @@ export function HtmlRenderDocument(props: {
     action &&
     (() => {
       if (!selection || !action(selection.text)) return;
-      setSelection(null);
+      clearSelection();
       props.onSelectionHandled?.();
     });
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
@@ -474,19 +479,23 @@ export function HtmlRenderDocument(props: {
     shiftKey: shortcut.shiftKey,
     altKey: shortcut.altKey,
   });
-  const canForward = (command: KeybindingCommand) =>
-    HTML_RENDER_SHORTCUT_COMMANDS.has(command) ||
-    (command === "chat.citeSelection" && !!props.onCite && !!selection && !tooLong);
-  const blocked = [...keybindings, ...(environmentKeybindings ?? [])]
-    .filter((binding) => !canForward(binding.command))
-    .map((binding) => resolve(binding.shortcut));
-  const shortcutsByKey = new Map<string, HtmlRenderShortcut>();
-  for (const { command, shortcut } of keybindings) {
-    if (canForward(command) && (shortcut.metaKey || shortcut.ctrlKey || shortcut.modKey)) {
-      shortcutsByKey.set(shortcutConflictKey(shortcut), resolve(shortcut));
+  const shortcutsFor = (canCite: boolean) => {
+    const canForward = (command: KeybindingCommand) =>
+      HTML_RENDER_SHORTCUT_COMMANDS.has(command) || (canCite && command === "chat.citeSelection");
+    const blocked = [...keybindings, ...(environmentKeybindings ?? [])]
+      .filter((binding) => !canForward(binding.command))
+      .map((binding) => resolve(binding.shortcut));
+    const shortcutsByKey = new Map<string, HtmlRenderShortcut>();
+    for (const { command, shortcut } of keybindings) {
+      if (canForward(command) && (shortcut.metaKey || shortcut.ctrlKey || shortcut.modKey)) {
+        shortcutsByKey.set(shortcutConflictKey(shortcut), resolve(shortcut));
+      }
     }
-  }
-  const shortcuts = [...shortcutsByKey.values()];
+    return { shortcuts: [...shortcutsByKey.values()], blocked };
+  };
+  const selectionShortcuts = props.onCite ? shortcutsFor(true) : undefined;
+  const { shortcuts, blocked } =
+    selection && !tooLong && selectionShortcuts ? selectionShortcuts : shortcutsFor(false);
   const postShortcuts = () => {
     const frame = frameRef.current;
     const page = frame?.contentWindow;
@@ -494,7 +503,15 @@ export function HtmlRenderDocument(props: {
     postMessageFrom(
       frame.ownerDocument.defaultView ?? window,
       page,
-      htmlRenderShortcutsMessage(shortcuts, blocked),
+      htmlRenderShortcutsMessage(
+        shortcuts,
+        blocked,
+        selectionShortcuts && {
+          ...selectionShortcuts,
+          revision,
+          maxTextLength: ASSISTANT_CITATION_MAX_TEXT_LENGTH,
+        },
+      ),
     );
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts allowed and blocked shortcuts to the sandboxed iframe's window
@@ -564,7 +581,8 @@ export function HtmlRenderDocument(props: {
       const selected = readHtmlRenderSelection(event.data);
       if (selected !== undefined) {
         if (active === frame || (selected === null && !menuRef.current?.contains(active))) {
-          setSelection(selected);
+          if (selected === null) clearSelection();
+          else setSelectionState({ selection: selected, revision: selected.revision ?? 0 });
         }
         return;
       }
@@ -629,7 +647,7 @@ export function HtmlRenderDocument(props: {
         loading={props.onUnhandledEscape === undefined ? "lazy" : "eager"}
         onLoad={(event) => {
           setLoaded(true);
-          setSelection(null);
+          setSelectionState({ selection: null, revision: 0 });
           report("hasLoaded");
           const frame = event.currentTarget;
           // A navigation can leave the frame element focused while keys still go to the old document.
@@ -701,12 +719,12 @@ export function HtmlRenderDocument(props: {
               event.relatedTarget !== frameRef.current &&
               !event.currentTarget.contains(event.relatedTarget)
             )
-              setSelection(null);
+              clearSelection();
           }}
           tooLong={!!tooLong}
           onCite={selectionAction(props.onCite)}
           onAskInSideChat={selectionAction(props.onAskInSideChat)}
-          dismiss={() => setSelection(null)}
+          dismiss={clearSelection}
         />
       ) : null}
       {expandedImage !== null ? (

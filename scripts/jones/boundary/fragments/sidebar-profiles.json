@@ -20,6 +20,18 @@
       "to": "apps/server/src/jones/sidebarProfiles/ws.ts"
     },
     {
+      "from": "apps/server/src/binCli.ts",
+      "to": "apps/server/src/jones/sidebarProfiles/cli.ts"
+    },
+    {
+      "from": "apps/server/src/cli/thread.test.ts",
+      "to": "apps/server/src/jones/sidebarProfiles/cli.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/sidebarProfiles/mcpTools.ts"
+    },
+    {
       "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/sidebarProfilesRpc.ts"
     },
