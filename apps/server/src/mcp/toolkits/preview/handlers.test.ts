@@ -281,6 +281,7 @@ it.effect(
                 },
               }
             : { ok: true, result: { private: "page" } };
+        if (outcome.ok) ledger.begin(request);
         ledger.finish(request, outcome);
         return broker.respond({
           clientId,
@@ -294,7 +295,7 @@ it.effect(
         Effect.provide(McpToolAccess.HandlersLayer.layer(layerStandard)),
       );
       const call = (
-        name: "preview_act" | "preview_action_status" | "preview_navigate" | "preview_evaluate",
+        name: "preview_act" | "preview_status" | "preview_navigate" | "preview_evaluate",
         args: unknown,
       ) =>
         toolkit.handle(name, args as never).pipe(
@@ -310,8 +311,14 @@ it.effect(
           actionId: lookup.actionId,
         }).pipe(Effect.asVoid, Effect.flip),
       ).toMatchObject({ code: "invalid_request" });
+      expect(
+        yield* call("preview_status", { actionId: lookup.actionId }).pipe(
+          Effect.asVoid,
+          Effect.flip,
+        ),
+      ).toMatchObject({ code: "invalid_request" });
       yield* call("preview_act", input);
-      expect(yield* call("preview_action_status", lookup)).toEqual({ state: "completed" });
+      expect(yield* call("preview_status", lookup)).toEqual({ state: "completed" });
       expect(yield* call("preview_act", input)).toEqual({ state: "completed" });
       for (const change of [{ text: "changed" }, { action: "press", key: "Enter" }]) {
         const conflict = yield* call("preview_act", { ...input, ...change }).pipe(
@@ -324,8 +331,8 @@ it.effect(
       const failed = { ...lookup, actionId: "nav" };
       const navigate = call("preview_navigate", { ...failed, url: "https://example.test" });
       yield* navigate.pipe(Effect.asVoid, Effect.flip);
-      const failure = { state: "failed", errorCode: "PreviewAutomationTimeoutError" };
-      expect(yield* call("preview_action_status", failed)).toEqual(failure);
+      const failure = { state: "failed", errorCode: "timeout" };
+      expect(yield* call("preview_status", failed)).toEqual(failure);
       expect(yield* navigate).toEqual(failure);
       const evaluate = call("preview_evaluate", {
         ...lookup,

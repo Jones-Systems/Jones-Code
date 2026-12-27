@@ -6,6 +6,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/mcp/ToolFailures.test.ts",
+      "to": "packages/contracts/src/jones/previewActions.ts"
+    },
+    {
       "from": "apps/server/src/mcp/PreviewAutomationBroker.ts",
       "to": "apps/server/src/jones/previewActions/ActionReceipts.ts"
     },

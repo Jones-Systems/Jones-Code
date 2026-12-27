@@ -18,6 +18,7 @@ import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import * as Scheduler from "effect/Scheduler";
 import * as TestClock from "effect/testing/TestClock";
 
 import { ActionReceipts } from "../jones/previewActions/ActionReceipts.ts";
@@ -970,6 +971,7 @@ it.effect(
       yield* Fiber.interrupt(fiber);
       expect(yield* broker.actionStatus(scope, lookup)).toEqual({ state: "unknown" });
       expect(yield* action).toEqual({ receipt: { state: "unknown" } });
+      ledger.begin(received);
       ledger.finish(received, { ok: true });
       expect(yield* broker.actionStatus(scope, lookup)).toEqual({ state: "completed" });
       expect(yield* action).toEqual({ receipt: { state: "completed" } });
@@ -983,11 +985,9 @@ it.effect(
         });
       // The callback also grants access to a later agent that inherited this same live tab.
       const successor = { ...scope, thread: { ...scope.thread, providerSessionId: "successor" } };
-      for (const actionId of [lookup.actionId, "never-used"]) {
-        expect(
-          yield* broker.invokeAction({ ...request, scope: successor, actionId }).pipe(Effect.flip),
-        ).toMatchObject({ code: "action_tab_unavailable" });
-      }
+      expect(
+        yield* broker.invokeAction({ ...request, scope: successor }).pipe(Effect.flip),
+      ).toMatchObject({ code: "action_id_conflict" });
       expect(sent).toBe(1);
     }),
 );
@@ -1005,6 +1005,7 @@ it.effect("a full tab refuses new IDs, remembers the oldest and accepts ordinary
     yield* Stream.runForEach(events, (event) => {
       if (event.type === "connected") return Deferred.succeed(connected, undefined);
       sent++;
+      ledger.begin(event.request);
       ledger.finish(event.request, { ok: true });
       return broker.respond({
         clientId,
@@ -1069,4 +1070,24 @@ it.effect(
       expect(requests).toHaveLength(1);
       expect(requests[0]?.input).toEqual(request.input);
     }),
+);
+
+it.effect("receipt cancellation at reservation cannot leave an action running", () =>
+  Effect.gen(function* () {
+    const ledger = new ActionReceipts(() => true);
+    const target = {
+      ...lookup,
+      threadId: "thread",
+      agentSessionId: "agent",
+      providerInstanceId: "instance",
+    };
+    const pending = yield* Effect.withFiber((fiber) =>
+      ledger.run(target, "click", {}, () => {
+        queueMicrotask(() => fiber.interruptUnsafe());
+        return Effect.never;
+      }),
+    ).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1), Effect.forkScoped);
+    yield* Fiber.await(pending);
+    expect(ledger.read(target)).toEqual({ state: "not_started" });
+  }),
 );

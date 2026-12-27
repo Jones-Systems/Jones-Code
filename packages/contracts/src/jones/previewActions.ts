@@ -1,27 +1,34 @@
 import * as Schema from "effect/Schema";
-import { PreviewTabId } from "../preview.ts";
+import type { PreviewTabId } from "../preview.ts";
 
-const ActionId = Schema.String.check(
+export const ActionId = Schema.String.check(
   Schema.isTrimmed(),
   Schema.isNonEmpty(),
   Schema.isMaxLength(128),
 );
 
 export const OptionalPreviewActionId = Schema.optional(ActionId).annotate({
-  description: "With tabId, deduplicate this action. After a lost reply use preview_action_status.",
+  description: "With tabId. See preview_status.",
 });
 
-export const PreviewActionLookup = Schema.Struct({ tabId: PreviewTabId, actionId: ActionId });
-export type PreviewActionLookup = typeof PreviewActionLookup.Type;
+export interface PreviewActionLookup {
+  readonly tabId: PreviewTabId;
+  readonly actionId: string;
+}
 
-// Only fixed error codes cross this boundary. Host error text and detail can contain page data.
+// Only known pre-action refusals. Host text and arbitrary detail can contain page data.
 export const PreviewActionErrorCode = Schema.Literals([
-  "PreviewAutomationControlInterruptedError",
-  "PreviewAutomationInvalidSelectorError",
-  "PreviewAutomationTargetNotEditableError",
-  "PreviewAutomationTimeoutError",
-  "PreviewAutomationResultTooLargeError",
-  "PreviewAutomationExecutionError",
+  "timeout",
+  "executionError",
+  "interrupted",
+  "humanControl",
+  "agentMismatch",
+  "unclaimedTab",
+  "tabRequired",
+  "dialogPending",
+  "tabLimit",
+  "unknownOutcome",
+  "staleRef",
 ]);
 
 export const PreviewActionReceipt = Schema.Union([

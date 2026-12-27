@@ -1,5 +1,5 @@
 import {
-  PreviewActionLookup,
+  ActionId,
   PreviewActionReceipt,
   PreviewActionRefusal,
 } from "@t3tools/contracts/jones/previewActions";
@@ -70,22 +70,14 @@ const safeBrowserTool = <T extends Tool.Any>(tool: T): T =>
 const readonlyBrowserTool = <T extends Tool.Any>(tool: T): T =>
   safeBrowserTool(tool).annotate(Tool.Readonly, true).annotate(Tool.Idempotent, true) as T;
 
-const PreviewActionStatusTool = readonlyBrowserTool(
-  Tool.make("preview_action_status", {
-    description:
-      "Check your actionId on its original tab after a lost reply. Returns state: not_started, running, completed, failed (errorCode), or unknown. Completed means the browser performed the action, not that the site accepted it. Never infer safety to retry from failed or unknown. Repeating an ID returns only its state; changing the action is refused.",
-    parameters: PreviewActionLookup,
-    success: PreviewActionReceipt,
-    failure: PreviewToolFailure,
-    dependencies,
-  }).annotate(Tool.Title, "Check browser action"),
-);
-
 const PreviewStatusTool = Tool.make("preview_status", {
   description:
-    "Report tab state: owner, dialog, URL, title, loading and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: thread tabs; `profiles`: logins; `downloads`: files, kept with `preview_save_download`. Read any tab; act on yours or unclaimed tabs without human control.",
-  parameters: PreviewAutomationTabTargetInput,
-  success: PreviewAutomationStatus,
+    "Report tab state: owner, dialog, URL, title, loading and viewport. No tab (`tabId:null`): try `preview_open`. `tabs`: thread tabs; `profiles`: logins; `downloads`: files, kept with `preview_save_download`. Read any tab; act on yours or unclaimed tabs without human control. With tabId and actionId, return only state (not_started, running, completed, failed with errorCode, unknown). Completed confirms browser action, not site acceptance. Repeated IDs return state or conflict. Never retry on unknown.",
+  parameters: Schema.Struct({
+    ...PreviewAutomationTabTargetInput.fields,
+    actionId: Schema.optional(ActionId),
+  }),
+  success: Schema.Union([PreviewActionReceipt, PreviewAutomationStatus]),
   failure: PreviewToolFailure,
   dependencies,
 })
@@ -299,7 +291,6 @@ export const PreviewToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewPrivateSignInTool,
   PreviewStatusTool,
-  PreviewActionStatusTool,
   PreviewSelectTabTool,
   PreviewOpenTool,
   PreviewNavigateTool,
@@ -318,7 +309,6 @@ export const PreviewStandardToolkit = Toolkit.make(
   PreviewDialogTool,
   PreviewPrivateSignInTool,
   PreviewStatusTool,
-  PreviewActionStatusTool,
   PreviewSelectTabTool,
   PreviewOpenTool,
   PreviewNavigateTool,

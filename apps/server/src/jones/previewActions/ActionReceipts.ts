@@ -27,14 +27,10 @@ interface Target extends PreviewActionLookup {
   readonly providerInstanceId: string;
 }
 
-interface TabReceipts {
-  readonly owner: string;
-  readonly entries: Map<string, Entry>;
-}
-
 interface Entry {
+  readonly owner: string;
   readonly fingerprint: string;
-  dispatched: boolean;
+  phase: "reserved" | "offered" | "executing" | "unconfirmed";
   receipt: PreviewActionReceipt;
 }
 
@@ -48,18 +44,23 @@ export interface ActionDispatch {
 export const unavailable = () =>
   new PreviewActionRefusal({
     code: "action_tab_unavailable",
-    message: "Use a live tab opened in this agent session.",
+    message: "Use a live tab available to this agent session.",
   });
 
 /** Lives with the server browser, across broker reconnects and page replacements. */
 export class ActionReceipts {
   readonly #key = NodeCrypto.randomBytes(32);
-  readonly #tabs = new Map<string, TabReceipts>();
+  readonly #tabs = new Map<string, Map<string, Entry>>();
   // The in-process host sees the very same request, even if its caller stopped waiting.
   readonly #requests = new WeakMap<PreviewAutomationRequest, Entry>();
   readonly #accessible: (threadId: string, tabId: string, agentSessionId: string) => boolean;
+  readonly #claim: (target: Target) => Effect.Effect<void>;
 
-  constructor(accessible: (threadId: string, tabId: string, agentSessionId: string) => boolean) {
+  constructor(
+    accessible: (threadId: string, tabId: string, agentSessionId: string) => boolean,
+    claim: (target: Target) => Effect.Effect<void> = () => Effect.void,
+  ) {
+    this.#claim = claim;
     this.#accessible = accessible;
   }
 
@@ -78,8 +79,8 @@ export class ActionReceipts {
   read(target: Target): PreviewActionReceipt {
     if (!this.#accessible(target.threadId, target.tabId, target.agentSessionId)) return unknown;
     const tab = this.#tabs.get(tabKey(target.threadId, target.tabId));
-    if (tab?.owner !== this.#owner(target)) return unknown;
-    return tab.entries.get(this.#digest(target.actionId))?.receipt ?? unknown;
+    const entry = tab?.get(this.#digest(target.actionId));
+    return entry?.owner === this.#owner(target) ? entry.receipt : unknown;
   }
 
   run<A, E>(
@@ -88,60 +89,84 @@ export class ActionReceipts {
     input: unknown,
     send: (dispatch: ActionDispatch) => Effect.Effect<A, E>,
   ) {
-    return Effect.suspend<ActionResponse<A>, E | PreviewActionRefusal, never>(() => {
-      if (!this.#accessible(target.threadId, target.tabId, target.agentSessionId))
-        return Effect.fail(unavailable());
-      const key = tabKey(target.threadId, target.tabId);
-      const owner = this.#owner(target);
-      const tab = this.#tabs.get(key) ?? { owner, entries: new Map<string, Entry>() };
-      // A later agent can inherit the page. Refuse *every* identified call from it before
-      // looking up the ID, or a conflict would reveal which actions the previous agent sent.
-      if (tab.owner !== owner) return Effect.fail(unavailable());
-      const id = this.#digest(target.actionId);
-      const fingerprint = this.#digest([operation, input]);
-      const previous = tab.entries.get(id);
-      if (previous) {
-        if (previous.fingerprint !== fingerprint)
-          return Effect.fail(
-            new PreviewActionRefusal({
-              code: "action_id_conflict",
-              message: "This actionId already identifies a different action.",
-            }),
-          );
-        return Effect.succeed({ receipt: previous.receipt });
-      }
-      // Forgetting an ID while its tab is open would turn a retry into a new action.
-      if (
-        tab.entries.size >= MAX_IDS_PER_TAB ||
-        (!this.#tabs.has(key) && this.#tabs.size >= MAX_TRACKED_TABS)
-      )
-        return Effect.fail(
-          new PreviewActionRefusal({
-            code: "action_receipts_full",
-            message:
-              "The action receipt limit was reached. No action was sent. Use a new tab for new actions.",
-          }),
-        );
+    return Effect.andThen(
+      Effect.suspend(() => this.#claim(target)),
+      Effect.uninterruptibleMask((restore) =>
+        Effect.suspend<ActionResponse<A>, E | PreviewActionRefusal, never>(() => {
+          if (!this.#accessible(target.threadId, target.tabId, target.agentSessionId))
+            return Effect.fail(unavailable());
+          const key = tabKey(target.threadId, target.tabId);
+          const owner = this.#owner(target);
+          const tab = this.#tabs.get(key) ?? new Map<string, Entry>();
+          // An eligible successor can use fresh IDs. Old IDs remain reserved across sessions.
+          const id = this.#digest(target.actionId);
+          const fingerprint = this.#digest([operation, input]);
+          const previous = tab.get(id);
+          if (previous) {
+            if (previous.owner !== owner || previous.fingerprint !== fingerprint)
+              return Effect.fail(
+                new PreviewActionRefusal({
+                  code: "action_id_conflict",
+                  message: "This actionId is already in use.",
+                }),
+              );
+            return Effect.succeed({ receipt: previous.receipt });
+          }
+          // Forgetting an ID while its tab is open would turn a retry into a new action.
+          if (
+            tab.size >= MAX_IDS_PER_TAB ||
+            (!this.#tabs.has(key) && this.#tabs.size >= MAX_TRACKED_TABS)
+          )
+            return Effect.fail(
+              new PreviewActionRefusal({
+                code: "action_receipts_full",
+                message:
+                  "The action receipt limit was reached. No action was sent. Use a new tab for new actions.",
+              }),
+            );
 
-      const entry: Entry = { fingerprint, dispatched: false, receipt: { state: "running" } };
-      tab.entries.set(id, entry);
-      this.#tabs.set(key, tab);
-      return send({
-        ledger: this,
-        offered: (request) => {
-          entry.dispatched = true;
-          this.#requests.set(request, entry);
-        },
-      }).pipe(
-        Effect.map((result) => ({ result })),
-        Effect.ensuring(
-          Effect.sync(() => {
-            if (entry.receipt.state === "running")
-              entry.receipt = entry.dispatched ? unknown : { state: "not_started" };
-          }),
-        ),
-      );
-    });
+          // Cancellation can land at any Effect boundary. Mask reservation until the cleanup
+          // is installed, then restore interruptibility for dispatch and the entire wait.
+          const entry: Entry = {
+            owner,
+            fingerprint,
+            phase: "reserved",
+            receipt: { state: "running" },
+          };
+          tab.set(id, entry);
+          this.#tabs.set(key, tab);
+          return restore(
+            Effect.suspend(() =>
+              send({
+                ledger: this,
+                offered: (request) => {
+                  entry.phase = "offered";
+                  this.#requests.set(request, entry);
+                },
+              }),
+            ),
+          ).pipe(
+            Effect.map((result) => ({ result })),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (entry.receipt.state === "running")
+                  entry.receipt = entry.phase === "reserved" ? { state: "not_started" } : unknown;
+              }),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  begin(request: PreviewAutomationRequest) {
+    const entry = this.#requests.get(request);
+    if (entry) entry.phase = "executing";
+  }
+
+  unconfirmed(request: PreviewAutomationRequest) {
+    const entry = this.#requests.get(request);
+    if (entry) entry.phase = "unconfirmed";
   }
 
   finish(
@@ -151,14 +176,35 @@ export class ActionReceipts {
     const entry = this.#requests.get(request);
     if (!entry) return;
     this.#requests.delete(request);
-    const code = outcome.error?._tag;
-    entry.receipt = outcome.ok
-      ? { state: "completed" }
-      : !code || code === "PreviewAutomationTabNotFoundError"
-        ? unknown
-        : {
-            state: "failed",
-            errorCode: isActionError(code) ? code : "PreviewAutomationExecutionError",
-          };
+    if (outcome.ok) {
+      entry.receipt = entry.phase === "executing" ? { state: "completed" } : unknown;
+      return;
+    }
+    // Once execution starts even a timeout, interruption or thrown script may follow
+    // a page change. The host rejects stale references before touching the page.
+    const error = outcome.error;
+    const stale =
+      error?._tag === "PreviewAutomationInvalidSelectorError" &&
+      typeof error.detail === "object" &&
+      error.detail !== null &&
+      "staleRef" in error.detail &&
+      error.detail.staleRef === true;
+    entry.receipt = unknown;
+    if (stale) entry.receipt = { state: "failed", errorCode: "staleRef" };
+    else if (entry.phase === "offered") {
+      switch (error?._tag) {
+        case "PreviewAutomationControlInterruptedError": {
+          const reason = error.detail ?? "interrupted";
+          if (isActionError(reason)) entry.receipt = { state: "failed", errorCode: reason };
+          break;
+        }
+        case "PreviewAutomationTimeoutError":
+          entry.receipt = { state: "failed", errorCode: "timeout" };
+          break;
+        case "PreviewAutomationExecutionError":
+          entry.receipt = { state: "failed", errorCode: "executionError" };
+          break;
+      }
+    }
   }
 }

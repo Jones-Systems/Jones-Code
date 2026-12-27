@@ -995,7 +995,7 @@ export const click = async (
   page: Page,
   input: PreviewAutomationClickInput,
   pointer: PointerReporter = noPointer,
-): Promise<{ readonly x: number; readonly y: number }> => {
+): Promise<{ readonly x: number; readonly y: number } | undefined> => {
   // One deadline across steps keeps the reply inside the broker's grace; Playwright reads 0 as none.
   const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const remaining = () => Math.max(1, deadline - Date.now());
@@ -1049,8 +1049,12 @@ const clickTarget = async (
     locator === null
       ? page.mouse.click(point.x, point.y, options)
       : locator.click({ ...options, timeout: timeout() });
-  await orDialog(page, clicked, Function.constVoid);
-  return point;
+  // A dialog can come from unrelated page work. Only a resolved click confirms dispatch.
+  return orDialog(
+    page,
+    clicked.then(() => point),
+    Function.constUndefined,
+  );
 };
 
 type FocusCandidate = EventTarget & {

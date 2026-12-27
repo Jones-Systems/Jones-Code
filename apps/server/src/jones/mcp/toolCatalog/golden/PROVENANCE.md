@@ -23,9 +23,9 @@ one tool, sorted by name:
 
 ## Provenance
 
-Regenerated in write mode on 2026-12-27 EST from `901281b494` plus browser
-action receipts. Added `preview_action_status`. The optional `actionId` changed
-the schemas of `preview_act`, `preview_navigate`, `preview_dialog`,
+Regenerated in write mode on 2026-12-27 EST from `16b57d9e08` plus revised browser
+action receipts. The optional `actionId` changed the schemas of
+`preview_status`, `preview_act`, `preview_navigate`, `preview_dialog`,
 `preview_evaluate`, `preview_resize` and `preview_set_appearance`.
 
 Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the

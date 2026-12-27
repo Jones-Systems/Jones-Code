@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { PreviewActionRefusal } from "@t3tools/contracts/jones/previewActions";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 
 import {
@@ -91,3 +92,9 @@ it("distinguishes stale refs and never uses diagnostics or unknown tags as codes
     "unknown",
   );
 });
+
+it.each(["action_id_conflict", "action_receipts_full", "action_tab_unavailable"] as const)(
+  "keeps the receipt refusal code %s",
+  (code) =>
+    expect(previewFailureCode(new PreviewActionRefusal({ code, message: "refused" }))).toBe(code),
+);

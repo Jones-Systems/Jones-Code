@@ -117,6 +117,12 @@ const invokeTargeted = <A extends object>(
   );
 };
 
+const missingActionTab = () =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: "actionId requires an explicit tabId.",
+  });
+
 // An identified retry returns only the receipt. In particular, never fetch an icon or re-read
 // the page to reconstruct the missing result.
 const invokeIdentified = Effect.fn("PreviewToolkit.invokeIdentified")(function* <A>(
@@ -128,11 +134,7 @@ const invokeIdentified = Effect.fn("PreviewToolkit.invokeIdentified")(function* 
   const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
   yield* refuseSecretRefInput({ ...input, actionId });
   const { tabId, ...operationInput } = input;
-  if (tabId === undefined)
-    return yield* new OrchestratorMcpFailure({
-      code: "invalid_request",
-      message: "actionId requires an explicit tabId.",
-    });
+  if (tabId === undefined) return yield* missingActionTab();
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
   return yield* broker.invokeAction<A>({
     scope,
@@ -248,14 +250,15 @@ const handlers = {
     invokeTargeted<PreviewAutomationStatus>("privateSignIn", input),
   ),
   preview_status: McpToolAccess.readsAsCaller((input) =>
-    invokeTargeted<PreviewAutomationStatus>("status", input ?? {}),
-  ),
-  preview_action_status: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
+      if (input?.actionId === undefined)
+        return yield* invokeTargeted<PreviewAutomationStatus>("status", input ?? {});
       const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
       yield* refuseSecretRefInput(input);
+      const { tabId, actionId } = input;
+      if (tabId === undefined) return yield* missingActionTab();
       const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
-      return yield* broker.actionStatus(scope, input);
+      return yield* broker.actionStatus(scope, { tabId, actionId });
     }),
   ),
   preview_select_tab: McpToolAccess.actsAsCaller((input) =>
