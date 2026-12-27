@@ -1,3 +1,4 @@
+import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import { MspError, type ProcessExit, type SendUserTurnOptions } from "@muse-code/sdk";
 import type { NodeId, PlanId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { MUSE_DEFAULT_MODEL } from "@t3tools/contracts/model";
@@ -972,6 +973,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         detail?: string,
         disposition: "reusable" | "broken" = "reusable",
         quota?: { readonly resetsAtMs: number },
+        promptDropped = false,
       ) {
         if (active !== turn || seenTerminals.has(turn.nativeId)) return;
         seenTerminals.add(turn.nativeId);
@@ -999,7 +1001,12 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         yield* settleRetries(turn, status === "completed" ? "completed" : "interrupted");
         for (const entry of pending.values())
           if (entry.request.providerTurnId !== null) yield* resolvePending(entry, "cancelled");
-        turn.providerTurn = { ...turn.providerTurn, status, completedAt };
+        turn.providerTurn = {
+          ...turn.providerTurn,
+          status,
+          completedAt,
+          ...(promptDropped ? { promptDropped: true } : {}),
+        };
         lastProviderTurn = turn.providerTurn;
         yield* emit({
           type: "provider_turn.updated",
@@ -1058,6 +1065,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             status,
             failure,
             failureItemOrdinal: base.ordinal,
+            ...(promptDropped
+              ? { promptDropped: true, evidenceKind: "local_failure" as const }
+              : {}),
             threadDisposition: disposition,
           });
         } else {
@@ -2064,6 +2074,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             Effect.flatMap((value) => decode(MuseSessionResult, value)),
           );
           const result = yield* (requestedId ? reportStartupPhase("resume") : Effect.void).pipe(
+            Effect.andThen(Admission.beforeNativeStart),
             Effect.andThen(registerNativeSession),
             Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))),
           );
@@ -2276,9 +2287,22 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             yield* handleNotification(method, data).pipe(Effect.catch(failHost));
         }).pipe(eventPermit.withPermits(1));
         if (continuation) return;
+        let promptDropped = false;
+        const admit = Admission.beforePrompt(
+          MUSE_PROVIDER,
+          providerTurn.id,
+          turnInput.revalidateStartAdmission,
+        ).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              promptDropped = true;
+            }),
+          ),
+        );
         yield* Effect.gen(function* () {
           if (compact) {
             // The turn's terminal reports a declined compaction; only a broken host fails the command.
+            yield* admit;
             const declined = yield* request("session/compact", {}, true, nativeId).pipe(
               Effect.flatMap((value) => decode(MuseCompactResult, value)),
               Effect.map((result) =>
@@ -2298,6 +2322,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
             yield* turnInput.onPromptOffer ?? Effect.void;
+            yield* admit;
             const result = yield* request(
               "turn/start",
               {
@@ -2344,7 +2369,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               : error instanceof Error
                 ? error.message
                 : "Muse could not start the turn.";
-            return eventPermit.withPermits(1)(finish(turn, "failed", detail));
+            return eventPermit.withPermits(1)(
+              finish(turn, "failed", detail, "reusable", undefined, promptDropped),
+            );
           }),
         );
       });

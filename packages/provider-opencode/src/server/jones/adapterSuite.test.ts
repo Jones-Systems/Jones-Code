@@ -1,3 +1,4 @@
+import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import * as OpenCodeCreationPolicy from "./OpenCodeCreationPolicy.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercise HTTP authentication with the real SDK.
@@ -353,6 +354,55 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
 });
 
 describe("OpenCodeAdapter", () => {
+  it.effect.each(["create", "prompt"] as const)("honors Stop before OpenCode 1 %s", (phase) =>
+    Effect.gen(function* () {
+      const id = "ses_stopped";
+      const calls: string[] = [];
+      const session = { data: { id, time: { created: 1, updated: 1 } } };
+      const harness = yield* makeOpenCodeRuntimeHarness(id, id, {
+        event: { subscribe: async () => ({ stream: asyncEventStream().stream }) },
+        session: {
+          create: async () => {
+            calls.push("create");
+            return session;
+          },
+          get: async () => session,
+          messages: async () => ({ data: [] }),
+          children: async () => ({ data: [] }),
+          promptAsync: async () => {
+            calls.push("prompt");
+            return { data: true };
+          },
+        },
+      }).pipe(
+        Effect.provideService(
+          Admission.CurrentRevalidation,
+          phase === "create"
+            ? Effect.fail(
+                new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: OPENCODE_PROVIDER,
+                  detail: "Start stopped",
+                }),
+              )
+            : Effect.void,
+        ),
+        Effect.result,
+      );
+      if (phase === "create") {
+        assert.isEmpty(calls);
+        assert.equal(harness._tag, "Failure");
+        return;
+      }
+      if (harness._tag === "Failure") return yield* harness.failure;
+      const result = yield* harness.success.startTurn().pipe(
+        Effect.provideService(Admission.CurrentPromptStop, () => Effect.succeed(true)),
+        Effect.result,
+      );
+      assert.deepEqual(calls, ["create"]);
+      assert.equal(result._tag, "Failure");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect.each(["prompt", "compact"] as const)(
     "rechecks recovered checkout after outgoing %s diagnostics",
     (operation) =>

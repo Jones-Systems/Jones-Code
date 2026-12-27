@@ -1,3 +1,4 @@
+import { CurrentEntry } from "@t3tools/provider-core/server/jones/StartAdmission";
 import {
   ProviderAdapterTurnStartError,
   resumeTurnInput,
@@ -37,15 +38,10 @@ export class UnappliedEnsureThread extends Error {
   }
 }
 
-export const CurrentRevalidation = Context.Reference<
-  Effect.Effect<void, ProviderAdapterError> | undefined
->("jones/provider/CurrentStartRevalidation", { defaultValue: () => undefined });
-
-// After a running turn is published, Stop can target that turn without
-// cancelling its start claim. Only the owner of this turn can check that intent.
-export const CurrentPromptStop = Context.Reference<
-  ((providerTurnId: ProviderTurnId) => Effect.Effect<boolean, ProviderAdapterError>) | undefined
->("jones/provider/CurrentPromptStop", { defaultValue: () => undefined });
+export {
+  CurrentPromptStop,
+  CurrentRevalidation,
+} from "@t3tools/provider-core/server/jones/StartAdmission";
 
 // A running publication leaves its start claim live. The synchronous gate is scoped
 // to one start in one event sink, including any in-flight SDK reopen in that start.
@@ -158,11 +154,12 @@ export const makeClaudeStarts = () => {
   };
 };
 
-export const withClaudeStart =
+export const withProviderStart =
   (
     starts: ReturnType<typeof makeClaudeStarts> | undefined,
-    run: OrchestrationV2Run,
+    run: Pick<OrchestrationV2Run, "id" | "threadId">,
     attemptId: RunAttemptId,
+    refused: () => ProviderAdapterError,
   ) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     if (!starts?.during) return effect;
@@ -170,7 +167,19 @@ export const withClaudeStart =
       const claim = Option.isSome(current) ? current.value.cancellation : undefined;
       return starts.during(
         { threadId: run.threadId, runId: run.id, attemptId, ...(claim && { claim }) },
-        effect,
+        Effect.gen(function* () {
+          const start = yield* CurrentClaudeStart;
+          return yield* Effect.provideService(effect, CurrentEntry, (checks, turnId) => {
+            if (start && turnId !== undefined) start.turnId = turnId;
+            return checks.pipe(
+              Effect.andThen(
+                atClaudeEntry(start, checks, (allowed) =>
+                  Effect.suspend(() => (allowed() ? Effect.void : Effect.fail(refused()))),
+                ),
+              ),
+            );
+          });
+        }),
       );
     });
   };

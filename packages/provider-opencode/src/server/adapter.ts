@@ -1,3 +1,4 @@
+import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import * as OpenCodeCreationPolicy from "./jones/OpenCodeCreationPolicy.ts";
 import { missedOpenCodeEvents } from "./jones/missedEvents.ts";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
@@ -5074,8 +5075,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 (yield* mcpSessions.read(threadInput.threadId))?.tools?.disabledSkills ?? [];
               const permission = openCodePermissionRules(threadInput.runtimePolicy, disabledSkills);
               // OpenCode generates a title only when session.create leaves it unset.
-              const response = yield* sdkCall("session.create", { permission }, () =>
-                client.session.create({ permission }),
+              const response = yield* sdkCall(
+                "session.create",
+                { permission },
+                () => client.session.create({ permission }),
+                Admission.beforeNativeStart,
               );
               const nativeSession = unwrapData("session.create", response);
               const createdAt = yield* DateTime.now;
@@ -5419,7 +5423,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       { signal: requestSignal },
                     );
                   },
-                  turnInput.revalidateStartAdmission,
+                  Admission.beforePrompt(
+                    OPENCODE_PROVIDER,
+                    turn.providerTurnId,
+                    turnInput.revalidateStartAdmission,
+                  ),
                 ).pipe(
                   Effect.tap(() =>
                     turn.interrupted ||
@@ -5454,7 +5462,11 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 },
                 admissionAbortController!,
                 turnInput.message.text,
-                turnInput.revalidateStartAdmission,
+                Admission.beforePrompt(
+                  OPENCODE_PROVIDER,
+                  turn.providerTurnId,
+                  turnInput.revalidateStartAdmission,
+                ),
                 turnInput.resume ? undefined : turnInput.appContext,
                 turnInput.onPromptOffer,
               ).pipe(

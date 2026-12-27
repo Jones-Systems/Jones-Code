@@ -1,3 +1,4 @@
+import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import { buildAppIdentityInstructions } from "@t3tools/provider-core/server/jones/AppIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
@@ -605,6 +606,9 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 ? trackAgentProcess(agentScope, connectionScope, pid, "pi", input.threadId)
                 : agentScope.hold(scopeUnit, pid),
           }).pipe(
+            Effect.tapError((error) =>
+              Admission.isUnopenedProducer(error.cause) ? retire : Effect.void,
+            ),
             Effect.provideService(
               ChildProcessSpawner.ChildProcessSpawner,
               runtimeGeneration === undefined
@@ -4310,16 +4314,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               "Cannot switch Pi threads while native work is awaiting a turn",
             );
           }
-          lastNativeThreadId = resumeId ?? lastNativeThreadId;
-          // Failed lifecycle operations can still change native sessions; invalidate bindings and defaults.
-          threadState = null;
-          appliedModel = null;
-          appliedThinking = null;
-          appliedSessionName = null;
-          baselineModel = null;
-          baselineThinking = null;
-          contextWindow = null;
-          compactionPoint = null;
           if (publish) yield* admitThread(threadInput.threadId);
           const switchRequest =
             resumeId != null && existing !== undefined
@@ -4330,6 +4324,17 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                   }),
                 )
               : lifecycleRequest({ type: "new_session" });
+          yield* Admission.beforeNativeStart;
+          lastNativeThreadId = resumeId ?? lastNativeThreadId;
+          // Failed lifecycle operations can still change native sessions; invalidate bindings and defaults.
+          threadState = null;
+          appliedModel = null;
+          appliedThinking = null;
+          appliedSessionName = null;
+          baselineModel = null;
+          baselineThinking = null;
+          contextWindow = null;
+          compactionPoint = null;
           const gate = yield* Deferred.make<void>();
           registrationLifecycle = gate;
           const result = yield* switchRequest.pipe(

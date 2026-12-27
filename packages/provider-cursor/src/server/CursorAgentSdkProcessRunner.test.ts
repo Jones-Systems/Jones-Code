@@ -1,3 +1,11 @@
+import { makeCursorAdapter } from "./adapter.ts";
+import { CURSOR_TEST_LAYER } from "./fakeCursorRunner.ts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import { CurrentRevalidation } from "@t3tools/provider-core/server/jones/StartAdmission";
+import { ProviderAdapterProtocolError } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -305,6 +313,90 @@ describe("CursorAgentSdkProcessRunner", () => {
     yield* fs.writeFileString(scriptPath, FAKE_WORKER_SCRIPT);
     return scriptPath;
   });
+
+  it.effect.each(["spawn", "open"] as const)("honors Stop before Cursor worker %s", (phase) =>
+    Effect.gen(function* () {
+      const scriptPath = yield* writeFakeWorker;
+      const executable = yield* HostProcess.ExecutablePath;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      let spawned = false;
+      let stopped = false;
+      const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+        resolveLaunch: Effect.sync(() => {
+          stopped = phase === "spawn";
+          return { command: executable, args: [scriptPath] };
+        }),
+        protocolLoggerFor: () => undefined,
+      }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) =>
+            spawner.spawn(command).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  spawned = true;
+                  stopped = true;
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      const cwd = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const adapter = yield* makeCursorAdapter({
+        instanceId: ProviderInstanceId.make("cursor"),
+        environment: { HOME: cwd },
+      }).pipe(
+        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, runner),
+        Effect.provide(TestProviderHost.layer({ cwd })),
+      );
+      const abandoned: string[] = [];
+      const harness = yield* AdapterHarness.open(
+        {
+          ...adapter,
+          openSession: (input) =>
+            adapter.openSession({
+              ...input,
+              runtimeLifecycle: {
+                reserve: () => Effect.succeed("cursor-generation"),
+                admit: () => Effect.void,
+                bind: ({ providerThread, runtimeGeneration, requested, observed }) =>
+                  Effect.succeed({
+                    ...providerThread,
+                    runtimeIdentity: { runtimeGeneration, requested, observed },
+                  }),
+                invalidate: () => Effect.void,
+                abandon: (generation) =>
+                  Effect.sync(() => {
+                    abandoned.push(generation);
+                  }),
+              },
+            }),
+        },
+        { cwd, model: "composer-2.5" },
+      );
+      const result = yield* harness.ensureThread().pipe(
+        Effect.provideService(
+          CurrentRevalidation,
+          Effect.suspend(() =>
+            stopped
+              ? Effect.fail(
+                  new ProviderAdapterProtocolError({
+                    driver: CursorAgentSdk.CURSOR_PROVIDER,
+                    detail: "Start stopped",
+                  }),
+                )
+              : Effect.void,
+          ),
+        ),
+        Effect.result,
+      );
+      assert.equal(spawned, phase === "open");
+      assert.equal(result._tag, "Failure");
+      assert.deepEqual(abandoned, ["cursor-generation"]);
+      yield* harness.ensureThread();
+    }).pipe(Effect.provide(CURSOR_TEST_LAYER)),
+  );
 
   it.effect("bounds a live worker's missing send reply and starts a replacement worker", () =>
     Effect.gen(function* () {

@@ -1,3 +1,4 @@
+import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import type * as CopilotSdkModule from "@microsoft/copilot-sdk";
 import {
   ProviderDriverKind,
@@ -794,6 +795,11 @@ const openClient = Effect.fn("CopilotSdk.open")(function* (input: CopilotClientI
         }),
         Effect.catchCause((cause) => Effect.logWarning("copilot.client-stop-failed", { cause })),
       ),
+  );
+  yield* Admission.beforeNativeStart.pipe(
+    Effect.mapError(
+      (cause) => new CopilotSdkError({ operation: "start", reason: "request_failed", cause }),
+    ),
   );
   yield* copilotCall("start", () => client.start()).pipe(
     Effect.catchIf(

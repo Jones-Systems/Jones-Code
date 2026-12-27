@@ -1,3 +1,4 @@
+import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import * as OpenCodeCreationPolicy from "../jones/OpenCodeCreationPolicy.ts";
 import {
   isOpenCodeReconnectDeadlineError,
@@ -6334,7 +6335,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const sessionID = Session.ID.make(sessionId);
       const sending = Effect.fnUntraced(function* () {
         if (state.active !== turn || turn.interrupted) return false;
-        yield* turnInput.revalidateStartAdmission ?? Effect.void;
+        yield* Admission.beforePrompt(
+          driver,
+          turn.providerTurn.id,
+          turnInput.revalidateStartAdmission,
+        );
         if (state.active !== turn || turn.interrupted) return false;
         turn.unsent = false;
         return true;
@@ -6564,6 +6569,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           );
           // Leave the title unset so OpenCode can generate it.
           yield* requireAdoption;
+          yield* Admission.beforeNativeStart;
           const created = yield* client.session.create({
             location: Location.PublicRef.make({ directory: AbsolutePath.make(directory) }),
             model,
