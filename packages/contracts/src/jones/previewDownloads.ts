@@ -21,5 +21,6 @@ export const PreviewSavedDownload = Schema.Struct({
   path: Schema.String,
   fileName: Schema.String,
   sizeBytes: Schema.Int,
+  sha256: Schema.optional(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
 });
 export type PreviewSavedDownload = typeof PreviewSavedDownload.Type;

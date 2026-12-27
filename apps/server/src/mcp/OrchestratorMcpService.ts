@@ -166,7 +166,10 @@ import {
   DependencyCommit,
   type OpenRequest,
 } from "../jones/threadResultDependencies/DependencyCommit.ts";
-import { threadSendIdentity } from "../jones/threadResultDependencies/RemoteRequestProtocol.ts";
+import {
+  canRequestResult,
+  threadSendIdentity,
+} from "../jones/threadResultDependencies/RemoteRequestProtocol.ts";
 import {
   IncomingLinkedMessage,
   formatLinkedMessageOrigin,
@@ -5791,6 +5794,11 @@ const make = Effect.gen(function* () {
             return yield* failure(
               "capability_denied",
               "A linked result request requires its authenticated originating thread.",
+            );
+          if (!canRequestResult(messageId))
+            return yield* failure(
+              "invalid_request",
+              "The generated result request ID is too long. Nothing was sent.",
             );
           const operationId = input.resultRequest?.operationId ?? `result:${messageId}`;
           resultRequest = {

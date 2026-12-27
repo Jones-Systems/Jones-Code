@@ -5652,8 +5652,19 @@
       "scope": "`t3 app profile` records a CPU profile of the running desktop app's main window over the existing owner-only app control socket. The desktop attaches Electron's in-process debugger for at most 60 seconds, always detaches it, and saves call frames and timings only to an owner-only file. The web build keeps function names when it minifies, because packaged apps ship no source maps. Opening a project with `t3 app` is unchanged. The shared `FeedbackReport.ts` command list names `t3 app profile`, so agent feedback can report on it."
     },
     {
+      "id": "preview-tab-health",
+      "tests": [
+        "apps/server/src/mcp/ToolFailures.test.ts",
+        "packages/contracts/src/previewAutomation.test.ts",
+        "apps/server/src/mcp/McpHttpServer.test.ts",
+        "apps/server/src/preview/ServerBrowser.test.ts"
+      ],
+      "scope": "Browser MCP failures retain the typed code through the toolkit and snapshot adapters. The server reports tab health from bounded status reads and records recent exits by owner. Shared hooks carry optional status fields, the existing navigation probe outcome and call-local errors. The registered MCP server and Playwright browser fixtures are private to their upstream tests, so integration cases stay there. Code and decoder cases extend the existing tool failure and contract suites without adding another server test file. No client, scheduler or persisted state changes."
+    },
+    {
       "id": "preview-durable-downloads",
       "tests": [
+        "apps/server/src/jones/mcp/LinkedAttachmentSend.test.ts",
         "apps/server/src/preview/ServerBrowser.test.ts",
         "apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts",
         "packages/shared/src/toolOutput.test.ts"

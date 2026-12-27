@@ -1,0 +1,39 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "preview-tab-health",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/previewHealth/tabHealth.ts",
+    "apps/server/src/jones/previewHealth/toolFailure.ts"
+  ],
+  "hookPaths": [
+    "apps/server/src/mcp/ToolFailures.test.ts",
+    "packages/contracts/src/previewAutomation.test.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/ToolFailures.test.ts",
+      "to": "apps/server/src/jones/previewHealth/toolFailure.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
+      "to": "apps/server/src/jones/previewHealth/tabHealth.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/previewHealth/toolFailure.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpToolAccess.ts",
+      "to": "apps/server/src/jones/previewHealth/toolFailure.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.ts",
+      "to": "apps/server/src/jones/previewHealth/tabHealth.ts"
+    },
+    {
+      "from": "packages/contracts/src/previewAutomation.ts",
+      "to": "packages/contracts/src/jones/previewHealth.ts"
+    }
+  ]
+}
