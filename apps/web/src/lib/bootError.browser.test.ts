@@ -237,7 +237,7 @@ it.each(["Jones offer", "Jones retry", "Jones drift", "legacy retry"] as const)(
     if (drift) {
       currentSelection = replacement;
       button.click();
-      await vi.waitFor(() => expect(note.textContent).toBe(changed));
+      await vi.waitFor(() => expect(note.textContent).toContain(changed));
       expect((await downloadUpdate.mock.results[0]!.value)?.accepted).toBe(false);
     }
     button.click();
@@ -251,7 +251,7 @@ it.each(["Jones offer", "Jones retry", "Jones drift", "legacy retry"] as const)(
     if (drift) {
       currentHandle = replacementHandle;
       button.click();
-      await vi.waitFor(() => expect(note.textContent).toBe(changed));
+      await vi.waitFor(() => expect(note.textContent).toContain(changed));
       expect((await installUpdate.mock.results[0]!.value)?.accepted).toBe(false);
     }
     button.click();
@@ -274,6 +274,110 @@ it.each(["Jones offer", "Jones retry", "Jones drift", "legacy retry"] as const)(
     );
   },
 );
+
+const pressStage: DesktopUpdateState = {
+  ...legacyDownloading,
+  status: "downloaded",
+  downloadedVersion: "0.1.4",
+  jones: {
+    source: "jones-actions",
+    channel: "jones-main",
+    phase: "staged",
+    stagedHandle: "a".repeat(64),
+    capability: { check: true, download: true, install: true },
+  },
+};
+const stageReplacement: DesktopUpdateState = {
+  ...pressStage,
+  downloadedVersion: "0.1.5",
+  jones: { ...pressStage.jones!, stagedHandle: "b".repeat(64) },
+};
+const stageMissing: DesktopUpdateState = {
+  ...pressStage,
+  message: "The staged app is missing.",
+  jones: {
+    ...pressStage.jones!,
+    phase: "blocked",
+    capability: { check: true, download: true, install: false },
+  },
+};
+const available: DesktopUpdateState = { ...legacyDownloading, status: "available" };
+
+it.each(
+  (
+    [
+      { change: "build", initial: pressStage, next: stageReplacement, keyboard: false },
+      { change: "action", initial: available, next: pressStage, keyboard: true },
+      { change: "stage availability", initial: pressStage, next: stageMissing, keyboard: false },
+    ] as const
+  ).flatMap((change) =>
+    (["before", "during", "after"] as const).map((when) => ({ ...change, when })),
+  ),
+)("uses the build and action at press time when $change changes $when the press", async (test) => {
+  using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  using bootShell = mountBootShell();
+  let publish: (state: DesktopUpdateState) => void = () => undefined;
+  const reply = Promise.withResolvers<DesktopUpdateActionResult>();
+  const request = vi.fn((..._args: unknown[]) => reply.promise);
+  const downloadUpdate = vi.fn(() => request("download"));
+  const installUpdate = vi.fn((handle: string) => request("install", handle));
+  using _bridge = stubGlobal("desktopBridge", {
+    getClientPlatform: () => "darwin",
+    cliCommand: { getState: () => Promise.resolve(null) },
+    onUpdateState: (listener: typeof publish) => {
+      publish = listener;
+      return () => undefined;
+    },
+    getUpdateState: () => new Promise(() => undefined),
+    downloadUpdate,
+    installUpdate,
+  });
+
+  showBootError(new Error("boom"));
+  const button = bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
+  const note = bootShell.querySelector("#boot-error-update-note")!;
+  publish(test.initial);
+  if (test.when === "before") publish(test.next);
+  if (!button.hidden) {
+    const pressEvent = (down: boolean) =>
+      test.keyboard
+        ? new KeyboardEvent(down ? "keydown" : "keyup", { key: " " })
+        : new PointerEvent(down ? "pointerdown" : "pointerup", {
+            button: 0,
+            pointerId: 1,
+            isPrimary: true,
+          });
+    button.dispatchEvent(pressEvent(true));
+    if (test.when === "during") publish(test.next);
+    button.dispatchEvent(pressEvent(false));
+    // Deliberately deliver a click even if the push hid the button.
+    button.dispatchEvent(new MouseEvent("click", { detail: test.keyboard ? 0 : 1 }));
+  }
+  if (test.when === "after") publish(test.next);
+
+  const pressed = test.when === "before" ? test.next : test.initial;
+  const expected =
+    test.when === "during" || pressed === stageMissing
+      ? []
+      : pressed === available
+        ? [["download"]]
+        : [["install", pressed.jones!.stagedHandle]];
+  expect(request.mock.calls).toEqual(expected);
+  reply.resolve({ accepted: true, completed: false, state: pressed });
+  await reply.promise;
+  await Promise.resolve();
+  expect(note.textContent).toContain(`Version ${test.next.downloadedVersion}`);
+  if (test.change === "stage availability") {
+    expect(button.hidden).toBe(true);
+    expect(note.textContent).toContain("The staged app is missing.");
+    expect(note.textContent).not.toContain("ready to install");
+  } else {
+    expect(button.textContent).toBe("Restart to update");
+  }
+  const changed = "The update changed. Review the current build and try again.";
+  if (test.when === "during") expect(note.textContent).toContain(changed);
+  else expect(note.textContent).not.toContain(changed);
+});
 
 it("explains when an older bridge cannot identify a Jones stage or accept its restart", async () => {
   using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -306,7 +410,7 @@ it("explains when an older bridge cannot identify a Jones stage or accept its re
   const button = bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
   const note = bootShell.querySelector<HTMLParagraphElement>("#boot-error-update-note")!;
   await vi.waitFor(() =>
-    expect(note.textContent).toBe(
+    expect(note.textContent).toContain(
       "The downloaded build cannot be identified. Copy the error details for help.",
     ),
   );
@@ -318,7 +422,9 @@ it("explains when an older bridge cannot identify a Jones stage or accept its re
   expect(button.textContent).toBe("Restart to update");
   button.click();
   await vi.waitFor(() =>
-    expect(note.textContent).toBe("Restart did not start. Try again or copy the error details."),
+    expect(note.textContent).toContain(
+      "Restart did not start. Try again or copy the error details.",
+    ),
   );
   expect(installUpdate.mock.calls).toEqual([[handle]]);
   expect(button.getAttribute("aria-disabled")).toBe("false");

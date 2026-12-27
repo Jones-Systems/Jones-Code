@@ -58,6 +58,7 @@ export type StartupRecoveryOffer =
       readonly transfer?: string;
     }
   | { readonly _tag: "Restarting" }
+  | { readonly _tag: "Unavailable"; readonly version: string | null; readonly reason: string }
   | { readonly _tag: "Releases" }
   | { readonly _tag: "ManagedPolicy" };
 
@@ -92,8 +93,23 @@ export function resolveStartupRecoveryOffer(
   }
   const updateVersion =
     update.downloadedVersion ?? (update.status === "available" ? update.availableVersion : null);
+  const { jones } = update;
+  if (
+    jones !== undefined &&
+    (jones.phase === "blocked" ||
+      (update.status === "downloaded" &&
+        jones.phase !== "preparing" &&
+        jones.phase !== "installing" &&
+        (!jones.capability.install || jones.stagedHandle === undefined)))
+  ) {
+    return {
+      _tag: "Unavailable",
+      version: updateVersion ?? update.availableVersion,
+      reason:
+        jones.message ?? update.message ?? m(msg("This update cannot be installed right now.")),
+    };
+  }
   if (updateVersion !== null && isRecoveryUpdate(update, updateVersion)) {
-    const { jones } = update;
     if (jones?.phase === "preparing" || jones?.phase === "installing")
       return { _tag: "Restarting" };
     let target: RecoveryUpdateTarget | undefined;
@@ -138,11 +154,7 @@ function updateKey(offer: RecoveryUpdateOffer) {
 }
 
 function matchesShownUpdate(shown: RecoveryUpdateOffer, current: StartupRecoveryOffer) {
-  if (current._tag !== "Update") return false;
-  // The legacy updater may refresh an offer before it downloads.
-  if (shown.target.kind === "legacy" && !shown.target.prepared)
-    return current.target.kind === "legacy";
-  return updateKey(shown) === updateKey(current);
+  return current._tag === "Update" && updateKey(shown) === updateKey(current);
 }
 
 function describeOffer(offer: StartupRecoveryOffer): { text: string; label?: string } {
@@ -191,6 +203,14 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; label?: str
     }
     case "Restarting":
       return { text: m(msg("Restarting to update.")) };
+    case "Unavailable":
+      return {
+        text:
+          offer.version === null
+            ? offer.reason
+            : `${m(msg`Version ${{ version: offer.version }}.`)} ${offer.reason}`,
+        label: "Copy install help",
+      };
     // Jones: no upstream releases link; the offer copies Jones install help instead.
     case "Releases":
       return {
@@ -276,6 +296,16 @@ export const listen: Effect.Effect<
         pendingPatch?: { readonly text: string };
       }
     | undefined;
+  let displayed: typeof rendered;
+  type PressSource = "pointer" | "key";
+  const presses = new Map<
+    PressSource,
+    {
+      readonly offer: RecoveryUpdateOffer | undefined;
+      released: boolean;
+      changed: boolean;
+    }
+  >();
   const checkedRef = yield* Ref.make(false);
   let backendHasStarted = false;
   const { latest, changes: updateChanges } = yield* updates.subscribe;
@@ -291,6 +321,17 @@ export const listen: Effect.Effect<
       yield* Ref.get(updateStateRef),
       failure.value.kind,
     );
+    for (const press of presses.values()) {
+      if (
+        !press.released &&
+        !press.changed &&
+        press.offer &&
+        !matchesShownUpdate(press.offer, currentOffer)
+      ) {
+        press.changed = true;
+        notice = m(UPDATE_CHANGED);
+      }
+    }
     const description = describeOffer(currentOffer);
     const text = notice ? `${description.text} ${notice}` : description.text;
     const key = [
@@ -365,9 +406,14 @@ export const listen: Effect.Effect<
       ...(update === undefined ? {} : { update }),
     };
     rendered = page;
-    void loaded.catch(() => {
-      if (rendered === page) rendered = undefined;
-    });
+    void loaded.then(
+      () => {
+        if (rendered === page) displayed = page;
+      },
+      () => {
+        if (rendered === page) rendered = undefined;
+      },
+    );
   });
 
   const runUpdate = Effect.fn("desktop.startupRecovery.runUpdate")(function* (
@@ -468,6 +514,13 @@ export const listen: Effect.Effect<
         main.value.isVisible()
       )
         return;
+      const priorUpdate = yield* Ref.get(updateStateRef);
+      if (priorUpdate.downloadedVersion !== null) {
+        const currentUpdate = yield* updates.getState;
+        yield* Ref.update(updateStateRef, (state) =>
+          state === priorUpdate ? currentUpdate : state,
+        );
+      }
       const existing = yield* Ref.get(windowRef);
       if (Option.isSome(existing) && !existing.value.isDestroyed()) {
         yield* render;
@@ -495,13 +548,45 @@ export const listen: Effect.Effect<
         { auxiliary: true },
       );
       window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+      const beginPress = (source: PressSource) => {
+        if (rendered?.window !== window) return;
+        for (const [previous, press] of presses) if (press.released) presses.delete(previous);
+        const offer = displayed?.window === window ? displayed.update?.offer : undefined;
+        presses.set(source, { offer, released: false, changed: false });
+      };
+      const endPress = (source: PressSource) => {
+        const press = presses.get(source);
+        if (rendered?.window === window && press) press.released = true;
+      };
+      // Capture input in the main process. The recovery document keeps scripts disabled.
+      window.webContents.on("before-mouse-event", (_event, mouse) => {
+        if (mouse.button !== "left") return;
+        if (mouse.type === "mouseDown") beginPress("pointer");
+        if (mouse.type === "mouseUp") endPress("pointer");
+      });
+      window.webContents.on("before-input-event", (event, input) => {
+        if (input.key !== "Enter" || input.isComposing) return;
+        if (input.type === "keyUp") endPress("key");
+        if (input.type !== "keyDown") return;
+        if (input.isAutoRepeat) event.preventDefault();
+        else beginPress("key");
+      });
       window.webContents.on("will-navigate", (event, url) => {
         event.preventDefault();
         if (url.startsWith(`${ACTION_ORIGIN}/update/`)) {
           const page = rendered;
-          if (updateInFlight || page?.window !== window || page.update === undefined) return;
+          if (updateInFlight || page?.window !== window) return;
+          const candidate = page.update?.url === url ? page.update.offer : undefined;
+          let shown = candidate;
+          for (const [source, press] of presses) {
+            if (
+              press.changed ||
+              (candidate && (!press.offer || !matchesShownUpdate(press.offer, candidate)))
+            )
+              shown = undefined;
+            if (press.released) presses.delete(source);
+          }
           updateInFlight = true;
-          const shown = page.update.url === url ? page.update.offer : undefined;
           runFork(
             runUpdate(shown).pipe(
               Effect.ensuring(
@@ -521,6 +606,8 @@ export const listen: Effect.Effect<
       });
       window.once("closed", () => {
         if (rendered?.window === window) rendered = undefined;
+        if (displayed?.window === window) displayed = undefined;
+        presses.clear();
         runFork(
           Ref.update(windowRef, (current) =>
             Option.exists(current, (opened) => opened === window) ? Option.none() : current,

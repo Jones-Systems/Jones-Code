@@ -154,7 +154,9 @@ export const makeJonesDesktopUpdates = Effect.fn("DesktopUpdates.jones")(functio
       Effect.map((result) => ({ ...result, state: controller.state })),
     );
   return DesktopUpdates.of({
-    getState: Ref.get(updateStateRef),
+    getState: Effect.promise(() => controller.refreshStageAvailability()).pipe(
+      Effect.andThen(Ref.get(updateStateRef)),
+    ),
     isActionActive: Effect.sync(() => controller.busy !== null),
     isInstallActive: Effect.sync(() => controller.busy === "install"),
     subscribe: stateMutex.withPermits(1)(

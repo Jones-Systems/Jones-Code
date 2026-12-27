@@ -19,6 +19,7 @@ const UPDATE_INSTALL_FAILED = "The update install failed. Try Restart to update 
 const UPDATE_CHANGED = "The update changed. Review the current build and try again.";
 const UPDATE_STAGE_UNKNOWN =
   "The downloaded build cannot be identified. Copy the error details for help.";
+const UPDATE_STAGE_UNAVAILABLE = "This update cannot be installed right now.";
 
 /** The Windows launcher is a `.cmd` run from PowerShell, which needs `&` to run a quoted path. */
 function launcherCommand(launcherPath: string) {
@@ -51,13 +52,22 @@ export async function resolveTriageCommand(bridge: DesktopBridge | undefined) {
 
 /** The update button only appears when the desktop updater has a newer build to offer. */
 function updateActionFor(state: DesktopUpdateState | null | undefined) {
+  if (state?.jones?.phase === "blocked")
+    return {
+      kind: "unavailable",
+      version: state.downloadedVersion ?? state.availableVersion,
+      reason: state.jones.message ?? state.message ?? UPDATE_STAGE_UNAVAILABLE,
+    } as const;
   switch (state?.status) {
     case "available": {
-      if (state.jones === undefined) return { kind: "download", selection: undefined } as const;
+      const version = state.availableVersion;
+      if (state.jones === undefined)
+        return { kind: "download", version, selection: undefined } as const;
       const provenance = state.jones.provenance;
       if (!state.jones.capability.download || provenance === undefined) return null;
       return {
         kind: "download",
+        version,
         selection: { artifactId: provenance.artifactId, sourceSha: provenance.sourceSha },
       } as const;
     }
@@ -67,13 +77,22 @@ function updateActionFor(state: DesktopUpdateState | null | undefined) {
       return { kind: "downloading", percent, transfer } as const;
     }
     case "downloaded": {
-      if (state.jones === undefined) return { kind: "install", stagedHandle: undefined } as const;
+      const version = state.downloadedVersion;
+      if (state.jones === undefined)
+        return { kind: "install", version, stagedHandle: undefined } as const;
       if (state.jones.phase === "preparing" || state.jones.phase === "installing")
         return { kind: "restarting" } as const;
       const stagedHandle = state.jones.stagedHandle;
-      return stagedHandle === undefined
-        ? ({ kind: "unidentified" } as const)
-        : ({ kind: "install", stagedHandle } as const);
+      if (!state.jones.capability.install || stagedHandle === undefined)
+        return {
+          kind: "unavailable",
+          version,
+          reason:
+            state.jones.message ??
+            state.message ??
+            (stagedHandle === undefined ? UPDATE_STAGE_UNKNOWN : UPDATE_STAGE_UNAVAILABLE),
+        } as const;
+      return { kind: "install", version, stagedHandle } as const;
     }
     default:
       return null;
@@ -84,6 +103,8 @@ type UpdateAction = ReturnType<typeof updateActionFor>;
 type UpdateRequest = Extract<UpdateAction, { kind: "download" | "install" }>;
 
 function sameUpdateRequest(request: UpdateRequest, current: UpdateAction) {
+  if (current?.kind !== "download" && current?.kind !== "install") return false;
+  if (request.version !== current.version) return false;
   if (request.kind === "install")
     return current?.kind === "install" && request.stagedHandle === current.stagedHandle;
   return (
@@ -255,9 +276,20 @@ function mountUpdateButton(
   let feedback = "";
   let announced = "";
   let pushes = 0;
+  type Press = { readonly request: UpdateRequest | undefined; changed: boolean };
+  const presses = new Map<"pointer" | "key", Press>();
   const render = () => {
     action = updateActionFor(state);
-    button.hidden = action === null || action.kind === "unidentified";
+    for (const press of presses.values()) {
+      const different = press.request
+        ? !sameUpdateRequest(press.request, action)
+        : action?.kind === "download" || action?.kind === "install";
+      if (!press.changed && different) {
+        press.changed = true;
+        feedback = UPDATE_CHANGED;
+      }
+    }
+    button.hidden = action === null || action.kind === "unavailable";
     // aria-disabled keeps keyboard focus on the button while the download runs.
     button.setAttribute(
       "aria-disabled",
@@ -271,19 +303,23 @@ function mountUpdateButton(
         action.percent === null ? "Downloading update" : `Downloading update (${action.percent}%)`;
     if (action?.kind === "install") button.textContent = "Restart to update";
     if (action?.kind === "restarting") button.textContent = "Restarting to update";
-    const failure =
-      feedback ||
-      (retryDownload
-        ? ((state?.jones?.phase === "error" ? state.message : null) ?? UPDATE_DOWNLOAD_FAILED)
-        : action?.kind === "install" && state?.errorContext === "install"
-          ? UPDATE_INSTALL_FAILED
-          : action?.kind === "unidentified"
-            ? UPDATE_STAGE_UNKNOWN
-            : "");
+    const failure = retryDownload
+      ? ((state?.jones?.phase === "error" ? state.message : null) ?? UPDATE_DOWNLOAD_FAILED)
+      : action?.kind === "install" && state?.errorContext === "install"
+        ? UPDATE_INSTALL_FAILED
+        : "";
+    const unavailable = action?.kind === "unavailable" ? action.reason : "";
+    const version =
+      action && "version" in action && action.version !== null
+        ? action.kind === "unavailable"
+          ? `Version ${action.version}.`
+          : `Version ${action.version} is ${action.kind === "install" ? "ready to install" : "available"}.`
+        : "";
     const transfer = action?.kind === "downloading" ? action.transfer : undefined;
-    const detail = transfer ?? failure;
+    const status = [feedback || failure, unavailable].filter(Boolean).join(" ");
+    const detail = [version, transfer, status].filter(Boolean).join(" ");
     const announcement =
-      action?.kind === "restarting" ? "Restarting to update" : detail === failure ? failure : "";
+      action?.kind === "restarting" && !feedback ? "Restarting to update" : status;
     if (announced !== announcement) {
       announced = announcement;
       announce(announcement);
@@ -294,8 +330,47 @@ function mountUpdateButton(
     if (detail) button.setAttribute("aria-describedby", note.id);
     else button.removeAttribute("aria-describedby");
   };
+  const beginPress = (source: "pointer" | "key") => {
+    const request =
+      !pending && (action?.kind === "download" || action?.kind === "install") ? action : undefined;
+    presses.set(source, { request, changed: false });
+  };
+  const endPress = (source: "pointer" | "key") => {
+    const press = presses.get(source);
+    if (press === undefined) return;
+    // The browser activates the button after pointerup or Space keyup.
+    setTimeout(() => {
+      if (presses.get(source) === press) presses.delete(source);
+    }, 0);
+  };
+  button.addEventListener("pointerdown", (event) => {
+    if (event.isPrimary && event.button === 0) beginPress("pointer");
+  });
+  button.addEventListener("pointerup", (event) => {
+    if (event.isPrimary && event.button === 0) endPress("pointer");
+  });
+  button.addEventListener("pointercancel", (event) => {
+    if (event.isPrimary) presses.delete("pointer");
+  });
+  const isActivationKey = (key: string) => key === "Enter" || key === " ";
+  button.addEventListener("keydown", (event) => {
+    if (!isActivationKey(event.key) || event.isComposing) return;
+    if (event.repeat) event.preventDefault();
+    else beginPress("key");
+  });
+  button.addEventListener("keyup", (event) => {
+    if (isActivationKey(event.key)) endPress("key");
+  });
   button.addEventListener("click", async (event) => {
-    const request = action;
+    const source = event.detail === 0 ? "key" : "pointer";
+    const press = presses.get(source);
+    presses.delete(source);
+    if (press?.changed || (press?.request && !sameUpdateRequest(press.request, action))) {
+      feedback = UPDATE_CHANGED;
+      render();
+      return;
+    }
+    const request = press ? press.request : action;
     if (
       pending ||
       event.detail > 1 ||

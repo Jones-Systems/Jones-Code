@@ -670,6 +670,8 @@ export class JonesDesktopUpdateController {
   #candidateBuildStartedAt: string | undefined;
   #currentBuildStartedAt: string | undefined;
   #staged: StagedMacApp | undefined;
+  #unavailableStage: { readonly stage: StagedMacApp; readonly message: string } | undefined;
+  #stageHydrationBlocked = false;
   #provedCopyOperation: string | undefined;
   #selectedAttempt: SelectedAttempt | undefined;
   #exitedActivation: ExitedActivation | undefined;
@@ -713,6 +715,33 @@ export class JonesDesktopUpdateController {
   }
   get busy() {
     return this.#busy;
+  }
+  async refreshStageAvailability(): Promise<void> {
+    const stage = this.#staged;
+    if (this.#busy !== null || stage === undefined || this.#unavailableStage?.stage === stage)
+      return;
+    let message: string;
+    try {
+      await Promise.all([
+        NodeFSP.access(stage.executablePath, NodeFS.constants.R_OK),
+        NodeFSP.access(
+          NodePath.join(stage.appPath, "Contents", "Resources", "app.asar"),
+          NodeFS.constants.R_OK,
+        ),
+      ]);
+      return;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      message =
+        code === "ENOENT" || code === "ENOTDIR"
+          ? "The staged app is missing."
+          : "The staged app could not be read.";
+    }
+    if (this.#busy !== null || this.#staged !== stage || this.#unavailableStage?.stage === stage)
+      return;
+    // Keep the bound selection and receipts intact for recovery.
+    this.#unavailableStage = { stage, message };
+    await this.#publish("blocked", "downloaded", message);
   }
   get latestAvailable() {
     return this.#latest;
@@ -1633,6 +1662,16 @@ export class JonesDesktopUpdateController {
     message?: string,
     errorContext: DesktopUpdateState["errorContext"] = null,
   ): Promise<void> {
+    const unavailable = this.#unavailableStage;
+    const stageUnavailable = unavailable !== undefined && unavailable.stage === this.#staged;
+    if (
+      stageUnavailable &&
+      status === "downloaded" &&
+      (phase === "staged" || phase === "blocked")
+    ) {
+      phase = "blocked";
+      message = unavailable.message;
+    }
     const candidateGateUnavailable =
       this.#candidateStartupGateUnavailable ||
       (this.#staged !== undefined && this.#staged.startupGateProtocol !== 1);
@@ -1645,7 +1684,7 @@ export class JonesDesktopUpdateController {
     const reason =
       this.#source === undefined
         ? "source-unqualified"
-        : this.#activationBlocked
+        : this.#activationBlocked || stageUnavailable
           ? "blocked"
           : this.#options.disabledByEnv || this.#bootstrap === undefined
             ? "bootstrap-required"
@@ -2170,8 +2209,11 @@ export class JonesDesktopUpdateController {
     }
     try {
       const selection = await this.#hydrateStage();
+      this.#stageHydrationBlocked = false;
+      await this.refreshStageAvailability();
       if (
         selection !== undefined &&
+        this.#unavailableStage?.stage !== selection.stage &&
         helper !== undefined &&
         this.#bootstrap !== undefined &&
         this.#installedSource !== undefined &&
@@ -2180,6 +2222,7 @@ export class JonesDesktopUpdateController {
       )
         this.#startupInspection = { active: this.#bootstrap, helper, selection };
     } catch (cause) {
+      this.#stageHydrationBlocked = true;
       this.#nativeActivationBlocked = true;
       await this.#publish(
         "blocked",
@@ -2311,7 +2354,8 @@ export class JonesDesktopUpdateController {
     // Reload a missing stable-path binding after an independently completed native transaction.
     // The production startup owner holds readiness until its exact commit grant.
     if (this.#bootstrap === undefined) await this.configure();
-    if (this.#busy !== null) return false;
+    await this.refreshStageAvailability();
+    if (this.#busy !== null || this.#stageHydrationBlocked) return false;
     this.#busy = "check";
     try {
       await this.#publish(
@@ -3456,6 +3500,7 @@ export class JonesDesktopUpdateController {
     ) {
       return { accepted: false, completed: false, failed: false };
     }
+    await this.refreshStageAvailability();
     // Refuse an inadmissible review before claims, preparation, or any activation effect.
     if (plan?.recovery !== undefined) {
       try {
@@ -3479,6 +3524,7 @@ export class JonesDesktopUpdateController {
       this.#busy !== null ||
       this.#staged !== staged ||
       this.#bootstrap !== expected ||
+      this.#unavailableStage?.stage === staged ||
       this.#activationBlocked
     )
       return { accepted: false, completed: false, failed: false };

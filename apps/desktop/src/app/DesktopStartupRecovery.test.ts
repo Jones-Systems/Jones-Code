@@ -8,6 +8,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { vi } from "vite-plus/test";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -277,7 +278,12 @@ it.effect("binds native recovery Retry and Restart to what the window showed", (
         status: "downloaded",
         availableVersion: next.availableVersion,
         downloadedVersion: next.availableVersion,
-        jones: { ...next.jones, phase: "staged", stagedHandle: "first-stage" },
+        jones: {
+          ...next.jones,
+          phase: "staged",
+          stagedHandle: "first-stage",
+          capability: { ...next.jones.capability, install: true },
+        },
       });
       const replacement = {
         ...staged,
@@ -413,6 +419,161 @@ it.effect("binds native recovery Retry and Restart to what the window showed", (
       expect(yield* Deferred.await(restartAccepted)).toBe(true);
       expect(yield* read).toContain("Restarting to update");
       expect(yield* Queue.size(events)).toBe(0);
+    }),
+  ).pipe(Effect.provide(DesktopState.layer)),
+);
+
+const pressStage = updateState({
+  status: "downloaded",
+  downloadedVersion: "0.1.4",
+  jones: {
+    ...timedOutDownload.jones!,
+    phase: "staged",
+    stagedHandle: "first-stage",
+    capability: { check: true, download: true, install: true },
+  },
+});
+const replacementStage = updateState({
+  ...pressStage,
+  downloadedVersion: "0.1.5",
+  jones: { ...pressStage.jones!, stagedHandle: "replacement-stage" },
+});
+const missingStage = updateState({
+  ...pressStage,
+  message: "The staged app is missing.",
+  jones: {
+    ...pressStage.jones!,
+    phase: "blocked",
+    capability: { check: true, download: true, install: false },
+  },
+});
+
+it.effect.each(
+  (
+    [
+      { change: "build", initial: pressStage, next: replacementStage, keyboard: false },
+      { change: "action", initial: timedOutDownload, next: pressStage, keyboard: true },
+      { change: "stage availability", initial: pressStage, next: missingStage, keyboard: false },
+    ] as const
+  ).flatMap((change) =>
+    (["before", "during", "after"] as const).map((when) => ({ ...change, when })),
+  ),
+)("uses the displayed update when $change changes $when a native press", (test) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const documents = yield* Queue.unbounded<string>();
+      const changes = yield* Queue.unbounded<DesktopUpdateState>();
+      const live = yield* Ref.make(test.initial);
+      const request = vi.fn((..._args: unknown[]) =>
+        Effect.succeed({ accepted: true, completed: false, failed: false }),
+      );
+      const copyText = vi.fn(() => Effect.void);
+      type Listener = (event: { preventDefault(): void }, data: unknown) => void;
+      const handlers = new Map<string, Listener>();
+      let lastHtml = "";
+      const send = (event: string, data: unknown) =>
+        handlers.get(event)?.({ preventDefault() {} }, data);
+      const recovery = {
+        isDestroyed: () => false,
+        loadURL: async (url: string) => {
+          lastHtml = decodeURIComponent(url);
+          Queue.offerUnsafe(documents, lastHtml);
+        },
+        once: () => {},
+        webContents: {
+          setWindowOpenHandler: () => {},
+          on: (event: string, listener: Listener) => handlers.set(event, listener),
+        },
+      } as unknown as Electron.BrowserWindow;
+      const app = yield* DesktopState.DesktopState;
+      yield* listen.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              appVersion: "0.1.3",
+              logDir: "/task/logs",
+            } as DesktopEnvironment.DesktopEnvironment["Service"]),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              on: () => Effect.void,
+            } as unknown as ElectronApp.ElectronApp["Service"]),
+            Layer.succeed(ElectronShell.ElectronShell, {
+              copyText,
+            } as unknown as ElectronShell.ElectronShell["Service"]),
+            Layer.succeed(ElectronTheme.ElectronTheme, {
+              shouldUseDarkColors: Effect.succeed(false),
+            } as ElectronTheme.ElectronTheme["Service"]),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              main: Effect.succeedNone,
+              create: () => Effect.succeed(recovery),
+            } as unknown as ElectronWindow.ElectronWindow["Service"]),
+            Layer.succeed(DesktopUpdates.DesktopUpdates, {
+              subscribe: Effect.succeed({
+                latest: test.initial,
+                changes: Stream.fromQueue(changes),
+              }),
+              check: () => Effect.void,
+              getState: Ref.get(live),
+              downloadSelected: (selection: DownloadSelection) => request("download", selection),
+              installPrepared: (version: string, handle?: string) =>
+                request("install", version, handle),
+            } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+          ),
+        ),
+      );
+      yield* SubscriptionRef.set(app.primaryBackendStartup, {
+        _tag: "Failing",
+        kind: "generic",
+        reason: "The server failed before readiness",
+        output: "Synthetic startup failure",
+      });
+      const read = Queue.take(documents).pipe(
+        Effect.tap(() => Effect.promise(() => Promise.resolve())),
+      );
+      const push = Effect.gen(function* () {
+        const previous = lastHtml;
+        yield* Ref.set(live, test.next);
+        yield* Queue.offer(changes, test.next);
+        yield* Effect.promise(() => vi.waitFor(() => expect(lastHtml).not.toBe(previous)));
+        return lastHtml;
+      });
+      let html = yield* read;
+      if (test.when === "before") html = yield* push;
+      if (!(test.when === "before" && test.next === missingStage)) {
+        const firstLink = updateLink(html);
+        const press = (down: boolean) =>
+          test.keyboard
+            ? send("before-input-event", { type: down ? "keyDown" : "keyUp", key: "Enter" })
+            : send("before-mouse-event", { type: down ? "mouseDown" : "mouseUp", button: "left" });
+        press(true);
+        if (test.when === "during") html = yield* push;
+        press(false);
+        send("will-navigate", test.next === missingStage ? firstLink : updateLink(html));
+      }
+
+      const shown = test.when === "before" ? test.next : test.initial;
+      if (test.when === "during" || shown === missingStage) {
+        yield* Effect.yieldNow;
+        expect(request).not.toHaveBeenCalled();
+      } else {
+        yield* Effect.promise(() => vi.waitFor(() => expect(request).toHaveBeenCalledOnce()));
+        expect(request.mock.calls).toEqual(
+          shown === timedOutDownload
+            ? [["download", { artifactId: 13, sourceSha: "b".repeat(40) }]]
+            : [["install", shown.downloadedVersion, shown.jones!.stagedHandle]],
+        );
+      }
+      if (test.when === "after") html = yield* push;
+      expect(html).toContain("Version " + test.next.downloadedVersion);
+      if (test.next === missingStage) {
+        expect(html).toContain("The staged app is missing.");
+        expect(html).not.toContain("Restart to update");
+        expect(html).toContain("Copy install help");
+        send("will-navigate", "https://startup-recovery.invalid/releases");
+        yield* Effect.promise(() => vi.waitFor(() => expect(copyText).toHaveBeenCalledOnce()));
+      }
+      const changed = "The update changed. Review the current build and try again.";
+      if (test.when === "during") expect(html).toContain(changed);
+      else expect(html).not.toContain(changed);
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
 );

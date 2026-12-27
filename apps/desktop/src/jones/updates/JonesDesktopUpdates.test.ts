@@ -1842,6 +1842,61 @@ describe("Jones desktop updates", () => {
       await f.cleanup();
     }
   });
+  it("revokes install readiness for a missing staged app while retaining its selection", async () => {
+    const f = await fixture();
+    const prepareNative = vi.fn();
+    let appPath: string | undefined;
+    try {
+      const controller = new JonesDesktopUpdateController({
+        ...f.options,
+        prepareNative,
+        stageApp: async (artifact, stageRoot, platform, admit) => {
+          const staged = {
+            ...(await f.options.stageApp!(artifact, stageRoot, platform, admit)),
+            startupGateProtocol: 1 as const,
+          };
+          appPath = staged.appPath;
+          await NodeFSP.writeFile(
+            staged.receiptPath,
+            JSON.stringify({ app: staged, artifact, candidate: artifact.candidate }),
+          );
+          return staged;
+        },
+      });
+      await controller.configure();
+      await controller.check();
+      expect(await controller.download()).toEqual({ accepted: true, completed: true });
+      expect(controller.state.jones).toMatchObject({
+        phase: "staged",
+        stagedHandle: handle,
+        capability: { install: true },
+      });
+      await NodeFSP.rename(appPath!, appPath! + ".removed");
+      const readAvailability = () => {
+        expect(controller.state).toMatchObject({
+          status: "downloaded",
+          downloadedVersion: candidate.version,
+          message: "The staged app is missing.",
+          jones: { phase: "blocked", stagedHandle: handle, capability: { install: false } },
+        });
+      };
+      await controller.check();
+      readAvailability();
+      expect(await controller.install(handle)).toMatchObject({ accepted: false });
+      readAvailability();
+      const reopened = f.restart();
+      await reopened.configure();
+      expect(reopened.state.jones).toMatchObject({
+        phase: "blocked",
+        capability: { install: false },
+      });
+      expect(reopened.state.message).toBe("The staged app is missing.");
+      expect(prepareNative).not.toHaveBeenCalled();
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it("refuses a snapshot selection changed by a host check before download reservation", async () => {
     const f = await fixture();
     try {
@@ -4449,6 +4504,7 @@ it("holds an unreadable selected update and identifies the move-aside tool", asy
   await NodeFSP.writeFile(selection, partial);
   const reopened = f.restart();
   await reopened.configure();
+  await reopened.check();
   expect(reopened.state.jones?.phase).toBe("blocked");
   expect(reopened.state.message).toContain(
     `rescue-laptop-update.py --move-aside-selection ${name}`,
