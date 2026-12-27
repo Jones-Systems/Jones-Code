@@ -37,6 +37,7 @@ export interface PreviewStreamControl {
   readonly handoffOutcome?: "settled" | "still-loading" | "unknown";
   readonly lastInputSeq?: number;
   readonly droppedInputs?: number;
+  readonly privateReleaseFailed?: boolean;
   readonly holdRemainingMs?: number;
   readonly dialog: null | {
     readonly dialogId?: string;
@@ -389,6 +390,7 @@ export function createPreviewStreamClient(
         handoffOutcome,
         lastInputSeq,
         droppedInputs,
+        privateReleaseFailed,
         holdRemainingMs,
         sequence,
         tabId,
@@ -493,6 +495,7 @@ export function createPreviewStreamClient(
             ? { handoffOutcome }
             : {}),
           ...(isCounter(lastInputSeq) ? { lastInputSeq } : {}),
+          ...(privateReleaseFailed === true ? { privateReleaseFailed } : {}),
           ...(isCounter(droppedInputs) ? { droppedInputs } : {}),
           ...(isCounter(holdRemainingMs) ? { holdRemainingMs } : {}),
         };

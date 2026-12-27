@@ -86,7 +86,7 @@
     },
     {
       "from": "apps/mobile/src/features/browser/PreviewStreamWebView.tsx",
-      "sourceSha256": "c8b58d4b2e4c4ded7e5a672f8f7c3c7226088794b9740e288aeddd4b618059ad",
+      "sourceSha256": "2d4da9a1866aa441246622551651e5874c54545c9cad2a05fab48070e7bb0fe8",
       "expression": "\"@t3tools/mobile-preview-stream\"",
       "reason": "Metro supplies this generated browser-script module from the pinned generator; generated output is not read or claimed verified.",
       "anchors": [

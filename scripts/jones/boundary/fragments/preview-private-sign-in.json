@@ -10,6 +10,7 @@
     "apps/web/src/jones/previewPrivacy/usePrivateSignIn.ts"
   ],
   "hookPaths": [
+    "apps/mobile/src/features/browser/PreviewStreamWebView.tsx",
     "apps/mobile/src/features/browser/LocalPreviewRouteScreen.test.tsx",
     "apps/web/src/browserHistoryStore.test.ts",
     "apps/web/src/browserHistoryStore.ts",

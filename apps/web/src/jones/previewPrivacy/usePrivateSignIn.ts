@@ -65,8 +65,9 @@ export function usePrivateSignIn(
     toastManager.add({
       type: "error",
       title: active ? gt`Private sign-in did not start` : gt`Private sign-in is still on`,
-      description:
-        thrownErrorMessage(squashAtomCommandFailure(result), messages) ?? gt`An error occurred.`,
+      description: active
+        ? (thrownErrorMessage(squashAtomCommandFailure(result), messages) ?? gt`An error occurred.`)
+        : gt`Wait for the page to settle, then try again or close the tab.`,
     });
   };
   return {
