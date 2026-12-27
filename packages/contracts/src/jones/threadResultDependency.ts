@@ -1,10 +1,10 @@
 import * as Schema from "effect/Schema";
 import { ThreadId, MessageId, RunId } from "../baseSchemas.ts";
+import { ThreadResultId } from "./threadToolIds.ts";
 
-const Identity = Schema.NonEmptyString.check(Schema.isMaxLength(256));
 export const ThreadResultRequestDescriptor = Schema.Struct({
   schemaVersion: Schema.Literal("t3.thread-result-request/v1"),
-  operationId: Identity,
+  operationId: ThreadResultId,
 });
 export type ThreadResultRequestDescriptor = typeof ThreadResultRequestDescriptor.Type;
 export const ThreadResultOutcome = Schema.Literals([
@@ -32,13 +32,13 @@ export const ThreadResultObservation = Schema.Literals([
 ]);
 export type ThreadResultObservation = typeof ThreadResultObservation.Type;
 export const ThreadResultDependencyBinding = Schema.Struct({
-  dependencyId: Identity,
-  requestId: Schema.NullOr(Identity),
+  dependencyId: ThreadResultId,
+  requestId: Schema.NullOr(ThreadResultId),
   state: Schema.Literals(["sending", "awaiting", "resolved", "delivered", "released"]),
 });
 export const ThreadResultDependency = Schema.Struct({
   ...ThreadResultDependencyBinding.fields,
-  operationId: Identity,
+  operationId: ThreadResultId,
   targetThreadId: ThreadId,
   targetEnvironmentId: Schema.NullOr(Schema.String),
   targetLabel: Schema.String,
@@ -49,8 +49,8 @@ export const ThreadResultDependency = Schema.Struct({
 });
 export type ThreadResultDependency = typeof ThreadResultDependency.Type;
 export const ThreadResultRequest = Schema.Struct({
-  requestId: Identity,
-  operationId: Identity,
+  requestId: ThreadResultId,
+  operationId: ThreadResultId,
   targetThreadId: ThreadId,
   messageId: MessageId,
   originThreadId: ThreadId,
@@ -63,20 +63,21 @@ export const ThreadResultRequest = Schema.Struct({
 });
 export type ThreadResultRequest = typeof ThreadResultRequest.Type;
 export const ThreadRequestFulfillInput = Schema.Struct({
-  requestId: Identity,
+  requestId: ThreadResultId,
   outcome: Schema.Literals(["fulfilled", "declined"]),
   result: Schema.NonEmptyString.check(Schema.isMaxLength(16_000)),
-  clientRequestId: Schema.optional(Identity),
+  clientRequestId: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(256))),
 });
 export const ThreadRequestFulfillResult = Schema.Struct({
   request: ThreadResultRequest,
   requester: Schema.Literals(["waiting", "released", "linked"]),
 });
-export const ThreadDependencyReleaseInput = Schema.Struct({ dependencyId: Identity });
+export const ThreadDependencyReleaseInput = Schema.Struct({ dependencyId: ThreadResultId });
 export const ThreadDependencyReleaseResult = Schema.Struct({ released: Schema.Boolean });
 export const ThreadRequestObserveFields = {
-  operationId: Identity,
-  afterToken: Schema.optional(Schema.String.check(Schema.isMaxLength(4096))),
+  operationId: ThreadResultId,
+  // Observation tokens include both the request ID and the latest run ID.
+  afterToken: Schema.optional(Schema.String.check(Schema.isMaxLength(16_384))),
   fence: Schema.optional(Schema.Boolean),
   timeoutMs: Schema.optional(
     Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 50_000 })),
