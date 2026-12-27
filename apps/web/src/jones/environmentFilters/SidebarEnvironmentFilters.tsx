@@ -20,7 +20,7 @@ const BUILD_DETAIL = `${BUILD_LABEL.detail} · ${isElectron ? "Desktop app" : "W
   APP_SOURCE_SHA === undefined ? "" : ` · source ${APP_SOURCE_SHA}`
 }`;
 
-export function SidebarBuildLabel() {
+function SidebarBuildLabel() {
   const slotRef = useRef<HTMLDivElement>(null);
   const measureRef = useRef<HTMLSpanElement>(null);
   const compactMeasureRef = useRef<HTMLSpanElement>(null);

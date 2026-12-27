@@ -14411,5 +14411,12 @@
   "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
   "4938373e171f4874": ["Descargando · ", ["transfer"]],
   "e87792b9a2a066be": "Verificando y preparando la descarga",
-  "c2c5ed314378949e": ["Descargando la actualización · ", ["progress"]]
+  "c2c5ed314378949e": ["Descargando la actualización · ", ["progress"]],
+  "d943400ad6c62785": "Mostrar en la barra lateral",
+  "aa16c7de2a7e3b16": "Mostrar perfiles",
+  "5457359596b01d69": "Mostrar filtros de entorno",
+  "c1686e1830394685": "Perfiles",
+  "b78bc57d0f7ffc3d": "Filtros de entorno",
+  "29709503f3d7dff3": "Muestra los círculos de perfil en la parte inferior de la barra lateral. Mientras están ocultos, la barra lateral muestra Todos. Tus perfiles se conservan.",
+  "89a5946fde25c044": "Muestra los botones de entorno y la etiqueta de compilación en la parte inferior de la barra lateral. Mientras están ocultos, se muestran los hilos de todos los entornos."
 }

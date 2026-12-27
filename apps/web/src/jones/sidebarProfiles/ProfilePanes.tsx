@@ -1,6 +1,7 @@
 import { memo, startTransition, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { useSidebarRowShown } from "../sidebarBottomBar/rows";
 import {
   adjacentSidebarProfileId,
   registerProfilePager,
@@ -276,9 +277,10 @@ export function ProfilePanes({
   searching: boolean;
 }) {
   const { profiles } = useSidebarProfiles();
+  const profilesShown = useSidebarRowShown("profiles");
   const [deck] = useState(createDeck);
   const root = useRef<HTMLDivElement>(null);
-  const order: ProfileId[] = [null, ...profiles.map((p) => p.id)];
+  const order: ProfileId[] = [null, ...(profilesShown ? profiles.map((p) => p.id) : [])];
   const index = order.indexOf(activeId);
   const relative = (offset: number) =>
     order[(index + offset + order.length) % order.length] ?? null;

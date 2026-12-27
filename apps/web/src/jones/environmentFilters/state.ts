@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
+import { hiddenSidebarRowsAtom } from "../sidebarBottomBar/rows";
 import {
   DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS,
   SIDEBAR_ENVIRONMENT_FILTERS,
@@ -73,3 +74,10 @@ export const sidebarEnvironmentFiltersAtom = Atom.writable(
     ctx.setSelf(value);
   },
 ).pipe(Atom.keepAlive);
+
+/** The filters in effect. Hiding their row turns them off; the choice returns with the row. */
+export const activeSidebarEnvironmentFiltersAtom = Atom.make((get) =>
+  get(hiddenSidebarRowsAtom).includes("environmentFilters")
+    ? DEFAULT_SIDEBAR_ENVIRONMENT_FILTERS
+    : get(sidebarEnvironmentFiltersAtom),
+);

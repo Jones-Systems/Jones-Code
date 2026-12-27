@@ -10,6 +10,8 @@ import {
   __setClientSettingsForTests,
 } from "../../hooks/useSettings";
 import { searchSettings } from "../../components/settings/settingsSearch";
+import { HIDDEN_SIDEBAR_ROWS_KEY } from "../sidebarBottomBar/rows";
+import { SidebarRowSettings } from "../sidebarBottomBar/SidebarRowSettings";
 import { WorkButtonSettings } from "./WorkButtonSettings";
 import "~/index.css";
 
@@ -42,4 +44,21 @@ it("finds the appearance control, persists hiding, and restores visibility after
     if (stored === null) localStorage.removeItem("t3code:client-settings:v1");
     else localStorage.setItem("t3code:client-settings:v1", stored);
   }
+});
+
+it.each([
+  ["Show profiles", "show-sidebar-profiles", "profiles"],
+  ["Show environment filters", "show-sidebar-environment-filters", "environmentFilters"],
+])("finds %s and saves the choice on this device", async (title, id, row) => {
+  expect(searchSettings(title)[0]).toMatchObject({ id, to: "/settings/jones-code/appearance" });
+  const saved = () => JSON.parse(localStorage.getItem(HIDDEN_SIDEBAR_ROWS_KEY) ?? "[]");
+  await using screen = await render(<SidebarRowSettings />);
+  const toggle = screen.getByRole("switch", { name: title });
+  await expect.element(toggle).toBeChecked();
+  await toggle.click();
+  await expect.element(toggle).not.toBeChecked();
+  expect(saved()).toEqual([row]);
+  await toggle.click();
+  await expect.element(toggle).toBeChecked();
+  expect(saved()).toEqual([]);
 });

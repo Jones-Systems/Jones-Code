@@ -1,0 +1,17 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "sidebar-bottom-bar",
+  "jonesOwnedPaths": ["apps/web/src/jones/sidebarBottomBar/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
+      "to": "apps/web/src/jones/sidebarBottomBar/SidebarBottomBar.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsSidebarNav.tsx",
+      "to": "apps/web/src/jones/sidebarBottomBar/SidebarBottomBar.tsx"
+    }
+  ]
+}

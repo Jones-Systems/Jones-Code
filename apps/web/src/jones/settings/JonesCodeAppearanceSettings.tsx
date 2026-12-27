@@ -7,6 +7,7 @@ import { FocusModeSettings } from "../focusMode/FocusModeSettings";
 import { ThreadBoardAppearanceSettings } from "../sidebarAppearance/ThreadBoardAppearanceSettings";
 import { ThreadTitleBrightnessSettings } from "../sidebarAppearance/ThreadTitleBrightnessSettings";
 import { HistoryNavigationButtonsSettingRow } from "../sidebarHeader/HistoryNavigationButtonsSettings";
+import { SidebarRowSettings } from "../sidebarBottomBar/SidebarRowSettings";
 import { WorkButtonSettings } from "../workMode/WorkButtonSettings";
 import { UiVariationsSettingsSection } from "../uiVariations/UiVariationsSettingsSection";
 
@@ -30,6 +31,7 @@ export function JonesCodeAppearanceSettings() {
       <SidebarThreadTitleAppearanceSettings />
       <WorkButtonSettings>
         <HistoryNavigationButtonsSettingRow />
+        <SidebarRowSettings />
       </WorkButtonSettings>
       <FocusModeSettings />
     </SettingsPageContainer>

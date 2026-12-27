@@ -1,5 +1,5 @@
 import { SidebarUtilityMenu } from "../sidebar/SidebarChrome";
-import { SidebarBuildLabel } from "../../jones/environmentFilters/SidebarEnvironmentFilters";
+import { SidebarBottomBar } from "../../jones/sidebarBottomBar/SidebarBottomBar";
 import {
   lazy,
   Suspense,
@@ -580,16 +580,15 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
         <Suspense fallback={null}>
           <T3ConnectSidebarSignIn />
         </Suspense>
-        <div className="flex items-center px-2 py-1">
-          <SidebarBuildLabel />
-        </div>
-        <SidebarUtilityMenu
-          account={
-            <Suspense fallback={null}>
-              <T3ConnectSidebarAvatar />
-            </Suspense>
-          }
-        />
+        <SidebarBottomBar>
+          <SidebarUtilityMenu
+            account={
+              <Suspense fallback={null}>
+                <T3ConnectSidebarAvatar />
+              </Suspense>
+            }
+          />
+        </SidebarBottomBar>
       </SidebarFooter>
     </nav>
   );

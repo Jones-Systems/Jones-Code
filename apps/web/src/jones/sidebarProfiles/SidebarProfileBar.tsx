@@ -28,6 +28,7 @@ import {
   sidebarProfilesController,
   useActiveSidebarProfile,
   useSidebarProfiles,
+  useSidebarProfilesOffered,
 } from "./state";
 
 const DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableAncestor];
@@ -36,7 +37,8 @@ const NO_MARK: ProfileMark = { input: 0, done: 0 };
 /** The row of circles that chooses which profile the sidebar shows. */
 export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   const gt = useGT();
-  const { profiles, supported, canEdit } = useSidebarProfiles();
+  const { profiles, canEdit } = useSidebarProfiles();
+  const offered = useSidebarProfilesOffered();
   const active = useActiveSidebarProfile();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const [editing, setEditing] = useState<{
@@ -45,7 +47,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   } | null>(null);
   const [menu, setMenu] = useState<{ readonly id: string; readonly anchor: Element } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  if (!supported || (profiles.length === 0 && !canEdit)) return null;
+  if (!offered) return null;
 
   const marks = JSON.parse(marksKey) as ProfileMarks;
   const colors = profileColors(profiles);
