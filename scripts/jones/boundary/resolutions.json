@@ -236,7 +236,7 @@
     },
     {
       "from": "apps/server/src/bin.ts",
-      "sourceSha256": "cde3d1eeb5c06180f65c5fb48b54decbb896133a8b0c88f06cf35044f712051f",
+      "sourceSha256": "ec271e36f559b2720fd97034872f5dab83b945e24d6d8b3a5f7a90725b12b41d",
       "expression": "process.execPath",
       "reason": "Single-executable launch loads one of two embedded entries through require(process.execPath). The private compute command selects the compute asset, and ordinary CLI dispatch selects the CLI asset. Exact launcher and packager hashes bind this computed require to both entry sources. Runtime verification exercises the generated executable separately.",
       "anchors": [

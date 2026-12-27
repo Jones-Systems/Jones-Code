@@ -2,6 +2,7 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "browser-managed-profiles",
   "jonesOwnedPaths": [
+    "apps/server/src/jones/browserEngine/ChromeProcess.ts",
     "apps/server/src/jones/browserEngine/ManagedChrome.ts",
     "apps/server/src/jones/browserProfiles/ProfileCatalog.ts",
     "apps/server/src/jones/browserProfiles/profileDirectories.ts",
@@ -11,6 +12,18 @@
   "hookPaths": ["apps/web/src/browser/BrowserProfileReporter.ts"],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/web/src/components/preview/PreviewView.browser.test.tsx",
+      "to": "apps/web/src/jones/browserSession/sessionState.ts"
+    },
+    {
+      "from": "apps/server/src/bin.ts",
+      "to": "apps/server/src/jones/browserEngine/ChromeProcess.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowserContexts.test.ts",
+      "to": "apps/server/src/jones/browserEngine/ChromeProcess.ts"
+    },
     {
       "from": "apps/web/src/components/preview/PreviewView.browser.test.tsx",
       "to": "apps/web/src/jones/browserEngine/serverProfiles.ts"

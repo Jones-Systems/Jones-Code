@@ -4477,12 +4477,16 @@ const make = Effect.gen(function* () {
     let lastFrameData: Buffer | null = null;
     let lastFrame: SentFrame | null = null;
     let receivedFrame: SentFrame | null = null;
-    let pendingViewport: PageSize | null = null;
+    // Keep the target even after acknowledgement. A → B → A creates three
+    // distinct generations, so a late B paint or receipt can never become current.
+    type ViewportTarget = PageSize & { pending: boolean };
+    let target: ViewportTarget | null = null;
+    const matchesTarget = (size: PageSize | null) =>
+      !target || (!size ? !target.pending : !sizesDiffer(size, target));
     let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-    const cancelResize = () => {
+    const stopRetries = () => {
       if (resizeTimer !== null) clearTimeout(resizeTimer);
       resizeTimer = null;
-      pendingViewport = null;
     };
     // A plain page can draw the same bytes at two sizes; the viewer still needs the second.
     const isDuplicateFrame = (data: Buffer, size: PageSize | null) =>
@@ -4523,27 +4527,20 @@ const make = Effect.gen(function* () {
       ack: Effect.Effect<void>,
       retry = false,
     ) => {
-      if (
-        !mayView() ||
-        sizesDiffer(size, pendingViewport) ||
-        (!retry && isDuplicateFrame(data, size))
-      ) {
+      if (!mayView() || !matchesTarget(size) || (!retry && isDuplicateFrame(data, size))) {
         runFork(ack);
         return "duplicate" as const;
       }
       const generation = privacyGeneration;
-      const isCurrent = () => generation === privacyGeneration && mayView();
+      const viewport = target;
+      const isCurrent = () => generation === privacyGeneration && viewport === target && mayView();
       const sent = { size, resized: sizesDiffer(size, lastFrame?.size) };
       const onReceived = () => {
         if (!isCurrent()) return;
         receivedFrame = sent;
-        if (
-          pendingViewport &&
-          size &&
-          !sizesDiffer(size, pendingViewport) &&
-          (!sent.resized || sent === lastFrame)
-        ) {
-          cancelResize();
+        if (viewport?.pending && size && (!sent.resized || sent === lastFrame)) {
+          viewport.pending = false;
+          stopRetries();
           viewer.push({ _tag: "viewport", ...size, inputPending: false });
         }
       };
@@ -4570,7 +4567,9 @@ const make = Effect.gen(function* () {
         void pushStill(true);
       }, SCREENCAST_SETTLE_MS);
     };
-    const pushStill = async (crispRecovery: boolean, resize?: PageSize) => {
+    const pushStill = async (crispRecovery: boolean, resize?: ViewportTarget) => {
+      const viewport = target;
+      const obsolete = () => viewport !== target || (resize && !resize.pending);
       const requestedGeneration = liveFrameGeneration;
       const requestedStreamGeneration = streamGeneration;
       let captureGeneration = requestedGeneration;
@@ -4580,7 +4579,7 @@ const make = Effect.gen(function* () {
           !mayView() ||
           viewerClosed ||
           streamPaused ||
-          (resize && resize !== pendingViewport) ||
+          obsolete() ||
           streamGeneration !== requestedStreamGeneration ||
           (!crispRecovery && liveFrameGeneration !== requestedGeneration)
         ) {
@@ -4599,7 +4598,7 @@ const make = Effect.gen(function* () {
         viewerClosed ||
         streamPaused ||
         streamGeneration !== requestedStreamGeneration ||
-        (resize && resize !== pendingViewport) ||
+        obsolete() ||
         !data
       ) {
         return;
@@ -4624,17 +4623,31 @@ const make = Effect.gen(function* () {
     };
     // On an idle page even a lost acknowledgement needs another frame. Serialize
     // captures and back off, stopping on receipt, a newer size or a stream change.
-    const recoverResize = async (target: PageSize, attempt = 0) => {
-      if (streamPaused || viewerClosed || !mayView() || pendingViewport !== target) return;
-      if (attempt > 0 || sizesDiffer(lastFrame?.size, target)) await pushStill(false, target);
-      if (pendingViewport !== target || attempt >= 4) return;
+    const recoverResize = async (request: ViewportTarget, attempt = 0) => {
+      if (streamPaused || viewerClosed || !mayView() || !request.pending || request !== target)
+        return;
+      await pushStill(false, request);
+      if (!request.pending || request !== target || attempt >= 4) return;
       resizeTimer = setTimeout(
         () => {
           resizeTimer = null;
-          void recoverResize(target, attempt + 1);
+          void recoverResize(request, attempt + 1);
         },
         400 * 2 ** attempt,
       );
+    };
+    const announceViewport = (size: PageSize) => {
+      const changed = sizesDiffer(target, size);
+      if (!target || changed) {
+        stopRetries();
+        target = {
+          width: size.width,
+          height: size.height,
+          pending: changed || sizesDiffer(receivedFrame?.size, size),
+        };
+        if (target.pending) void recoverResize(target);
+      }
+      return target.pending;
     };
     let releasing: Promise<void> | undefined;
     const finishInput = async () => {
@@ -4662,7 +4675,7 @@ const make = Effect.gen(function* () {
       const current = currentPageSize(tab);
       // Chromium can draw the old content once at the new size, then always draws again.
       const transitional = aimedAt?.resized === true && aimedAt !== lastFrame;
-      if (!transitional && !sizesDiffer(aimedAt?.size, current)) {
+      if (!target?.pending && !transitional && !sizesDiffer(aimedAt?.size, current)) {
         refusedButtons.delete(message.button);
         return false;
       }
@@ -4684,7 +4697,8 @@ const make = Effect.gen(function* () {
         lastFrameData = null;
         lastFrame = null;
         receivedFrame = null;
-        cancelResize();
+        stopRetries();
+        target = null;
         if (hidden === !mayView()) {
           if (!hidden && !streamPaused) void pushStill(false);
           return;
@@ -4722,16 +4736,13 @@ const make = Effect.gen(function* () {
             return;
           }
         }
-        if (next._tag === "viewport" && next.inputPending === undefined && !tab.desktop) {
-          if (sizesDiffer(receivedFrame?.size, next)) {
-            if (!pendingViewport || sizesDiffer(pendingViewport, next)) {
-              cancelResize();
-              pendingViewport = { width: next.width, height: next.height };
-              void recoverResize(pendingViewport);
-            }
-            next = { ...next, inputPending: true };
-          } else cancelResize();
-        }
+        if (
+          next._tag === "viewport" &&
+          next.inputPending === undefined &&
+          !tab.desktop &&
+          announceViewport(next)
+        )
+          next = { ...next, inputPending: true };
         // Dropped frames must still release Chromium.
         if (Queue.offerUnsafe(output, next)) return;
         if (next._tag === "frame") {
@@ -4860,7 +4871,7 @@ const make = Effect.gen(function* () {
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         viewerClosed = true;
-        cancelResize();
+        stopRetries();
         if (settleTimer !== null) clearTimeout(settleTimer);
         settleTimer = null;
       }),
@@ -4891,7 +4902,7 @@ const make = Effect.gen(function* () {
         }),
       );
       // Old-size paints cannot supersede a capture for the new viewport.
-      if (sizesDiffer(size, pendingViewport)) {
+      if (!matchesTarget(size)) {
         runFork(ack);
         return;
       }
@@ -4944,7 +4955,8 @@ const make = Effect.gen(function* () {
           streamGeneration += 1;
           const currentStreamGeneration = streamGeneration;
           if (paused) {
-            cancelResize();
+            stopRetries();
+            if (target) target = { ...target };
             if (settleTimer !== null) {
               clearTimeout(settleTimer);
               settleTimer = null;
@@ -4965,17 +4977,11 @@ const make = Effect.gen(function* () {
             return;
           }
           lastFrameData = null;
-          if (tab.announcedSize && !tab.desktop)
-            viewer.push({ _tag: "viewport", ...tab.announcedSize });
           const generationBeforeStart = liveFrameGeneration;
           await startScreencast(1);
-          if (
-            !viewerClosed &&
-            !streamPaused &&
-            streamGeneration === currentStreamGeneration &&
-            liveFrameGeneration === generationBeforeStart
-          ) {
-            void pushStill(false);
+          if (!viewerClosed && !streamPaused && streamGeneration === currentStreamGeneration) {
+            if (target?.pending) void recoverResize(target);
+            else if (liveFrameGeneration === generationBeforeStart) void pushStill(false);
           }
         }),
     );

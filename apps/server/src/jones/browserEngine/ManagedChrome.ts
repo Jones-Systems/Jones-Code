@@ -1,8 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns native Chrome and its startup timer outside Effect.
-import * as NodeChildProcess from "node:child_process";
+import { spawnChrome } from "./ChromeProcess.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import {
   PreviewProfileError,
@@ -10,7 +9,7 @@ import {
 } from "@t3tools/contracts/jones/browserProfiles";
 import type { BrowserContext } from "playwright-core";
 import { ServerBrowserContexts } from "../../preview/ServerBrowserContexts.ts";
-import { prepareManagedDirectory, setupMarker } from "../browserProfiles/profileDirectories.ts";
+import { prepareManagedDirectory } from "../browserProfiles/profileDirectories.ts";
 import { findManagedChrome, installedChromeType, watchdogScript } from "./installedChrome.ts";
 
 type Options = ConstructorParameters<typeof ServerBrowserContexts>[0];
@@ -27,26 +26,11 @@ const notInstalled = () =>
 
 async function openWindow(executable: string, directory: string, exited: () => void) {
   return new Promise<void>((resolve, reject) => {
-    const child = NodeChildProcess.spawn(
-      // The detached supervisor reserves the profile before starting Chrome. If it is
-      // lost, its host/PID link and Chrome's independent SingletonLock can be reconciled.
-      "/bin/sh",
-      [
-        "-c",
-        '/bin/ln -sn "$1-$$" "$0" || exit 1; shift; "$@"; result=$?; /bin/rm -f "$0"; exit "$result"',
-        setupMarker,
-        NodeOS.hostname(),
-        executable,
-        "--user-data-dir=" + directory,
-        "--no-first-run",
-        "--no-default-browser-check",
-      ],
-      {
-        stdio: "ignore",
-        cwd: directory,
-        detached: true,
-        env: { ...process.env, BREAKPAD_DUMP_LOCATION: NodePath.join(directory, "Crash Reports") },
-      },
+    const child = spawnChrome(
+      executable,
+      ["--user-data-dir=" + directory, "--no-first-run", "--no-default-browser-check"],
+      directory,
+      true,
     );
     // A successful spawn can still hand off to another process or fail before showing a window.
     const failed = () => {
@@ -103,10 +87,14 @@ export class ManagedChrome {
       executable: async () => (await this.requireChrome()).executable,
       launcher: async (executable) => {
         const file = NodePath.join(root, "launch-" + NodeCrypto.randomUUID());
-        await NodeFSP.writeFile(file, watchdogScript(executable, process.pid), {
-          mode: 0o700,
-          flag: "wx",
-        });
+        await NodeFSP.writeFile(
+          file,
+          watchdogScript(executable, process.pid, NodePath.join(root, "profiles")),
+          {
+            mode: 0o700,
+            flag: "wx",
+          },
+        );
         return { path: file, release: () => NodeFSP.rm(file, { force: true }) };
       },
       diagnose: async () =>

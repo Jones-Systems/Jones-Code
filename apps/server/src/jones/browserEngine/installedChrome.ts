@@ -3,6 +3,8 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
+import * as NodeSea from "node:sea";
+import * as NodeURL from "node:url";
 import * as NodePath from "node:path";
 import type { Browser, BrowserContext, BrowserType, CDPSession, Page } from "playwright-core";
 
@@ -68,38 +70,24 @@ export const findManagedChrome = async (
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
-// Keep a direct parent/child chain. A dead server reparents the launcher even if its
-// PID is immediately reused. Only signal the child we spawned, never a looked-up PID.
-const superviseChrome = `
-const [server, executable, ...args] = process.argv.slice(1);
-if (process.ppid !== Number(server)) process.exit(1);
-const pipe = args.includes("--remote-debugging-pipe");
-const chrome = require("node:child_process").spawn(executable, args, {
-  stdio: pipe ? ["inherit", "inherit", "inherit", 3, 4] : "inherit",
-  env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined },
-});
-if (pipe) {
-  // Only Chrome should hold the Playwright pipes open.
-  const fs = require("node:fs");
-  fs.closeSync(3);
-  fs.closeSync(4);
+export function watchdogScript(executable: string, serverPid: number, profilesDir = "") {
+  const source = NodeURL.fileURLToPath(import.meta.url);
+  const bootstrap = NodePath.resolve(
+    NodePath.dirname(source),
+    source.endsWith(".ts") ? "../../bin.ts" : "bin.mjs",
+  );
+  const command = [
+    process.execPath,
+    ...(NodeSea.isSea() ? [] : [bootstrap]),
+    "__jones-chrome-watchdog",
+    String(serverPid),
+    executable,
+    profilesDir,
+  ];
+  return `#!/bin/sh
+ELECTRON_RUN_AS_NODE=1 exec ${command.map(quote).join(" ")} "$@"
+`;
 }
-const timer = setInterval(() => {
-  if (process.ppid !== Number(server)) {
-    clearInterval(timer);
-    chrome.kill("SIGTERM");
-  }
-}, 500);
-process.on("SIGTERM", () => chrome.kill("SIGTERM"));
-chrome.once("exit", (code) => {
-  clearInterval(timer);
-  process.exitCode = code ?? 1;
-});
-`;
-
-export const watchdogScript = (executable: string, serverPid: number) => `#!/bin/sh
-ELECTRON_RUN_AS_NODE=1 exec ${quote(process.execPath)} -e ${quote(superviseChrome)} -- ${serverPid} ${quote(executable)} "$@"
-`;
 
 const nativeBrands = new Map<string, ReadonlyArray<Brand>>();
 

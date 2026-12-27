@@ -335,6 +335,8 @@ describe("ServerBrowserSurface frames", () => {
     expect(mocks.sent).toEqual([]);
     await act(() => vi.advanceTimersByTime(10_000));
     await expect.element(screen.getByRole("alert")).toBeVisible();
+    canvas.width = 1280;
+    canvas.height = 800;
     await act(() => mocks.painted?.());
     expect(input.disabled).toBe(false);
     press();
@@ -724,6 +726,8 @@ describe("ServerBrowserSurface taking control", () => {
     const size = { width: Math.round(panel.width), height: Math.round(panel.height) };
     await vi.waitFor(() => expect(mocks.sent.at(-1)).toEqual({ type: "resize", ...size }));
     await act(() => {
+      surface.canvas.width = size.width + wider;
+      surface.canvas.height = size.height;
       handlers.onViewport({ ...size, width: size.width + wider } as never);
       mocks.painted?.();
     });
@@ -735,7 +739,7 @@ describe("ServerBrowserSurface taking control", () => {
   };
 
   it("shows when clicks must wait for the resized page", async () => {
-    const { screen } = await watch("you");
+    const { screen, canvas } = await watch("you");
     await using _screen = screen;
     const handlers = mocks.createClient.mock.calls.at(-1)![1];
     const viewport = { width: 540, height: 720 };
@@ -743,7 +747,46 @@ describe("ServerBrowserSurface taking control", () => {
     await expect.element(screen.getByText(/Wait for the new frame/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Reconnect stream" }).query()).not.toBeNull();
     await act(() => handlers.onViewport({ ...viewport, inputPending: false } as never));
+    // A transport acknowledgement arrives before bitmap decoding completes.
+    await userEvent.click(canvas);
+    expect(actions()).toEqual([]);
+    await act(() => {
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      mocks.painted?.();
+    });
     await expect.element(screen.getByText(/Wait for the new frame/)).not.toBeInTheDocument();
+  });
+
+  it("remeasures the frame cap on reconnect and blocks a stale bitmap", async () => {
+    const { screen, canvas, ref } = await watch("you");
+    await using _cleanup = screen;
+    canvas.parentElement!.style.width = "503px";
+    canvas.parentElement!.style.height = "659px";
+    const rect = canvas.parentElement!.getBoundingClientRect();
+    await act(() => ref.current!.reconnect());
+    const [cap, handlers] = mocks.createClient.mock.calls.at(-1)!;
+    expect(cap).toMatchObject({
+      maxWidth: Math.round(rect.width * devicePixelRatio),
+      maxHeight: Math.round(rect.height * devicePixelRatio),
+    });
+    await act(() => {
+      handlers.onConnectedChange(true);
+      handlers.onControl?.({ controller: "you", canOperate: true, dialog: null, generation: 1 });
+      handlers.onViewport({ width: 503, height: 659 });
+      canvas.width = 477;
+      canvas.height = 659;
+      mocks.painted?.();
+    });
+    mocks.sent.length = 0;
+    await userEvent.click(canvas);
+    expect(actions()).toEqual([]);
+    await act(() => {
+      canvas.width = 503;
+      mocks.painted?.();
+    });
+    await userEvent.click(canvas);
+    expect(actions()).toContain("down");
   });
 
   it("does not take control while a person only looks", async () => {

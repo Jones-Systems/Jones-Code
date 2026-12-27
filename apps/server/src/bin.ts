@@ -4,6 +4,7 @@ import * as NodeModule from "node:module";
 import * as NodeSea from "node:sea";
 import * as NodeURL from "node:url";
 
+import { runChromeWatchdog } from "./jones/browserEngine/ChromeProcess.ts";
 import { isEntrypoint } from "./entrypoint.ts";
 
 type SeaEntry = "binMain.mjs" | "serverComputeWorker.mjs";
@@ -88,6 +89,9 @@ if (
   } else if (process.argv[2] === "__process-launcher") {
     const { run } = await import("@effect/platform-node-shared/NodeChildProcessProxy");
     run();
+  } else if (process.argv[2] === "__jones-chrome-watchdog") {
+    // Built into both the Node bootstrap and the single executable.
+    runChromeWatchdog(process.argv.slice(3));
   } else if (process.argv[2] === "__jones-server-compute" && NodeSea.isSea()) {
     const { runServerComputeWorkerCommand } =
       loadSeaEntry<typeof import("./jones/serverCompute/worker.ts")>("serverComputeWorker.mjs");

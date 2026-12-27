@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Shared with the Promise-based Playwright pool.
-import * as NodeOS from "node:os";
+import { chromeReserved, deadLocalOwner } from "../browserEngine/ChromeProcess.ts";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { ServerBrowserProfile } from "@t3tools/contracts/jones/browserProfiles";
@@ -115,10 +115,10 @@ export async function prepareInstalledDirectory(profilesDir: string, id: string)
   await prepareChromeFolder(root, id, DateTime.formatIso(DateTime.nowUnsafe()));
 }
 
-export const setupMarker = ".jones-setup-open";
+const setupMarker = ".jones-setup-open";
 // Chromium stores a host-PID symlink. Read only the link itself, never its target.
 // Signal 0 checks existence without sending a signal. Only ESRCH proves a stale local lock.
-async function lockHeld(folder: string, name: string, reclaim = false) {
+async function lockHeld(folder: string, name: string) {
   const lock = NodePath.join(folder, name);
   const info = await stat(lock);
   if (!info) return false;
@@ -129,21 +129,7 @@ async function lockHeld(folder: string, name: string, reclaim = false) {
   });
   if (target === undefined) return false;
   const match = /^(.+)-(\d+)$/.exec(target);
-  if (!match || match[1] !== NodeOS.hostname()) return true;
-  const pid = Number(match[2]);
-  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2147483647) return true;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") return true;
-    // Never remove Chrome's lock. Only reclaim our own dead supervisor at launch.
-    if (reclaim) {
-      if ((await NodeFSP.readlink(lock)) !== target) return true;
-      await NodeFSP.unlink(lock);
-    }
-    return false;
-  }
+  return !match || !deadLocalOwner(match[1]!, Number(match[2]));
 }
 
 const managedParts = ["server-browser", "managed-chrome", "profiles"];
@@ -155,7 +141,11 @@ export async function prepareManagedDirectory(stateDir: string, profile: ServerB
   await NodeFSP.chmod(root, 0o700);
   const folder = await prepareChromeFolder(root, profile.id, profile.createdAt);
   await checkMarker(folder, profile.id, true);
-  if ((await lockHeld(folder, "SingletonLock")) || (await lockHeld(folder, setupMarker, true)))
+  if (
+    chromeReserved(folder) ||
+    (await lockHeld(folder, "SingletonLock")) ||
+    (await lockHeld(folder, setupMarker))
+  )
     throw new Error("Quit Chrome (⌘Q) in the setup window before opening this profile.");
   await NodeFSP.chmod(folder, 0o700);
   return folder;
@@ -189,7 +179,7 @@ export async function profilePresence(
     hasLocalProfileDir: true,
     setupOpen:
       (await lockHeld(folder, setupMarker)) ||
-      (!ownsStream && (await lockHeld(folder, "SingletonLock"))),
+      (!ownsStream && (chromeReserved(folder) || (await lockHeld(folder, "SingletonLock")))),
     detected1PasswordExtension: (await detected(["Default"])) || (await detected([])),
   };
 }

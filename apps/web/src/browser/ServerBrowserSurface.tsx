@@ -330,6 +330,7 @@ export function ServerBrowserSurface(props: {
   );
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
   const [inputPending, setInputPending] = useState(false);
+  const mappedFrameRef = useRef(false);
   const [framesStalled, setFramesStalled] = useState(false);
   const privateBlocked = privateSignIn && control?.canOperate === false;
   const waitingForControl = privateSignIn && control?.controller === "unclaimed";
@@ -477,6 +478,7 @@ export function ServerBrowserSurface(props: {
     if (
       !canvas ||
       !viewport ||
+      !mappedFrameRef.current ||
       !hasFreshFrameRef.current ||
       controlRef.current?.controller !== "you"
     )
@@ -662,9 +664,33 @@ export function ServerBrowserSurface(props: {
       !canvas
     )
       return;
+    // Reconnect can beat the throttled ResizeObserver, including after a hidden panel.
+    const rect = canvas.parentElement?.getBoundingClientRect();
+    if (rect && rect.width >= 1 && rect.height >= 1) {
+      sizeRef.current = { width: Math.round(rect.width), height: Math.round(rect.height) };
+      const ratio = window.devicePixelRatio || 1;
+      capRef.current = {
+        width: Math.round(rect.width * ratio),
+        height: Math.round(rect.height * ratio),
+      };
+    }
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    // Socket ACKs precede decoding. Only the current painter can make a viewport
+    // clickable. Allow proportional downscaling and one pixel of JPEG rounding.
+    let painted = false;
+    const syncMapping = () => {
+      const viewport = viewportRef.current;
+      const matches =
+        viewport &&
+        Math.abs(canvas.width * viewport.height - canvas.height * viewport.width) <=
+          Math.max(viewport.width, viewport.height);
+      mappedFrameRef.current = !!matches && painted && !viewport?.inputPending;
+      setInputPending(!!viewport && !mappedFrameRef.current);
+    };
     const startPainter = () =>
       createPreviewFramePainter(canvas, () => {
+        painted = true;
+        syncMapping();
         if (hasFreshFrameRef.current) return;
         hasFreshFrameRef.current = true;
         hasPaintedRef.current = true;
@@ -681,7 +707,8 @@ export function ServerBrowserSurface(props: {
       painter = null;
       hasFreshFrameRef.current = false;
       viewportRef.current = null;
-      setInputPending(false);
+      painted = false;
+      syncMapping();
       setAgentCursor(null);
       setFresh(false);
       setFramesStalled(false);
@@ -692,8 +719,8 @@ export function ServerBrowserSurface(props: {
         access,
         threadId,
         tabId,
-        maxWidth: cap.width,
-        maxHeight: cap.height,
+        maxWidth: (capRef.current ?? cap).width,
+        maxHeight: (capRef.current ?? cap).height,
         paused: getDocumentHidden(),
       },
       {
@@ -723,8 +750,17 @@ export function ServerBrowserSurface(props: {
         onFileChooser: setFileChooser,
         onSelectMenu: setSelectMenu,
         onViewport: (viewport) => {
+          const previous = viewportRef.current;
+          if (
+            previous &&
+            (previous.width !== viewport.width || previous.height !== viewport.height)
+          ) {
+            painted = false;
+            painter?.stop();
+            painter = startPainter();
+          }
           viewportRef.current = viewport;
-          setInputPending(viewport.inputPending === true);
+          syncMapping();
           viewportChanged(viewport);
         },
         onControl: (next) => {

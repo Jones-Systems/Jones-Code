@@ -1481,6 +1481,34 @@ it.effect("retries a lost matching resize frame even after a delayed old-size fr
       yield* Effect.promise(() => vi.advanceTimersByTimeAsync(30_000));
       // A disconnected viewer cannot keep a capture loop alive.
       expect(capture).toHaveBeenCalledTimes(7);
+      const obsolete = (yield* Queue.takeAll(viewer.output)).find((item) => item._tag === "frame")!;
+      // A → B → A before B is acknowledged must retire even queued B frames.
+      yield* viewer.input({
+        type: "viewport",
+        setting: { _tag: "freeform", width: 503, height: 659 },
+      });
+      expect(obsolete.isCurrent?.()).toBe(false);
+      obsolete.onReceived?.();
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(5));
+      const latest = (yield* Queue.takeAll(viewer.output)).find((item) => item._tag === "frame")!;
+      latest.onReceived?.();
+      session.emit("Page.screencastFrame", {
+        data: makeJpeg(477, 659),
+        sessionId: 32,
+        metadata: { deviceWidth: 477, deviceHeight: 659 },
+      });
+      expect((yield* Queue.takeAll(viewer.output)).some((item) => item._tag === "frame")).toBe(
+        false,
+      );
+      yield* viewer.setPaused(true);
+      yield* viewer.input({
+        type: "viewport",
+        setting: { _tag: "freeform", width: 510, height: 659 },
+      });
+      capture.mockClear();
+      yield* viewer.setPaused(false);
+      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(500));
+      expect(capture).toHaveBeenCalledTimes(2);
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -2117,6 +2145,13 @@ it.effect(
         const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
         yield* viewer.input({ type: "takeControl" });
         yield* viewer.input({ type: "resize", width: 1000, height: 700 });
+        // The held press below must be aimed at the resized frame.
+        yield* Stream.fromQueue(viewer.output).pipe(
+          Stream.filter((item) => item._tag === "frame"),
+          Stream.filter((item) => item.isCurrent?.() === true),
+          Stream.runHead,
+          Effect.map((frame) => Option.getOrThrow(frame).onReceived?.()),
+        );
         yield* Queue.clear(viewer.output);
 
         const session = contexts[0]!.sessions.at(-1)!;

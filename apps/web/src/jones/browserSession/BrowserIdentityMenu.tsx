@@ -22,6 +22,7 @@ export interface BrowserIdentityProps extends ProfileMenuProps {
   readonly profileHost?: string;
   readonly machine: EnvironmentMachineKind;
   readonly profile: string;
+  readonly profileSuffix?: string;
   readonly engine: string;
   readonly privateSignIn: boolean;
   readonly move?: { readonly label: string; readonly open: () => void } | undefined;
@@ -56,7 +57,14 @@ export function BrowserIdentityMenu(props: BrowserIdentityProps) {
         <span aria-hidden className="text-muted-foreground">
           ·
         </span>
-        <bdi className="min-w-0 truncate">{profile}</bdi>
+        <bdi className="min-w-0 truncate">
+          {props.profileSuffix ? profile.slice(0, -props.profileSuffix.length).trimEnd() : profile}
+        </bdi>
+        {props.profileSuffix ? (
+          <span className="shrink-0" dir="ltr">
+            {props.profileSuffix}
+          </span>
+        ) : null}
         <ChevronDown aria-hidden className="size-3 shrink-0 text-muted-foreground" />
       </MenuTrigger>
       <MenuPopup align="start" className="max-w-80">

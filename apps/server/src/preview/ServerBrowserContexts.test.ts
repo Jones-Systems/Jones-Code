@@ -17,6 +17,7 @@ import {
 } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { reserveChrome } from "../jones/browserEngine/ChromeProcess.ts";
 import { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
 import { profilePresence } from "../jones/browserProfiles/profileDirectories.ts";
 import { EngineContexts } from "../jones/browserEngine/EngineContexts.ts";
@@ -601,6 +602,7 @@ describe("installed Chrome", () => {
       await NodeFSP.writeFile(
         executable,
         `#!/bin/sh
+echo "$$" > foreground-pid
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
   [ -e release ] && exit 0
   sleep 1
@@ -626,6 +628,19 @@ done
       await first.close();
       const next = create();
       try {
+        const active = NodePath.join(
+          directory,
+          "server-browser",
+          "managed-chrome",
+          "profiles",
+          profile.id,
+        );
+        const pid = (
+          await NodeFSP.readFile(NodePath.join(active, "foreground-pid"), "utf8")
+        ).trim();
+        const owners = await NodeFSP.readdir(NodePath.join(active, ".jones-chrome-owner"));
+        expect(owners).toHaveLength(1);
+        expect(owners[0]).toContain("-" + pid + "-");
         expect(await profilePresence(directory, profile)).toMatchObject({ setupOpen: true });
         await expect(next.contextFor(profile)).rejects.toThrow("setup window");
         await expect(next.setup(profile)).rejects.toThrow("setup window");
@@ -877,6 +892,15 @@ done
     expect(await findInstalledChrome("linux", [app])).toBeNull();
   });
 
+  it.skipIf(windows)("a delayed release cannot remove a replacement Chrome reservation", () => {
+    const staleRelease = reserveChrome(directory, 2147483647);
+    const release = reserveChrome(directory, process.pid);
+    staleRelease();
+    expect(() => reserveChrome(directory, process.pid)).toThrow("already in use");
+    release();
+    reserveChrome(directory, process.pid)();
+  });
+
   it.skipIf(windows)("refuses a live PID that is not the launcher's parent", async () => {
     const script = NodePath.join(directory, "launch");
     await NodeFSP.writeFile(script, watchdogScript("/bin/echo", process.ppid), { mode: 0o700 });
@@ -908,34 +932,41 @@ done
     expect(await closed).toEqual([0, null]);
   });
 
-  it.skipIf(windows)("ends Chrome when the server dies without closing it", async () => {
-    const script = NodePath.join(directory, "launch");
-    const executable = NodePath.join(directory, "it's chrome");
-    await NodeFSP.writeFile(
-      executable,
-      `#!/usr/bin/env node
-process.on("SIGTERM", () => {console.log("terminated"); process.exit(0)});
+  it.skipIf(windows).each([false, true])(
+    "ends Chrome on server death even if it ignores SIGTERM (%s)",
+    async (ignoreTerm) => {
+      const script = NodePath.join(directory, "launch");
+      const executable = NodePath.join(directory, "it's chrome");
+      await NodeFSP.writeFile(
+        executable,
+        `#!/usr/bin/env node
+process.on("SIGTERM", () => {console.log("terminated"); if (!${ignoreTerm}) process.exit(0)});
 console.log(process.argv[2]);
-setTimeout(() => process.exit(1), 10000);
+setTimeout(() => { console.log("expired"); process.exit(1) }, 10000);
 `,
-      { mode: 0o755 },
-    );
-    // Wait for the script to be written with the actual parent's PID.
-    const server = NodeChildProcess.spawn(
-      "/bin/sh",
-      ["-c", 'read ready || exit 1; "$@" & wait', "server", script, "--flag with space"],
-      {
-        stdio: ["pipe", "pipe", "ignore"],
-      },
-    );
-    await NodeFSP.writeFile(script, watchdogScript(executable, server.pid!), { mode: 0o755 });
-    server.stdin.end("start\n");
-    const [output] = await once(server.stdout, "data");
-    expect(String(output)).toBe("--flag with space\n");
-    const terminated = once(server.stdout, "data");
-    const closed = once(server.stdout, "end");
-    server.kill("SIGKILL");
-    expect(String((await terminated)[0])).toBe("terminated\n");
-    await closed;
-  });
+        { mode: 0o755 },
+      );
+      // Wait for the script to be written with the actual parent's PID.
+      const server = NodeChildProcess.spawn(
+        "/bin/sh",
+        ["-c", 'read ready || exit 1; "$@" & wait', "server", script, "--flag with space"],
+        {
+          stdio: ["pipe", "pipe", "ignore"],
+        },
+      );
+      await NodeFSP.writeFile(script, watchdogScript(executable, server.pid!), { mode: 0o755 });
+      server.stdin.end("start\n");
+      const [output] = await once(server.stdout, "data");
+      expect(String(output)).toBe("--flag with space\n");
+      let result = "";
+      server.stdout.on("data", (chunk) => {
+        result += String(chunk);
+      });
+      const closed = once(server.stdout, "end");
+      server.kill("SIGKILL");
+      await closed;
+      // A leaked process would reach the fixture's own expiry and print "expired".
+      expect(result).toBe("terminated\n");
+    },
+  );
 });

@@ -163,7 +163,11 @@ export function browserIdentity(
     readonly profileName?: unknown;
     readonly engine?: unknown;
   },
-  profiles: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+  profiles: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly nameSuffix?: string;
+  }>,
   m: M = mSource,
 ) {
   const { profileId, profileName } = snapshot;
@@ -177,6 +181,7 @@ export function browserIdentity(
       ? m(msg("Server profile"))
       : profileId;
   return {
+    ...(live && !transient && local?.nameSuffix ? { profileSuffix: local.nameSuffix } : {}),
     profile:
       (!transient && live) ||
       (typeof profileName === "string" && profileName !== profileId && profileName.trim()) ||
