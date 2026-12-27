@@ -1,8 +1,15 @@
 // oxlint-disable t3code/no-untranslated-copy -- Fixed English scene data, selectors and diagnostics.
 import { page, userEvent } from "vite-plus/test/browser";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { answerRpc, ENVIRONMENT_ID } from "../../../../test/fakeEnvironment";
 import { fakeProfile, fakeProfileServer } from "../../sidebarProfiles/fakeProfiles.test-support";
-import { selectSidebarProfile } from "../../sidebarProfiles/state";
+import {
+  bindSidebarProfiles,
+  SELECTED_SIDEBAR_PROFILE_KEY,
+  selectSidebarProfile,
+  sidebarProfileSwitchAtom,
+} from "../../sidebarProfiles/state";
+import type { MountedApp } from "../kit/mountApp";
 import type { VisualScene } from "../kit/sdk";
 
 const PROFILES = [
@@ -44,8 +51,27 @@ export const sidebarProfileIcons: VisualScene = {
     });
     using _subscribe = answerRpc("sidebarProfiles.subscribe", server.subscribe);
     using _put = answerRpc("sidebarProfiles.put", server.put);
+    const cacheKey = `jones.sidebar-profiles.snapshot.v1:${ENVIRONMENT_ID}`;
+    const previousCache = localStorage.getItem(cacheKey);
+    const previousSelection = localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+    const previousSwitch = appAtomRegistry.get(sidebarProfileSwitchAtom);
+    let app: MountedApp | undefined;
+    await using _restoreProfileState = {
+      async [Symbol.asyncDispose]() {
+        try {
+          await app?.dispose();
+        } finally {
+          // The fake environment ID is reused by later scenes, even those without profiles.
+          bindSidebarProfiles([], () => undefined);
+          selectSidebarProfile(previousSelection);
+          appAtomRegistry.set(sidebarProfileSwitchAtom, previousSwitch);
+          if (previousCache === null) localStorage.removeItem(cacheKey);
+          else localStorage.setItem(cacheKey, previousCache);
+        }
+      },
+    };
     selectSidebarProfile("system");
-    await ctx.mountApp({
+    app = await ctx.mountApp({
       route: { threadId: "profile-system" },
       threads: [
         { id: "profile-system", title: "Review the service status", exchanges: [] },

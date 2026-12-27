@@ -1383,6 +1383,7 @@
         "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/server/src/cli/thread.test.ts",
         "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/feedback/FeedbackReport.test.ts",
         "apps/server/src/jones/mcp/registrationInventory.test.ts",
         "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts",
