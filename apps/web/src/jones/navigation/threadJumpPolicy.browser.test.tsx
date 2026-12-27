@@ -173,6 +173,7 @@ const SEED = {
 /** The whole app on one fake environment that stores profiles. */
 async function openApp(options: {
   readonly profilesReady?: Promise<void>;
+  readonly putProfiles?: ReturnType<typeof fakeProfileServer>["put"];
   readonly workstreamsReady?: Promise<void>;
   readonly server: ReturnType<typeof fakeProfileServer>;
   readonly threads?: readonly FakeThread[];
@@ -194,7 +195,7 @@ async function openApp(options: {
       ),
     ),
   );
-  resources.use(answerRpc("sidebarProfiles.put", options.server.put));
+  resources.use(answerRpc("sidebarProfiles.put", options.putProfiles ?? options.server.put));
   resources.use(
     answerRpc("workstreamsPersonal.subscribe", () =>
       Stream.concat(
@@ -342,12 +343,18 @@ const wheel = (target: Element, deltaX: number, deltaY = 0) =>
     new WheelEvent("wheel", { deltaX, deltaY, bubbles: true, composed: true, cancelable: true }),
   );
 const listRow = () => sidebar()!.querySelector('[data-slot="scroll-area-viewport"] *')!;
+const listViewport = () =>
+  sidebar()!.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+const profileLabel = () =>
+  sidebar()?.querySelector("[data-sidebar-profile-label]")?.textContent ?? "";
 
 /** Fingers move, lift, and macOS momentum decays; the next gesture starts after `end`. */
 function trackpad() {
   let begin = () => {};
   let end = () => {};
   const bridge = {
+    getWindowZoomFactor: () => 1,
+    onMenuAction: () => () => {},
     onTrackpadScrollBegin: (listener: () => void) => ((begin = listener), () => {}),
     onTrackpadScrollEnd: (listener: () => void) => ((end = listener), () => {}),
   };
@@ -427,12 +434,17 @@ describe("sidebar profiles", () => {
     expect(selected()).toBe("Show Home");
     expect(savedProfile()).toBe("work");
 
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Work loose"], ["Garden"]);
+    expect(app.path()).toBe(`/${ENVIRONMENT_ID}/t-garden`);
+
     await openThread(app, OPEN.id);
     await showsOnly(["Loose open thread", "Work loose"], ["Home loose", "Garden"]);
     expect(selected()).toBe("Show Work");
 
     await userEvent.click(circle("All"));
     await openThread(app, "t-home");
+    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
     await showsOnly(["Home loose", "Work loose"], []);
     expect(selected()).toBe("Show All");
   });
@@ -489,6 +501,7 @@ describe("sidebar profiles", () => {
     await openThread(app, "t-home");
     await showsOnly(["Home loose", "Work loose"], ["Garden"]);
     expect(selected()).toBe("Show Work");
+    expect(savedProfile()).toBe("work");
 
     ready.resolve();
     await showsOnly(["Home loose"], ["Work loose"]);
@@ -728,6 +741,43 @@ describe("sidebar profiles", () => {
     await showsOnly(["Work loose", "Garden", "Loose open thread"], []);
   });
 
+  it("keeps a newer saved choice when the previous profile's deletion finishes", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    using removal = vi.spyOn(sidebarProfilesController, "remove");
+    await using app = await openApp({
+      server,
+      putProfiles: (input) => {
+        if (!input.profiles.some(({ id, deletedAt }) => id === "work" && deletedAt !== null))
+          return server.put(input);
+        return Effect.promise(() => {
+          started.resolve();
+          return finish.promise;
+        }).pipe(Effect.andThen(server.put(input)));
+      },
+    });
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-home");
+    await showsOnly(["Home loose"], ["Work loose"]);
+    expect(savedProfile()).toBe("work");
+
+    await userEvent.click(circle("Work"), { button: "right" });
+    await userEvent.click(page.getByRole("menuitem", { name: "Delete profile…" }));
+    await userEvent.click(page.getByRole("alertdialog").getByRole("button").last());
+    try {
+      await started.promise;
+      await userEvent.click(circle("Home"));
+      expect(savedProfile()).toBe("home");
+    } finally {
+      finish.resolve();
+    }
+    await expect(removal.mock.results[0]!.value).resolves.toMatchObject({ ok: true });
+    expect(server.names()).toEqual(["Home"]);
+    expect(savedProfile()).toBe("home");
+    await showsOnly(["Home loose"], ["Work loose"]);
+  });
+
   it("marks a profile whose thread needs an answer until that profile is open", async () => {
     const waiting = threadWithQuestion("t-home", "Which color?");
     const pendingRuntimeRequest = {
@@ -859,6 +909,43 @@ describe("sidebar profiles", () => {
     await showsOnly(["Orchard"], []);
   });
 
+  it("defaults a new Workstream to the displayed profile and shows it there", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    using assignment = vi.spyOn(sidebarProfilesController, "assignWorkstreams");
+    await using app = await openApp({ server });
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-home");
+    await showsOnly(["Home loose"], ["Work loose"]);
+
+    await openWorkstreamForm("Orchard");
+    await expect
+      .element(workstreamProfile())
+      .toHaveAccessibleName("Profile for new Workstream: Home");
+    await userEvent.click(page.getByRole("button", { name: "Create", exact: true }));
+    await showsOnly(["Orchard"], ["Work loose"]);
+    await expect(assignment.mock.results[0]!.value).resolves.toMatchObject({ ok: true });
+    expect(server.workstreamsIn("home")).toHaveLength(2);
+    expect(page.getByText("Orchard was created in Home").query()).toBeNull();
+    expect(savedProfile()).toBe("work");
+  });
+
+  it("offers to show a Workstream created outside the displayed profile", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    await using app = await openApp({ server });
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-home");
+    await showsOnly(["Home loose"], ["Work loose"]);
+
+    await openWorkstreamForm("Invoices");
+    await pickWorkstreamProfile("Work");
+    await userEvent.click(page.getByRole("button", { name: "Create", exact: true }));
+    await expect.element(page.getByText("Invoices was created in Work")).toBeVisible();
+    await showsOnly(["Home loose"], ["Invoices"]);
+    await userEvent.click(page.getByRole("button", { name: "Show Work", exact: true }).last());
+    await showsOnly(["Invoices"], ["Home loose"]);
+    expect(app.path()).toBe(`/${ENVIRONMENT_ID}/t-home`);
+  });
+
   it("leaves a Workstream without a profile when No profile is picked", async () => {
     const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
     await using _app = await openApp({ server });
@@ -896,6 +983,77 @@ describe("sidebar profiles", () => {
     swipe(thread, -1);
     expect(swipes.history()).toEqual({ back: 1, forward: 0 });
     expect(selected()).toBe("Show Work");
+  });
+
+  it("slides and labels the displayed list on reveal and on a swipe back to the saved profile", async () => {
+    await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Work loose"], ["Home loose"]);
+    using slide = vi.spyOn(listViewport(), "animate");
+
+    await openThread(app, "t-home");
+    await showsOnly(["Home loose"], ["Work loose"]);
+    expect(profileLabel()).toBe("Home");
+    expect(slide).toHaveBeenCalledTimes(1);
+    expect(slide).toHaveBeenLastCalledWith(
+      [
+        { translate: "32px", opacity: 0.2 },
+        { translate: "0px", opacity: 1 },
+      ],
+      { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+
+    const { bridge, swipe } = trackpad();
+    await using swipes = await renderSwipes(bridge);
+    swipe(listRow(), -1);
+    await showsOnly(["Work loose"], ["Home loose"]);
+    expect(profileLabel()).toBe("Work");
+    expect(slide).toHaveBeenCalledTimes(2);
+    expect(slide).toHaveBeenLastCalledWith(
+      [
+        { translate: "-32px", opacity: 0.2 },
+        { translate: "0px", opacity: 1 },
+      ],
+      { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    );
+    expect(swipes.history()).toEqual({ back: 0, forward: 0 });
+    expect(savedProfile()).toBe("work");
+  });
+
+  it("saves the already displayed profile without sliding the list or replaying its label", async () => {
+    await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-home");
+    await showsOnly(["Home loose"], ["Work loose"]);
+    await vi.waitFor(() => expect(profileLabel()).toBe(""), { timeout: 2000 });
+    using slide = vi.spyOn(listViewport(), "animate");
+
+    await userEvent.click(circle("Home"));
+    expect(savedProfile()).toBe("home");
+    expect(selected()).toBe("Show Home");
+    expect(slide).not.toHaveBeenCalled();
+    expect(profileLabel()).toBe("");
+  });
+
+  it("keeps the displayed circle highlighted during a search", async () => {
+    await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-home");
+    await showsOnly(["Home loose"], ["Work loose"]);
+    using slide = vi.spyOn(listViewport(), "animate");
+
+    const search = page.getByRole("combobox", { name: "Search threads" });
+    await userEvent.fill(search, "loose");
+    const results = page.getByRole("listbox", { name: "Thread search results" });
+    await expect.element(results).toBeVisible();
+    expect(selected()).toBe("Show Home");
+    await expect.element(results.getByRole("option", { name: /Home loose/ })).toBeVisible();
+    expect(results.getByRole("option", { name: /Work loose/ }).query()).toBeNull();
+    await userEvent.keyboard("{Escape}{Escape}");
+    await showsOnly(["Home loose"], ["Work loose"]);
+    expect(selected()).toBe("Show Home");
+    expect(slide).not.toHaveBeenCalled();
+    expect(savedProfile()).toBe("work");
   });
 
   it("ignores vertical scrolling and short swipes over the sidebar", async () => {

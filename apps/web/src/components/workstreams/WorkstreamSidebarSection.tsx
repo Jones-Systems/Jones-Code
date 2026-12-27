@@ -72,6 +72,7 @@ import {
   useLocalStorage,
   writeLocalStorageValue,
 } from "../../hooks/useLocalStorage";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { PersonalWorkstreamVisibleThreads } from "../../jones/workstreams/PersonalWorkstreamDisplayControls";
 import {
@@ -230,6 +231,7 @@ const emptySummary: PersonalThreadSummary = {
 };
 export function WorkstreamCreateForm({
   controller,
+  displayedProfileId,
   nameIconProjects = [],
   canSetNameIcon = false,
   open,
@@ -237,6 +239,7 @@ export function WorkstreamCreateForm({
   onPendingChange,
 }: {
   controller: PersonalWorkstreamsController;
+  displayedProfileId: string | null;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   canSetNameIcon?: boolean;
   open: boolean;
@@ -245,7 +248,8 @@ export function WorkstreamCreateForm({
 }) {
   const [name, setName] = useState("");
   const [nameIconProjectKey, setNameIconProjectKey] = useState<string | null>(null);
-  const profile = useNewWorkstreamProfile();
+  const profile = useNewWorkstreamProfile(displayedProfileId);
+  const readDisplayedProfileId = useStableCallback(() => displayedProfileId);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const nameRowRef = useRef<HTMLDivElement | null>(null);
@@ -264,7 +268,7 @@ export function WorkstreamCreateForm({
         onPendingChange(true);
         try {
           const result = await createWorkstreamsIn(controller, () => profile.profileId, {
-            announceHidden: true,
+            readDisplayedProfileId,
           }).create({
             name: name.trim(),
             ...(nameIconProjectKey ? { nameIconProjectKey } : {}),

@@ -13,6 +13,7 @@ import { profileColors, profileInitial } from "./presentation";
 import { ProfileEditor } from "./ProfileEditor";
 import { ProfileSwitchMotion } from "./ProfileSwitchMotion";
 import {
+  clearDeletedSidebarProfile,
   selectSidebarProfile,
   sidebarProfilesController,
   useActiveSidebarProfile,
@@ -34,8 +35,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   const [menuOpen, setMenuOpen] = useState(false);
   if (!supported || (profiles.length === 0 && !canEdit)) return null;
 
-  const { profileId, marks } = JSON.parse(marksKey) as ProfileBarView;
-  const profile = profiles.find(({ id }) => id === profileId);
+  const { profileId, marks, choice, threadListVisible } = JSON.parse(marksKey) as ProfileBarView;
+  const profile = active?.id === profileId ? active : profiles.find(({ id }) => id === profileId);
   const colors = profileColors(profiles);
   const menuIndex = profiles.findIndex((profile) => profile.id === menu?.id);
   const menuProfile = profiles[menuIndex];
@@ -55,7 +56,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
     if (!confirmed) return;
     const result = await sidebarProfilesController.remove(id);
     if (!result.ok) showProfileFailure(gt`${{ name }} was not deleted`, result.reason);
-    else if (active?.id === id) selectSidebarProfile(null);
+    else clearDeletedSidebarProfile(id);
   };
 
   return (
@@ -155,6 +156,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
         name={profile?.name ?? gt`All`}
         color={profile ? colors.get(profile.id)! : null}
         profileId={profileId}
+        choice={choice}
+        threadListVisible={threadListVisible}
         swipeEnabled={profiles.length > 0}
       />
     </div>

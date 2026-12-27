@@ -39,7 +39,7 @@ import {
   SELECTED_SIDEBAR_PROFILE_KEY,
   selectSidebarProfile,
   sidebarProfilesController,
-  sidebarProfileSwitchAtom,
+  sidebarProfileChoiceAtom,
   stepSidebarProfile,
 } from "../sidebarProfiles/state";
 
@@ -505,7 +505,7 @@ describe("sidebar profile state", () => {
       expect(walk("forward")).toEqual(["Work", "Home", "Lab", "All", "Work"]);
       expect(walk("back")).toEqual(["All", "Lab", "Home", "Work", "All"]);
       // Wrapping keeps the direction of the gesture for the slide.
-      expect(appAtomRegistry.get(sidebarProfileSwitchAtom).direction).toBe("back");
+      expect(appAtomRegistry.get(sidebarProfileChoiceAtom).swipeDirection).toBe("back");
     });
 
     it("is All with an environment that does not support profiles", async () => {

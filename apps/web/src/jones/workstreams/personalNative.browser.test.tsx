@@ -782,6 +782,7 @@ describe("personal Workstreams native presentation", () => {
       <RegistryContext.Provider value={registry}>
         <WorkstreamCreateForm
           controller={controller}
+          displayedProfileId={null}
           open
           onClose={close}
           onPendingChange={() => {}}
@@ -834,6 +835,7 @@ describe("personal Workstreams native presentation", () => {
         <div style={{ width: 240 }}>
           <WorkstreamCreateForm
             controller={controller}
+            displayedProfileId={null}
             canSetNameIcon
             nameIconProjects={projects}
             open
@@ -910,6 +912,7 @@ describe("personal Workstreams native presentation", () => {
         <div style={{ width }}>
           <WorkstreamCreateForm
             controller={controller}
+            displayedProfileId={null}
             canSetNameIcon
             nameIconProjects={[
               {
@@ -987,6 +990,7 @@ describe("personal Workstreams native presentation", () => {
       <RegistryContext.Provider value={registry}>
         <WorkstreamCreateForm
           controller={controller}
+          displayedProfileId={null}
           open
           onClose={close}
           onPendingChange={() => {}}

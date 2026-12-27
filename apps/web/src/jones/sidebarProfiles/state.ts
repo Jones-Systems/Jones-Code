@@ -106,15 +106,17 @@ export const useSidebarProfiles = () => useAtomValue(sidebarProfilesController.s
 export const useActiveSidebarProfile = () => useAtomValue(activeSidebarProfileAtom);
 
 export type SwitchDirection = "back" | "forward";
-export interface SidebarProfileSwitch {
+export interface SidebarProfileChoice {
   readonly sequence: number;
-  readonly direction: SwitchDirection;
+  readonly swipeDirection: SwitchDirection | null;
 }
-/** The latest switch the owner made; the sidebar animates each new sequence number once. */
-export const sidebarProfileSwitchAtom = Atom.make<SidebarProfileSwitch>({
+/** Every explicit choice takes precedence over the navigation's profile view. */
+export const sidebarProfileChoiceAtom = Atom.make<SidebarProfileChoice>({
   sequence: 0,
-  direction: "forward",
+  swipeDirection: null,
 }).pipe(Atom.keepAlive);
+
+export const useSidebarProfileChoice = () => useAtomValue(sidebarProfileChoiceAtom);
 
 /** Circle order: All first, then profiles left to right. */
 const profileOrder = (): readonly (string | null)[] => [
@@ -122,24 +124,21 @@ const profileOrder = (): readonly (string | null)[] => [
   ...readSidebarProfiles().profiles.map((profile) => profile.id),
 ];
 
-const profileSelectionGenerationAtom = Atom.make(0).pipe(Atom.keepAlive);
-
-export const useProfileSelectionGeneration = () => useAtomValue(profileSelectionGenerationAtom);
+export function directionBetweenProfiles(from: string | null, to: string | null): SwitchDirection {
+  const order = profileOrder();
+  return order.indexOf(to) < order.indexOf(from) ? "back" : "forward";
+}
 
 export function selectSidebarProfile(id: string | null, direction?: SwitchDirection): void {
   Atom.batch(() => {
     // Re-selecting the same circle still overrides the navigation's view.
-    appAtomRegistry.update(profileSelectionGenerationAtom, (generation) => generation + 1);
+    appAtomRegistry.update(sidebarProfileChoiceAtom, ({ sequence }) => ({
+      sequence: sequence + 1,
+      swipeDirection: direction ?? null,
+    }));
     const from = readActiveSidebarProfile()?.id ?? null;
     appAtomRegistry.set(selectedProfileIdAtom, id);
-    if (from === id) return;
-    moveEmptyDrafts(from, id);
-    const order = profileOrder();
-    const previous = appAtomRegistry.get(sidebarProfileSwitchAtom);
-    appAtomRegistry.set(sidebarProfileSwitchAtom, {
-      sequence: previous.sequence + 1,
-      direction: direction ?? (order.indexOf(id) < order.indexOf(from) ? "back" : "forward"),
-    });
+    if (from !== id) moveEmptyDrafts(from, id);
   });
 }
 
@@ -167,4 +166,9 @@ export function stepSidebarProfile(
   const from = order.indexOf(displayedProfileId);
   const to = (from + (direction === "forward" ? 1 : -1) + order.length) % order.length;
   selectSidebarProfile(order[to] ?? null, direction);
+}
+
+/** A deletion may finish after the owner has picked a different profile. */
+export function clearDeletedSidebarProfile(id: string): void {
+  if (appAtomRegistry.get(selectedProfileIdAtom) === id) selectSidebarProfile(null);
 }

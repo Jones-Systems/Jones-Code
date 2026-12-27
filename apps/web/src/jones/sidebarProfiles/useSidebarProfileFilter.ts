@@ -17,11 +17,7 @@ import {
   unheldProfileThreadCount,
   type ProfileBarView,
 } from "./filter";
-import {
-  useActiveSidebarProfile,
-  useProfileSelectionGeneration,
-  useSidebarProfiles,
-} from "./state";
+import { useActiveSidebarProfile, useSidebarProfileChoice, useSidebarProfiles } from "./state";
 
 interface ProfileRoute {
   readonly owner: object;
@@ -57,6 +53,7 @@ export function useSidebarProfileFilter(input: {
   readonly currentRoster: readonly EnvironmentThreadShell[];
   readonly heldThreads: readonly EnvironmentThreadShell[];
   readonly route: ProfileRoute;
+  readonly threadListVisible: boolean;
   readonly excludedEnvironmentIds: ReadonlySet<string>;
   readonly workstreams: PersonalWorkstreamsState;
   readonly visibleWorkstreams: PersonalWorkstreamsState;
@@ -66,7 +63,8 @@ export function useSidebarProfileFilter(input: {
   const { roster, workstreams, visibleWorkstreams } = input;
   const profiles = useSidebarProfiles();
   const selectedProfile = useActiveSidebarProfile();
-  const canReveal = mayRevealProfile(input.route, useProfileSelectionGeneration());
+  const choice = useSidebarProfileChoice();
+  const canReveal = mayRevealProfile(input.route, choice.sequence);
   const hasProfiles = profiles.profiles.length > 0;
   const draftProfiles = useComposerDraftStore(
     useShallow((store) =>
@@ -100,6 +98,8 @@ export function useSidebarProfileFilter(input: {
   const marksKey = JSON.stringify({
     profileId,
     marks: profileMarks(profileOf, input_.threads, done.threads),
+    choice,
+    threadListVisible: input.threadListVisible,
   } satisfies ProfileBarView);
 
   if (profileId === null)

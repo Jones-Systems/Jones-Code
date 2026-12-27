@@ -10,15 +10,16 @@ above the environment pills switch between profiles. **All** shows everything.
 3. Select **Create**. The sidebar switches to the new profile.
 
 Double-click a circle to change its name or color. Right-click it to edit, move or delete the profile.
-Deleting a profile keeps its Workstreams and threads, which then appear only in **All**.
+Deleting a profile keeps its Workstreams and threads. Browse them in **All**. An open thread can
+stay visible beside the chosen profile's threads.
 
 ## Put work in a profile
 
 - Right-click a Workstream and choose **Move to profile**. Its threads follow it.
 - Right-click a thread that has no Workstream and choose **Move to profile**. You can select several
   threads first.
-- A new Workstream joins the last profile you chose. To put it in another profile, or in none, use the profile
-  picker in the **New Workstream** form.
+- A new Workstream joins the profile shown in the sidebar. To put it in another profile, or in
+  none, use the profile picker in the **New Workstream** form.
 - A new thread starts in the last profile you chose. Change it beside the Workstream picker before you send.
   If you switch profiles while the new thread is still empty, it follows you.
 - Forks, threads started by an agent, and new threads started from a plan inherit the source
@@ -34,7 +35,8 @@ sidebar. Swiping past the last profile returns to **All**. The same swipe over a
 or forward.
 
 A dot on a circle means a thread in that profile needs you or has finished. Point to the circle for the
-counts. Search, the command palette, the Dispatcher and attention cards always cover every profile.
+counts. Sidebar search follows the profile shown. The command palette, the Dispatcher and attention
+cards cover every profile.
 Opening a thread from another profile temporarily shows that profile, using the latest membership
 the app has. If the thread has no known profile yet, its row appears beside your selected profile's
 threads while the app waits for updates. Your saved choice stays the same. Selecting any circle

@@ -664,6 +664,7 @@ function useSidebarThreads(input: {
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
   readonly profileRoute: Parameters<typeof useSidebarProfileFilter>[0]["route"];
+  readonly showThreadList: boolean;
   readonly departingThreadKey: string | null;
   readonly personalWorkstreams: ReturnType<typeof usePersonalWorkstreams>["state"];
   readonly workstreamsEnabled: boolean;
@@ -721,6 +722,7 @@ function useSidebarThreads(input: {
     currentRoster: scopedThreads,
     heldThreads: threads,
     route: input.profileRoute,
+    threadListVisible: input.showThreadList,
     excludedEnvironmentIds: input.excludedEnvironmentIds,
     workstreams: input.personalWorkstreams,
     visibleWorkstreams: workstreamSnooze.visibleState,
@@ -1882,9 +1884,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     profileRoute: {
       owner: routeReveal,
       key: routeThreadKey ?? routeRevealKey,
-      threadKey: showThreadList ? routeRowThreadKey : null,
+      threadKey: routeRowThreadKey,
       inPlace: routeKeyInPlace,
     },
+    showThreadList,
     departingThreadKey,
     personalWorkstreams: workstreamController.state,
     workstreamsEnabled,
@@ -5114,6 +5117,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ) : null}
               <WorkstreamCreateForm
                 controller={workstreamController.controller}
+                displayedProfileId={activeProfile?.id ?? null}
                 nameIconProjects={nameIconProjects}
                 canSetNameIcon={workstreamController.state.canSetNameIcon === true}
                 open={workstreamCreateOpen}

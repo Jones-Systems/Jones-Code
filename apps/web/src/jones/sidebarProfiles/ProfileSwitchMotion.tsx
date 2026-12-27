@@ -1,8 +1,12 @@
-import { useAtomValue } from "@effect/atom-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { sidebarProfileSwitchAtom, stepSidebarProfile, type SwitchDirection } from "./state";
+import {
+  directionBetweenProfiles,
+  stepSidebarProfile,
+  type SidebarProfileChoice,
+  type SwitchDirection,
+} from "./state";
 import { registerSidebarSwipe } from "./swipe";
 
 const FOLLOW_PX = 20;
@@ -23,19 +27,34 @@ export function ProfileSwitchMotion({
   name,
   color,
   profileId,
+  choice: { sequence, swipeDirection },
+  threadListVisible,
   swipeEnabled,
 }: {
   readonly name: string;
   readonly color: string | null;
   readonly profileId: string | null;
+  readonly choice: SidebarProfileChoice;
+  readonly threadListVisible: boolean;
   readonly swipeEnabled: boolean;
 }) {
   const markerRef = useRef<HTMLSpanElement>(null);
-  const latest = useAtomValue(sidebarProfileSwitchAtom);
-  const [shown, setShown] = useState(latest.sequence);
+  const previous = useRef({ profileId, sequence });
+  const [label, setLabel] = useState<{ readonly profileId: string | null } | null>(null);
+  if (!threadListVisible && label !== null) setLabel(null);
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
   const step = useStableCallback((direction: SwitchDirection) =>
     stepSidebarProfile(direction, profileId),
+  );
+  const follow = useStableCallback(
+    (root: HTMLElement, direction: SwitchDirection, progress: number | null) => {
+      const list = listOf(root);
+      if (!list) return;
+      list.style.translate =
+        progress === null || !threadListVisible || reducesMotion()
+          ? ""
+          : `${-side(direction) * progress * FOLLOW_PX}px`;
+    },
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- finds the sidebar this bar was mounted in and registers it for swipes
@@ -45,31 +64,36 @@ export function ProfileSwitchMotion({
     if (!root || !swipeEnabled) return;
     return registerSidebarSwipe(root, {
       step,
-      follow: (direction, progress) => {
-        const list = listOf(root);
-        if (!list) return;
-        list.style.translate =
-          progress === null || reducesMotion()
-            ? ""
-            : `${-side(direction) * progress * FOLLOW_PX}px`;
-      },
+      follow: (direction, progress) => follow(root, direction, progress),
     });
-  }, [step, swipeEnabled]);
+  }, [follow, step, swipeEnabled]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the slide once per switch, then retires the label
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the motion when the committed profile view changes
   useLayoutEffect(() => {
-    if (latest.sequence === shown) return;
+    const from = previous.current;
+    previous.current = { profileId, sequence };
+    if (!threadListVisible || from.profileId === profileId) return;
+    const direction =
+      from.sequence !== sequence && swipeDirection !== null
+        ? swipeDirection
+        : directionBetweenProfiles(from.profileId, profileId);
     if (sidebar && !reducesMotion())
       listOf(sidebar)?.animate(
         [
-          { translate: `${side(latest.direction) * SLIDE_PX}px`, opacity: 0.2 },
+          { translate: `${side(direction) * SLIDE_PX}px`, opacity: 0.2 },
           { translate: "0px", opacity: 1 },
         ],
         { duration: SLIDE_MS, easing: EASE_OUT },
       );
-    const timer = setTimeout(() => setShown(latest.sequence), LABEL_MS);
+    setLabel({ profileId });
+  }, [profileId, sequence, sidebar, swipeDirection, threadListVisible]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires the label on its own timer, including after a same-profile click
+  useLayoutEffect(() => {
+    if (label === null) return;
+    const timer = setTimeout(() => setLabel(null), LABEL_MS);
     return () => clearTimeout(timer);
-  }, [latest, shown, sidebar]);
+  }, [label]);
 
   const container = sidebar?.querySelector<HTMLElement>('[data-slot="sidebar-container"]');
   return (
@@ -82,9 +106,9 @@ export function ProfileSwitchMotion({
               data-sidebar-profile-label
               className="pointer-events-none absolute inset-x-0 top-1/3 z-30 flex justify-center px-4"
             >
-              {latest.sequence === shown ? null : (
+              {threadListVisible && label?.profileId === profileId ? (
                 <span
-                  key={latest.sequence}
+                  key={profileId ?? ""}
                   className="flex max-w-full items-center gap-2 rounded-full border bg-popover px-3.5 py-1.5 text-sm font-medium text-popover-foreground shadow-lg transition-[opacity,scale] duration-150 starting:scale-95 starting:opacity-0 motion-reduce:transition-none"
                 >
                   {color ? (
@@ -96,7 +120,7 @@ export function ProfileSwitchMotion({
                   ) : null}
                   <span className="truncate">{name}</span>
                 </span>
-              )}
+              ) : null}
             </div>,
             container,
           )

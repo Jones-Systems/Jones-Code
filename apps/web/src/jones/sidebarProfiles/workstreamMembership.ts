@@ -83,10 +83,13 @@ function joinProfile(
   return result;
 }
 
-/** Says where a new Workstream went when the selected profile does not show it. */
-function announceHiddenWorkstream(name: string, profileId: string | null): void {
-  const active = readActiveSidebarProfile();
-  if (active === null || active.id === profileId) return;
+/** Says where a new Workstream went when the displayed profile does not show it. */
+function announceHiddenWorkstream(
+  name: string,
+  profileId: string | null,
+  displayedProfileId: string | null,
+): void {
+  if (displayedProfileId === null || displayedProfileId === profileId) return;
   const profile = readSidebarProfiles().profiles.find((entry) => entry.id === profileId)?.name;
   const toast = toastManager.add(
     stackedThreadToast({
@@ -110,7 +113,7 @@ function announceHiddenWorkstream(name: string, profileId: string | null): void 
 export function createWorkstreamsIn<C extends PersonalWorkstreamsController>(
   controller: C,
   readProfileId: () => string | null,
-  options?: { readonly announceHidden: boolean },
+  options?: { readonly readDisplayedProfileId: () => string | null },
 ): C {
   const create = createWithoutProfile.get(controller.create) ?? controller.create;
   return {
@@ -121,8 +124,13 @@ export function createWorkstreamsIn<C extends PersonalWorkstreamsController>(
       return joinProfile(
         result,
         profileId,
-        result.ok && options?.announceHidden
-          ? () => announceHiddenWorkstream(result.value.name, profileId)
+        result.ok && options
+          ? () =>
+              announceHiddenWorkstream(
+                result.value.name,
+                profileId,
+                options.readDisplayedProfileId(),
+              )
           : undefined,
       );
     },

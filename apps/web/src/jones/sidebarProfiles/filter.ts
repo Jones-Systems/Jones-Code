@@ -11,6 +11,7 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DraftId, DraftSessionState } from "../../composerDraftStore";
+import type { SidebarProfileChoice } from "./state";
 
 type Assignments = Pick<PersonalWorkstreamsState, "assignmentsByThreadKey">;
 
@@ -106,6 +107,8 @@ export type ProfileMarks = Readonly<Record<string, ProfileMark>>;
 export interface ProfileBarView {
   readonly profileId: string | null;
   readonly marks: ProfileMarks;
+  readonly choice: SidebarProfileChoice;
+  readonly threadListVisible: boolean;
 }
 
 export function profileMarks(
