@@ -7501,11 +7501,11 @@ export const layerWithOptions = (
           };
           yield* Effect.uninterruptible(
             Effect.gen(function* () {
-              // Unscoped Claude launches keep the original missing-transfer path, including
-              // its observer across a subsequent close. Only a verified launch can opt in.
+              // An unscoped Claude launch explicitly declines transfer. Runtimes without
+              // this probe can still prove retirement with an exact per-binding receipt.
               const retire =
                 entry.runtime.driver === "claudeAgent" &&
-                entry.runtime.confirmsWriterTreeExit?.() !== true
+                entry.runtime.confirmsWriterTreeExit?.() === false
                   ? undefined
                   : entry.runtime.retireThreadForTransfer;
               yield* Effect.gen(function* () {
