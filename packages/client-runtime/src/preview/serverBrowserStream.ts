@@ -23,6 +23,7 @@ export function previewEngineLabel(snapshot: {
 }
 
 export interface PreviewStreamViewport {
+  readonly viewportId?: number;
   readonly inputPending?: boolean;
   readonly width: number;
   readonly height: number;
@@ -254,8 +255,42 @@ export interface PreviewStreamTarget {
   readonly paused?: boolean;
 }
 
+/** A decode can finish after a new viewport, pause or even another socket. */
+export interface PreviewFrameTicket {
+  readonly current: (bitmap: Pick<ImageBitmap, "width" | "height">) => boolean;
+  readonly painted: () => void;
+}
+
+export function previewViewportChanged(
+  previous: PreviewStreamViewport | null,
+  next: PreviewStreamViewport,
+) {
+  return (
+    !previous ||
+    previous.viewportId !== next.viewportId ||
+    previous.width !== next.width ||
+    previous.height !== next.height
+  );
+}
+
+/** Only old hosts need the proportional-size heuristic. */
+export function previewFrameMapped(
+  viewport: PreviewStreamViewport | null,
+  canvas: HTMLCanvasElement,
+  painted: boolean,
+) {
+  return (
+    !!viewport &&
+    painted &&
+    !viewport.inputPending &&
+    (viewport.viewportId !== undefined ||
+      Math.abs(canvas.width * viewport.height - canvas.height * viewport.width) <=
+        Math.max(viewport.width, viewport.height))
+  );
+}
+
 export interface PreviewStreamEvents {
-  readonly onFrame: (jpeg: ArrayBuffer) => void;
+  readonly onFrame: (jpeg: ArrayBuffer, ticket?: PreviewFrameTicket) => void;
   readonly onViewport: (viewport: PreviewStreamViewport) => void;
   readonly onProbe?: (probe: PreviewStreamProbe) => void;
   readonly onPointer?: (pointer: PreviewStreamPointer) => void;
@@ -303,6 +338,7 @@ export function createPreviewStreamClient(
       tabId: target.tabId,
       maxWidth: String(maxWidth),
       maxHeight: String(maxHeight),
+      viewportIds: "1",
     });
     if (target.interactive === false) query.set("interactive", "false");
     if (paused) query.set("paused", "true");
@@ -318,6 +354,9 @@ export function createPreviewStreamClient(
   let selectMenu: string | null = null;
   // Older servers ignore pause; their latest frame paints on resume so an idle page is not stale.
   let pausedFrame: ArrayBuffer | null = null;
+  let viewport: PreviewStreamViewport | null = null;
+  let paintedId: number | undefined;
+  let retiredId = 0;
 
   // The server re-offers a picker still open, under a new id, when this viewer reattaches.
   const withdrawFileChooser = () => {
@@ -336,6 +375,10 @@ export function createPreviewStreamClient(
     if (stopped) return;
     // Input acknowledgements belong to a single viewer socket.
     inputSeq = 0;
+    viewport = null;
+    paintedId = undefined;
+    retiredId = 0;
+    let image: { viewportId: number; width: number; height: number } | null = null;
     const connectedPaused = paused;
     frameCapSupported = false;
     const ws = new WebSocket(streamUrl());
@@ -357,7 +400,27 @@ export function createPreviewStreamClient(
         ws.send(ACK_MESSAGE);
         // An empty message is the server timing the link by its ack.
         if (event.data.byteLength === 0) return;
-        if (paused) pausedFrame = event.data;
+        const frame = image;
+        image = null;
+        if (frame || viewport?.viewportId !== undefined) {
+          if (!frame || paused || viewport?.viewportId !== frame.viewportId) return;
+          const current = () =>
+            socket === ws &&
+            ws.readyState === WebSocket.OPEN &&
+            !paused &&
+            frame.viewportId > retiredId &&
+            viewport?.viewportId === frame.viewportId;
+          if (current())
+            events.onFrame(event.data, {
+              current: (bitmap) =>
+                current() && bitmap.width === frame.width && bitmap.height === frame.height,
+              painted: () => {
+                if (!current() || paintedId === frame.viewportId) return;
+                paintedId = frame.viewportId;
+                ws.send(JSON.stringify({ type: "painted", viewportId: paintedId }));
+              },
+            });
+        } else if (paused) pausedFrame = event.data;
         else events.onFrame(event.data);
         return;
       }
@@ -376,6 +439,7 @@ export function createPreviewStreamClient(
         width,
         height,
         inputPending,
+        viewportId,
         editable,
         canOperate,
         controller,
@@ -398,7 +462,9 @@ export function createPreviewStreamClient(
         selectedIndex,
         message: reason,
       } = message as Record<string, unknown>;
-      if (type === "frameCapSupported") {
+      if (type === "image" && isCounter(viewportId) && isCounter(width) && isCounter(height)) {
+        image = { viewportId, width, height };
+      } else if (type === "frameCapSupported") {
         frameCapSupported = true;
       } else if (type === "hostSetup") {
         hostSetup = decodeHostSetup(event.data);
@@ -460,11 +526,24 @@ export function createPreviewStreamClient(
         });
       } else if (type === "viewport" && typeof width === "number" && typeof height === "number") {
         failures = 0;
-        events.onViewport({
+        if (isCounter(viewportId)) {
+          if (viewportId <= retiredId || viewportId < (viewport?.viewportId ?? 0)) return;
+          if (paused) retiredId = viewportId;
+          // A late transport acknowledgement cannot make an unpainted picture usable.
+          if (inputPending === false && paintedId !== viewportId) return;
+        } else if (viewport?.viewportId !== undefined) return;
+        const next = {
           width,
           height,
+          ...(isCounter(viewportId) ? { viewportId } : {}),
           ...(typeof inputPending === "boolean" ? { inputPending } : {}),
-        });
+        };
+        if (previewViewportChanged(viewport, next)) {
+          pausedFrame = null;
+          paintedId = undefined;
+        }
+        viewport = next;
+        events.onViewport(next);
       } else if (
         type === "probe" &&
         typeof x === "number" &&
@@ -549,6 +628,16 @@ export function createPreviewStreamClient(
       if (socket?.readyState !== WebSocket.OPEN) return false;
       if (!control?.canOperate) return false;
       if (input.type !== "takeControl" && control.controller !== "you") return false;
+      const mapped = ["mouse", "key", "wheel", "text", "probe", "selectMenu"].includes(input.type);
+      const id = viewport?.viewportId;
+      if (
+        mapped &&
+        (paused ||
+          viewport?.inputPending ||
+          (id !== undefined && (id <= retiredId || paintedId !== id)))
+      )
+        return false;
+      const message = mapped && id !== undefined ? { ...input, viewportId: id } : input;
       switch (input.type) {
         case "mouse":
         case "key":
@@ -562,15 +651,19 @@ export function createPreviewStreamClient(
           // Web and the mobile WebView share this gate, including queued pointer events.
           if (control.phase && control.phase !== "idle") return false;
           inputSeq = Math.max(inputSeq + 1, isCounter(input.seq) ? input.seq : 0);
-          socket.send(JSON.stringify({ ...input, seq: inputSeq }));
+          socket.send(JSON.stringify({ ...message, seq: inputSeq }));
           break;
         default:
-          socket.send(JSON.stringify(input));
+          socket.send(JSON.stringify(message));
       }
       return true;
     },
     setPaused: (nextPaused) => {
       if (stopped || paused === nextPaused) return;
+      if (nextPaused && viewport?.viewportId !== undefined) {
+        retiredId = viewport.viewportId;
+        paintedId = undefined;
+      }
       paused = nextPaused;
       if (socket?.readyState === WebSocket.OPEN) {
         socket.send(nextPaused ? PAUSE_MESSAGE : RESUME_MESSAGE);
@@ -604,7 +697,7 @@ export function createPreviewStreamClient(
 }
 
 export interface PreviewFramePainter {
-  readonly paint: (jpeg: ArrayBuffer) => void;
+  readonly paint: (jpeg: ArrayBuffer, ticket?: PreviewFrameTicket) => void;
   readonly stop: () => void;
 }
 
@@ -616,12 +709,12 @@ export function createPreviewFramePainter(
   const context = canvas.getContext("2d");
   let stopped = false;
   let decoding = false;
-  let waiting: ArrayBuffer | null = null;
-  const draw = (jpeg: ArrayBuffer) => {
+  let waiting: [ArrayBuffer, PreviewFrameTicket | undefined] | null = null;
+  const draw = (jpeg: ArrayBuffer, ticket?: PreviewFrameTicket) => {
     decoding = true;
     void createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }))
       .then((bitmap) => {
-        if (stopped || !context) {
+        if (stopped || !context || (ticket && !ticket.current(bitmap))) {
           bitmap.close();
           return;
         }
@@ -631,6 +724,7 @@ export function createPreviewFramePainter(
         }
         context.drawImage(bitmap, 0, 0);
         bitmap.close();
+        ticket?.painted();
         onPainted?.();
       })
       .catch(() => undefined)
@@ -638,14 +732,14 @@ export function createPreviewFramePainter(
         decoding = false;
         const next = waiting;
         waiting = null;
-        if (next && !stopped) draw(next);
+        if (next && !stopped) draw(...next);
       });
   };
   return {
-    paint: (jpeg) => {
+    paint: (jpeg, ticket) => {
       if (stopped) return;
-      if (decoding) waiting = jpeg;
-      else draw(jpeg);
+      if (decoding) waiting = [jpeg, ticket];
+      else draw(jpeg, ticket);
     },
     stop: () => {
       stopped = true;

@@ -283,12 +283,14 @@ export type ServerBrowserViewerOutput =
       readonly ack: Effect.Effect<void>;
       /** Called once the viewer has the frame, unlike `ack`, which a fast link runs early. */
       readonly onReceived?: () => void;
+      readonly image?: PageSize & { readonly viewportId: number };
     }
   | {
       readonly _tag: "viewport";
       readonly width: number;
       readonly height: number;
       readonly inputPending?: boolean;
+      readonly viewportId?: number;
     }
   | {
       readonly _tag: "control";
@@ -353,6 +355,7 @@ export type ServerBrowserViewerOutput =
 export interface ServerBrowserViewer {
   readonly output: Queue.Dequeue<ServerBrowserViewerOutput>;
   readonly mayView?: () => boolean;
+  readonly painted?: (viewportId: number) => void;
   readonly input: (message: unknown) => Effect.Effect<void>;
   readonly enqueueInput?: (message: unknown) => Promise<void>;
   readonly setPaused: (paused: boolean) => Effect.Effect<void>;
@@ -374,6 +377,7 @@ export class ServerBrowser extends Context.Service<
       readonly quality: number;
       readonly canOperate: boolean;
       readonly paused?: boolean;
+      readonly numberedFrames?: boolean;
     }) => Effect.Effect<
       ServerBrowserViewer,
       ServerBrowserTabNotFoundError | ServerBrowserLaunchError,
@@ -4520,7 +4524,10 @@ const make = Effect.gen(function* () {
     let receivedFrame: SentFrame | null = null;
     // Keep the target even after acknowledgement. A → B → A creates three
     // distinct generations, so a late B paint or receipt can never become current.
-    type ViewportTarget = PageSize & { pending: boolean };
+    // Desktop guests measure their viewport asynchronously and keep the legacy protocol.
+    const numbered = input.numberedFrames === true && !tab.desktop;
+    let nextViewportId = 0;
+    type ViewportTarget = PageSize & { pending: boolean; viewportId: number };
     let target: ViewportTarget | null = null;
     const matchesTarget = (size: PageSize | null) =>
       !target || (!size ? !target.pending : !sizesDiffer(size, target));
@@ -4562,6 +4569,26 @@ const make = Effect.gen(function* () {
       });
       return screencastParams;
     };
+    const painted = (viewportId: number) => {
+      if (
+        !target?.pending ||
+        target.viewportId !== viewportId ||
+        !receivedFrame ||
+        !mayView() ||
+        streamPaused ||
+        viewerClosed
+      )
+        return;
+      target.pending = false;
+      stopRetries();
+      viewer.push({
+        _tag: "viewport",
+        width: target.width,
+        height: target.height,
+        ...(numbered ? { viewportId } : {}),
+        inputPending: false,
+      });
+    };
     const pushFrame = (
       data: Buffer,
       size: PageSize | null,
@@ -4572,6 +4599,27 @@ const make = Effect.gen(function* () {
         runFork(ack);
         return "duplicate" as const;
       }
+      let image;
+      if (numbered) {
+        if (!target || !size || streamPaused) {
+          runFork(ack);
+          return "duplicate" as const;
+        }
+        try {
+          const pixels = ServerBrowserPage.jpegSize(data);
+          // Screencasts can be capped or downsampled in motion. The initial
+          // mapping always comes from a verified, full-resolution source still.
+          if (
+            Math.abs(pixels.width * size.height - pixels.height * size.width) >
+            Math.max(size.width, size.height)
+          )
+            throw new Error("Transitional raster");
+          image = { ...pixels, viewportId: target.viewportId };
+        } catch {
+          runFork(ack);
+          return "duplicate" as const;
+        }
+      }
       const generation = privacyGeneration;
       const viewport = target;
       const isCurrent = () => generation === privacyGeneration && viewport === target && mayView();
@@ -4579,13 +4627,19 @@ const make = Effect.gen(function* () {
       const onReceived = () => {
         if (!isCurrent()) return;
         receivedFrame = sent;
-        if (viewport?.pending && size && (!sent.resized || sent === lastFrame)) {
-          viewport.pending = false;
-          stopRetries();
-          viewer.push({ _tag: "viewport", ...size, inputPending: false });
-        }
+        if (!numbered && viewport?.pending && size && (!sent.resized || sent === lastFrame))
+          painted(viewport.viewportId);
       };
-      if (Queue.offerUnsafe(output, { _tag: "frame", data, ack, onReceived, isCurrent })) {
+      if (
+        Queue.offerUnsafe(output, {
+          _tag: "frame",
+          data,
+          ack,
+          onReceived,
+          isCurrent,
+          ...(image ? { image } : {}),
+        })
+      ) {
         if (data.byteLength > 0) lastFrameData = data;
         lastFrame = sent;
         return "queued" as const;
@@ -4627,11 +4681,14 @@ const make = Effect.gen(function* () {
           return Promise.resolve(null);
         }
         captureGeneration = liveFrameGeneration;
-        size = tab.announcedSize;
+        size = viewport ?? tab.announcedSize;
+        // This viewer CDP session never sets a device metrics override. Its
+        // screenshot is in layout pixels even when the page session emulates 2x.
         return ServerBrowserPage.captureViewport(session, {
           format: "jpeg",
           quality,
           timeoutMs: VIEWER_STILL_TIMEOUT_MS,
+          ...(numbered && viewport ? { expectedPixels: viewport } : {}),
           ...(tab.dialog === null ? { maxWidth, maxHeight } : {}),
         });
       }).catch(() => null);
@@ -4668,27 +4725,46 @@ const make = Effect.gen(function* () {
       if (streamPaused || viewerClosed || !mayView() || !request.pending || request !== target)
         return;
       await pushStill(false, request);
-      if (!request.pending || request !== target || attempt >= 4) return;
+      if (
+        !request.pending ||
+        request !== target ||
+        streamPaused ||
+        viewerClosed ||
+        !mayView() ||
+        (!numbered && attempt >= 4)
+      )
+        return;
       resizeTimer = setTimeout(
         () => {
           resizeTimer = null;
           void recoverResize(request, attempt + 1);
         },
-        400 * 2 ** attempt,
+        400 * 2 ** Math.min(attempt, 3),
       );
     };
-    const announceViewport = (size: PageSize) => {
+    const announceViewport = (size: PageSize, restart = false) => {
       const changed = sizesDiffer(target, size);
       if (!target || changed) {
         stopRetries();
         target = {
           width: size.width,
           height: size.height,
-          pending: changed || sizesDiffer(receivedFrame?.size, size),
+          viewportId: ++nextViewportId,
+          pending: numbered || restart || changed || sizesDiffer(receivedFrame?.size, size),
         };
+        if (numbered) {
+          receivedFrame = null;
+          lastFrameData = null;
+          // Queue after any press already in flight, before later input. Never
+          // reinterpret an old mouse-up using the new page coordinates.
+          if (tab.control.acceptsInput(viewer.id))
+            void tab.control
+              .human(viewer.id, () => releaseViewerInput(viewer, session))
+              .catch(() => privacy.inputDropped(key));
+        }
         if (target.pending) void recoverResize(target);
       }
-      return target.pending;
+      return target;
     };
     let releasing: Promise<void> | undefined;
     const finishInput = async () => {
@@ -4739,11 +4815,9 @@ const make = Effect.gen(function* () {
         lastFrame = null;
         receivedFrame = null;
         stopRetries();
+        const pending = target?.pending;
         target = null;
-        if (hidden === !mayView()) {
-          if (!hidden && !streamPaused) void pushStill(false);
-          return;
-        }
+        const wasHidden = hidden;
         hidden = !mayView();
         if (hidden) {
           const dropped = runSyncExit(Queue.clear(output));
@@ -4753,8 +4827,14 @@ const make = Effect.gen(function* () {
         } else {
           // The initial viewport was withheld while hidden. Queue it before resuming frames.
           const size = currentPageSize(tab) ?? tab.announcedSize;
-          if (size) viewer.push({ _tag: "viewport", ...size });
-          if (!streamPaused) void viewer.resume().then(() => pushStill(false));
+          if (size) {
+            if (pending && !tab.desktop) announceViewport(size, true);
+            viewer.push({ _tag: "viewport", ...size });
+          }
+          if (!streamPaused) {
+            if (wasHidden) void viewer.resume();
+            if (!numbered && !pending) void pushStill(false);
+          }
         }
       },
       sequence: new ViewerInputSequence(),
@@ -4777,13 +4857,14 @@ const make = Effect.gen(function* () {
             return;
           }
         }
-        if (
-          next._tag === "viewport" &&
-          next.inputPending === undefined &&
-          !tab.desktop &&
-          announceViewport(next)
-        )
-          next = { ...next, inputPending: true };
+        if (next._tag === "viewport" && next.inputPending === undefined && !tab.desktop) {
+          const request = announceViewport(next);
+          next = {
+            ...next,
+            ...(request.pending ? { inputPending: true } : {}),
+            ...(numbered ? { viewportId: request.viewportId } : {}),
+          };
+        }
         // Dropped frames must still release Chromium.
         if (Queue.offerUnsafe(output, next)) return;
         if (next._tag === "frame") {
@@ -4943,7 +5024,7 @@ const make = Effect.gen(function* () {
         }),
       );
       // Old-size paints cannot supersede a capture for the new viewport.
-      if (!matchesTarget(size)) {
+      if (!matchesTarget(size) || (numbered && (!target || target.pending || !size))) {
         runFork(ack);
         return;
       }
@@ -4981,7 +5062,12 @@ const make = Effect.gen(function* () {
       yield* Effect.promise(() => startScreencast(1));
       // An idle page does not repaint for a new screencast, so the viewer
       // starts from a still unless a live frame beat it.
-      if (!viewerClosed && !streamPaused && liveFrameGeneration === generationBeforeStart) {
+      if (
+        !numbered &&
+        !viewerClosed &&
+        !streamPaused &&
+        liveFrameGeneration === generationBeforeStart
+      ) {
         yield* Effect.forkScoped(Effect.promise(() => pushStill(false)));
       }
     }
@@ -4997,7 +5083,7 @@ const make = Effect.gen(function* () {
           const currentStreamGeneration = streamGeneration;
           if (paused) {
             stopRetries();
-            if (target) target = { ...target };
+            if (target) target = { ...target, pending: numbered || target.pending };
             if (settleTimer !== null) {
               clearTimeout(settleTimer);
               settleTimer = null;
@@ -5018,9 +5104,15 @@ const make = Effect.gen(function* () {
             return;
           }
           lastFrameData = null;
+          if (numbered && mayView()) {
+            target = null;
+            const size = currentPageSize(tab) ?? tab.announcedSize;
+            if (size) viewer.push({ _tag: "viewport", ...size });
+          }
           const generationBeforeStart = liveFrameGeneration;
           await startScreencast(1);
           if (!viewerClosed && !streamPaused && streamGeneration === currentStreamGeneration) {
+            if (numbered) return;
             if (target?.pending) void recoverResize(target);
             else if (liveFrameGeneration === generationBeforeStart) void pushStill(false);
           }
@@ -5103,7 +5195,18 @@ const make = Effect.gen(function* () {
           });
         } else if (accepting) {
           admitted = true;
+          const stale = (event: Record<string, unknown>) =>
+            numbered &&
+            ["mouse", "wheel", "key", "text", "probe", "selectMenu"].includes(String(event.type)) &&
+            (streamPaused ||
+              !target ||
+              target.pending ||
+              event.viewportId !== target.viewportId ||
+              !mayView() ||
+              sizesDiffer(target, currentPageSize(tab)));
+          if (stale(message)) return;
           const dispatch = async (input: Record<string, unknown>) => {
+            if (stale(input)) return;
             await dispatchViewerInput(tab, session, viewer, input);
           };
           if (
@@ -5133,7 +5236,7 @@ const make = Effect.gen(function* () {
             );
           } else {
             const copyRead = await tab.control.human(viewer.id, async () =>
-              refusesPress(message, aimedAt)
+              stale(message) || (!numbered && refusesPress(message, aimedAt))
                 ? undefined
                 : dispatchViewerInput(tab, session, viewer, message),
             );
@@ -5151,6 +5254,7 @@ const make = Effect.gen(function* () {
     return {
       output,
       mayView,
+      ...(numbered ? { painted } : {}),
       setPaused,
       setFrameCap,
       enqueueInput,

@@ -1,5 +1,7 @@
 import {
   createPreviewFramePainter,
+  previewFrameMapped,
+  previewViewportChanged,
   createPreviewStreamClient,
   previewStreamModifiers,
   type PreviewStreamClient,
@@ -137,10 +139,20 @@ export function start(configuration: PreviewStreamConfiguration) {
     streaming = status === "streaming";
     post({ type: "status", status });
   };
-  const painter = createPreviewFramePainter(canvas, () => {
-    if (!streaming && !stopped) reportStatus("streaming");
-    sendPictureInPictureFrame();
-  });
+  let painted = false;
+  const startPainter = () =>
+    createPreviewFramePainter(canvas, () => {
+      painted = true;
+      if (!streaming && !stopped) reportStatus("streaming");
+      sendPictureInPictureFrame();
+    });
+  let painter = startPainter();
+  const resetPainter = () => {
+    painter.stop();
+    painter = startPainter();
+    painted = false;
+    viewport = null;
+  };
   const send = (message: PreviewStreamInput) => client?.send(message) ?? false;
   const clearInput = () => {
     if (wheelFrame !== null) cancelAnimationFrame(wheelFrame);
@@ -159,6 +171,7 @@ export function start(configuration: PreviewStreamConfiguration) {
   const connect = () => {
     if (client) reportStatus("connecting");
     client?.stop();
+    resetPainter();
     control = null;
     clearInput();
     if (!cap || stopped) return;
@@ -172,15 +185,21 @@ export function start(configuration: PreviewStreamConfiguration) {
         interactive,
       },
       {
-        onFrame: (jpeg) => painter.paint(jpeg),
+        onFrame: (jpeg, ticket) => painter.paint(jpeg, ticket),
         onPointer: showAgentCursor,
         onClipboard: (text) => post({ type: "clipboard", text }),
         onDownload: (download) => post({ type: "download", ...download }),
         onFileChooser: (chooser) => post({ type: "fileChooser", chooser }),
         onSelectMenu: (menu) => post({ type: "selectMenu", menu }),
         onViewport: (page) => {
-          if (viewport?.width === page.width && viewport.height === page.height) return;
+          const changed = previewViewportChanged(viewport, page);
+          if (changed && (viewport || page.viewportId !== undefined)) {
+            resetPainter();
+            clearInput();
+          }
           viewport = page;
+          input.disabled = !interactive || control?.controller !== "you" || !!page.inputPending;
+          if (!changed) return;
           post({ type: "viewport", width: page.width, height: page.height });
         },
         onProbe: (result) => {
@@ -220,6 +239,7 @@ export function start(configuration: PreviewStreamConfiguration) {
         },
         onConnectedChange: (connected) => {
           if (!connected) {
+            resetPainter();
             control = null;
             clearInput();
             if (streaming) reportStatus("connecting");
@@ -295,7 +315,13 @@ export function start(configuration: PreviewStreamConfiguration) {
   };
 
   const pagePoint = (clientX: number, clientY: number, clamp: boolean) => {
-    if (!viewport || canvas.width === 0 || canvas.height === 0 || control?.controller !== "you")
+    if (
+      !viewport ||
+      !previewFrameMapped(viewport, canvas, painted) ||
+      canvas.width === 0 ||
+      canvas.height === 0 ||
+      control?.controller !== "you"
+    )
       return null;
     const rect = canvas.getBoundingClientRect();
     const fit = Math.min(rect.width / canvas.width, rect.height / canvas.height);

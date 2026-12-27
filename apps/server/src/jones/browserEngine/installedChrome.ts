@@ -3,8 +3,6 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
-import * as NodeSea from "node:sea";
-import * as NodeURL from "node:url";
 import * as NodePath from "node:path";
 import type { Browser, BrowserContext, BrowserType, CDPSession, Page } from "playwright-core";
 
@@ -68,25 +66,7 @@ export const findManagedChrome = async (
   return find(platform, ["/Applications/Google Chrome.app"]);
 };
 
-const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
-
-export function watchdogScript(executable: string, serverPid: number, profilesDir = "") {
-  const command = [process.execPath];
-  if (!NodeSea.isSea()) {
-    // Bundled Node and Electron relaunch the current CLI. Source tests run under Vitest.
-    const bootstrap = import.meta.url.endsWith(".ts")
-      ? NodeURL.fileURLToPath(import.meta.resolve("../../bin.ts"))
-      : process.argv[1];
-    if (!bootstrap || !NodePath.isAbsolute(bootstrap)) {
-      throw new Error("Missing Chrome watchdog entry point.");
-    }
-    command.push(bootstrap);
-  }
-  command.push("__jones-chrome-watchdog", String(serverPid), executable, profilesDir);
-  return `#!/bin/sh
-ELECTRON_RUN_AS_NODE=1 exec ${command.map(quote).join(" ")} "$@"
-`;
-}
+export { watchdogScript } from "./ChromeProcess.ts";
 
 const nativeBrands = new Map<string, ReadonlyArray<Brand>>();
 

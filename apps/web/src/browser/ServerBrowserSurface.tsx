@@ -1,5 +1,7 @@
 import {
   createPreviewFramePainter,
+  previewFrameMapped,
+  previewViewportChanged,
   createPreviewStreamClient,
   previewStreamControlLabel,
   previewStreamModifiers,
@@ -382,6 +384,7 @@ export function ServerBrowserSurface(props: {
         input.type === "history") &&
       (!connectedRef.current ||
         !hasFreshFrameRef.current ||
+        (viewportRef.current && !mappedFrameRef.current && input.type !== "history") ||
         (controlRef.current?.phase && controlRef.current.phase !== "idle"))
     )
       return false;
@@ -680,11 +683,7 @@ export function ServerBrowserSurface(props: {
     let painted = false;
     const syncMapping = () => {
       const viewport = viewportRef.current;
-      const matches =
-        viewport &&
-        Math.abs(canvas.width * viewport.height - canvas.height * viewport.width) <=
-          Math.max(viewport.width, viewport.height);
-      mappedFrameRef.current = !!matches && painted && !viewport?.inputPending;
+      mappedFrameRef.current = previewFrameMapped(viewport, canvas, painted);
       setInputPending(!!viewport && !mappedFrameRef.current);
     };
     const startPainter = () =>
@@ -724,9 +723,9 @@ export function ServerBrowserSurface(props: {
         paused: getDocumentHidden(),
       },
       {
-        onFrame: (jpeg) => {
+        onFrame: (jpeg, ticket) => {
           unauthorizedRef.current = 0;
-          painter?.paint(jpeg);
+          painter?.paint(jpeg, ticket);
         },
         onProbe: (result) => {
           if (controlRef.current?.controller !== "you") return;
@@ -752,9 +751,13 @@ export function ServerBrowserSurface(props: {
         onViewport: (viewport) => {
           const previous = viewportRef.current;
           if (
-            previous &&
-            (previous.width !== viewport.width || previous.height !== viewport.height)
+            (previous || viewport.viewportId !== undefined) &&
+            previewViewportChanged(previous, viewport)
           ) {
+            // New hosts release on the server's serialized input queue. For old
+            // hosts, send releases while the old coordinates are still available.
+            if (previous?.viewportId === undefined) releaseHeldInput();
+            clearInput();
             painted = false;
             painter?.stop();
             painter = startPainter();
@@ -851,6 +854,7 @@ export function ServerBrowserSurface(props: {
     clearInput,
     environmentId,
     finishTakingPress,
+    releaseHeldInput,
     navigation,
     hostSetup,
     tabId,
@@ -950,6 +954,7 @@ export function ServerBrowserSurface(props: {
   const handlePointer = (event: PointerEvent<HTMLCanvasElement>) => {
     if (
       !hasFreshFrameRef.current ||
+      (viewportRef.current && !mappedFrameRef.current) ||
       (controlRef.current?.phase && controlRef.current.phase !== "idle")
     )
       return;
@@ -1155,6 +1160,7 @@ export function ServerBrowserSurface(props: {
         : event.key === "Enter"
           ? "\r"
           : undefined;
+    if (viewportRef.current && !mappedFrameRef.current) return;
     const keyId = event.code || event.key;
     if (keyId) {
       if (action === "down") {

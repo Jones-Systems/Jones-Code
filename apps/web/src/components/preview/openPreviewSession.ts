@@ -13,7 +13,10 @@ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
-import { serverProfileSelection } from "~/jones/browserEngine/serverProfiles";
+import {
+  refreshServerProfiles,
+  serverProfileSelection,
+} from "~/jones/browserEngine/serverProfiles";
 import { resolveBrowserDefaults } from "~/browser/browserDefaults";
 import { BrowserSettingsReadError, isBrowserSettingsReadError } from "~/browser/openFileInPreview";
 import { previewRuntimeFor } from "~/browser/previewRuntime";
@@ -67,6 +70,7 @@ export async function openPreviewSession<E>(
     },
   });
   if (result._tag === "Failure") {
+    if (runtime === "server") refreshServerProfiles(input.threadRef.environmentId);
     return result;
   }
   const snapshot = result.value;

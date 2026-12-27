@@ -738,6 +738,36 @@ describe("ServerBrowserSurface taking control", () => {
     return { ...surface, control };
   };
 
+  it("releases a held press and key before invalidating the legacy mapping", async () => {
+    const { screen, canvas, input } = await watch("you");
+    await using _cleanup = screen;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    const rect = canvas.getBoundingClientRect();
+    await act(() => {
+      canvas.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          bubbles: true,
+          pointerType: "mouse",
+          pointerId: 1,
+          button: 0,
+          buttons: 1,
+          clientX: rect.left + 20,
+          clientY: rect.top + 20,
+        }),
+      );
+      input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "a", code: "KeyA" }));
+      handlers.onViewport({ width: 503, height: 659, inputPending: true });
+      input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "b", code: "KeyB" }));
+    });
+    expect(
+      mocks.sent.filter((message) => message.type === "mouse").map((message) => message.action),
+    ).toContain("up");
+    expect(keys().map((message) => [message.key, message.action])).toEqual([
+      ["a", "down"],
+      ["a", "up"],
+    ]);
+  });
+
   it("shows when clicks must wait for the resized page", async () => {
     const { screen, canvas } = await watch("you");
     await using _screen = screen;

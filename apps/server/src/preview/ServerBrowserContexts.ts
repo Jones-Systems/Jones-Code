@@ -380,8 +380,13 @@ export class ServerBrowserContexts {
           await context.close().catch(Function.constVoid);
           throw new Error("The preview browser is closed.");
         }
-        await context.addInitScript(PASSKEYS_SCRIPT);
-        return context;
+        try {
+          await context.addInitScript(PASSKEYS_SCRIPT);
+          return context;
+        } catch (cause) {
+          await context.close().catch(Function.constVoid);
+          throw cause;
+        }
       });
     this.contexts.set(key, pending);
     void pending.catch(() => {

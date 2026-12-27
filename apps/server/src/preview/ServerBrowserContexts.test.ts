@@ -19,7 +19,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { reserveChrome } from "../jones/browserEngine/ChromeProcess.ts";
 import { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
-import { profilePresence } from "../jones/browserProfiles/profileDirectories.ts";
+import {
+  prepareManagedDirectory,
+  profilePresence,
+} from "../jones/browserProfiles/profileDirectories.ts";
 import { EngineContexts } from "../jones/browserEngine/EngineContexts.ts";
 import {
   chromeMetadata,
@@ -109,6 +112,20 @@ beforeEach(() => {
 });
 
 describe("ServerBrowserContexts", () => {
+  it("closes a persistent launch if installing the init script fails and permits retry", async () => {
+    const failed = makeContext();
+    failed.addInitScript.mockRejectedValueOnce(new Error("init failed"));
+    const retry = makeContext();
+    launches.persistent
+      .mockResolvedValueOnce(failed as unknown as BrowserContext)
+      .mockResolvedValueOnce(retry as unknown as BrowserContext);
+    const pool = new ServerBrowserContexts(options());
+    await expect(pool.contextFor("work")).rejects.toThrow("init failed");
+    expect(failed.close).toHaveBeenCalledOnce();
+    expect(await pool.contextFor("work")).toBe(retry);
+    await pool.close();
+  });
+
   it("closes the shared browser only after it holds no context for the idle period", async () => {
     vi.useFakeTimers();
     try {
@@ -499,6 +516,22 @@ describe("installed Chrome", () => {
     name: "Profile " + index,
     storeClass: "managed-chrome" as const,
     createdAt: "2026-01-02T00:00:00.000Z",
+  });
+
+  it("publishes only complete managed folders and never adopts an unknown directory", async () => {
+    const root = NodePath.join(directory, "server-browser", "managed-chrome", "profiles");
+    await NodeFSP.mkdir(NodePath.join(root, ".jones-new-interrupted"), { recursive: true });
+    const profile = managedProfile(1);
+    const paths = await Promise.all([
+      prepareManagedDirectory(directory, profile),
+      prepareManagedDirectory(directory, profile),
+    ]);
+    expect(paths).toEqual([NodePath.join(root, profile.id), NodePath.join(root, profile.id)]);
+    expect(await NodeFSP.readdir(paths[0])).toEqual([".jones-managed-profile"]);
+    const unknown = managedProfile(2);
+    await NodeFSP.mkdir(NodePath.join(root, unknown.id));
+    await expect(prepareManagedDirectory(directory, unknown)).rejects.toThrow("marker");
+    expect(await NodeFSP.readdir(NodePath.join(root, unknown.id))).toEqual([]);
   });
 
   it("keeps extensions and the login Keychain available only in managed headless Chrome", () => {

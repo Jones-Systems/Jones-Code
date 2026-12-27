@@ -149,12 +149,20 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       const error = squashAtomCommandFailure(result);
-      if (isBrowserSettingsReadError(error)) {
+      const profileMessage =
+        error &&
+        typeof error === "object" &&
+        "profileMessage" in error &&
+        typeof error.profileMessage === "string"
+          ? error.profileMessage
+          : undefined;
+      if (profileMessage || isBrowserSettingsReadError(error)) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
             title: m(msg("Unable to open browser")),
-            description: errorDisplayMessage(error, m) ?? error.message,
+            description:
+              profileMessage ?? errorDisplayMessage(error, m) ?? thrownErrorMessage(error, m),
           }),
         );
       }

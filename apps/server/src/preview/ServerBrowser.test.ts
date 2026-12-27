@@ -1513,6 +1513,108 @@ it.effect("retries a lost matching resize frame even after a delayed old-size fr
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect(
+  "recovers an idle numbered viewport across stale captures, private sign-in and late receipts",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const viewer = yield* browser.attachViewer({
+          ...viewerInput(tabId, true),
+          numberedFrames: true,
+          paused: true,
+          maxWidth: 2000,
+          maxHeight: 2000,
+        });
+        const session = contexts[0]!.sessions.at(-1)!;
+        const send = session.send.getMockImplementation()!;
+        let rasterWidth = 477;
+        const capture = vi.fn(() => ({ data: makeJpeg(rasterWidth, 659) }));
+        session.send.mockImplementation(async (method, input) =>
+          method === "Page.captureScreenshot" ? capture() : send(method, input),
+        );
+        yield* viewer.input({ type: "takeControl" });
+        const resize = (width: number) =>
+          viewer.input({ type: "viewport", setting: { _tag: "freeform", width, height: 659 } });
+        const down = (viewportId: number) =>
+          viewer.input({
+            type: "mouse",
+            action: "down",
+            x: 445,
+            y: 50,
+            button: "left",
+            buttons: 1,
+            viewportId,
+          });
+        const key = (viewportId: number) =>
+          viewer.input({ type: "key", action: "down", key: "a", code: "KeyA", viewportId });
+        const dispatched = () =>
+          session.send.mock.calls.flatMap(([method, params]) =>
+            method.startsWith("Input.dispatch") ? [(params as { type: string }).type] : [],
+          );
+        yield* resize(477);
+        yield* viewer.setPaused(false);
+        const first = Option.getOrThrow(
+          yield* Stream.fromQueue(viewer.output).pipe(
+            Stream.filter((item) => item._tag === "frame"),
+            Stream.runHead,
+          ),
+        );
+        const id = first.image!.viewportId;
+        first.onReceived?.();
+        yield* down(id);
+        expect(dispatched()).toEqual([]);
+        viewer.painted?.(id);
+        yield* down(id);
+        yield* key(id);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
+        yield* resize(503);
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1));
+        expect(dispatched()).toEqual(["mousePressed", "rawKeyDown", "keyUp", "mouseReleased"]);
+        const pending = (yield* Queue.clear(viewer.output)).find(
+          (item) => item._tag === "viewport" && item.width === 503,
+        );
+        expect(pending).toMatchObject({ inputPending: true });
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+        first.onReceived?.();
+        viewer.painted?.(id);
+        session.emit("Page.screencastFrame", {
+          data: makeJpeg(477, 659),
+          sessionId: 16,
+          metadata: { deviceWidth: 503, deviceHeight: 659 },
+        });
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(22_000));
+        const stale = yield* Queue.clear(viewer.output);
+        expect(
+          stale.some(
+            (item) =>
+              item._tag === "frame" || (item._tag === "viewport" && item.inputPending === false),
+          ),
+        ).toBe(false);
+        expect(capture.mock.calls.length).toBeGreaterThan(6);
+        expect(capture.mock.calls.length).toBeLessThan(15);
+        rasterWidth = 503;
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(3200));
+        const frame = (yield* Queue.clear(viewer.output)).find((item) => item._tag === "frame")!;
+        expect(frame.image).toMatchObject({ width: 503, height: 659 });
+        const current = frame.image!.viewportId;
+        expect(current).toBeGreaterThan(id + 1);
+        frame.onReceived?.();
+        yield* down(current);
+        viewer.painted?.(current);
+        yield* down(id);
+        yield* key(id);
+        expect(dispatched()).toHaveLength(4);
+        yield* down(current);
+        expect(dispatched().at(-1)).toBe("mousePressed");
+        const count = capture.mock.calls.length;
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_000));
+        expect(capture).toHaveBeenCalledTimes(count);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect("caps oversized viewer stills to the viewer's negotiated bounds without clip scale", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -2561,6 +2663,58 @@ it.effect("sends a resized page's size again to a browser that draws its window 
         screenHeight: 715,
       });
       expect(last.order).toBeGreaterThan(page.setViewportSize.mock.invocationCallOrder.at(-1)!);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("maps actual Chromium JPEGs on reconnect between 477 and 503 by 659", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const chrome = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch({ headless: true })),
+        (instance) => Effect.promise(() => instance.close()),
+      );
+      realContextOverride = yield* Effect.promise(() =>
+        chrome.newContext({ deviceScaleFactor: 2 }),
+      );
+      const { browser, tabId } = yield* ready;
+      for (const width of [477, 503, 477, 503]) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const viewer = yield* browser.attachViewer({
+              ...viewerInput(tabId, true),
+              numberedFrames: true,
+              maxWidth: width,
+              maxHeight: 659,
+            });
+            yield* viewer.input({ type: "takeControl" });
+            yield* viewer.input({
+              type: "viewport",
+              setting: { _tag: "freeform", width, height: 659 },
+            });
+            const latest = Option.getOrThrow(
+              yield* Stream.fromQueue(viewer.output).pipe(
+                Stream.filter((item) => item._tag === "frame" && item.isCurrent?.() === true),
+                Stream.runHead,
+              ),
+            );
+            if (latest._tag !== "frame") throw new Error("missing frame");
+            expect(latest.image).toMatchObject({ width, height: 659 });
+            latest.onReceived?.();
+            viewer.painted?.(latest.image!.viewportId);
+            expect(yield* Queue.clear(viewer.output)).toContainEqual(
+              expect.objectContaining({
+                _tag: "viewport",
+                width,
+                height: 659,
+                inputPending: false,
+                viewportId: latest.image!.viewportId,
+              }),
+            );
+            yield* viewer.input({ type: "releaseControl" });
+          }),
+        );
+      }
     }),
   ).pipe(Effect.provide(layer)),
 );

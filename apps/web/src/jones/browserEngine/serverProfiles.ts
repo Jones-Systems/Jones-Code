@@ -66,3 +66,11 @@ export function useBrowserProfiles(
     refresh: supported ? query.refresh : undefined,
   };
 }
+
+export function refreshServerProfiles(environmentId: EnvironmentId) {
+  if (
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .previewManagedProfiles
+  )
+    appAtomRegistry.refresh(previewEnvironment.listProfiles({ environmentId, input: {} }));
+}

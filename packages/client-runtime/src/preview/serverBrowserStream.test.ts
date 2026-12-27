@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import { PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE } from "@t3tools/contracts/preview";
 
-import { createPreviewStreamClient, type PreviewStreamControl } from "./serverBrowserStream.ts";
+import {
+  createPreviewStreamClient,
+  type PreviewStreamControl,
+  type PreviewFrameTicket,
+} from "./serverBrowserStream.ts";
 
 class FakeSocket extends EventTarget {
   static readonly OPEN = 1;
@@ -260,6 +264,165 @@ describe("preview stream control", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("never aims input at retired pixels and recovers after randomized stream transitions", () => {
+    vi.useFakeTimers();
+    try {
+      let seed = 2186;
+      const pick = (n: number) => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return Math.floor((seed / 2 ** 32) * n);
+      };
+      const sizes = [
+        [768, 1024],
+        [540, 720],
+        [477, 659],
+        [503, 659],
+      ] as const;
+      for (let run = 0; run < 64; run++) {
+        const { client, onFrame } = connect();
+        let socket = FakeSocket.current;
+        expect(new URL(socket.url).searchParams.get("viewportIds")).toBe("1");
+        let viewportId = 0;
+        let paused = false;
+        let size = 0;
+        let painted = 0;
+        let unlocked = 0;
+        const late: Array<() => void> = [];
+        const announce = (next: number) => {
+          size = next;
+          const [width, height] = sizes[size]!;
+          const page = { type: "viewport", width, height, viewportId: ++viewportId };
+          socket.message(JSON.stringify({ ...page, inputPending: true }));
+          const source = socket;
+          const ack = () => {
+            source.message(JSON.stringify({ ...page, inputPending: false }));
+            if (
+              source === socket &&
+              page.viewportId === viewportId &&
+              painted === viewportId &&
+              !paused
+            )
+              unlocked = viewportId;
+          };
+          late.push(ack);
+          return ack;
+        };
+        const reconnect = () => {
+          if (viewportId) {
+            socket.dispatchEvent(Object.assign(new Event("close"), { code: 1012 }));
+            vi.advanceTimersByTime(10_000);
+            socket = FakeSocket.current;
+          }
+          socket.control({ ...agent, controller: "you" });
+          viewportId = painted = unlocked = 0;
+          announce(size);
+        };
+        const frame = (id = viewportId) => {
+          const [width, height] = sizes[size]!;
+          const source = socket;
+          const before = onFrame.mock.calls.length;
+          socket.message(JSON.stringify({ type: "image", viewportId: id, width, height }));
+          socket.message(new ArrayBuffer(5));
+          if (onFrame.mock.calls.length === before) return;
+          const ticket = onFrame.mock.calls.at(-1)![1] as PreviewFrameTicket;
+          expect(ticket.current({ width: width + 1, height })).toBe(false);
+          const draw = () => {
+            const valid = source === socket && id === viewportId && !paused;
+            expect(ticket.current({ width, height })).toBe(valid);
+            if (valid) {
+              ticket.painted();
+              painted = id;
+            }
+          };
+          late.push(draw);
+          return draw;
+        };
+        const check = () => {
+          const ready = !paused && painted === viewportId && unlocked === viewportId;
+          expect(
+            client.send({
+              type: "mouse",
+              action: "down",
+              x: 445,
+              y: 40,
+              buttons: 1,
+              button: "left",
+              clickCount: 1,
+              modifiers: 0,
+            }),
+          ).toBe(ready);
+          if (ready) expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ viewportId, x: 445 });
+          expect(client.send({ type: "text", text: "x" })).toBe(ready);
+        };
+        reconnect();
+        for (let step = 0; step < 32; step++) {
+          switch (pick(9)) {
+            case 0:
+              announce(pick(sizes.length));
+              break;
+            case 1:
+              announce(size);
+              break; // privacy changes keep the same dimensions
+            case 2:
+              paused = true;
+              client.setPaused(true);
+              break;
+            case 3:
+              if (paused) {
+                paused = false;
+                client.setPaused(false);
+                announce(size);
+              }
+              break;
+            case 4:
+              reconnect();
+              break;
+            case 5:
+              frame(viewportId - 1);
+              break;
+            case 6:
+              frame();
+              break;
+            case 7:
+              late[pick(late.length)]!();
+              break;
+            case 8:
+              if (!paused) {
+                const ack = announce(size);
+                frame()?.();
+                ack();
+              }
+              break;
+          }
+          check();
+        }
+        paused = false;
+        client.setPaused(false);
+        const ack = announce(3);
+        frame()?.();
+        ack();
+        expect(unlocked).toBe(viewportId);
+        check();
+        client.stop();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discards a paused legacy frame when the next viewport has the same proportions", () => {
+    const { client, socket, onFrame } = connect();
+    socket.message(JSON.stringify({ type: "viewport", width: 768, height: 1024 }));
+    client.setPaused(true);
+    socket.message(new ArrayBuffer(8));
+    socket.message(
+      JSON.stringify({ type: "viewport", width: 540, height: 720, inputPending: true }),
+    );
+    client.setPaused(false);
+    expect(onFrame).not.toHaveBeenCalled();
+    client.stop();
   });
 
   it("keeps read-only frames flowing while refusing takeover and every mutation", () => {

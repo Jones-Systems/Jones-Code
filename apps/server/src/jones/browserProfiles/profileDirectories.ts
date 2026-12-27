@@ -87,20 +87,32 @@ export async function verifyClearDirectory(profilesDir: string, id: string) {
 async function prepareChromeFolder(root: string, id: string, createdAt: string) {
   const leaf = profileLeaf(id);
   const folder = NodePath.join(root, leaf);
-  const created = await NodeFSP.mkdir(folder, { mode: 0o700 }).then(
-    () => true,
-    (error: NodeJS.ErrnoException) => {
-      if (error.code !== "EEXIST") throw error;
-      return false;
-    },
-  );
+  if (await directory(root, [leaf])) return folder;
+  // A crash can leave an unused staging directory, never an unmarked profile
+  // at the catalog path. A concurrent winner has a nonempty, marked directory.
+  const staging = await NodeFSP.mkdtemp(NodePath.join(root, ".jones-new-"));
+  const file = NodePath.join(staging, sentinel);
+  let published = false;
+  try {
+    await NodeFSP.writeFile(file, JSON.stringify({ version: 1, profileId: id, createdAt }), {
+      flag: "wx",
+      mode: 0o600,
+    });
+    if (!(await stat(folder))) {
+      try {
+        await NodeFSP.rename(staging, folder);
+        published = true;
+      } catch (cause) {
+        if (!(await stat(folder))) throw cause;
+      }
+    }
+  } finally {
+    if (!published) {
+      await NodeFSP.rm(file, { force: true });
+      await NodeFSP.rmdir(staging);
+    }
+  }
   if (!(await directory(root, [leaf]))) throw new Error("Missing Chrome profile.");
-  if (created)
-    await NodeFSP.writeFile(
-      NodePath.join(folder, sentinel),
-      JSON.stringify({ version: 1, profileId: id, createdAt }),
-      { flag: "wx", mode: 0o600 },
-    );
   return folder;
 }
 

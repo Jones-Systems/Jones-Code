@@ -143,6 +143,57 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
     });
   }
 
+  if (platform !== "win32") {
+    // Exercise both packaged launch paths, including the Playwright pipe pair,
+    // without requiring a Chrome installation or access to a real profile.
+    const chrome = path.join(scratch, "Fake Chrome");
+    const profile = path.join(scratch, "managed-00000000-0000-4000-a000-000000000001");
+    yield* fs.makeDirectory(profile);
+    yield* fs.writeFileString(
+      chrome,
+      `#!/bin/sh
+set -eu
+test "$1" = --remote-debugging-pipe
+read -r request <&3
+echo "$request $2" >&4
+`,
+      { mode: 0o700 },
+    );
+    for (const managed of [false, true]) {
+      const engine = managed ? "managed" : "installed";
+      const script = path.join(scratch, engine);
+      const launch = yield* runExecutable(
+        executable,
+        ["__jones-chrome-watchdog", "--print-launcher", chrome, managed ? scratch : ""],
+        scratch,
+      ).pipe(Effect.timeout(Duration.seconds(10)));
+      if (launch.exitCode !== 0 || !launch.stdout.startsWith("#!/bin/sh")) {
+        return yield* new CliArchiveSmokeError({
+          step: "generating the " + engine + " Chrome launcher",
+          detail: launch.stderr,
+        });
+      }
+      yield* fs.writeFileString(script, launch.stdout, { mode: 0o700 });
+      yield* fs.writeFileString(path.join(scratch, "request"), engine + "\n");
+      const arg =
+        "--user-data-dir=" + (managed ? profile : path.join(scratch, "installed-profile"));
+      const result = yield* runExecutable(
+        "/bin/sh",
+        ["-c", 'exec "$1" --remote-debugging-pipe "$2" 3<request 4>response', "smoke", script, arg],
+        scratch,
+      ).pipe(Effect.timeout(Duration.seconds(10)));
+      if (
+        result.exitCode !== 0 ||
+        (yield* fs.readFileString(path.join(scratch, "response"))).trim() !== engine + " " + arg
+      ) {
+        return yield* new CliArchiveSmokeError({
+          step: "running the packaged " + engine + " Chrome launcher",
+          detail: result.stderr,
+        });
+      }
+    }
+  }
+
   const maintenanceHome = path.join(scratch, "maintenance-home");
   const maintenance = yield* runExecutable(
     executable,

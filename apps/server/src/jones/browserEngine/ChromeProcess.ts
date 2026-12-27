@@ -5,6 +5,29 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeSea from "node:sea";
+import * as NodeURL from "node:url";
+
+const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+export function watchdogScript(executable: string, serverPid: number, profilesDir = "") {
+  const command = [process.execPath];
+  if (!NodeSea.isSea()) {
+    // Bundled Node and Electron relaunch the current CLI. Source tests run under Vitest.
+    const bootstrap = import.meta.url.endsWith(".ts")
+      ? NodeURL.fileURLToPath(import.meta.resolve("../../bin.ts"))
+      : process.argv[1];
+    if (!bootstrap || !NodePath.isAbsolute(bootstrap)) {
+      throw new Error("Missing Chrome watchdog entry point.");
+    }
+    command.push(bootstrap);
+  }
+  command.push("__jones-chrome-watchdog", String(serverPid), executable, profilesDir);
+  return `#!/bin/sh
+ELECTRON_RUN_AS_NODE=1 exec ${command.map(quote).join(" ")} "$@"
+`;
+}
+
 const ownerDirectory = ".jones-chrome-owner";
 
 // Only a dead local PID proves a stale reservation. A reused PID delays recovery,
@@ -110,6 +133,12 @@ export function spawnChrome(
 // Parentage is kernel-maintained across PID reuse. Only signal our direct child.
 export function runChromeWatchdog(argv: string[]) {
   const [parent, executable, root, ...args] = argv;
+  // The archive smoke runs the exact launcher emitted inside the SEA, with a
+  // stand-in for Chrome. Printing the script itself does not start a process.
+  if (parent === "--print-launcher" && executable && root !== undefined) {
+    process.stdout.write(watchdogScript(executable, process.ppid, root));
+    return;
+  }
   if (!executable || process.ppid !== Number(parent)) {
     process.exitCode = 1;
     return;

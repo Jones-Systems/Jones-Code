@@ -40,6 +40,7 @@ const textDecoder = new TextDecoder();
 const MAX_FRAME_WIDTH = 7680;
 const MAX_FRAME_HEIGHT = 4320;
 const FRAME_CAP_SUPPORTED = JSON.stringify({ type: "frameCapSupported" });
+const encodeFrameHeader = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const intValue = (raw: unknown, fallback: number, max: number) => {
   const value = Number(raw);
@@ -123,6 +124,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
           maxHeight: intParam(params, "maxHeight", 800, MAX_FRAME_HEIGHT),
           quality: intParam(params, "quality", DEFAULT_QUALITY, 100),
           ...(paused ? { paused: true } : {}),
+          ...(params.get("viewportIds") === "1" ? { numberedFrames: true } : {}),
         })
         .pipe(
           Effect.map((viewer) => ({ _tag: "attached" as const, viewer })),
@@ -212,7 +214,10 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         const release = window.fast();
         held.push({ frame, ack: release ? null : frame.ack });
         // One write, so no other frame can come between the empty message and its image.
-        yield* writeAll(probing ? [LATENCY_PROBE, frame.data] : [frame.data]);
+        const messages: [string | Uint8Array, ...Array<string | Uint8Array>] = [frame.data];
+        if (frame.image) messages.unshift(encodeFrameHeader({ type: "image", ...frame.image }));
+        if (probing) messages.unshift(LATENCY_PROBE);
+        yield* writeAll(messages);
         if (release) yield* Effect.forkScoped(frame.ack);
       });
       const sendOutput = Effect.zip(Queue.take(viewer.output), Clock.currentTimeMillis).pipe(
@@ -267,6 +272,17 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
             dropped ? Effect.forkScoped(dropped.ack) : Effect.void,
             viewer.setPaused(nextPaused).pipe(Effect.forkScoped, Effect.asVoid),
           );
+        }
+        if (
+          typeof message === "object" &&
+          message !== null &&
+          "type" in message &&
+          message.type === "painted" &&
+          "viewportId" in message &&
+          typeof message.viewportId === "number"
+        ) {
+          viewer.painted?.(message.viewportId);
+          return;
         }
         const frameCap = asFrameCap(message);
         if (frameCap !== null) {
