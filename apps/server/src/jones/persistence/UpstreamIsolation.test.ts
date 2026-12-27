@@ -503,6 +503,7 @@ it.effect(
         [216, "SelfSettlementAnswers"],
         [217, "ThreadChecklistDetails"],
         [218, "UnofferedClaudePrompts"],
+        [219, "BulletproofTimers"],
         [221, "SidebarProfileIcons"],
       ]);
       assert.deepStrictEqual(

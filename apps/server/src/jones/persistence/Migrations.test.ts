@@ -556,6 +556,7 @@ it.effect(
           [216, "SelfSettlementAnswers"],
           [217, "ThreadChecklistDetails"],
           [218, "UnofferedClaudePrompts"],
+          [219, "BulletproofTimers"],
           [221, "SidebarProfileIcons"],
         ],
       );
@@ -880,6 +881,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [216, "SelfSettlementAnswers"],
       [217, "ThreadChecklistDetails"],
       [218, "UnofferedClaudePrompts"],
+      [219, "BulletproofTimers"],
       [221, "SidebarProfileIcons"],
     ]);
     const proofs = yield* sql<{

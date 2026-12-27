@@ -1,4 +1,5 @@
-{"schema":"jones.mcp-tool-catalog/v1","tools":201}
+{"schema":"jones.mcp-tool-catalog/v1","tools":203}
+{"enabledWhen":"hiddenFromOutsideClients","inputSchemaSha256":"af26f3a4822f2070a8159768987c15ca64b94c0a95da09589026dd50f4cb3be7","name":"bulletproof_timer"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"5f0725c46f593f8c8fc50dbb28bfabf0231b5ecb68f69d0db7fef822228c2942","name":"ci_logs"}
 {"enabledWhen":"hiddenWithoutForge","inputSchemaSha256":"df18b72b0e0dfb941d424e78373238c3ce192048ae74606ef229fa630d1f5f3e","name":"ci_rerun"}
 {"enabledWhen":"always","inputSchemaSha256":"7795e9d1c416ca5efe56e9cc77e3c482fc8de55fbb6e70686663759c6a4d8715","name":"comment_on_issue"}
@@ -168,6 +169,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"d1650e9e467089fff03673c4c829814bbcbb4de3d141eeab5ccc02d147f9909b","name":"t3_thread_wait"}
 {"enabledWhen":"always","inputSchemaSha256":"3db1563ddb5ff8a7c0572b3c3448d9c8fc73d7b2ec0fec9163783c5973174a44","name":"t3_thread_workstream_read"}
 {"enabledWhen":"always","inputSchemaSha256":"09ed2e1fbcac8fc6844a331ac661116b9fe0039245f169d6384507ee2cf36767","name":"t3_thread_workstream_set"}
+{"enabledWhen":"linkedCallersOnly","inputSchemaSha256":"ea34437673d711b9c315664d308099ad70def433eb7774657257a8c31e8a55bc","name":"t3_timer_replica"}
 {"enabledWhen":"always","inputSchemaSha256":"1e775b3c343d256059ee7f0a5e0660675517f5a697961da62682d662817f8bf9","name":"t3_work_diff"}
 {"enabledWhen":"hiddenWhileLinksOff","inputSchemaSha256":"d5658615a7fbd6de193d8b693d2741566245f1d585f0c0c9a5a329f61a71305f","name":"t3_work_fetch"}
 {"enabledWhen":"always","inputSchemaSha256":"d7ac50aebfe961038c298dc8d3a39c7b967668e6017d9c4b80470ee6bcc189e5","name":"t3_work_read"}
