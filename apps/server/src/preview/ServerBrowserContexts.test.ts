@@ -1016,7 +1016,9 @@ setTimeout(() => { console.log("expired"); process.exit(1) }, 10000);
           stdio: ["pipe", "pipe", "ignore"],
         },
       );
-      await NodeFSP.writeFile(script, managedWatchdog(executable, server.pid!), { mode: 0o755 });
+      await NodeFSP.writeFile(script, managedWatchdog(executable, server.pid!, "", script), {
+        mode: 0o755,
+      });
       server.stdin.end("start\n");
       const [output] = await once(server.stdout, "data");
       expect(String(output)).toBe("--flag with space\n");
@@ -1029,6 +1031,8 @@ setTimeout(() => { console.log("expired"); process.exit(1) }, 10000);
       await closed;
       // A leaked process would reach the fixture's own expiry and print "expired".
       expect(result).toBe("terminated\n");
+      // The killed server never got to release its launcher.
+      await expect(NodeFSP.stat(script)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
 });

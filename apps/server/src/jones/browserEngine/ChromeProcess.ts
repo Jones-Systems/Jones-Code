@@ -26,7 +26,12 @@ chrome=$$
 exec ${quote(executable)} "$@"
 `;
 
-export function managedWatchdog(executable: string, serverPid: number, profilesDir = "") {
+export function managedWatchdog(
+  executable: string,
+  serverPid: number,
+  profilesDir = "",
+  launcher?: string,
+) {
   const command = [process.execPath];
   if (!NodeSea.isSea()) {
     // Bundled Node and Electron relaunch the current CLI. Source tests run under Vitest.
@@ -39,8 +44,11 @@ export function managedWatchdog(executable: string, serverPid: number, profilesD
     command.push(bootstrap);
   }
   command.push("__jones-chrome-watchdog", String(serverPid), executable, profilesDir);
+  // The Mac launcher is single-use. Its server can die before Playwright returns
+  // and runs release(), so unlink only this invocation's file as soon as it runs.
+  const cleanup = launcher ? `/bin/rm -f ${quote(launcher)}\n` : "";
   return `#!/bin/sh
-ELECTRON_RUN_AS_NODE=1 exec ${command.map(quote).join(" ")} "$@"
+${cleanup}ELECTRON_RUN_AS_NODE=1 exec ${command.map(quote).join(" ")} "$@"
 `;
 }
 
