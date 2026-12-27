@@ -24,6 +24,7 @@ import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEve
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import type * as Scope from "effect/Scope";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -387,7 +388,7 @@ export const layerQueryRunner: Layer.Layer<
 > = Layer.effect(
   ClaudeAgentSdkQueryRunner,
   Effect.gen(function* () {
-    const services = yield* Effect.context<ClaudeQueryRunnerLayerEnv>();
+    const services = yield* Effect.context<ClaudeQueryRunnerLayerEnv | Scope.Scope>();
     const state = yield* Effect.serviceOption(ServerConfig.ServerConfig);
     if (Option.isSome(state)) {
       const path = yield* Path.Path;

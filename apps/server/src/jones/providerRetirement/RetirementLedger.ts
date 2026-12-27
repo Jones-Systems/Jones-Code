@@ -7,15 +7,9 @@ import type * as Scope from "effect/Scope";
 
 export class WriterRetirementError extends Schema.TaggedError<WriterRetirementError>()(
   "WriterRetirementError",
-  {
-    providerSessionId: ProviderSessionId,
-    cause: Schema.Defect(),
-    writerTreeUnverified: Schema.optional(Schema.Literal(true)),
-  },
+  { providerSessionId: ProviderSessionId, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    if (this.writerTreeUnverified)
-      return "Jones Code could not verify that the previous Claude session and its child processes stopped. Return to the original account or close the previous session before trying again.";
     return "The previous native writer could not be retired.";
   }
 }

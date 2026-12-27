@@ -623,6 +623,36 @@ describe("AgentScope service", () => {
     ),
   );
 
+  it.effect("Claude resumes stopping the captured unit after a prolonged systemd outage", () =>
+    withFakeSystemd(({ scope, units, cgroupRoot, failingVerbs, calls }) =>
+      Effect.gen(function* () {
+        const launch = yield* scope.wrap({
+          command: "agent",
+          args: [],
+          name: "claude",
+          threadId: "a",
+        });
+        const unit = unitOf(launch);
+        exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 0 });
+        failingVerbs.add("show");
+        yield* scope.stop(unit);
+        const proof = yield* launch.awaitEmpty!.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("26 seconds");
+        failingVerbs.clear();
+        const after = calls.length;
+        yield* TestClock.adjust("10 seconds");
+        assert.isUndefined(proof.pollUnsafe());
+        assert.deepEqual(
+          stopsOf(calls.slice(after)).map((args) => args.at(-1)),
+          [unit],
+        );
+        exitedAgent(units, cgroupRoot, unit, { populated: false, oomKills: 0 });
+        yield* TestClock.adjust("5 seconds");
+        yield* Fiber.join(proof);
+      }),
+    ),
+  );
+
   it.effect("stops leftover processes only in an active agent scope", () =>
     withFakeSystemd(({ scope, units, calls, cgroupRoot }) =>
       Effect.gen(function* () {

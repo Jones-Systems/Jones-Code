@@ -3282,10 +3282,10 @@ export const layerWithOptions = (
                   source: existing.runtime,
                   scope: existing.scope,
                   providerSessionId: input.providerSessionId,
-                  threadIds: retirements.threadsForClose(
-                    existing.scope,
-                    existing.attachedThreadIds,
-                  ),
+                  threadIds:
+                    existing.runtime.confirmsWriterTreeExit?.() === true
+                      ? retirements.threadsForClose(existing.scope, existing.attachedThreadIds)
+                      : existing.attachedThreadIds,
                   kind: "session",
                   sessionWide: true,
                   bindings: [],
@@ -7501,7 +7501,13 @@ export const layerWithOptions = (
           };
           yield* Effect.uninterruptible(
             Effect.gen(function* () {
-              const retire = entry.runtime.retireThreadForTransfer;
+              // Unscoped Claude launches keep the original missing-transfer path, including
+              // its observer across a subsequent close. Only a verified launch can opt in.
+              const retire =
+                entry.runtime.driver === "claudeAgent" &&
+                entry.runtime.confirmsWriterTreeExit?.() !== true
+                  ? undefined
+                  : entry.runtime.retireThreadForTransfer;
               yield* Effect.gen(function* () {
                 yield* Effect.forEach(idleUnloadFibers, cancelIdleFiber, {
                   discard: true,
@@ -7560,10 +7566,6 @@ export const layerWithOptions = (
                     record.completion,
                     new RetirementLedger.WriterRetirementError({
                       providerSessionId: input.providerSessionId,
-                      ...(entry.runtime.driver === "claudeAgent" &&
-                      entry.runtime.confirmsWriterTreeExit?.() === false
-                        ? { writerTreeUnverified: true as const }
-                        : {}),
                       cause,
                     }),
                   ),

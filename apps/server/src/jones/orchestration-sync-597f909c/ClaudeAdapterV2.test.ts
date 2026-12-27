@@ -65,6 +65,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -78,6 +79,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
+import { AgentScope, AgentScopeStopError } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../../orchestration-v2/workflowAgentTranscript.ts";
@@ -728,15 +730,18 @@ describe("ClaudeAdapter MCP credential channel", () => {
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
 
-  it.effect("keeps retirement unknown after an unscoped cold Auto query rejects its account", () =>
+  it.effect("confirms retirement of a cold Auto query whose account does not match", () =>
     Effect.gen(function* () {
       const cli = makeFakeClaudeCli();
       const refusal = yield* openWith(cli, undefined, () => Effect.succeed(false)).pipe(
         Effect.flip,
       );
       assert.equal(refusal.method, "verifyAutoAccount");
-      assert.equal(refusal.nativeOutcome, "unknown");
-      assert.notEqual(makeProviderFailure({ cause: refusal }).retryable, true);
+      assert.equal(refusal.nativeOutcome, "retired");
+      assert.match(
+        makeProviderFailure({ cause: refusal }).message,
+        /verify this thread's Claude subscription/,
+      );
       assert.lengthOf(cli.spawns, 1);
       assert.isFalse(
         cli.controlRequests.some(
@@ -746,24 +751,22 @@ describe("ClaudeAdapter MCP credential channel", () => {
     }),
   );
 
-  it.effect(
-    "does not suggest retrying an unverified writer after the account check timed out",
-    () =>
-      Effect.gen(function* () {
-        const cli = makeFakeClaudeCli();
-        const refusal = yield* openWith(cli, undefined, () =>
-          Effect.fail(
-            new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
-              method: "verifyAutoAccount",
-              cause: "timeout",
-            }),
-          ),
-        ).pipe(Effect.flip);
-        assert.equal(refusal.nativeOutcome, "unknown");
-        const failure = makeProviderFailure({ cause: refusal });
-        assert.notEqual(failure.retryable, true);
-        assert.notMatch(failure.message, /Retry the turn/);
-      }),
+  it.effect("asks for a retry, not a sign-in, when the account check ran out of time", () =>
+    Effect.gen(function* () {
+      const cli = makeFakeClaudeCli();
+      const refusal = yield* openWith(cli, undefined, () =>
+        Effect.fail(
+          new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+            method: "verifyAutoAccount",
+            cause: "timeout",
+          }),
+        ),
+      ).pipe(Effect.flip);
+      assert.equal(refusal.nativeOutcome, "retired");
+      const failure = makeProviderFailure({ cause: refusal });
+      assert.isTrue(failure.retryable);
+      assert.match(failure.message, /too busy.*Retry the turn; nobody needs to sign in\./);
+    }),
   );
 
   it.effect("reads Claude Auto allowance using only the producing SDK query's usage control", () =>
@@ -995,6 +998,7 @@ describe("ClaudeAdapter background wake turns", () => {
     readonly interrupt?: ClaudeAdapter.ClaudeAgentSdkQuerySession["interrupt"];
     readonly termination?: ClaudeAdapter.ClaudeAgentSdkQuerySession["termination"];
     readonly expectUncertainCleanup?: boolean;
+    readonly firstOpen?: ClaudeAdapter.ClaudeAgentSdkQueryRunnerShape["open"];
     readonly runtimeLifecycle?: ProviderAdapter.ProviderRuntimeLifecycle;
     readonly beforeIngested?: (event: ProviderAdapter.ProviderAdapterEvent) => Effect.Effect<void>;
     readonly setPermissionMode?: ClaudeAdapter.ClaudeAgentSdkQuerySession["setPermissionMode"];
@@ -1122,6 +1126,8 @@ describe("ClaudeAdapter background wake turns", () => {
             Effect.gen(function* () {
               openedInputs.push(input);
               openedOptions = input.options;
+              if (options?.firstOpen && openedInputs.length === 1)
+                return yield* options.firstOpen(input);
               if (
                 input.verifyAutoAccount &&
                 !(yield* input.verifyAutoAccount(options?.initialAccount))
@@ -5562,6 +5568,96 @@ describe("ClaudeAdapter background wake turns", () => {
             Effect.ensuring(Deferred.succeed(release, undefined)),
           );
         }).pipe(Effect.provide(providers)),
+      );
+
+      it.effect.each([false, true])(
+        "late scope proof releases a rejected account generation exactly once (transient failure: %s)",
+        (transient) =>
+          Effect.gen(function* () {
+            let probes = 0;
+            const stopped = yield* Deferred.make<void>();
+            const empty = yield* Deferred.make<void>();
+            const layer = ClaudeAdapter.makeLayerQueryRunner({
+              query: ({ options }) => {
+                options!.spawnClaudeCodeProcess!({
+                  command: HostProcess.ExecutablePath.defaultValue(),
+                  args: ["-e", "process.stdin.resume()"],
+                  env: {},
+                  signal: new AbortController().signal,
+                });
+                return {
+                  initializationResult: async () => ({}),
+                  close: () => {},
+                  [Symbol.asyncDispose]: async () => {},
+                } as unknown as ClaudeSdk.Query;
+              },
+            }).pipe(
+              Layer.provide(PortScanner.layerTest),
+              Layer.provide(
+                Layer.succeed(
+                  ProviderEventLoggers.ProviderEventLoggers,
+                  ProviderEventLoggers.NoOpProviderEventLoggers,
+                ),
+              ),
+              Layer.provide(
+                Layer.succeed(AgentScope, {
+                  ...AgentScope.defaultValue(),
+                  wrap: ({ command, args }) =>
+                    Effect.succeed({
+                      command,
+                      args,
+                      unit: "captured.scope",
+                      awaitEmpty: Effect.suspend(() => {
+                        probes++;
+                        return transient && probes === 1
+                          ? Effect.fail(
+                              new AgentScopeStopError({
+                                unit: "captured.scope",
+                                detail: "temporarily unavailable",
+                              }),
+                            )
+                          : Deferred.await(empty);
+                      }),
+                    }),
+                  stop: () => Deferred.succeed(stopped, undefined).pipe(Effect.asVoid),
+                }),
+              ),
+            );
+            const runner = Context.get(
+              yield* Layer.build(layer),
+              ClaudeAdapter.ClaudeAgentSdkQueryRunner,
+            );
+            const h = yield* makeWakeHarnessWithOptions({
+              firstOpen: (input) =>
+                runner.open({
+                  ...input,
+                  options: {
+                    ...input.options,
+                    pathToClaudeCodeExecutable: HostProcess.ExecutablePath.defaultValue(),
+                  },
+                  verifyAutoAccount: () => Effect.succeed(false),
+                  autoUsageAccess: Effect.succeed(true),
+                }),
+            });
+            const one = yield* startOfferedTurn(h, "first").pipe(Effect.result, Effect.forkChild);
+            yield* Deferred.await(stopped);
+            yield* TestClock.adjust("11 seconds");
+            assert.equal((yield* Fiber.join(one))._tag, "Failure");
+            const observer = yield* h.runtime.awaitLateRetirement!.pipe(
+              Effect.forkChild({ startImmediately: true }),
+            );
+            assert.isUndefined(observer.pollUnsafe());
+            yield* Deferred.succeed(empty, undefined);
+            yield* TestClock.adjust("120 seconds");
+            assert.isDefined(
+              observer.pollUnsafe(),
+              "the adapter did not receive late cleanup proof",
+            );
+            yield* Fiber.join(observer);
+            yield* startOfferedTurn(h, "second");
+            assert.equal(probes, transient ? 2 : 1);
+            assert.lengthOf(h.openedInputs, 2);
+          }).pipe(Effect.provide(providers)),
       );
 
       it.effect("fails a turn whose prompt offer never returns", () =>

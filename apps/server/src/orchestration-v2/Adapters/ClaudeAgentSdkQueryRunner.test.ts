@@ -10,6 +10,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
@@ -399,6 +400,63 @@ it.effect.each([
     if (testCase.readable) assert.deepEqual(exit, Exit.succeed(rules));
     else assert.isTrue(Exit.isFailure(exit));
   }),
+);
+
+it.effect.each(["darwin", "win32", "linux"] as const)(
+  "unscoped MCP registration retries on %s",
+  (platform) =>
+    Effect.gen(function* () {
+      let launches = 0;
+      const registered = Promise.withResolvers<void>();
+      const layer = makeTestQueryRunner({
+        query: ({ options }) => {
+          ++launches;
+          options!.spawnClaudeCodeProcess!({
+            command: "fake",
+            args: [],
+            env: {},
+            signal: new AbortController().signal,
+          });
+          return {
+            initializationResult: async () => ({}),
+            setMcpServers: async () => {
+              registered.resolve();
+              if (launches === 1) return new Promise(() => {});
+              return { added: [], removed: [], errors: {} };
+            },
+            close: () => {},
+            [Symbol.asyncDispose]: async () => {},
+          } as unknown as ClaudeSdk.Query;
+        },
+      });
+      const runner = yield* ClaudeAgentSdkQueryRunner.pipe(
+        Effect.provide(layer),
+        Effect.provideService(HostProcess.Platform, platform),
+      );
+      const opening = yield* runner
+        .open({
+          ...resumedMcpQueryInput,
+          options: {
+            ...resumedMcpQueryInput.options,
+            spawnClaudeCodeProcess: () => {
+              const child = Object.assign(new NodeEvents.EventEmitter(), {
+                pid: Number.MAX_SAFE_INTEGER,
+                exitCode: null,
+                signalCode: null,
+                kill: () => child.emit("exit", null, "SIGKILL"),
+              });
+              return child as unknown as ClaudeSdk.SpawnedProcess;
+            },
+          },
+        })
+        .pipe(Effect.result, Effect.forkChild);
+      yield* Effect.promise(() => registered.promise);
+      yield* TestClock.adjust("91 seconds");
+      const result = yield* Fiber.join(opening);
+      if (result._tag === "Success") yield* result.success.close;
+      assert.equal(launches, 2);
+      assert.equal(result._tag, "Success");
+    }),
 );
 
 it.effect("starts the next CLI of a session once the closed one has exited", () =>
@@ -806,7 +864,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           }),
         ),
       );
-      const runner = yield* ClaudeAgentSdkQueryRunner.pipe(Effect.provide(layer));
+      const runner = Context.get(yield* Layer.build(layer), ClaudeAgentSdkQueryRunner);
       const input = {
         ...resumedMcpQueryInput,
         options: { ...resumedMcpQueryInput.options, pathToClaudeCodeExecutable: "/bin/sh" },

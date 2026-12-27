@@ -577,12 +577,25 @@ export const make = Effect.gen(function* () {
     return stopped._tag === "Some" && (stopped.value.code === 0 || stopped.value.code === 5);
   });
 
+  // A failed Claude stop and its exit observers share one layer-owned recovery worker.
+  const recovering = new Map<string, Fiber.Fiber<void>>();
   const stop: AgentScopeShape["stop"] = Effect.fn("AgentScope.stop")(function* (unit, options) {
     if (!unit.startsWith("t3code-") || !unit.endsWith(".scope")) return;
     const scope = yield* systemd;
     if (scope === undefined) return;
     if (yield* stopExited(scope, unit, options)) return;
     yield* Effect.logWarning("Could not stop an exited agent's scope; retrying", { unit });
+    if (unit.startsWith("t3code-claude-")) {
+      if (recovering.has(unit)) return;
+      const worker = yield* awaitEmpty(scope.systemctl, unit, () =>
+        stopExited(scope, unit, options),
+      ).pipe(
+        Effect.ensuring(Effect.sync(() => recovering.delete(unit))),
+        Effect.forkIn(layerScope),
+      );
+      recovering.set(unit, worker);
+      return;
+    }
     // Nothing else ends the holder before the next server start.
     yield* Effect.gen(function* () {
       for (let attempt = 0; attempt < STOP_RETRY_ATTEMPTS; attempt++) {
@@ -598,7 +611,9 @@ export const make = Effect.gen(function* () {
   const awaitEmpty = Effect.fn("agentScope.awaitEmpty")(function* (
     systemctl: string,
     unit: string,
+    retryStop?: () => Effect.Effect<boolean>,
   ) {
+    let nextStop = (yield* Clock.currentTimeMillis) + 5000;
     for (let attempt = 0; ; attempt++) {
       const shown = yield* run(systemctl, [
         "--user",
@@ -622,6 +637,10 @@ export const make = Effect.gen(function* () {
           parseCgroupCounter(yield* readCgroupFile(group, "cgroup.events"), "populated") === 0
         )
           return;
+      }
+      if (retryStop !== undefined && (yield* Clock.currentTimeMillis) >= nextStop) {
+        if (yield* retryStop()) retryStop = undefined;
+        nextStop = (yield* Clock.currentTimeMillis) + 5000;
       }
       // Stop retries can outlive a caller's deadline. A late observer still needs this
       // exact unit, including after a transient failure to reach the user manager.
@@ -754,7 +773,16 @@ export const make = Effect.gen(function* () {
           shell,
         }),
         unit,
-        ...(name === "claude" ? { awaitEmpty: awaitEmpty(scope.systemctl, unit) } : {}),
+        ...(name === "claude"
+          ? {
+              awaitEmpty: Effect.suspend(() => {
+                const worker = recovering.get(unit);
+                return worker === undefined
+                  ? awaitEmpty(scope.systemctl, unit)
+                  : Fiber.join(worker);
+              }),
+            }
+          : {}),
       };
     }),
     oomKilled,

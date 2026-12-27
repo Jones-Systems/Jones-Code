@@ -117,19 +117,23 @@ That proof can arrive minutes after a Codex turn ends. Run admission waits
 up to 110 seconds on the same observer. If the wait expires, a later send
 can rejoin the observer without repeating the retirement request.
 
-A Claude account switch needs proof that the original writer and its children
-exited. After launcher exit, Jones joins the captured scope stop and waits for
-the scope to empty. A successful stop request alone proves nothing. On Linux
-the verifier checks the original systemd unit and its cgroup. Launches without
-a verifier, including unscoped, macOS and Windows launches, cannot authorize
-this live transfer. A stopped turn that cleared its binding also needs a
-session whose close confirms the writer tree exited.
+Jones can transfer a live Claude session on Linux when it can verify that
+the launcher and its children exited. A successful stop request alone proves
+nothing. Jones checks the original systemd unit and its cgroup. If systemd is
+unavailable, a worker owned by the agent scope service resumes stop attempts
+for that same unit when the service returns. Close and transfer share the
+result. A stopped turn that cleared its binding also needs a session whose
+close confirms the writer tree exited.
 
-A failed Claude query open uses the same proof before retrying MCP registration
-or reporting that a rejected query retired. If a writer started and proof is
-unavailable, the outcome stays unknown. An open that times out cannot remove
-the previous scoped launch's barrier. Only a successful observation is cached.
-Scope probes slow down while shutdown retries continue.
+A failed scoped Claude query open needs the same proof before another MCP
+registration attempt can launch. The caller can time out while the query
+runner keeps observing that process. Late proof releases only its captured
+generation. Only successful verification is cached.
+
+Unscoped launches, including macOS and Windows, keep their existing behavior.
+The launcher exit still allows MCP registration retries but cannot prove that
+a detached child exited. These launches do not support live account transfer.
+Closing after a failed transfer can still leave the next send waiting.
 
 If Claude refuses before attempting close, for example when a background task
 starts, the manager restores that same live attachment. It fails existing

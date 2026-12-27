@@ -822,7 +822,7 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
-it.live("a switch without writer verification explains how to recover", () =>
+it.live("an unscoped refusal keeps the same transcript fenced after session close", () =>
   Effect.gen(function* () {
     const name = "no-writer-proof";
     const setup = yield* claudeAccountSwitch({
@@ -831,14 +831,18 @@ it.live("a switch without writer verification explains how to recover", () =>
       retirement: { confirmsWriterTreeExit: false, close: Effect.void, termination: Effect.void },
     });
     yield* Effect.gen(function* () {
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
       yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
       assert.equal((yield* thread.settled(1)).run.status, "completed");
       yield* thread.send(2, "switch account", setup.next);
       const second = yield* thread.settled(2);
       assert.equal(second.run.status, "failed");
-      assert.include(second.errors.join("\n"), "child processes");
-      assert.include(second.errors.join("\n"), "original account");
+      yield* sessions.close(second.projection.providerSessions[0]!.id);
+      yield* thread.send(3, "retry after closing", setup.next);
+      const retry = yield* thread.settled(3).pipe(Effect.timeoutOption("8 seconds"));
+      assert.equal(retry._tag, "None");
+      assert.notInclude(second.errors.join("\n"), "close the previous session");
       assert.lengthOf((yield* Ref.get(setup.nextState)).started, 0);
     }).pipe(Effect.scoped, Effect.provide(setup.layer));
   }).pipe(Effect.scoped, Effect.provide(layerTest)),

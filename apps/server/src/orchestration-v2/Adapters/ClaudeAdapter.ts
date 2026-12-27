@@ -176,7 +176,7 @@ import {
   MCP_APP_OUTPUT_KEY,
   mcpAppToolResourceUri,
 } from "@t3tools/shared/mcpApp";
-import { AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
+import { AgentScope, AgentScopeStopError, createScopeStopper } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
@@ -1060,6 +1060,13 @@ export class ClaudeAppendSystemPromptMissingValueError extends Schema.TaggedErro
   }
 }
 
+// In-process only. The exact failed launch owns this proof, never a later generation
+// with the same transcript ID. Do not serialize process handles into provider errors.
+const pendingQueryExits = new WeakMap<
+  ClaudeAgentSdkQueryRunnerError,
+  ClaudeAgentSdkQuerySession["termination"]
+>();
+const isAgentScopeStopError = Schema.is(AgentScopeStopError);
 const isClaudeAgentSdkQueryRunnerError = Schema.is(ClaudeAgentSdkQueryRunnerError);
 
 const isClaudeConversationNotFound = (cause: Cause.Cause<unknown>) => {
@@ -1816,7 +1823,11 @@ export interface ClaudeAgentSdkBindings {
 
 export const makeClaudeQueryRunner = (
   sdk: ClaudeAgentSdkBindings = {},
-): Effect.Effect<ClaudeAgentSdkQueryRunnerShape, never, ClaudeQueryRunnerLayerEnv> => {
+): Effect.Effect<
+  ClaudeAgentSdkQueryRunnerShape,
+  never,
+  ClaudeQueryRunnerLayerEnv | Scope.Scope
+> => {
   const sdkQuery = sdk.query ?? query;
   return Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
@@ -1830,6 +1841,7 @@ export const makeClaudeQueryRunner = (
       yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
     );
     const catalogDirectory = state && path.join(state.stateDir, "mcp-catalogs");
+    const runnerScope = yield* Effect.scope;
     const agentScope = yield* AgentScope;
     const providerProcesses = yield* ProviderProcesses.ProviderProcesses;
     const platform = yield* HostProcess.Platform;
@@ -2004,7 +2016,11 @@ export const makeClaudeQueryRunner = (
       if (priorTree !== undefined)
         yield* priorTree.pipe(
           Effect.timeout("10 seconds"),
-          Effect.mapError((cause) => queryRunnerError(cause, "termination")),
+          Effect.mapError((cause) => {
+            const failure = queryRunnerError(cause, "termination");
+            pendingQueryExits.set(failure, priorTree);
+            return failure;
+          }),
         );
       const lastExit = closing.get(sessionId);
       if (lastExit !== undefined) {
@@ -2186,6 +2202,7 @@ export const makeClaudeQueryRunner = (
       }> = [];
       let knownSpawnFailures = 0;
       let rejectedOutcome: "not_spawned" | "retired" | "unknown" = "unknown";
+      let pendingExit: ClaudeAgentSdkQuerySession["termination"] | undefined;
       const awaitCapturedExits = Effect.suspend(() =>
         Effect.forEach(processExits, Deferred.await, {
           concurrency: "unbounded",
@@ -2198,18 +2215,20 @@ export const makeClaudeQueryRunner = (
         unit && !options.spawnClaudeCodeProcess ? (launch?.awaitEmpty ?? launch?.stop) : undefined;
       const verification = Semaphore.makeUnsafe(1);
       let verified = false;
-      const termination: ClaudeAgentSdkQuerySession["termination"] = Effect.gen(function* () {
-        if (verified) return;
-        yield* Deferred.await(spawnObserved);
-        yield* awaitCapturedExits;
-        yield* stopper.stop();
-        if (verifyTree !== undefined)
-          yield* verifyTree.pipe(
-            Effect.mapError((cause) => queryRunnerError(cause, "termination")),
-          );
-        verified = true;
-        if (closingTrees.get(sessionId) === termination) closingTrees.delete(sessionId);
-      }).pipe(verification.withPermits(1));
+      const launcherExit = Deferred.await(spawnObserved).pipe(Effect.andThen(awaitCapturedExits));
+      const termination: ClaudeAgentSdkQuerySession["termination"] =
+        verifyTree === undefined
+          ? launcherExit
+          : Effect.gen(function* () {
+              if (verified) return;
+              yield* launcherExit;
+              yield* stopper.stop();
+              yield* verifyTree.pipe(
+                Effect.mapError((cause) => queryRunnerError(cause, "termination")),
+              );
+              verified = true;
+              if (closingTrees.get(sessionId) === termination) closingTrees.delete(sessionId);
+            }).pipe(verification.withPermits(1));
       const retainTree = () => {
         if (sessionId && verifyTree !== undefined && !verified)
           closingTrees.set(sessionId, termination);
@@ -2284,6 +2303,30 @@ export const makeClaudeQueryRunner = (
         stopper.beginTeardown();
         retainTree();
         yield* Queue.shutdown(promptQueue);
+        const dispose =
+          runtime === undefined
+            ? Effect.void
+            : Effect.tryPromise({
+                try: () => runtime[Symbol.asyncDispose](),
+                catch: (cause) => queryRunnerError(cause, "close"),
+              });
+        if (verifyTree === undefined) {
+          // Preserve the existing launcher-only cleanup and registration retries on hosts
+          // without scope custody. This does not grant permission to transfer a live writer.
+          yield* Effect.gen(function* () {
+            for (const owner of capturedChildren) {
+              if (!owner.hasExited) owner.child.kill("SIGKILL");
+            }
+            yield* awaitCapturedExits.pipe(Effect.timeout("10 seconds"));
+          }).pipe(Effect.ensuring(dispose.pipe(Effect.orDie)), Effect.orDie);
+          if (
+            capturedChildren.length > 0 &&
+            capturedChildren.length === processExits.length &&
+            processExited()
+          )
+            rejectedOutcome = "retired";
+          return;
+        }
         for (const owner of capturedChildren) {
           if (!owner.hasExited)
             yield* Effect.try({
@@ -2291,28 +2334,44 @@ export const makeClaudeQueryRunner = (
               catch: (cause) => queryRunnerError(cause, "close"),
             }).pipe(Effect.ignore);
         }
-        if (runtime !== undefined) {
-          const disposed = yield* Effect.tryPromise({
-            try: () => runtime[Symbol.asyncDispose](),
-            catch: (cause) => queryRunnerError(cause, "close"),
-          }).pipe(Effect.interruptible, Effect.timeout("10 seconds"), Effect.result);
-          if (disposed._tag === "Failure") return;
-        }
         if (processExits.length === knownSpawnFailures) {
+          yield* dispose.pipe(Effect.ignore);
           rejectedOutcome = "not_spawned";
           if (closingTrees.get(sessionId) === termination) closingTrees.delete(sessionId);
           return;
         }
-        const result = yield* termination.pipe(
+        // A caller's budget limits only its join. The same observer stays alive for
+        // late generation cleanup, even after the session itself has started closing.
+        const observer = yield* termination.pipe(
+          // oxlint-disable-next-line t3code/no-unbounded-retry -- observe this captured unit until proof arrives or the runner layer closes
+          Effect.retry({
+            schedule: Schedule.spaced("5 seconds"),
+            while: (error) => isAgentScopeStopError(error.cause),
+          }),
+          Effect.interruptible,
+          Effect.forkIn(runnerScope, { startImmediately: true }),
+        );
+        pendingExit = Fiber.join(observer);
+        const disposed = yield* dispose.pipe(
           Effect.interruptible,
           Effect.timeout("10 seconds"),
           Effect.result,
         );
-        if (result._tag === "Success" && verifyTree !== undefined) rejectedOutcome = "retired";
+        if (disposed._tag === "Failure") return;
+        const result = yield* pendingExit.pipe(
+          Effect.interruptible,
+          Effect.timeout("10 seconds"),
+          Effect.result,
+        );
+        if (result._tag === "Success") {
+          pendingExit = undefined;
+          rejectedOutcome = "retired";
+        }
       });
       const spawnClaudeCodeProcess = (spawnOptions: ClaudeSpawnOptions) => {
         // A deferred SDK callback cannot add a writer after cleanup took its snapshot.
-        if (closed || verified) throw queryRunnerError("Query already closed.", "query");
+        if (verifyTree !== undefined && (closed || verified))
+          throw queryRunnerError("Query already closed.", "query");
         const exited = Deferred.makeUnsafe<void, ClaudeAgentSdkQueryRunnerError>();
         processExits.push(exited);
         try {
@@ -2498,7 +2557,7 @@ export const makeClaudeQueryRunner = (
       ).pipe(
         // A synchronous throw provides no SDK handle to dispose. The captured spawn is
         // still ours. Initialization failures already ran the same cleanup with their handle.
-        Effect.onError(() => (closed ? Effect.void : rejectOpen())),
+        Effect.onError(() => (closed || verifyTree === undefined ? Effect.void : rejectOpen())),
         Effect.mapError(
           (error) =>
             new ClaudeAgentSdkQueryRunnerError({
@@ -2507,8 +2566,15 @@ export const makeClaudeQueryRunner = (
               nativeOutcome:
                 processExits.length > 0 && processExits.length === knownSpawnFailures
                   ? "not_spawned"
-                  : rejectedOutcome,
+                  : verifyTree === undefined && error.method !== "verifyAutoAccount"
+                    ? "unknown"
+                    : rejectedOutcome,
             }),
+        ),
+        Effect.tapError((failure) =>
+          Effect.sync(() => {
+            if (pendingExit !== undefined) pendingQueryExits.set(failure, pendingExit);
+          }),
         ),
       );
 
@@ -2958,13 +3024,12 @@ export const makeClaudeQueryRunner = (
         return yield* openQuery(input).pipe(
           Effect.catchIf(
             (error) =>
-              (error.nativeOutcome === "not_spawned" || error.nativeOutcome === "retired") &&
-              isClaudeMcpRegistrationTimeoutError(error.cause),
+              !pendingQueryExits.has(error) && isClaudeMcpRegistrationTimeoutError(error.cause),
             () =>
               reopen(input).pipe(
                 Effect.catchIf(
                   (error) =>
-                    (error.nativeOutcome === "not_spawned" || error.nativeOutcome === "retired") &&
+                    !pendingQueryExits.has(error) &&
                     userServers.length > 0 &&
                     isClaudeMcpRegistrationTimeoutError(error.cause) &&
                     error.cause.phase === "setMcpServers",
@@ -18325,6 +18390,37 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               });
               return queryControlUnknown;
             }),
+            Effect.tapError((failure) =>
+              Effect.gen(function* () {
+                if (
+                  failure !== queryControlUnknown ||
+                  !isClaudeAgentSdkQueryRunnerError(failure.cause)
+                )
+                  return;
+                const termination = pendingQueryExits.get(failure.cause);
+                if (!termination) return;
+                const retirement = makeClaudeQueryRetirement({
+                  deadline: yield* Clock.currentTimeMillis,
+                  close: Effect.void,
+                  termination,
+                  drain: Effect.void,
+                  retire: retireGeneration(runtimeGeneration).pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        queryRetirements.delete(retirement);
+                        if (queryControlUnknown !== failure) return;
+                        queryControlUnknown = undefined;
+                        queryBindingUnknown = false;
+                      }),
+                    ),
+                  ),
+                  failure: () => failure,
+                  fence: () => {},
+                });
+                queryRetirements.add(retirement);
+                yield* retirement.start;
+              }).pipe(Effect.uninterruptible),
+            ),
             Effect.onInterrupt(() =>
               Effect.sync(() => {
                 // Open may already have invoked the owned spawn callback. A
