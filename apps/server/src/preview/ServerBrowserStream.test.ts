@@ -95,7 +95,6 @@ const profiles = {
   createProfile: unusedProfileRpc,
   renameProfile: unusedProfileRpc,
   archiveProfile: unusedProfileRpc,
-  setDefaultProfile: unusedProfileRpc,
   openProfileSetupWindow: unusedProfileRpc,
 };
 const mutations = [

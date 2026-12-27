@@ -9,13 +9,9 @@
     "apps/web/src/jones/browserEngine/ServerProfilesSettings.tsx",
     "apps/web/src/jones/browserEngine/serverProfiles.ts"
   ],
-  "hookPaths": ["apps/web/src/browser/BrowserProfileReporter.ts"],
+  "hookPaths": ["apps/web/src/components/preview/openDiscoveredPort.ts"],
   "tombstones": [],
   "allowedImports": [
-    {
-      "from": "apps/web/src/components/preview/PreviewView.browser.test.tsx",
-      "to": "apps/web/src/jones/browserSession/sessionState.ts"
-    },
     {
       "from": "apps/server/src/binMain.ts",
       "to": "apps/server/src/jones/browserEngine/ChromeProcess.ts"
@@ -25,19 +21,11 @@
       "to": "apps/server/src/jones/browserEngine/ChromeProcess.ts"
     },
     {
-      "from": "apps/web/src/components/preview/PreviewView.browser.test.tsx",
-      "to": "apps/web/src/jones/browserEngine/serverProfiles.ts"
-    },
-    {
       "from": "apps/server/src/preview/Manager.ts",
       "to": "packages/contracts/src/jones/browserProfiles.ts"
     },
     {
       "from": "apps/server/src/preview/ServerBrowser.test.ts",
-      "to": "apps/server/src/jones/browserEngine/EngineContexts.ts"
-    },
-    {
-      "from": "apps/server/src/preview/ServerBrowser.test.ts",
       "to": "apps/server/src/jones/browserEngine/ManagedChrome.ts"
     },
     {
@@ -66,19 +54,11 @@
     },
     {
       "from": "apps/server/src/preview/ServerBrowserContexts.test.ts",
-      "to": "apps/server/src/jones/browserProfiles/profileDirectories.ts"
-    },
-    {
-      "from": "apps/server/src/preview/ServerBrowserContexts.ts",
       "to": "apps/server/src/jones/browserProfiles/profileDirectories.ts"
     },
     {
       "from": "apps/server/src/preview/ServerBrowserStream.ts",
       "to": "packages/contracts/src/jones/browserProfiles.ts"
-    },
-    {
-      "from": "apps/web/src/browser/openFileInPreview.ts",
-      "to": "apps/web/src/jones/browserEngine/serverProfiles.ts"
     },
     {
       "from": "apps/web/src/components/RightPanelTabs.tsx",
@@ -93,10 +73,6 @@
       "to": "apps/web/src/jones/browserEngine/serverProfiles.ts"
     },
     {
-      "from": "apps/web/src/components/preview/openTerminalLinkInPreview.ts",
-      "to": "apps/web/src/jones/browserEngine/serverProfiles.ts"
-    },
-    {
       "from": "apps/web/src/components/settings/IntegrationsSettings.tsx",
       "to": "apps/web/src/jones/browserEngine/ServerProfilesSettings.tsx"
     },
@@ -106,6 +82,18 @@
     },
     {
       "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/browserProfiles.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/useRightPanelActions.ts",
+      "to": "packages/contracts/src/jones/browserProfiles.ts"
+    },
+    {
+      "from": "apps/web/src/components/preview/openPreviewSession.ts",
+      "to": "packages/contracts/src/jones/browserProfiles.ts"
+    },
+    {
+      "from": "apps/web/src/components/preview/openPreviewSession.test.ts",
       "to": "packages/contracts/src/jones/browserProfiles.ts"
     }
   ]

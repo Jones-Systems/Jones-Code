@@ -114,9 +114,11 @@ export function createPreviewEnvironmentAtoms<R, E>(
       label: "environment-data:preview:renameProfile",
       tag: WS_METHODS.previewRenameProfile,
     }),
-    setDefaultProfile: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:preview:setDefaultProfile",
-      tag: WS_METHODS.previewSetDefaultProfile,
+    openManagedProfile: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:preview:openManagedProfile",
+      tag: WS_METHODS.previewOpenManagedProfile,
+      scheduler: lifecycleScheduler,
+      concurrency: lifecycleConcurrency,
     }),
     archiveProfile: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:preview:archiveProfile",

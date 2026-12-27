@@ -838,55 +838,6 @@ describe("BrowserSessionBar", () => {
     expect(open).toHaveBeenCalledWith("home");
   });
 
-  it("keeps duplicate numbers outside truncated managed profile names", async () => {
-    const { profileLabels } = await import("~/jones/browserEngine/serverProfiles");
-    const name = "A managed profile with an exceptionally long name";
-    const profiles = profileLabels(
-      ["one", "two"].map((id) => ({ id, name, storeClass: "managed-chrome" as const })),
-    );
-    const { browserIdentity } = await import("~/jones/browserSession/sessionState");
-    const identity = browserIdentity(
-      {
-        profileId: "two",
-        runtime: "server",
-        threadId: "thread",
-        tabId: "tab",
-        navStatus: { _tag: "Idle" },
-        canGoBack: false,
-        canGoForward: false,
-        updatedAt: "2026-07-13T00:00:00.000Z",
-      },
-      profiles,
-    );
-    await using screen = await render(
-      <div style={{ width: 390 }}>
-        <BrowserSessionBar {...defaults} {...identity} profiles={profiles} />
-      </div>,
-    );
-    const active = screen.getByText("(2)", { exact: true }).element();
-    expect(active.closest(".truncate")).toBeNull();
-    expect(active.getBoundingClientRect().right).toBeLessThanOrEqual(
-      active.closest("button")!.getBoundingClientRect().right,
-    );
-    await userEvent.click(screen.getByRole("button", { name: /Mac mini/ }));
-    await userEvent.hover(
-      page.getByRole("menuitem", { name: "Open this page in another profile" }),
-    );
-    await expect.element(page.getByText("New tab on Mac mini")).toBeVisible();
-    for (const suffix of ["(1)", "(2)"]) {
-      const number = page.getByRole("menuitem").getByText(suffix, { exact: true }).query();
-      expect(number).not.toBeNull();
-      expect(number!.closest(".truncate")).toBeNull();
-      const row = number!.parentElement!;
-      expect(row.nextElementSibling!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-        row.getBoundingClientRect().bottom - 1,
-      );
-      expect(number!.getBoundingClientRect().right).toBeLessThanOrEqual(
-        number!.parentElement!.getBoundingClientRect().right,
-      );
-    }
-  });
-
   it("labels managed profiles and prevents opening a profile in setup", async () => {
     const open = vi.fn();
     const refresh = vi.fn();
@@ -894,6 +845,7 @@ describe("BrowserSessionBar", () => {
       <BrowserSessionBar
         {...defaults}
         profiles={[
+          { id: "work", name: "Work" },
           {
             id: "managed-1",
             name: "Work",

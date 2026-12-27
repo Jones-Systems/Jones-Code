@@ -1,10 +1,12 @@
+import * as commands from "@t3tools/client-runtime/state/runtime";
+import { PreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentServerConfigsAtom } from "~/state/server";
+import { previewEnvironment } from "~/state/preview";
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import {
-  PreviewControlRequiredError,
-  type PreviewSessionSnapshot,
-} from "@t3tools/contracts/preview";
+import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -30,13 +32,9 @@ import {
   selectActiveRightPanelSurface,
   useRightPanelStore,
 } from "~/rightPanelStore";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
 import * as entities from "~/state/entities";
-import { previewEnvironment } from "~/state/preview";
-import { environmentServerConfigsAtom } from "~/state/server";
 
 import { addBrowserSurface } from "./addBrowserSurface";
-import { openDiscoveredPort } from "./openDiscoveredPort";
 import { openPreviewSession } from "./openPreviewSession";
 import { openTerminalLinkInPreview } from "./openTerminalLinkInPreview";
 
@@ -81,22 +79,41 @@ describe("openPreviewSession", () => {
     vi.spyOn(appAtomRegistry, "get").mockImplementation(((atom: Parameters<typeof get>[0]) =>
       atom === environmentServerConfigsAtom ? configs : get(atom)) as typeof get);
     const refresh = vi.spyOn(appAtomRegistry, "refresh").mockImplementation(() => {});
-    const busy = new PreviewControlRequiredError({
-      tabId: "",
-      profileMessage: "Quit Chrome before opening this profile.",
-    });
+    const busy = new PreviewProfileError({ message: "Quit Chrome before opening this profile." });
+    const send = vi
+      .spyOn(commands, "runAtomCommand")
+      .mockResolvedValue(AsyncResult.failure(Cause.fail(busy)));
+    const profileId = "managed-00000000-0000-4000-a000-000000000001";
+    const openPreview = vi.fn();
     const result = await openPreviewSession({
       threadRef,
-      runtime: "server",
-      profileId: "managed-work",
-      openPreview: async () => AsyncResult.failure(Cause.fail(busy)),
+      runtime: "desktop",
+      profileId,
+      openPreview,
     });
+    expect(openPreview).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      appAtomRegistry,
+      previewEnvironment.openManagedProfile,
+      { environmentId, input: expect.objectContaining({ profileId, runtime: "server" }) },
+      { reportFailure: false },
+    );
     expect(result._tag).toBe("Failure");
     if (result._tag === "Failure") expect(Cause.squash(result.cause)).toBe(busy);
     expect(refresh).toHaveBeenCalledWith(
       previewEnvironment.listProfiles({ environmentId, input: {} }),
     );
     expect(readThreadPreviewState(threadRef).sessions).toEqual({});
+  });
+
+  it("never sends a saved Managed Chrome choice to a previous server's desktop or legacy open", async () => {
+    const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
+    const profileId = "managed-00000000-0000-4000-a000-000000000001";
+    const result = await openPreviewSession({ threadRef, profileId, openPreview });
+    expect(result._tag).toBe("Failure");
+    expect(openPreview).not.toHaveBeenCalled();
+    await openPreviewSession({ threadRef, profileId: "work", openPreview });
+    expect(openPreview).toHaveBeenCalledOnce();
   });
 
   it("duplicates a browser beside its source using its URL, profile, viewport and runtime", async () => {
@@ -263,83 +280,6 @@ describe("remote browser routing", () => {
     vi.spyOn(entities, "readEnvironmentSupportsServerBrowser").mockReturnValue(true);
     vi.spyOn(previewState, "isPreviewSupportedInRuntime").mockReturnValue(true);
   });
-
-  it.each(["native", "stream", "legacy"] as const)(
-    "resolves the %s default for new tabs and link opens",
-    async (route) => {
-      const configs = new Map([
-        [
-          environmentId,
-          { environment: { capabilities: { previewManagedProfiles: route !== "legacy" } } },
-        ],
-      ]);
-      const get = appAtomRegistry.get.bind(appAtomRegistry);
-      vi.spyOn(appAtomRegistry, "get").mockImplementation(((atom: Parameters<typeof get>[0]) =>
-        atom === environmentServerConfigsAtom ? configs : get(atom)) as typeof get);
-      vi.spyOn(previewRuntime, "rendersServerTabNatively").mockReturnValue(route === "native");
-      __setClientSettingsForTests({
-        ...DEFAULT_CLIENT_SETTINGS,
-        browserLinkTarget: "app",
-        browserDefaultProfileId: "desktop-work",
-        browserProfiles: [{ id: "desktop-work", name: "Work", kind: "persistent" }],
-      });
-      const openPreview = vi.fn(async (_: { input: { profileId?: string | undefined } }) =>
-        AsyncResult.success(snapshot),
-      );
-      const link = { threadRef, openPreview, url: "https://example.org/" };
-      await openPreviewSession(link);
-      await openUrlInPreview(link);
-      await openTerminalLinkInPreview({
-        ...link,
-        forceBrowser: false,
-        fallbackToBrowser: () => {
-          throw new Error("unexpected fallback");
-        },
-      });
-      await openFileInPreview({
-        threadRef,
-        openPreview,
-        filePath: "/repo/index.html",
-        workspaceRoot: "/repo",
-        httpBaseUrl: "http://localhost:3000",
-        createAssetUrl: async () =>
-          AsyncResult.success({ relativeUrl: "/assets/index.html", expiresAt: 0 }),
-      });
-      await openDiscoveredPort({
-        threadRef,
-        openPreview,
-        port: {
-          host: "localhost",
-          port: 3000,
-          url: "http://localhost:3000",
-          pid: null,
-          processName: null,
-          terminal: null,
-        },
-      });
-      await openPreviewSession({
-        ...link,
-        runtime: "server",
-        profileFromOtherHost: "desktop-copy",
-      });
-      expect(openPreview.mock.calls.map(([call]) => call.input.profileId)).toEqual([
-        ...Array(5).fill(route === "stream" ? undefined : "desktop-work"),
-        route === "legacy" ? "desktop-copy" : route === "stream" ? undefined : "desktop-work",
-      ]);
-      await openPreviewSession({
-        ...link,
-        runtime: "desktop",
-        profileFromOtherHost: "server-copy",
-      });
-      expect(openPreview.mock.calls.at(-1)?.[0].input.profileId).toBe(
-        route === "legacy" ? "server-copy" : "desktop-work",
-      );
-      await openPreviewSession({ ...link, runtime: "server", profileFromOtherHost: "incognito" });
-      expect(openPreview.mock.calls.at(-1)?.[0].input.profileId).toBe("incognito");
-      await openPreviewSession({ ...link, profileId: "incognito" });
-      expect(openPreview.mock.calls.at(-1)?.[0].input.profileId).toBe("incognito");
-    },
-  );
 
   it("routes localhost links over the desktop tunnel only for the default profile", async () => {
     const openPreview = vi.fn(async () => AsyncResult.success(snapshot));

@@ -140,12 +140,7 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
       remember: (view) => {
         const id = randomUUID();
         // Reopen reads this same in-memory list immediately, before persistence filters it.
-        if (
-          view.kind === "browser" &&
-          (view.snapshot.privateSignIn ||
-            (view.snapshot.automationOwner !== undefined &&
-              view.snapshot.profileId === INCOGNITO_BROWSER_PROFILE_ID))
-        ) {
+        if (view.kind === "browser" && view.snapshot.privateSignIn) {
           set((state) => ({ entries: state.entries.filter((entry) => !sameTarget(entry, view)) }));
           return id;
         }

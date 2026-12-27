@@ -9,7 +9,6 @@ export interface ProfileMenuProps {
   readonly profiles: ReadonlyArray<{
     readonly id: string;
     readonly name: string;
-    readonly nameSuffix?: string;
     readonly storeClass?: ServerBrowserStoreClass;
     readonly provisioningState?: string;
   }>;
@@ -29,25 +28,14 @@ export function BrowserProfileMenuItems({ host, profiles, onOpenProfile }: Profi
           disabled={profile.provisioningState === "setup-open"}
           onClick={() => onOpenProfile(profile.id)}
         >
-          <span className="flex min-w-0 flex-col items-start gap-1">
-            <span className="flex max-w-full items-center gap-1">
-              <span className="min-w-0 truncate" dir={textDirection(profile.name)}>
-                {profile.nameSuffix
-                  ? profile.name.slice(0, -profile.nameSuffix.length).trimEnd()
-                  : profile.name}
-              </span>
-              {profile.nameSuffix ? (
-                <span className="shrink-0" dir="ltr">
-                  {profile.nameSuffix}
-                </span>
-              ) : null}
-            </span>
-            {profile.storeClass === "managed-chrome" ? (
-              <Badge variant="secondary">
-                {profile.provisioningState === "setup-open" ? gt`Setup open` : gt`Managed Chrome`}
-              </Badge>
-            ) : null}
+          <span className="min-w-0 truncate" dir={textDirection(profile.name)}>
+            {profile.name}
           </span>
+          {profile.storeClass === "managed-chrome" ? (
+            <Badge variant="secondary" className="shrink-0">
+              {profile.provisioningState === "setup-open" ? gt`Setup open` : gt`Managed Chrome`}
+            </Badge>
+          ) : null}
         </MenuItem>
       ))}
     </MenuGroup>

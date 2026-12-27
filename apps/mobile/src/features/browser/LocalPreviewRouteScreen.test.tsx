@@ -104,7 +104,8 @@ it("updates the open tab menu when a session event renames the same profile", ()
           tab={{
             threadId: "thread",
             tabId: "tab",
-            profileId: "work",
+            profileId: "managed-00000000-0000-4000-a000-000000000001",
+            storeClass: "managed-chrome",
             profileName,
             runtime: "server",
             navStatus: { _tag: "Idle" },

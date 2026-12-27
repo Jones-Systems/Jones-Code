@@ -307,7 +307,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.previewListProfiles]: "preview",
   [WS_METHODS.previewCreateProfile]: "preview",
   [WS_METHODS.previewRenameProfile]: "preview",
-  [WS_METHODS.previewSetDefaultProfile]: "preview",
+  [WS_METHODS.previewOpenManagedProfile]: "preview",
   [WS_METHODS.previewArchiveProfile]: "preview",
   [WS_METHODS.previewOpenProfileSetupWindow]: "preview",
   [WS_METHODS.previewReportProfiles]: "preview",

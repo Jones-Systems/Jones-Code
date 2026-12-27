@@ -1,5 +1,5 @@
-import { PreviewTabEngineInfo, PreviewTabStoreClass } from "./jones/browserHandoff.ts";
 import { PreviewProfileError } from "./jones/browserProfiles.ts";
+import { PreviewTabEngineInfo, PreviewTabStoreClass } from "./jones/browserHandoff.ts";
 import * as Schema from "effect/Schema";
 import { NonNegativeInt, PositiveInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { BROWSER_PROFILE_MAX_COUNT, BrowserProfile, BrowserProfileId } from "./browserProfile.ts";
@@ -426,10 +426,10 @@ export class PreviewInvalidUrlError extends Schema.TaggedError<PreviewInvalidUrl
 
 export class PreviewControlRequiredError extends Schema.TaggedError<PreviewControlRequiredError>()(
   "PreviewControlRequiredError",
-  { tabId: Schema.String, profileMessage: Schema.optionalKey(Schema.String) },
+  { tabId: Schema.String },
 ) {
   override get message() {
-    return this.profileMessage ?? "Take control of the server browser and use its viewer controls.";
+    return "Take control of the server browser and use its viewer controls.";
   }
 }
 

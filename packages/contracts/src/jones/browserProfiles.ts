@@ -1,10 +1,11 @@
 import * as Schema from "effect/Schema";
 
-export const ServerBrowserStoreClass = Schema.Literals([
-  "built-in",
-  "isolated-chrome",
-  "managed-chrome",
-]);
+export const ManagedProfileId = Schema.String.check(
+  Schema.isPattern(/^managed-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/),
+);
+const validId = Schema.is(ManagedProfileId);
+export const isManagedProfileId = (value: unknown): value is `managed-${string}` => validId(value);
+export const ServerBrowserStoreClass = Schema.Literal("managed-chrome");
 export type ServerBrowserStoreClass = typeof ServerBrowserStoreClass.Type;
 export const ServerBrowserProfileProvisioningState = Schema.Literals([
   "uninitialized",
@@ -14,12 +15,7 @@ export const ServerBrowserProfileProvisioningState = Schema.Literals([
 export type ServerBrowserProfileProvisioningState =
   typeof ServerBrowserProfileProvisioningState.Type;
 
-const id = Schema.Trimmed.check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(64),
-  Schema.isPattern(/^[^\p{Cc}]+$/u),
-);
-/** Compare active names across storage types, including names imported by older clients. */
+const id = ManagedProfileId;
 export const browserProfileNameKey = (name: string) => name.trim().normalize("NFKC").toLowerCase();
 
 const name = Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(48));
@@ -42,7 +38,6 @@ export type ServerBrowserProfileSummary = typeof ServerBrowserProfileSummary.Typ
 
 export const PreviewListProfilesInput = Schema.Struct({});
 export const PreviewListProfilesResult = Schema.Struct({
-  defaultProfileId: Schema.optional(id),
   managedChromeAvailable: Schema.Boolean,
   profiles: Schema.Array(ServerBrowserProfileSummary),
 });
@@ -54,7 +49,6 @@ export const PreviewCreateProfileInput = Schema.Struct({
 export const PreviewRenameProfileInput = Schema.Struct({ profileId: id, name });
 export const PreviewProfileInput = Schema.Struct({ profileId: id });
 export const PreviewProfileResult = Schema.Struct({ profile: ServerBrowserProfileSummary });
-export const PreviewSetDefaultProfileResult = Schema.Struct({ defaultProfileId: id });
 export const PreviewOpenProfileSetupWindowResult = Schema.Struct({
   profileId: id,
   status: Schema.Literals(["opened", "already-open"]),
@@ -65,3 +59,4 @@ export class PreviewProfileError extends Schema.TaggedError<PreviewProfileError>
     message: Schema.String,
   },
 ) {}
+export const isPreviewProfileError = Schema.is(PreviewProfileError);

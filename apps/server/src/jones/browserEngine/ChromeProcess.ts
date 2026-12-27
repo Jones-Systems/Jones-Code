@@ -10,7 +10,23 @@ import * as NodeURL from "node:url";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
-export function watchdogScript(executable: string, serverPid: number, profilesDir = "") {
+/**
+ * Unlike the headless shell, Chrome with isolated tabs outlives a server that is killed. The
+ * watcher asks it to quit then. It holds none of Chrome's pipes, which would stall a normal close.
+ */
+export const installedWatchdog = (executable: string, serverPid: number) => `#!/bin/sh
+chrome=$$
+(
+  while kill -0 ${serverPid} 2>/dev/null; do
+    kill -0 "$chrome" 2>/dev/null || exit 0
+    sleep 2
+  done
+  kill -TERM "$chrome" 2>/dev/null
+) </dev/null >/dev/null 2>&1 3>&- 4>&- &
+exec ${quote(executable)} "$@"
+`;
+
+export function managedWatchdog(executable: string, serverPid: number, profilesDir = "") {
   const command = [process.execPath];
   if (!NodeSea.isSea()) {
     // Bundled Node and Electron relaunch the current CLI. Source tests run under Vitest.
@@ -136,7 +152,11 @@ export function runChromeWatchdog(argv: string[]) {
   // The archive smoke runs the exact launcher emitted inside the SEA, with a
   // stand-in for Chrome. Printing the script itself does not start a process.
   if (parent === "--print-launcher" && executable && root !== undefined) {
-    process.stdout.write(watchdogScript(executable, process.ppid, root));
+    process.stdout.write(
+      root
+        ? managedWatchdog(executable, process.ppid, root)
+        : installedWatchdog(executable, process.ppid),
+    );
     return;
   }
   if (!executable || process.ppid !== Number(parent)) {

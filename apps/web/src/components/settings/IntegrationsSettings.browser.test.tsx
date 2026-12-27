@@ -1,7 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import { BROWSER_PROFILE_MAX_COUNT } from "@t3tools/contracts/browserProfile";
 import { ServerConfig } from "@t3tools/contracts/server";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
@@ -9,7 +8,6 @@ import * as Schema from "effect/Schema";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import "~/index.css";
 import { render } from "../../../test/render";
 import {
   ensureClientSettingsHydrated,
@@ -28,7 +26,7 @@ const config = Schema.decodeSync(ServerConfig)({
     platform: { os: "linux", arch: "x64" },
     serverVersion: "1.0.0",
     orchestrationProtocolVersion: 2,
-    capabilities: { previewManagedProfiles: true, serverBrowser: true },
+    capabilities: {},
   },
   auth: {
     policy: "loopback-browser",
@@ -112,34 +110,6 @@ vi.mock(import("../../state/entities"), async (original) => ({
   useServerConfigs: () => new Map([[environmentId, config]]),
 }));
 
-const clearServer = vi.hoisted(() => vi.fn(async () => ({ _tag: "Success" })));
-vi.mock("~/state/use-atom-command", async (original) => ({
-  ...(await original<typeof import("../../state/use-atom-command")>()),
-  useAtomCommand: () => clearServer,
-}));
-
-vi.mock("~/components/preview/previewBridge", async (original) => ({
-  ...(await original<typeof import("../preview/previewBridge")>()),
-  previewBridge: {
-    clearCookies: vi.fn(async () => {}),
-    clearCache: vi.fn(async () => {}),
-    listBrowserImportSources: async () => [],
-  },
-}));
-vi.mock("~/state/query", async (original) => ({
-  ...(await original<typeof import("../../state/query")>()),
-  useEnvironmentQuery: () => ({
-    data: {
-      managedChromeAvailable: true,
-      defaultProfileId: "default",
-      profiles: [{ id: "default", name: "Default", storeClass: "built-in" }],
-    },
-    isPending: false,
-    refresh: () => {},
-  }),
-}));
-
-import { previewBridge } from "../preview/previewBridge";
 import { BrowserSettingsPanel } from "./IntegrationsSettings";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
 
@@ -150,94 +120,6 @@ const [group] = buildSidebarProjectSnapshots({
   resolveEnvironmentLabel: () => "Desk",
 });
 const isInert = (element: Element) => element.closest("[inert]") !== null;
-
-it.each([true, false])(
-  "clears only shared server copies with managed profiles %s",
-  async (managed) => {
-    clearServer.mockClear();
-    const prior = config.environment.capabilities.previewManagedProfiles;
-    Object.assign(config.environment.capabilities, { previewManagedProfiles: managed });
-    try {
-      await ensureClientSettingsHydrated();
-      await persistClientSettingsPatch(
-        { browserProfiles: [{ id: "work", name: "Work", kind: "persistent" }] },
-        async () => {},
-      );
-      await using screen = await render(
-        <SettingsScopeProvider search={{}} onChange={() => {}}>
-          <BrowserSettingsPanel />
-        </SettingsScopeProvider>,
-        { router: "/settings/browser" },
-      );
-      const notice = managed
-        ? /Separate server copies are kept/
-        : /Servers that share the profile delete its data/;
-      await screen.getByRole("button", { name: "Work options" }).click();
-      await page.getByRole("menuitem", { name: "Clear cookies and cache" }).click();
-      await expect.element(page.getByText(notice)).toBeVisible();
-      await page.getByRole("button", { name: "Clear data" }).click();
-      expect(previewBridge?.clearCookies).toHaveBeenCalledWith(environmentId, "work");
-      expect(previewBridge?.clearCache).toHaveBeenCalledWith(environmentId, "work");
-      expect(clearServer).toHaveBeenCalledTimes(managed ? 0 : 1);
-      await screen.getByRole("button", { name: "Work options" }).click();
-      await page.getByRole("menuitem", { name: "Remove profile and data" }).click();
-      await expect.element(page.getByText(notice)).toBeVisible();
-      await page.getByRole("button", { name: "Remove profile", exact: true }).click();
-      await expect.poll(() => getClientSettings().browserProfiles.length).toBe(0);
-      expect(clearServer).toHaveBeenCalledTimes(managed ? 0 : 2);
-    } finally {
-      Object.assign(config.environment.capabilities, { previewManagedProfiles: prior });
-    }
-  },
-);
-
-it("allows desktop profile edits and removal at capacity alongside a managed server catalog", async () => {
-  await ensureClientSettingsHydrated();
-  const browserProfiles = Array.from({ length: BROWSER_PROFILE_MAX_COUNT }, (_, i) => ({
-    id: "local-" + i,
-    name: i === 0 ? "Work" : "Profile " + (i + 1),
-    kind: "persistent" as const,
-  }));
-  await persistClientSettingsPatch(
-    { browserProfiles, browserDefaultProfileId: "default" },
-    async () => {},
-  );
-  await using screen = await render(
-    <SettingsScopeProvider search={{}} onChange={() => {}}>
-      <BrowserSettingsPanel />
-    </SettingsScopeProvider>,
-    { router: "/settings/browser" },
-  );
-  await expect.element(screen.getByText("Browser profiles on Desk")).toBeVisible();
-  const add = screen.getByRole("button", { name: "Add profile" });
-  await add.click();
-  await expect
-    .element(page.getByRole("menuitem", { name: "Blank profile" }))
-    .toHaveAttribute("aria-disabled", "true");
-  await userEvent.keyboard("{Escape}");
-  const rename = screen.getByRole("textbox", { name: "Rename Work" });
-  await expect.element(rename).toBeEnabled();
-  await rename.fill("Office");
-  await userEvent.keyboard("{Enter}");
-  const options = screen.getByRole("button", { name: "Office options" });
-  await options.click();
-  await page.getByRole("menuitem", { name: "Set as default" }).click();
-  await expect.poll(() => getClientSettings().browserDefaultProfileId).toBe("local-0");
-  await options.click();
-  await page.getByRole("menuitem", { name: "Remove profile and data" }).click();
-  await page.getByRole("button", { name: "Remove profile", exact: true }).click();
-  await expect
-    .poll(() => getClientSettings().browserProfiles.length)
-    .toBe(BROWSER_PROFILE_MAX_COUNT - 1);
-  expect(getClientSettings().browserDefaultProfileId).toBe("default");
-  expect(previewBridge?.clearCookies).toHaveBeenCalledWith(environmentId, "local-0");
-  expect(previewBridge?.clearCache).toHaveBeenCalledWith(environmentId, "local-0");
-  await add.click();
-  await expect
-    .element(page.getByRole("menuitem", { name: "Blank profile" }))
-    .not.toHaveAttribute("aria-disabled", "true");
-  await userEvent.keyboard("{Escape}");
-});
 
 it.each([
   { scope: "a project", search: { project: group!.projectKey } },

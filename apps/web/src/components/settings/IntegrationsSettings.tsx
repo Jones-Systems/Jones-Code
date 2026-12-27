@@ -150,8 +150,6 @@ export async function clearBrowserProfileData(
   profileId: string,
   server?: ServerProfileData,
 ): Promise<void> {
-  if (profileId.startsWith("managed-"))
-    throw new Error((await getMessages())(msg("Managed Chrome profiles cannot be cleared.")));
   const desktopEnvironmentIds = bridge === null ? [] : environmentIds;
   const serverEnvironmentIds = server?.environmentIds ?? [];
   if (desktopEnvironmentIds.length === 0 && serverEnvironmentIds.length === 0) {
@@ -1188,13 +1186,7 @@ function BrowserAutoShowFloatingPreviewSetting({ disabled }: { readonly disabled
   );
 }
 
-function BrowserProfilesSetting({
-  disabled,
-  serverManaged,
-}: {
-  readonly disabled: boolean;
-  readonly serverManaged: boolean;
-}) {
+function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const userProfiles = useClientSettings((settings) => settings.browserProfiles);
@@ -1229,23 +1221,18 @@ function BrowserProfilesSetting({
   const runClearServerProfile = useAtomCommand(previewEnvironment.clearProfile, {
     reportFailure: false,
   });
-  // Only legacy servers share the desktop catalog. Both clear and remove use this list.
   const serverProfileData: ServerProfileData = {
     environmentIds: environments
-      .map(({ environmentId }) => environmentId)
-      .filter((id) => {
-        const capabilities = serverConfigs.get(id)?.environment.capabilities;
-        return capabilities?.serverBrowser && !capabilities.previewManagedProfiles;
-      }),
+      .map((environment) => environment.environmentId)
+      .filter(
+        (environmentId) =>
+          serverConfigs.get(environmentId)?.environment.capabilities.serverBrowser === true,
+      ),
     clear: async (environmentId, profileId) => {
       const result = await runClearServerProfile({ environmentId, input: { profileId } });
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     },
   };
-  const shared = serverProfileData.environmentIds.length > 0;
-  const serverDataNotice = serverManaged
-    ? gt`Separate server copies are kept. To clear one, open a tab in that profile on the server and choose Clear cookies and Clear cache from the tab menu.`
-    : null;
   const removalAvailable = browserProfileRemovalAvailable(
     previewBridge !== null,
     environmentsReady,
@@ -1402,11 +1389,7 @@ function BrowserProfilesSetting({
   return (
     <SettingsRow
       {...searchableSetting("browser-profiles")}
-      description={
-        serverManaged
-          ? gt`Manage desktop profiles on this computer. Server profiles have separate names and defaults.`
-          : gt`Profiles separate cookies and logins. Sign-ins are separate on each computer and in each browser. Incognito data is cleared when the app closes.`
-      }
+      description={gt`Profiles separate cookies and logins. Sign-ins are separate on each computer and in each browser. Incognito data is cleared when the app closes.`}
       control={
         <Menu onOpenChange={(open) => open && loadSources()}>
           <MenuTrigger
@@ -1553,7 +1536,7 @@ function BrowserProfilesSetting({
                   <MenuItem
                     disabled={!settingsHydrated || !removalAvailable}
                     onClick={() => {
-                      if (shared || serverManaged) {
+                      if (serverProfileData.environmentIds.length > 0) {
                         setProfilePendingClear(profile);
                       } else clearProfileData(profile.id, profile.name);
                     }}
@@ -1604,10 +1587,10 @@ function BrowserProfilesSetting({
               </T>
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {shared
-                ? gt`This removes the desktop profile and clears its cookies, other site data and cache. Servers that share the profile delete its data and close its tabs. Desktop tabs stay open.`
-                : gt`This removes the desktop profile and clears its cookies, other site data and cache. Desktop tabs stay open.`}{" "}
-              {serverDataNotice}
+              <T>
+                Its cookies and logins are deleted. Desktop tabs already open in this profile stay
+                open until you close them; server browser tabs close now.
+              </T>
             </AlertDialogDescription>
             {profileRemovalError ? (
               <p aria-live="polite" className="text-sm text-destructive">
@@ -1651,14 +1634,13 @@ function BrowserProfilesSetting({
           <AlertDialogHeader>
             <AlertDialogTitle>
               <T>
-                Clear data for “<Var>{profilePendingClear?.name}</Var>”?
+                Clear “<Var>{profilePendingClear?.name}</Var>”’s cookies and cache?
               </T>
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {shared
-                ? gt`This clears cookies, other site data and cache for this desktop profile. Servers that share the profile delete its data and close its tabs.`
-                : gt`This clears cookies, other site data and cache for this desktop profile and signs you out of its sites.`}{" "}
-              {serverDataNotice}
+              <T>
+                You are signed out of its sites. Server browser tabs open in this profile close now.
+              </T>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1735,13 +1717,7 @@ export function BrowserSettingsPanel() {
       )}
       <SettingsSection id="browser" title={gt`Browsing`}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
-          <BrowserProfilesSetting
-            disabled={desktopOnly}
-            serverManaged={connectedEnvironments.some(
-              (environment) =>
-                environment.serverConfig?.environment.capabilities.previewManagedProfiles,
-            )}
-          />
+          <BrowserProfilesSetting disabled={desktopOnly} />
           <BrowserLinkTargetSetting disabled={desktopOnly} />
           <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
         </SettingsUnavailableGroup>

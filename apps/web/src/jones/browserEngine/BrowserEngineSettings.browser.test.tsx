@@ -1,6 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- same settings harness as the other Jones switches */
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { profileLabels } from "./serverProfiles";
 import { ServerProfilesSettings } from "./ServerProfilesSettings";
 import { previewEnvironment } from "~/state/preview";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -8,7 +7,6 @@ import { expect, it, vi } from "vite-plus/test";
 import { render } from "../../../test/render";
 import "~/index.css";
 import { BrowserEngineSettings } from "./BrowserEngineSettings";
-import { browserIdentity } from "../browserSession/sessionState";
 
 const state = vi.hoisted(() => ({ enabled: false, update: vi.fn() }));
 vi.mock("~/components/settings/useScopedSettings", async (importOriginal) => ({
@@ -62,9 +60,7 @@ vi.mock("~/state/query", async (original) => ({
   useEnvironmentQuery: () => ({
     data: {
       managedChromeAvailable: server.available,
-      defaultProfileId: "default",
       profiles: [
-        { id: "default", name: "Default", storeClass: "built-in" },
         {
           id: "managed-1",
           name: "Work",
@@ -84,12 +80,6 @@ vi.mock("~/state/use-atom-command", async (original) => ({
   useAtomCommand: (method: unknown) => (args: unknown) => server.command(method, args),
 }));
 
-it("distinguishes existing duplicates without colliding with numbered names", () => {
-  const profiles = ["Work", "work", "Work (1)"].map((name, id) => ({ id, name }));
-  expect(profileLabels(profiles).map((p) => p.name)).toEqual(["Work (2)", "work (3)", "Work (1)"]);
-  expect(profiles[0]!.name).toBe("Work");
-});
-
 it("operates on the selected server and keeps managed profiles out of default and clear actions", async () => {
   const environmentId = EnvironmentId.make("mini");
   server.available = true;
@@ -100,7 +90,9 @@ it("operates on the selected server and keeps managed profiles out of default an
     </div>,
   );
   await expect.element(screen.getByText("1Password detected")).toBeVisible();
-  await expect.element(screen.getByText("Managed Chrome", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText("Managed Chrome on Mac mini", { exact: true }))
+    .toBeVisible();
   await expect.element(screen.getByText(/Quit Chrome \(⌘Q\) on Mac mini/)).toBeVisible();
   await expect.element(screen.getByText(/never the agent default/)).toBeVisible();
   await expect
@@ -137,12 +129,9 @@ it("operates on the selected server and keeps managed profiles out of default an
   await screen.getByRole("button", { name: "Create profile" }).click();
   expect(server.command).toHaveBeenCalledWith(previewEnvironment.createProfile, {
     environmentId,
-    input: { name: "Home", storeClass: "built-in" },
+    input: { name: "Home", storeClass: "managed-chrome" },
   });
   expect(server.refresh).toHaveBeenCalledTimes(4);
-  await expect.element(screen.getByText(/Use the built-in browser/)).toBeVisible();
-  await screen.getByRole("combobox", { name: "Profile storage" }).click();
-  await screen.getByRole("option", { name: "Managed Chrome" }).click();
   await expect.element(screen.getByText(/Installing 1Password is optional/)).toBeVisible();
 });
 
@@ -161,39 +150,9 @@ it.each([true, false])(
       .element(screen.getByText(available ? "Setup open" : /Managed Chrome requires/))
       .toBeVisible();
     await screen.getByRole("textbox", { name: "Profile name" }).fill("Still editable");
-    await expect.element(screen.getByRole("button", { name: "Create profile" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Create profile" }).element()).toHaveProperty(
+      "disabled",
+      !available,
+    );
   },
 );
-
-it("shows a live server rename in an open tab and hides the managed ID during loading", () => {
-  const snapshot = {
-    threadId: "thread",
-    tabId: "tab",
-    runtime: "server",
-    navStatus: { _tag: "Idle" },
-    canGoBack: false,
-    canGoForward: false,
-    profileId: "managed-1",
-    updatedAt: "2026-12-12",
-  } as const;
-  const live = { id: snapshot.profileId, name: "Renamed", storeClass: "managed-chrome" };
-  expect(browserIdentity(snapshot, []).profile).toBe("Managed Chrome");
-  expect(
-    browserIdentity({ ...snapshot, storeClass: "managed-chrome", profileName: "Newest" }, [live])
-      .profile,
-  ).toBe("Newest");
-  expect(browserIdentity({ ...snapshot, profileName: "Old" }, [live]).profile).toBe("Renamed");
-});
-
-it("refuses to clear a managed profile before touching any desktop or server data", async () => {
-  const { clearBrowserProfileData } = await import("~/components/settings/IntegrationsSettings");
-  const ids = [EnvironmentId.make("mini")];
-  const bridge = { clearCookies: vi.fn(), clearCache: vi.fn() };
-  const clear = vi.fn();
-  await expect(
-    clearBrowserProfileData(bridge, ids, "managed-test", { environmentIds: ids, clear }),
-  ).rejects.toThrow("cannot be cleared");
-  expect(clear).not.toHaveBeenCalled();
-  expect(bridge.clearCookies).not.toHaveBeenCalled();
-  expect(bridge.clearCache).not.toHaveBeenCalled();
-});

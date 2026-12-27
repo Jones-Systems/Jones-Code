@@ -20,10 +20,6 @@ Configure defaults in **Settings → Browser**:
 - **Viewport, zoom & appearance**: Set **Default browser viewport** (fill, freeform, or phone/tablet presets with portrait/landscape rotation), **Default browser zoom**, and **Default browser appearance** (system/light/dark).
 - **Links & search**: Configure **Open links in** and **Search engine**.
 
-New tabs on this computer use your desktop default. Streamed tabs and new agent tabs use the server’s default. An upgrade keeps the server’s previous choice. If no one has chosen a default or you archive it, new agent tabs use Incognito. Changing a desktop default leaves the server’s choice alone.
-
-Clearing or removing a desktop profile keeps separate server copies. To clear a server copy, open a tab in that profile on the server and select **Clear cookies** and **Clear cache** from the tab menu. Older servers that share the desktop profile still delete its data when you clear or remove it.
-
 ## Use installed Google Chrome (Mac)
 
 Some sites refuse the small browser that draws streamed tabs. On a Mac, those tabs can use the computer's own Google Chrome instead. It is off by default.
@@ -32,7 +28,7 @@ Some sites refuse the small browser that draws streamed tabs. On a Mac, those ta
 2. Open a new tab. Tabs that are already open keep the browser they started with.
 3. Select the computer name below the address bar to see the browser and profile.
 
-Chrome runs hidden, with its own profile folders. It never uses your own Chrome's profile, windows, or sign-ins. A browser profile here starts signed out in Chrome, and turning the setting off returns you to the earlier sign-ins. An older desktop can clear both stores for an unchanged imported profile when Jones Code can verify ownership of the Chrome folder. If the folder has no matching ownership marker, the server leaves both stores intact.
+Chrome runs hidden, with its own profile folders. It never uses your own Chrome's profile, windows, or sign-ins. A browser profile here starts signed out in Chrome, and turning the setting off returns you to the earlier sign-ins. Clearing a profile clears it in both.
 
 A Chrome profile quits after five minutes without tabs. Sites you stay signed in to keep working, but a sign-in that a site ends when the browser closes ends then too.
 
@@ -45,11 +41,11 @@ If Chrome is missing, or the computer is not a Mac, new tabs use the built-in br
 
 ## Managed Chrome profiles
 
-In **Settings → Browser**, choose the Mac that will run your tabs. Under **Browser profiles**, enter a unique name, choose **Managed Chrome**, and select **Create profile**. The server needs an active desktop session on that Mac and Google Chrome installed in Applications.
+In **Settings → Browser**, find **Managed Chrome** for the Mac that will run your tabs. Enter a unique name and select **Create profile**. The server needs an active desktop session on that Mac and Google Chrome installed in Applications.
 
 Close all tabs using the profile before opening setup or archiving it. Select **Open setup window** and use the visible Chrome window on the Mac to sign in. You can also install the official 1Password extension from the Chrome Web Store. This is optional. **Quit Chrome (⌘Q)** on that Mac to resume streaming. Closing the window alone leaves Chrome running. Restarting the server also leaves the profile reserved until setup quits. The detection indicator only tells you whether the extension is installed. Jones Code keeps this profile separate from personal Chrome and never copies its sign-ins.
 
-Choose the profile explicitly from the Browser menu. Managed Chrome always streams from that Mac, even in the desktop app. Up to two idle profiles stay open to preserve temporary sign-ins. They can expire on eviction or server shutdown. You can rename or archive the profile. Archiving hides it without deleting its folder. Jones Code cannot clear a Managed Chrome profile or make it the default. Agents can use one only when explicitly selected or already open in a thread tab. Private sign-in blocks agent access to that tab.
+Choose the profile explicitly from the Browser menu. Managed Chrome always streams from that Mac, even in the desktop app. Up to two idle profiles stay open to preserve temporary sign-ins. They can expire on eviction or server shutdown. You can rename or archive the profile. Archiving hides it without deleting its folder. Jones Code cannot clear a Managed Chrome profile or make it the default. Agents can use one only when explicitly selected or already open in a thread tab. Agents can request the exact managed name or ID. If a desktop profile shares the name, use the managed ID. Private sign-in blocks agent access to that tab.
 
 ## Agent browser access
 
@@ -66,6 +62,6 @@ Agents can open tabs, navigate, click, type, inspect accessibility snapshots, an
   - Agents never learn of a file that was downloading at any point while the tab was private, even if it finishes later. One that has not begun when you end private sign-in counts as a normal download, so wait for it to begin.
   - It covers T3 Code's browser tools. It is not a barrier against an agent that runs commands on the same computer.
   - If you see **Other viewers may see this page**, the older server blocks agents only. End the handoff and update the server before entering sensitive information.
-  - Private sign-in requires a streamed tab and a server that supports exclusive access. Use a Managed Chrome tab or open the Browser on the web. Native desktop tabs and tabs loaded over the preview tunnel cannot be private.
+  - Private sign-in requires a streamed tab and a server that supports exclusive access. Open the Browser on the web to use a streamed tab. Native desktop tabs and tabs loaded over the preview tunnel cannot be private.
 - **Downloads**: A file downloaded in a streamed tab goes when that tab closes or the server restarts. An agent can keep one, up to 50 MB, by saving it to its thread, where it stays until the thread is deleted. Agents save only from their own thread's tabs, and never while you have control. Nothing is saved automatically.
 - **Pop-ups**: A pop-up from a tab you can see opens where that tab is. A pop-up from a tab the agent keeps in the background stays there too.

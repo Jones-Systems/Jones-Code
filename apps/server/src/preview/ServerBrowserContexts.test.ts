@@ -17,7 +17,7 @@ import {
 } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { reserveChrome } from "../jones/browserEngine/ChromeProcess.ts";
+import { managedWatchdog, reserveChrome } from "../jones/browserEngine/ChromeProcess.ts";
 import { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
 import {
   prepareManagedDirectory,
@@ -794,102 +794,6 @@ done
     await engines.close();
   });
 
-  it("requires an ownership marker before clearing installed Chrome and never adopts an existing folder", async () => {
-    const root = NodePath.join(directory, "server-browser");
-    const profilesDir = NodePath.join(root, "profiles");
-    const installed = NodePath.join(root, "installed-chrome", "profiles");
-    const work = NodePath.join(installed, "work");
-    const builtIn = NodePath.join(profilesDir, "work");
-    await NodeFSP.mkdir(work, { recursive: true });
-    await NodeFSP.mkdir(builtIn, { recursive: true });
-    const config = {
-      profilesDir,
-      executable: async () => "/shell",
-      chrome: { platform: "linux" as const, version: "159" },
-    };
-    const engines = new EngineContexts(config, {
-      useInstalledChrome: async () => false,
-      find: async () => null,
-    });
-    const pool = new ServerBrowserContexts({
-      ...config,
-      profilesDir: installed,
-      browserType: options().browserType,
-    });
-    launches.persistent.mockImplementation(async () => makeContext() as unknown as BrowserContext);
-    await pool.contextFor("work");
-    await expect(engines.clearProfile("work")).rejects.toThrow("marker");
-    expect((await NodeFSP.stat(work)).isDirectory()).toBe(true);
-    expect((await NodeFSP.stat(builtIn)).isDirectory()).toBe(true);
-    if (!windows) {
-      const outside = NodePath.join(directory, "marker");
-      await NodeFSP.writeFile(
-        outside,
-        JSON.stringify({ version: 1, profileId: "work", createdAt: "now" }),
-      );
-      await NodeFSP.symlink(outside, NodePath.join(work, ".jones-managed-profile"));
-      await expect(engines.clearProfile("work")).rejects.toThrow("marker");
-      expect((await NodeFSP.stat(work)).isDirectory()).toBe(true);
-    }
-    await pool.contextFor("fresh");
-    await pool.clearProfile("fresh");
-    await expect(NodeFSP.stat(NodePath.join(installed, "fresh"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
-    await pool.close();
-    await engines.close();
-  });
-
-  it.skipIf(windows)(
-    "leaves both stores intact when the installed Chrome root redirects",
-    async () => {
-      const root = NodePath.join(directory, "server-browser");
-      const profilesDir = NodePath.join(root, "profiles");
-      const work = NodePath.join(profilesDir, "work");
-      await NodeFSP.mkdir(work, { recursive: true });
-      await NodeFSP.symlink(directory, NodePath.join(root, "installed-chrome"));
-      const engines = new EngineContexts(
-        {
-          profilesDir,
-          executable: async () => "/shell",
-          chrome: { platform: "linux", version: "159" },
-        },
-        { useInstalledChrome: async () => false, find: async () => null },
-      );
-      await expect(engines.clearProfile("work")).rejects.toThrow("Unsafe");
-      expect((await NodeFSP.stat(work)).isDirectory()).toBe(true);
-      await engines.close();
-    },
-  );
-
-  it.skipIf(windows)(
-    "refuses redirected legacy clear paths and mismatched ownership markers",
-    async () => {
-      const profilesDir = NodePath.join(directory, "server-browser", "profiles");
-      const pool = new ServerBrowserContexts({
-        profilesDir,
-        executable: async () => "/shell",
-        chrome: { platform: "linux", version: "159" },
-      });
-      const target = NodePath.join(profilesDir, "work");
-      await NodeFSP.mkdir(profilesDir, { recursive: true });
-      await NodeFSP.symlink(directory, target);
-      await expect(pool.clearProfile("work")).rejects.toThrow("Unsafe");
-      await NodeFSP.unlink(target);
-      await NodeFSP.mkdir(target);
-      const marker = NodePath.join(target, ".jones-managed-profile");
-      await NodeFSP.writeFile(
-        marker,
-        JSON.stringify({ version: 1, profileId: "other", createdAt: "now" }),
-      );
-      await expect(pool.clearProfile("work")).rejects.toThrow("marker");
-      await NodeFSP.unlink(marker);
-      await pool.clearProfile("work");
-      await expect(NodeFSP.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
-      await pool.close();
-    },
-  );
-
   it("keeps the automation masking and drops only what the headless shell needs", () => {
     const launch = installedChromeLaunch(
       {
@@ -948,6 +852,25 @@ done
     expect(await findInstalledChrome("linux", [app])).toBeNull();
   });
 
+  it.skipIf(windows)("ends Chrome when the server dies without closing it", async () => {
+    const server = NodeChildProcess.spawn("sleep", ["60"], { stdio: "ignore" });
+    const script = NodePath.join(directory, "launch");
+    // A stand-in whose path needs quoting, as "Google Chrome" does.
+    const executable = NodePath.join(directory, "it's chrome");
+    await NodeFSP.writeFile(executable, '#!/bin/sh\necho "$1"\nexec sleep 60\n', { mode: 0o755 });
+    await NodeFSP.writeFile(script, watchdogScript(executable, server.pid!), { mode: 0o755 });
+    const chrome = NodeChildProcess.spawn(script, ["--flag with space"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const [output] = await once(chrome.stdout, "data");
+    expect(String(output)).toBe("--flag with space\n");
+    expect(chrome.exitCode).toBeNull();
+    // Resolves only if the watcher does not hold Chrome's output open.
+    const closed = once(chrome, "close");
+    server.kill("SIGKILL");
+    expect(await closed).toEqual([null, "SIGTERM"]);
+  });
+
   it.skipIf(windows)("a delayed release cannot remove a replacement Chrome reservation", () => {
     const staleRelease = reserveChrome(directory, 2147483647);
     const release = reserveChrome(directory, process.pid);
@@ -959,7 +882,7 @@ done
 
   it.skipIf(windows)("refuses a live PID that is not the launcher's parent", async () => {
     const script = NodePath.join(directory, "launch");
-    await NodeFSP.writeFile(script, watchdogScript("/bin/echo", process.ppid), { mode: 0o700 });
+    await NodeFSP.writeFile(script, managedWatchdog("/bin/echo", process.ppid), { mode: 0o700 });
     const result = NodeChildProcess.spawnSync(script, ["unowned"], {
       encoding: "utf8",
       timeout: 3000,
@@ -974,7 +897,7 @@ done
     await NodeFSP.writeFile(executable, '#!/bin/sh\nread request <&3 && echo "$request" >&4\n', {
       mode: 0o700,
     });
-    await NodeFSP.writeFile(script, watchdogScript(executable, process.pid), { mode: 0o700 });
+    await NodeFSP.writeFile(script, managedWatchdog(executable, process.pid), { mode: 0o700 });
     const chrome = NodeChildProcess.spawn(script, ["--remote-debugging-pipe"], {
       stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
       timeout: 3000,
@@ -1010,7 +933,7 @@ setTimeout(() => { console.log("expired"); process.exit(1) }, 10000);
           stdio: ["pipe", "pipe", "ignore"],
         },
       );
-      await NodeFSP.writeFile(script, watchdogScript(executable, server.pid!), { mode: 0o755 });
+      await NodeFSP.writeFile(script, managedWatchdog(executable, server.pid!), { mode: 0o755 });
       server.stdin.end("start\n");
       const [output] = await once(server.stdout, "data");
       expect(String(output)).toBe("--flag with space\n");

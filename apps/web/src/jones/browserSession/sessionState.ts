@@ -163,42 +163,16 @@ export function browserIdentity(
     readonly profileName?: unknown;
     readonly engine?: unknown;
   },
-  profiles: ReadonlyArray<{
-    readonly id: string;
-    readonly name: string;
-    readonly nameSuffix?: string;
-  }>,
+  profiles: ReadonlyArray<{ readonly id: string; readonly name: string }>,
   m: M = mSource,
 ) {
   const { profileId, profileName } = snapshot;
   const transient = snapshot.automationOwner !== undefined && profileId === undefined;
   const local = profiles.find((item) => item.id === (profileId ?? DEFAULT_BROWSER_PROFILE_ID));
-  // Revisioned session events can be newer than the chooser cache. Keep its
-  // disambiguating suffix only while it still describes this profile name.
-  const hostName = snapshot.storeClass && snapshot.storeClass !== "desktop";
-  const named =
-    typeof profileName === "string" &&
-    (hostName || profileName !== profileId) &&
-    profileName.trim();
-  const live =
-    local &&
-    "storeClass" in local &&
-    (!hostName ||
-      !named ||
-      local.name === (local.nameSuffix ? named + " " + local.nameSuffix : named))
-      ? local.name
-      : undefined;
-  const fallback = profileId?.startsWith("managed-")
-    ? m(msg("Managed Chrome"))
-    : profileId?.startsWith("server-")
-      ? m(msg("Server profile"))
-      : profileId;
   return {
-    ...(live && !transient && local?.nameSuffix ? { profileSuffix: local.nameSuffix } : {}),
     profile:
-      (!transient && live) ||
-      named ||
-      (transient ? m(msg("Temporary")) : (local?.name ?? fallback ?? m(msg("Default")))),
+      (typeof profileName === "string" && profileName.trim()) ||
+      (transient ? m(msg("Temporary")) : (local?.name ?? profileId ?? m(msg("Default")))),
     engine:
       previewEngineLabel(snapshot) ??
       (snapshot.runtime === "server" && snapshot.headless !== false

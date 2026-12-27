@@ -5541,7 +5541,8 @@ export const layerWsRpc = (
           [WS_METHODS.previewListProfiles]: (input) => serverBrowser.listProfiles(input),
           [WS_METHODS.previewCreateProfile]: (input) => serverBrowser.createProfile(input),
           [WS_METHODS.previewRenameProfile]: (input) => serverBrowser.renameProfile(input),
-          [WS_METHODS.previewSetDefaultProfile]: (input) => serverBrowser.setDefaultProfile(input),
+          [WS_METHODS.previewOpenManagedProfile]: (input) =>
+            previewManager.open(input, currentSessionId, "managed"),
           [WS_METHODS.previewArchiveProfile]: (input) => serverBrowser.archiveProfile(input),
           [WS_METHODS.previewOpenProfileSetupWindow]: (input) =>
             serverBrowser.openProfileSetupWindow(input),

@@ -1,3 +1,4 @@
+import { isPreviewProfileError } from "@t3tools/contracts/jones/browserProfiles";
 import { useMessages, msg } from "gt-react";
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -149,20 +150,12 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     }).then((result) => {
       if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
       const error = squashAtomCommandFailure(result);
-      const profileMessage =
-        error &&
-        typeof error === "object" &&
-        "profileMessage" in error &&
-        typeof error.profileMessage === "string"
-          ? error.profileMessage
-          : undefined;
-      if (profileMessage || isBrowserSettingsReadError(error)) {
+      if (isBrowserSettingsReadError(error) || isPreviewProfileError(error)) {
         toastManager.add(
           stackedThreadToast({
             type: "error",
             title: m(msg("Unable to open browser")),
-            description:
-              profileMessage ?? errorDisplayMessage(error, m) ?? thrownErrorMessage(error, m),
+            description: errorDisplayMessage(error, m) ?? error.message,
           }),
         );
       }

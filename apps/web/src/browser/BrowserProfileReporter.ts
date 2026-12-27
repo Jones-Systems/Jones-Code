@@ -37,7 +37,7 @@ const reportTargetsAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("browser-profile-report-targets"));
 
 /**
- * Sends recording preferences and desktop profiles. Catalogs only add previously unseen IDs. An environment is reported
+ * Keeps every operable server browser on this client's profiles. An environment is reported
  * again when a new session connects (a restarted server has forgotten them), when it becomes
  * operable, and when the profile settings change.
  */
@@ -53,22 +53,14 @@ export function startBrowserProfileReporting(): () => void {
       recordingFrameRate: settings.browserRecordingFrameRate,
     };
     const targets = appAtomRegistry.get(reportTargetsAtom);
-    void dispatchDueProfileReports(reported, targets, input, async (environmentId, reportInput) => {
-      const result = await runAtomCommand(
+    void dispatchDueProfileReports(reported, targets, input, (environmentId, reportInput) =>
+      runAtomCommand(
         appAtomRegistry,
         previewEnvironment.reportProfiles,
         { environmentId, input: reportInput },
         { reportFailure: false },
-      );
-      if (
-        result._tag === "Success" &&
-        reportInput.profiles.length &&
-        appAtomRegistry.get(environmentPresentations.serverConfigsAtom).get(environmentId)
-          ?.environment.capabilities.previewManagedProfiles
-      )
-        appAtomRegistry.refresh(previewEnvironment.listProfiles({ environmentId, input: {} }));
-      return result;
-    });
+      ),
+    );
   };
   const unsubscribes = [
     appAtomRegistry.subscribe(reportTargetsAtom, report),

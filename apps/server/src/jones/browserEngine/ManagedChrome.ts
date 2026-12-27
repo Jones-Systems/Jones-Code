@@ -1,5 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns native Chrome and its startup timer outside Effect.
-import { spawnChrome } from "./ChromeProcess.ts";
+import { managedWatchdog, spawnChrome } from "./ChromeProcess.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -10,7 +10,7 @@ import {
 import type { BrowserContext } from "playwright-core";
 import { ServerBrowserContexts } from "../../preview/ServerBrowserContexts.ts";
 import { prepareManagedDirectory } from "../browserProfiles/profileDirectories.ts";
-import { findManagedChrome, installedChromeType, watchdogScript } from "./installedChrome.ts";
+import { findManagedChrome, installedChromeType, managedChromeLaunch } from "./installedChrome.ts";
 
 type Options = ConstructorParameters<typeof ServerBrowserContexts>[0];
 type Pool = Pick<ServerBrowserContexts, "contextFor" | "close">;
@@ -89,7 +89,7 @@ export class ManagedChrome {
         const file = NodePath.join(root, "launch-" + NodeCrypto.randomUUID());
         await NodeFSP.writeFile(
           file,
-          watchdogScript(executable, process.pid, NodePath.join(root, "profiles")),
+          managedWatchdog(executable, process.pid, NodePath.join(root, "profiles")),
           {
             mode: 0o700,
             flag: "wx",
@@ -102,7 +102,12 @@ export class ManagedChrome {
           message:
             "Chrome could not start within 15 seconds. Unlock the Mac login Keychain and quit Chrome (⌘Q) in any setup window, then retry.",
         }),
-      browserType: installedChromeType(this.requireChrome, NodePath.join(root, "crashes"), true),
+      browserType: installedChromeType(
+        this.requireChrome,
+        NodePath.join(root, "crashes"),
+        undefined,
+        managedChromeLaunch,
+      ),
     });
   }
 

@@ -4,11 +4,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import {
+  isManagedProfileId,
   PreviewProfileError,
   type ServerBrowserProfile,
 } from "@t3tools/contracts/jones/browserProfiles";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 const sentinel = ".jones-managed-profile";
@@ -56,36 +56,16 @@ async function directory(parent: string, parts: readonly string[], create = fals
   return current;
 }
 
-async function checkMarker(folder: string, id: string, required: boolean) {
+async function checkMarker(folder: string, id: string) {
   const file = NodePath.join(folder, sentinel);
   const info = await stat(file);
-  if (!info && !required) return;
+
   if (
     !info?.isFile() ||
     info.size > 1024 ||
     decodeMarker(await NodeFSP.readFile(file, "utf8")).profileId !== id
   )
     throw new Error("The browser profile marker is missing or does not match.");
-}
-
-export const isInstalledChromeRoot = (profilesDir: string) =>
-  NodePath.basename(NodePath.dirname(profilesDir)) === "installed-chrome";
-
-export async function verifyClearDirectory(profilesDir: string, id: string) {
-  const installed = isInstalledChromeRoot(profilesDir);
-  const browser = installed
-    ? NodePath.dirname(NodePath.dirname(profilesDir))
-    : NodePath.dirname(profilesDir);
-  const parts = [
-    NodePath.basename(browser),
-    ...(installed ? ["installed-chrome"] : []),
-    NodePath.basename(profilesDir),
-    profileLeaf(id),
-  ];
-  const folder = await directory(NodePath.dirname(browser), parts);
-  if (!folder) return false;
-  await checkMarker(folder, id, installed);
-  return true;
 }
 
 // A plain POSIX rename can replace an empty, unowned directory even after a
@@ -149,17 +129,6 @@ async function prepareChromeFolder(root: string, id: string, createdAt: string) 
   return folder;
 }
 
-export async function prepareInstalledDirectory(profilesDir: string, id: string) {
-  const browser = NodePath.dirname(NodePath.dirname(profilesDir));
-  const root = await directory(
-    NodePath.dirname(browser),
-    [NodePath.basename(browser), "installed-chrome", NodePath.basename(profilesDir)],
-    true,
-  );
-  if (!root) throw new Error("Cannot prepare the installed Chrome profile directory.");
-  await prepareChromeFolder(root, id, DateTime.formatIso(DateTime.nowUnsafe()));
-}
-
 const setupMarker = ".jones-setup-open";
 // Chromium stores a host-PID symlink. Read only the link itself, never its target.
 // Signal 0 checks existence without sending a signal. Only ESRCH proves a stale local lock.
@@ -179,7 +148,7 @@ async function lockHeld(folder: string, name: string) {
 
 const managedParts = ["server-browser", "managed-chrome", "profiles"];
 export async function prepareManagedDirectory(stateDir: string, profile: ServerBrowserProfile) {
-  if (profile.storeClass !== "managed-chrome" || !/^managed-[a-f0-9-]{36}$/.test(profile.id))
+  if (profile.storeClass !== "managed-chrome" || !isManagedProfileId(profile.id))
     throw new Error("Invalid managed profile.");
   const root = await directory(stateDir, managedParts, true);
   if (!root) throw new Error("Cannot prepare the managed profile directory.");
@@ -187,7 +156,7 @@ export async function prepareManagedDirectory(stateDir: string, profile: ServerB
   let folder: string;
   try {
     folder = await prepareChromeFolder(root, profile.id, profile.createdAt);
-    await checkMarker(folder, profile.id, true);
+    await checkMarker(folder, profile.id);
   } catch {
     throw new PreviewProfileError({
       message: "The profile folder could not be verified. Create another profile.",
@@ -208,20 +177,13 @@ export async function profilePresence(
   profile: ServerBrowserProfile,
   ownsStream = false,
 ) {
-  const managed = profile.storeClass === "managed-chrome";
-  const parts = managed
-    ? managedParts
-    : profile.storeClass === "isolated-chrome"
-      ? ["server-browser", "installed-chrome", "profiles"]
-      : ["server-browser", "profiles"];
   let folder;
   try {
-    folder = await directory(stateDir, [...parts, profileLeaf(profile.id)]);
-    if (!managed || !folder)
-      return { hasLocalProfileDir: !!folder, detected1PasswordExtension: false };
-    await checkMarker(folder, profile.id, true);
+    folder = await directory(stateDir, [...managedParts, profileLeaf(profile.id)]);
+    if (!folder) return { hasLocalProfileDir: !!folder, detected1PasswordExtension: false };
+    await checkMarker(folder, profile.id);
   } catch {
-    // A bad entry is unavailable for display. Launch and clear still verify ownership strictly.
+    // A bad entry is unavailable for display. Launch still verifies ownership strictly.
     return { hasLocalProfileDir: false, detected1PasswordExtension: false };
   }
   // Only directory existence. Never read extension files, preferences or any browser database.

@@ -1,6 +1,6 @@
 import type { AssetCreateUrlResult, AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
+import { DEFAULT_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewOpenInput, PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { mediaFileReference } from "@t3tools/client-runtime/media-reference";
@@ -13,7 +13,7 @@ import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { resolveAssetUrl } from "~/assets/assetUrls";
-import { isPreviewAvailableFor } from "~/browser/previewRuntime";
+import { isPreviewAvailableFor, previewRuntimeFor } from "~/browser/previewRuntime";
 import {
   applyPreviewServerSnapshot,
   readThreadPreviewState,
@@ -28,7 +28,6 @@ import {
   useRightPanelStore,
 } from "~/rightPanelStore";
 
-import { browserOpenTarget } from "~/jones/browserEngine/serverProfiles";
 import { resolveBrowserDefaults } from "./browserDefaults";
 import { getMessages, msg } from "gt-react";
 import { markedTextEnglish, type MarkedText } from "@t3tools/client-runtime/errors";
@@ -81,7 +80,13 @@ export async function openUrlInPreview<E>(input: {
   if (isBrowserSettingsReadError(defaults)) {
     return AsyncResult.failure(Cause.fail(defaults));
   }
-  const target = browserOpenTarget(threadRef.environmentId, defaults.profileId, input);
+  const profileId = input.profileId ?? defaults.profileId;
+  const runtime =
+    input.runtime ??
+    previewRuntimeFor(threadRef.environmentId, {
+      url: input.url,
+      managedProfile: profileId !== DEFAULT_BROWSER_PROFILE_ID,
+    });
   const previousActiveTabId = readThreadPreviewState(threadRef).activeTabId;
   // The server changes the active tab, not panel selection; selection changes come from the user.
   const selectedSurface = () =>
@@ -94,16 +99,15 @@ export async function openUrlInPreview<E>(input: {
       threadId: threadRef.threadId,
       url: input.url,
       viewport: defaults.viewport,
-      ...target,
+      profileId,
       ...(input.openerTabId === undefined ? {} : { openerTabId: input.openerTabId }),
-      ...(target.runtime === "server"
-        ? { zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }
+      ...(runtime === "server"
+        ? { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }
         : {}),
     },
   });
   return mapAtomCommandResult(result, (snapshot) => {
-    if (snapshot.profileId !== INCOGNITO_BROWSER_PROFILE_ID && !snapshot.privateSignIn)
-      rememberPreviewUrl(threadRef, input.url);
+    rememberPreviewUrl(threadRef, input.url);
     if (input.background) {
       updatePreviewServerSnapshot(threadRef, snapshot);
       // Restore focus unless the user picked a tab while opening this one.

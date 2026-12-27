@@ -5,26 +5,12 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthPreviewOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import {
-  BROWSER_PROFILE_NAME_MAX_LENGTH,
-  INCOGNITO_BROWSER_PROFILE_ID,
-  isBuiltInBrowserProfileId,
-} from "@t3tools/contracts/browserProfile";
-import type { ServerBrowserStoreClass } from "@t3tools/contracts/jones/browserProfiles";
+import { BROWSER_PROFILE_NAME_MAX_LENGTH } from "@t3tools/contracts/browserProfile";
 import { useGT, useMessages } from "gt-react";
-import { profileLabels } from "./serverProfiles";
 import { useEffect, useState } from "react";
 import { SettingsSection } from "~/components/settings/settingsLayout";
-import { Badge } from "~/components/ui/badge";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
-import {
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectPopup,
-  SelectItem,
-} from "~/components/ui/select";
 import { previewEnvironment } from "~/state/preview";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
@@ -45,16 +31,13 @@ export function ServerProfilesSettings({
   const create = useAtomCommand(previewEnvironment.createProfile);
   const rename = useAtomCommand(previewEnvironment.renameProfile);
   const archive = useAtomCommand(previewEnvironment.archiveProfile);
-  const setDefault = useAtomCommand(previewEnvironment.setDefaultProfile);
   const setup = useAtomCommand(previewEnvironment.openProfileSetupWindow);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [confirmArchive, setConfirmArchive] = useState<string | null>(null);
   const [name, setName] = useState("");
-  const [storeClass, setStoreClass] = useState<ServerBrowserStoreClass>("built-in");
   const profiles = data?.profiles.filter((profile) => !profile.archived) ?? [];
-  const labels = profileLabels(profiles);
   const setupOpen = profiles.some((profile) => profile.provisioningState === "setup-open");
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Chrome closes outside the renderer. Refresh only while a setup is active.
   useEffect(() => {
@@ -80,11 +63,6 @@ export function ServerProfilesSettings({
     setName("");
     refresh();
   };
-  const stores = {
-    "built-in": gt`Built-in`,
-    "isolated-chrome": gt`Isolated Chrome`,
-    "managed-chrome": gt`Managed Chrome`,
-  };
   const states = { "setup-open": gt`Setup open`, ready: gt`Ready`, uninitialized: gt`Not set up` };
   const editor = (id: string | null) => (
     <form
@@ -92,12 +70,11 @@ export function ServerProfilesSettings({
       onSubmit={(event) => {
         event.preventDefault();
         const trimmed = name.trim();
-        if (!trimmed || (storeClass === "managed-chrome" && !id && !data?.managedChromeAvailable))
-          return;
+        if (!trimmed || (!id && !data?.managedChromeAvailable)) return;
         void run(() =>
           id
             ? rename({ environmentId, input: { profileId: id, name: trimmed } })
-            : create({ environmentId, input: { name: trimmed, storeClass } }),
+            : create({ environmentId, input: { name: trimmed, storeClass: "managed-chrome" } }),
         );
       }}
     >
@@ -112,31 +89,11 @@ export function ServerProfilesSettings({
           disabled={disabled}
         />
       </div>
-      {!id ? (
-        <Select<ServerBrowserStoreClass>
-          value={storeClass}
-          onValueChange={(value) => {
-            if (value) setStoreClass(value);
-          }}
-          disabled={disabled}
-        >
-          <SelectTrigger size="sm" aria-label={gt`Profile storage`}>
-            <SelectValue>{stores[storeClass]}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup>
-            {(["built-in", "isolated-chrome", "managed-chrome"] as const).map((value) => (
-              <SelectItem
-                key={value}
-                value={value}
-                disabled={value !== "built-in" && !data?.managedChromeAvailable}
-              >
-                {stores[value]}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
-      ) : null}
-      <Button size="sm" type="submit" disabled={disabled || !name.trim()}>
+      <Button
+        size="sm"
+        type="submit"
+        disabled={disabled || !name.trim() || (!id && !data?.managedChromeAvailable)}
+      >
         {id ? gt`Save` : gt`Create profile`}
       </Button>
       {id ? (
@@ -155,8 +112,8 @@ export function ServerProfilesSettings({
   return (
     <SettingsSection
       id={`server-browser-profiles-${environmentId}`}
-      title={gt`Browser profiles on ${{ host }}`}
-      description={gt`Choose a profile when opening a tab. Archiving hides a profile and keeps its data on ${{ host }}.`}
+      title={gt`Managed Chrome on ${{ host }}`}
+      description={gt`Choose a profile when opening a tab. Archiving hides it and keeps its data on ${{ host }}.`}
       headerAction={
         <Button
           size="xs"
@@ -180,34 +137,23 @@ export function ServerProfilesSettings({
             <p>{gt`You need browser access to change profiles on this computer.`}</p>
           ) : null}
           {profiles.length === 0 ? <p>{gt`No active profiles.`}</p> : null}
-          {profiles.map((profile, index) => {
-            const label = labels[index]!.name;
-            const { id } = profile;
-            const managed = profile.storeClass === "managed-chrome";
-            const active = data.defaultProfileId === id;
+          {profiles.map((profile) => {
+            const { id, name: label } = profile;
             const settingUp = profile.provisioningState === "setup-open";
             return (
               <div key={id} className="space-y-2 border-b border-border pb-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <bdi className="min-w-0 font-medium wrap-anywhere">{label}</bdi>
-                  <Badge variant="secondary">
-                    {id === INCOGNITO_BROWSER_PROFILE_ID
-                      ? gt`Temporary`
-                      : stores[profile.storeClass]}
-                  </Badge>
-                  {active ? <Badge variant="outline">{gt`Default profile`}</Badge> : null}
-                  {managed && profile.provisioningState ? (
+                  {profile.provisioningState ? (
                     <span className="text-xs text-muted-foreground">
                       {states[profile.provisioningState]}
                     </span>
                   ) : null}
-                  {managed ? (
-                    <span className="text-xs text-muted-foreground">
-                      {profile.detected1PasswordExtension
-                        ? gt`1Password detected`
-                        : gt`1Password not detected`}
-                    </span>
-                  ) : null}
+                  <span className="text-xs text-muted-foreground">
+                    {profile.detected1PasswordExtension
+                      ? gt`1Password detected`
+                      : gt`1Password not detected`}
+                  </span>
                 </div>
                 {editing === id ? (
                   editor(id)
@@ -234,51 +180,34 @@ export function ServerProfilesSettings({
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center gap-1">
-                    {managed ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        aria-label={gt`Open setup window on ${{ host }} for ${{ name: label }}`}
-                        className="h-auto max-w-full whitespace-normal"
-                        disabled={disabled || settingUp || !data.managedChromeAvailable}
-                        onClick={() =>
-                          void run(() => setup({ environmentId, input: { profileId: id } }))
-                        }
-                      >{gt`Open setup window`}</Button>
-                    ) : null}
-                    {!active && !managed && id !== INCOGNITO_BROWSER_PROFILE_ID ? (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        aria-label={gt`Set default to ${{ name: label }}`}
-                        disabled={disabled}
-                        onClick={() =>
-                          void run(() => setDefault({ environmentId, input: { profileId: id } }))
-                        }
-                      >{gt`Set default`}</Button>
-                    ) : null}
-                    {!isBuiltInBrowserProfileId(id) ? (
-                      <>
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          aria-label={gt`Rename ${{ name: label }}`}
-                          disabled={disabled}
-                          onClick={() => {
-                            setConfirmArchive(null);
-                            setEditing(id);
-                            setName(profile.name);
-                          }}
-                        >{gt`Rename`}</Button>
-                        <Button
-                          variant="ghost"
-                          size="xs"
-                          aria-label={gt`Archive ${{ name: label }}`}
-                          disabled={disabled || settingUp}
-                          onClick={() => setConfirmArchive(id)}
-                        >{gt`Archive`}</Button>
-                      </>
-                    ) : null}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      aria-label={gt`Open setup window on ${{ host }} for ${{ name: label }}`}
+                      className="h-auto max-w-full whitespace-normal"
+                      disabled={disabled || settingUp || !data.managedChromeAvailable}
+                      onClick={() =>
+                        void run(() => setup({ environmentId, input: { profileId: id } }))
+                      }
+                    >{gt`Open setup window`}</Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      aria-label={gt`Rename ${{ name: label }}`}
+                      disabled={disabled}
+                      onClick={() => {
+                        setConfirmArchive(null);
+                        setEditing(id);
+                        setName(profile.name);
+                      }}
+                    >{gt`Rename`}</Button>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      aria-label={gt`Archive ${{ name: label }}`}
+                      disabled={disabled || settingUp}
+                      onClick={() => setConfirmArchive(id)}
+                    >{gt`Archive`}</Button>
                   </div>
                 )}
               </div>
@@ -288,25 +217,18 @@ export function ServerProfilesSettings({
             <>
               {editor(null)}
               <p className="text-xs text-muted-foreground">
-                {storeClass === "managed-chrome"
-                  ? gt`Create the profile, then open its setup window on ${{ host }} to sign in. Installing 1Password is optional.`
-                  : storeClass === "isolated-chrome"
-                    ? gt`Use Google Chrome on ${{ host }} with a separate profile that starts signed out.`
-                    : gt`Use the built-in browser with separate browsing data on ${{ host }}.`}
+                {gt`Create the profile, then open its setup window on ${{ host }} to sign in. Installing 1Password is optional.`}
               </p>
             </>
           ) : null}
           {!data.managedChromeAvailable ? (
             <p className="text-xs text-muted-foreground">{gt`Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.`}</p>
-          ) : profiles.some((profile) => profile.storeClass === "managed-chrome") ? (
+          ) : profiles.length > 0 ? (
             <p className="text-xs text-muted-foreground">{gt`Close all tabs using a profile before setup. Quit Chrome (⌘Q) on ${{ host }} to resume streamed browsing. Sign-ins stay on ${{ host }}.`}</p>
           ) : null}
-          {storeClass === "managed-chrome" ||
-          profiles.some((profile) => profile.storeClass === "managed-chrome") ? (
-            <p className="text-xs text-muted-foreground">
-              {gt`Managed Chrome is never the agent default. Agents can use it only when explicitly selected or already open in a thread tab. Private sign-in blocks agents from that tab.`}
-            </p>
-          ) : null}
+          <p className="text-xs text-muted-foreground">
+            {gt`Managed Chrome is never the agent default. Agents can use it only when explicitly selected or already open in a thread tab. Private sign-in blocks agents from that tab.`}
+          </p>
         </div>
       ) : null}
     </SettingsSection>

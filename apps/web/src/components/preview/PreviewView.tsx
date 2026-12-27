@@ -80,9 +80,9 @@ import { primaryServerKeybindingsAtom } from "~/state/server";
 import { PreviewAnnotationSpeech } from "./PreviewAnnotationSpeech";
 import { previewBridge } from "./previewBridge";
 import { subscribePreviewAction } from "./previewActionBus";
+import { useBrowserProfiles } from "~/jones/browserEngine/serverProfiles";
 import { openPreviewSession } from "./openPreviewSession";
 import { showPreviewPopup } from "./showPreviewPopup";
-import { useBrowserProfiles } from "~/jones/browserEngine/serverProfiles";
 import { PreviewChromeRow } from "./PreviewChromeRow";
 import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
@@ -307,14 +307,10 @@ export function PreviewView({
     threadRef.environmentId,
     browserDefaults.profiles,
   );
-  const managed =
-    snapshot?.storeClass === "managed-chrome" ||
-    snapshot?.profileId?.startsWith("managed-") === true;
+  const managed = snapshot?.storeClass === "managed-chrome";
   // IPC interprets undefined profile ids as all profiles.
   const activeProfileId = snapshot?.profileId ?? DEFAULT_BROWSER_PROFILE_ID;
-  const identity = snapshot
-    ? browserIdentity(snapshot, isServerTab ? profiles : browserDefaults.profiles, messages)
-    : null;
+  const identity = snapshot ? browserIdentity(snapshot, browserDefaults.profiles, messages) : null;
   const environmentMachine = useEnvironmentMachine(threadRef.environmentId);
   const serverBrowserName = environmentLabel ?? gt`Server`;
   const remoteDesktop =
@@ -536,21 +532,20 @@ export function PreviewView({
   const privateSignIn = usePrivateSignIn(threadRef, snapshot, () =>
     serverSurfaceRef.current?.endPrivateSignIn(),
   );
-  const moveTarget =
-    managed || snapshot?.profileId?.startsWith("server-")
-      ? null
-      : alternatePreviewRuntime(
-          threadRef.environmentId,
-          primaryEnvironmentId,
-          serverBrowser,
-          desktopLoadsLoopback,
-          snapshot,
-        );
+  const moveTarget = managed
+    ? null
+    : alternatePreviewRuntime(
+        threadRef.environmentId,
+        primaryEnvironmentId,
+        serverBrowser,
+        desktopLoadsLoopback,
+        snapshot,
+      );
   const moveLabel =
     moveTarget === "server"
       ? gt`Open on ${{ host: serverBrowserName }}`
       : gt`Open on this computer`;
-  const openCopy = async (runtime: "desktop" | "server" | null, profileId?: string) => {
+  const openCopy = async (runtime: "desktop" | "server" | null, profileId: string | undefined) => {
     // A new tab is visible to agents. Keep private pages in place, and leave the original form intact.
     if (!runtime || !snapshot || snapshot.privateSignIn || privateSignIn?.busy) return;
     const openPanel = startPanelOpen();
@@ -566,7 +561,7 @@ export function PreviewView({
           }
         : {}),
       viewport,
-      ...(profileId === undefined ? { profileFromOtherHost: snapshot.profileId } : { profileId }),
+      ...(profileId === undefined ? {} : { profileId }),
       runtime,
     });
     if (result._tag === "Failure") {
@@ -581,7 +576,7 @@ export function PreviewView({
     }
     openPanel(() => useRightPanelStore.getState().openBrowser(threadRef, result.value.tabId));
   };
-  const openOnOtherHost = () => void openCopy(moveTarget);
+  const openOnOtherHost = () => void openCopy(moveTarget, snapshot?.profileId);
 
   const handlePictureInPicture = () => {
     if (!tabId) return;

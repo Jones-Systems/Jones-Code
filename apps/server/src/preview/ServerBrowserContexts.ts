@@ -1,10 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Owns Playwright resources and their idle timer outside the Effect runtime.
-import {
-  isInstalledChromeRoot,
-  prepareInstalledDirectory,
-  profileLeaf,
-  verifyClearDirectory,
-} from "../jones/browserProfiles/profileDirectories.ts";
 import { INCOGNITO_BROWSER_PROFILE_ID } from "@t3tools/contracts/browserProfile";
 import * as Function from "effect/Function";
 import * as NodeFSP from "node:fs/promises";
@@ -405,9 +399,7 @@ export class ServerBrowserContexts {
       return this.sharedContext(contextOptions);
     }
     const directory = this.profileDirectory(profileId);
-    if (!this.options.fs && isInstalledChromeRoot(this.options.profilesDir))
-      await prepareInstalledDirectory(this.options.profilesDir, profileId);
-    else await this.fs().mkdir(directory, { recursive: true });
+    await this.fs().mkdir(directory, { recursive: true });
     const { executable, ...options } = await this.launchOptions();
     const chromium = this.chromium();
     const context = await this.launch(executable, (executablePath) =>
@@ -422,7 +414,11 @@ export class ServerBrowserContexts {
   }
 
   private profileDirectory(profileId: string) {
-    return NodePath.join(this.options.profilesDir, profileLeaf(profileId));
+    const encoded = encodeURIComponent(profileId);
+    return NodePath.join(
+      this.options.profilesDir,
+      profileId === "." || profileId === ".." ? encoded.replaceAll(".", "%2E") : encoded,
+    );
   }
 
   async scratchPage() {
@@ -463,8 +459,6 @@ export class ServerBrowserContexts {
         await context?.close();
       }
       await this.failedStarts.get(key)?.close();
-      if (!this.options.fs && !(await verifyClearDirectory(this.options.profilesDir, profileId)))
-        return;
       await this.fs().rm(this.profileDirectory(profileId), { recursive: true, force: true });
     })();
     this.clearing.set(key, clearing);

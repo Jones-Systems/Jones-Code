@@ -6,18 +6,18 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
-import type { BrowserSettingsReadError, OpenPreviewMutation } from "~/browser/openFileInPreview";
+import type { OpenPreviewMutation } from "~/browser/openFileInPreview";
 import { readThreadPreviewState } from "~/previewStateStore";
 import { selectThreadRightPanelState, startPanelOpen, useRightPanelStore } from "~/rightPanelStore";
 
-import { openPreviewSession } from "./openPreviewSession";
+import { openPreviewSession, type OpenPreviewSessionError } from "./openPreviewSession";
 
 export async function addBrowserSurface<E>(input: {
   readonly threadRef: ScopedThreadRef;
   readonly openPreview: OpenPreviewMutation<E>;
   readonly profileId?: string | undefined;
   readonly duplicateFrom?: PreviewSessionSnapshot;
-}): Promise<AtomCommandResult<void, E | BrowserSettingsReadError>> {
+}): Promise<AtomCommandResult<void, E | OpenPreviewSessionError>> {
   const source = input.duplicateFrom;
   if (
     source &&

@@ -68,11 +68,6 @@ describe("previewStateStore (single-tab)", () => {
       snapshot: page("during", true),
     });
     applyPreviewServerSnapshot(ref, page("replay", true));
-    applyPreviewServerSnapshot(ref, {
-      ...page("agent"),
-      automationOwner: "agent",
-      profileId: "incognito",
-    });
     applyPreviewServerSnapshot(ref, page("after"));
     expect(readThreadPreviewState(ref).recentlySeenUrls).toEqual([
       "https://example.test/after",

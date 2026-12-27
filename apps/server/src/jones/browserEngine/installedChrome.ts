@@ -66,7 +66,7 @@ export const findManagedChrome = async (
   return find(platform, ["/Applications/Google Chrome.app"]);
 };
 
-export { watchdogScript } from "./ChromeProcess.ts";
+export { installedWatchdog as watchdogScript } from "./ChromeProcess.ts";
 
 const nativeBrands = new Map<string, ReadonlyArray<Brand>>();
 
@@ -196,9 +196,9 @@ export const managedChromeLaunch = (
 export const installedChromeType = (
   find: () => Promise<InstalledChrome>,
   crashDir: string,
-  managed = false,
   chromium: () => LaunchType = () =>
     (requirePlaywright("playwright-core") as typeof import("playwright-core")).chromium,
+  persistentLaunch = installedChromeLaunch,
 ): LaunchType => {
   const learn = async <A extends Browser | BrowserContext>(version: string, launched: A) => {
     await learnBrands(version, () => launched.newPage()).catch(() => undefined);
@@ -217,7 +217,7 @@ export const installedChromeType = (
       const chrome = await find();
       const context = await chromium().launchPersistentContext(directory, {
         ...options,
-        ...(managed ? managedChromeLaunch : installedChromeLaunch)(options, chrome, crashDir),
+        ...persistentLaunch(options, chrome, crashDir),
       });
       return learn(chrome.version, context);
     },

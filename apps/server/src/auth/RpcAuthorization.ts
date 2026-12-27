@@ -289,7 +289,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.previewListProfiles]: AuthOrchestrationReadScope,
   [WS_METHODS.previewCreateProfile]: AuthPreviewOperateScope,
   [WS_METHODS.previewRenameProfile]: AuthPreviewOperateScope,
-  [WS_METHODS.previewSetDefaultProfile]: AuthPreviewOperateScope,
+  [WS_METHODS.previewOpenManagedProfile]: AuthPreviewOperateScope,
   [WS_METHODS.previewArchiveProfile]: AuthPreviewOperateScope,
   [WS_METHODS.previewOpenProfileSetupWindow]: AuthPreviewOperateScope,
   [WS_METHODS.previewReportProfiles]: AuthPreviewOperateScope,
