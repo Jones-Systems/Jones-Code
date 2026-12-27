@@ -89,6 +89,14 @@ it("t3_thread_request_fulfill accepts the exact ID from the nested send", () => 
   assert.deepEqual(decodeFulfill(input), input);
 });
 
+it("rejects oversized result IDs at the tool boundary", () => {
+  const oversized = "x".repeat(8193);
+  assert.throws(() =>
+    decodeFulfill({ requestId: oversized, outcome: "fulfilled", result: "Done" }),
+  );
+  assert.throws(() => decodeRelease({ dependencyId: oversized }));
+});
+
 it("t3_thread_read preserves a stored request and t3_thread_dependency_release accepts its binding", () => {
   const owed: ThreadResultRequest = {
     requestId,

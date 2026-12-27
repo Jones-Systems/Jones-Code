@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 import { ThreadId, MessageId, RunId } from "../baseSchemas.ts";
-import { ThreadResultId } from "./threadToolIds.ts";
+import { opaqueLengthLimit, ThreadResultId } from "./threadToolIds.ts";
 
 export const ThreadResultRequestDescriptor = Schema.Struct({
   schemaVersion: Schema.Literal("t3.thread-result-request/v1"),
@@ -77,7 +77,7 @@ export const ThreadDependencyReleaseResult = Schema.Struct({ released: Schema.Bo
 export const ThreadRequestObserveFields = {
   operationId: ThreadResultId,
   // Observation tokens include both the request ID and the latest run ID.
-  afterToken: Schema.optional(Schema.String.check(Schema.isMaxLength(16_384))),
+  afterToken: Schema.optional(Schema.String.check(opaqueLengthLimit(16_384))),
   fence: Schema.optional(Schema.Boolean),
   timeoutMs: Schema.optional(
     Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 50_000 })),
