@@ -2232,6 +2232,31 @@ describe("Install status step progress", () => {
     expect(screen.container.querySelectorAll("[data-row-text] [data-elapsed]")).toHaveLength(2);
   });
 
+  it("shows a transfer's byte count as it moves, stalls and resumes", async () => {
+    await using world = await setup();
+    const { screen, fixture } = world;
+    await act(() => fixture.showcaseStepProgress());
+    const moving = {
+      receivedBytes: 142 * 1024 ** 2,
+      totalBytes: 269 * 1024 ** 2,
+      bytesPerSecond: 768 * 1024,
+      stalled: false,
+    };
+    await act(() => fixture.sampleShowcaseDownload(moving));
+    expect(rowText(screen, "Test")).toContain("142 MB of 269 MB, 768 KB/s");
+    expect(screen.container.textContent).not.toContain("No progress for 4m");
+    await act(() =>
+      fixture.sampleShowcaseDownload({ ...moving, bytesPerSecond: 0, stalled: true }),
+    );
+    expect(rowText(screen, "Test")).toContain("No data for 30+ seconds");
+    await click(screen, "Test update details");
+    const detail = screen.container.querySelector('[aria-label="Test update status"]')!;
+    expect(detail.textContent).toContain("No data for 30+ seconds");
+    await act(() => fixture.sampleShowcaseDownload({ ...moving, receivedBytes: 149 * 1024 ** 2 }));
+    expect(detail.textContent).toContain("149 MB of 269 MB, 768 KB/s");
+    expect(detail.textContent).not.toContain("No data for 30+ seconds");
+  });
+
   it("lists steps with durations, a live timer for the current step and the failure", async () => {
     await using world = await setup();
     const { screen, fixture } = world;

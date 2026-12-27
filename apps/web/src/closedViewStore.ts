@@ -47,7 +47,8 @@ const sameTarget = (entry: ClosedViewEntry, view: ClosedView): boolean => {
 };
 
 const isPersistentView = (entry: ClosedViewEntry) =>
-  entry.kind !== "browser" || entry.snapshot.profileId !== INCOGNITO_BROWSER_PROFILE_ID;
+  entry.kind !== "browser" ||
+  (!entry.snapshot.privateSignIn && entry.snapshot.profileId !== INCOGNITO_BROWSER_PROFILE_ID);
 
 const isThreadRef = Schema.is(ScopedThreadRef);
 const isSnapshot = Schema.is(PreviewSessionSnapshot);
@@ -138,6 +139,11 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
       entries: [],
       remember: (view) => {
         const id = randomUUID();
+        // Reopen reads this same in-memory list immediately, before persistence filters it.
+        if (view.kind === "browser" && view.snapshot.privateSignIn) {
+          set((state) => ({ entries: state.entries.filter((entry) => !sameTarget(entry, view)) }));
+          return id;
+        }
         set((state) => ({
           entries: [
             { ...view, id },
@@ -170,7 +176,7 @@ export const useClosedViewStore = create<ClosedViewStoreState>()(
           return createMemoryStorage();
         }
       }),
-      version: 3,
+      version: 4,
       migrate: (persisted) => {
         const entries = (persisted as Partial<Pick<ClosedViewStoreState, "entries">> | null)
           ?.entries;

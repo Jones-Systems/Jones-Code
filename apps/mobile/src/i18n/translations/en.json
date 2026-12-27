@@ -8405,5 +8405,10 @@
   "fff08167428f5fd4": ["Explain this ", ["term", "select", { "cr": "change request", "mr": "MR", "other": "PR" }]],
   "fff1c3d17603f394": "This provider accepts a reviewer ID but cannot list candidates.",
   "fffe0c4762768026": "Reset all",
-  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there."
+  "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there.",
+  "2c1960b3212935d0": [["received"], " received"],
+  "ff3cbc9cc4c77f3a": [["received"], " of ", ["total"]],
+  "3ddea9aed68bdefb": [["amount"], " · No data for 30+ seconds"],
+  "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
+  "4938373e171f4874": ["Downloading · ", ["transfer"]]
 }

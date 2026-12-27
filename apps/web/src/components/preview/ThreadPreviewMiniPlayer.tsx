@@ -138,6 +138,7 @@ function BrowserMiniPlayer({
     recordingTabIds.has(runtimeTabId) ||
     findActiveBrowserRecordingRuntimeTabId(threadRef, tabId) !== null;
   const serverSurfaceRef = useRef<ServerBrowserHandle | null>(null);
+  const [canOperate, setCanOperate] = useState<boolean | undefined>();
   const serverPictureInPicture =
     useServerPictureInPictureKey() === serverPictureInPictureKey(threadRef.threadId, tabId);
   const viewportKey = streamedSourceKey(
@@ -223,6 +224,7 @@ function BrowserMiniPlayer({
             style={{ zIndex: PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX }}
           >
             <PrivateSignInBar
+              canEnd={canOperate === true}
               threadRef={threadRef}
               snapshot={snapshot}
               className="visible z-20 bg-background"
@@ -237,6 +239,9 @@ function BrowserMiniPlayer({
               privateSignIn={snapshot.privateSignIn === true}
               followSize={false}
               controlPosition="bottom"
+              onControl={(control) =>
+                setCanOperate(control?.canOperate && control.controller !== "unclaimed")
+              }
               onViewport={(viewport) =>
                 useStreamedSourceSize.setState(
                   (state) =>

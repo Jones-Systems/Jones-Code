@@ -1,17 +1,26 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- Only the environment connection is replaced; the app is real. */
+import { RegistryContext } from "@effect/atom-react";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  HTML_RENDER_SELECTION_SCRIPT,
+  injectHtmlRenderBootstrap,
+} from "@t3tools/shared/htmlRender";
+import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { AppRoot } from "~/AppRoot";
 // The thread route loads ChatView lazily; its first transform would eat the test's timeout.
 import "~/components/ChatView";
+import { HtmlRenderDocument } from "~/components/files/BrowserDocumentFrame";
 import "~/index.css";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -135,4 +144,54 @@ it("starts the Cite actions at the line's left edge after a drag that ends far t
   expect(placed.left).toBeCloseTo(left, 0);
   expect(placed.bottom).toBeLessThanOrEqual(top);
   await expect.element(page.getByRole("button", { name: "Ask in side chat" })).toBeVisible();
+});
+
+it("focuses the toolbar before the iframe receives the updated shortcut configuration", async () => {
+  const html = injectHtmlRenderBootstrap(
+    "<!doctype html><html><head></head><body><span>Loading</span></body></html>",
+  ).replace(
+    "<head>",
+    // Register first so the bootstrap never sees the held configuration.
+    `<head><script>
+      window.addEventListener("message", (event) => {
+        if (event.source !== parent || event.data?.method !== "t3/notifications/shortcuts") return;
+        if (event.data.params.shortcuts.some((shortcut) => shortcut.key === "u")) {
+          event.stopImmediatePropagation();
+          return;
+        }
+        const text = document.querySelector("span");
+        if (text?.textContent === "Loading") text.textContent = "Revenue";
+      }, true);
+    </script>`,
+  );
+  const src = URL.createObjectURL(
+    new Blob([html, HTML_RENDER_SELECTION_SCRIPT], { type: "text/html" }),
+  );
+  using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+  const onCite = vi.fn(() => true);
+  const keybindings = compileResolvedKeybindingsConfig([
+    { key: "ctrl+shift+u", command: "chat.citeSelection" },
+  ]);
+  const registry = AtomRegistry.make({
+    initialValues: [[primaryServerKeybindingsAtom, keybindings, { skipInitialRun: true }]],
+  });
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <HtmlRenderDocument src={src} title="Chart" onCite={onCite} />
+    </RegistryContext>,
+  );
+  const frame = screen.getByTitle("Chart");
+  // The fixture makes the text selectable after the initial configuration and holds the update.
+  await page.frameLocator(frame).getByText("Revenue").dblClick();
+  const menu = screen.getByRole("toolbar", { name: "Selection actions" });
+  await expect.element(menu).toBeVisible();
+
+  await userEvent.keyboard("{Control>}{Shift>}{u>}");
+  try {
+    await expect.element(menu).toHaveFocus();
+  } finally {
+    await userEvent.keyboard("{/u}{/Shift}{/Control}");
+  }
+  await vi.waitFor(() => expect(onCite).toHaveBeenCalledExactlyOnceWith("Revenue"));
 });

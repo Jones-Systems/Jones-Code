@@ -13431,5 +13431,12 @@
   "afc61de5b5c8e66b": "结束私密登录",
   "ed86925f236035c3": "私密登录",
   "f9a073ee61b1afc0": "Jones Code 无法在此处安装它。请自行安装，或在下方设置其命令。",
-  "830429ba1e83cf65": "你的 Jones Code 年度回顾。"
+  "830429ba1e83cf65": "你的 Jones Code 年度回顾。",
+  "2c1960b3212935d0": ["已接收 ", ["received"]],
+  "ff3cbc9cc4c77f3a": [["received"], " / ", ["total"]],
+  "3ddea9aed68bdefb": [["amount"], " · 至少 30 秒未收到数据"],
+  "e2dc75dadd00d0b5": [["amount"], "，", ["rate"], "/秒"],
+  "4938373e171f4874": ["正在下载 · ", ["transfer"]],
+  "e87792b9a2a066be": "正在验证并准备下载内容",
+  "c2c5ed314378949e": ["正在下载更新 · ", ["progress"]]
 }

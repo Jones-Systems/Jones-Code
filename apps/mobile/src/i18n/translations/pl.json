@@ -9534,5 +9534,10 @@
   "fff08167428f5fd4": ["Wyjaśnij ten ", ["term", "select", { "cr": "zgłoszenie zmiany", "mr": "MR", "other": "PR" }]],
   "fff1c3d17603f394": "Ten dostawca przyjmuje identyfikator recenzenta, ale nie może wyświetlić listy kandydatów.",
   "fffe0c4762768026": "Resetuj wszystkie",
-  "fffee9da1a1944db": "Preferencja urządzenia została zapisana. Zaktualizuj starsze serwery środowisk, aby zastosować tam to ustawienie."
+  "fffee9da1a1944db": "Preferencja urządzenia została zapisana. Zaktualizuj starsze serwery środowisk, aby zastosować tam to ustawienie.",
+  "2c1960b3212935d0": ["Odebrano ", ["received"]],
+  "ff3cbc9cc4c77f3a": [["received"], " z ", ["total"]],
+  "3ddea9aed68bdefb": [["amount"], " · Brak danych od co najmniej 30 sekund"],
+  "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
+  "4938373e171f4874": ["Pobieranie · ", ["transfer"]]
 }

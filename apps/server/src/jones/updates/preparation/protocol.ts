@@ -6,6 +6,10 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
+  readJonesUpdateDownloadProgress,
+  type JonesUpdateDownloadProgress,
+} from "@t3tools/contracts/jones/jonesUpdates";
+import {
   JonesActionsError,
   type JonesActionsBlockedReason,
   type JonesActionsCandidate,
@@ -105,7 +109,12 @@ export type PreparationEvent =
       readonly pid: number;
       readonly priority: number | null;
     }
-  | { readonly type: "phase" | "heartbeat"; readonly phase: PreparationPhase };
+  | { readonly type: "phase"; readonly phase: PreparationPhase }
+  | {
+      readonly type: "heartbeat";
+      readonly phase: PreparationPhase;
+      readonly downloadProgress?: JonesUpdateDownloadProgress;
+    };
 
 export interface PreparationSweep {
   readonly removed: number;
@@ -257,11 +266,17 @@ export function decodePreparationEvent(line: string): PreparationEvent | undefin
       (r.priority === null || (typeof r.priority === "number" && Number.isSafeInteger(r.priority)))
       ? { type: "ready", protocol: r.protocol, pid: r.pid, priority: r.priority }
       : undefined;
-  return (r?.type === "phase" || r?.type === "heartbeat") &&
-    typeof r.phase === "string" &&
-    PHASES.has(r.phase)
-    ? { type: r.type, phase: r.phase as PreparationPhase }
-    : undefined;
+  if (r === undefined || typeof r.phase !== "string" || !PHASES.has(r.phase)) return undefined;
+  const phase = r.phase as PreparationPhase;
+  if (r.type === "phase") return { type: "phase", phase };
+  if (r.type !== "heartbeat") return undefined;
+  const downloadProgress =
+    phase === "downloading" ? readJonesUpdateDownloadProgress(r.downloadProgress) : undefined;
+  return {
+    type: "heartbeat",
+    phase,
+    ...(downloadProgress === undefined ? {} : { downloadProgress }),
+  };
 }
 
 function decodeFailure(value: unknown): PreparationFailure | undefined {
@@ -374,6 +389,7 @@ const ACTIONS_REASONS: ReadonlySet<string> = new Set([
   "authentication-required",
   "rate-limited",
   "unavailable",
+  "download-stalled",
   "unqualified",
   "integrity",
   "occupied-cache",
