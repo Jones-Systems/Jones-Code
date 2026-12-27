@@ -2970,7 +2970,13 @@ it.effect(
     ),
 );
 
-it.effect.each(["WAL stat fails", "the second batch group cannot be cloned"] as const)(
+const walLimitFailures = [
+  "WAL stat fails",
+  "the second batch group cannot be cloned",
+  "a transaction lowers the limit and rolls back",
+] as const;
+
+it.effect.each(walLimitFailures)(
   "keeps writers behind the live journal size limit when %s",
   (failure) =>
     withWalObservationControl((control) =>
@@ -3009,7 +3015,7 @@ it.effect.each(["WAL stat fails", "the second batch group cannot be cloned"] as 
                 Atomics.store(control, 0, 6);
                 yield* sql`PRAGMA journal_size_limit = 12000`;
                 assert.equal(Atomics.load(control, 0), 0, "the writer hit the one-shot stat fault");
-              } else {
+              } else if (failure === "the second batch group cannot be cloned") {
                 const large = "y".repeat(70_000);
                 const exit = yield* Effect.scoped(
                   Effect.flatMap(sql.reserve, (connection) =>
@@ -3022,11 +3028,17 @@ it.effect.each(["WAL stat fails", "the second batch group cannot be cloned"] as 
                 ).pipe(Effect.exit);
                 assert(Exit.isFailure(exit));
                 assert.include(Cause.pretty(exit.cause), "could not be cloned");
+              } else {
+                const abort = yield* sql
+                  .withTransaction(
+                    sql`PRAGMA journal_size_limit = 12000`.pipe(
+                      Effect.andThen(Effect.fail("fixture rollback")),
+                    ),
+                  )
+                  .pipe(Effect.flip);
+                assert.equal(abort, "fixture rollback");
               }
 
-              const check = yield* hold.firstCheck;
-              assert.equal(check.journalSizeLimit, 12_000);
-              assert.equal(check.force, true);
               using posts = vi.spyOn(writer, "postMessage");
               const waiter = yield* Effect.forkChild(
                 sql`INSERT INTO entries VALUES ('after-pin')`,
@@ -3034,6 +3046,16 @@ it.effect.each(["WAL stat fails", "the second batch group cannot be cloned"] as 
                   startImmediately: true,
                 },
               );
+              const check = yield* Effect.raceFirst(
+                hold.firstCheck,
+                Fiber.join(waiter).pipe(
+                  Effect.andThen(
+                    Effect.die(new Error("the queued write crossed the pinned WAL limit")),
+                  ),
+                ),
+              );
+              assert.equal(check.journalSizeLimit, 12_000);
+              assert.equal(check.force, true);
               const blocked = yield* Effect.callback<boolean>((resume) => {
                 const onMessage = (reply: { type?: unknown; id?: unknown; blocked?: unknown }) => {
                   if (reply?.type === "checkpoint" && reply.id === check.id) {
@@ -3048,11 +3070,17 @@ it.effect.each(["WAL stat fails", "the second batch group cannot be cloned"] as 
               });
               assert.isTrue(blocked, "the actual checkpoint must respect the lower limit");
               yield* eventLoopTurn;
-              assert.lengthOf(posts.mock.calls, 0, "the queued write must wait for the pin");
+              assert.isFalse(
+                posts.mock.calls.some(([request]) => request?.connectionSetting !== true),
+                "the queued write must wait for the pin",
+              );
               yield* Deferred.succeed(release, undefined);
               yield* Fiber.join(reader);
               yield* Fiber.join(waiter);
-              assert.equal(yield* countEntries(sql), failure === "WAL stat fails" ? 2 : 3);
+              assert.equal(
+                yield* countEntries(sql),
+                failure === "the second batch group cannot be cloned" ? 3 : 2,
+              );
             }).pipe(
               Effect.ensuring(Deferred.succeed(release, undefined)),
               Effect.ensuring(Effect.sync(hold.release)),
@@ -3065,6 +3093,129 @@ it.effect.each(["WAL stat fails", "the second batch group cannot be cloned"] as 
           readerFailureMode: "fail",
         },
       ),
+    ),
+);
+
+const failedWalLimitQuery = (writer: NodeWorkerThreads.Worker) =>
+  Effect.callback<void>((resume) => {
+    const receive = (reply: { error?: { message?: string } }) => {
+      if (reply.error?.message === "synthetic journal size limit query failure") {
+        resume(Effect.void);
+      }
+    };
+    writer.on("message", receive);
+    return Effect.sync(() => {
+      writer.off("message", receive);
+    });
+  });
+
+it.effect.each(["transient", "persistent"] as const)(
+  "retries a %s WAL limit read failure without depending on another write",
+  (fault) =>
+    withWalObservationControl((control) =>
+      Effect.gen(function* () {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })),
+          () => Effect.sync(() => vi.useRealTimers()),
+        );
+        yield* withFileClient(
+          (sql) =>
+            Effect.gen(function* () {
+              yield* sql`PRAGMA journal_mode = WAL`;
+              yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+              yield* sql`PRAGMA journal_size_limit = 16777216`;
+              yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+              // Keep lease cleanup from issuing a separate reset while the refresh is in flight.
+              const connection = yield* sql.reserve;
+              const writer = startedWorkers.findLast(
+                (worker) => !checkpointWorkers.includes(worker),
+              )!;
+              using checkpointRequests = vi.spyOn(checkpointWorkers.at(-1)!, "postMessage");
+              using writerRequests = vi.spyOn(writer, "postMessage");
+              const refreshes = () =>
+                writerRequests.mock.calls.filter(
+                  ([request]) =>
+                    request?.connectionSetting === true &&
+                    request.sql === "PRAGMA journal_size_limit",
+                ).length;
+
+              Atomics.store(control, 0, 7);
+              const failed = yield* Effect.forkChild(failedWalLimitQuery(writer), {
+                startImmediately: true,
+              });
+              yield* connection.executeRaw(
+                "INSERT INTO entries VALUES ('first after truncate')",
+                [],
+              );
+              yield* Fiber.join(failed);
+              yield* eventLoopTurn;
+              assert.equal(refreshes(), 1);
+              assert.lengthOf(checkpointRequests.mock.calls, 0);
+
+              const interactive = countEntries(sql).pipe(
+                SqliteClient.readOnly,
+                withReadPriority("interactive"),
+              );
+              const background = countEntries(sql).pipe(
+                SqliteClient.readOnly,
+                withReadPriority("background"),
+              );
+              if (fault === "transient") {
+                Atomics.store(control, 0, 0);
+                vi.advanceTimersByTime(61_000);
+                vi.useRealTimers();
+                const reads = yield* Effect.forEach([interactive, background], Effect.exit, {
+                  concurrency: 2,
+                });
+                assert.deepEqual(reads, [Exit.succeed(1), Exit.succeed(1)]);
+                assert.equal(refreshes(), 2);
+                assert.lengthOf(checkpointRequests.mock.calls, 1);
+                return;
+              }
+
+              for (const [index, delay] of [100, 200].entries()) {
+                const attempt = yield* Effect.forkChild(failedWalLimitQuery(writer), {
+                  startImmediately: true,
+                });
+                vi.advanceTimersByTime(delay - 1);
+                assert.equal(refreshes(), index + 1, "no retry before the backoff expires");
+                vi.advanceTimersByTime(1);
+                yield* eventLoopTurn;
+                assert.equal(refreshes(), index + 2, "one retry after the backoff expires");
+                yield* Fiber.join(attempt);
+                yield* eventLoopTurn;
+              }
+              const waiting = yield* Effect.forkChild(
+                Effect.all([interactive.pipe(Effect.flip), background.pipe(Effect.flip)], {
+                  concurrency: 2,
+                }),
+                { startImmediately: true },
+              );
+              yield* eventLoopTurn;
+              vi.advanceTimersByTime(250);
+              const failures = yield* Fiber.join(waiting);
+              for (const failure of failures) {
+                assert.include(failure.reason.cause, {
+                  _tag: "SqliteReaderAdmissionError",
+                  reason: "checkpoint-held",
+                });
+              }
+              assert.equal(refreshes(), 3);
+              assert.lengthOf(checkpointRequests.mock.calls, 0);
+            }).pipe(Effect.scoped),
+          {
+            writerWorker: true,
+            checkpointWorker: true,
+            readerPool: {
+              ...readerPoolOptions(2),
+              interactiveQueueTimeoutMs: 250,
+              backgroundQueueTimeoutMs: 250,
+            },
+            readerFailureMode: "fail",
+          },
+        );
+        if (fault === "persistent") assert.equal(vi.getTimerCount(), 0, "close cancels the retry");
+      }).pipe(Effect.scoped),
     ),
 );
 

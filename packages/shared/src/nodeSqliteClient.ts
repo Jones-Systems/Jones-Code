@@ -1020,7 +1020,9 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
             },
           });
           if (pending.size === 1) worker.ref();
-          if (options.role === "writer") transactionState = undefined;
+          // Internal settings cannot change transaction state or require a lease reset.
+          if (options.role === "writer" && (reset || !connectionSetting))
+            transactionState = undefined;
           try {
             if (reset) {
               // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers have no target origin.
@@ -1938,6 +1940,7 @@ const JONES_CHECKPOINT_FRAMES = 1000;
 const CHECKPOINT_IDLE_MS = 100;
 const CHECKPOINT_BUSY_TIMEOUT_MS = 1000;
 const CHECKPOINT_BACKPRESSURE_FRAMES = 32_768;
+const WAL_LIMIT_RETRY_MAX_MS = 5_000;
 
 const readSafeSqliteInteger = (value: unknown) => {
   const number = typeof value === "bigint" ? Number(value) : value;
@@ -2433,7 +2436,8 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   let checkpointed = 0;
   let sizeLimit: number | undefined;
   let refreshingSizeLimit = false;
-  let sizeLimitFailure: SqlError.SqlError | undefined;
+  let sizeLimitRetry: ReturnType<typeof setTimeout> | undefined;
+  let sizeLimitRetryMs = CHECKPOINT_IDLE_MS;
   let lastWriterSizeLimitExceeded: boolean | null = null;
   let sampled = false;
   readers.onSnapshot(() => ({
@@ -2446,11 +2450,11 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     truncatePending: !stopped && truncate !== undefined,
     truncateAcknowledged: !stopped && truncate !== undefined && acknowledged,
   }));
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(sizeLimitFailure?: SqlError.SqlError) => void>();
   const age = makeCheckpointAge(CHECKPOINT_MAX_AGE_MS, () => request());
   // Writes during a copy leave a tail. Past the threshold, copying it lets the log restart.
   const restartable = () => log >= JONES_CHECKPOINT_FRAMES && log > checkpointed;
-  const publish = () => {
+  const publish = (sizeLimitFailure?: SqlError.SqlError) => {
     age.waiting(!stopped && log > checkpointed);
     readers.updateUnsafe({
       generation,
@@ -2466,7 +2470,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
               ? "pressure"
               : "open",
     });
-    for (const listener of listeners) listener();
+    for (const listener of listeners) listener(sizeLimitFailure);
   };
   let restoring = false;
   const restoreFallback = () => {
@@ -2510,6 +2514,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   const handBack = () => {
     if (stopped) return;
     stopped = true;
+    clearTimeout(sizeLimitRetry);
     generation++;
     publish();
     restoreFallback();
@@ -2531,7 +2536,6 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     // The limit is connection-local. Recover it on the writer while admission is closed.
     const refreshGeneration = generation;
     refreshingSizeLimit = true;
-    sizeLimitFailure = undefined;
     runFork(
       query("PRAGMA journal_size_limit").pipe(
         Effect.exit,
@@ -2547,14 +2551,26 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
               ? readSafeSqliteInteger(reply.value[0]?.journal_size_limit)
               : undefined;
             if (limit === undefined) {
-              sizeLimitFailure = failed(
-                Exit.isFailure(reply) ? reply.cause : new Error("SQLite returned an invalid limit"),
-                "Failed to read the SQLite writer journal size limit",
-                "execute",
+              // Readers may be the only callers left. Retry at a bounded rate even without writes.
+              // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- Checkpoint admission owns this timer and clears it on retirement.
+              sizeLimitRetry = setTimeout(() => {
+                sizeLimitRetry = undefined;
+                request();
+              }, sizeLimitRetryMs);
+              sizeLimitRetry.unref();
+              sizeLimitRetryMs = Math.min(sizeLimitRetryMs * 2, WAL_LIMIT_RETRY_MAX_MS);
+              publish(
+                failed(
+                  Exit.isFailure(reply)
+                    ? reply.cause
+                    : new Error("SQLite returned an invalid limit"),
+                  "Failed to read the SQLite writer journal size limit",
+                  "execute",
+                ),
               );
-              publish();
               return;
             }
+            sizeLimitRetryMs = CHECKPOINT_IDLE_MS;
             sizeLimit = limit;
             request();
           }),
@@ -2574,7 +2590,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     readerReleasePending = false;
     if (!urgent && log - checkpointed < JONES_CHECKPOINT_FRAMES) return;
     if (uncertain && sizeLimit === undefined) {
-      refreshSizeLimit();
+      if (sizeLimitRetry === undefined) refreshSizeLimit();
       return;
     }
     age.requested();
@@ -2725,6 +2741,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     Effect.promise(async () => {
       stopped = true;
       closed = true;
+      clearTimeout(sizeLimitRetry);
       age.waiting(false);
       fallbackReady = false;
       readers.onReaderReleased(() => {});
@@ -2740,12 +2757,8 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     request();
   });
   const wait = Effect.callback<void, SqlError.SqlError>((resume) => {
-    const ready = () => {
-      const failure =
-        fallbackFailure ??
-        (!stopped && uncertain && sizeLimit === undefined && !inTransaction()
-          ? sizeLimitFailure
-          : undefined);
+    const ready = (sizeLimitFailure?: SqlError.SqlError) => {
+      const failure = fallbackFailure ?? sizeLimitFailure;
       if (failure !== undefined) {
         listeners.delete(ready);
         worker.unref();
@@ -2805,8 +2818,15 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         );
       }),
     );
-  // A lease rollback bypasses `run`, so a reset asked for during its transaction still waits.
-  return { run, writerReset: () => request() };
+  // A lease rollback bypasses `run`. The connection's journal size limit survives the rollback.
+  const writerReset = () => {
+    if (stopped) return;
+    generation++;
+    applyWalObservation(undefined);
+    publish();
+    request();
+  };
+  return { run, writerReset };
 });
 
 const make = Effect.fn("makeWithDatabase")(function* (
