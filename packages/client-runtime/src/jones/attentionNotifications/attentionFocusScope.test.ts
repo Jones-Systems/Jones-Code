@@ -7,19 +7,19 @@ describe("attention focus scope", () => {
     const scope = createAttentionFocusScope();
     scope.register("dock", "dock");
     scope.register("inline", "inline");
-    scope.register("popout", "popout");
+    scope.register("panel", "panel");
     expect(scope.owns("inline")).toBe(true);
-    expect(scope.owns("popout")).toBe(false);
+    expect(scope.owns("panel")).toBe(false);
     expect(scope.owns("dock")).toBe(false);
   });
 
-  it("falls back from inline to pop-out to dock", () => {
+  it("falls back from inline to side panel to dock", () => {
     const scope = createAttentionFocusScope();
     const stopInline = scope.register("inline", "inline");
     scope.register("dock", "dock");
-    const stopPopout = scope.register("popout", "popout");
+    const stopPopout = scope.register("panel", "panel");
     stopInline();
-    expect(scope.owns("popout")).toBe(true);
+    expect(scope.owns("panel")).toBe(true);
     expect(scope.owns("dock")).toBe(false);
     stopPopout();
     expect(scope.owns("dock")).toBe(true);
@@ -39,12 +39,12 @@ describe("attention focus scope", () => {
 
   it("never lets two panels own the shortcuts at once", () => {
     const scope = createAttentionFocusScope();
-    for (const surface of ["inline", "dock", "popout"] as const) scope.register(surface, surface);
-    const owners = (["inline", "dock", "popout"] as const).filter((id) => scope.owns(id));
+    for (const surface of ["inline", "dock", "panel"] as const) scope.register(surface, surface);
+    const owners = (["inline", "dock", "panel"] as const).filter((id) => scope.owns(id));
     expect(owners).toHaveLength(1);
-    scope.activate("popout");
-    expect((["inline", "dock", "popout"] as const).filter((id) => scope.owns(id))).toEqual([
-      "popout",
+    scope.activate("panel");
+    expect((["inline", "dock", "panel"] as const).filter((id) => scope.owns(id))).toEqual([
+      "panel",
     ]);
   });
 

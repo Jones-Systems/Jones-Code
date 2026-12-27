@@ -1,12 +1,12 @@
 /**
  * Decides which question panel in a window answers the `1`–`9` shortcuts, so two visible panels
  * never both take one keypress. The panel last focused or pointed at owns them; until then the
- * inline panel, then the pop-out, then the dock.
+ * inline panel, then the side panel, then the dock.
  */
 
-export type FocusSurface = "inline" | "dock" | "popout";
+export type FocusSurface = "inline" | "dock" | "panel";
 
-const FALLBACK_PRIORITY: Record<FocusSurface, number> = { inline: 0, popout: 1, dock: 2 };
+const FALLBACK_PRIORITY: Record<FocusSurface, number> = { inline: 0, panel: 1, dock: 2 };
 
 export interface AttentionFocusScope {
   /** Registers a panel; the returned function unregisters it. */

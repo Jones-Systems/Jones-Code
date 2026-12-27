@@ -254,7 +254,7 @@ async function openMousePlace([place, go]: (typeof mousePlaces)[number], detect:
       projectId: null,
       waitingSince: null,
     } as const;
-    const props = { surface: "dock", onOpenThread: () => {}, onHide: () => {} } as const;
+    const props = { onOpenThread: () => {}, onHide: () => {} } as const;
     await app.show(
       <AppAtomRegistryProvider>
         <AttentionNotificationDock entries={[entry]} {...props} />

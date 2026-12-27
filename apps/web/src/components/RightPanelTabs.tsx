@@ -38,6 +38,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  Bell,
   Bot,
   CircleDotIcon,
   Smartphone,
@@ -725,6 +726,8 @@ function surfaceTitle(
       return resolve(msg("Linked items"));
     case "subagents":
       return resolve(msg("Subagents"));
+    case "attention":
+      return resolve(msg("Request"));
     case "checklist":
       return resolve(msg("Checklist"));
     case "issue":
@@ -849,6 +852,8 @@ function SurfaceIcon({
           ) : null}
         </>
       );
+    case "attention":
+      return <Bell className="size-3 shrink-0" />;
     case "checklist":
       return <ListChecks className="size-3 shrink-0" />;
     case "issue":

@@ -1,6 +1,9 @@
 import type { DestructiveBatchView } from "@t3tools/client-runtime/jones/attention-notifications";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import "~/index.css";
+import { page, userEvent } from "vite-plus/test/browser";
+// The layout test measures real geometry, so the app's styles must apply.
+import "~/index.css";
 
 import { render } from "../../../test/render";
 import { DestructiveGuardHoldCard } from "./DestructiveGuardHoldCard";
@@ -69,6 +72,34 @@ it("offers no transcript for a request that was not spoken", async () => {
   expect(screen.container.querySelector('[data-slot="destructive-transcript-toggle"]')).toBeNull();
 });
 
+it.each([360, 448])(
+  "keeps the text column wide beside a sentence-long size summary at %ipx",
+  async (width) => {
+    const container = document.createElement("div");
+    container.style.width = `${width}px`;
+    document.body.append(container);
+    const sizeSummary = "1,045 checkouts across 4 machines (MacBook, Mac mini, VPS, Test Server)";
+    const item = {
+      id: "clean",
+      label: "Remove 1,045 clean checkouts of closed threads",
+      description: "Every commit is on GitHub, so each can be checked out again from its branch.",
+      riskLabel: "Recoverable from GitHub",
+      sizeBytes: null,
+      sizeSummary,
+      bullets: ["Primary project checkouts are kept"],
+    };
+    await using screen = await render(card({ batch: { ...batch, items: [item] } }), {
+      container,
+      router: false,
+    });
+    const list = screen.container.querySelector<HTMLElement>('[data-slot="destructive-items"]')!;
+    const description = screen.getByText(item.description).element();
+    expect(description.getBoundingClientRect().width).toBeGreaterThan(list.clientWidth * 0.6);
+    await expect.element(screen.getByText(sizeSummary)).toBeVisible();
+    expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
+  },
+);
+
 it("numbers the items and shows sizes and detail controls only where available", async () => {
   await using screen = await render(card());
   const rows = [...screen.container.querySelectorAll('[data-slot="destructive-item"]')];
@@ -87,7 +118,7 @@ it("starts with everything approved and the note empty", async () => {
   await using screen = await render(card());
   const summary = screen.container.querySelector('[data-slot="destructive-summary"]')!;
   expect(summary.textContent).toMatch(/4 selected \(~1\.81 GB\+ to remove\) · 0 skipped/);
-  await expect.element(screen.getByRole("button", { name: "Approve 4 of 4" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Approve 4 selected" })).toBeVisible();
   const note = screen.getByRole("textbox", { name: "Note to the agent" });
   await expect.element(note).toHaveValue("");
 });
@@ -99,7 +130,7 @@ it("approves a subset: unchecking an item updates the count, size and button", a
 
   const summary = screen.container.querySelector('[data-slot="destructive-summary"]')!;
   expect(summary.textContent).toMatch(/3 selected \(~620 MB\+ to remove\) · 1 skipped/);
-  await screen.getByRole("button", { name: "Approve 3 of 4" }).click();
+  await screen.getByRole("button", { name: "Approve 3 selected" }).click();
 
   expect(onApprove).toHaveBeenCalledOnce();
   const [decision] = onApprove.mock.calls[0]!;
@@ -123,7 +154,7 @@ it("expands an item into its members and recalculates the total as members are c
   const group = screen.getByRole("checkbox", { name: "Unused simulators" }).element();
   expect(group.getAttribute("aria-checked")).toBe("mixed");
 
-  await screen.getByRole("button", { name: "Approve 4 of 4" }).click();
+  await screen.getByRole("button", { name: "Approve 4 selected" }).click();
   const [decision] = onApprove.mock.calls[0]!;
   expect(decision.approvedMemberIds.sims).toEqual(["ios16", "ios17-2"]);
 });
@@ -147,12 +178,12 @@ it("shows an item's explanation and bullets when expanded", async () => {
   await expect.element(screen.getByText("scratch-app")).toBeVisible();
 });
 
-it("adds & Send to the approve button once a note is typed, and hands the note back", async () => {
+it("keeps the selection count when a note is typed and hands the note back", async () => {
   const onApprove = vi.fn();
   await using screen = await render(card({ onApprove }));
   await userEvent.type(screen.getByRole("textbox", { name: "Note to the agent" }), "keep the logs");
 
-  await screen.getByRole("button", { name: "Approve 4 of 4 & Send" }).click();
+  await screen.getByRole("button", { name: "Approve 4 selected" }).click();
   expect(onApprove.mock.calls[0]![0].note).toBe("keep the logs");
 });
 
@@ -172,7 +203,7 @@ it("cannot approve when everything is skipped, but can still deny", async () => 
     card({ batch: { ...batch, items: [{ id: "only", label: "Only item", sizeBytes: 5 * MB }] } }),
   );
   await screen.getByRole("checkbox", { name: "Only item" }).click();
-  await expect.element(screen.getByRole("button", { name: "Approve 0 of 1" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Approve selected" })).toBeDisabled();
   await expect.element(screen.getByRole("button", { name: "Deny all" })).toBeEnabled();
 });
 
@@ -190,7 +221,7 @@ it("shows the paperclip only when attachments are supported", async () => {
 it("disables every control while the request is being sent", async () => {
   await using screen = await render(card({ disabled: true }));
   await expect.element(screen.getByRole("button", { name: "Deny all" })).toBeDisabled();
-  await expect.element(screen.getByRole("button", { name: "Approve 4 of 4" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Approve 4 selected" })).toBeDisabled();
   await expect.element(screen.getByRole("textbox", { name: "Note to the agent" })).toBeDisabled();
 });
 
@@ -202,3 +233,41 @@ it("draws the quiet rose outline and tints only the header band", async () => {
   expect(root.className).toContain("--chat-composer-attached-tint:transparent");
   await expect.element(screen.getByTestId("header")).toBeVisible();
 });
+
+it.each([760, 400])(
+  "keeps the checklist scrollable and the note and actions reachable at %ipx",
+  async (height) => {
+    await page.viewport(560, height);
+    const items = Array.from({ length: 15 }, (_, i) => ({
+      id: String(i),
+      label: `Remove sample files from archive ${i + 1}`,
+      description: "Keep the originals and only remove copies older than a month.",
+      sizeBytes: MB,
+    }));
+    await using screen = await render(card({ batch: { ...batch, items } }));
+    const field = screen.getByRole("textbox", { name: "Note to the agent" });
+    const note = field.element() as HTMLTextAreaElement;
+    const list = screen.container.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    const footer = screen.container.querySelector<HTMLElement>(
+      '[data-slot="destructive-approve"]',
+    )!;
+    await field.fill("One line");
+    const oneLine = note.clientHeight;
+    await field.fill("Keep originals.\nCheck dates.\nSend a summary.");
+    expect(note.clientHeight).toBeGreaterThan(oneLine);
+    expect(note.scrollHeight).toBe(note.clientHeight);
+    expect(note.getBoundingClientRect().top).toBeGreaterThan(list.getBoundingClientRect().bottom);
+    if (height === 760) expect(list.clientHeight).toBeGreaterThan(256);
+    expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+    const last = screen.getByRole("checkbox", { name: "Remove sample files from archive 15" });
+    await last.click();
+    await expect.element(last).not.toBeChecked();
+    expect(list.scrollTop).toBeGreaterThan(0);
+    const transcript = "Keep the archive. ".repeat(180);
+    await field.fill(transcript);
+    expect(note.value).toBe(transcript);
+    expect(note.scrollHeight).toBeGreaterThan(note.clientHeight);
+    expect(footer.getBoundingClientRect().bottom).toBeLessThanOrEqual(height);
+    expect(footer.getBoundingClientRect().top).toBeGreaterThan(note.getBoundingClientRect().bottom);
+  },
+);

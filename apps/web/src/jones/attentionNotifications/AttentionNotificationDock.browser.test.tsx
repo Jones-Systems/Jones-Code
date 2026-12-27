@@ -164,9 +164,7 @@ function dock(overrides: Partial<Parameters<typeof AttentionNotificationDock>[0]
   return (
     <AttentionNotificationDock
       entries={[inputEntry("a"), inputEntry("b")]}
-      surface="dock"
       onOpenThread={vi.fn()}
-      onTogglePopout={vi.fn()}
       onHide={vi.fn()}
       {...overrides}
     />
@@ -180,7 +178,7 @@ function titleButton(screen: Screen) {
   );
 }
 
-it("checks snooze only once for the question shared by the dock and pop-out", async () => {
+it("checks snooze only once for the question shared by the dock and side panel", async () => {
   using _minute = vi.spyOn(minuteTick, "getSnapshot").mockReturnValue("2026-12-01T10:00");
   using _channel = stubGlobal("BroadcastChannel", undefined);
   const other = EnvironmentId.make("env-2");
@@ -235,9 +233,10 @@ it("checks snooze only once for the question shared by the dock and pop-out", as
       );
     expect(surfaces()).toEqual(["dock"]);
     expect(snoozeReads).toEqual([question.id]);
-    await screen.getByRole("button", { name: "Pop out" }).click();
-    expect(surfaces()).toEqual(["popout"]);
-    await screen.getByRole("button", { name: "Dock back" }).click();
+    await screen.getByRole("button", { name: "Open in side panel" }).click();
+    expect(surfaces()).toEqual([]);
+    expect(document.querySelector('[data-surface="panel"]')).not.toBeNull();
+    await page.getByRole("button", { name: "Close side panel" }).click();
     expect(surfaces()).toEqual(["dock"]);
   } finally {
     registry.dispose();
@@ -331,14 +330,14 @@ it("omits the pull request badge when the thread has none", async () => {
   expect(screen.container.querySelector('[data-slot="attention-pr-badge"]')).toBeNull();
 });
 
-it("puts pop-out, hide and minimize in the header with minimize farthest right", async () => {
+it("puts side panel, hide and minimize in the header with minimize farthest right", async () => {
   await using screen = await render(dock());
   const controls = [
     ...screen.container.querySelectorAll(
-      '[data-slot="attention-popout"], [data-slot="attention-hide"], [data-slot="attention-minimize"]',
+      '[data-slot="attention-panel-toggle"], [data-slot="attention-hide"], [data-slot="attention-minimize"]',
     ),
   ].map((element) => element.getAttribute("data-slot"));
-  expect(controls).toEqual(["attention-popout", "attention-hide", "attention-minimize"]);
+  expect(controls).toEqual(["attention-panel-toggle", "attention-hide", "attention-minimize"]);
   await expect
     .element(
       screen.getByRole("button", { name: "Hide from notifications (stays pending in thread)" }),
@@ -355,20 +354,15 @@ it("hides a request from the stack without answering it", async () => {
   expect(onHide).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
 });
 
-it("offers Pop out in the dock and Dock back in the pop-out, and nothing when it cannot", async () => {
-  await using inDock = await render(dock());
-  await expect.element(inDock.getByRole("button", { name: "Pop out" })).toBeVisible();
-  await using inPopout = await render(dock({ surface: "popout" }));
-  await expect.element(inPopout.getByRole("button", { name: "Dock back" })).toBeVisible();
-  await using without = await render(dock({ onTogglePopout: undefined }));
-  expect(without.container.querySelector('[data-slot="attention-popout"]')).toBeNull();
-});
-
-it("toggles pop-out for the shown request", async () => {
-  const onTogglePopout = vi.fn();
-  await using screen = await render(dock({ onTogglePopout }));
-  await screen.getByRole("button", { name: "Pop out" }).click();
-  expect(onTogglePopout).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+it("moves the current question into the side sheet without leaving a second actionable copy", async () => {
+  await using screen = await render(dock());
+  await screen.getByRole("button", { name: "Open in side panel" }).click();
+  const panel = document.querySelector('[data-slot="attention-side-panel"]')!;
+  expect(panel.textContent).toContain("Question for Thread a");
+  expect(document.querySelectorAll('[data-slot="attention-card"]')).toHaveLength(1);
+  await page.getByRole("button", { name: "Close side panel" }).click();
+  expect(panel.isConnected).toBe(false);
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread a");
 });
 
 it("minimizes to one row with the waiting count and expands again", async () => {
@@ -514,7 +508,7 @@ it("shows a destructive hold's own card, with the shared header", async () => {
     screen.container.querySelector('[data-slot="attention-header"][data-tone="destructive"]'),
   ).not.toBeNull();
   expect(screen.container.querySelector('[data-testid="input-body"]')).toBeNull();
-  await expect.element(screen.getByRole("button", { name: "Approve 1 of 1" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Approve 1 selected" })).toBeDisabled();
 });
 
 it("says a saved answer did not start the agent, and offers the thread and Dismiss but no resend", async () => {
@@ -625,18 +619,6 @@ it("tells the user a request was answered elsewhere and lets them copy their dra
   }
 });
 
-it("floats at the bottom right, at the top right for the in-page pop-out, and fills a window of its own", async () => {
-  const slot = (screen: { container: HTMLElement }) =>
-    screen.container.querySelector<HTMLElement>('[data-slot="attention-dock"]')!.className;
-  await using floating = await render(dock());
-  expect(slot(floating)).toContain("bottom-4");
-  await using top = await render(dock({ layout: "floating-top" }));
-  expect(slot(top)).toContain("top-12");
-  await using fill = await render(dock({ layout: "fill" }));
-  expect(slot(fill)).not.toContain("fixed");
-  expect(slot(fill)).toContain("h-full");
-});
-
 const LONG_NAME = "A workstream whose name is far longer than any card could show on one line";
 
 /** A minute as `minuteTick` reports it, from a local wall-clock time. */
@@ -659,8 +641,6 @@ function header(props: Partial<Parameters<typeof AttentionRequestHeader>[0]> = {
     <div style={{ width }}>
       <AttentionRequestHeader
         entry={askedEntry("a")}
-        poppedOut={false}
-        onTogglePopout={vi.fn()}
         onHide={vi.fn()}
         onMinimize={vi.fn()}
         onOpenThread={vi.fn()}

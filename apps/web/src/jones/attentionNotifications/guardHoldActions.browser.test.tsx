@@ -8,6 +8,10 @@ import {
 } from "@t3tools/client-runtime/jones/attention-notifications";
 import { toLiveSubscriptionState } from "@t3tools/client-runtime/jones/live-subscription";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { AttentionSidePanel } from "./AttentionSidePanel";
+import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
+import { useRightPanelStore, selectActiveRightPanelSurface } from "../../rightPanelStore";
+import { page } from "vite-plus/test/browser";
 import { useLocation } from "@tanstack/react-router";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Effect from "effect/Effect";
@@ -30,6 +34,13 @@ import { getAnswerDraftStore, getDismissedNotificationsStore } from "./attention
 import "~/index.css";
 import { expect, it, vi } from "vite-plus/test";
 
+vi.mock(import("../../hooks/useThreadRouteTarget"), async (original) => ({
+  ...(await original()),
+  useThreadRouteRef: function useRoute() {
+    const search = useLocation({ select: (location) => location.searchStr });
+    return search === "?thread=home" ? threadRef : search === "?thread=other" ? otherThread : null;
+  },
+}));
 const commands = vi.hoisted(() => ({ resolve: vi.fn(), list: vi.fn() }));
 const inbox = vi.hoisted(() => ({ read: vi.fn(), pending: vi.fn() }));
 vi.mock(import("./attentionInbox"), async (importOriginal) => ({
@@ -170,7 +181,6 @@ function Harness({ items }: { items: ReadonlyArray<AttentionInboxItem> }) {
   return (
     <AttentionNotificationDock
       entries={entries}
-      surface="dock"
       onOpenThread={vi.fn()}
       onHide={vi.fn()}
       destructive={destructive}
@@ -204,7 +214,7 @@ it("approves part of a hold through guardHold.resolve, then leaves the stack", a
   await screen.getByRole("button", { name: "Show details for Remove stale worktrees" }).click();
   await screen.getByRole("checkbox", { name: "feat-b" }).click();
   await screen.getByRole("textbox", { name: "Note to the agent" }).fill("keep feat-b for now");
-  await screen.getByRole("button", { name: "Approve 2 of 3 & Send" }).click();
+  await screen.getByRole("button", { name: "Approve 2 selected" }).click();
 
   await vi.waitFor(() => expect(commands.resolve).toHaveBeenCalledTimes(1));
   expect(commands.resolve).toHaveBeenCalledWith({
@@ -251,7 +261,7 @@ it("reloads a hold that changed since it was shown, and shows its current items"
     success({ environmentId: env, holds: [makeHold(2, "Delete build caches and logs")] }),
   );
   await using screen = await render(<Harness items={[inboxItem(makeHold())]} />);
-  await screen.getByRole("button", { name: "Approve 3 of 3" }).click();
+  await screen.getByRole("button", { name: "Approve 3 selected" }).click();
 
   await vi.waitFor(() =>
     expect(commands.list).toHaveBeenCalledWith({
@@ -268,7 +278,7 @@ it("reloads a hold that changed since it was shown, and shows its current items"
 
   // The next answer names the reloaded revision.
   commands.resolve.mockResolvedValue(success(makeHold(3)));
-  await screen.getByRole("button", { name: "Approve 3 of 3" }).click();
+  await screen.getByRole("button", { name: "Approve 3 selected" }).click();
   await vi.waitFor(() =>
     expect(commands.resolve).toHaveBeenLastCalledWith(
       expect.objectContaining({ input: expect.objectContaining({ revision: 2 }) }),
@@ -369,14 +379,14 @@ it("keeps four hidden batches accessible in their thread with separate notes and
     await screen.getByRole("button", { name: "Test Server" }).click();
     await expect.element(logs()).not.toBeChecked();
     await expect.element(note()).toHaveValue("Preserve logs");
-    await screen.getByRole("button", { name: "Pop out" }).click();
-    await expect.element(screen.getByText(/Answering in pop-out/)).toBeVisible();
+    await screen.getByRole("button", { name: "Open in side panel" }).click();
+    expect(document.querySelector('[data-slot="attention-side-panel"]')).not.toBeNull();
     expect(card(screen)).toBeNull();
     await screen.rerender(<Harness items={[inboxItem(holds[0]!)]} />);
     await expect.element(note()).toHaveValue("Preserve logs");
     await note().fill("Changed in the dock");
     await screen.rerender(inline());
-    await screen.getByRole("button", { name: "Dock back" }).click();
+    expect(document.querySelector('[data-slot="attention-side-panel"]')).toBeNull();
     await expect.element(note()).toHaveValue("Changed in the dock");
     await expect.element(logs()).not.toBeChecked();
     setInbox([{ ...holds[0]!, revision: 2 }]);
@@ -386,7 +396,7 @@ it("keeps four hidden batches accessible in their thread with separate notes and
     await expect.element(note()).toHaveValue("");
     await expect.element(note()).toBeDisabled();
     await expect.element(screen.getByRole("button", { name: "Deny all" })).toBeDisabled();
-    await expect.element(screen.getByRole("button", { name: "Approve 3 of 3" })).toBeDisabled();
+    await expect.element(screen.getByRole("button", { name: "Approve 3 selected" })).toBeDisabled();
     expect(commands.resolve).not.toHaveBeenCalled();
   } finally {
     for (const hold of holds) hidden.restore(`${env}:${hold.holdId}`);
@@ -436,15 +446,87 @@ it("never lets a delayed empty fallback broadcast deletion of another window's n
   }
 });
 
+const otherThread = { ...threadRef, threadId: ThreadId.make("other") };
+
+function PanelHost() {
+  const host = useThreadRouteRef();
+  const surface = useRightPanelStore((state) =>
+    selectActiveRightPanelSurface(state.byThreadKey, host),
+  );
+  return surface?.kind === "attention" ? <AttentionSidePanel /> : null;
+}
+
 function ThreadPage() {
   const other = useLocation({ select: (location) => location.searchStr === "?thread=other" });
   return (
     <>
       <AttentionNotificationCoordinator />
       {other ? <div>Another thread</div> : inline()}
+      <PanelHost />
     </>
   );
 }
+
+it("moves a background approval into the current thread's tab only while it can render there", async () => {
+  reset();
+  const hold = makeHold();
+  const key = guardDraftKey(hold);
+  setInbox([hold]);
+  getAnswerDraftStore().claimLease(key, "popout");
+  const store = useRightPanelStore.getState();
+  const open = () => page.getByRole("button", { name: "Open in side panel" }).click();
+  const note = () => page.getByRole("textbox", { name: "Note to the agent" });
+  const logs = () => page.getByRole("checkbox", { name: "Truncate logs" });
+  const inPanel = () => document.querySelector('[data-slot="attention-side-panel"] textarea');
+  const ui = (mounted: boolean) => (
+    <>
+      <AttentionNotificationCoordinator />
+      {mounted && <PanelHost />}
+    </>
+  );
+  await using screen = await render(ui(false), { router: "/?thread=other" });
+  try {
+    await logs().click();
+    await note().fill("Keep the logs");
+    await open();
+    // No outlet mounted (for example while a view is loading). Keep the form in the dock.
+    expect(inPanel()).toBeNull();
+    await expect.element(note()).toHaveValue("Keep the logs");
+    await screen.rerender(ui(true));
+    expect(inPanel()).toBe(note().element());
+    expect(screen.router!.state.location.searchStr).toBe("?thread=other");
+    expect(document.querySelectorAll('[data-slot="destructive-approve"]')).toHaveLength(1);
+    await expect.element(logs()).not.toBeChecked();
+    await note().fill("Keep these for the report");
+    const { storage, name } = useRightPanelStore.persist.getOptions();
+    const saved = await storage!.getItem(name!);
+    expect(JSON.stringify(saved)).not.toContain('"attention"');
+    await act(() => store.close(otherThread));
+    expect(inPanel()).toBeNull();
+    await expect.element(note()).toHaveValue("Keep these for the report");
+    await open();
+    expect(inPanel()).toBe(note().element());
+    await act(() => store.open(otherThread, "diff"));
+    expect(inPanel()).toBeNull();
+    await open();
+    await act(() => store.closeSurface(otherThread, "attention"));
+    expect(inPanel()).toBeNull();
+    await expect.element(logs()).not.toBeChecked();
+    await open();
+    const answer = Promise.withResolvers<ReturnType<typeof success>>();
+    commands.resolve.mockReturnValue(answer.promise);
+    await page.getByRole("button", { name: "Approve 2 selected" }).click();
+    await act(() => store.closeSurface(otherThread, "attention"));
+    await expect.element(page.getByRole("button", { name: "Approve 2 selected" })).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: "Deny all" })).toBeDisabled();
+    expect(commands.resolve).toHaveBeenCalledTimes(1);
+    await act(() => answer.resolve(success({ ...hold, status: "resolved" })));
+    await vi.waitFor(() => expect(card(screen)).toBeNull());
+  } finally {
+    store.closeSurface(otherThread, "diff");
+    getAnswerDraftStore().remove(key);
+  }
+});
 
 const activeShell = makeThreadFixture({ environmentId: env, id: threadRef.threadId });
 
@@ -560,7 +642,7 @@ it.each(["stale miss", "pending hold"])(
   },
 );
 
-it("keeps one pop-out queue for a fallback hold and a question across thread navigation and recovery", async () => {
+it("restores one dock queue for a fallback hold and a question across thread navigation and recovery", async () => {
   reset();
   const hold = makeHold();
   const questionEnv = EnvironmentId.make("env-2");
@@ -598,33 +680,27 @@ it("keeps one pop-out queue for a fallback hold and a question across thread nav
         <ThreadPage />
       </RegistryContext.Provider>
     );
-    await using screen = await render(ui());
-    const docks = () =>
-      screen.container.querySelectorAll('[data-slot="attention-dock"][data-surface="popout"]');
-    await screen.getByRole("textbox", { name: "Note to the agent" }).fill("Still reviewing");
-    await screen.getByRole("button", { name: "Pop out" }).first().click();
-    await expect.element(screen.getByText("Ordinary question")).toBeVisible();
-    await screen.getByRole("button", { name: "Pop out" }).click();
-    await expect.element(screen.getByText(/Answering in pop-out/)).toBeVisible();
-    expect(
-      document.querySelectorAll('[data-slot="attention-dock"][data-surface="popout"]'),
-    ).toHaveLength(1);
+    await using screen = await render(ui(), { router: "/?thread=home" });
+    const dock = () => screen.container.querySelector('[data-slot="attention-dock"]');
+    const note = () => page.getByRole("textbox", { name: "Note to the agent" });
+    await note().fill("Still reviewing");
+    await screen.getByRole("button", { name: "Open in side panel" }).last().click();
+    expect(document.querySelector('[data-slot="attention-side-panel"] textarea')).not.toBeNull();
+    await expect.element(note()).toHaveValue("Still reviewing");
     await act(() => screen.router!.history.push("/?thread=other"));
     await expect.element(screen.getByText("Another thread")).toBeVisible();
-    expect(docks()).toHaveLength(1);
-    expect(docks()[0]?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(2);
-    expect(docks()[0]?.querySelectorAll('[data-slot="attention-card"]')).toHaveLength(1);
+    expect(document.querySelector('[data-slot="attention-side-panel"]')).toBeNull();
+    expect(dock()?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(2);
+    expect(dock()?.querySelectorAll('[data-slot="attention-card"]')).toHaveLength(1);
     await screen.getByRole("button", { name: "Delete build caches", exact: true }).click();
-    await expect
-      .element(screen.getByRole("textbox", { name: "Note to the agent" }))
-      .toHaveValue("Still reviewing");
+    await expect.element(note()).toHaveValue("Still reviewing");
     await act(() =>
       registry.set(
         snapshots,
         new Map(current).set(env, { environmentId: env, items: [inboxItem(hold)] }),
       ),
     );
-    expect(docks()[0]?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(2);
+    expect(dock()?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(2);
     inbox.pending.mockReturnValue(
       Atom.make(
         AsyncResult.success({
@@ -638,7 +714,7 @@ it("keeps one pop-out queue for a fallback hold and a question across thread nav
       registry.set(snapshots, new Map(current).set(env, { environmentId: env, items: [] })),
     );
     await expect.element(screen.getByText("Ordinary question")).toBeVisible();
-    expect(docks()[0]?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(0);
+    expect(dock()?.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(0);
     expect(getAnswerDraftStore().get(guardDraftKey(hold))).toBeUndefined();
   } finally {
     registry.dispose();
@@ -704,7 +780,7 @@ it("checks pending holds without an inbox, retries a failed read, and removes an
         });
   });
   inbox.pending.mockReturnValue(query);
-  await using screen = await render(<ThreadPage />);
+  await using screen = await render(<ThreadPage />, { router: "/?thread=home" });
   await expect.element(screen.getByText("Could not load destructive approvals.")).toBeVisible();
   expect(inbox.pending).toHaveBeenCalledWith({
     environmentId: env,
@@ -716,12 +792,10 @@ it("checks pending holds without an inbox, retries a failed read, and removes an
   expect(screen.container.querySelectorAll('[data-slot="attention-pill"]')).toHaveLength(0);
   await screen.getByRole("textbox", { name: "Note to the agent" }).fill("No");
   expect(getAnswerDraftStore().get(guardDraftKey(hold))?.guardDraft?.note).toBe("No");
-  await screen.getByRole("button", { name: "Pop out" }).click();
-  await expect.element(screen.getByText(/Answering in pop-out/)).toBeVisible();
-  const floating = document.querySelector('[data-slot="attention-dock"][data-surface="popout"]');
+  await screen.getByRole("button", { name: "Open in side panel" }).click();
+  const floating = document.querySelector('[data-slot="attention-side-panel"]');
   expect(floating?.querySelector("textarea")?.value).toBe("No");
-  expect(floating?.querySelector('[aria-label="Dock back"]')).not.toBeNull();
-  await screen.getByText("Dock back").click();
+  await page.getByRole("button", { name: "Close side panel" }).click();
   expect(floating?.isConnected).toBe(false);
   await expect
     .element(screen.getByRole("textbox", { name: "Note to the agent" }))

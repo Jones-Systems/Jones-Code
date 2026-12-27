@@ -136,17 +136,15 @@ describe("visibleAttentionEntries", () => {
     entries,
     dismissedKeys: new Set<string>(),
     activeThread: null,
-    leaseOf: () => undefined,
   } as const;
 
   it("shows everything waiting in the dock by default", () => {
-    expect(visibleAttentionEntries({ ...base, surface: "dock" })).toHaveLength(3);
+    expect(visibleAttentionEntries({ ...base })).toHaveLength(3);
   });
 
   it("hides what the user hid, without touching the others", () => {
     const visible = visibleAttentionEntries({
       ...base,
-      surface: "dock",
       dismissedKeys: new Set(["env-1:request-b"]),
     });
     expect(threadIds(visible)).toEqual(["a", "c"]);
@@ -155,7 +153,6 @@ describe("visibleAttentionEntries", () => {
   it("leaves out the open thread's own question, which its inline composer already asks", () => {
     const visible = visibleAttentionEntries({
       ...base,
-      surface: "dock",
       activeThread: { environmentId: "env-1", threadId: "b" },
     });
     expect(threadIds(visible)).toEqual(["a", "c"]);
@@ -164,45 +161,18 @@ describe("visibleAttentionEntries", () => {
   it("does not treat the same thread id in another environment as the open thread", () => {
     const visible = visibleAttentionEntries({
       ...base,
-      surface: "dock",
       activeThread: { environmentId: "env-2", threadId: "b" },
     });
     expect(visible).toHaveLength(3);
   });
 
-  it("moves popped-out requests from the dock to the pop-out", () => {
-    const leaseOf = (entry: AttentionEntry) =>
-      entry.requestId === "request-b" ? ("popout" as const) : ("dock" as const);
-    expect(threadIds(visibleAttentionEntries({ ...base, leaseOf, surface: "dock" }))).toEqual([
-      "a",
-      "c",
-    ]);
-    expect(threadIds(visibleAttentionEntries({ ...base, leaseOf, surface: "popout" }))).toEqual([
-      "b",
-    ]);
-  });
-
-  it("shows a popped-out request in the pop-out even for the open thread, and even if hidden", () => {
-    const visible = visibleAttentionEntries({
-      ...base,
-      surface: "popout",
-      leaseOf: () => "popout",
-      activeThread: { environmentId: "env-1", threadId: "a" },
-      dismissedKeys: new Set(["env-1:request-a"]),
-    });
-    expect(threadIds(visible)).toEqual(["a", "b", "c"]);
-  });
-
   it("hides a destructive hold only when asked, like any other entry", () => {
     const hold = destructive("x");
-    expect(
-      visibleAttentionEntries({ ...base, entries: [hold, ...entries], surface: "dock" })[0],
-    ).toBe(hold);
+    expect(visibleAttentionEntries({ ...base, entries: [hold, ...entries] })[0]).toBe(hold);
     expect(
       visibleAttentionEntries({
         ...base,
         entries: [hold, ...entries],
-        surface: "dock",
         dismissedKeys: new Set([hold.key]),
       }).some((entry) => entry.kind === "destructive"),
     ).toBe(false);
@@ -256,25 +226,14 @@ describe("attentionKeysOf", () => {
 });
 
 describe("visibleAttentionEntries with guard holds", () => {
-  it("leaves the open thread's hold inline unless explicitly popped out", () => {
+  it("leaves the open thread's hold inline", () => {
     const hold = destructive("open");
     const visible = visibleAttentionEntries({
       entries: [input("a"), hold],
       dismissedKeys: new Set(),
       activeThread: { environmentId: "env-1", threadId: "thread-open" },
-      leaseOf: () => undefined,
-      surface: "dock",
     });
     expect(visible).toEqual([input("a")]);
-    expect(
-      visibleAttentionEntries({
-        entries: [hold],
-        dismissedKeys: new Set([hold.key]),
-        activeThread: { environmentId: "env-1", threadId: "thread-open" },
-        leaseOf: () => "popout",
-        surface: "popout",
-      }),
-    ).toEqual([hold]);
   });
 });
 
@@ -436,8 +395,6 @@ describe("deriveInboxEntries", () => {
         entries,
         dismissedKeys: new Set(dismissed),
         activeThread: openThread === null ? null : { environmentId: "env-1", threadId: openThread },
-        leaseOf: () => undefined,
-        surface: "dock",
       });
     expect(visible([], "another")).toEqual(entries);
     expect(visible([], "thread-a")).toEqual([]);

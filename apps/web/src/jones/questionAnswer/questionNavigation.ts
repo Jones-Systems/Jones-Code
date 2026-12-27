@@ -18,7 +18,7 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 export type QuestionTraversalDirection = "previous" | "next";
 
 const NON_ENGAGING_CARD_CONTROLS =
-  "[data-pending-user-input-toggle], [data-pending-user-input-dismiss], [data-slot='attention-popout']";
+  "[data-pending-user-input-toggle], [data-pending-user-input-dismiss], [data-slot='attention-panel-toggle']";
 
 const OVERLAY_SELECTOR =
   '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]';

@@ -1,9 +1,9 @@
 import type { DestructiveSelection } from "./destructiveBatch.ts";
 
 /**
- * Unsent answer drafts, one per pending request, shared by the inline composer, the dock and the
- * pop-out through a same-origin `BroadcastChannel` (window-local without one). Nothing here is
- * sent to a server: the request stays pending until a surface submits it.
+ * Unsent answers are shared with other windows over a same-origin BroadcastChannel.
+ * The old "popout" value remains decodable for mixed-version windows. No lease controls
+ * where a form is rendered and a live surface can always reclaim an old draft.
  */
 
 /** A surface that can edit a request's answer. */
@@ -33,7 +33,7 @@ export interface AnswerDraftEntry extends DraftVersion {
   readonly guardDraft?: GuardDraft;
   readonly answers: Readonly<Record<string, AnswerDraftQuestion>>;
   readonly questionIndex: number;
-  /** The surface that last claimed editing. A pop-out stays until it is explicitly docked back. */
+  /** The surface that last claimed editing, used to locate unsent drafts. */
   readonly lease: AnswerSurface;
   /** The draft key includes the hold revision. Only an explicit edit advances its field's clock. */
   readonly selectionVersions?: SelectionVersions;
@@ -289,14 +289,7 @@ export interface AnswerDraftStore {
   /** Replaces every question's draft at once, for adopting an existing draft store's contents. */
   replaceAnswers(key: string, answers: Readonly<Record<string, AnswerDraftQuestion>>): void;
   setQuestionIndex(key: string, questionIndex: number): void;
-  /**
-   * Claims editing for a surface. A pop-out keeps its lease against inline and dock claims, so
-   * focusing the thread behind it does not silently take the request back; pass `force` to
-   * dock it back on purpose.
-   */
-  claimLease(key: string, surface: AnswerSurface, options?: { readonly force?: boolean }): void;
-  /** Returns a pop-out lease to the thread's own surfaces. */
-  dockBack(key: string): void;
+  claimLease(key: string, surface: AnswerSurface): void;
   remove(key: string): void;
   /** Drops drafts whose request is no longer pending. */
   prune(liveKeys: ReadonlySet<string>): void;
@@ -422,15 +415,10 @@ export function createAnswerDraftStore(
       if (entries.get(key)?.questionIndex === questionIndex) return;
       write(key, (entry) => ({ ...entry, questionIndex }));
     },
-    claimLease: (key, surface, claim) => {
+    claimLease: (key, surface) => {
       const current = entries.get(key);
       if (current?.lease === surface) return;
-      if (current?.lease === "popout" && surface !== "popout" && claim?.force !== true) return;
       write(key, (entry, stamp) => ({ ...entry, lease: surface, leaseVersion: stamp }));
-    },
-    dockBack: (key) => {
-      if (entries.get(key)?.lease !== "popout") return;
-      write(key, (entry, stamp) => ({ ...entry, lease: "dock", leaseVersion: stamp }));
     },
     remove: (key) => {
       if (!entries.delete(key)) return;

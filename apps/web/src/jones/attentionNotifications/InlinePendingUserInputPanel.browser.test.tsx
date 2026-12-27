@@ -1,7 +1,7 @@
 import { answerDraftKey } from "@t3tools/client-runtime/jones/attention-notifications";
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import type { PendingUserInput } from "../../session-logic";
@@ -29,14 +29,14 @@ const prompt: PendingUserInput = {
 };
 const key = answerDraftKey(environmentId, threadId, prompt.requestId);
 
-function panel(props: { onToggleOption?: () => boolean } = {}) {
+function panel(props: { onToggleOption?: () => boolean; selected?: boolean } = {}) {
   return (
     <InlinePendingUserInputPanel
       pendingUserInputs={[prompt]}
       cwd={undefined}
       threadRef={threadRef}
       respondingRequestIds={[]}
-      answers={{}}
+      answers={props.selected ? { question: { selectedOptionValues: ["Incremental"] } } : {}}
       questionIndex={0}
       onToggleOption={props.onToggleOption ?? vi.fn(() => true)}
       onAdvance={vi.fn()}
@@ -50,46 +50,33 @@ function freshDrafts(): Disposable {
   return { [Symbol.dispose]: () => getAnswerDraftStore().remove(key) };
 }
 
-it("transfers editing from the inline question to the pop-out and back", async () => {
+it("moves one editable question to the side sheet and back with its draft intact", async () => {
   using _drafts = freshDrafts();
-  await using screen = await render(panel());
+  getAnswerDraftStore().setAnswer(key, "question", { customAnswer: "Staged rollout" });
+  const onToggleOption = vi.fn(() => true);
+  await using screen = await render(panel({ onToggleOption }));
+  await screen.getByRole("button", { name: "Open in side panel" }).click();
+  expect(document.querySelectorAll('[data-slot="inline-pending-user-input"]')).toHaveLength(1);
+  expect(screen.container.querySelector('[data-slot="inline-pending-user-input"]')).toBeNull();
+  await page.getByText("Incremental").click();
+  expect(onToggleOption).toHaveBeenCalledOnce();
+  await screen.rerender(panel({ onToggleOption, selected: true }));
+  const selected = () => document.querySelector("[aria-pressed=true]")?.textContent;
+  expect(selected()).toContain("Incremental");
+  await page.getByRole("button", { name: "Close side panel" }).click();
   await expect.element(screen.getByText("How should this ship?")).toBeVisible();
-  expect(getAnswerDraftStore().get(key)?.lease).toBe("inline");
-
-  const button = screen.getByRole("button", { name: "Pop out" });
-  await expect.element(button).toBeVisible();
-  expect(button.element().textContent?.trim()).toBe("");
-  expect(button.element().querySelector("svg")).not.toBeNull();
-
-  await button.click();
-  expect(getAnswerDraftStore().get(key)?.lease).toBe("popout");
-  const banner = screen.container.querySelector('[data-slot="attention-popped-out-banner"]')!;
-  expect(banner.textContent).toContain("Answering in pop-out");
-  expect(banner.textContent).toContain("Dock back");
-  expect(screen.container.textContent).not.toContain("How should this ship?");
-
-  await screen.getByRole("button", { name: "Dock back" }).click();
-  await expect.element(screen.getByText("How should this ship?")).toBeVisible();
-  await expect.poll(() => getAnswerDraftStore().get(key)?.lease).toBe("inline");
-  expect(screen.container.querySelector('[data-slot="attention-popped-out-banner"]')).toBeNull();
+  expect(selected()).toContain("Incremental");
+  expect(getAnswerDraftStore().get(key)?.answers.question?.customAnswer).toBe("Staged rollout");
 });
 
-it("stays popped out when the thread behind it is focused", async () => {
+it("keeps a question reachable on remount and when a legacy window broadcasts a pop-out lease", async () => {
   using _drafts = freshDrafts();
-  await using screen = await render(panel());
-  await screen.getByRole("button", { name: "Pop out" }).click();
-  // Another claim by the same panel, as on remount, does not take the question back.
-  getAnswerDraftStore().claimLease(key, "inline");
-  expect(getAnswerDraftStore().get(key)?.lease).toBe("popout");
-  await expect.element(screen.getByText("Answering in pop-out")).toBeVisible();
-});
-
-it("shows the popped-out banner when another window pops the request out", async () => {
-  using _drafts = freshDrafts();
+  getAnswerDraftStore().claimLease(key, "popout");
   await using screen = await render(panel());
   await expect.element(screen.getByText("How should this ship?")).toBeVisible();
-  getAnswerDraftStore().claimLease(key, "popout", { force: true });
-  await expect.element(screen.getByText("Answering in pop-out")).toBeVisible();
+  getAnswerDraftStore().claimLease(key, "popout");
+  await screen.rerender(panel());
+  await expect.element(screen.getByText("How should this ship?")).toBeVisible();
 });
 
 it("takes the digit shortcuts while it is the panel being used", async () => {

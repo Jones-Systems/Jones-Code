@@ -1,3 +1,4 @@
+import { AttentionSidePanel } from "../../jones/attentionNotifications/AttentionSidePanel";
 import { useGT } from "gt-react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { EditorId } from "@t3tools/contracts/editor";
@@ -413,6 +414,8 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
       );
     case "subagents":
       return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
+    case "attention":
+      return visible && props.activeSurfaceId === surface.id ? <AttentionSidePanel /> : null;
     case "checklist":
       return (
         <Suspense fallback={null}>

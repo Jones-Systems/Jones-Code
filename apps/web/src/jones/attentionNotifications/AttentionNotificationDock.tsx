@@ -15,6 +15,7 @@ import {
   AttentionRequestHeader,
 } from "./AttentionCardChrome";
 import { AttentionContextToggle } from "./AttentionContextDrawer";
+import { AttentionPanelButton, useAttentionPanel } from "./AttentionSidePanel";
 import { AttentionInputBody } from "./AttentionInputBody";
 import { DestructiveGuardHoldCard } from "./DestructiveGuardHoldCard";
 import { draftKeyOf, selectAttentionEntry, type AttentionEntry } from "./attentionStack";
@@ -123,23 +124,23 @@ function StartFailureBody({
  * destructive hold, or word that a saved answer did not start the agent. Only the card the user is working in handles the `1`–`9` shortcuts.
  */
 function AttentionCard({
+  panel,
   entry,
-  surface,
   onOpenThread,
-  onTogglePopout,
   onHide,
   onMinimize,
   destructive,
 }: {
   entry: AttentionEntry;
-  surface: "dock" | "popout";
   onOpenThread: (entry: AttentionEntry) => void;
-  onTogglePopout: ((entry: AttentionEntry) => void) | undefined;
+  panel: ReturnType<typeof useAttentionPanel>;
   onHide: (entry: AttentionEntry) => void;
   onMinimize: () => void;
   destructive: DestructiveHandlers | undefined;
 }) {
-  const { shortcutsEnabled, scopeProps } = useAttentionShortcutScope(surface);
+  const { shortcutsEnabled, scopeProps } = useAttentionShortcutScope(
+    panel.inPanel ? "panel" : "dock",
+  );
   const canOperate = useEnvironmentScope(
     entry.kind === "destructive" ? entry.environmentId : null,
     AuthOrchestrationOperateScope,
@@ -149,11 +150,8 @@ function AttentionCard({
   const header = (
     <AttentionRequestHeader
       entry={entry}
-      poppedOut={surface === "popout"}
       tone={entry.kind === "destructive" ? "destructive" : "neutral"}
-      onTogglePopout={
-        onTogglePopout && entry.kind !== "start_failure" ? () => onTogglePopout(entry) : undefined
-      }
+      panelButton={entry.kind !== "start_failure" ? <AttentionPanelButton {...panel} /> : null}
       onHide={() => onHide(entry)}
       onMinimize={onMinimize}
       onOpenThread={() => onOpenThread(entry)}
@@ -190,7 +188,7 @@ function AttentionCard({
   if (entry.kind === "start_failure") {
     return (
       <div data-slot="attention-card" data-kind="start_failure" {...scopeProps}>
-        <ComposerBanner.Root detached className="flex flex-col">
+        <ComposerBanner.Root detached className="flex flex-col rounded-2xl bg-card">
           {header}
           <StartFailureBody entry={entry} onOpenThread={() => onOpenThread(entry)} />
         </ComposerBanner.Root>
@@ -199,7 +197,7 @@ function AttentionCard({
   }
   return (
     <div data-slot="attention-card" data-kind="input" {...scopeProps}>
-      <ComposerBanner.Root detached className="flex flex-col">
+      <ComposerBanner.Root detached className="flex flex-col rounded-2xl bg-card">
         {header}
         <div className="max-h-[min(36rem,calc(100dvh-10rem))] overflow-y-auto overscroll-contain">
           <AttentionInputBody
@@ -234,27 +232,15 @@ function sameAttentionSelectionSnapshot(
  */
 export function AttentionNotificationDock({
   entries,
-  surface,
   tombstones = [],
-  layout = "floating",
   onOpenThread,
-  onTogglePopout,
   onHide,
   onDismissTombstone,
   destructive,
 }: {
   entries: ReadonlyArray<AttentionEntry>;
-  surface: "dock" | "popout";
   tombstones?: ReadonlyArray<AttentionTombstone>;
-  /**
-   * `floating` sits at the bottom right of the main workspace, `floating-top` at its top right
-   * (the pop-out panel inside a page, where there is no window of its own); `fill` fills a window
-   * of its own. Floating cards stay inside the main workspace's insets, so they never cover a
-   * Focus Mode gutter or an inline right panel.
-   */
-  layout?: "floating" | "floating-top" | "fill";
   onOpenThread: (entry: AttentionEntry) => void;
-  onTogglePopout?: ((entry: AttentionEntry) => void) | undefined;
   onHide: (entry: AttentionEntry) => void;
   onDismissTombstone?: ((key: string) => void) | undefined;
   destructive?: DestructiveHandlers | undefined;
@@ -278,18 +264,17 @@ export function AttentionNotificationDock({
     setSelection({ pinnedKey: currentKey, entries });
   }
 
+  const panel = useAttentionPanel(current && draftKeyOf(current));
   if (current === null && tombstones.length === 0) return null;
-  return (
+  return panel.present(
     <div
       data-slot="attention-dock"
-      data-surface={surface}
+      data-surface={panel.inPanel ? "panel" : "dock"}
       className={cn(
         "flex min-w-0 flex-col gap-2",
-        layout === "fill"
-          ? "h-full w-full p-2"
-          : "pointer-events-none fixed right-[calc(1rem+var(--jones-main-right-inset,0px))] z-50 w-[min(28rem,calc(100vw-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-2rem))] [&>*]:pointer-events-auto [&>*]:[-webkit-app-region:no-drag]",
-        layout === "floating" && "bottom-4",
-        layout === "floating-top" && "top-12",
+        panel.inPanel
+          ? "w-full"
+          : "pointer-events-none fixed bottom-4 right-[calc(1rem+var(--jones-main-right-inset,0px))] z-50 w-[min(34rem,calc(100vw-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-2rem))] [&>*]:pointer-events-auto [&>*]:[-webkit-app-region:no-drag]",
       )}
     >
       {tombstones.map((tombstone) => (
@@ -311,11 +296,13 @@ export function AttentionNotificationDock({
         <AttentionCard
           key={current.key}
           entry={current}
-          surface={surface}
+          panel={panel}
           onOpenThread={onOpenThread}
-          onTogglePopout={onTogglePopout}
           onHide={onHide}
-          onMinimize={() => setMinimized(true)}
+          onMinimize={() => {
+            if (panel.inPanel) panel.toggle();
+            setMinimized(true);
+          }}
           destructive={destructive}
         />
       )}
@@ -330,6 +317,6 @@ export function AttentionNotificationDock({
           onHide={onHide}
         />
       ) : null}
-    </div>
+    </div>,
   );
 }

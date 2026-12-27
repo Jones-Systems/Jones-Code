@@ -9,7 +9,7 @@ export type DestructiveOriginKind = "voice" | "manual" | "mobile";
 
 export interface DestructiveOrigin {
   readonly kind: DestructiveOriginKind;
-  /** The device the request came from, such as `MacBook` or `iPhone`. */
+  /** The server's label: a device such as `MacBook`, or one that names the kind, such as `Manual`. */
   readonly device: string;
   /** What was said, for a voice request. Shown only on demand. */
   readonly transcriptExcerpt?: string | undefined;
@@ -212,6 +212,14 @@ export function formatDestructiveBytes(bytes: number): string {
   return `${value.toFixed(digits)} ${SIZE_UNITS[unit]}`;
 }
 
+/** The English kind words the server's own origin labels use. */
+const SERVER_KIND_WORD: Readonly<Record<DestructiveOriginKind, string>> = {
+  voice: "Voice",
+  manual: "Manual",
+  mobile: "Mobile",
+};
+
+/** The kind, then the server's label, without repeating a kind the label already starts with. */
 export function originPillLabel(origin: DestructiveOrigin, resolve: M = mSource): string {
   const kind =
     origin.kind === "voice"
@@ -219,7 +227,11 @@ export function originPillLabel(origin: DestructiveOrigin, resolve: M = mSource)
       : origin.kind === "mobile"
         ? resolve(msg("Mobile"))
         : resolve(msg("Manual"));
-  return origin.device.trim().length > 0 ? `${kind} · ${origin.device.trim()}` : kind;
+  const device = origin.device.trim();
+  const serverWord = SERVER_KIND_WORD[origin.kind];
+  if (device === "" || device === serverWord) return kind;
+  if (device.startsWith(`${serverWord} `)) return `${kind}${device.slice(serverWord.length)}`;
+  return `${kind} · ${device}`;
 }
 
 /** The transcript toggle exists only for a voice request that has an excerpt to show. */
@@ -227,17 +239,14 @@ export function hasTranscriptExcerpt(origin: DestructiveOrigin): boolean {
   return origin.kind === "voice" && (origin.transcriptExcerpt ?? "").trim().length > 0;
 }
 
-/** `Approve 2 of 4`, with `& Send` once the user has typed a note to send along. */
+/** Count selected rows, including partly selected groups. "All" would overstate those. */
 export function approveButtonLabel(
-  summary: Pick<DestructiveSelectionSummary, "selectedCount" | "totalCount">,
-  noteText: string,
+  { selectedCount: selected }: Pick<DestructiveSelectionSummary, "selectedCount">,
   resolve: M = mSource,
 ): string {
-  const selected = summary.selectedCount;
-  const total = summary.totalCount;
-  return noteText.trim().length > 0
-    ? resolve(msg`Approve ${{ selected }} of ${{ total }} & Send`)
-    : resolve(msg`Approve ${{ selected }} of ${{ total }}`);
+  return selected === 0
+    ? resolve(msg("Approve selected"))
+    : resolve(msg`Approve ${{ selected }} selected`);
 }
 
 export interface DestructiveDecision {

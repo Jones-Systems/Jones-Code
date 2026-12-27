@@ -40,6 +40,7 @@ const RIGHT_PANEL_KINDS = [
   "pull-requests",
   "subagents",
   "checklist",
+  "attention",
   "issue",
   "thread",
   "linked-thread",
@@ -113,6 +114,7 @@ export type RightPanelSurface =
   | { id: "pull-requests"; kind: "pull-requests" }
   | { id: "subagents"; kind: "subagents" }
   | { id: "checklist"; kind: "checklist" }
+  | { id: "attention"; kind: "attention" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
    * the reference lives in the id so several issues can stay open as peer tabs.
@@ -388,6 +390,8 @@ const singletonSurface = (
       return { id: "pull-requests", kind };
     case "subagents":
       return { id: "subagents", kind };
+    case "attention":
+      return { id: "attention", kind };
     case "checklist":
       return { id: "checklist", kind };
     case "device":
@@ -787,6 +791,13 @@ export const withoutSurfaces = (
     activeSurfaceId,
   };
 };
+
+// The request tab hosts a live form from this window. It cannot be restored from storage.
+const transientSurfaces = new Set(["attention"]);
+function persistablePanel(thread: ThreadRightPanelState) {
+  const saved = withoutSurfaces(thread, transientSurfaces);
+  return { ...saved, surfaces: saved.surfaces.map(withoutReveal) };
+}
 
 const withoutTerminal = (
   current: ThreadRightPanelState,
@@ -1876,14 +1887,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       partialize: (state) => ({
         byThreadKey: Object.fromEntries(
           Object.entries(state.byThreadKey).flatMap(([threadKey, threadState]) =>
-            isPullRequestsPanelKey(threadKey)
-              ? []
-              : [
-                  [
-                    threadKey,
-                    { ...threadState, surfaces: threadState.surfaces.map(withoutReveal) },
-                  ],
-                ],
+            isPullRequestsPanelKey(threadKey) ? [] : [[threadKey, persistablePanel(threadState)]],
           ),
         ),
         threadPanelVisibilityByThreadKey: Object.fromEntries(
@@ -1928,6 +1932,7 @@ useRightPanelStore.subscribe((next, previous) => {
       ...removed.filter((surface) => surface.id === before.activeSurfaceId),
     ];
     for (const surface of closedInOrder.map(withoutReveal)) {
+      if (surface.kind === "attention") continue;
       if (
         surface.kind === "terminal" ||
         (surface.kind === "preview" && surface.resourceId !== null)

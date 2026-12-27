@@ -36,6 +36,17 @@ relationship, timeline/composer scroll behavior, mobile composer expansion and
 panel sheet versus wide-panel behavior. Test long synthetic titles/messages,
 keyboard focus, narrow widths and text enlargement when those areas change.
 
+Pending requests (full app unverified) — use a synthetic question and a
+five-item destructive hold. Edit a note and uncheck two items in the
+[dock](../../apps/web/src/jones/attentionNotifications/AttentionNotificationDock.tsx)
+while viewing a different thread. Choose **Open in side panel**. The current
+thread stays open and one **Request** tab shows the same selection and note.
+Edit there, then close the tab or panel and verify the dock kept the edits.
+Repeat from each inline card. Switch threads and reload with a request pending
+to check that it remains available in its thread or dock. Use synthetic
+responses to finish the fixture. The [panel](../../apps/web/src/jones/attentionNotifications/AttentionSidePanel.tsx)
+uses the right-side sheet on pages without a thread tab strip.
+
 Checklist journey (full app unverified): open **Thread Details → Checklist** or the
 right panel's **+ → Checklist** on a synthetic thread. Add a **Needs you** item with
 a bullet note and details. Show that list in chat with `showInChat`. The
