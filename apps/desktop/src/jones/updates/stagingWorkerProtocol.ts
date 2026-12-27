@@ -1,4 +1,5 @@
 import type { JonesActionsBlockedReason } from "@t3tools/shared/jones/jonesActions";
+import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 
 export const JONES_STAGING_WORKER_PROTOCOL = 2;
 export interface JonesStagingWorkerFailure {
@@ -10,6 +11,11 @@ export interface JonesStagingWorkerFailure {
 export type JonesStagingWorkerMessage =
   | { readonly type: "admit-request"; readonly jobId: string }
   | { readonly type: "phase"; readonly jobId: string; readonly phase: "verifying" }
+  | {
+      readonly type: "download-progress";
+      readonly jobId: string;
+      readonly progress: JonesUpdateDownloadProgress | null;
+    }
   | { readonly type: "result"; readonly jobId: string; readonly value: unknown }
   | { readonly type: "error"; readonly jobId: string; readonly error: JonesStagingWorkerFailure };
 

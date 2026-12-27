@@ -15229,5 +15229,12 @@
   "afc61de5b5c8e66b": "Zakończ prywatne logowanie",
   "ed86925f236035c3": "Zaloguj się prywatnie",
   "f9a073ee61b1afc0": "Jones Code nie może go tutaj zainstalować. Zainstaluj go samodzielnie albo ustaw jego polecenie poniżej.",
-  "830429ba1e83cf65": "Twój rok w Jones Code."
+  "830429ba1e83cf65": "Twój rok w Jones Code.",
+  "2c1960b3212935d0": ["Odebrano ", ["received"]],
+  "ff3cbc9cc4c77f3a": [["received"], " z ", ["total"]],
+  "3ddea9aed68bdefb": [["amount"], " · Brak danych od co najmniej 30 sekund"],
+  "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
+  "4938373e171f4874": ["Pobieranie · ", ["transfer"]],
+  "e87792b9a2a066be": "Weryfikowanie i przygotowywanie pobranego pliku",
+  "c2c5ed314378949e": ["Pobieranie aktualizacji · ", ["progress"]]
 }

@@ -51,7 +51,20 @@ process.once("message", (raw: unknown) => {
       !/^[a-f0-9-]{36}$/.test(jobId)
     )
       throw new Error("Unknown staging worker request.");
+    let sendingProgress = false;
     const value = await runJonesStagingJob(job.job, {
+      onDownloadProgress: (progress) => {
+        if (sendingProgress && progress !== undefined) return;
+        sendingProgress = true;
+        void send({ type: "download-progress", jobId, progress: progress ?? null }).then(
+          () => {
+            sendingProgress = false;
+          },
+          () => {
+            sendingProgress = false;
+          },
+        );
+      },
       // The parent forks this worker as the leader of a separate process group.
       stageApp: (artifact, root, platform, admit) =>
         stageJonesMacApp(artifact, root, platform, admit, {
