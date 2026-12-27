@@ -5,11 +5,15 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
+import { AppRouteModal } from "../../components/AppRouteModal";
 import { AppSidebarLayout } from "../../components/AppSidebarLayout";
 import { ChatRightPanel } from "../../components/chat/ChatRightPanel";
+import { RightPanelMaximizeControl } from "../../components/chat/PanelLayoutControls";
 import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
+import { CommandDialog, CommandDialogPopup } from "../../components/ui/command";
+import { useRightPanelSheetLayout } from "../../hooks/useRightPanelSheetLayout";
 import { act, render } from "../../../test/render";
 import { useReportFocusRightPanel } from "./FocusModeLayoutContext";
 import { FocusShell } from "./FocusShell";
@@ -34,7 +38,12 @@ const WINDOWED_SIDEBAR_WIDTH = 256;
 
 let mounts = 0;
 
-function Workspace(props: { readonly panelOpen: boolean; readonly maximized: boolean }) {
+function Workspace(props: {
+  readonly panelOpen: boolean;
+  readonly maximized: boolean;
+  readonly onCloseSheet?: () => void;
+}) {
+  const sheet = useRightPanelSheetLayout();
   const [row, setRow] = useState<HTMLDivElement | null>(null);
   // Mounted only to count remounts across Focus Mode toggles.
   const [counted] = useState(() => {
@@ -61,12 +70,15 @@ function Workspace(props: { readonly panelOpen: boolean; readonly maximized: boo
       />
       {props.panelOpen ? (
         <ChatRightPanel
-          sheet={false}
+          sheet={sheet && !props.maximized}
+          layoutControls={
+            <RightPanelMaximizeControl maximized={false} onToggle={noop} shortcutLabel={null} />
+          }
           maximized={props.maximized}
           workspaceLayoutElement={row}
           widthStorageKey={PANEL_WIDTH_STORAGE_KEY}
           sheetAnimationDurationMs={0}
-          onCloseSheet={noop}
+          onCloseSheet={props.onCloseSheet ?? noop}
           open
           keybindings={[]}
           getShortcutContext={() => ({
@@ -197,6 +209,74 @@ const placement = () =>
   document.querySelector("[data-focus-core]")?.getAttribute("data-focus-right-panel");
 
 describe("FocusShell layout", () => {
+  it.each(["Settings", "Command palette"])(
+    "keeps focus in %s when the right panel changes layout",
+    async (name) => {
+      await using _fixture = await focusFixture({ viewport: 1200 });
+      const onCloseSheet = vi.fn();
+      const panel = <Workspace panelOpen maximized={false} onCloseSheet={onCloseSheet} />;
+      const fields = (
+        <>
+          <input aria-label="Search" />
+          <button type="button">Next</button>
+        </>
+      );
+      const dialog =
+        name === "Settings" ? (
+          <AppRouteModal label={name}>{fields}</AppRouteModal>
+        ) : (
+          <CommandDialog defaultOpen>
+            <CommandDialogPopup aria-label={name}>{fields}</CommandDialogPopup>
+          </CommandDialog>
+        );
+      const view = (open: boolean) => (
+        <>
+          <button type="button">Chat</button>
+          <button type="button">Send</button>
+          {panel}
+          {open && dialog}
+        </>
+      );
+      await using screen = await render(view(false));
+      await page.getByRole("button", { name: "Chat" }).click();
+      await screen.rerender(view(true));
+      const popup = page.getByRole("dialog", { name });
+      const input = page.getByRole("textbox", { name: "Search" });
+      const next = page.getByRole("button", { name: "Next" });
+      await input.fill("text");
+
+      await setViewport(900);
+      await expect
+        .poll(() => document.querySelector('[data-preview-panel-mode="sheet"]'))
+        .toBeTruthy();
+      await expect.element(input).toHaveFocus();
+      await userEvent.tab();
+      expect(popup.element().closest('[aria-hidden="true"], [inert]')).toBeNull();
+      await expect.element(next).toHaveFocus();
+      await userEvent.tab();
+      await expect.element(input).toHaveFocus();
+
+      await userEvent.keyboard("{Escape}");
+      await expect.element(popup).not.toBeInTheDocument();
+      expect(onCloseSheet).not.toHaveBeenCalled();
+      const sheet = page.getByRole("dialog", { name: "Workspace panel" });
+      await expect.element(sheet).toHaveFocus();
+      await userEvent.tab();
+      expect(sheet.element().querySelector("button:focus")).not.toBeNull();
+
+      await screen.rerender(view(false));
+      await screen.rerender(view(true));
+      await input.fill("text");
+      await setViewport(1200);
+      await expect
+        .poll(() => document.querySelector('[data-preview-panel-mode="inline"]'))
+        .toBeTruthy();
+      await expect.element(input).toHaveFocus();
+      await userEvent.tab();
+      await expect.element(next).toHaveFocus();
+    },
+  );
+
   it.each(["gutter", "maximized"] as const)(
     "keeps the main reporter's %s placement when a disabled reporter unmounts",
     async (expected) => {
