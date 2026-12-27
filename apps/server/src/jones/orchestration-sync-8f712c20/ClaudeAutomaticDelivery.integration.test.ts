@@ -36,8 +36,12 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ClaudeAdapter from "../../orchestration-v2/Adapters/ClaudeAdapter.ts";
-import { ClaudeAgentSdkQueryRunnerError } from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
+import {
+  CLAUDE_PROVIDER,
+  ClaudeAgentSdkQueryRunnerError,
+} from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
+import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -1194,6 +1198,7 @@ it.effect.each([
   "Claude discards mixed promotions and the older batch write fails",
   "a late draft cancellation arrives while the older batch restore is blocked",
   "Claude exits with an unconfirmed batch offer",
+  "Claude warns about the batch before the server restarts",
   "the server restarts after a promoted single loses its queue predecessor",
   "the server restarts twice before either promotion is claimed",
   "Claude cancels it and the user stops",
@@ -1217,6 +1222,7 @@ it.effect.each([
       outcome === "Claude discards a batch and a later promoted single" || blockedLiveBatch;
     const discardedBatch = outcome === "Claude discards a batch offer" || discardedMixed;
     const unknownBatch = outcome === "Claude exits with an unconfirmed batch offer";
+    const warnedBatch = outcome === "Claude warns about the batch before the server restarts";
     const reorderSingle =
       outcome === "the server restarts before a reordered single promotion is claimed" ||
       lostPredecessor;
@@ -1231,7 +1237,7 @@ it.effect.each([
     const unclaimedBatch =
       outcome === "the server restarts before a batch claim" || mixedPromotions || blockedBatchTail;
     const restartSnapshot =
-      outcome === "the server restarts" || unclaimedSingle || unclaimedBatch
+      outcome === "the server restarts" || unclaimedSingle || unclaimedBatch || warnedBatch
         ? (yield* Path.Path).join(
             yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
               prefix: "claude-unread-steer-restart-",
@@ -1397,7 +1403,7 @@ it.effect.each([
       yield* worker.drain();
       yield* Fiber.join(running);
       const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
-      const batch = unclaimedBatch || discardedBatch || unknownBatch;
+      const batch = unclaimedBatch || discardedBatch || unknownBatch || warnedBatch;
       if (!batch && !loneSteer && !reorderedSingle)
         yield* send("before", { type: "queue_after_active" });
       if (batch) {
@@ -1434,6 +1440,48 @@ it.effect.each([
           })),
         });
         yield* Fiber.join(unread);
+        if (warnedBatch) {
+          yield* worker.drain();
+          assert.lengthOf(offers, 2);
+          const sql = yield* SqlClient.SqlClient;
+          // Fail the uncertainty save so the real adapter warns about its combined
+          // offer. Prevent live recovery from settling the tail before the snapshot.
+          yield* sql`CREATE TEMP TRIGGER reject_uncertainty BEFORE INSERT ON jones_discarded_steer_batches
+            BEGIN SELECT RAISE(ABORT, 'failed uncertainty save'); END`;
+          yield* sql`CREATE TEMP TRIGGER reject_tail BEFORE INSERT ON orchestration_v2_projection_turn_items
+            WHEN NEW.status = 'cancelled' AND json_extract(NEW.payload_json, '$.messageId') = 'steer-tail'
+            BEGIN SELECT RAISE(ABORT, 'interrupted recovery'); END`;
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop-batch"),
+            threadId,
+            runId: parent.id,
+            holdQueue: true,
+          });
+          const stopping = yield* worker.drain().pipe(Effect.forkScoped);
+          yield* TestClock.adjust("3 seconds");
+          yield* Fiber.join(stopping);
+          const stopped = yield* orchestrator.getThreadProjection(threadId);
+          assert.isTrue(
+            stopped.turnItems.some(
+              (item) =>
+                item.type === "system_notice" &&
+                item.nativeItemRef?.driver === "claudeAgent" &&
+                item.message.includes("Message steer\n") &&
+                item.message.includes("Message steer-tail"),
+            ),
+          );
+          assert.isTrue(
+            stopped.turnItems.some(
+              (item) =>
+                item.type === "user_message" &&
+                item.messageId === "steer-tail" &&
+                item.status === "completed",
+            ),
+          );
+          yield* sql`VACUUM INTO ${restartSnapshot!}`;
+          return;
+        }
         if (discardedBatch || unknownBatch) {
           const thirdId = MessageId.make("third");
           const thirdUnread = discardedMixed ? yield* pending(thirdId) : undefined;
@@ -1895,6 +1943,41 @@ it.effect.each([
           return;
         }
         const recovered = yield* orchestrator.getThreadProjection(threadId);
+        if (warnedBatch) {
+          assert.deepEqual(
+            recovered.turnItems.flatMap((item) =>
+              item.type === "system_notice" && item.title === "Steer delivery not confirmed"
+                ? [item.nativeItemRef?.driver]
+                : [],
+            ),
+            [CLAUDE_PROVIDER],
+          );
+          for (const id of [steerId, "steer-tail"])
+            assert.equal(
+              recovered.turnItems.find(
+                (item) => item.type === "user_message" && item.messageId === id,
+              )?.status,
+              "cancelled",
+            );
+          assert.isEmpty(queued(recovered));
+          // A later sweep (for example a PR watch update) can revisit the same
+          // cancelled items after the settled offer has been pruned.
+          yield* TestClock.adjust("8 days");
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          yield* outbox.pruneSettled;
+          const sql = yield* SqlClient.SqlClient;
+          assert.isEmpty(
+            yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox
+            WHERE effect_type = 'provider-turn.steer-batch'`,
+          );
+          yield* orchestrator.reconcileUnconfirmedSteer(threadId, steerId);
+          assert.deepEqual(
+            (yield* orchestrator.getThreadProjection(threadId)).turnItems,
+            recovered.turnItems,
+          );
+          assert.lengthOf(offers, 2);
+          return;
+        }
         assert.equal(
           recovered.runs.find((run) => run.userMessageId === "first")?.status,
           "cancelled",

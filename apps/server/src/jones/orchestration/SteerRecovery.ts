@@ -312,7 +312,7 @@ export function makeDiscardedSteerBatchStore(
       (discards) => sql`${discards}
       UNION
       SELECT settled.thread_id FROM orchestration_v2_effect_outbox AS settled
-        INDEXED BY orchestration_v2_effect_outbox_prune_settled_idx
+        INDEXED BY orchestration_v2_effect_outbox_thread_status_idx
       WHERE settled.status IN ('succeeded', 'cancelled') AND ${unresolvedBatch(sql, "startup")}`,
     ),
   );
@@ -408,6 +408,83 @@ type SteeringRequest = Extract<
   { readonly type: "provider-turn.steer" | "provider-turn.steer-batch" }
 >;
 type SteeringEffect = OrchestrationEffectV2 & { readonly request: SteeringRequest };
+
+// A later sweep can revisit cancelled messages after the outbox was pruned.
+// Recover the original order from accepted promotions only in that case, once
+// per sweep. A subsequent promotion of the same message supersedes the first.
+function prunedSteerBatchHeads(sql: SqlClient.SqlClient, threadId: SteeringEffect["threadId"]) {
+  return sql<{ messageId: MessageId; head: MessageId; turnId: string }>`
+    SELECT json_extract(e.payload_json, '$.messageId') AS messageId,
+      json_extract(e.payload_json, '$.providerTurnId') AS turnId,
+      first_value(json_extract(e.payload_json, '$.messageId'))
+        OVER (PARTITION BY e.command_id ORDER BY e.sequence) AS head
+    FROM orchestration_command_receipts AS receipt
+    CROSS JOIN orchestration_events AS e ON e.command_id = receipt.command_id
+    WHERE receipt.aggregate_kind = 'thread' AND receipt.aggregate_id = ${threadId}
+      AND receipt.status = 'accepted' AND receipt.command_type = 'queued-message.promote-batch-to-steer'
+      AND e.aggregate_kind = 'thread' AND e.stream_id = ${threadId}
+      AND e.application_event_version = 2 AND e.event_type = 'turn-item.updated'
+      AND json_extract(e.payload_json, '$.type') = 'user_message'
+    ORDER BY e.sequence`.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => new Map(rows.map((row) => [row.messageId, row]))),
+    Effect.cached,
+  );
+}
+
+// Claude's fallback notice names the whole offer under its first message's
+// signal. A notice written by recovery itself covers only one message.
+export const makeClaudeBatchNoticeReader = Effect.fnUntraced(function* <E>(
+  sql: SqlClient.SqlClient,
+  threadId: SteeringEffect["threadId"],
+  getNotice: (
+    signal: ReturnType<typeof unreadSteerSignal>,
+  ) => Effect.Effect<OrchestrationV2TurnItem | null, E>,
+) {
+  const prunedHeads = yield* prunedSteerBatchHeads(sql, threadId);
+  const notices = new Map<MessageId, OrchestrationV2TurnItem | null>();
+  return Effect.fnUntraced(function* (
+    item: SteerRecoveryCandidate["item"],
+    latest: SteeringEffect | undefined,
+  ) {
+    if (
+      item.type !== "user_message" ||
+      item.inputIntent !== "promoted_queued_to_steer" ||
+      item.runId === null
+    )
+      return false;
+    const request = latest?.request;
+    let head: MessageId;
+    if (request === undefined && item.status === "cancelled") {
+      const prior = (yield* prunedHeads).get(item.messageId);
+      if (!prior || prior.turnId !== item.providerTurnId) return false;
+      head = prior.head;
+    } else {
+      if (
+        request?.type !== "provider-turn.steer-batch" ||
+        request.providerTurnId !== item.providerTurnId ||
+        request.messageIds[0] !== request.messageId ||
+        !request.messageIds.includes(item.messageId)
+      )
+        return false;
+      head = request.messageId;
+    }
+    if (head === item.messageId) return false;
+    let notice = notices.get(head);
+    if (notice === undefined) {
+      notice = yield* getNotice(unreadSteerSignal(item.runId, head));
+      notices.set(head, notice);
+    }
+    return (
+      notice?.type === "system_notice" &&
+      notice.status === "completed" &&
+      notice.runId === item.runId &&
+      notice.providerTurnId === item.providerTurnId &&
+      notice.nativeItemRef?.driver === "claudeAgent" &&
+      notice.nativeItemRef.nativeId?.startsWith("unread-steer:") === true
+    );
+  });
+});
 
 export type SteerRecoveryCandidate = {
   /** A user steer, or an unread launch result's notification item. */

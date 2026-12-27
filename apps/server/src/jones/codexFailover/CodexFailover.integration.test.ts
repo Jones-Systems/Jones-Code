@@ -1742,7 +1742,13 @@ describe("a steer Codex never confirms", () => {
             text.includes("orchestration_v2_projection_threads"),
           )!;
           const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params);
-          assert.isTrue(plan.some((row) => row.detail.includes("effect_outbox_prune_settled_idx")));
+          assert.isTrue(
+            plan.some((row) =>
+              /settled USING INDEX orchestration_v2_effect_outbox_thread_status_idx/.test(
+                row.detail,
+              ),
+            ),
+          );
           assert.isTrue(plan.some((row) => row.detail.includes("turn_items_message_ordinal_idx")));
           assert.lengthOf(
             yield* sql`UPDATE orchestration_v2_effect_outbox

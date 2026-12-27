@@ -275,6 +275,7 @@ import {
 import {
   DeferSteerBatchQueueAdvance,
   HoldRecoveredSteer,
+  makeClaudeBatchNoticeReader,
   hasSteerBatchRestoration,
   indexSteerEffects,
   originalSteerRequestTime,
@@ -5740,6 +5741,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       commandReceipts,
       eventSink,
     );
+    const coveredByClaudeBatchNotice = yield* makeClaudeBatchNoticeReader(sql, threadId, (signal) =>
+      projectionStore.getTurnItem({
+        threadId,
+        itemId: idAllocator.derive.runSignalTurnItem(signal),
+      }),
+    );
     const neverOffered = new Set<string>();
     const placed: SteerRecoveryCandidate[] = [];
     // Written together: a batch is known to be unread only while its first message is pending.
@@ -5867,6 +5874,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             occurredAt: now,
             payload: { ...item, status: "cancelled" as const, completedAt: now, updatedAt: now },
           });
+        if (yield* coveredByClaudeBatchNotice(item, latest)) continue;
         unconfirmed.push({
           type: "turn-item.updated",
           threadId,
