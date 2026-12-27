@@ -1,4 +1,3 @@
-import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 // oxlint-disable effecttsgo/global-timers -- the SDK handshake is Promise-based and its startup deadline runs before an Effect resource exists
 // The SDK owns process shutdown; native deadlines cover initialize before an Effect resource exists.
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- FileSystem.realPath is Node's JS realpath; museCanonicalPath needs the native one.
@@ -234,9 +233,6 @@ export const createMuseSdkHostEffect = Effect.fn("createMuseSdkHostEffect")(func
     throughEnv === undefined
       ? { ...options, launch: native }
       : { ...withoutCwd, launch: throughEnv };
-  yield* Admission.beforeNativeStart.pipe(
-    Effect.mapError((cause) => new MuseSdkError({ operation: "start", cause })),
-  );
   let startup: Promise<MuseSdkHost> | undefined;
   return yield* Effect.tryPromise({
     try: (signal) => {

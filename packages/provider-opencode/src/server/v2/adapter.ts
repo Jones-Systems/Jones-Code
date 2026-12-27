@@ -6335,11 +6335,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const sessionID = Session.ID.make(sessionId);
       const sending = Effect.fnUntraced(function* () {
         if (state.active !== turn || turn.interrupted) return false;
-        yield* Admission.beforePrompt(
-          driver,
-          turn.providerTurn.id,
-          turnInput.revalidateStartAdmission,
-        );
+        yield* Admission.beforePrompt(turnInput, turn.providerTurn.id);
         if (state.active !== turn || turn.interrupted) return false;
         turn.unsent = false;
         return true;
@@ -6569,7 +6565,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           );
           // Leave the title unset so OpenCode can generate it.
           yield* requireAdoption;
-          yield* Admission.beforeNativeStart;
+          yield* Admission.beforeLoad(threadInput.threadId, "ensure");
           const created = yield* client.session.create({
             location: Location.PublicRef.make({ directory: AbsolutePath.make(directory) }),
             model,
@@ -6858,6 +6854,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             Effect.tapError((cause) =>
               state.active === turn
                 ? Effect.gen(function* () {
+                    if (turn.unsent && Admission.isPromptStop(cause))
+                      return yield* finishTurn(state, { status: "interrupted" });
                     if (!turn.unsent && !CLEAR_PROMPT_REJECTIONS.has(cause._tag))
                       markUnsettled(state);
                     yield* finishTurn(state, {
@@ -6872,6 +6870,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         (effect, turnInput) =>
           effect.pipe(
             withProducerOrigin,
+            // Keep ingestion alive for the interrupted terminal already emitted above.
+            Effect.catchIf(Admission.isPromptStop, () => Effect.void),
             Effect.mapError((cause) =>
               isProviderAdapterError(cause)
                 ? cause
@@ -7496,6 +7496,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   selected,
                   "fork",
                 );
+          yield* Admission.beforeLoad(forkInput.targetThreadId, "fork");
           const forked = yield* client.session.fork({
             sessionID: Session.ID.make(sourceId),
             ...(before === null ? {} : { before: SessionMessage.ID.make(before) }),

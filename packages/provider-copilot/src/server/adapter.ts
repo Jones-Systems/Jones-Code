@@ -1,4 +1,3 @@
-import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { mcpServerVariableRecord } from "@t3tools/contracts/agentTools";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -631,7 +630,6 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
         // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
         T3CODE_THREAD_ID: input.threadId,
       };
-      yield* Admission.beforeNativeStart;
       const client = yield* sdk
         .open({ binaryPath: options.binaryPath, environment, cwd, threadId: input.threadId })
         .pipe(
@@ -2317,37 +2315,26 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
             withheld,
             models,
           );
-          const create = Admission.beforeNativeStart.pipe(
-            Effect.andThen(
-              copilotCall("session.create", () =>
-                client.createSession({ ...nativeOptions, sessionId: state.nativeId }),
-              ),
-            ),
+          const create = copilotCall("session.create", () =>
+            client.createSession({ ...nativeOptions, sessionId: state.nativeId }),
           );
           return state.created
-            ? Admission.beforeNativeStart.pipe(
-                Effect.andThen(
-                  copilotCall("session.resume", () =>
-                    client.resumeSession(state.nativeId, {
-                      ...nativeOptions,
-                      suppressResumeEvent: true,
-                    }),
-                  ).pipe(
-                    Effect.catchIf(
-                      (error) => error.reason === "session_missing" && neverRan,
-                      () => create,
-                    ),
-                  ),
+            ? copilotCall("session.resume", () =>
+                client.resumeSession(state.nativeId, {
+                  ...nativeOptions,
+                  suppressResumeEvent: true,
+                }),
+              ).pipe(
+                Effect.catchIf(
+                  (error) => error.reason === "session_missing" && neverRan,
+                  () => create,
                 ),
               )
             : create;
         };
         const session = yield* openNative(config.user).pipe(
           Effect.catchIf(
-            (error) =>
-              config.user.sandbox !== undefined &&
-              isCopilotSdkError(error) &&
-              refusesSandbox(error),
+            (error) => config.user.sandbox !== undefined && refusesSandbox(error),
             () => openNative({ ...config.user, sandbox: undefined }),
           ),
           Effect.ensuring(Effect.suspend(() => reportStartupPhase(undefined))),
@@ -2663,7 +2650,6 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           preserveBackgroundAgents: false,
         };
         if (turnInput.onPromptOffer !== undefined) yield* turnInput.onPromptOffer;
-        yield* Admission.beforeNativeStart;
         state.turn = turn;
         if (prompt !== undefined) {
           yield* copilotCall("session.send", () =>

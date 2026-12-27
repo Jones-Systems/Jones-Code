@@ -2979,6 +2979,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       runOrdinal: turn.runOrdinal,
                       status,
                       failure: null,
+                      ...(terminal?.evidenceKind === undefined
+                        ? {}
+                        : { evidenceKind: terminal.evidenceKind }),
                       ...(promptDropped ? { promptDropped: true as const } : {}),
                       threadDisposition,
                     },
@@ -4304,6 +4307,17 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             .filter(Boolean)
             .join("\n\n");
 
+        const finishPromptError = (
+          state: OpenCodeThreadState,
+          turn: ActiveOpenCodeTurn,
+          cause: unknown,
+        ) =>
+          Admission.isPromptStop(cause)
+            ? finalizeTurn(state, turn, "interrupted", { evidenceKind: "local_failure" })
+            : finalizeTurn(state, turn, "failed", {
+                failure: makeProviderFailure({ cause, class: "provider_error" }),
+              });
+
         // Native commands await generation; user-message receipts admit their background requests.
         const submitPrompt = Effect.fn("OpenCode.submitPrompt")(function* (
           state: OpenCodeThreadState,
@@ -4409,9 +4423,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               turn.finalized ||
               turn.admissionGeneration !== generation
                 ? Effect.void
-                : finalizeTurn(state, turn, "failed", {
-                    failure: makeProviderFailure({ cause, class: "provider_error" }),
-                  }),
+                : finishPromptError(state, turn, cause),
             ),
             Effect.ensuring(
               Effect.sync(() => {
@@ -4488,6 +4500,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           sessionId: string,
           messageID: string | undefined,
           rewindMessages?: ReadonlyArray<OpenCodeMessageWithParts>,
+          targetThreadId?: ThreadId,
         ) {
           const boundary =
             messageID === undefined
@@ -4507,8 +4520,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
           };
           const fork = unwrapData(
             "session.fork",
-            yield* sdkCall("session.fork", params, (signal) =>
-              client.session.fork(params, { signal }),
+            yield* sdkCall(
+              "session.fork",
+              params,
+              (signal) => client.session.fork(params, { signal }),
+              targetThreadId === undefined
+                ? undefined
+                : Admission.beforeLoad(targetThreadId, "fork"),
             ),
           );
           // The old session may change between validation and the native fork.
@@ -5079,7 +5097,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 "session.create",
                 { permission },
                 () => client.session.create({ permission }),
-                Admission.beforeNativeStart,
+                Admission.beforeLoad(threadInput.threadId, "ensure"),
               );
               const nativeSession = unwrapData("session.create", response);
               const createdAt = yield* DateTime.now;
@@ -5423,11 +5441,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       { signal: requestSignal },
                     );
                   },
-                  Admission.beforePrompt(
-                    OPENCODE_PROVIDER,
-                    turn.providerTurnId,
-                    turnInput.revalidateStartAdmission,
-                  ),
+                  Admission.beforePrompt(turnInput, turn.providerTurnId),
                 ).pipe(
                   Effect.tap(() =>
                     turn.interrupted ||
@@ -5441,10 +5455,15 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                     finalizeTurn(state, turn, turn.interrupted ? "interrupted" : "completed"),
                   ),
                   Effect.tapError((cause) =>
-                    finalizeTurn(state, turn, turn.interrupted ? "interrupted" : "failed", {
-                      failure: makeProviderFailure({ cause, class: "provider_error" }),
-                      ...(compactionSubmitted ? {} : { evidenceKind: "local_failure" }),
-                    }),
+                    finalizeTurn(
+                      state,
+                      turn,
+                      turn.interrupted || Admission.isPromptStop(cause) ? "interrupted" : "failed",
+                      {
+                        failure: makeProviderFailure({ cause, class: "provider_error" }),
+                        ...(compactionSubmitted ? {} : { evidenceKind: "local_failure" }),
+                      },
+                    ),
                   ),
                   Effect.ensuring(Deferred.succeed(admissionSettled, undefined)),
                 );
@@ -5462,20 +5481,14 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 },
                 admissionAbortController!,
                 turnInput.message.text,
-                Admission.beforePrompt(
-                  OPENCODE_PROVIDER,
-                  turn.providerTurnId,
-                  turnInput.revalidateStartAdmission,
-                ),
+                Admission.beforePrompt(turnInput, turn.providerTurnId),
                 turnInput.resume ? undefined : turnInput.appContext,
                 turnInput.onPromptOffer,
               ).pipe(
                 Effect.tapError((cause) =>
                   admissionAbortController!.signal.aborted
                     ? Effect.void
-                    : finalizeTurn(state, turn, "failed", {
-                        failure: makeProviderFailure({ cause, class: "provider_error" }),
-                      }),
+                    : finishPromptError(state, turn, cause),
                 ),
                 Effect.catch((cause) =>
                   admissionAbortController!.signal.aborted ? Effect.void : Effect.fail(cause),
@@ -5510,6 +5523,8 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   Effect.onError(() =>
                     state !== undefined && wake != null ? stopWake(state, wake) : Effect.void,
                   ),
+                  // The interrupted terminal owns settlement. A rejected start would race it with a failure.
+                  Effect.catchIf(Admission.isPromptStop, () => Effect.void),
                   Effect.mapError(
                     (cause) =>
                       new ProviderAdapter.ProviderAdapterTurnStartError({
@@ -5943,7 +5958,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 }
                 boundaryMessageId = openCodeBoundaryAfterProviderTurn(sourceTurns, selected.id);
               }
-              const nativeSession = yield* forkAtBoundary(sourceSessionId, boundaryMessageId);
+              const nativeSession = yield* forkAtBoundary(
+                sourceSessionId,
+                boundaryMessageId,
+                undefined,
+                forkInput.targetThreadId,
+              );
               const forkedAt = yield* DateTime.now;
               const providerThread = makeProviderThread({
                 idAllocator,

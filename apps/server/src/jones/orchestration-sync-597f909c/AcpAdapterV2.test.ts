@@ -1,4 +1,3 @@
-import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 // Jones coverage from the Jones version of orchestration-v2/Adapters/AcpAdapter.test.ts. Upstream moved that
 // suite to AdapterHarness in 597f909ce78f; the cases here assert Jones behavior on the legacy
 // session-runtime harness.
@@ -269,7 +268,6 @@ function processExists(pid: number): boolean {
 function makeMockRuntime(input: {
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly mockAgentPath: string;
-  readonly requestLogger?: AcpSessionRuntime.AcpSessionRuntimeOptions["requestLogger"];
   readonly environment?:
     | Readonly<Record<string, string>>
     | ((runtimeOrdinal: number) => Readonly<Record<string, string>>);
@@ -320,7 +318,6 @@ function makeMockRuntime(input: {
       const context = yield* Layer.build(
         AcpSessionRuntime.layer({
           ...runtimeInput,
-          ...(input.requestLogger ? { requestLogger: input.requestLogger } : {}),
           ...(input.acceptsUnadvertisedHttpMcp === undefined
             ? {}
             : { acceptsUnadvertisedHttpMcp: input.acceptsUnadvertisedHttpMcp }),
@@ -400,7 +397,6 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   readonly readPromptBackgroundActivity?: AcpAdapterFlavor["readPromptBackgroundActivity"];
   /** Ends replies with `usage_update` and verifies a silent prompt this long after one. */
   readonly unsettledReplyVerifyGrace?: Duration.Input;
-  readonly requestLogger?: AcpSessionRuntime.AcpSessionRuntimeOptions["requestLogger"];
   readonly wrapPrompt?: (
     prompt: AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"],
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"];
@@ -442,7 +438,6 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
         childProcessSpawner,
         mockAgentPath: yield* bundledMockAgentPath,
         environment: input.environment,
-        requestLogger: input.requestLogger,
         ...(input.wrapTermination === undefined ? {} : { wrapTermination: input.wrapTermination }),
         wrapRuntime: (native, ordinal) => {
           const runtime = input.wrapRuntime?.(native, ordinal) ?? native;
@@ -1841,166 +1836,6 @@ describe("AcpAdapter", () => {
       assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
       assert.lengthOf(harness.natives, 2);
     }).pipe(Effect.provide(layerTest), Effect.scoped),
-  );
-
-  it.effect("abandons only the ACP generation refused before spawn", () =>
-    Effect.gen(function* () {
-      const abandoned: string[] = [];
-      let stopped = false;
-      const result = yield* makePromptInactivityHarness({
-        environment: () => ({}),
-        runtimeLifecycle: {
-          reserve: () => Effect.succeed("unspawned"),
-          admit: () =>
-            Effect.sync(() => {
-              stopped = true;
-            }),
-          bind: ({ providerThread }) => Effect.succeed(providerThread),
-          abandon: (generation) =>
-            Effect.sync(() => {
-              abandoned.push(generation);
-            }),
-          invalidate: () => Effect.void,
-        },
-      }).pipe(
-        Effect.provideService(
-          Admission.CurrentRevalidation,
-          Effect.suspend(() =>
-            stopped
-              ? Effect.fail(
-                  new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: ACP_TEST_DRIVER,
-                    detail: "Start stopped",
-                  }),
-                )
-              : Effect.void,
-          ),
-        ),
-        Effect.result,
-      );
-      assert.equal(result._tag, "Failure");
-      assert.deepEqual(abandoned, ["unspawned"]);
-    }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.live.each([
-    "spawn",
-    "initialize",
-    "session/new",
-    "session/load",
-    "session/resume",
-    "session/fork",
-  ] as const)("honors Stop before ACP %s", (phase) =>
-    Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      let stopped = phase === "spawn";
-      const calls: string[] = [];
-      const pids: number[] = [];
-      const result = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* AcpSessionRuntime.make({
-            spawn: { command: process.execPath, args: [yield* bundledMockAgentPath] },
-            cwd: process.cwd(),
-            clientInfo: { name: "test", version: "1" },
-            authMethodId: "test",
-            onInitialized: () =>
-              Effect.sync(() => {
-                stopped = phase === "session/new";
-              }),
-            requestLogger: (event) =>
-              Effect.sync(() => {
-                if (event.status === "succeeded") calls.push(event.method);
-              }),
-          });
-          const started = yield* runtime.start();
-          stopped = true;
-          if (phase === "session/load") return yield* runtime.loadSession("mock-session-1");
-          if (phase === "session/resume") return yield* runtime.resumeSession("mock-session-1");
-          if (phase === "session/fork") return yield* runtime.forkSession("mock-session-1");
-          return started;
-        }),
-      ).pipe(
-        Effect.provideService(
-          ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make((command) =>
-            spawner.spawn(command).pipe(
-              Effect.tap((child) =>
-                Effect.sync(() => {
-                  pids.push(child.pid);
-                  calls.push("spawn");
-                  stopped = phase === "initialize";
-                }),
-              ),
-            ),
-          ),
-        ),
-        Effect.provideService(
-          Admission.CurrentRevalidation,
-          Effect.suspend(() =>
-            stopped
-              ? Effect.fail(
-                  new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: ACP_TEST_DRIVER,
-                    detail: "Start stopped",
-                  }),
-                )
-              : Effect.void,
-          ),
-        ),
-        Effect.result,
-      );
-      for (const pid of pids) assert.isFalse(processExists(pid));
-      assert.notInclude(calls, phase);
-      assert.equal(result._tag, "Failure");
-    }).pipe(Effect.provide(layerTest)),
-  );
-
-  it.effect.each(["published", "logging", "unknown"] as const)(
-    "honors Stop after ACP turn publication during %s",
-    (phase) =>
-      Effect.gen(function* () {
-        let offers = 0;
-        let stopped = phase === "published";
-        let delivered = false;
-        const harness = yield* makePromptInactivityHarness({
-          environment: () => ({}),
-          requestLogger: (event) =>
-            Effect.sync(() => {
-              if (event.method === "session/prompt") {
-                stopped = true;
-                delivered ||= event.status === "succeeded";
-              }
-            }),
-          wrapPrompt:
-            (send) =>
-            (...args) =>
-              Effect.sync(() => {
-                offers++;
-              }).pipe(Effect.andThen(send(...args))),
-        });
-        yield* harness.startTurn(1).pipe(
-          Effect.provideService(Admission.CurrentPromptStop, () =>
-            Effect.suspend(() =>
-              phase === "unknown" && stopped
-                ? Effect.fail(
-                    new ProviderAdapter.ProviderAdapterProtocolError({
-                      driver: ACP_TEST_DRIVER,
-                      detail: "Could not read Stop",
-                    }),
-                  )
-                : Effect.succeed(stopped),
-            ),
-          ),
-        );
-        const [terminal] = yield* harness.terminals(1);
-        assert.isFalse(delivered);
-        if (phase === "published") assert.equal(offers, 0);
-        assert.include(terminal, { evidenceKind: "local_failure", promptDropped: true });
-        yield* harness.startTurn(2);
-        assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
-        assert.isTrue(delivered);
-        assert.lengthOf(harness.natives, 1);
-      }).pipe(Effect.provide(layerTest)),
   );
 
   it.live.each(["exit", "cancel"] as const)(

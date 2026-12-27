@@ -1,5 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Pure synchronous hashing keeps delivery records small without a runtime dependency.
-import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import * as NodeCrypto from "node:crypto";
 import { makeVoiceDecoder, hasM4aHeader } from "@t3tools/shared/m4a";
 import { encodeSpeechWav } from "@t3tools/shared/speech";
@@ -3714,27 +3713,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             return yield* bindingFailure("The captured ACP producer is unavailable.");
           yield* runtimeLifecycle.admit({ threadId, runtimeGeneration: reserved.generation });
         });
-        const abandonUnopenedProducer =
-          (generation: number) => (error: EffectAcpErrors.AcpError) => {
-            const reserved = reservations.get(generation);
-            if (
-              !runtimeLifecycle ||
-              !reserved ||
-              error._tag !== "AcpSpawnError" ||
-              !Admission.isUnopenedProducer(error.cause)
-            )
-              return Effect.void;
-            return runtimeLifecycle.abandon(reserved.generation).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  reservations.delete(generation);
-                }),
-              ),
-              Effect.catchCause((cause) =>
-                Effect.logError("Failed to retire an unopened ACP producer", { cause }),
-              ),
-            );
-          };
         const observeProducerExit = (
           generation: number,
           target: AcpSessionRuntime.AcpSessionRuntime["Service"],
@@ -11471,7 +11449,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
             )
             .pipe(
-              Effect.tapError(abandonUnopenedProducer(runtimeGeneration)),
               Effect.provideService(Scope.Scope, runtimeScope),
               Effect.provideService(SecureRandom.SecureRandom, random),
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
@@ -11565,7 +11542,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 ),
               )
               .pipe(
-                Effect.tapError(abandonUnopenedProducer(replacementGeneration)),
                 Effect.provideService(Scope.Scope, replacementScope),
                 Effect.provideService(SecureRandom.SecureRandom, random),
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
@@ -12711,10 +12687,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             flavor.executedModel === undefined
               ? undefined
               : yield* flavor.executedModel(context.nativeThreadId);
-          const settledTurn = {
-            ...providerTurnPayload(context, settledStatus, now),
-            ...(options?.promptDropped ? { promptDropped: true as const } : {}),
-          };
+          const settledTurn = providerTurnPayload(context, settledStatus, now);
           const turn: OrchestrationV2ProviderTurn =
             executedModel === undefined
               ? settledTurn
@@ -12732,7 +12705,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
 
         type FinalizeTurnOptions = {
           readonly localSilence?: true;
-          readonly promptDropped?: true;
           readonly childTurnsContinue?: boolean;
           readonly threadDisposition?: "reusable" | "broken";
           readonly keepsBackgroundWork?: boolean;
@@ -12832,10 +12804,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ),
                   status: settledStatus,
                   ...(childTurnsContinue ? { childTurnsContinue: true } : {}),
-                  ...(options?.localSilence || options?.promptDropped
-                    ? { evidenceKind: "local_failure" as const }
-                    : {}),
-                  ...(options?.promptDropped ? { promptDropped: true as const } : {}),
+                  ...(options?.localSilence ? { evidenceKind: "local_failure" as const } : {}),
                   failure: failure ?? makeProviderFailure({ class: "provider_error" }),
                   ...(context.providerRetry === undefined
                     ? {}
@@ -12852,9 +12821,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   providerTurnId: context.providerTurnId,
                   runOrdinal: context.input.runOrdinal,
                   status: settledStatus,
-                  ...(options?.promptDropped
-                    ? { promptDropped: true, evidenceKind: "local_failure" as const }
-                    : {}),
                   failure: null,
                   threadDisposition,
                 },
@@ -13949,7 +13915,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ) => Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>,
           settle: {
             readonly generation: number;
-            readonly localRefusal?: () => boolean;
             readonly checkPromptOutcome: AcpPromptOutcomeCheck | undefined;
             readonly promptParts: Effect.Success<ReturnType<typeof resolvePromptParts>> | null;
             readonly appContext?:
@@ -14250,17 +14215,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     return yield* settleTerminatedRuntime(settle.generation, termination);
                   }
                   const failure = Cause.squash(cause);
-                  if (settle.localRefusal?.()) {
-                    return yield* finalizeTurn(
-                      context,
-                      "failed",
-                      makeProviderFailure({
-                        class: "provider_error",
-                        cause: failure,
-                      }),
-                      { promptDropped: true, keepsBackgroundWork: true },
-                    );
-                  }
                   // A resumed prompt stands in for an outcome failure.
                   if (
                     !interrupted &&
@@ -14849,32 +14803,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             context.turnOutcomeCheck = checkPromptOutcome;
             context.inactivityOutcomeCheck = checkPromptOutcome;
             const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);
-            // The wire fiber can outlive the start claim. After dispatch handoff only
-            // the exact turn's Stop (and the adapter's local interrupt) can cancel it.
-            const stopped = yield* Admission.CurrentPromptStop;
-            let entered = false;
-            let refused = false;
             const promptOptions = {
-              beforeDispatch: Effect.gen(function* () {
-                // Without recorded Stop intent, keep the protocol's native cancellation
-                // ordering (Kiro holds cancel until its turn_start).
-                if (!stopped) return;
-                const denied = yield* stopped(context.providerTurnId).pipe(Effect.result);
-                if (
-                  context.interrupted ||
-                  context.finalized ||
-                  denied._tag === "Failure" ||
-                  denied.success
-                ) {
-                  refused = !entered;
-                  return yield* new EffectAcpErrors.AcpRequestError({
-                    method: "session/prompt",
-                    code: -32800,
-                    errorMessage: "Prompt delivery was not authorized",
-                  });
-                }
-                entered = true;
-              }),
               dispatched: context.promptDispatched,
               released: context.foregroundIdle,
             };
@@ -14901,22 +14830,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     sequence: ++context.appContextSequence,
                   }
                 : undefined;
-            const admission = yield* Admission.beforePrompt(
-              driver,
-              context.providerTurnId,
-              turnInput.revalidateStartAdmission,
-            ).pipe(Effect.result);
-            if (admission._tag === "Failure") {
-              return yield* finalizeTurn(
-                context,
-                "failed",
-                makeProviderFailure({
-                  class: "provider_error",
-                  cause: admission.failure,
-                }),
-                { promptDropped: true, keepsBackgroundWork: true },
-              );
-            }
             yield* followPrompt(
               context,
               (superseded) =>
@@ -14935,7 +14848,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     ),
               {
                 generation: promptGeneration,
-                localRefusal: () => refused,
                 checkPromptOutcome,
                 promptParts,
                 appContext: initialAppContext,

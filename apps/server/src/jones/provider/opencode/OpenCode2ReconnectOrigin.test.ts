@@ -930,6 +930,14 @@ describe("OpenCode2 adapter legacy session runtime", () => {
               value: "<any>",
             }),
             reply("session.instructions.entry.put", null),
+            out("session.get", { sessionID: SESSION }),
+            replyData("session.get", sessionInfo()),
+            out("session.switchModel", "<any>"),
+            reply("session.switchModel", null),
+            out("session.prompt", { sessionID: SESSION, text: "hi" }),
+            promptAccepted,
+            event("session.execution.started", { sessionID: SESSION }),
+            event("session.execution.succeeded", { sessionID: SESSION }),
           ],
           { onPrompt: (input) => prompts.push(input) },
         );
@@ -938,13 +946,53 @@ describe("OpenCode2 adapter legacy session runtime", () => {
           Effect.result,
         );
         assert.isEmpty(prompts);
-        assert.equal(result._tag, "Failure");
+        assert.equal(result._tag, "Success");
         assert.include(yield* terminalOf(runtime), {
+          status: "interrupted",
           evidenceKind: "local_failure",
           promptDropped: true,
         });
+        const resumedThread = yield* runtime.resumeThread({
+          providerThread: thread,
+          threadId,
+          modelSelection: bigPickle,
+          runtimePolicy: policy(),
+        });
+        assert.equal(resumedThread.nativeThreadRef?.nativeId, SESSION);
+        yield* runtime.startTurn({
+          ...secondTurn(resumedThread),
+          modelSelection: { instanceId, model: "openrouter/deepseek/deepseek-v4-flash" },
+        });
+        assert.equal((yield* terminalOf(runtime))?.status, "completed");
+        assert.lengthOf(prompts, 1);
       }),
     );
+    it.effect("does not report a failed Stop lookup as an interruption", () =>
+      Effect.gen(function* () {
+        const { runtime, thread } = yield* resumed([
+          out("session.instructions.entry.put", {
+            sessionID: SESSION,
+            key: "t3-code",
+            value: "<any>",
+          }),
+          reply("session.instructions.entry.put", null),
+        ]);
+        const error = yield* runtime.startTurn(turnInput(thread)).pipe(
+          Effect.provideService(Admission.CurrentPromptStop, () =>
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterProtocolError({
+                driver: OPENCODE_PROVIDER,
+                detail: "Lookup failed",
+              }),
+            ),
+          ),
+          Effect.flip,
+        );
+        assert.include(error, { refusedBeforePrompt: true });
+        assert.include(yield* terminalOf(runtime), { status: "failed", promptDropped: true });
+      }),
+    );
+
     it.effect("refuses OpenCode 2 entry if Stop commits during the last prompt read", () =>
       Effect.gen(function* () {
         const prompts: unknown[] = [];
@@ -976,6 +1024,7 @@ describe("OpenCode2 adapter legacy session runtime", () => {
           ),
           Effect.provideService(Admission.CurrentPromptStop, (id) =>
             Effect.gen(function* () {
+              if (writes.length > 0) return true;
               const stop = makeTurnItem(threadId, TurnItemId.make("stop"), now, {
                 type: "run_interrupt_request",
                 message: "Stopped by user",
@@ -995,8 +1044,9 @@ describe("OpenCode2 adapter legacy session runtime", () => {
         );
         assert.lengthOf(writes, 1);
         assert.isEmpty(prompts);
-        assert.equal(result._tag, "Failure");
+        assert.equal(result._tag, "Success");
         assert.include(yield* terminalOf(runtime), {
+          status: "interrupted",
           evidenceKind: "local_failure",
           promptDropped: true,
         });
@@ -2129,6 +2179,21 @@ describe("OpenCode2 adapter legacy session runtime", () => {
             modelSelection: bigPickle,
             runtimePolicy: policy(),
           });
+          const refused = yield* runtime
+            .forkThread({ sourceProviderThread: source, targetThreadId, runtimePolicy: policy() })
+            .pipe(
+              Effect.provideService(
+                Admission.CurrentRevalidation,
+                Effect.fail(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: OPENCODE_PROVIDER,
+                    detail: "Start stopped",
+                  }),
+                ),
+              ),
+              Effect.result,
+            );
+          assert.equal(refused._tag, "Failure");
           const forked = yield* runtime.forkThread({
             sourceProviderThread: source,
             targetThreadId,

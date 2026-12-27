@@ -1,4 +1,7 @@
-import { CurrentEntry } from "@t3tools/provider-core/server/jones/StartAdmission";
+import {
+  CurrentEntry,
+  UnappliedThreadLoad,
+} from "@t3tools/provider-core/server/jones/StartAdmission";
 import {
   ProviderAdapterTurnStartError,
   resumeTurnInput,
@@ -27,21 +30,35 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { CurrentEffectClaim } from "../workspaceLifecycle/ActiveEffectClaim.ts";
 
-// Codex emits this locally when admission fails before thread/start enqueue.
-// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
-export class UnappliedEnsureThread extends Error {
-  readonly threadId: ThreadId;
-
-  constructor(threadId: ThreadId, cause: ProviderAdapterError) {
-    super(cause.message, { cause });
-    this.threadId = threadId;
-  }
-}
-
 export {
+  UnappliedThreadLoad as UnappliedEnsureThread,
   CurrentPromptStop,
   CurrentRevalidation,
 } from "@t3tools/provider-core/server/jones/StartAdmission";
+
+// Only the exact pre-dispatch refusal frees a retained load. A source that
+// still exists must not be reported missing to trigger conversation recovery.
+export function isUnappliedLoad(
+  cause: ProviderAdapterError,
+  threadId: ThreadId,
+  forkSource: OrchestrationV2ProviderThread | undefined,
+) {
+  if (
+    cause._tag !== "ProviderAdapterEnsureThreadError" &&
+    cause._tag !== "ProviderAdapterForkThreadError"
+  )
+    return false;
+  const proof = cause.cause;
+  if (!(proof instanceof UnappliedThreadLoad) || proof.threadId !== threadId) return false;
+  return cause._tag === "ProviderAdapterEnsureThreadError"
+    ? forkSource === undefined &&
+        cause.threadId === threadId &&
+        (cause.driver === "codex" || cause.driver === "opencode") &&
+        proof.operation === "ensure"
+    : cause.driver === "opencode" &&
+        cause.providerThreadId === forkSource?.id &&
+        proof.operation === "fork";
+}
 
 // A running publication leaves its start claim live. The synchronous gate is scoped
 // to one start in one event sink, including any in-flight SDK reopen in that start.

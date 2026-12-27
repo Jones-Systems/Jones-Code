@@ -1,4 +1,3 @@
-import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import type { AgentMessage, InteractionUpdate, RunResult, SteerAckOutcome } from "@cursor/sdk";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
@@ -259,10 +258,6 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           shared: true,
         });
 
-        yield* Admission.beforeProducerOpen.pipe(
-          Effect.onError(() => teardownScope()),
-          Effect.mapError((cause) => toRunnerError("worker.spawn", cause)),
-        );
         const handle = yield* Scope.provide(
           Effect.acquireRelease(
             spawner.spawn(
@@ -1002,9 +997,6 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             Effect.ensuring(releaseWorker(lease)),
           );
         return yield* Effect.gen(function* () {
-          yield* Admission.beforeProducerOpen.pipe(
-            Effect.mapError((cause) => toRunnerError(`agent.${input.operation}`, cause)),
-          );
           const openedAgent = (yield* worker.requestWithId(
             sessionId,
             {

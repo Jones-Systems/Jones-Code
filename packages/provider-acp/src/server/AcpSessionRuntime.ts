@@ -3,7 +3,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -1128,7 +1127,6 @@ export class AcpSessionRuntime extends Context.Service<
     readonly prompt: (
       payload: Omit<EffectAcpSchema.PromptRequest, "sessionId">,
       options?: {
-        readonly beforeDispatch?: Effect.Effect<void, EffectAcpErrors.AcpError>;
         readonly dispatched?: Deferred.Deferred<void>;
         readonly released?: Deferred.Deferred<void>;
       },
@@ -1426,30 +1424,12 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       }),
     );
 
-  const admitStart = Admission.beforeNativeStart.pipe(
-    Effect.mapError(
-      (cause) =>
-        new EffectAcpErrors.AcpTransportError({
-          detail: "Start admission was withdrawn before the ACP request",
-          cause,
-        }),
-    ),
-  );
   const runLoggedRequest = <A>(
     method: string,
     payload: unknown,
     effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
   ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
     logRequest({ method, payload, status: "started" }).pipe(
-      Effect.andThen(
-        method === "initialize" ||
-          method === "authenticate" ||
-          method === "session/new" ||
-          method === "session/resume" ||
-          method === "session/fork"
-          ? admitStart
-          : Effect.void,
-      ),
       Effect.flatMap(() =>
         Effect.raceFirst(
           options.onStderr ? Effect.raceFirst(effect, Deferred.await(stderrFailure)) : effect,
@@ -1580,11 +1560,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           ELECTRON_RUN_AS_NODE: "1",
           T3_ACP_CGROUP_WRAPPER: "1",
         };
-  yield* Admission.beforeProducerOpen.pipe(
-    Effect.mapError(
-      (cause) => new EffectAcpErrors.AcpSpawnError({ command: options.spawn.command, cause }),
-    ),
-  );
   const child = yield* spawner
     .spawn(
       ChildProcess.make(containedSpawnCommand.command, containedSpawnCommand.args, {
@@ -2243,7 +2218,6 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             status: "started",
           });
 
-          yield* admitStart;
           // Forked so a replay-idle win leaves the request running; the timeout
           // still bounds it and the runtime scope cancels it on shutdown.
           const responseFiber = yield* acp.agent
@@ -3084,8 +3058,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 const fiber = yield* runLoggedRequest(
                   "session/prompt",
                   requestPayload,
-                  (promptOptions?.beforeDispatch ?? Effect.void).pipe(
-                    Effect.andThen(acp.agent.prompt(requestPayload)),
+                  acp.agent.prompt(requestPayload).pipe(
                     // The protocol can reject the RPC before reporting its own termination.
                     // Only the raw protocol distinguishes stream failures from local RPC errors.
                     Effect.tapError((error) =>

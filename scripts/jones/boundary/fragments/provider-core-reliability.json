@@ -34,19 +34,10 @@
     "apps/server/src/jones/provider/diagnosticLogging/SegmentBuffer.test.ts",
     "packages/client-runtime/src/jones/planCreationOperation.ts",
     "packages/client-runtime/src/jones/planCreationOperation.test.ts",
-    "packages/provider-copilot/src/server/jones/stopDuringStart.test.ts",
     "packages/provider-core/src/server/jones/StartAdmission.ts",
-    "packages/provider-cursor/src/server/jones/stopDuringStart.test.ts",
-    "packages/provider-muse/src/server/jones/stopDuringStart.test.ts",
-    "packages/provider-opencode/src/server/jones/stopDuringStart.test.ts",
-    "packages/provider-pi/src/server/jones/stopDuringStart.test.ts"
+    "packages/provider-opencode/src/server/jones/stopDuringStart.test.ts"
   ],
-  "hookPaths": [
-    "packages/provider-copilot/src/server/adapter.ts",
-    "packages/provider-copilot/src/server/sdk.ts",
-    "packages/provider-muse/src/server/sdk.ts",
-    "packages/provider-pi/src/server/rpc.ts"
-  ],
+  "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
     {
@@ -238,42 +229,6 @@
       "to": "apps/server/src/jones/provider/StartAdmission.ts"
     },
     {
-      "from": "packages/provider-acp/src/server/AcpSessionRuntime.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-acp/src/server/adapter.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-copilot/src/server/adapter.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-copilot/src/server/sdk.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-cursor/src/server/adapter.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-muse/src/server/adapter.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-muse/src/server/sdk.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
       "from": "packages/provider-opencode/src/server/OpenCodeRuntime.ts",
       "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
     },
@@ -283,14 +238,6 @@
     },
     {
       "from": "packages/provider-opencode/src/server/v2/adapter.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-pi/src/server/adapter.ts",
-      "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
-    },
-    {
-      "from": "packages/provider-pi/src/server/rpc.ts",
       "to": "packages/provider-core/src/server/jones/StartAdmission.ts"
     }
   ]

@@ -1,4 +1,3 @@
-import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import type {
   AgentMessage,
   InteractionUpdate,
@@ -3571,9 +3570,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
                       const cause = Cause.squash(opened.cause);
                       if (
                         isCursorModelUnavailableError(cause) ||
-                        isCursorSandboxUnavailableError(cause) ||
-                        (CursorAgentSdk.isCursorAgentSdkRunnerError(cause) &&
-                          Admission.isUnopenedProducer(cause.cause))
+                        isCursorSandboxUnavailableError(cause)
                       ) {
                         yield* lifecycle.abandon(runtimeGeneration);
                         return yield* cause;
@@ -3928,26 +3925,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               }
               let observedNativeWork = false;
               let promptOffer: "waiting" | "refused" | "recorded" = "waiting";
-              const check = yield* Admission.CurrentRevalidation;
-              const onPromptOffer =
-                check === undefined
-                  ? turnInput.onPromptOffer
-                  : (turnInput.onPromptOffer ?? Effect.void).pipe(
-                      Effect.andThen(
-                        Admission.beforeNativeStart.pipe(
-                          Effect.mapError(
-                            (cause) =>
-                              new ProviderAdapter.ProviderAdapterTurnStartError({
-                                driver: CursorAgentSdk.CURSOR_PROVIDER,
-                                threadId: turnInput.threadId,
-                                providerThreadId: turnInput.providerThread.id,
-                                runId: turnInput.runId,
-                                cause,
-                              }),
-                          ),
-                        ),
-                      ),
-                    );
+              const { onPromptOffer } = turnInput;
               agent.pendingSend = true;
               const sdkRun = yield* agent.session
                 .send({

@@ -3293,7 +3293,9 @@ export const layer: Layer.Layer<
         return;
       }
       const withProviderStart = StartAdmission.withProviderStart(
-        providerThread.driver === "codex" ? undefined : eventSink.claudeStarts,
+        providerThread.driver === "opencode" || providerThread.driver === "claudeAgent"
+          ? eventSink.claudeStarts
+          : undefined,
         run,
         attempt.id,
         () => admissionError("The provider start was stopped."),
@@ -6014,6 +6016,7 @@ export const layer: Layer.Layer<
               }),
             ),
             Effect.provideService(StartAdmission.CurrentRevalidation, admitReplacement),
+            withOpeningStart,
             Effect.provideService(StartAdmission.CurrentHandoffReplacement, {
               runId,
               attemptId: attempt.id,

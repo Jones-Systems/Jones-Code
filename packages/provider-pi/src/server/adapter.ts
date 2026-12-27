@@ -1,4 +1,3 @@
-import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import { buildAppIdentityInstructions } from "@t3tools/provider-core/server/jones/AppIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
@@ -606,9 +605,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 ? trackAgentProcess(agentScope, connectionScope, pid, "pi", input.threadId)
                 : agentScope.hold(scopeUnit, pid),
           }).pipe(
-            Effect.tapError((error) =>
-              Admission.isUnopenedProducer(error.cause) ? retire : Effect.void,
-            ),
             Effect.provideService(
               ChildProcessSpawner.ChildProcessSpawner,
               runtimeGeneration === undefined
@@ -4314,17 +4310,6 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               "Cannot switch Pi threads while native work is awaiting a turn",
             );
           }
-          if (publish) yield* admitThread(threadInput.threadId);
-          const switchRequest =
-            resumeId != null && existing !== undefined
-              ? reportingResume(
-                  lifecycleRequest({
-                    type: "switch_session",
-                    sessionPath: yield* sessionFileInCwd(resumeId, existing.createdAt),
-                  }),
-                )
-              : lifecycleRequest({ type: "new_session" });
-          yield* Admission.beforeNativeStart;
           lastNativeThreadId = resumeId ?? lastNativeThreadId;
           // Failed lifecycle operations can still change native sessions; invalidate bindings and defaults.
           threadState = null;
@@ -4335,6 +4320,16 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           baselineThinking = null;
           contextWindow = null;
           compactionPoint = null;
+          if (publish) yield* admitThread(threadInput.threadId);
+          const switchRequest =
+            resumeId != null && existing !== undefined
+              ? reportingResume(
+                  lifecycleRequest({
+                    type: "switch_session",
+                    sessionPath: yield* sessionFileInCwd(resumeId, existing.createdAt),
+                  }),
+                )
+              : lifecycleRequest({ type: "new_session" });
           const gate = yield* Deferred.make<void>();
           registrationLifecycle = gate;
           const result = yield* switchRequest.pipe(
