@@ -1,0 +1,31 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "bulletproof-timers",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/scheduledTasks/timers/BulletproofTimers.test.ts",
+    "apps/server/src/jones/scheduledTasks/timers/BulletproofTimers.ts",
+    "apps/server/src/jones/scheduledTasks/timers/TimerDelivery.ts",
+    "apps/server/src/jones/scheduledTasks/timers/policy.ts",
+    "apps/server/src/jones/scheduledTasks/timers/tools.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/toolkits/orchestrator/tools.ts",
+      "to": "apps/server/src/jones/scheduledTasks/timers/tools.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/orchestrator/handlers.ts",
+      "to": "apps/server/src/jones/scheduledTasks/timers/tools.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/scheduledTasks/timers/BulletproofTimers.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/scheduledTasks/timers/TimerDelivery.ts"
+    }
+  ]
+}

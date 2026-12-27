@@ -23,6 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-27 EST from `901281b494` plus redundant
+timers. Added `bulletproof_timer` for threads and `t3_timer_replica` for linked
+callers. The other 201 entries are unchanged.
+
 Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the
 sidebar profile tools. Added `t3_profiles_list`, `t3_profile_create`,
 `t3_profile_update` and `t3_profile_members_set`. The 197 existing entries

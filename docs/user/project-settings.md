@@ -265,6 +265,16 @@ Create and manage scheduled tasks in **Settings → Scheduled tasks** (web, desk
 - **Watched mains**: A gate script that [reports its repository's main branch](../orchestration-v2/orchestrator-mcp-server.md#main-branch-status) adds that repository to the branch icon in the sidebar's Dispatcher card, and on mobile beside the Dispatcher in the Orchestrator's Composer. The icon is green when every watched main is green, red with a count when any are broken, and gray with **?** when one can't be checked. Select it for the list, which covers every connected environment, and select a repository to open the thread that watches it. A result counts as current for three intervals of its task. After that, or while its environment is disconnected, it shows **Can't check**.
 - **Controls**: Edit, pause, resume, run now (except webhook tasks), or delete from the list.
 
+### Redundant timers
+
+Ask a full-access agent for a “bulletproof timer” or “bulletproof watcher” and
+give it the time, action and three linked machines. Check that it reports all
+three armed. Ask the same thread for status, changes or cancellation. These
+timers are managed in chat. Backups try after 20 and 40 seconds if they cannot
+confirm a start. Use work that is safe to repeat. A message to an existing
+thread still needs its machine online. The requesting thread receives a warning
+if it cannot verify a start within 90 seconds.
+
 ### Webhook automations
 
 Choose **On webhook** as a task's schedule to trigger runs from external services (e.g., GitHub PR or CI events). A public URL requires a [T3 Connect](./remote-access.md) tunnel; click **Rotate** to invalidate and replace the URL.

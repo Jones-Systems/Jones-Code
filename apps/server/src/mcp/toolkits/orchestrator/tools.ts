@@ -1,3 +1,4 @@
+import { TimerTool, ReplicaTool } from "../../../jones/scheduledTasks/timers/tools.ts";
 import { DocumentSectionsTool } from "../../../jones/documentSections/tool.ts";
 import { LinkedSendReceiptTool } from "../../../jones/peerTransport/SendOriginTool.ts";
 import { GoalContinuityTool } from "../../../jones/goals/continuity/tool.ts";
@@ -495,6 +496,8 @@ export const OrchestratorToolkit = Toolkit.make(
   PoolDrainTool.addDependency(SlotPoolService.SlotPoolService),
   WorkflowStopTool,
   BackgroundWaitTool,
+  TimerTool,
+  ReplicaTool,
   ScheduleTaskTool,
   ListScheduledTasksTool,
   DeleteScheduledTaskTool,
