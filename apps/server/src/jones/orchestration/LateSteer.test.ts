@@ -287,7 +287,7 @@ describe("whether Codex said what it read before a turn ended", () => {
     offer = "offer",
   ) =>
     leavesReadUnknown(
-      { attemptCount: 1 } as Args[0],
+      { attemptCount: 1, request: { type: "provider-turn.steer" } } as Args[0],
       offer,
       {
         id: "turn",
@@ -306,7 +306,7 @@ describe("whether Codex said what it read before a turn ended", () => {
             } as unknown as Args[3]),
     );
 
-  it.each(["completed", "interrupted", "failed"])(
+  it.each(["completed", "failed"])(
     "only a matching native %s terminal permits replay",
     (status) => {
       assert.isFalse(unknown(status, "native"));
@@ -314,6 +314,47 @@ describe("whether Codex said what it read before a turn ended", () => {
       assert.isTrue(unknown(status, "different attempt"));
       assert.isTrue(unknown(status, "legacy"));
       assert.isTrue(unknown(status, "local"));
+    },
+  );
+
+  it("keeps an interrupted native turn open for a late read even after a refusal", () => {
+    assert.isTrue(unknown("interrupted", "native"));
+    assert.isTrue(unknown("interrupted", "different turn"));
+    assert.isTrue(unknown("interrupted", "different attempt"));
+    assert.isTrue(unknown("interrupted", "legacy"));
+    assert.isTrue(unknown("interrupted", "local"));
+  });
+
+  it.each([
+    ["codex", false, true],
+    ["claude", false, true],
+    ["copilot", false, true],
+    ["opencode", true, true],
+    ["acp", true, true],
+    ["pi", false, true],
+    ["pi", true, false],
+  ] as const)(
+    "checks the source of a pending %s item (started completed: %s)",
+    (driver, optimistic, unknownRead) => {
+      const effect = {
+        attemptCount: 1,
+        status: "succeeded",
+        request: { type: "provider-turn.steer", ...(optimistic ? { noReadReceipt: true } : {}) },
+      } as Args[0];
+      for (const status of ["completed", "failed", "interrupted"]) {
+        const turn = {
+          id: "turn",
+          runAttemptId: "attempt",
+          status,
+          nativeTurnRef: { driver },
+        } as unknown as Args[2];
+        const receipt = {
+          runAttemptId: "attempt",
+          providerTurnId: "turn",
+          status,
+        } as unknown as Args[3];
+        assert.equal(leavesReadUnknown(effect, undefined, turn, receipt), unknownRead);
+      }
     },
   );
 

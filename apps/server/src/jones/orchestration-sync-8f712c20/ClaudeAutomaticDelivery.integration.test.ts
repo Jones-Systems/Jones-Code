@@ -1179,6 +1179,7 @@ it.effect.each(cancelCommands)(
 // it, even when they share a millisecond and the later one picks another model.
 it.effect.each([
   "Claude cancels it twice",
+  "Claude cancels it before the process exits",
   "the Claude process exits",
   "the server restarts",
   "the server restarts before a steer claim",
@@ -1750,30 +1751,48 @@ it.effect.each([
         return;
       }
 
-      if (outcome === "the Claude process exits") {
+      if (
+        outcome === "the Claude process exits" ||
+        outcome === "Claude cancels it before the process exits"
+      ) {
+        const refused = outcome === "Claude cancels it before the process exits";
+        if (refused) yield* cancel(offers[1]!);
         const queueHeld = yield* watch(
           (event) =>
             event.type === "run.updated" &&
-            event.payload.userMessageId === steerId &&
+            event.payload.userMessageId === (refused ? steerId : "after") &&
             event.payload.status === "queued" &&
             event.payload.queueHeld === true,
         );
-        const requeued = yield* watch(
+        const disposition = yield* watch(
           (event) =>
-            (event.type === "run.created" || event.type === "run.updated") &&
-            event.payload.userMessageId === steerId &&
-            event.payload.status === "queued",
+            (event.type === "turn-item.updated" &&
+              event.payload.type === "system_notice" &&
+              event.payload.title === "Steer delivery not confirmed") ||
+            ((event.type === "run.created" || event.type === "run.updated") &&
+              event.payload.userMessageId === steerId &&
+              event.payload.status === "queued"),
         );
         yield* Queue.end(sdkMessages);
-        yield* Fiber.join(requeued);
+        yield* Fiber.join(disposition);
         yield* worker.drain();
         yield* Fiber.join(queueHeld);
-        // The provider failure holds the queue, the follow-up included, until someone resumes it.
+        // A lifecycle cancellation proves refusal. Exit alone leaves delivery unknown.
         assert.deepEqual(yield* queuedOrder, [
           [MessageId.make("before"), true],
-          [steerId, true],
+          ...(refused ? [[steerId, true]] : []),
           [MessageId.make("after"), true],
         ]);
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.lengthOf(
+          projection.turnItems.filter(
+            (item) =>
+              item.type === "system_notice" &&
+              item.title === "Steer delivery not confirmed" &&
+              item.message.includes("Message steer"),
+          ),
+          refused ? 0 : 1,
+        );
         assert.equal(offers.length, 2);
         return;
       }

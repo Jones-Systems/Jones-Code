@@ -47,7 +47,9 @@ for (let i = 0; i < args.length; i++) {
     options[arg] = args[++i];
   else throw new Error("Unsupported synthetic CLI argument");
 }
-const version = options["--steer"]?.startsWith("timeout-") ? "0.166.0" : "0.162.0";
+const sparseInterrupt = options["--steer"]?.startsWith("sparse-");
+const version =
+  sparseInterrupt || options["--steer"]?.startsWith("timeout-") ? "0.166.0" : "0.162.0";
 if (options["--version"]) {
   process.stdout.write(`codex-cli ${version}\n`);
   process.exit(0);
@@ -773,7 +775,8 @@ const handle = ({ id, method, params = {} }) => {
   if (method === "turn/steer") {
     trace(method, { inputMarker: currentInputMarker(params.input?.[0]?.text) });
     // Codex's own refusal when the turn is already over.
-    const refuse = () => write({ id, error: { code: -32600, message: "no active turn to steer" } });
+    const refusal = { id, error: { code: -32600, message: "no active turn to steer" } };
+    const refuse = () => write(refusal);
     if (!active || params.threadId !== thread.id) return refuse();
     if (options["--steer"] === "refuse") return refuse();
     // Codex records a message it reads as an item of the running turn, with the sender's id.
@@ -794,6 +797,19 @@ const handle = ({ id, method, params = {} }) => {
       };
     };
     const read = () => record()();
+    if (sparseInterrupt) {
+      if (options["--steer"] !== "sparse-unreported") {
+        // Report the original user item only after seeing the replacement prompt.
+        delayedRead = record();
+        active.items.pop();
+      }
+      if (options["--steer"] === "sparse-refuse") return refuse();
+      if (options["--steer"] === "sparse-late-refuse") {
+        delayedSteer = refusal;
+        return;
+      }
+      return respond({ turnId: active.id });
+    }
     if (options["--steer"]?.startsWith("timeout-")) {
       delayedSteer = { id, result: { turnId: active.id } };
       if (options["--steer"] === "timeout-unreported") return;

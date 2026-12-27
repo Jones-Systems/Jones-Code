@@ -1370,6 +1370,106 @@ describe("Restart after a Codex steer times out", () => {
   );
 });
 
+describe("Restart with a sparse Codex interrupt", () => {
+  it.live.each([
+    ["single", "accept"],
+    ["batch", "accept"],
+    ["single", "refuse"],
+    ["batch", "refuse"],
+    ["single", "late-refuse"],
+    ["batch", "late-refuse"],
+    ["batch", "unreported"],
+    ["none", "clean"],
+  ] as const)("keeps the replacement separate (%s, %s)", ([size, reply]) =>
+    Effect.gen(function* () {
+      const members =
+        size === "none"
+          ? []
+          : size === "batch"
+            ? ["SYNTHETIC_ONE", "SYNTHETIC_TWO"]
+            : ["SYNTHETIC_ONE"];
+      const admission = yield* ControlAdmission.ControlAdmission;
+      const refused = yield* Deferred.make<void>();
+      const server = yield* makeServer(
+        `sparse-${size}-${reply}`,
+        {
+          A: `--hold-marker SYNTHETIC_ORIGINAL --outcome success --steer sparse-${reply}`,
+        },
+        ["A"],
+      ).pipe(
+        Effect.provideService(ControlAdmission.ControlAdmission, {
+          ...admission,
+          rejectNonApplying: (dispatch) =>
+            admission
+              .rejectNonApplying(dispatch)
+              .pipe(Effect.tap(() => Deferred.succeed(refused, undefined))),
+        }),
+      );
+      const after = yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { run } = yield* awaitHeldOn("A");
+          for (const member of members) yield* send(member, { dispatchMode: queued });
+          if (members.length > 0) yield* sendNow(...members);
+          if (reply === "late-refuse") {
+            const sql = yield* SqlClient.SqlClient;
+            assert.deepEqual(
+              (yield* sql`SELECT native_offer_id FROM jones_discarded_steer_batches`).map(
+                (row) => row.native_offer_id,
+              ),
+              ["unconfirmed"],
+            );
+            yield* server.release("steer");
+          }
+          if (reply === "late-refuse" || reply === "refuse") {
+            yield* Deferred.await(refused).pipe(Effect.timeout("10 seconds"));
+            const sql = yield* SqlClient.SqlClient;
+            assert.deepEqual(
+              (yield* sql`SELECT native_offer_id FROM jones_discarded_steer_batches`).map(
+                (row) => row.native_offer_id,
+              ),
+              [reply === "late-refuse" ? "unconfirmed" : members[0]],
+            );
+          }
+          yield* send("SYNTHETIC_RESTART", {
+            dispatchMode: { type: "restart_active", targetRunId: run.id },
+          });
+          return yield* awaitThread(
+            (p) =>
+              isIdle(p) &&
+              (reply !== "unreported" ||
+                p.turnItems.some(
+                  (item) =>
+                    item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+                )),
+          );
+        }),
+      );
+      const traces = yield* server.traces;
+      const inputs = (method: string) =>
+        traces.filter((row) => row.method === method).map((row) => row.inputMarker);
+      const offered =
+        size === "none" ? [] : [size === "batch" ? "SYNTHETIC_BOTH" : "SYNTHETIC_ONE"];
+      assert.deepEqual(inputs("turn/steer"), offered);
+      assert.lengthOf(inputs("turn/interrupt"), 1);
+      assert.deepEqual(inputs("synthetic/steer-read"), reply === "unreported" ? [] : offered);
+      assert.lengthOf(inputs("synthetic/late-read"), reply === "unreported" ? 0 : offered.length);
+      assert.deepEqual(inputs("turn/start"), ["SYNTHETIC_ORIGINAL", "SYNTHETIC_RESTART"]);
+      assert.isFalse(after.runs.some((run) => run.status === "queued"));
+      const notices = after.turnItems.filter(
+        (item) => item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+      );
+      assert.lengthOf(notices, reply === "unreported" ? members.length : 0);
+      assert.deepEqual(
+        after.turnItems.flatMap((item) =>
+          item.type === "user_message" && members.includes(item.messageId) ? [item.status] : [],
+        ),
+        members.map(() => (reply === "unreported" ? "cancelled" : "completed")),
+      );
+    }).pipe(Effect.provideService(CodexSteerTimeout, 1000), provideFailoverTest),
+  );
+});
+
 describe("a steer Codex reads but also refuses", () => {
   it.live.each([
     ["read-then-refuse", "fails"],
@@ -1650,21 +1750,25 @@ describe("a steer Codex never confirms", () => {
       }).pipe(provideFailoverTest),
   );
 
-  it.live("is shown as uncertain after an error that does not say if Codex took it", () =>
-    Effect.gen(function* () {
-      const server = yield* makeServer("steer-error", { A: "--hold --steer error" });
-      yield* server.run(
-        Effect.gen(function* () {
-          yield* send("SYNTHETIC_ORIGINAL");
-          const { nativeTurnId } = yield* steerInto("A");
-          yield* server.release(nativeTurnId);
-          assert.deepEqual(fate(yield* awaitThread(moved), "SYNTHETIC_STEER"), unclear);
-        }),
-      );
-      assert.deepEqual(fate(yield* server.run(awaitThread(isIdle)), "SYNTHETIC_STEER"), unclear);
-      assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
-      assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
-    }).pipe(provideFailoverTest),
+  it.live.each(["error", "acknowledgement"] as const)(
+    "is shown as uncertain after an %s without a read",
+    (reply) =>
+      Effect.gen(function* () {
+        const server = yield* makeServer(`steer-${reply}`, {
+          A: reply === "error" ? "--hold --steer error" : "--hold",
+        });
+        yield* server.run(
+          Effect.gen(function* () {
+            yield* send("SYNTHETIC_ORIGINAL");
+            const { nativeTurnId } = yield* steerInto("A");
+            yield* server.release(nativeTurnId);
+            assert.deepEqual(fate(yield* awaitThread(moved), "SYNTHETIC_STEER"), unclear);
+          }),
+        );
+        assert.deepEqual(fate(yield* server.run(awaitThread(isIdle)), "SYNTHETIC_STEER"), unclear);
+        assert.equal(countOf(yield* server.traces, "turn/steer"), 1);
+        assert.deepEqual(yield* server.startedOn("SYNTHETIC_STEER"), []);
+      }).pipe(provideFailoverTest),
   );
 
   it.live("counts as read when Codex reports it after such an error", () =>
@@ -1751,6 +1855,9 @@ describe("messages waiting when Codex moves to another account", () => {
     return yield* awaitHeldOn("C");
   });
   const holdingC = { A: "--hold", C: "--hold-marker SYNTHETIC_CONTINUATION" };
+  // Account and ordering checks need a positive refusal. An acknowledgement
+  // with no read leaves the offer uncertain, even after an ordinary failure.
+  const refusedOnA = { ...holdingC, A: "--hold --steer refuse" };
   const steerAndFollower = (modelSelection?: ModelSelection) =>
     Effect.gen(function* () {
       yield* steerInto("A", modelSelection);
@@ -1929,7 +2036,7 @@ describe("messages waiting when Codex moves to another account", () => {
         const reset = limit === "known" ? " --limit 3600" : "";
         const server = yield* makeServer(`unread-${limit}`, {
           ...holdingC,
-          A: `--hold${reset}`,
+          A: `--hold --steer refuse${reset}`,
         });
         yield* server.run(
           Effect.gen(function* () {
@@ -1976,7 +2083,7 @@ describe("messages waiting when Codex moves to another account", () => {
 
   it.live("a restart after the move keeps the account and the order, and sends each once", () =>
     Effect.gen(function* () {
-      const server = yield* makeServer("unread-restart", holdingC);
+      const server = yield* makeServer("unread-restart", refusedOnA);
       yield* server.run(
         Effect.gen(function* () {
           yield* send("SYNTHETIC_ORIGINAL");
@@ -2337,7 +2444,7 @@ describe("messages waiting when Codex moves to another account", () => {
     "a queued message edited, sent now and never read returns with %s",
     ([, changes, expected]) =>
       Effect.gen(function* () {
-        const server = yield* makeServer("edited-returned", holdingC);
+        const server = yield* makeServer("edited-returned", refusedOnA);
         yield* server.run(
           Effect.gen(function* () {
             yield* send("SYNTHETIC_ORIGINAL");
@@ -2384,13 +2491,18 @@ describe("messages waiting when Codex moves to another account", () => {
   );
 
   it.live.each([
-    ["picked", "A"],
-    ["inherited", "C"],
+    ["picked", "refused", "A"],
+    ["inherited", "refused", "C"],
+    ["picked", "acknowledged", null],
+    ["inherited", "acknowledged", null],
   ] as const)(
-    "a queued message sent now, but never read, returns with its %s account",
-    ([choice, account]) =>
+    "a queued message sent now with its %s account is %s before failover",
+    ([choice, answer, account]) =>
       Effect.gen(function* () {
-        const server = yield* makeServer(`promoted-${choice}`, holdingC);
+        const server = yield* makeServer(
+          `promoted-${choice}-${answer}`,
+          answer === "refused" ? refusedOnA : holdingC,
+        );
         yield* server.run(
           Effect.gen(function* () {
             yield* send("SYNTHETIC_ORIGINAL");
@@ -2407,6 +2519,19 @@ describe("messages waiting when Codex moves to another account", () => {
               }),
             );
             const returned = runOf(projection, "SYNTHETIC_QUEUED");
+            if (account === null) {
+              assert.equal(returned?.status, "cancelled");
+              assert.lengthOf(
+                projection.turnItems.filter(
+                  (item) =>
+                    item.type === "system_notice" &&
+                    item.title === "Steer delivery not confirmed" &&
+                    item.message.includes("SYNTHETIC_QUEUED"),
+                ),
+                1,
+              );
+              return;
+            }
             assert.equal(returned?.status, "queued");
             assert.deepEqual(returned?.modelSelection, selectionOn(account));
           }),

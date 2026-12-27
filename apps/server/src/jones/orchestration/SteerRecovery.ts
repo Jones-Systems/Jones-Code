@@ -160,6 +160,8 @@ export function makeDiscardedSteerBatchStore(
     nativeOfferId: string,
   ) {
     if (!(yield* available)) return;
+    // A late RPC refusal must not replace a timeout on this claim. An actual
+    // read still wins through the provider's matching message update.
     yield* sql`INSERT INTO jones_discarded_steer_batches (effect_id, claim_attempt, native_offer_id)
     SELECT effect_id, attempt_count, ${nativeOfferId}
     FROM orchestration_v2_effect_outbox
@@ -171,7 +173,9 @@ export function makeDiscardedSteerBatchStore(
         OR (status = 'cancelled' AND last_error GLOB ${failedSteerCancellation("*")})
         OR (status = 'running' AND lease_owner = ${effect.leaseOwner}))
     ON CONFLICT(effect_id) DO UPDATE SET
-      claim_attempt = excluded.claim_attempt, native_offer_id = excluded.native_offer_id`;
+      claim_attempt = excluded.claim_attempt, native_offer_id = excluded.native_offer_id
+    WHERE claim_attempt <> excluded.claim_attempt
+      OR native_offer_id NOT IN (${unconfirmedSteer}, ${unreportedSteer})`;
   });
 
   // The adapter must keep the offer pending until its marker commits. Retry only
@@ -688,29 +692,17 @@ export function steerEvidence(
   if (hasSteerBatchRestoration(effect) || nativeOfferId === unofferedSteer) return "not-offered";
   if (!pending) return "read";
   if (turn?.nativeTurnRef == null) return "unknown";
-  // A pending item from a receipt-reporting adapter predates the send. When
-  // failure cancelled its claim, even a native terminal cannot prove refusal.
-  // For other adapters pending is a provider event, never the initial status.
-  if (nativeOfferId === undefined && effect.status !== "succeeded" && !effect.request.noReadReceipt)
-    return "unknown";
-  // A manual Restart supersedes the attempt before interrupting it, so it has no
-  // ordinary settlement. Only its own interrupted turn can close a known offer.
-  const interrupted =
-    interruptedAttemptId !== undefined &&
-    turn.runAttemptId === interruptedAttemptId &&
-    turn.status === "interrupted";
-  if (!interrupted && leavesReadUnknown(effect, nativeOfferId, turn, settlement, replacement))
+  if (leavesReadUnknown(effect, nativeOfferId, turn, settlement, replacement, interruptedAttemptId))
     return "unknown";
   return nativeOfferId === undefined ? "unread" : "declined";
 }
 
 /**
- * A Codex process can record a steer even after refusing it. Only its native turn
- * terminal closes that window. The attempt keeps this evidence separately from
- * diagnostic error codes, which may have been rewritten to report an OOM kill.
+ * Check settlement separately from the delivery evidence. An interruption
+ * doesn't close the read window, even when its native terminal was recorded.
  */
 export function leavesReadUnknown(
-  effect: OrchestrationEffectV2,
+  effect: SteeringEffect,
   nativeOfferId: string | undefined,
   turn: OrchestrationV2ProviderTurn | undefined,
   settlement: OrchestrationV2ProviderSettlement | null | undefined,
@@ -718,19 +710,35 @@ export function leavesReadUnknown(
     readonly run: OrchestrationV2Run;
     readonly records: Pick<OrchestrationV2ThreadProjection, "attempts" | "providerTurns">;
   },
+  interruptedAttemptId?: OrchestrationV2RunAttempt["id"],
 ) {
   if (nativeOfferId === unconfirmedSteer || nativeOfferId === unreportedSteer) return true;
   if (effect.attemptCount === 0 || nativeOfferId === unofferedSteer) return false;
   if (turn?.nativeTurnRef == null) return true;
+  // A queued report must be a provider update to an initially completed
+  // item. Pi sends one for disposition=queued. Receipt-tracking Codex starts
+  // pending before dispatch. ACP and OpenCode can emit pending while sending.
+  const reportedQueued =
+    effect.request.noReadReceipt === true &&
+    (turn.nativeTurnRef.driver === "pi" || turn.nativeTurnRef.driver === "codex");
+  if (nativeOfferId === undefined && !reportedQueued) return true;
+  if (interruptedAttemptId !== undefined)
+    return (
+      !reportedQueued || turn.runAttemptId !== interruptedAttemptId || turn.status !== "interrupted"
+    );
   if (turn.nativeTurnRef.driver !== "codex") return false;
-  if (replacement && replacementDroppedSteer(turn, replacement.run, replacement.records))
+  if (
+    reportedQueued &&
+    replacement &&
+    replacementDroppedSteer(turn, replacement.run, replacement.records)
+  )
     return false;
   return (
     settlement == null ||
     settlement.runAttemptId !== turn.runAttemptId ||
     settlement.providerTurnId !== turn.id ||
     settlement.status !== turn.status ||
-    (turn.status !== "completed" && turn.status !== "interrupted" && turn.status !== "failed")
+    (turn.status !== "completed" && turn.status !== "failed")
   );
 }
 

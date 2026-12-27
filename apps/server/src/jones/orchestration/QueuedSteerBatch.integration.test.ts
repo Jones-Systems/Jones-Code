@@ -87,6 +87,8 @@ const failedOffers = [
   `${explicitRead}, pending event pruned`,
   "restart after refusal",
   "restart after refusal with a missing receipt",
+  "restart after a queue report",
+  "restart after a queue report with a missing receipt",
   "ordinary Stop",
   "scoped Stop",
   "process loss during single write",
@@ -131,11 +133,13 @@ const makeQueuedProviderFixture = ({
     const preparing = Deferred.makeUnsafe<void>();
     const prepared = Deferred.makeUnsafe<void>();
     const lost = failSteer?.startsWith("process loss") === true;
+    const queuedReport = failSteer?.startsWith("restart after a queue report") === true;
     const reportsReads =
       failSteer !== undefined &&
       failSteer !== "never reports" &&
       failSteer !== "single" &&
       !failSteer.startsWith(explicitRead) &&
+      !queuedReport &&
       driver !== "pi" &&
       !lost;
     const refused =
@@ -241,11 +245,11 @@ const makeQueuedProviderFixture = ({
               }),
             reportsSteerAcceptance: reportsReads,
             supportsRestartSteerReceipts: () =>
-              failSteer?.startsWith("restart after refusal") === true,
+              queuedReport || failSteer?.startsWith("restart after refusal") === true,
             steerTurn: (turn) =>
               Effect.gen(function* () {
                 steered.push(turn.message);
-                if (failSteer?.startsWith(explicitRead))
+                if (queuedReport || failSteer?.startsWith(explicitRead))
                   yield* Queue.offer(events, {
                     type: "steer.updated",
                     driver,
@@ -254,6 +258,7 @@ const makeQueuedProviderFixture = ({
                     messageId: turn.message.messageId,
                     status: "pending",
                   });
+                if (queuedReport) return;
                 if (
                   failSteer === "turn ends before offer" ||
                   failSteer === "accepted after the turn ended"
@@ -318,6 +323,7 @@ const makeQueuedProviderFixture = ({
                 if (
                   failSteer !== "ordinary Stop" &&
                   failSteer !== "scoped Stop" &&
+                  !queuedReport &&
                   !failSteer?.startsWith("restart after refusal")
                 )
                   return;
@@ -2088,6 +2094,33 @@ it.effect.each(batchScenarios)(
     ),
 );
 
+it.effect(
+  "tells the sender when a provider failure leaves a steer unconfirmed without Stop",
+  () => {
+    const target = Thread.ref("failed-target");
+    const sender = Thread.ref("failed-sender");
+    const story = Story.make({
+      name: "failed-steer-sender",
+      providers: { codex: { reportsSteerAcceptance: true } },
+    });
+    return story(
+      Story.when(Thread.create(sender)),
+      Story.runningTurn(target, "first"),
+      Story.when(
+        Thread.steer(target, "read this", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: sender,
+        }),
+      ),
+      Story.call(Provider.steerTurn, { threadId: target }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.turnFailed(target, { message: "provider disconnected" })),
+      Story.turnStarts(sender, /the turn ended before the agent confirmed reading it.*read this/),
+    );
+  },
+);
+
 it.effect("warns the user when Pi clears a queued steer at Stop", () => {
   const thread = Thread.ref("pi-dropped-steer");
   const pi = Story.make({ name: "pi-dropped-steer", providers: { pi: {} } });
@@ -2553,7 +2586,9 @@ it.effect.each(failedOffers)(
           );
           const lost = failSteer.startsWith("process loss");
           const stopping = failSteer === "ordinary Stop" || failSteer === "scoped Stop";
-          const restart = failSteer?.startsWith("restart after refusal") === true;
+          const restart =
+            failSteer.startsWith("restart after refusal") ||
+            failSteer.startsWith("restart after a queue report");
           const single =
             lateRead ||
             restartSingle ||
@@ -2652,7 +2687,7 @@ it.effect.each(failedOffers)(
             yield* worker.drain();
             assert.lengthOf(started, 2);
             const replacement = started[1]!.message;
-            if (missingReceipt) {
+            if (missingReceipt || failSteer === "restart after refusal") {
               assert.isUndefined(replacement.carriedSteerMessageIds);
               assert.equal(replacement.text, "Restart now");
               assert.isEmpty(replacement.attachments);
