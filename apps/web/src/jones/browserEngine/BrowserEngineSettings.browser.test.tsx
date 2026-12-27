@@ -4,6 +4,10 @@ import { ServerProfilesSettings } from "./ServerProfilesSettings";
 import { previewEnvironment } from "~/state/preview";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+import { Menu, MenuPopup, MenuTrigger } from "~/components/ui/menu";
+import { BrowserProfileMenuItems } from "../browserSession/BrowserProfileMenuItems";
+import { useBrowserProfiles } from "./serverProfiles";
 import { render } from "../../../test/render";
 import "~/index.css";
 import { BrowserEngineSettings } from "./BrowserEngineSettings";
@@ -156,3 +160,51 @@ it.each([true, false])(
     );
   },
 );
+
+vi.mock("~/state/server", async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    ...(await original<typeof import("~/state/server")>()),
+    environmentServerConfigsAtom: Atom.make(
+      new Map([
+        [
+          EnvironmentId.make("mini"),
+          {
+            environment: { capabilities: { previewManagedProfiles: true } },
+          },
+        ],
+      ]),
+    ),
+  };
+});
+
+it("disables only unavailable Managed Chrome in the new tab chooser and explains why", async () => {
+  server.available = false;
+  server.setupOpen = false;
+  const open = vi.fn();
+  function Chooser() {
+    const { profiles } = useBrowserProfiles(EnvironmentId.make("mini"), [
+      { id: "default", name: "Default", kind: "persistent" },
+    ]);
+    return (
+      <Menu defaultOpen>
+        <MenuTrigger>Open browser in a profile</MenuTrigger>
+        <MenuPopup className="max-w-56">
+          <BrowserProfileMenuItems host="Mac mini" profiles={profiles} onOpenProfile={open} />
+        </MenuPopup>
+      </Menu>
+    );
+  }
+  await using _screen = await render(<Chooser />);
+  const work = page.getByRole("menuitem", { name: /Work/ });
+  await expect.element(work).toHaveAttribute("aria-disabled", "true");
+  await expect
+    .element(
+      page.getByText(
+        "Managed Chrome requires Google Chrome in Applications and an active Mac desktop session.",
+      ),
+    )
+    .toBeVisible();
+  await page.getByRole("menuitem", { name: "Default" }).click();
+  expect(open).toHaveBeenCalledWith("default");
+});

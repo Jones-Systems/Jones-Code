@@ -36,7 +36,9 @@ export function useBrowserProfiles(
   );
 
   const managed = supported
-    ? query.data?.profiles.filter((profile) => !profile.archived)
+    ? query.data?.profiles
+        .filter((profile) => !profile.archived)
+        .map((profile) => ({ ...profile, unavailable: !query.data?.managedChromeAvailable }))
     : undefined;
   const ordinary = managed?.length
     ? legacy.filter(({ id }) => !managed.some((profile) => profile.id === id))

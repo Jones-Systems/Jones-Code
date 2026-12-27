@@ -70,7 +70,7 @@ import {
   type ServerBrowserProfile,
 } from "@t3tools/contracts/jones/browserProfiles";
 import * as ProfileCatalog from "../jones/browserProfiles/ProfileCatalog.ts";
-import type { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
+import { type ManagedChrome, watchFirstDocument } from "../jones/browserEngine/ManagedChrome.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { appLinkUrl } from "@t3tools/shared/appLinks";
@@ -597,6 +597,7 @@ interface ServerTab {
   openingPopups: number;
   loading: boolean;
   loadError: PreviewAutomationLoadError | undefined;
+  managedStart: ReturnType<typeof watchFirstDocument>;
   /** The renderer crash this page died of, or the one the page it replaced died of. */
   crash: PreviewAutomationLoadError | undefined;
   /** What Reload loads after a crash; the reported URL is shortened and drops data payloads. */
@@ -877,6 +878,7 @@ const make = Effect.gen(function* () {
           tab.navigationGeneration++;
           tab.loading = false;
           tab.pendingInitialRequestUrl = null;
+          clearManagedStart(tab);
           clearAbortedNavigation(tab);
           const navStatus: PreviewNavStatus =
             shared.url === "about:blank"
@@ -1067,6 +1069,7 @@ const make = Effect.gen(function* () {
       code: -2,
       description: "Page crashed",
     };
+    clearManagedStart(tab);
     tab.crash = crash;
     const reopening = (async () => {
       // The session must name the crash before a new page reads it, or it would load the URL again.
@@ -1240,6 +1243,7 @@ const make = Effect.gen(function* () {
       dismiss: () => respond({ response: "CancelAuth" }),
     };
     broadcastControl(tab);
+    clearManagedStart(tab);
     for (const release of tab.authWaiters) release();
   };
 
@@ -1273,11 +1277,16 @@ const make = Effect.gen(function* () {
     const key = tabKey(tab.threadId, tab.tabId);
     if (isPrivate && !privacy.isPrivate(key)) return;
     const epoch = privacy.epoch(key);
-    const isCurrent = () => privacy.epoch(key) === epoch && tabs.get(key) === tab;
     const generation = tab.navigationGeneration;
     const loadError = tab.loadError;
-    void tab.cdp
-      .send("Page.getNavigationHistory")
+    const stalled = tab.managedStart?.stalled === true;
+    const isCurrent = () =>
+      privacy.epoch(key) === epoch &&
+      tabs.get(key) === tab &&
+      (tab.storeClass !== "managed-chrome" ||
+        (tab.loadError === loadError && (stalled || tab.navigationGeneration === generation)));
+    // Chrome may not answer CDP while the Mac is locked. A first page has no history.
+    void (stalled ? Promise.resolve(null) : tab.cdp.send("Page.getNavigationHistory"))
       .catch(() => null)
       .then((history) => {
         // A status the dead page still had in flight must not replace the crash.
@@ -1302,6 +1311,33 @@ const make = Effect.gen(function* () {
         tab.lastReport = input;
         runFork(manager.reportStatus(input, isCurrent).pipe(Effect.ignore));
       });
+  };
+
+  const clearManagedStart = (tab: ServerTab) => {
+    const start = tab.managedStart;
+    if (!start) return;
+    start.cancel();
+    tab.managedStart = undefined;
+    if (start.stalled) tab.loadError = undefined;
+  };
+
+  const watchManagedStart = (tab: ServerTab, url: string) => {
+    if (tab.storeClass !== "managed-chrome") return;
+    // A failed request from the previous attempt can follow the next goto.
+    if (tab.managedStart) tab.navigationGeneration++;
+    clearManagedStart(tab);
+    const key = tabKey(tab.threadId, tab.tabId);
+    tab.managedStart = watchFirstDocument(
+      tab.page,
+      url,
+      NAVIGATION_TIMEOUT_MS,
+      () => privacy.epoch(key),
+      (error) => {
+        tab.loading = false;
+        tab.loadError = privacy.isPrivate(key) ? { ...error, url: "about:blank" } : error;
+        report(tab, { _tag: "LoadFailed", title: "", ...error });
+      },
+    );
   };
 
   const reportLoaded = async (tab: ServerTab) => {
@@ -1602,6 +1638,7 @@ const make = Effect.gen(function* () {
     tabs.delete(key);
     tab.closing = true;
     tab.onViewerActive?.();
+    clearManagedStart(tab);
     clearAbortedNavigation(tab);
     // A desktop page outlives the connection unless its session closed with it.
     const end =
@@ -1873,6 +1910,7 @@ const make = Effect.gen(function* () {
         (await cdp.send("Page.getFrameTree")).frameTree.frame.id,
       ),
       openingPopups: 0,
+      managedStart: undefined,
       loadError: undefined,
       // The page a crash left behind is blank; the session still names what crashed.
       crash:
@@ -2008,6 +2046,7 @@ const make = Effect.gen(function* () {
         tab.dialog = null;
         broadcastControl(tab);
       }
+      if (tab.managedStart?.stalled) return;
       tab.loading = true;
       tab.loadError = undefined;
       tab.crash = undefined;
@@ -2025,6 +2064,7 @@ const make = Effect.gen(function* () {
       });
     });
     page.on("load", () => {
+      if (tab.managedStart && page.url() !== "about:blank") clearManagedStart(tab);
       tab.pendingInitialRequestUrl = null;
       tab.loading = false;
       void reportLoaded(tab);
@@ -2034,6 +2074,8 @@ const make = Effect.gen(function* () {
       if (!frame.parentId) for (const viewer of tab.viewers) withdrawSelectMenu(viewer);
     });
     page.on("framenavigated", (frame) => {
+      if (tab.managedStart && frame === page.mainFrame() && page.url() !== "about:blank")
+        clearManagedStart(tab);
       const open = tab.fileChooser;
       if (open) {
         void isFileChooserCurrent(open.chooser).then((current) => {
@@ -2066,6 +2108,7 @@ const make = Effect.gen(function* () {
       // Newer navigations own status; untracked initial popup requests yield to any tracked navigation.
       const generation = navigationGenerations.get(request) ?? 0;
       if (generation !== tab.navigationGeneration) return;
+      clearManagedStart(tab);
       // An aborted navigation is usually a download; its `download` event settles the status.
       if (errorText.includes("ERR_ABORTED")) {
         if (tab.stoppedGeneration === generation) {
@@ -2112,6 +2155,17 @@ const make = Effect.gen(function* () {
       });
     });
     page.on("response", (response) => {
+      if (
+        tab.managedStart &&
+        navigationGenerations.get(response.request()) === tab.navigationGeneration
+      ) {
+        const { stalled } = tab.managedStart;
+        clearManagedStart(tab);
+        if (stalled && !privacy.expired(key, response.request())) {
+          tab.loading = true;
+          report(tab, { _tag: "Loading", url: response.url().slice(0, 2048), title: "" });
+        }
+      }
       if (privacy.hides(key, response.request())) return;
       pushBounded(tab.networkEntries, {
         url: ServerBrowserPage.withoutDataPayload(response.url()),
@@ -2189,6 +2243,7 @@ const make = Effect.gen(function* () {
       tab.pendingInitialRequestUrl = initialUrl?.href ?? null;
       const options = { waitUntil: "commit", timeout: NAVIGATION_TIMEOUT_MS } as const;
       const url = snapshot.navStatus.url;
+      if (tab.control.agentId === null) watchManagedStart(tab, url);
       tab.initialNavigation = settleOnAuth(tab, () =>
         ((desktop || adopted) && page.url() === url
           ? page.reload(options)
@@ -3217,6 +3272,7 @@ const make = Effect.gen(function* () {
         message: "A browser dialog is pending. Read preview_status and use preview_dialog first.",
         reason: "dialogPending",
       });
+    watchManagedStart(tab, url);
     const navigation = settleOnAuth(tab, () =>
       tab.page.goto(url, { timeout: remaining(), waitUntil: "commit" }),
     );
@@ -4474,6 +4530,11 @@ const make = Effect.gen(function* () {
 
   const reloadPage = async (tab: ServerTab) => {
     tab.pendingInitialRequestUrl = null;
+    const url = tab.managedStart?.retryUrl();
+    if (url) {
+      watchManagedStart(tab, url);
+      return settleOnAuth(tab, () => tab.page.goto(url, VIEWER_NAVIGATION_OPTIONS));
+    }
     const crash = tab.crash;
     if (!crash) return settleOnAuth(tab, () => tab.page.reload(VIEWER_NAVIGATION_OPTIONS));
     const retry = tab.crashRetry;
@@ -4760,6 +4821,7 @@ const make = Effect.gen(function* () {
           const url = normalizePreviewUrl(message.url);
           tab.pendingInitialRequestUrl = null;
           await leaveBusyPage(tab, session);
+          watchManagedStart(tab, url);
           tab.control.trackUntilHandoff(
             settleOnAuth(tab, () => tab.page.goto(url, VIEWER_NAVIGATION_OPTIONS)),
           );
@@ -4782,6 +4844,7 @@ const make = Effect.gen(function* () {
         );
         return;
       case "stopLoading": {
+        clearManagedStart(tab);
         const generation = tab.navigationGeneration;
         tab.stoppedGeneration = generation;
         await session.send("Page.stopLoading");
@@ -4791,7 +4854,7 @@ const make = Effect.gen(function* () {
       }
       case "reload":
         tab.pendingInitialRequestUrl = null;
-        if (tab.crash) {
+        if (tab.crash || tab.managedStart) {
           tab.control.trackUntilHandoff(reloadPage(tab));
           return;
         }

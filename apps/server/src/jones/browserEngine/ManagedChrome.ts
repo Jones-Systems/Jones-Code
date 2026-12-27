@@ -7,7 +7,7 @@ import {
   PreviewProfileError,
   type ServerBrowserProfile,
 } from "@t3tools/contracts/jones/browserProfiles";
-import type { BrowserContext } from "playwright-core";
+import type { BrowserContext, Page } from "playwright-core";
 import { ServerBrowserContexts } from "../../preview/ServerBrowserContexts.ts";
 import { prepareManagedDirectory } from "../browserProfiles/profileDirectories.ts";
 import { findManagedChrome, installedChromeType, managedChromeLaunch } from "./installedChrome.ts";
@@ -56,6 +56,31 @@ async function openWindow(executable: string, directory: string, exited: () => v
     child.once("exit", failed);
     child.once("exit", exited);
   });
+}
+
+// Chrome can launch but wait for the Keychain before sending even the first request.
+// Never stop the page or release its profile. A late response can still succeed.
+export function watchFirstDocument(
+  page: Page,
+  url: string,
+  timeoutMs: number,
+  currentEpoch: () => symbol | undefined,
+  onStall: (error: { url: string; code: number; description: string }) => void,
+) {
+  if (page.url() !== "about:blank" || !/^https?:\/\//i.test(url)) return;
+  const epoch = currentEpoch();
+  const timer = setTimeout(() => {
+    if (page.url() !== "about:blank" || currentEpoch() !== epoch) return;
+    start.stalled = true;
+    onStall({ url: url.slice(0, 2048), code: -7, description: "ERR_MANAGED_CHROME_NO_RESPONSE" });
+  }, timeoutMs);
+  const start = {
+    stalled: false,
+    cancel: () => clearTimeout(timer),
+    // Reload on about:blank loses the target. Never replay a private URL after release.
+    retryUrl: () => (currentEpoch() === epoch ? url : undefined),
+  };
+  return start;
 }
 
 /** A visible setup and a streamed browser must never own the same Chrome user data directory. */
