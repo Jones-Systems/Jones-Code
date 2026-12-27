@@ -4507,6 +4507,9 @@ const make = Effect.gen(function* () {
         tab.control.system(async () => {
           if (blocked() || tab.control.generation !== generation)
             throw new BrowserControlInterrupted();
+          if (!tab.crash) await leaveBusyPage(tab, tab.cdp);
+          if (blocked() || tab.control.generation !== generation)
+            throw new BrowserControlInterrupted();
           await reloadPage(tab);
         }),
       catch: () => new PreviewControlRequiredError({ tabId }),

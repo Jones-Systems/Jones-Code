@@ -719,11 +719,16 @@ it.effect("navigate returns the committed page while its load event is still pen
 it.effect.each([
   { name: "an agent navigate", message: null },
   { name: "a viewer Reload", message: { type: "reload" } },
+  { name: "a server reload", message: "adjust" },
 ])("$name stops a page script that never yields before it navigates", ({ message }) =>
   Effect.scoped(
     Effect.gen(function* () {
       const { browser, broker, tabId } = yield* ready;
-      const viewer = message ? yield* browser.attachViewer(viewerInput(tabId, true)) : null;
+      const manager = yield* Manager.PreviewManager;
+      const viewer =
+        message && message !== "adjust"
+          ? yield* browser.attachViewer(viewerInput(tabId, true))
+          : null;
       if (viewer) yield* viewer.input({ type: "takeControl" });
       const { page, sessions } = contexts[0]!;
       // As in Chrome: the hung renderer answers nothing, and a terminate reaches it only while
@@ -759,14 +764,16 @@ it.effect.each([
 
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const result = yield* (
-        viewer
-          ? viewer.input(message)
-          : broker.invoke<PreviewAutomationStatus>({
-              scope,
-              tabId,
-              operation: "navigate",
-              input: { url: "http://localhost:5173/next", timeoutMs: 5_000 },
-            })
+        message === "adjust"
+          ? manager.adjust({ threadId, tabId, reload: true })
+          : viewer
+            ? viewer.input(message)
+            : broker.invoke<PreviewAutomationStatus>({
+                scope,
+                tabId,
+                operation: "navigate",
+                input: { url: "http://localhost:5173/next", timeoutMs: 5_000 },
+              })
       ).pipe(Effect.forkScoped);
       const probing = yield* Effect.raceFirst(
         Effect.promise(() => probed.promise).pipe(Effect.as(true)),
