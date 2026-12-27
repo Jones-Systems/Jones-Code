@@ -2,6 +2,7 @@ import { withLostConnection } from "../../jones/provider/silenceContinuation/pol
 import { CurrentClaudeStart, atClaudeEntry } from "../../jones/provider/StartAdmission.ts";
 import {
   beforeClaudeOffer,
+  makeClaudeResultOrder,
   type ClaudePromptOffer,
   offerClaudePrompt,
   settleClaudeRefusal,
@@ -2546,6 +2547,7 @@ export const makeClaudeQueryRunner = (
           (cause) => cause,
         ).pipe(
           Stream.filter((message) => {
+            if (message.type === "result") input.onResultDecoded?.(message);
             startupFailure ??= claudeStartupFailure(message);
             return startupFailure === undefined;
           }),
@@ -7908,6 +7910,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           providerSessionId: input.providerSessionId,
         });
         const activeTurn = yield* Ref.make<ActiveClaudeTurnContext | null>(null);
+        const resultOrder = makeClaudeResultOrder(() => Ref.getUnsafe(activeTurn));
         // Jones: start inputs whose turn attached; a start that fails before attaching offered no prompt.
         const attachedStartInputs = new WeakSet<ProviderAdapter.ProviderAdapterTurnInput>();
         // Skills with hooks as of the last turn start; Claude reloads edited skills too.
@@ -14592,6 +14595,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             return;
           }
+          // The turn can attach while an idle result waits for producer validation.
+          if (message.type === "result" && resultOrder.predates(message, context)) return;
           if (message.type === "stream_event") {
             if (
               !message.parent_tool_use_id &&
@@ -16619,16 +16624,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           ) {
             context.nativeWakeStarted = true;
           }
+          const earlyResult =
+            message.type === "result" && context !== null && resultOrder.predates(message, context);
           if (
             context === null ||
             context.promptUuid === null ||
-            context.promptEcho === "confirmed" ||
+            (context.promptEcho === "confirmed" && !earlyResult) ||
             liveQuery?.query !== input.query
           ) {
             yield* handleRoutedSdkMessage(input);
             return;
           }
-          if (claudeEchoedPromptUuids(message).includes(context.promptUuid)) {
+          if (!earlyResult && claudeEchoedPromptUuids(message).includes(context.promptUuid)) {
             if (
               liveQuery.promptEchoMode === "unknown" ||
               liveQuery.promptEchoMode === "acknowledged"
@@ -16682,12 +16689,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           context.gatedFramesBeforeEcho += 1;
           if (
             message.type === "result" &&
-            isClaudeResultForOtherTurn({
-              message,
-              promptUuid: context.promptUuid,
-              steerUuids: context.steerUuids,
-              promptEchoMode: liveQuery.promptEchoMode,
-            })
+            (earlyResult ||
+              isClaudeResultForOtherTurn({
+                message,
+                promptUuid: context.promptUuid,
+                steerUuids: context.steerUuids,
+                promptEchoMode: liveQuery.promptEchoMode,
+              }))
           ) {
             const held = context.heldRootFrames.splice(0);
             context.gatedFramesBeforeEcho = 0;
@@ -18314,6 +18322,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     ),
                   }),
               ...(turnInput.resume ? { resume: true } : {}),
+              onResultDecoded: resultOrder.decoded,
               onStartupPhase: (phase) => reportStartupPhase(phase ?? openPhase),
             });
             return { program, querySession };
@@ -18598,8 +18607,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
           const newestTaskRuns = new Map<string, string>();
           yield* querySession.messages.pipe(
-            Stream.runForEach((message) =>
-              sdkMessageLock.withPermits(1)(
+            Stream.runForEach((message) => {
+              if (message.type === "result") resultOrder.received(message);
+              return sdkMessageLock.withPermits(1)(
                 Effect.gen(function* () {
                   if (
                     !context.acceptingEvidence ||
@@ -18799,8 +18809,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     if (turn !== null) yield* announceAutoFallback(turn, context);
                   }
                 }),
-              ),
-            ),
+              );
+            }),
             // Before the exit waits for the lock or a transcript, a new process can already report them.
             Effect.ensuring(
               Effect.sync(() => {

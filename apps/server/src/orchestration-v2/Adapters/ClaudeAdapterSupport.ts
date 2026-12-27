@@ -6,6 +6,7 @@ import type {
   PermissionMode,
   Query as ClaudeQuery,
   SDKMessage,
+  SDKResultMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -195,6 +196,8 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly verifyAutoAccount?: (
     account: Awaited<ReturnType<ClaudeQuery["initializationResult"]>>["account"] | undefined,
   ) => Effect.Effect<boolean, ClaudeAgentSdkQueryRunnerError>;
+  /** Capture prompt ownership before a result waits for descendant tracking or logging. */
+  readonly onResultDecoded?: (message: SDKResultMessage) => void;
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
 }

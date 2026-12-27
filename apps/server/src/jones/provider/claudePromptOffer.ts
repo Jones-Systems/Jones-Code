@@ -1,4 +1,5 @@
 import type { ProviderTurnId } from "@t3tools/contracts/baseSchemas";
+import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderAdapterError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -34,6 +35,36 @@ export function beforeClaudeOffer(context: PromptContext) {
     !context.promptOfferAbandoned &&
     !context.nativeWakeStarted
   );
+}
+
+// A result belongs at most to the prompt already offered when it arrived.
+// The SDK runner observes queue insertion synchronously. For opaque runners
+// the offer itself can deliver before its acknowledgement comes back.
+export function makeClaudeResultOrder(active: () => PromptContext | null) {
+  const decoded = new WeakMap<SDKResultMessage, ClaudePromptOffer | null>();
+  const arrivals = new WeakMap<SDKResultMessage, ClaudePromptOffer | null>();
+  return {
+    decoded(message: SDKResultMessage) {
+      const turn = active();
+      decoded.set(message, turn?.promptOfferCommitted ? (turn.promptOffer ?? null) : null);
+    },
+    received(message: SDKResultMessage) {
+      const offer = active()?.promptOffer;
+      const original = decoded.get(message);
+      decoded.delete(message);
+      arrivals.set(message, original !== undefined ? original : offer?.entered ? offer : null);
+    },
+    predates(
+      message: SDKResultMessage,
+      turn: PromptContext & { readonly input: { readonly resume?: boolean } },
+    ) {
+      return (
+        !turn.input.resume &&
+        turn.promptOffer !== undefined &&
+        arrivals.get(message) !== turn.promptOffer
+      );
+    },
+  };
 }
 
 // A pending Stop must resolve before a concurrent failure picks the terminal
