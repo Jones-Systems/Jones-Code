@@ -15,6 +15,7 @@ import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import {
   jonesCandidateHandle,
   JONES_ACTIONS_RECEIPT_FILE,
+  JonesActionsError,
   publishJonesCompletedStage,
   type JonesActionsCandidate,
   type JonesStagedArtifact,
@@ -743,6 +744,7 @@ describe("Jones desktop updates", () => {
     ],
     [new Error("Digest mismatch at /private/token"), "artifact integrity check failed"],
     [new Error("private unclassified credential"), "artifact staging failed"],
+    [new JonesActionsError("download-stalled"), "no data for 2 minutes"],
   ])("shows a safe download cause for %s", async (cause, category) => {
     const f = await fixture();
     try {
@@ -758,9 +760,14 @@ describe("Jones desktop updates", () => {
       await controller.configure();
       await controller.check();
       expect(await controller.download()).toEqual({ accepted: true, completed: false });
-      expect(controller.state.message).toBe(
-        `Download failed (${category}). Check for builds and retry; the active app is still running.`,
-      );
+      expect(controller.state).toMatchObject({
+        status: "available",
+        canRetry: true,
+        errorContext: "download",
+        message: `Download failed (${category}). Retry to check for a newer build and download again.`,
+      });
+      await controller.check();
+      expect(controller.state.errorContext).toBeNull();
     } finally {
       await f.cleanup();
     }

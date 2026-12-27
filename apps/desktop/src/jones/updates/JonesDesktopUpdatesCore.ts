@@ -1631,6 +1631,7 @@ export class JonesDesktopUpdateController {
     phase: JonesUpdateState["phase"],
     status: DesktopUpdateState["status"],
     message?: string,
+    errorContext: DesktopUpdateState["errorContext"] = null,
   ): Promise<void> {
     const candidateGateUnavailable =
       this.#candidateStartupGateUnavailable ||
@@ -1755,6 +1756,7 @@ export class JonesDesktopUpdateController {
       downloadedVersion: this.#staged?.version ?? null,
       downloadPercent: this.#staged === undefined ? null : 100,
       message: message ?? null,
+      errorContext,
       canRetry: phase === "error" || phase === "blocked" || phase === "staged",
     };
     await this.#options.onState(this.#state);
@@ -2712,7 +2714,8 @@ export class JonesDesktopUpdateController {
       await this.#publish(
         "error",
         "available",
-        `Download failed (${downloadFailureCategory(cause)}). Check for builds and retry; the active app is still running.`,
+        `Download failed (${downloadFailureCategory(cause)}). Retry to check for a newer build and download again.`,
+        "download",
       );
       return { accepted: true, completed: false };
     } finally {

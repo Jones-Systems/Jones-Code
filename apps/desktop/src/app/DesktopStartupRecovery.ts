@@ -26,6 +26,7 @@ import recoveryTemplate from "./startupRecovery.html?raw";
 
 // Buttons are plain links to this host; will-navigate cancels them and runs the action.
 const ACTION_ORIGIN = "https://startup-recovery.invalid";
+const RECOVERY_DESCRIPTION_WORLD_ID = 1007;
 
 const { logInfo, logWarning } = DesktopObservability.makeComponentLogger(
   "desktop-startup-recovery",
@@ -33,7 +34,7 @@ const { logInfo, logWarning } = DesktopObservability.makeComponentLogger(
 
 export type StartupRecoveryOffer =
   | { readonly _tag: "Checking" }
-  | { readonly _tag: "Update"; readonly version: string }
+  | { readonly _tag: "Update"; readonly version: string; readonly retryMessage?: string }
   | {
       readonly _tag: "Downloading";
       readonly version: string;
@@ -74,6 +75,14 @@ export function resolveStartupRecoveryOffer(
   const updateVersion =
     update.downloadedVersion ?? (update.status === "available" ? update.availableVersion : null);
   if (updateVersion !== null && isRecoveryUpdate(update, updateVersion)) {
+    if (update.downloadedVersion === null && update.errorContext === "download") {
+      const detail = update.jones?.phase === "error" ? update.message : null;
+      return {
+        _tag: "Update",
+        version: updateVersion,
+        retryMessage: detail ?? m(msg("The update download failed. Try downloading it again.")),
+      };
+    }
     return { _tag: "Update", version: updateVersion };
   }
   // A newer release can know a key this one refuses; an older one or the releases page cannot help.
@@ -92,6 +101,12 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
     case "Checking":
       return { text: m(msg("Checking for a newer version…")), action: "" };
     case "Update":
+      if (offer.retryMessage !== undefined) {
+        return {
+          text: offer.retryMessage,
+          action: actionLink("update", m(msg`Retry update to ${{ version: offer.version }}`), true),
+        };
+      }
       return {
         text: m(msg`Version ${{ version: offer.version }} is available. It can contain a fix.`),
         action: actionLink("update", m(msg`Update to ${{ version: offer.version }}`), true),
@@ -131,10 +146,10 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
 function buildStartupRecoveryHtml(input: {
   readonly appVersion: string;
   readonly failure: BackendStartupFailure;
-  readonly offer: StartupRecoveryOffer;
+  readonly description: ReturnType<typeof describeOffer>;
+  readonly descriptionId: string;
   readonly logDir: string;
 }): string {
-  const offer = describeOffer(input.offer);
   const output = input.failure.output.trim();
   const footer =
     input.failure.kind === "incompatible-database"
@@ -146,8 +161,9 @@ function buildStartupRecoveryHtml(input: {
   return renderHtml(recoveryTemplate, {
     title,
     reason: escapeHtml(input.failure.reason),
-    description: escapeHtml(offer.text),
-    action: offer.action,
+    description: escapeHtml(input.description.text),
+    descriptionId: input.descriptionId,
+    action: input.description.action,
     copy: actionLink("copy", m(msg("Copy details"))),
     quit: actionLink("quit", m(msg({ context: "button, quits the app" })`Quit`)),
     output: escapeHtml(output.length > 0 ? output : m(msg("The server wrote no output."))),
@@ -180,7 +196,16 @@ export const listen: Effect.Effect<
   const windowRef = yield* Ref.make(Option.none<Electron.BrowserWindow>());
   // The latest failure; a later report refreshes an open window with the current reason.
   const failureRef = yield* Ref.make(Option.none<BackendStartupFailure>());
-  const renderedHtmlRef = yield* Ref.make("");
+  let documentNumber = 0;
+  let rendered:
+    | {
+        readonly window: Electron.BrowserWindow;
+        readonly key: readonly string[];
+        readonly descriptionId: string;
+        readonly loaded: Promise<void>;
+        text: string;
+      }
+    | undefined;
   const checkedRef = yield* Ref.make(false);
   let backendHasStarted = false;
   const { latest, changes: updateChanges } = yield* updates.subscribe;
@@ -193,17 +218,59 @@ export const listen: Effect.Effect<
   );
 
   const render = Effect.gen(function* () {
-    const window = yield* Ref.get(windowRef);
+    const currentWindow = yield* Ref.get(windowRef);
     const failure = yield* Ref.get(failureRef);
-    if (Option.isNone(window) || Option.isNone(failure) || window.value.isDestroyed()) return;
+    if (Option.isNone(currentWindow) || Option.isNone(failure) || currentWindow.value.isDestroyed())
+      return;
+    const window = currentWindow.value;
+    const currentOffer = resolveStartupRecoveryOffer(
+      yield* Ref.get(updateStateRef),
+      failure.value.kind,
+    );
+    const description = describeOffer(currentOffer);
+    const key = [
+      failure.value.kind,
+      failure.value.reason,
+      currentOffer._tag,
+      currentOffer._tag === "Downloading" ? currentOffer.version : description.text,
+      description.action,
+    ];
+    const previous = rendered;
+    if (previous?.window === window && previous.key.every((value, index) => value === key[index])) {
+      if (previous.text === description.text) return;
+      previous.text = description.text;
+      // Patch only the transfer readout. The page stays script-disabled and navigation stays denied.
+      void previous.loaded
+        .then(async () => {
+          if (rendered !== previous || previous.text !== description.text || window.isDestroyed())
+            return;
+          await window.webContents.executeJavaScriptInIsolatedWorld(RECOVERY_DESCRIPTION_WORLD_ID, [
+            {
+              code: `{
+            const description = document.getElementById(${JSON.stringify(previous.descriptionId)});
+            const text = ${JSON.stringify(description.text)};
+            if (description && description.textContent !== text) description.textContent = text;
+          }`,
+            },
+          ]);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    const descriptionId = `recovery-update-${++documentNumber}`;
     const html = buildStartupRecoveryHtml({
       appVersion: environment.appVersion,
       failure: failure.value,
-      offer: yield* offer,
+      description,
+      descriptionId,
       logDir: environment.logDir,
     });
-    if ((yield* Ref.getAndSet(renderedHtmlRef, html)) === html) return;
-    void window.value.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    const loaded = window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    const page = { window, key, descriptionId, loaded, text: description.text };
+    rendered = page;
+    void loaded.catch(() => {
+      if (rendered === page) rendered = undefined;
+    });
   });
 
   const runAction = Effect.fn("desktop.startupRecovery.runAction")(function* (
@@ -299,8 +366,11 @@ export const listen: Effect.Effect<
         if (!window.isDestroyed()) window.show();
       });
       window.once("closed", () => {
+        if (rendered?.window === window) rendered = undefined;
         runFork(
-          Ref.set(windowRef, Option.none()).pipe(Effect.andThen(Ref.set(renderedHtmlRef, ""))),
+          Ref.update(windowRef, (current) =>
+            Option.exists(current, (opened) => opened === window) ? Option.none() : current,
+          ),
         );
       });
       yield* Ref.set(windowRef, Option.some(window));

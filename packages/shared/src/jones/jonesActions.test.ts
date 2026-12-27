@@ -2850,7 +2850,7 @@ describe("gh archive downloads from a loopback server", () => {
     vi.useRealTimers();
   });
 
-  async function open(totalBytes?: number) {
+  async function open(totalBytes?: number, contentLength = totalBytes) {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
     });
@@ -2896,7 +2896,7 @@ describe("gh archive downloads from a loopback server", () => {
         (error: unknown) => ({ error }),
       );
     const response = await request.promise;
-    response.writeHead(200, totalBytes === undefined ? {} : { "Content-Length": totalBytes });
+    response.writeHead(200, contentLength === undefined ? {} : { "Content-Length": contentLength });
     response.flushHeaders();
     return {
       child,
@@ -2974,6 +2974,44 @@ describe("gh archive downloads from a loopback server", () => {
     expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
     expect(transfer.child.signalCode).toBe("SIGTERM");
     expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops at the idle deadline between progress samples", async () => {
+    const transfer = await open(2);
+    await vi.advanceTimersByTimeAsync(1_100);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(transfer.child.killed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transfer.child.killed).toBe(true);
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects bytes past the idle deadline even when the timeout callback is delayed", async () => {
+    const transfer = await open(2);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(119_999);
+    using _clock = vi.spyOn(performance, "now").mockReturnValue(120_900);
+    await transfer.write("b");
+    transfer.finish();
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects an overrun of the qualified size before EOF or another progress sample", async () => {
+    const transfer = await open(3, 5);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 1, totalBytes: 3 });
+    await transfer.write("bcd");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.child.killed).toBe(true);
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("integrity") });
+    expect(transfer.samples).toEqual([expect.objectContaining({ receivedBytes: 1 }), undefined]);
+    expect(await transfer.contents()).toBe("a");
     expect(vi.getTimerCount()).toBe(0);
   });
 

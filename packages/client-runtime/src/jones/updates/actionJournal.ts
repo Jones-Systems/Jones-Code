@@ -689,6 +689,7 @@ export function createJonesActionJournal(storage: JonesActionStorage) {
     ) {
       if (!validateReceipt(receipt, receipt)) return false;
       receipt = correlationReceipt(receipt);
+      const receiptSettled = isSettledOperationReceipt(receipt);
       let settled = false;
       await mutate(
         (duties) => {
@@ -700,7 +701,7 @@ export function createJonesActionJournal(storage: JonesActionStorage) {
             )
               return [d];
             const original = d.request ?? d.receipt;
-            const terminalRead = options.ledgerRead === true && isSettledOperationReceipt(receipt);
+            const terminalRead = options.ledgerRead === true && receiptSettled;
             if (
               original === undefined ||
               !(d.kind === "stop" && compiledIs2(original)
@@ -713,13 +714,20 @@ export function createJonesActionJournal(storage: JonesActionStorage) {
               (d.kind === "stop" && receipt.stop?.stopId !== d.stopId && !terminalRead)
             )
               return [d];
-            changed = true;
             const stopSettled =
               d.kind !== "stop" || terminalRead || stopResultSettled(receipt, d.stopId);
-            if (isSettledOperationReceipt(receipt) && stopSettled) {
+            if (receiptSettled && stopSettled) {
+              changed = true;
               settled = true;
               return [];
             }
+            if (
+              !receiptSettled &&
+              d.receipt !== undefined &&
+              sameRetainedJonesReceipt(d.receipt, receipt)
+            )
+              return [d];
+            changed = true;
             return [{ ...d, receipt }];
           });
           return changed ? next : duties;

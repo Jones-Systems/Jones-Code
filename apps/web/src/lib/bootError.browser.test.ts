@@ -100,4 +100,50 @@ it("keeps the recovery button concise and describes live transfer samples below 
   expect(button.getAttribute("aria-disabled")).toBe("true");
   publish(legacy);
   expect(note.hidden).toBe(true);
+  publish({ ...legacy, downloadPercent: null });
+  expect(button.textContent).toBe("Downloading update");
+  expect(note.hidden).toBe(true);
+});
+
+it("keeps the stalled download failure and explains how to retry", () => {
+  using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  using bootShell = mountBootShell();
+  let publish: (state: Partial<DesktopUpdateState>) => void = () => undefined;
+  const downloadUpdate = vi.fn(() => new Promise(() => undefined));
+  using _bridge = stubGlobal("desktopBridge", {
+    getClientPlatform: () => "linux",
+    cliCommand: { getState: () => Promise.resolve(null) },
+    onUpdateState: (listener: typeof publish) => {
+      publish = listener;
+      return () => undefined;
+    },
+    getUpdateState: () => new Promise(() => undefined),
+    downloadUpdate,
+  });
+  showBootError(new Error("boom"));
+  const failure: Partial<DesktopUpdateState> = {
+    status: "available",
+    availableVersion: "0.1.4",
+    canRetry: true,
+    errorContext: "download",
+    jones: {
+      source: "jones-actions",
+      channel: "jones-main",
+      phase: "error",
+      capability: { check: true, download: true, install: false },
+    },
+    message:
+      "Download failed (no data for 2 minutes). Retry to check for a newer build and download again.",
+  };
+  publish(failure);
+  const button = bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
+  const note = bootShell.querySelector<HTMLParagraphElement>("#boot-error-update-note")!;
+  expect(button.textContent).toBe("Retry download");
+  expect(note.textContent).toContain("Download failed (no data for 2 minutes).");
+  expect(button.getAttribute("aria-describedby")).toBe(note.id);
+  button.click();
+  expect(downloadUpdate).toHaveBeenCalledOnce();
+  publish({ status: "downloading", downloadPercent: null, errorContext: null });
+  expect(button.textContent).toBe("Downloading update");
+  expect(note.hidden).toBe(true);
 });

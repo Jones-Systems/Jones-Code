@@ -159,7 +159,9 @@ export function jonesTargetStatus(
                 ? observation.freshness === "unsupported"
                   ? "Updates unsupported"
                   : "Waiting for update status"
-                : jonesUpdatePresentation(state, options.resolve).message;
+                : jonesUpdatePresentation(state, options.resolve, {
+                    showDownloadProgress: fresh && capability?.downloadProgress === 1,
+                  }).message;
   return {
     headline,
     ...(operation?.message === undefined && observation.message === undefined

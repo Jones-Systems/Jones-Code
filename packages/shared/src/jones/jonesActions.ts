@@ -693,13 +693,7 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
     };
     const sampleDownload = () => {
       const now = performance.now();
-      const idle = now - lastDataAt;
-      // Allow transient gaps after the warning. The preparation worker owns the job deadline.
-      if (idle >= DOWNLOAD_IDLE_LIMIT_MS) {
-        completion.reject(new JonesActionsError("download-stalled"));
-        return;
-      }
-      const stalled = idle >= DOWNLOAD_STALL_WARNING_MS;
+      const stalled = now - lastDataAt >= DOWNLOAD_STALL_WARNING_MS;
       const bytesPerSecond = Math.round(
         ((count - sampledBytes) * 1000) / Math.max(1, now - sampledAt),
       );
@@ -718,17 +712,43 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
     };
     // oxlint-disable-next-line effecttsgo/global-timers -- Bound metadata requests independently of any caller's clock.
     const deadline = destination === undefined ? setTimeout(cancel, 30_000) : undefined;
+    let idleDeadline: ReturnType<typeof setTimeout> | undefined;
+    const checkIdle = () => {
+      const remaining = DOWNLOAD_IDLE_LIMIT_MS - (performance.now() - lastDataAt);
+      if (remaining <= 0) {
+        completion.reject(new JonesActionsError("download-stalled"));
+      } else {
+        // Rearm only when the deadline wakes to find newer bytes. The worker owns the job deadline.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Bound the native transfer independently of progress sampling.
+        idleDeadline = setTimeout(checkIdle, Math.ceil(remaining));
+      }
+    };
+    if (destination !== undefined) checkIdle();
     const monitor =
       // oxlint-disable-next-line effecttsgo/global-timers -- Sample the clock of the native subprocess transport.
       destination === undefined ? undefined : setInterval(sampleDownload, DOWNLOAD_SAMPLE_MS);
+    const maxBytes =
+      destination === undefined
+        ? 8 * 1024 * 1024
+        : Math.min(download?.totalBytes ?? MAX_ARCHIVE_BYTES, MAX_ARCHIVE_BYTES);
     const limit = new NodeStream.Transform({
       transform(chunk: Buffer, _encoding, callback) {
-        count += chunk.length;
-        if (count > (destination ? MAX_ARCHIVE_BYTES : 8 * 1024 * 1024)) {
-          callback(new JonesActionsError("integrity"));
+        if (count + chunk.length > maxBytes) {
+          const error = new JonesActionsError("integrity");
+          completion.reject(error);
+          callback(error);
           return;
         }
-        if (destination !== undefined && chunk.length > 0) lastDataAt = performance.now();
+        if (destination !== undefined && chunk.length > 0) {
+          // The pipe may deliver late data before Node runs an overdue timer callback.
+          const now = performance.now();
+          if (now - lastDataAt >= DOWNLOAD_IDLE_LIMIT_MS) {
+            callback(new JonesActionsError("download-stalled"));
+            return;
+          }
+          lastDataAt = now;
+        }
+        count += chunk.length;
         callback(null, chunk);
       },
     });
@@ -750,6 +770,7 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
       return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
     } catch (error) {
       clearInterval(monitor);
+      clearTimeout(idleDeadline);
       if (!isClosed) {
         child.stdout.destroy();
         child.stderr.destroy();
@@ -769,6 +790,7 @@ export function createGhJonesActionsTransport(spawn = spawnGh): JonesActionsTran
     } finally {
       clearInterval(monitor);
       clearTimeout(deadline);
+      clearTimeout(idleDeadline);
       signal?.removeEventListener("abort", cancel);
       if (download !== undefined) report(undefined);
     }

@@ -437,6 +437,7 @@
     "apps/desktop/src/app/DesktopUserData.ts": "accepted-shared",
     "apps/desktop/src/app/DesktopUserDataOverride.test.ts": "jones-owned",
     "apps/desktop/src/app/DesktopUserDataOverride.ts": "jones-owned",
+    "apps/desktop/src/app/startupRecovery.html": "accepted-shared",
     "apps/desktop/src/backend/DesktopBackendConfiguration.test.ts": "jones-tests-in-upstream",
     "apps/desktop/src/backend/DesktopBackendConfiguration.ts": "hook",
     "apps/desktop/src/backend/DesktopBackendManager.test.ts": "jones-tests-in-upstream",

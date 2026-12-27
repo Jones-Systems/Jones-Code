@@ -131,6 +131,34 @@ describe("durable client update duties", () => {
     expect(restarted.getSnapshot().history[0]?.receipt?.phase).toBe("stopped");
   });
 
+  it("writes changed receipts and settlement without rewriting identical running receipts", async () => {
+    const storage = disk();
+    const journal = createJonesActionJournal(storage);
+    await journal.reserve({
+      id: id(1),
+      environmentId,
+      kind: "operation",
+      action: "download-exact",
+      targetSource,
+      operationId: id(1),
+      request,
+    });
+    await journal.reconcileReceipt(receipt("running"));
+    const writes = storage.setItem.mock.calls.length;
+    for (let sample = 0; sample < 3; sample++) {
+      expect(await journal.reconcileReceipt(receipt("running"))).toBe(false);
+    }
+    expect(storage.setItem).toHaveBeenCalledTimes(writes);
+    const changed = { ...receipt("running"), updatedAt: "2026-10-27T04:00:02Z" };
+    expect(await journal.reconcileReceipt(changed)).toBe(false);
+    expect(journal.getSnapshot().duties[0]?.receipt).toEqual(changed);
+    expect(storage.setItem.mock.calls.length).toBeGreaterThan(writes);
+    const stopped = { ...changed, phase: "stopped" as const };
+    expect(await journal.reconcileReceipt(stopped)).toBe(true);
+    expect(journal.getSnapshot().duties).toEqual([]);
+    expect(journal.getSnapshot().history[0]?.receipt).toEqual(stopped);
+  });
+
   it("retains bound admission and treats reordered journal fields as the same request under the lock", async () => {
     const storage = disk();
     const journal = createJonesActionJournal({ ...storage, withLock: (work) => work() });

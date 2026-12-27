@@ -14,7 +14,7 @@ const REPEAT_FAILURE_MS = 5 * 60_000;
 const MAX_CAUSES = 3;
 const MAX_ERROR_CHARS = 6_000;
 const COPY_BLOCKED = "Copy was blocked. The text is selected so you can copy it manually.";
-const UPDATE_DOWNLOAD_FAILED = "The update download failed. Try Download update again.";
+const UPDATE_DOWNLOAD_FAILED = "The update download failed. Try downloading it again.";
 const UPDATE_INSTALL_FAILED = "The update install failed. Try Restart to update again.";
 
 /** The Windows launcher is a `.cmd` run from PowerShell, which needs `&` to run a quoted path. */
@@ -53,10 +53,7 @@ function updateActionFor(state: DesktopUpdateState | null | undefined) {
       return { kind: "download" } as const;
     case "downloading": {
       const transfer = jonesDownloadProgressSourceText(state.jones);
-      const percent =
-        transfer === undefined || state.downloadPercent !== null
-          ? Math.round(state.downloadPercent ?? 0)
-          : null;
+      const percent = state.downloadPercent === null ? null : Math.round(state.downloadPercent);
       return { kind: "downloading", percent, transfer } as const;
     }
     case "downloaded":
@@ -228,18 +225,18 @@ function mountUpdateButton(
     button.hidden = action === null;
     // aria-disabled keeps keyboard focus on the button while the download runs.
     button.setAttribute("aria-disabled", String(action?.kind === "downloading"));
-    if (action?.kind === "download") button.textContent = "Download update";
+    const retryDownload = action?.kind === "download" && state.errorContext === "download";
+    if (action?.kind === "download")
+      button.textContent = retryDownload ? "Retry download" : "Download update";
     if (action?.kind === "downloading")
       button.textContent =
         action.percent === null ? "Downloading update" : `Downloading update (${action.percent}%)`;
     if (action?.kind === "install") button.textContent = "Restart to update";
-    const failure = !action
-      ? ""
-      : state.errorContext === "download"
-        ? UPDATE_DOWNLOAD_FAILED
-        : state.errorContext === "install"
-          ? UPDATE_INSTALL_FAILED
-          : "";
+    const failure = retryDownload
+      ? ((state.jones?.phase === "error" ? state.message : null) ?? UPDATE_DOWNLOAD_FAILED)
+      : action?.kind === "install" && state.errorContext === "install"
+        ? UPDATE_INSTALL_FAILED
+        : "";
     const transfer = action?.kind === "downloading" ? action.transfer : undefined;
     const detail = transfer ?? failure;
     if (detail === note.textContent) return;

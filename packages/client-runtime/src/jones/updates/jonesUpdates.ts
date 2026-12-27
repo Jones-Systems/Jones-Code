@@ -514,8 +514,12 @@ export function jonesDownloadProgressText(
     : resolve(msg`${{ amount }}, ${{ rate }}/s`);
 }
 
-export function jonesUpdatePresentation(state: JonesUpdateState, resolve: M = mSource) {
-  const transfer = jonesDownloadProgressText(state, resolve);
+export function jonesUpdatePresentation(
+  state: JonesUpdateState,
+  resolve: M = mSource,
+  { showDownloadProgress = true }: { readonly showDownloadProgress?: boolean } = {},
+) {
+  const transfer = showDownloadProgress ? jonesDownloadProgressText(state, resolve) : undefined;
   const message =
     state.phase === "installing"
       ? "Installing. Server restarting. Waiting for the launcher outcome."

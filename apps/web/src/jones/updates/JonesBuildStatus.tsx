@@ -59,8 +59,9 @@ const FAILED_CHECKS: ReadonlySet<string> = new Set(["failure", "qualification-fa
 type StatusNote = {
   readonly text: string;
   readonly tone: "muted" | "warning" | "error";
-  /** Alerts are announced; other notes are polite status. */
   readonly alert?: boolean;
+  /** Transfer text stays readable without announcing each sample. */
+  readonly announce?: boolean;
   /** Replaces the plain text on the status line, keeping `text` for Details. */
   readonly node?: ReactNode;
 };
@@ -241,7 +242,9 @@ export function JonesBuildStatus({
   }
 
   const alreadyRunning = jonesStagedAlreadyRunning(state);
-  const presentation = jonesUpdatePresentation(state, resolve);
+  const presentation = jonesUpdatePresentation(state, resolve, {
+    showDownloadProgress: freshness === "fresh",
+  });
   const candidate = jonesCandidatePresentation(state);
   const alternative = jonesAlternativePresentation(state);
   const busy = pending || presentation.busy || freshness !== "fresh";
@@ -294,7 +297,9 @@ export function JonesBuildStatus({
     (pending
       ? "An update request is in progress. Wait for it to finish."
       : presentation.busy
-        ? presentation.message
+        ? state.phase === "downloading"
+          ? (state.message ?? "Downloading")
+          : presentation.message
         : (followerHold ??
           (!state.capability.download
             ? DOWNLOAD_CAPABILITY_REASONS[state.capability.reason ?? "blocked"]
@@ -377,6 +382,11 @@ export function JonesBuildStatus({
   // Every message this host could show, most actionable first. The status line shows only the
   // first; the rest stay in Details so the row never repeats itself.
   const outcomeFailed = outcome !== undefined && outcome.status !== "committed";
+  const presentationNote: StatusNote = {
+    text: presentation.message,
+    tone: "muted",
+    announce: state.phase !== "downloading" && state.phase !== "verifying",
+  };
   const candidates: ReadonlyArray<StatusNote | false | undefined | null> = [
     actionError ? { text: actionError, tone: "error", alert: true } : null,
     presentation.refusalMessage !== undefined && {
@@ -386,7 +396,8 @@ export function JonesBuildStatus({
     },
     operation !== undefined &&
       (operation.held || operation.unknown) && { text: operation.headline, tone: "warning" },
-    presentation.busy && { text: presentation.message, tone: "muted" },
+    presentation.busy &&
+      (freshnessReason === undefined ? presentationNote : { text: freshnessReason, tone: "muted" }),
     presentation.settlementMessage !== undefined && {
       text: presentation.settlementMessage,
       tone: presentation.settled ? "muted" : "error",
@@ -442,7 +453,7 @@ export function JonesBuildStatus({
       text: "Installing needs a qualified launcher on this host first.",
       tone: "muted",
     },
-    { text: presentation.message, tone: "muted" },
+    presentationNote,
     check !== undefined && { text: check.text, tone: "muted" },
   ];
   const notes: StatusNote[] = [];
@@ -456,7 +467,7 @@ export function JonesBuildStatus({
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-muted-foreground">
       {primary !== undefined ? (
         <span
-          role={primary.alert ? "alert" : "status"}
+          role={primary.alert ? "alert" : primary.announce === false ? undefined : "status"}
           className={cn("min-w-0", NOTE_TONE[primary.tone])}
         >
           {primary.node ?? primary.text}
@@ -470,6 +481,7 @@ export function JonesBuildStatus({
       >
         Details
       </DisclosureButton>
+      <DownloadAnnouncements key={environmentId} state={freshness === "fresh" ? state : null} />
     </div>
   );
 
@@ -690,6 +702,46 @@ export function JonesBuildStatus({
         ) : null}
       </div>
     </div>
+  );
+}
+
+type DownloadPhase = "unknown" | "waiting" | "moving" | "stalled" | "complete";
+
+function DownloadAnnouncements({ state }: { readonly state: JonesUpdateState | null }) {
+  const gt = useGT();
+  const progress = state?.capability.downloadProgress === 1 ? state.downloadProgress : undefined;
+  const phase: DownloadPhase =
+    state?.phase === "downloading"
+      ? progress === undefined
+        ? "waiting"
+        : progress.stalled
+          ? "stalled"
+          : "moving"
+      : state?.phase === "verifying" || state?.phase === "staged"
+        ? "complete"
+        : "unknown";
+  const [previous, setPrevious] = useState<{ phase: DownloadPhase; text: string }>({
+    phase: "unknown",
+    text: "",
+  });
+  // Progress can be absent between samples and on cleanup. That alone does not mean data resumed.
+  const gap = phase === "waiting" && (previous.phase === "moving" || previous.phase === "stalled");
+  if (phase !== previous.phase && !gap) {
+    const wasDownloading = previous.phase !== "unknown" && previous.phase !== "complete";
+    const text =
+      phase === "stalled"
+        ? gt`No data for 30+ seconds`
+        : phase === "moving" && previous.phase === "stalled"
+          ? gt`Download resumed`
+          : phase === "complete" && wasDownloading
+            ? gt`Download complete`
+            : "";
+    setPrevious({ phase, text });
+  }
+  return (
+    <span role="status" className="sr-only">
+      {previous.text}
+    </span>
   );
 }
 
