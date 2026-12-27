@@ -9057,5 +9057,10 @@
   "fff08167428f5fd4": [["term", "select", { "cr": "Diese Änderungsanfrage erklären", "mr": "Diesen MR erklären", "other": "Diesen PR erklären" }]],
   "fff1c3d17603f394": "Dieser Anbieter akzeptiert eine Reviewer-ID, kann aber keine Kandidaten auflisten.",
   "fffe0c4762768026": "Alle zurücksetzen",
-  "fffee9da1a1944db": "Die Geräteeinstellung wurde gespeichert. Aktualisiere ältere Umgebungsserver, um die Einstellung auch dort anzuwenden."
+  "fffee9da1a1944db": "Die Geräteeinstellung wurde gespeichert. Aktualisiere ältere Umgebungsserver, um die Einstellung auch dort anzuwenden.",
+  "2c1960b3212935d0": [["received"], " empfangen"],
+  "ff3cbc9cc4c77f3a": [["received"], " von ", ["total"]],
+  "3ddea9aed68bdefb": [["amount"], " · Seit mindestens 30 Sekunden keine Daten"],
+  "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
+  "4938373e171f4874": ["Download läuft · ", ["transfer"]]
 }

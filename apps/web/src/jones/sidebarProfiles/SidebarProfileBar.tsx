@@ -1,3 +1,14 @@
+import {
+  closestCenter,
+  DndContext,
+  type DragEndEvent,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { restrictToFirstScrollableAncestor, restrictToHorizontalAxis } from "@dnd-kit/modifiers";
+import { horizontalListSortingStrategy, SortableContext, useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import type { SidebarProfile } from "@t3tools/contracts/jones/sidebarProfiles";
 import { plural, useGT } from "gt-react";
 import { ArrowLeftIcon, ArrowRightIcon, PencilIcon, PlusIcon, TrashIcon } from "lucide-react";
@@ -19,6 +30,7 @@ import {
   useSidebarProfiles,
 } from "./state";
 
+const DRAG_MODIFIERS = [restrictToHorizontalAxis, restrictToFirstScrollableAncestor];
 const NO_MARK: ProfileMark = { input: 0, done: 0 };
 
 /** The row of circles that chooses which profile the sidebar shows. */
@@ -26,6 +38,7 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   const gt = useGT();
   const { profiles, supported, canEdit } = useSidebarProfiles();
   const active = useActiveSidebarProfile();
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const [editing, setEditing] = useState<{
     readonly profile: SidebarProfile | null;
     readonly anchor: Element;
@@ -44,6 +57,14 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
     const result = await sidebarProfilesController.move(menuProfile.id, offset);
     if (!result.ok)
       showProfileFailure(gt`${{ name: menuProfile.name }} was not moved`, result.reason);
+  };
+  const drop = async ({ active, over }: DragEndEvent) => {
+    if (!canEdit || !over || active.id === over.id) return;
+    const profile = profiles.find((item) => item.id === active.id);
+    const index = profiles.findIndex((item) => item.id === over.id);
+    if (!profile || index < 0) return;
+    const result = await sidebarProfilesController.moveTo(profile.id, index);
+    if (!result.ok) showProfileFailure(gt`${{ name: profile.name }} was not moved`, result.reason);
   };
   const remove = async () => {
     if (!menuProfile) return;
@@ -74,23 +95,40 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
         >
           <span className="text-3xs tracking-tight">{gt`All`}</span>
         </ProfileCircle>
-        {profiles.map((profile) => (
-          <ProfileCircle
-            key={profile.id}
-            label={profile.name}
-            color={colors.get(profile.id)!}
-            selected={active?.id === profile.id}
-            mark={active?.id === profile.id ? NO_MARK : (marks[profile.id] ?? NO_MARK)}
-            onSelect={() => selectSidebarProfile(profile.id)}
-            onEdit={canEdit ? (anchor) => setEditing({ profile, anchor }) : undefined}
-            onMenu={(anchor) => {
-              setMenu({ id: profile.id, anchor });
-              setMenuOpen(true);
-            }}
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          modifiers={DRAG_MODIFIERS}
+          onDragEnd={(event) => void drop(event)}
+        >
+          <SortableContext
+            items={profiles.map(({ id }) => id)}
+            strategy={horizontalListSortingStrategy}
           >
-            {profileInitial(profile.name)}
-          </ProfileCircle>
-        ))}
+            {profiles.map((profile) => (
+              <SortableProfile
+                key={profile.id}
+                id={profile.id}
+                disabled={!canEdit || profiles.length < 2}
+              >
+                <ProfileCircle
+                  label={profile.name}
+                  color={colors.get(profile.id)!}
+                  selected={active?.id === profile.id}
+                  mark={active?.id === profile.id ? NO_MARK : (marks[profile.id] ?? NO_MARK)}
+                  onSelect={() => selectSidebarProfile(profile.id)}
+                  onEdit={canEdit ? (anchor) => setEditing({ profile, anchor }) : undefined}
+                  onMenu={(anchor) => {
+                    setMenu({ id: profile.id, anchor });
+                    setMenuOpen(true);
+                  }}
+                >
+                  {profileInitial(profile.name)}
+                </ProfileCircle>
+              </SortableProfile>
+            ))}
+          </SortableContext>
+        </DndContext>
       </div>
       {canEdit ? (
         <Tooltip>
@@ -153,8 +191,36 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
       <ProfileSwitchMotion
         name={active?.name ?? gt`All`}
         color={active ? colors.get(active.id)! : null}
-        swipeEnabled={profiles.length > 0}
       />
+    </div>
+  );
+}
+
+function SortableProfile({
+  id,
+  disabled,
+  children,
+}: {
+  readonly id: string;
+  readonly disabled: boolean;
+  readonly children: ReactNode;
+}) {
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id,
+    disabled,
+  });
+  return (
+    <div
+      ref={setNodeRef}
+      {...listeners}
+      data-sidebar-profile-dragging={isDragging ? "" : undefined}
+      className={cn(
+        "flex shrink-0 motion-reduce:transition-none!",
+        isDragging && "relative z-10 cursor-grabbing",
+      )}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+    >
+      {children}
     </div>
   );
 }
@@ -203,6 +269,15 @@ function ProfileCircle({
             aria-pressed={selected}
             onClick={onSelect}
             onDoubleClick={onEdit && ((event) => onEdit(event.currentTarget))}
+            onKeyDown={
+              onMenu &&
+              ((event) => {
+                if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                  event.preventDefault();
+                  onMenu(event.currentTarget);
+                }
+              })
+            }
             onContextMenu={
               onMenu &&
               ((event) => {

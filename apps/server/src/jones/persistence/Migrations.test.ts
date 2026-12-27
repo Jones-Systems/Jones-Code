@@ -556,8 +556,9 @@ it.effect(
           [216, "SelfSettlementAnswers"],
           [217, "ThreadChecklistDetails"],
           [218, "UnofferedClaudePrompts"],
-          [219, "CodexGoalRestarts"],
-          [220, "MessageAccountChoices"],
+          [219, "BulletproofTimers"],
+          [220, "CodexGoalRestarts"],
+          [221, "MessageAccountChoices"],
         ],
       );
       assert.deepStrictEqual(
@@ -598,12 +599,12 @@ it.effect("rejects a future ledger gap instead of skipping a pending lower regis
   }).pipe(Effect.provide(memory)),
 );
 
-it.effect("a database at 218 adds goal restarts and then backfills message account choices", () =>
+it.effect("a database at 219 adds goal restarts and then backfills message account choices", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const through = (limit: number) => jonesMigrationEntries.filter(([id]) => id <= limit);
     yield* runMigrations({ toMigrationInclusive: latestUpstreamMigration });
-    yield* runJonesMigrations(through(218));
+    yield* runJonesMigrations(through(219));
     yield* sql`INSERT INTO jones_task_stop_unoffered_prompts
       (provider_turn_id, thread_id, run_id, attempt_id, provider_thread_id)
       VALUES ('turn', 'thread', 'run', 'attempt', 'provider-thread')`;
@@ -617,14 +618,14 @@ it.effect("a database at 218 adds goal restarts and then backfills message accou
     yield* sql`INSERT INTO jones_codex_failover_queued_runs
       (run_id, thread_id, inherited_at, updated_at) VALUES ('run-inherited', 'thread',
         '2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z')`;
-    assert.deepStrictEqual(yield* runJonesMigrations(through(219)), [[219, "CodexGoalRestarts"]]);
+    assert.deepStrictEqual(yield* runJonesMigrations(through(220)), [[220, "CodexGoalRestarts"]]);
     assert.deepStrictEqual(
       yield* sql`SELECT name FROM sqlite_master
         WHERE name IN ('jones_codex_goal_restarts', 'jones_message_account_choices')`,
       [{ name: "jones_codex_goal_restarts" }],
     );
-    assert.deepStrictEqual(yield* runJonesMigrations(through(220)), [
-      [220, "MessageAccountChoices"],
+    assert.deepStrictEqual(yield* runJonesMigrations(through(221)), [
+      [221, "MessageAccountChoices"],
     ]);
     assert.deepStrictEqual(
       yield* sql`SELECT message_id, thread_id, choice, updated_at FROM jones_message_account_choices`,
@@ -646,7 +647,7 @@ it.effect("a database at 218 adds goal restarts and then backfills message accou
         provider_thread_id: "provider-thread",
       },
     ]);
-    assert.deepStrictEqual(yield* runJonesMigrations(through(220)), []);
+    assert.deepStrictEqual(yield* runJonesMigrations(through(221)), []);
     assert.deepStrictEqual(yield* runMigrations(), []);
   }).pipe(Effect.provide(memory)),
 );
@@ -904,8 +905,9 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [216, "SelfSettlementAnswers"],
       [217, "ThreadChecklistDetails"],
       [218, "UnofferedClaudePrompts"],
-      [219, "CodexGoalRestarts"],
-      [220, "MessageAccountChoices"],
+      [219, "BulletproofTimers"],
+      [220, "CodexGoalRestarts"],
+      [221, "MessageAccountChoices"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

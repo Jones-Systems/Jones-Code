@@ -3,10 +3,12 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 
 import {
   JonesActionsClient,
@@ -2840,6 +2842,205 @@ describe("Jones artifact metadata envelope", () => {
   ])("rejects a malformed %s header", async (_label, malform) => {
     const bytes = zip([{ name: "ARTIFACT.json", content: metadata }, ...companions]);
     await expectIntegrity(malform(bytes) ?? bytes);
+  });
+});
+
+describe("gh archive downloads from a loopback server", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function open(totalBytes?: number, contentLength: number | null | undefined = totalBytes) {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+    });
+    const request = Promise.withResolvers<NodeHttp.ServerResponse>();
+    const server = NodeHttp.createServer((_request, response) => request.resolve(response));
+    server.listen(0, "127.0.0.1");
+    await NodeEvents.EventEmitter.once(server, "listening");
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("Missing loopback port");
+    const destination = NodePath.join(await cache(), "archive.zip");
+    // Stand in for gh's HTTP transport. The archive pipeline, timers and child cleanup are real.
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      [
+        "-e",
+        `
+      require("node:http").get(process.argv[1], { agent: false }, (response) => {
+        response.on("error", () => process.exit(1));
+        response.pipe(process.stdout);
+      }).on("error", () => process.exit(1));
+    `,
+        `http://127.0.0.1:${address.port}/archive`,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const closed = NodeEvents.EventEmitter.once(child, "close");
+    onTestFinished(async () => {
+      server.closeAllConnections();
+      const stopped = new Promise<void>((resolve) => server.close(() => resolve()));
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await Promise.all([closed, stopped]);
+    });
+    const samples: Array<JonesUpdateDownloadProgress | undefined> = [];
+    const controller = new AbortController();
+    const result = createGhJonesActionsTransport(() => child)
+      .download(1, destination, {
+        signal: controller.signal,
+        ...(totalBytes === undefined ? {} : { totalBytes }),
+        onProgress: (sample) => samples.push(sample),
+      })
+      .then(
+        () => ({ completed: true }),
+        (error: unknown) => ({ error }),
+      );
+    const response = await request.promise;
+    response.writeHead(200, contentLength == null ? {} : { "Content-Length": contentLength });
+    response.flushHeaders();
+    return {
+      child,
+      samples,
+      result,
+      cancel: () => controller.abort(),
+      contents: () => NodeFSP.readFile(destination, "utf8"),
+      finish: () => response.end(),
+      write: async (body: string) => {
+        const received = NodeEvents.EventEmitter.once(child.stdout, "data");
+        response.write(body);
+        await received;
+      },
+    };
+  }
+
+  it.each([8, undefined])("reports bytes and rate with total %s", async (totalBytes) => {
+    const transfer = await open(totalBytes);
+    await transfer.write("abcd");
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(transfer.samples).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transfer.samples).toEqual([
+      {
+        receivedBytes: 4,
+        bytesPerSecond: 2,
+        stalled: false,
+        ...(totalBytes === undefined ? {} : { totalBytes }),
+      },
+    ]);
+    await transfer.write("efgh");
+    transfer.finish();
+    expect(await transfer.result).toEqual({ completed: true });
+    expect(await transfer.contents()).toBe("abcdefgh");
+    expect(transfer.samples).toHaveLength(2);
+    expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("completes a moving download after the former 15-minute cutoff", async () => {
+    const transfer = await open();
+    const chunks = 46;
+    for (let index = 0; index < chunks; index++) {
+      await transfer.write("a");
+      await vi.advanceTimersByTimeAsync(20_000);
+    }
+    transfer.finish();
+    expect(await transfer.result).toEqual({ completed: true });
+    expect(await transfer.contents()).toBe("a".repeat(chunks));
+    expect(transfer.samples.some((sample) => sample?.stalled)).toBe(false);
+  });
+
+  it("reports a stall at 30 seconds and clears it when data resumes", async () => {
+    const transfer = await open(3);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 1, stalled: false });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 1, stalled: true });
+    await vi.advanceTimersByTimeAsync(70_000);
+    await transfer.write("b");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 2, stalled: false });
+    await transfer.write("c");
+    transfer.finish();
+    expect(await transfer.result).toEqual({ completed: true });
+  });
+
+  it("stops an idle transfer at two minutes, even before the first byte", async () => {
+    const transfer = await open();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 0, stalled: true });
+    expect(transfer.child.killed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(transfer.child.signalCode).toBe("SIGTERM");
+    expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops at the idle deadline between progress samples", async () => {
+    const transfer = await open(2);
+    await vi.advanceTimersByTimeAsync(1_100);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(transfer.child.killed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transfer.child.killed).toBe(true);
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects bytes past the idle deadline even when the timeout callback is delayed", async () => {
+    const transfer = await open(2);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(119_999);
+    using _clock = vi.spyOn(performance, "now").mockReturnValue(120_900);
+    await transfer.write("b");
+    transfer.finish();
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects a successful EOF past the idle deadline even if every qualified byte arrived", async () => {
+    const transfer = await open(1, null);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(transfer.samples.at(-1)).toMatchObject({
+      receivedBytes: 1,
+      totalBytes: 1,
+      stalled: true,
+    });
+    using _clock = vi.spyOn(performance, "now").mockReturnValue(120_900);
+    transfer.finish();
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("download-stalled") });
+    expect(await transfer.contents()).toBe("a");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("rejects an overrun of the qualified size before EOF or another progress sample", async () => {
+    const transfer = await open(3, 5);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 1, totalBytes: 3 });
+    await transfer.write("bcd");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.child.killed).toBe(true);
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("integrity") });
+    expect(transfer.samples).toEqual([expect.objectContaining({ receivedBytes: 1 }), undefined]);
+    expect(await transfer.contents()).toBe("a");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels a moving transfer and joins its subprocess", async () => {
+    const transfer = await open(40);
+    await transfer.write("a");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(transfer.samples.at(-1)).toMatchObject({ receivedBytes: 1 });
+    transfer.cancel();
+    expect(await transfer.result).toEqual({ error: new JonesActionsError("unavailable") });
+    expect(transfer.child.signalCode).toBe("SIGTERM");
+    expect(transfer.samples.at(-1)).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

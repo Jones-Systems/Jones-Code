@@ -7,7 +7,7 @@ import { useGT } from "gt-react";
 import { AudioLinesIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
-import { pressQuestionCaptureFromCard } from "./questionCaptureRelay";
+import { pressQuestionCapture } from "./pressQuestionCapture";
 import { useQuestionCapture, useQuestionCaptures } from "./questionCaptures";
 
 export function useQuestionCaptureSupported() {
@@ -69,7 +69,7 @@ export function QuestionSuperwhisperButton({
             data-question-request={getSuperwhisperTargetKey(target)}
             data-question-id={target.questionId}
             onPointerDown={(event) => event.preventDefault()}
-            onClick={() => pressQuestionCaptureFromCard(target, router)}
+            onClick={() => pressQuestionCapture(target, router)}
           >
             {capture && current ? (
               <span aria-hidden className="size-2 rounded-xs bg-current" />

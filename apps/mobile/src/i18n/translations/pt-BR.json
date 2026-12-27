@@ -8861,5 +8861,10 @@
   "fff08167428f5fd4": ["Explicar ", ["term", "select", { "cr": "esta solicitação de alteração", "mr": "este MR", "other": "este PR" }]],
   "fff1c3d17603f394": "Este provedor aceita um ID de revisor, mas não consegue listar candidatos.",
   "fffe0c4762768026": "Redefinir tudo",
-  "fffee9da1a1944db": "A preferência do dispositivo foi salva. Atualize os servidores de ambientes antigos para aplicar a configuração neles."
+  "fffee9da1a1944db": "A preferência do dispositivo foi salva. Atualize os servidores de ambientes antigos para aplicar a configuração neles.",
+  "2c1960b3212935d0": [["received"], " recebidos"],
+  "ff3cbc9cc4c77f3a": [["received"], " de ", ["total"]],
+  "3ddea9aed68bdefb": [["amount"], " · Pelo menos 30 segundos sem receber dados"],
+  "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
+  "4938373e171f4874": ["Baixando · ", ["transfer"]]
 }

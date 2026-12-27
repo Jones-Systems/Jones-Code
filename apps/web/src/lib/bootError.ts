@@ -1,4 +1,5 @@
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
+import { jonesDownloadProgressSourceText } from "@t3tools/shared/jones/downloadProgressText";
 
 // Jones: `npx t3` would run upstream's npm package; the Jones CLI keeps the `t3` command name.
 const FALLBACK_TRIAGE_COMMAND = "t3 triage";
@@ -13,8 +14,12 @@ const REPEAT_FAILURE_MS = 5 * 60_000;
 const MAX_CAUSES = 3;
 const MAX_ERROR_CHARS = 6_000;
 const COPY_BLOCKED = "Copy was blocked. The text is selected so you can copy it manually.";
-const UPDATE_DOWNLOAD_FAILED = "The update download failed. Try Download update again.";
+const UPDATE_DOWNLOAD_FAILED = "The update download failed. Try downloading it again.";
 const UPDATE_INSTALL_FAILED = "The update install failed. Try Restart to update again.";
+const UPDATE_CHANGED = "The update changed. Review the current build and try again.";
+const UPDATE_STAGE_UNKNOWN =
+  "The downloaded build cannot be identified. Copy the error details for help.";
+const UPDATE_STAGE_UNAVAILABLE = "This update cannot be installed right now.";
 
 /** The Windows launcher is a `.cmd` run from PowerShell, which needs `&` to run a quoted path. */
 function launcherCommand(launcherPath: string) {
@@ -47,16 +52,66 @@ export async function resolveTriageCommand(bridge: DesktopBridge | undefined) {
 
 /** The update button only appears when the desktop updater has a newer build to offer. */
 function updateActionFor(state: DesktopUpdateState | null | undefined) {
+  if (state?.jones?.phase === "blocked")
+    return {
+      kind: "unavailable",
+      version: state.downloadedVersion ?? state.availableVersion,
+      reason: state.jones.message ?? state.message ?? UPDATE_STAGE_UNAVAILABLE,
+    } as const;
   switch (state?.status) {
-    case "available":
-      return { kind: "download" } as const;
-    case "downloading":
-      return { kind: "downloading", percent: Math.round(state.downloadPercent ?? 0) } as const;
-    case "downloaded":
-      return { kind: "install" } as const;
+    case "available": {
+      const version = state.availableVersion;
+      if (state.jones === undefined)
+        return { kind: "download", version, selection: undefined } as const;
+      const provenance = state.jones.provenance;
+      if (!state.jones.capability.download || provenance === undefined) return null;
+      return {
+        kind: "download",
+        version,
+        selection: { artifactId: provenance.artifactId, sourceSha: provenance.sourceSha },
+      } as const;
+    }
+    case "downloading": {
+      const transfer = jonesDownloadProgressSourceText(state.jones);
+      const percent = state.downloadPercent === null ? null : Math.round(state.downloadPercent);
+      return { kind: "downloading", percent, transfer } as const;
+    }
+    case "downloaded": {
+      const version = state.downloadedVersion;
+      if (state.jones === undefined)
+        return { kind: "install", version, stagedHandle: undefined } as const;
+      if (state.jones.phase === "preparing" || state.jones.phase === "installing")
+        return { kind: "restarting" } as const;
+      const stagedHandle = state.jones.stagedHandle;
+      if (!state.jones.capability.install || stagedHandle === undefined)
+        return {
+          kind: "unavailable",
+          version,
+          reason:
+            state.jones.message ??
+            state.message ??
+            (stagedHandle === undefined ? UPDATE_STAGE_UNKNOWN : UPDATE_STAGE_UNAVAILABLE),
+        } as const;
+      return { kind: "install", version, stagedHandle } as const;
+    }
     default:
       return null;
   }
+}
+
+type UpdateAction = ReturnType<typeof updateActionFor>;
+type UpdateRequest = Extract<UpdateAction, { kind: "download" | "install" }>;
+
+function sameUpdateRequest(request: UpdateRequest, current: UpdateAction) {
+  if (current?.kind !== "download" && current?.kind !== "install") return false;
+  if (request.version !== current.version) return false;
+  if (request.kind === "install")
+    return current?.kind === "install" && request.stagedHandle === current.stagedHandle;
+  return (
+    current?.kind === "download" &&
+    request.selection?.artifactId === current.selection?.artifactId &&
+    request.selection?.sourceSha === current.selection?.sourceSha
+  );
 }
 
 function safeString(value: unknown) {
@@ -211,53 +266,150 @@ function copyText(target: HTMLElement, onCopied: () => void, onBlocked: (hint: s
 
 function mountUpdateButton(
   bridge: DesktopBridge,
-  button: HTMLButtonElement,
+  initialButton: HTMLButtonElement,
   note: HTMLParagraphElement,
   announce: (text: string) => void,
 ) {
-  let action: ReturnType<typeof updateActionFor> = null;
-  const render = (state: DesktopUpdateState) => {
-    action = updateActionFor(state);
-    button.hidden = action === null;
-    // aria-disabled keeps keyboard focus on the button while the download runs.
-    button.setAttribute("aria-disabled", String(action?.kind === "downloading"));
-    if (action?.kind === "download") button.textContent = "Download update";
-    if (action?.kind === "downloading")
-      button.textContent = `Downloading update (${action.percent}%)`;
-    if (action?.kind === "install") button.textContent = "Restart to update";
-    const failure = !action
-      ? ""
-      : state.errorContext === "download"
-        ? UPDATE_DOWNLOAD_FAILED
-        : state.errorContext === "install"
-          ? UPDATE_INSTALL_FAILED
-          : "";
-    if (failure === note.textContent) return;
-    note.textContent = failure;
-    note.hidden = !failure;
-    if (failure) announce(failure);
+  let state: DesktopUpdateState | undefined;
+  let pending = false;
+  let feedback = "";
+  let announced = "";
+  let pushes = 0;
+  type Control = {
+    readonly button: HTMLButtonElement;
+    readonly request: UpdateRequest | undefined;
+    touchId: number | undefined;
   };
-  button.addEventListener("click", () => {
-    const run =
-      action?.kind === "install"
-        ? bridge.installUpdate()
-        : action?.kind === "download"
-          ? bridge.downloadUpdate()
-          : undefined;
-    run?.then(
-      (result) => render(result.state),
-      (error: unknown) => console.warn("Could not update T3 Code.", error),
+  let control: Control = { button: initialButton, request: undefined, touchId: undefined };
+  const render = () => {
+    const action = updateActionFor(state);
+    const request = action?.kind === "download" || action?.kind === "install" ? action : undefined;
+    const replace = control.request
+      ? !sameUpdateRequest(control.request, action)
+      : request !== undefined;
+    if (replace) {
+      const { button: previous, touchId } = control;
+      if (
+        control.request &&
+        !pending &&
+        (previous.matches(":active") ||
+          (touchId !== undefined && previous.hasPointerCapture(touchId)))
+      ) {
+        feedback = UPDATE_CHANGED;
+      }
+      const focused = previous === document.activeElement;
+      const button = element("button", {
+        id: previous.id,
+        type: "button",
+        hidden: action === null || action.kind === "unavailable",
+      });
+      control = { button, request, touchId: undefined };
+      if (request) bind(control, request);
+      previous.replaceWith(button);
+      if (focused && !button.hidden) button.focus({ preventScroll: true });
+    }
+    const { button } = control;
+    button.hidden = action === null || action.kind === "unavailable";
+    // aria-disabled keeps keyboard focus on the button while the download runs.
+    button.setAttribute(
+      "aria-disabled",
+      String(pending || action?.kind === "downloading" || action?.kind === "restarting"),
     );
-  });
+    const retryDownload = action?.kind === "download" && state?.errorContext === "download";
+    if (action?.kind === "download")
+      button.textContent = retryDownload ? "Retry download" : "Download update";
+    if (action?.kind === "downloading")
+      button.textContent =
+        action.percent === null ? "Downloading update" : `Downloading update (${action.percent}%)`;
+    if (action?.kind === "install") button.textContent = "Restart to update";
+    if (action?.kind === "restarting") button.textContent = "Restarting to update";
+    const failure = retryDownload
+      ? ((state?.jones?.phase === "error" ? state.message : null) ?? UPDATE_DOWNLOAD_FAILED)
+      : action?.kind === "install" && state?.errorContext === "install"
+        ? UPDATE_INSTALL_FAILED
+        : "";
+    const unavailable = action?.kind === "unavailable" ? action.reason : "";
+    const version =
+      action && "version" in action && action.version !== null
+        ? action.kind === "unavailable"
+          ? `Version ${action.version}.`
+          : `Version ${action.version} is ${action.kind === "install" ? "ready to install" : "available"}.`
+        : "";
+    const transfer = action?.kind === "downloading" ? action.transfer : undefined;
+    const status = [feedback || failure, unavailable].filter(Boolean).join(" ");
+    const detail = [version, transfer, status].filter(Boolean).join(" ");
+    const announcement =
+      action?.kind === "restarting" && !feedback ? "Restarting to update" : status;
+    if (announced !== announcement) {
+      announced = announcement;
+      announce(announcement);
+    }
+    if (detail !== note.textContent) {
+      note.textContent = detail;
+      note.hidden = !detail;
+    }
+    if (detail) button.setAttribute("aria-describedby", note.id);
+    else button.removeAttribute("aria-describedby");
+  };
+  function bind(shown: Control, request: UpdateRequest) {
+    let submitted = false;
+    shown.button.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "touch" && event.isPrimary) shown.touchId = event.pointerId;
+    });
+    shown.button.addEventListener("keydown", (event) => {
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    });
+    shown.button.addEventListener("click", (event) => {
+      // Chromium can hit-test a tap again after touchend against a different button.
+      if (event.pointerType === "touch" && event.pointerId !== shown.touchId) return;
+      shown.touchId = undefined;
+      if (shown !== control || pending || (submitted && event.detail > 1)) return;
+      submitted = true;
+      void runUpdate(request);
+    });
+  }
+  async function runUpdate(request: UpdateRequest) {
+    const before = pushes;
+    const refused =
+      request.kind === "download"
+        ? "Download did not start. Try again or copy the error details."
+        : "Restart did not start. Try again or copy the error details.";
+    pending = true;
+    feedback = "";
+    render();
+    try {
+      const result = await (request.kind === "install"
+        ? request.stagedHandle === undefined
+          ? bridge.installUpdate()
+          : bridge.installUpdate(request.stagedHandle)
+        : request.selection === undefined
+          ? bridge.downloadUpdate()
+          : bridge.downloadUpdate(request.selection));
+      // A status push may describe a newer offer or stage than the command reply.
+      if (pushes === before) state = result.state;
+      if (!result.accepted)
+        feedback = sameUpdateRequest(request, updateActionFor(state)) ? refused : UPDATE_CHANGED;
+    } catch (error) {
+      feedback = refused;
+      console.warn("Could not update T3 Code.", error);
+    } finally {
+      pending = false;
+      render();
+    }
+  }
   // A pushed state is newer than the initial read, so the read must not overwrite it.
-  let pushed = false;
   try {
-    bridge.onUpdateState((state) => {
-      pushed = true;
-      render(state);
+    bridge.onUpdateState((next) => {
+      pushes++;
+      state = next;
+      render();
     });
     bridge.getUpdateState().then(
-      (state) => pushed || render(state),
+      (initial) => {
+        if (pushes !== 0) return;
+        state = initial;
+        render();
+      },
       (error: unknown) => console.warn("Could not read the desktop update state.", error),
     );
   } catch (error) {
@@ -281,7 +433,7 @@ export function showBootError(error: unknown) {
   const announce = (text: string) => {
     clearTimeout(announcement);
     status.textContent = "";
-    announcement = setTimeout(() => (status.textContent = text), 100);
+    announcement = text ? setTimeout(() => (status.textContent = text), 100) : undefined;
   };
 
   const message = element("div", {}, [
@@ -302,7 +454,6 @@ export function showBootError(error: unknown) {
   reload.addEventListener("click", () => window.location.reload());
   const update = element("button", { id: "boot-error-update", type: "button", hidden: true });
   const updateNote = element("p", { id: "boot-error-update-note", hidden: true });
-  if (bridge) mountUpdateButton(bridge, update, updateNote, announce);
 
   const command = element("code", { textContent: FALLBACK_TRIAGE_COMMAND });
   const copyCommand = element("button", {
@@ -399,4 +550,5 @@ export function showBootError(error: unknown) {
       status,
     ]),
   );
+  if (bridge) mountUpdateButton(bridge, update, updateNote, announce);
 }

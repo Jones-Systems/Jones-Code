@@ -136,7 +136,7 @@ if both accounts use the same provider and the new account supports it.
 Otherwise it tries the model remembered for that account, then the account's
 default model. Hover over a shortcut to see which model it will select.
 
-Account, model, and reasoning shortcuts remain available below the composer,
+Account shortcuts remain available below the composer,
 including in narrow windows. Choices that cannot be used are disabled. For
 supported models, **M**, **H**, and **E** beside the model control select reasoning
 effort, and the lightning control toggles Fast mode. Double-click the lightning

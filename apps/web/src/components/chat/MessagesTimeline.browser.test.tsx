@@ -1256,8 +1256,11 @@ describe("MessagesTimeline work rows", () => {
       }),
     );
     await click(screen.button(/Retrying provider/));
-    await act(() => vi.advanceTimersByTimeAsync(100));
-    await click(screen.buttons(/Retrying provider/).at(-1)!);
+    // The group header has the same label while the virtualized entry is mounting.
+    await screen
+      .getByRole("region", { name: "Tool calls" })
+      .getByRole("button", { name: /Retrying provider/ })
+      .click();
     expect(screen.text()).toContain("Provider unreachable.");
 
     await act(() => vi.advanceTimersByTimeAsync(20_000));

@@ -227,6 +227,9 @@ export function useSidebarOutlines(input: {
     input.loadedThreads,
   );
   return {
+    /** Use the same disclosure choices for a prepared profile without registering another controller. */
+    outlinesFor: (sections: typeof input.sections, settled: readonly Thread[]) =>
+      sidebarOutlines(sections, new Set(stored), routeKey, settled, input.loadedThreads),
     /** By thread key. */
     outlines,
     /** By heading row id. */

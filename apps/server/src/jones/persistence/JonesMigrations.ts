@@ -140,8 +140,9 @@ import JonesMigration0213 from "./Migrations/213_JonesClaudeAccountLinks.ts";
 import JonesMigration0216 from "./Migrations/216_JonesSelfSettlementAnswers.ts";
 import JonesMigration0217 from "./Migrations/217_JonesThreadChecklistDetails.ts";
 import JonesMigration0218 from "./Migrations/218_JonesUnofferedClaudePrompts.ts";
-import JonesMigration0219 from "./Migrations/219_JonesCodexGoalRestarts.ts";
-import JonesMigration0220 from "./Migrations/220_JonesMessageAccountChoices.ts";
+import JonesMigration0219 from "./Migrations/219_JonesBulletproofTimers.ts";
+import JonesMigration0220 from "./Migrations/220_JonesCodexGoalRestarts.ts";
+import JonesMigration0221 from "./Migrations/221_JonesMessageAccountChoices.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -256,8 +257,9 @@ export const jonesMigrationEntries = [
   [216, "SelfSettlementAnswers", JonesMigration0216],
   [217, "ThreadChecklistDetails", JonesMigration0217],
   [218, "UnofferedClaudePrompts", JonesMigration0218],
-  [219, "CodexGoalRestarts", JonesMigration0219],
-  [220, "MessageAccountChoices", JonesMigration0220],
+  [219, "BulletproofTimers", JonesMigration0219],
+  [220, "CodexGoalRestarts", JonesMigration0220],
+  [221, "MessageAccountChoices", JonesMigration0221],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

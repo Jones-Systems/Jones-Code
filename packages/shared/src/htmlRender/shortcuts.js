@@ -19,22 +19,21 @@ function candidateKeys(event) {
   return keys;
 }
 
-export function listenForShortcuts() {
-  let shortcuts = [];
-  let blocked = [];
+export function onShortcutConfig(receive) {
   window.addEventListener("message", ({ source, data }) => {
     if (source !== window.parent || data?.jsonrpc !== "2.0" || data.method !== SHORTCUTS_METHOD)
       return;
     const params = data.params;
-    if (Array.isArray(params?.shortcuts) && Array.isArray(params.blocked)) {
-      shortcuts = params.shortcuts;
-      blocked = params.blocked;
-    }
+    if (Array.isArray(params?.shortcuts) && Array.isArray(params.blocked)) receive(params);
   });
+}
 
+export function forwardShortcuts(getConfig) {
   window.addEventListener(
     "keydown",
     (event) => {
+      const config = getConfig();
+      if (!config) return;
       const target = event.composedPath()[0];
       if (
         !event.isTrusted ||
@@ -54,7 +53,7 @@ export function listenForShortcuts() {
         binding.shiftKey === shiftKey &&
         binding.altKey === altKey &&
         keys.includes(binding.key);
-      if (!shortcuts.some(matches) || blocked.some(matches)) return;
+      if (!config.shortcuts.some(matches) || config.blocked.some(matches)) return;
 
       const forward = (bubbled) => {
         window.removeEventListener("keydown", forward);
@@ -74,4 +73,12 @@ export function listenForShortcuts() {
     },
     true,
   );
+}
+
+export function listenForShortcuts() {
+  let config;
+  onShortcutConfig((value) => {
+    config = value;
+  });
+  forwardShortcuts(() => config);
 }

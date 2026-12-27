@@ -100,6 +100,7 @@ export async function reopenClosedView(
   const ref = view.threadRef;
 
   if (view.kind === "browser") {
+    if (view.snapshot.privateSignIn) return false;
     const url = view.snapshot.navStatus._tag === "Idle" ? undefined : view.snapshot.navStatus.url;
     const result = await openPreviewSession({
       openPreview: options.openPreview,

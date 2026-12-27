@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 import {
   JonesActionsClient,
   JONES_ACTIONS_DOWNLOAD_WORKER_FILE,
@@ -65,6 +66,7 @@ export interface JonesStagingJobResults {
 
 export interface JonesStagingHooks {
   readonly onVerifying?: () => void | Promise<void>;
+  readonly onDownloadProgress?: (progress: JonesUpdateDownloadProgress | undefined) => void;
   readonly admit?: () => Promise<void>;
   readonly actions?: Pick<JonesActionsClient, "stage">;
   readonly stageApp?: typeof stageJonesMacApp;
@@ -82,6 +84,7 @@ export async function prepareJonesStage(
     candidate,
     roots.artifacts,
     boot === undefined ? undefined : { pid: process.pid, bootSession: boot.session },
+    hooks.onDownloadProgress === undefined ? undefined : { onProgress: hooks.onDownloadProgress },
   );
   const app = await (hooks.stageApp ?? stageJonesMacApp)(
     artifact,

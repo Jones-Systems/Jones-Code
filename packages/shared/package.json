@@ -266,6 +266,10 @@
       "types": "./src/jones/buildTime.ts",
       "import": "./src/jones/buildTime.ts"
     },
+    "./jones/downloadProgressText": {
+      "types": "./src/jones/downloadProgressText.ts",
+      "import": "./src/jones/downloadProgressText.ts"
+    },
     "./jones/jonesActions": {
       "types": "./src/jones/jonesActions.ts",
       "import": "./src/jones/jonesActions.ts"

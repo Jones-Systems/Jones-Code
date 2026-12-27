@@ -1203,6 +1203,7 @@ export const makeLaptop = (
     readonly afterScopedStop?: Effect.Effect<void>;
     /** Runs as each follow attempt here starts, on its follower's fiber. */
     readonly beforeFollow?: Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
+    readonly beforeLaunchLookup?: Effect.Effect<void>;
     readonly onReconciliationHold?: Effect.Effect<void>;
   },
 ) =>
@@ -1252,7 +1253,8 @@ export const makeLaptop = (
       observeForwardedCall === undefined &&
       observeStopCall === undefined &&
       recoveryHooks?.read === undefined &&
-      recoveryHooks?.afterScopedStop === undefined
+      recoveryHooks?.afterScopedStop === undefined &&
+      recoveryHooks?.beforeLaunchLookup === undefined
         ? PeerForwarding.layer
         : Layer.effect(
             PeerForwarding.PeerForwarding,
@@ -1261,6 +1263,11 @@ export const makeLaptop = (
               const call: typeof forwarding.call = (scope, tool, environmentId, input, options) => {
                 observeForwardedCall?.(tool.name);
                 const forwarded = forwarding.call(scope, tool, environmentId, input, options);
+                if (
+                  tool.name === "t3_delegated_launch_lookup" &&
+                  recoveryHooks?.beforeLaunchLookup !== undefined
+                )
+                  return recoveryHooks.beforeLaunchLookup.pipe(Effect.andThen(forwarded));
                 if (tool.name !== "t3_delegated_task_stop") return forwarded;
                 observeStopCall?.(input as ScopedStopInput);
                 return forwarded.pipe(

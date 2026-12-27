@@ -1599,7 +1599,7 @@
       "tests": [
         "apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx",
         "apps/web/src/components/chat/ProviderModelPicker.favorites.browser.test.tsx",
-        "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx",
+        "apps/web/src/jones/composer/ComposerShortcutRails.browser.test.tsx",
         "apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts",
         "apps/web/src/jones/subagents/accountDisplayName.test.ts",
         "apps/web/src/jones/composer/useWorktreeSetupRoute.browser.test.tsx",
@@ -4240,6 +4240,7 @@
     {
       "id": "provider-core-reliability",
       "tests": [
+        "packages/provider-opencode/src/server/jones/stopDuringStart.test.ts",
         "packages/contracts/src/jones/deliveryEvidence.test.ts",
         "packages/client-runtime/src/jones/deliveryEvidence.test.ts",
         "packages/client-runtime/src/jones/preparedThreadTurn.test.ts",
@@ -5092,7 +5093,7 @@
     },
     {
       "id": "assistant-citation",
-      "scope": "Placement of the Cite and Ask in side chat actions at the start of the selected line.",
+      "scope": "Placement of the Cite and Ask in side chat actions at the start of the selected line, and Cite shortcut focus before an HTML preview receives its updated shortcut configuration.",
       "tests": ["apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"]
     },
     {
@@ -5614,7 +5615,7 @@
         "apps/server/src/cli/browser.test.ts",
         "apps/server/src/preview/ServerBrowser.test.ts"
       ],
-      "scope": "Server browser control drains interactive input and reports uncertain submissions. A disconnect hold protects active viewers. Thread and profile selection, diagnostic snapshots and strict browser CLI receipts keep actions on the intended tab. The shared browser CLI and ServerBrowser suites cover the command, HTTP, broker and viewer handoff paths."
+      "scope": "Server browser control drains interactive input and reports uncertain submissions. A disconnect hold protects active viewers. Viewer cleanup in the shared ServerBrowser service finishes even when a closing browser tab stops answering. Thread and profile selection, diagnostic snapshots and strict browser CLI receipts keep actions on the intended tab. The shared browser CLI and ServerBrowser suites cover the command, HTTP, broker and viewer handoff paths."
     },
     {
       "id": "preview-tab-handoff",
@@ -5658,8 +5659,19 @@
       "scope": "`t3 app profile` records a CPU profile of the running desktop app's main window over the existing owner-only app control socket. The desktop attaches Electron's in-process debugger for at most 60 seconds, always detaches it, and saves call frames and timings only to an owner-only file. The web build keeps function names when it minifies, because packaged apps ship no source maps. Opening a project with `t3 app` is unchanged. The shared `FeedbackReport.ts` command list names `t3 app profile`, so agent feedback can report on it."
     },
     {
+      "id": "preview-tab-health",
+      "tests": [
+        "apps/server/src/mcp/ToolFailures.test.ts",
+        "packages/contracts/src/previewAutomation.test.ts",
+        "apps/server/src/mcp/McpHttpServer.test.ts",
+        "apps/server/src/preview/ServerBrowser.test.ts"
+      ],
+      "scope": "Browser MCP failures retain the typed code through the toolkit and snapshot adapters. The server reports tab health from bounded status reads and records recent exits by owner. Shared hooks carry optional status fields, the existing navigation probe outcome and call-local errors. The registered MCP server and Playwright browser fixtures are private to their upstream tests, so integration cases stay there. Code and decoder cases extend the existing tool failure and contract suites without adding another server test file. No client, scheduler or persisted state changes."
+    },
+    {
       "id": "preview-durable-downloads",
       "tests": [
+        "apps/server/src/jones/mcp/LinkedAttachmentSend.test.ts",
         "apps/server/src/preview/ServerBrowser.test.ts",
         "apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts",
         "packages/shared/src/toolOutput.test.ts"

@@ -71,6 +71,33 @@ it("keeps held/unknown receipts and correlation visible while revoking action au
   }
 });
 
+it("only shows download bytes and speed from a fresh observation", () => {
+  const downloading: JonesUpdateState = {
+    ...state,
+    message: "Downloading",
+    capability: { ...state.capability, downloadProgress: 1 },
+    downloadProgress: {
+      receivedBytes: 2 * 1024 ** 2,
+      totalBytes: 10 * 1024 ** 2,
+      bytesPerSecond: 1024 ** 2,
+      stalled: false,
+    },
+  };
+  const options = { canOperate: true };
+  expect(jonesTargetStatus({ state: downloading, freshness: "fresh" }, options).headline).toContain(
+    "2.0 MB of 10 MB, 1.0 MB/s",
+  );
+  const disconnected = jonesTargetStatus(
+    { state: downloading, freshness: "stale", message: "Waiting for a connection." },
+    options,
+  );
+  expect(disconnected).toMatchObject({
+    headline: "Downloading",
+    detail: "Waiting for a connection.",
+  });
+  expect(disconnected.actions.stop).toBeUndefined();
+});
+
 it("distinguishes bounded discovery, pending qualification, failure and transport freshness without changing legacy phase", () => {
   const classifications = [
     "qualification-pending",

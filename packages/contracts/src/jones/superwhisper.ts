@@ -1,3 +1,4 @@
+import { MAX_THREAD_TOOL_ID_LENGTH } from "./threadToolIds.ts";
 import * as Schema from "effect/Schema";
 import { EnvironmentId, TrimmedNonEmptyString } from "../baseSchemas.ts";
 
@@ -35,14 +36,14 @@ export const SuperwhisperTargetSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("thread"),
     environmentId: EnvironmentId,
-    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_THREAD_TOOL_ID_LENGTH)),
     label: Schema.optional(Schema.String.check(Schema.isMaxLength(256))),
   }),
   // Send this kind only to a desktop that reports `questionTargets`; an older one rejects it.
   Schema.Struct({
     kind: Schema.Literal("question"),
     environmentId: EnvironmentId,
-    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+    threadId: TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_THREAD_TOOL_ID_LENGTH)),
     requestId: RequestScopedId,
     /** The question the capture started on. Later ones are the client's marks. */
     questionId: RequestScopedId,

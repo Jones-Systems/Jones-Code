@@ -28,6 +28,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
+import { create } from "zustand";
 
 import { act, fakeTimers, render, stubGlobal } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
@@ -340,27 +341,30 @@ it("keeps unrelated projects filtered out when a thread outside the filter opens
     openedThread,
     threadShell(unrelated.id, 2),
   ]);
-  vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+  // Like the router, a route change notifies the sidebar. It does not wait for its parent to render.
+  const route = create<{ target: ReturnType<typeof useThreadRouteTarget> }>(() => ({
+    target: null,
+  }));
+  vi.mocked(useThreadRouteTarget).mockImplementation(() => route((state) => state.target));
   stack.defer(() => vi.mocked(useProjects).mockRestore());
   stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
   stack.defer(() => vi.mocked(useThreadRouteTarget).mockRestore());
   const routeReveal = { observedKey: null, pendingKey: null };
-  const sidebar = () => (
+  await using screen = await render(
     <SidebarProvider>
       <Sidebar routeReveal={routeReveal} />
-    </SidebarProvider>
+    </SidebarProvider>,
   );
-
-  await using screen = await render(sidebar());
   await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
   await expect.element(screen.getByText("Thread 1")).not.toBeInTheDocument();
   await expect.element(screen.getByText("Thread 2")).not.toBeInTheDocument();
 
-  vi.mocked(useThreadRouteTarget).mockReturnValue({
-    kind: "server",
-    threadRef: scopeThreadRef(openedThread.environmentId, openedThread.id),
+  route.setState({
+    target: {
+      kind: "server",
+      threadRef: scopeThreadRef(openedThread.environmentId, openedThread.id),
+    },
   });
-  await screen.rerender(sidebar());
   await expect.element(screen.getByText("Thread 1").first()).toBeInTheDocument();
   expect(useUiStateStore.getState().sidebarProjectScopeKeys).not.toEqual([]);
   await expect.element(screen.getByText("Thread 2")).not.toBeInTheDocument();

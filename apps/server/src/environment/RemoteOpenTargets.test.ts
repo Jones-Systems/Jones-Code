@@ -104,6 +104,14 @@ const resolveTargets = (input: {
   readonly extraAddresses?: ReadonlyArray<string>;
   readonly platform?: NodeJS.Platform;
 }) => {
+  const addresses = [
+    "127.0.0.1",
+    "::1",
+    LAN_ADDRESS,
+    LINK_LOCAL_ADDRESS,
+    ...(input.tunnelAddresses ?? []),
+    ...(input.extraAddresses ?? []),
+  ];
   const resolve = Effect.flatMap(RemoteOpenTargets.RemoteOpenTargets, (service) =>
     service.resolveTargets(),
   ).pipe(
@@ -111,17 +119,18 @@ const resolveTargets = (input: {
     Effect.provideService(HostProcess.Hostname, input.hostname),
     Effect.provideService(
       HostProcess.Addresses,
-      Effect.succeed(
-        new Set([
-          "127.0.0.1",
-          "::1",
-          LAN_ADDRESS,
-          LINK_LOCAL_ADDRESS,
-          ...(input.tunnelAddresses ?? []),
-          ...(input.extraAddresses ?? []),
-        ]),
-      ),
+      input.platform === "darwin"
+        ? Effect.die("Probing local SSH must not resolve the Mac hostname")
+        : Effect.succeed(new Set(addresses)),
     ),
+    Effect.provideService(HostProcess.NetworkInterfaces, () => ({
+      fixture: addresses.map((address) => {
+        const shared = { address, cidr: null, internal: false, mac: "", netmask: "" };
+        return address.includes(":")
+          ? { ...shared, family: "IPv6", scopeid: 0 }
+          : { ...shared, family: "IPv4" };
+      }),
+    })),
     Effect.provideService(
       HostProcess.TunnelAddresses,
       Effect.succeed(new Set(input.tunnelAddresses ?? [])),
