@@ -926,8 +926,18 @@ describe("sidebar profiles", () => {
     await expect.element(circle("Home")).toBeVisible();
     const { bridge, begin, end } = trackpad();
     await using swipes = await renderSwipes(bridge);
-    const viewport = sidebar()!.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    await vi.waitFor(
+      () => expect(sidebar()!.querySelectorAll("[data-profile-pane]")).toHaveLength(3),
+      { timeout: 5000 },
+    );
+    // The list on screen, which changes before the sidebar renders for it.
+    const shown = () =>
+      sidebar()!.querySelector<HTMLElement>(
+        '[data-profile-pane]:not([data-profile-hidden]) [data-slot="scroll-area-viewport"]',
+      )!;
+    let viewport = shown();
     const track = () => {
+      viewport = shown();
       begin();
       wheel(viewport, 20);
       expect(viewport.style.translate).not.toBe("");
