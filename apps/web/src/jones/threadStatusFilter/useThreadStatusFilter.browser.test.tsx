@@ -23,7 +23,7 @@ import type { SidebarThreadSummary } from "../../types";
 import { useThreadStatusSelection } from "./useThreadStatusFilter";
 import type { ThreadStatusFilter } from "./model";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { fakeProfile, fakeProfileServer } from "../sidebarProfiles/fakeProfiles.test-support";
 import {
   chooseDraftProfile,
@@ -36,11 +36,14 @@ import {
   bindSidebarProfiles,
   readActiveSidebarProfile,
   readSidebarProfiles,
+  registerProfilePager,
+  renderListedProfile,
   SELECTED_SIDEBAR_PROFILE_KEY,
   selectSidebarProfile,
   sidebarProfilesController,
   sidebarProfileSwitchAtom,
   stepSidebarProfile,
+  useListedSidebarProfileChoice,
 } from "../sidebarProfiles/state";
 
 const completed = "2026-10-17T12:00:00.000Z";
@@ -506,6 +509,40 @@ describe("sidebar profile state", () => {
       expect(walk("back")).toEqual(["All", "Lab", "Home", "Work", "All"]);
       // Wrapping keeps the direction of the gesture for the slide.
       expect(appAtomRegistry.get(sidebarProfileSwitchAtom).direction).toBe("back");
+    });
+
+    it("holds the roster's choice until its prepared pane is on screen", async () => {
+      using _profiles = freshProfiles();
+      await connected(fakeProfileServer(MINI, { profiles: [WORK, HOME] }));
+      selectSidebarProfile("work");
+      function ListedChoice() {
+        return <span data-choice={useListedSidebarProfileChoice()} />;
+      }
+      const commits = vi.fn();
+      await using view = await renderTest(
+        <AppAtomRegistryProvider>
+          <Profiler id="listed-profile-choice" onRender={commits}>
+            <ListedChoice />
+          </Profiler>
+        </AppAtomRegistryProvider>,
+        { router: false, locale: false },
+      );
+      const choice = () =>
+        view.container.querySelector<HTMLElement>("[data-choice]")!.dataset.choice;
+      const before = choice();
+      expect(before).toMatch(/^\d+$/);
+      const unregister = registerProfilePager({ currentId: () => "work", show: () => true });
+      try {
+        commits.mockClear();
+        await act(() => selectSidebarProfile("home"));
+        expect(active()).toBe("Home");
+        expect(commits).not.toHaveBeenCalled();
+        await act(renderListedProfile);
+        expect(choice()).toBe(String(Number(before) + 1));
+      } finally {
+        unregister();
+        await act(renderListedProfile);
+      }
     });
 
     it("is All with an environment that does not support profiles", async () => {

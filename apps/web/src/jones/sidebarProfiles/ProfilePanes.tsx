@@ -246,7 +246,10 @@ function createDeck() {
         }
       }
       reveal();
-      if (revealDirection) announceSidebarProfileSwitch(revealDirection);
+      if (revealDirection) {
+        announceSidebarProfileSwitch(revealDirection);
+        scheduleRender();
+      }
     },
     follow(id: ProfileId, side: SwitchDirection, distance: number | null) {
       if (!current || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -341,10 +344,12 @@ export function ProfilePanes({
     deck.follow(adjacentSidebarProfileId(side), side, distance);
   });
   // A manual choice can clear the reveal while the deck is already moving and React is still held.
-  const selectCommitted = useStableCallback(() => deck.select(activeId, searching, revealRoute));
+  const selectCommitted = useStableCallback((id: ProfileId, isSearching: boolean) =>
+    deck.select(id, isSearching, revealRoute),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- switch the committed scroll container before route reveal's animation frame
   useLayoutEffect(() => {
-    selectCommitted();
+    selectCommitted(activeId, searching);
   }, [activeId, searching, selectCommitted]);
   const enabled = order.length > 1;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one gesture owner for the entire sidebar

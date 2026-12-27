@@ -18,7 +18,11 @@ import {
   unheldProfileThreadCounts,
   type ProfileBarView,
 } from "./filter";
-import { useActiveSidebarProfile, useSidebarProfileChoice, useSidebarProfiles } from "./state";
+import {
+  readSidebarProfileNavigation,
+  useListedSidebarProfileChoice,
+  useSidebarProfiles,
+} from "./state";
 
 interface ProfileRoute {
   readonly owner: object;
@@ -36,14 +40,23 @@ interface ProfileNavigation {
 // Share the sidebar layout's route lifetime across narrow and wide sidebar mounts.
 const navigations = new WeakMap<object, ProfileNavigation>();
 
-function mayRevealProfile(route: ProfileRoute, choice: number): boolean {
-  if (route.key === null) return false;
-  let navigation = navigations.get(route.owner);
-  if (navigation?.key !== route.key) {
+function profileNavigation(route: ProfileRoute, listedChoice: number) {
+  const { choice, heldDisplay, selectedId } = readSidebarProfileNavigation();
+  let navigation = route.key === null ? undefined : navigations.get(route.owner);
+  if (route.key !== null && navigation?.key !== route.key) {
     navigation = { key: route.key, choice, inPlace: route.inPlace };
     navigations.set(route.owner, navigation);
   }
-  return !navigation.inPlace && navigation.choice === choice;
+  return {
+    choice,
+    heldDisplay,
+    // A new route can interrupt a prepared switch. An earlier route loses to the manual choice.
+    canReveal:
+      selectedId !== null &&
+      navigation?.inPlace === false &&
+      navigation.choice === choice &&
+      (heldDisplay !== undefined || listedChoice === choice),
+  };
 }
 
 /** Derives the sidebar's profile view without writing the saved choice. */
@@ -65,9 +78,8 @@ export function useSidebarProfileFilter(input: {
 }) {
   const { roster, workstreams, visibleWorkstreams } = input;
   const profiles = useSidebarProfiles();
-  const selectedProfile = useActiveSidebarProfile();
-  const choice = useSidebarProfileChoice();
-  const canReveal = mayRevealProfile(input.route, choice);
+  const listedChoice = useListedSidebarProfileChoice();
+  const { choice, heldDisplay, canReveal } = profileNavigation(input.route, listedChoice);
   const hasProfiles = profiles.profiles.length > 0;
   const draftProfiles = useComposerDraftStore(
     useShallow((store) =>
@@ -86,7 +98,7 @@ export function useSidebarProfileFilter(input: {
       membership.set(personalThreadKey(thread), profileOf(thread));
   }
   const openRef =
-    selectedProfile !== null && canReveal && input.route.threadKey !== null
+    canReveal && input.route.threadKey !== null
       ? parseScopedThreadKey(input.route.threadKey)
       : null;
   const openThread =
@@ -105,7 +117,9 @@ export function useSidebarProfileFilter(input: {
     retainedKey !== null && openThread !== undefined
       ? threadWorkstreamId(workstreams, openThread)
       : null;
-  const profileId = openProfileId ?? input.profileId;
+  const profileId =
+    openProfileId ??
+    (input.profileId === null || heldDisplay === null ? null : (heldDisplay ?? input.profileId));
   const profile = profiles.profiles.find(({ id }) => id === profileId) ?? null;
   const split = <T>(items: readonly T[], owner: (item: T) => string | null | undefined) => {
     const byProfile = new Map<string, T[]>();

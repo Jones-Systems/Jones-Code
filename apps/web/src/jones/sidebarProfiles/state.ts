@@ -100,7 +100,8 @@ export const useActiveSidebarProfile = () => useAtomValue(activeSidebarProfileAt
 /** The profile the sidebar around the lists still renders for, while a prepared list slides in. */
 const heldProfileAtom = Atom.make<{
   readonly id: string | null;
-  readonly draftProfileId: string | null;
+  readonly displayedId: string | null;
+  readonly choice: number;
 } | null>(null).pipe(Atom.keepAlive);
 const listedSidebarProfileAtom = Atom.make((get): SidebarProfile | null => {
   const held = get(heldProfileAtom);
@@ -133,12 +134,25 @@ export function renderListedProfile(): void {
   const held = appAtomRegistry.get(heldProfileAtom);
   if (held === null) return;
   appAtomRegistry.set(heldProfileAtom, null);
-  moveEmptyDrafts(held.draftProfileId, readActiveSidebarProfile()?.id ?? null);
+  moveEmptyDrafts(held.id, readActiveSidebarProfile()?.id ?? null);
 }
 
 // Re-selecting a circle still overrides a temporary profile reveal for the open route.
 const sidebarProfileChoiceAtom = Atom.make(0).pipe(Atom.keepAlive);
 export const useSidebarProfileChoice = () => useAtomValue(sidebarProfileChoiceAtom);
+const listedSidebarProfileChoiceAtom = Atom.make(
+  (get) => get(heldProfileAtom)?.choice ?? get(sidebarProfileChoiceAtom),
+).pipe(Atom.keepAlive);
+/** The list learns about a manual choice once the prepared pane is on screen. */
+export const useListedSidebarProfileChoice = () => useAtomValue(listedSidebarProfileChoiceAtom);
+
+export function readSidebarProfileNavigation() {
+  return {
+    choice: appAtomRegistry.get(sidebarProfileChoiceAtom),
+    heldDisplay: appAtomRegistry.get(heldProfileAtom)?.displayedId,
+    selectedId: readActiveSidebarProfile()?.id ?? null,
+  };
+}
 
 export type SwitchDirection = "back" | "forward";
 export interface SidebarProfileSwitch {
@@ -181,7 +195,11 @@ export function selectSidebarProfile(id: string | null, direction?: SwitchDirect
   Atom.batch(() => {
     // Hold before selecting, or the sidebar would render for the new profile first.
     if (held && appAtomRegistry.get(heldProfileAtom) === null)
-      appAtomRegistry.set(heldProfileAtom, { id: from, draftProfileId: saved });
+      appAtomRegistry.set(heldProfileAtom, {
+        id: saved,
+        displayedId: from,
+        choice: appAtomRegistry.get(sidebarProfileChoiceAtom),
+      });
     appAtomRegistry.update(sidebarProfileChoiceAtom, (sequence) => sequence + 1);
     try {
       if (id === null) localStorage.removeItem(SELECTED_SIDEBAR_PROFILE_KEY);
