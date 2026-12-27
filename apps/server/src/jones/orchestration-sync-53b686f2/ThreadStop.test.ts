@@ -1376,6 +1376,16 @@ it.effect.each(["linked root", "local descendant", "nested descendant"] as const
         const olderReservation = yield* reserve(threadId, "older");
         const grandchildReservation =
           grandchild === undefined ? undefined : yield* reserve(grandchild, "older nested");
+        const targetId = grandchild ?? threadId;
+        const targetRun = (yield* orchestrator.getThreadProjection(targetId)).runs.at(-1)!;
+        const checkStart = sql`SELECT 1 WHERE ${scopedTaskStartAllowed(
+          sql,
+          sql`${targetId}`,
+          sql`${targetRun.id}`,
+          sql`${targetRun.activeAttemptId}`,
+          true,
+        )}`;
+        assert.lengthOf(yield* checkStart, 1);
         const parent = yield* orchestrator.getThreadProjection(root);
         yield* orchestrator
           .dispatch({
@@ -1390,16 +1400,7 @@ it.effect.each(["linked root", "local descendant", "nested descendant"] as const
               verify: () => Effect.succeed(true),
             }),
           );
-        const targetId = grandchild ?? threadId;
-        const targetRun = (yield* orchestrator.getThreadProjection(targetId)).runs.at(-1)!;
-        const accepted = yield* sql`SELECT 1 WHERE ${scopedTaskStartAllowed(
-          sql,
-          sql`${targetId}`,
-          sql`${targetRun.id}`,
-          sql`${targetRun.activeAttemptId}`,
-          true,
-        )}`;
-        assert.isEmpty(accepted);
+        assert.isEmpty(yield* checkStart);
         assert.deepEqual(yield* olderReservation, [{ stopped: 1 }]);
         if (grandchildReservation !== undefined)
           assert.deepEqual(yield* grandchildReservation, [{ stopped: 1 }]);
