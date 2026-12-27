@@ -4234,6 +4234,7 @@
     {
       "id": "provider-core-reliability",
       "tests": [
+        "packages/provider-opencode/src/server/jones/stopDuringStart.test.ts",
         "packages/contracts/src/jones/deliveryEvidence.test.ts",
         "packages/client-runtime/src/jones/deliveryEvidence.test.ts",
         "packages/client-runtime/src/jones/preparedThreadTurn.test.ts",
