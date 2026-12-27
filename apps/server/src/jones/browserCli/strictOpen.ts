@@ -147,10 +147,10 @@ export const openInThread = Effect.fn("BrowserCli.openInThread")(function* (
   const { profiles } = yield* withBrowserClient(flags, true, (client) =>
     client.preview.status({ headers: {}, query: {} }),
   );
+  const byId = profiles.find((p) => p.id === requested);
+  if (!byId && isManagedProfileId(requested)) return yield* Effect.fail(managedChoice);
   const names = profiles.filter((p) => p.name.toLowerCase() === requested.toLowerCase());
-  const profile =
-    profiles.find((p) => p.id === requested) ?? (names.length === 1 ? names[0] : undefined);
-  if (!profile && isManagedProfileId(requested)) return yield* Effect.fail(managedChoice);
+  const profile = byId ?? (names.length === 1 ? names[0] : undefined);
   if (!profile) return yield* Effect.fail(failed("Check the profile ID with t3 browser profiles."));
   return yield* withBrowserClient(flags, false, (client) =>
     client.preview.open({ headers: {}, payload: { ...payload, profileId: profile.id } }),

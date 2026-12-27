@@ -35,7 +35,15 @@ export async function addBrowserSurface<E>(input: {
       ? {}
       : {
           ...(source.navStatus._tag === "Idle" ? {} : { url: source.navStatus.url }),
-          ...(source.profileId === undefined ? {} : { profileId: source.profileId }),
+          ...(source.profileId === undefined
+            ? {}
+            : {
+                profileId: source.profileId,
+                storeClass:
+                  source.storeClass ??
+                  source.engine?.kind ??
+                  (source.runtime === "desktop" ? "desktop" : undefined),
+              }),
           ...(source.viewport === undefined ? {} : { viewport: source.viewport }),
           ...(source.zoomFactor === undefined ? {} : { zoomFactor: source.zoomFactor }),
           ...(source.colorScheme === undefined ? {} : { colorScheme: source.colorScheme }),

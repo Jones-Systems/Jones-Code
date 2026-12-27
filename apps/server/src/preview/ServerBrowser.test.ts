@@ -4318,23 +4318,90 @@ const launchManagedPool = (root: string) =>
     return pool;
   });
 
+it.live("skips delayed opens for closed managed tabs during archive", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      const { profile } = yield* browser.createProfile({ name: "Archive" });
+      const next = yield* browser.createProfile({ name: "Still active" });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const mark = manager.markHeadless;
+      using _hold = vi.spyOn(manager, "markHeadless").mockImplementationOnce((input) =>
+        Effect.promise(() => {
+          entered.resolve();
+          return release.promise;
+        }).pipe(Effect.andThen(mark(input))),
+      );
+      yield* manager.open({ threadId, runtime: "server", profileId: "first" });
+      yield* Effect.promise(() => entered.promise);
+      try {
+        for (const { id } of [profile, next.profile]) {
+          const tab = yield* manager.open({ threadId, profileId: id }, "viewer", "managed");
+          yield* manager.close({ threadId, tabId: tab.tabId });
+        }
+        // Unblock the event stream only after archive has checked for open tabs.
+        closeIdle.mockImplementationOnce(async () => release.resolve());
+        yield* browser.archiveProfile({ profileId: profile.id });
+        yield* manager.open({ threadId, runtime: "server", profileId: "last" });
+        const requests = () => contextRequests.map((entry) => entry.profileId);
+        yield* Effect.promise(() => vi.waitFor(() => expect(requests()).toContain("last")));
+        expect(requests()).toEqual(["first", "last"]);
+      } finally {
+        release.resolve();
+      }
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+const archiveFixture = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "mc-" });
+  const pool = yield* launchManagedPool(stateDir);
+  const { rpc: browser } = yield* ProfileCatalog.make(stateDir, {
+    available: () => pool.available(),
+    setupOpen: (id) => pool.setupOpen(id),
+    setup: (profile) => pool.setup(profile),
+    ownsStream: (id) => pool.ownsStream(id),
+    inUse: (id) => Effect.sync(() => pool.inUse(id)),
+    closeIdle: (id) => pool.closeIdle(id),
+  });
+  const { profile } = yield* browser.createProfile({ name: "Warm" });
+  const context = yield* Effect.promise(() => pool.contextFor(profile));
+  return { stateDir, pool, browser, profile, context };
+});
+
+it.live("retries a failed Playwright shutdown through the original browser before archive", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, pool, profile, context } = yield* archiveFixture;
+      const chrome = context.browser()!;
+      yield* Effect.addFinalizer(() => Effect.promise(() => chrome.close()));
+      // Playwright sets its closing flag before it disposes the request client.
+      using _failure = vi
+        .spyOn(context.request, "dispose")
+        .mockRejectedValueOnce(new Error("dispose failed"));
+      const archive = () => browser.archiveProfile({ profileId: profile.id });
+      expect((yield* archive().pipe(Effect.flip)).message).toContain("close");
+      yield* Effect.promise(() => context.close());
+      expect(chrome.isConnected()).toBe(true);
+      yield* Effect.promise(() =>
+        expect(pool.contextFor(profile)).rejects.toMatchObject({ _tag: "PreviewProfileError" }),
+      );
+      yield* archive();
+      expect(chrome.isConnected()).toBe(false);
+      expect(pool.ownsStream(profile.id)).toBe(false);
+    }),
+  ).pipe(Effect.provide(dependencies)),
+);
+
 it.live("waits for the warm Chromium process to close before archiving and keeps its folder", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "mc-" });
-      const pool = yield* launchManagedPool(stateDir);
-      const { rpc: browser } = yield* ProfileCatalog.make(stateDir, {
-        available: () => pool.available(),
-        setupOpen: (id) => pool.setupOpen(id),
-        setup: (profile) => pool.setup(profile),
-        ownsStream: (id) => pool.ownsStream(id),
-        inUse: (id) => Effect.sync(() => pool.inUse(id)),
-        closeIdle: (id) => pool.closeIdle(id),
-      });
-      const { profile } = yield* browser.createProfile({ name: "Warm" });
-      const context = yield* Effect.promise(() => pool.contextFor(profile));
+      const { browser, stateDir, pool, profile, context } = yield* archiveFixture;
       const chrome = context.browser()!;
       yield* Effect.promise(async () => {
         const tab = await context.newPage();
@@ -4773,6 +4840,30 @@ it.effect("keeps an ordinary managed-looking ID in reports, opens and Clear", ()
       yield* manager.close({ threadId, tabId: opened.tabId });
       yield* browser.clearProfile(profileId);
       expect((yield* browser.listProfiles({})).profiles).toEqual([]);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect("resolves an exact managed ID before an ordinary name", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const { profile } = yield* browser.createProfile({ name: "Managed" });
+      yield* (yield* browser.profileReporter)({
+        profiles: [{ id: "ordinary", name: profile.id, kind: "persistent" }],
+        defaultProfileId: "ordinary",
+      });
+      const result = yield* invokeAs(scope)<PreviewAutomationStatus>("open", {
+        profileId: profile.id,
+        show: false,
+      });
+      expect(result.profileId).toBe(profile.id);
+      const runtime = (yield* Manager.PreviewManager).runtime!()!;
+      expect(
+        (yield* runtime
+          .open({ threadId, url: "https://example.test/", profileId: profile.id })
+          .pipe(Effect.flip)).message,
+      ).toContain("Managed Chrome");
     }),
   ).pipe(Effect.provide(layer)),
 );

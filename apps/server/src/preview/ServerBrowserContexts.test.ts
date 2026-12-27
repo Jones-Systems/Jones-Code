@@ -601,6 +601,44 @@ describe("installed Chrome", () => {
     );
   });
 
+  it("redacts a failed eviction for a waiting reopen and keeps the cause on the server", async () => {
+    const first = Object.assign(makeEngineContext(), { browser: () => null });
+    const logged = vi.fn();
+    const profile = managedProfile(1);
+    const pool = new ManagedChrome(
+      {
+        profilesDir: NodePath.join(directory, "server-browser", "profiles"),
+        executable: async () => "/shell",
+        chrome: { version: "159", platform: "darwin" },
+        onManagedError: logged,
+      },
+      () => ({
+        contextFor: async (id) =>
+          (id === profile.id ? first : makeEngineContext()) as unknown as BrowserContext,
+        close: async () => {},
+      }),
+      async () => ({ executable: "/chrome", version: "159" }),
+    );
+    const closing = Promise.withResolvers<void>();
+    first.close.mockReturnValueOnce(closing.promise);
+    await pool.contextFor(profile);
+    await pool.contextFor(managedProfile(2));
+    await pool.contextFor(managedProfile(3));
+    expect(first.close).toHaveBeenCalledOnce();
+    const waiting = pool.contextFor(profile);
+    const cause = new Error("/private/profile failed");
+    closing.reject(cause);
+    await expect(waiting).rejects.toMatchObject({
+      _tag: "PreviewProfileError",
+      message: expect.not.stringContaining("/private"),
+    });
+    expect(logged).toHaveBeenCalledWith(cause);
+    await expect(pool.closeIdle(profile.id)).rejects.toThrow("Could not close");
+    expect(first.close).toHaveBeenCalledOnce();
+    await expect(pool.contextFor(profile)).rejects.toMatchObject({ _tag: "PreviewProfileError" });
+    await pool.close();
+  });
+
   it("keeps recent profiles warm, evicts only idle Chrome and locks the directory during visible setup", async () => {
     const opened: Array<ReturnType<typeof makeEngineContext>> = [];
     const spawn = vi.fn(async (_executable: string, _folder: string, _exit: () => void) => {});
@@ -661,13 +699,6 @@ describe("installed Chrome", () => {
     expect(pool.setupOpen(first.id)).toBe(false);
     await pool.contextFor(first);
     expect(opened).toHaveLength(4);
-    const warm = opened[3]!;
-    warm.close.mockRejectedValueOnce(new Error("Could not close Chrome."));
-    await expect(pool.closeIdle(first.id)).rejects.toThrow("Could not close Chrome.");
-    expect(await pool.contextFor(first)).toBe(warm);
-    await pool.closeIdle(first.id);
-    expect(warm.close).toHaveBeenCalledTimes(2);
-    expect(pool.ownsStream(first.id)).toBe(false);
     await pool.close();
   });
 

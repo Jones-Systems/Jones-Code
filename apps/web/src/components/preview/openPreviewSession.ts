@@ -31,6 +31,7 @@ interface OpenPreviewSessionInput<E> {
   url?: string;
   viewport?: PreviewViewportSetting;
   profileId?: string;
+  storeClass?: PreviewSessionSnapshot["storeClass"];
   zoomFactor?: PreviewZoomFactor;
   colorScheme?: PreviewAppearancePreference;
   runtime?: PreviewRuntime;
@@ -47,7 +48,10 @@ export async function openPreviewSession<E>(
     return AsyncResult.failure(Cause.fail(defaults));
   }
   const profileId = input.profileId ?? defaults.profileId;
-  const managed = isManagedChoice(input.threadRef.environmentId, profileId, defaults.profiles);
+  const managed =
+    input.storeClass === undefined
+      ? isManagedChoice(input.threadRef.environmentId, profileId, defaults.profiles)
+      : input.storeClass === "managed-chrome";
   if (managed && input.profileId === undefined)
     return AsyncResult.failure(
       Cause.fail(

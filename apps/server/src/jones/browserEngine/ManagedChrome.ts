@@ -18,6 +18,10 @@ const setupBusy = () =>
   new PreviewProfileError({
     message: "Quit Chrome (⌘Q) in the setup window on the Mac before opening this profile.",
   });
+const closeFailed = () =>
+  new PreviewProfileError({
+    message: "Could not close Managed Chrome. Retry setup or archive before opening this profile.",
+  });
 const notInstalled = () =>
   new PreviewProfileError({
     message:
@@ -63,21 +67,24 @@ export class ManagedChrome {
   private readonly warm = new Map<string, BrowserContext>();
   private readonly pending = new Map<string, Promise<BrowserContext>>();
   private readonly retiring = new Map<string, Promise<void>>();
+  private readonly failedCloses = new Map<string, BrowserContext>();
+  private readonly onManagedError: ((cause: unknown) => void) | undefined;
   private readonly windows = new Map<string, Promise<void>>();
   private closing = false;
   private readonly spawn: typeof openWindow;
   private readonly prepare: (profile: ServerBrowserProfile) => Promise<string>;
 
   constructor(
-    options: Options & { readonly onFolderError?: ((cause: unknown) => void) | undefined },
+    options: Options & { readonly onManagedError?: ((cause: unknown) => void) | undefined },
     createPool: (options: Options) => Pool,
     find = findManagedChrome,
     spawn = openWindow,
   ) {
     this.spawn = spawn;
+    this.onManagedError = options.onManagedError;
     this.stateDir = NodePath.dirname(NodePath.dirname(options.profilesDir));
     this.prepare = (profile) =>
-      prepareManagedDirectory(this.stateDir, profile, options.onFolderError);
+      prepareManagedDirectory(this.stateDir, profile, options.onManagedError);
     const root = NodePath.join(this.stateDir, "server-browser", "managed-chrome");
     this.requireChrome = async () => {
       const chrome = options.chrome.platform === "darwin" ? await find("darwin") : null;
@@ -137,32 +144,48 @@ export class ManagedChrome {
   }
 
   ownsStream(id: string) {
-    return this.warm.has(id) || this.pending.has(id) || this.retiring.has(id);
+    return (
+      this.warm.has(id) ||
+      this.pending.has(id) ||
+      this.retiring.has(id) ||
+      this.failedCloses.has(id)
+    );
   }
 
   inUse(id: string) {
     return this.openingTabs.has(id) || this.pending.has(id) || !!this.warm.get(id)?.pages().length;
   }
 
-  // Explicit archive waits for Chrome to release the profile. A failed close
-  // restores the warm entry so the same profile can be retried.
+  // Archive and setup wait for Chrome to release this exact profile.
   async closeIdle(id: string) {
     await this.retiring.get(id);
     if (this.inUse(id))
       throw new PreviewProfileError({
         message: "Close all tabs using this profile first.",
       });
-    const context = this.warm.get(id);
+    const context = this.failedCloses.get(id) ?? this.warm.get(id);
     if (context) await this.retire(id, context);
   }
 
   private retire(id: string, context: BrowserContext) {
     this.warm.delete(id);
-    const closed = context
-      .close()
+    const closed = (async () => {
+      // Playwright marks a context closing before its first await. A second
+      // context.close() can succeed without shutting down the browser.
+      if (this.failedCloses.has(id)) {
+        const browser = context.browser();
+        if (!browser) throw closeFailed();
+        await browser.close();
+        if (browser.isConnected()) throw closeFailed();
+        this.failedCloses.delete(id);
+      } else {
+        await context.close();
+      }
+    })()
       .catch((cause: unknown) => {
-        this.warm.set(id, context);
-        throw cause;
+        this.failedCloses.set(id, context);
+        this.onManagedError?.(cause);
+        throw closeFailed();
       })
       .finally(() => this.retiring.delete(id));
     this.retiring.set(id, closed);
@@ -213,6 +236,7 @@ export class ManagedChrome {
     const id = profile.id;
     await this.requireChrome();
     await this.retiring.get(id);
+    if (this.failedCloses.has(id)) throw closeFailed();
     let context = this.warm.get(id);
     if (!context) {
       await this.prepare(profile);
@@ -251,6 +275,9 @@ export class ManagedChrome {
       ...this.retiring.values(),
       ...this.windows.values(),
     ]);
+    await Promise.allSettled(
+      [...this.failedCloses].map(([id, context]) => this.retire(id, context)),
+    );
     await this.pool.close();
   }
 }

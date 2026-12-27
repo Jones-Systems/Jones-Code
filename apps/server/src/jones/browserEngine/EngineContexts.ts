@@ -27,7 +27,7 @@ interface Engine {
   readonly profile?: (id: string) => ServerBrowserProfile | undefined;
   readonly find: () => Promise<InstalledChrome | null>;
   readonly onMissing?: () => void;
-  readonly onFolderError?: (cause: unknown) => void;
+  readonly onManagedError?: (cause: unknown) => void;
   readonly createPool?: (options: Options) => Pool;
 }
 
@@ -56,7 +56,7 @@ export class EngineContexts implements Pool {
     const createPool = engine.createPool ?? ((input) => new ServerBrowserContexts(input));
     this.builtIn = createPool(options);
     this.managed = new ManagedChrome(
-      { ...options, onFolderError: engine.onFolderError },
+      { ...options, onManagedError: engine.onManagedError },
       createPool,
     );
 

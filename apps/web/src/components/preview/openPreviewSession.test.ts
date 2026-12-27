@@ -132,6 +132,19 @@ describe("openPreviewSession", () => {
     expect(openPreview).toHaveBeenCalledOnce();
   });
 
+  it("duplicates a known ordinary tab from another client despite its managed-looking ID", async () => {
+    const profileId = "managed-00000000-0000-4000-a000-000000000001";
+    const source = { ...snapshot, runtime: "server", storeClass: "built-in", profileId } as const;
+    const openPreview = vi.fn(async () => AsyncResult.success({ ...source, tabId: "duplicate" }));
+    const result = await addBrowserSurface({ threadRef, openPreview, duplicateFrom: source });
+    expect(result._tag).toBe("Success");
+    expect(openPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        input: expect.objectContaining({ runtime: "server", profileId }),
+      }),
+    );
+  });
+
   it("duplicates a browser beside its source using its URL, profile, viewport and runtime", async () => {
     const source: PreviewSessionSnapshot = {
       ...snapshot,

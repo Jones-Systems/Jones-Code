@@ -1676,13 +1676,32 @@ const make = Effect.gen(function* () {
     }
   };
 
+  // An opened event can wait behind another launch until after its tab has closed.
+  // Reserve under the archive lock, then release the lock before starting Chrome.
+  const reserveManagedTab = (snapshot: PreviewSessionSnapshot, id: string) =>
+    runPromise(
+      catalog.withTab(
+        id,
+        Effect.gen(function* () {
+          const { threadId, tabId } = snapshot;
+          const { sessions } = yield* manager.list({ threadId: ThreadId.make(threadId) });
+          if (
+            closedPendingTabs.has(tabKey(threadId, tabId)) ||
+            !sessions.some((tab) => tab.tabId === tabId && tab.profileId === id)
+          )
+            return yield* new ServerBrowserTabNotFoundError({ threadId, tabId });
+          return contexts.managed?.reserve(id);
+        }),
+      ),
+    );
+
   const createTab = async (
     snapshot: PreviewSessionSnapshot,
     crashRetry?: ServerTab["crashRetry"],
   ): Promise<ServerTab> => {
     const release =
       snapshot.storeClass === "managed-chrome" && snapshot.profileId
-        ? contexts.managed?.reserve(snapshot.profileId)
+        ? await reserveManagedTab(snapshot, snapshot.profileId)
         : undefined;
     const opened: Array<() => Promise<void>> = [];
     try {
@@ -2982,14 +3001,12 @@ const make = Effect.gen(function* () {
     const wanted = requested.toLowerCase();
     const match =
       findBrowserProfile(profiles, requested) ??
+      (source === "agent" ? catalog.find(requested) : undefined) ??
       profiles.find((profile) => profile.name.toLowerCase() === wanted);
     if (match) return match.id;
     if (source === "agent") {
-      const managed = catalog.active();
-      const choice =
-        managed.find((profile) => profile.id === requested) ??
-        managed.find((profile) => profile.name === requested);
-      if (choice) return choice.id;
+      const matches = catalog.active().filter((profile) => profile.name === requested);
+      if (matches.length === 1) return matches[0]!.id;
     }
     throw new ServerBrowserPage.ServerBrowserOperationError({
       tag: "PreviewAutomationUnknownProfileError",

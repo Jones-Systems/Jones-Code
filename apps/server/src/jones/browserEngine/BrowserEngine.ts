@@ -26,9 +26,9 @@ export const layer = Layer.effect(
           profile,
           useInstalledChrome: () => Effect.runPromiseWith(context)(useInstalledChrome),
           find: () => findInstalledChrome(platform),
-          onFolderError: (cause) =>
+          onManagedError: (cause) =>
             Effect.runForkWith(context)(
-              Effect.logWarning("Could not prepare the Managed Chrome folder.", { cause }),
+              Effect.logWarning("Managed Chrome profile operation failed.", { cause }),
             ),
           onMissing: () =>
             Effect.runForkWith(context)(
