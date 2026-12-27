@@ -1,5 +1,6 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomValue } from "@effect/atom-react";
+import { SafeAreaView } from "react-native-safe-area-context";
 import type { MenuAction } from "@react-native-menu/menu";
 import {
   previewEngineLabel,
@@ -17,10 +18,11 @@ import {
 import { PREVIEW_VIEWPORT_PRESETS } from "@t3tools/shared/previewViewport";
 import { msg, useGT, useMessages } from "gt-react-native";
 
+import { AppText } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { Menu } from "../../components/ui/Menu";
 
-import { useEnvironmentPreviewTunnelOff } from "../../state/entities";
+import { useEnvironmentPreviewTunnelOff, useEnvironmentServerConfig } from "../../state/entities";
 import { previewEnvironment } from "../../state/preview";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { browserTabUrl, loopbackUrlForDevice } from "./browserTabs";
@@ -55,6 +57,19 @@ const VIEWPORTS = [
     return [{ id: `preset:${preset.id}`, title, setting }];
   }),
 ];
+
+export function PrivateSignInWarning({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const config = useEnvironmentServerConfig(environmentId);
+  const gt = useGT();
+  if (config?.environment.capabilities.previewExclusivePrivateSignIn === true) return null;
+  return (
+    <SafeAreaView edges={["top"]}>
+      <AppText accessibilityRole="alert" className="px-4 py-2 text-sm">
+        {gt`This server only blocks agents. Other viewers may see this page.`}
+      </AppText>
+    </SafeAreaView>
+  );
+}
 
 export function BrowserTabMenu({
   environmentId,

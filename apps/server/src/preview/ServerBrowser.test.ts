@@ -5327,6 +5327,167 @@ it.effect("no agent can see or use a tab it handed over for private sign-in", ()
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("looks up the preview projector once per subscription, including replay", () =>
+  Effect.gen(function* () {
+    const event: PreviewEvent = {
+      type: "closed",
+      threadId,
+      tabId: "tab",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      serverEpoch: "server",
+      revision: 1,
+    };
+    const project = vi.fn((item: PreviewEvent) => item);
+    const lookup = vi.fn(() => Effect.succeed(project));
+    const stream = Manager.eventsForViewer(
+      { events: Stream.make(event, event, event), projectEventsFor: lookup },
+      "viewer",
+    );
+    for (const count of [1, 2]) {
+      yield* Stream.runDrain(stream);
+      expect(lookup).toHaveBeenCalledTimes(count);
+      expect(project).toHaveBeenCalledTimes(3 * count);
+    }
+  }),
+);
+
+const privateMarker = "query-marker-2217";
+const privateAddress = "https://example.test/sign-in?code=" + privateMarker;
+
+it.effect(
+  "disconnect, idle timeout, close and a fresh manager never release private metadata",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const manager = yield* Manager.PreviewManager;
+        const viewer = yield* Scope.make();
+        yield* browser
+          .attachViewer({ ...viewerInput(tabId, true), viewerSessionId: "owner" })
+          .pipe(Effect.provideService(Scope.Scope, viewer));
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
+        const events = yield* manager.subscribeEvents;
+        const project = yield* manager.projectEventsFor("reader");
+        yield* manager.reportStatus({
+          threadId,
+          tabId,
+          serverControlled: true,
+          canGoBack: false,
+          canGoForward: false,
+          navStatus: {
+            _tag: "LoadFailed",
+            url: privateAddress,
+            title: privateMarker,
+            description: privateMarker,
+            code: -2,
+          },
+        });
+        yield* Scope.close(viewer, Exit.void);
+        yield* TestClock.adjust("10 minutes");
+        const listed = yield* manager.list({ threadId }, "reader");
+        expect(listed.sessions[0]?.privateSignIn).toBe(true);
+        yield* manager.close({ threadId, tabId });
+        const restarted = yield* Manager.make.pipe(Effect.provide(NodeCrypto.layer));
+        expect(
+          JSON.stringify([
+            listed,
+            yield* manager.list({ threadId }, "reader"),
+            yield* restarted.list({ threadId }, "reader"),
+            (yield* PubSub.takeUpTo(events, 100)).map(project),
+          ]),
+        ).not.toContain(privateMarker);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("a new sign-in cannot inherit a kept snapshot while release reads the page", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* openAt("http://localhost:5173/public");
+      const manager = yield* Manager.PreviewManager;
+      const set = (owner: string, active: boolean) =>
+        browser.setPrivateSignIn({ threadId, tabId, private: active }, owner);
+      yield* set("first", true);
+      yield* manager.reportStatus({
+        threadId,
+        tabId,
+        serverControlled: true,
+        canGoBack: true,
+        canGoForward: false,
+        navStatus: { _tag: "Success", url: privateAddress, title: privateMarker },
+      });
+      const page = contexts[0]!.page;
+      const read = Promise.withResolvers<void>();
+      const allow = Promise.withResolvers<string>();
+      page.title.mockImplementationOnce(() => {
+        read.resolve();
+        return allow.promise;
+      });
+      const events = yield* manager.subscribeEvents;
+      const project = yield* manager.projectEventsFor("second");
+      const ending = yield* set("first", false).pipe(Effect.forkScoped);
+      yield* Effect.promise(() => read.promise);
+      yield* set("second", true);
+      allow.resolve(privateMarker);
+      yield* Fiber.join(ending);
+      yield* manager.announce({ threadId, tabId });
+      const delivered = (yield* PubSub.takeUpTo(events, 100)).map(project);
+      expect(delivered.length).toBeGreaterThan(0);
+      expect(
+        JSON.stringify([delivered, yield* manager.list({ threadId }, "second")]),
+      ).not.toContain(privateMarker);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["release", "transfer", "redirect"])(
+  "a private request failing after %s cannot publish its address",
+  (ending) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const manager = yield* Manager.PreviewManager;
+        const page = contexts[0]!.page;
+        const request = {
+          url: () => privateAddress,
+          method: () => "GET",
+          isNavigationRequest: () => true,
+          frame: () => page,
+          failure: () => ({ errorText: "net::ERR_CONNECTION_REFUSED" }),
+        };
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "first");
+        page.emit("request", request);
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "first");
+        if (ending === "transfer")
+          yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "second");
+        const events = yield* manager.subscribeEvents;
+        const project = yield* manager.projectEventsFor("second");
+        const failed =
+          ending === "redirect" ? { ...request, redirectedFrom: () => request } : request;
+        if (failed !== request) page.emit("request", failed);
+        page.emit("requestfailed", failed);
+        page.commit("chrome-error://chromewebdata/");
+        page.title.mockResolvedValue(privateMarker);
+        const agent = invokeAs(scope, tabId);
+        const status = yield* agent("status");
+        const snapshot =
+          ending === "transfer"
+            ? null
+            : [yield* agent("snapshot", { diagnosticsOnly: true }), yield* agent("snapshot")];
+        yield* manager.announce({ threadId, tabId });
+        const delivered = (yield* PubSub.takeUpTo(events, 100)).map(project);
+        expect(
+          JSON.stringify([
+            delivered,
+            yield* manager.list({ threadId }, "second"),
+            status,
+            snapshot,
+          ]),
+        ).not.toContain(privateMarker);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect("redacts private navigation and delayed failures per viewer, including popups", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -5476,13 +5637,23 @@ it.effect(
 it.effect("release keeps a private crash retryable without publishing its URL", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { browser, tabId } = yield* openAt("http://localhost:5173/private-crash");
+      const { browser, tabId } = yield* openAt(privateAddress);
       yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
       yield* Effect.promise(() => contexts[0]!.page.emitAsync("crash"));
       yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
       const session = yield* sessionOf(tabId);
       expect(session?.navStatus).toMatchObject({ _tag: "LoadFailed", description: "Page crashed" });
-      expect(JSON.stringify(session)).not.toContain("private-crash");
+      const agent = invokeAs(scope, tabId);
+      const outputs = [
+        session,
+        yield* agent("status"),
+        yield* agent("snapshot"),
+        yield* agent("snapshot", { diagnosticsOnly: true }),
+      ];
+      expect(JSON.stringify(outputs)).not.toContain(privateMarker);
+      const manager = yield* Manager.PreviewManager;
+      yield* manager.adjust({ threadId, tabId, reload: true });
+      expect(JSON.stringify(contexts[1]!.page.goto.mock.calls)).not.toContain(privateMarker);
     }),
   ).pipe(Effect.provide(layer)),
 );

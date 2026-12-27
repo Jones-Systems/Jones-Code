@@ -11,6 +11,8 @@ interface PrivateTab {
 interface Family {
   readonly keys: Set<string>;
   private: boolean;
+  /** Shared by an unclaimed handoff, its claimant and its pop-ups until release. */
+  epoch?: symbol;
   /** Authenticated environment session, shared across a reconnect and this family's pop-ups. */
   exclusivePrivateViewerSessionId?: string;
   /** Counts how often private sign-in started, so work that ran across one is noticed. */
@@ -41,7 +43,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
 }) => {
   const families = new Map<string, Family>();
   /** Requests a page made while it was private, whose answers can arrive later. */
-  const privateRequests = new WeakSet<object>();
+  const privateRequests = new WeakMap<object, symbol>();
 
   const familyOf = (tabKey: string) => {
     let family = families.get(tabKey);
@@ -50,6 +52,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     return family;
   };
   const isPrivate = (tabKey: string) => families.get(tabKey)?.private === true;
+  const epoch = (tabKey: string) => families.get(tabKey)?.epoch;
   const assertInputComplete = (tabKey: string) => {
     if (families.get(tabKey)?.inputDropped) throw new BrowserControlInterrupted();
   };
@@ -90,6 +93,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
 
   return {
     isPrivate,
+    epoch,
     owner: (key: string) => {
       const family = families.get(key);
       return family?.private ? (family.exclusivePrivateViewerSessionId ?? null) : undefined;
@@ -176,11 +180,20 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       const opener = families.get(openerKey);
       if (opener) join(tabKey, opener, session.privateSignIn);
       // Its private opener has closed since, but a person still has to end this one.
-      else if (session.privateSignIn) familyOf(tabKey).private = true;
+      else if (session.privateSignIn) {
+        const family = familyOf(tabKey);
+        family.private = true;
+        family.epoch = Symbol();
+      }
     },
 
-    started: (tabKey: string, request: object) => {
-      if (isPrivate(tabKey)) privateRequests.add(request);
+    started: (tabKey: string, request: object, redirectedFrom?: object | null) => {
+      const source = (redirectedFrom && privateRequests.get(redirectedFrom)) ?? epoch(tabKey);
+      if (source) privateRequests.set(request, source);
+    },
+    expired: (tabKey: string, request: object) => {
+      const source = privateRequests.get(request);
+      return source !== undefined && source !== epoch(tabKey);
     },
     /** Whether agents must never hear about this request, not even after sign-in. */
     hides: (tabKey: string, request: object) => isPrivate(tabKey) || privateRequests.has(request),
@@ -209,6 +222,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       // leave the private stream hidden until an operator explicitly takes control.
       if (sessionId !== undefined) family.exclusivePrivateViewerSessionId = sessionId;
       family.private = true;
+      family.epoch ??= Symbol();
       family.starts += 1;
       delete family.inputDropped;
       family.waits?.abort();
@@ -242,6 +256,7 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
         if (!owned()) throw new BrowserControlInterrupted();
         assertInputComplete(tabKey);
         family.private = false;
+        delete family.epoch;
         delete family.exclusivePrivateViewerSessionId;
         changedHands(family);
         await publish(family);

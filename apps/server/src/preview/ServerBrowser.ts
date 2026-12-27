@@ -570,7 +570,7 @@ interface ServerTab {
   /** The renderer crash this page died of, or the one the page it replaced died of. */
   crash: PreviewAutomationLoadError | undefined;
   /** What Reload loads after a crash; the reported URL is shortened and drops data payloads. */
-  crashedUrl: string | undefined;
+  crashRetry: { readonly url: string; readonly epoch: symbol | undefined } | undefined;
   closing: boolean;
   recording: Recording | null;
   initialNavigation: Promise<void> | null;
@@ -583,6 +583,7 @@ interface ServerTab {
 
   abortedNavigation: {
     readonly url: string;
+    readonly request: object;
     readonly generation: number;
     readonly timer: ReturnType<typeof setTimeout>;
   } | null;
@@ -884,8 +885,12 @@ const make = Effect.gen(function* () {
     if (tab.desktop) return dropTab(tab, true);
     const key = tabKey(tab.threadId, tab.tabId);
     if (tabs.get(key) !== tab) return;
+    // The raw retry target belongs only to the page. Diagnostics survive its replacement.
+    const retry = { url: tab.page.url(), epoch: privacy.epoch(key) };
     const crash = {
-      url: ServerBrowserPage.withoutDataPayload(tab.page.url()).slice(0, 2048),
+      url: retry.epoch
+        ? "about:blank"
+        : ServerBrowserPage.withoutDataPayload(retry.url).slice(0, 2048),
       code: -2,
       description: "Page crashed",
     };
@@ -914,7 +919,7 @@ const make = Effect.gen(function* () {
       if (!snapshot) {
         throw new ServerBrowserTabNotFoundError({ threadId: tab.threadId, tabId: tab.tabId });
       }
-      return createTab(snapshot, tab.page.url());
+      return createTab(snapshot, retry);
     })().finally(() => {
       pendingTabs.delete(key);
       closedPendingTabs.delete(key);
@@ -1057,6 +1062,10 @@ const make = Effect.gen(function* () {
     navStatus: PreviewNavStatus,
     isPrivate = privacy.isPrivate(tabKey(tab.threadId, tab.tabId)),
   ) => {
+    const key = tabKey(tab.threadId, tab.tabId);
+    if (isPrivate && !privacy.isPrivate(key)) return;
+    const epoch = privacy.epoch(key);
+    const isCurrent = () => privacy.epoch(key) === epoch && tabs.get(key) === tab;
     const generation = tab.navigationGeneration;
     const loadError = tab.loadError;
     void tab.cdp
@@ -1065,7 +1074,7 @@ const make = Effect.gen(function* () {
       .then((history) => {
         // A status the dead page still had in flight must not replace the crash.
         if (tab.crash) return;
-        if (isPrivate && !privacy.isPrivate(tabKey(tab.threadId, tab.tabId))) return;
+        if (!isCurrent()) return;
         if (
           navStatus._tag === "Success" &&
           (tab.navigationGeneration !== generation || tab.loadError !== loadError)
@@ -1083,7 +1092,7 @@ const make = Effect.gen(function* () {
         };
         if (NodeUtil.isDeepStrictEqual(tab.lastReport, input)) return;
         tab.lastReport = input;
-        runFork(manager.reportStatus(input).pipe(Effect.ignore));
+        runFork(manager.reportStatus(input, isCurrent).pipe(Effect.ignore));
       });
   };
 
@@ -1461,11 +1470,11 @@ const make = Effect.gen(function* () {
 
   const createTab = async (
     snapshot: PreviewSessionSnapshot,
-    crashedUrl?: string,
+    crashRetry?: ServerTab["crashRetry"],
   ): Promise<ServerTab> => {
     const opened: Array<() => Promise<void>> = [];
     try {
-      return await setUpTab(snapshot, opened, crashedUrl);
+      return await setUpTab(snapshot, opened, crashRetry);
     } catch (cause) {
       // An unpublished tab is in no list, so nothing else would ever close it.
       for (const close of opened.reverse()) await close().catch(Function.constVoid);
@@ -1476,7 +1485,7 @@ const make = Effect.gen(function* () {
   const setUpTab = async (
     snapshot: PreviewSessionSnapshot,
     opened: Array<() => Promise<void>>,
-    crashedUrl: string | undefined,
+    crashRetry: ServerTab["crashRetry"],
   ): Promise<ServerTab> => {
     const key = tabKey(snapshot.threadId, snapshot.tabId);
     if (snapshot.openerTabId !== undefined)
@@ -1509,7 +1518,7 @@ const make = Effect.gen(function* () {
       (await contexts.contextFor(
         snapshot.profileId ?? "default",
         // A surviving popup can still own the original context after a crash.
-        isolated ? (crashedUrl === undefined ? key : NodeCrypto.randomUUID()) : undefined,
+        isolated ? (crashRetry === undefined ? key : NodeCrypto.randomUUID()) : undefined,
       ));
     const isolatedContext =
       adopted?.isolatedContext ??
@@ -1628,7 +1637,7 @@ const make = Effect.gen(function* () {
               description: snapshot.navStatus.description,
             }
           : undefined,
-      crashedUrl,
+      crashRetry,
       closing: false,
       recording: null,
       pendingRecordingStarts: 0,
@@ -1719,12 +1728,16 @@ const make = Effect.gen(function* () {
     }) => appLinkUrl(request.url()) === null && isMainFrameNavigation(request);
     const navigationGenerations = new WeakMap<object, number>();
     page.on("request", (request) => {
-      privacy.started(key, request);
+      privacy.started(key, request, request.redirectedFrom?.());
       tab.submission.started(request, request.method?.() ?? "GET");
       if (appLinkUrl(request.url()) !== null && isMainFrameNavigation(request)) {
         // A redirect into an app link ends the navigation that led there.
         const redirectedFrom = request.redirectedFrom();
         const generation = redirectedFrom && navigationGenerations.get(redirectedFrom);
+        if (generation && privacy.expired(key, request)) {
+          if (tab.navigationGeneration === generation) tab.loading = false;
+          return;
+        }
         if (generation)
           settleAbortedNavigation(
             tab,
@@ -1752,12 +1765,13 @@ const make = Effect.gen(function* () {
       tab.loading = true;
       tab.loadError = undefined;
       tab.crash = undefined;
-      tab.crashedUrl = undefined;
+      tab.crashRetry = undefined;
       if (stoppedInitialRequest) {
         tab.stoppedGeneration = tab.navigationGeneration;
         settleStoppedNavigation(tab, tab.navigationGeneration);
         return;
       }
+      if (privacy.expired(key, request)) return;
       report(tab, {
         _tag: "Loading",
         url: ServerBrowserPage.withoutDataPayload(request.url()).slice(0, 2048),
@@ -1817,11 +1831,13 @@ const make = Effect.gen(function* () {
         clearAbortedNavigation(tab);
         tab.abortedNavigation = {
           url,
+          request,
           generation: navigationGeneration,
           timer: setTimeout(() => {
             if (tab.abortedNavigation?.generation !== navigationGeneration) return;
             tab.abortedNavigation = null;
-            if (!tab.closing)
+            if (privacy.expired(key, request)) tab.loading = false;
+            else if (!tab.closing)
               settleAbortedNavigation(
                 tab,
                 navigationGeneration,
@@ -1834,10 +1850,20 @@ const make = Effect.gen(function* () {
         return;
       }
       tab.loading = false;
-      const { code, description } = ServerBrowserPage.parseNetError(errorText);
-      const url = ServerBrowserPage.withoutDataPayload(request.url()).slice(0, 2048);
-      tab.loadError = { url, code, description };
-      report(tab, { _tag: "LoadFailed", url, title: "", code, description });
+      // Keep detailed private failures out of long-lived diagnostic state, including
+      // redirects whose requestfailed arrives after release or a different claim.
+      const error = {
+        url: ServerBrowserPage.withoutDataPayload(request.url()).slice(0, 2048),
+        ...ServerBrowserPage.parseNetError(errorText),
+      };
+      tab.loadError = privacy.hides(key, request)
+        ? { url: "about:blank", code: -2, description: "Page failed to load" }
+        : error;
+      report(tab, {
+        _tag: "LoadFailed",
+        title: "",
+        ...(privacy.expired(key, request) ? tab.loadError : error),
+      });
     });
     page.on("response", (response) => {
       if (privacy.hides(key, response.request())) return;
@@ -1995,9 +2021,16 @@ const make = Effect.gen(function* () {
       downloadDir(tab),
       /^\.[a-z0-9]{1,10}$/.test(extension) ? `${id}${extension}` : id,
     );
-    const navigation =
-      download.url() === tab.abortedNavigation?.url ? tab.abortedNavigation.generation : null;
-    if (navigation !== null) clearAbortedNavigation(tab);
+    const aborted = download.url() === tab.abortedNavigation?.url ? tab.abortedNavigation : null;
+    const navigation = aborted?.generation ?? null;
+    if (aborted) {
+      clearAbortedNavigation(tab);
+      if (privacy.expired(key, aborted.request)) {
+        tab.loading = false;
+        await download.delete().catch(Function.constVoid);
+        return;
+      }
+    }
     let offered: { readonly id: string; readonly fileName: string } | undefined;
     const described = {
       id,
@@ -2825,7 +2858,7 @@ const make = Effect.gen(function* () {
       tab.desktop
         ? withinStatusDeadline(desktopStatusViewport(tab), () => tab.desktopViewport)
         : layoutSize(tab),
-      statusUrl === null || tab.dialog
+      statusUrl === null || tab.dialog || loadError?.url === "about:blank"
         ? null
         : withinStatusDeadline(
             tab.page.title().catch(() => ""),
@@ -3934,7 +3967,9 @@ const make = Effect.gen(function* () {
         };
         const settledBefore = tabSettled(tab);
         const mutationGeneration = tab.submission.mutationGeneration;
-        const diagnosticsOnly = snapshotInput?.diagnosticsOnly === true;
+        // Chromium's error document can echo the original URL in its title, text and pixels.
+        const diagnosticsOnly =
+          snapshotInput?.diagnosticsOnly === true || loadErrorOf(tab)?.url === "about:blank";
         const snapshot = diagnosticsOnly
           ? {
               url: statusUrlOf(tab) ?? "about:blank",
@@ -3975,7 +4010,7 @@ const make = Effect.gen(function* () {
                 ),
               }
             : {}),
-          ...(loadError ? { url: loadError.url, loadError } : {}),
+          ...(loadError ? { url: loadError.url, loadError, title: "" } : {}),
         };
       }
       case "click":
@@ -4161,11 +4196,17 @@ const make = Effect.gen(function* () {
     tab.pendingInitialRequestUrl = null;
     const crash = tab.crash;
     if (!crash) return settleOnAuth(tab, () => tab.page.reload(VIEWER_NAVIGATION_OPTIONS));
-    await tab.page.goto(tab.crashedUrl ?? crash.url, VIEWER_NAVIGATION_OPTIONS);
+    const retry = tab.crashRetry;
+    // A public reload or another operator must never replay a private target.
+    const target =
+      retry && (!retry.epoch || retry.epoch === privacy.epoch(tabKey(tab.threadId, tab.tabId)))
+        ? retry.url
+        : crash.url;
+    await tab.page.goto(target, VIEWER_NAVIGATION_OPTIONS);
     // A successful commit can have no network request (e.g. about:blank).
     if (tab.crash === crash) {
       tab.crash = undefined;
-      tab.crashedUrl = undefined;
+      tab.crashRetry = undefined;
     }
   };
 
@@ -5150,6 +5191,7 @@ const make = Effect.gen(function* () {
   const environmentId = yield* environment.getEnvironmentId;
   yield* manager.registerRuntime({
     privateOwner: privacy.owner,
+    privateEpoch: privacy.epoch,
     inheritPrivacy: (snapshot) => {
       if (snapshot.openerTabId)
         privacy.openedFrom(
