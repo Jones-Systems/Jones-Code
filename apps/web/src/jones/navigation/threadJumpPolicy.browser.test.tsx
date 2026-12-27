@@ -269,6 +269,10 @@ const circle = (name: string) =>
   page
     .getByRole("group", { name: "Sidebar profiles" })
     .getByRole("button", { name: new RegExp(`^Show ${name}`) });
+const profileName = () => page.getByRole("textbox", { name: "Profile name" });
+const profileIconPreview = () => page.getByRole("button", { name: "Choose profile icon" });
+const expectProfileGlyph = (button: ReturnType<typeof circle>, glyph: string) =>
+  vi.waitFor(() => expect(button.element().querySelector(`svg.lucide-${glyph}`)).not.toBeNull());
 const activePane = () => sidebar()!.querySelector<HTMLElement>("[data-profile-pane]:not([inert])");
 const listed = (title: string) => activePane()?.textContent.includes(title) === true;
 const selected = () =>
@@ -470,6 +474,97 @@ describe("sidebar profiles", () => {
     await vi.waitFor(() => expect(server.names()).toEqual(["Work"]));
     expect(selected()).toBe("Show All");
     await showsOnly(["Work loose", "Garden", "Loose open thread"], []);
+  });
+
+  it("keeps the keyboard inside the editor flow and persists only the saved icon", async () => {
+    const bot = { kind: "lucide", name: "bot" } as const;
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      profiles: [
+        { ...fakeProfile("system", "System", "n"), icon: bot },
+        fakeProfile("review", "Review", "r"),
+        {
+          ...fakeProfile("future", "Future", "s"),
+          icon: { kind: "lucide", name: "icon-from-a-future-release" },
+        },
+      ],
+      threads: { "t-review": "review" },
+    });
+    await using _app = await openApp({
+      server,
+      threads: [
+        OPEN,
+        named("t-review", "Review notes", {
+          lastVisitedAt: DateTime.subtract(PINNED_AT, { seconds: 1 }),
+        }),
+      ],
+      sidebarProfilesVersion: 2,
+    });
+    await page.viewport(1080, 480);
+    const currentIcon = () => server.snapshot().profiles[0]?.icon;
+    const systemCircle = circle("System");
+    await expectProfileGlyph(systemCircle, "bot");
+    await expect.element(circle("Review · 1 finished")).toHaveTextContent("R");
+    expect(
+      circle("Review · 1 finished").element().querySelector('[data-profile-mark="done"]'),
+    ).not.toBeNull();
+    await expect.element(circle("Future")).toHaveTextContent("F");
+    await userEvent.dblClick(systemCircle);
+    await expect.element(profileName()).toHaveFocus();
+    await userEvent.fill(profileName(), "Systems");
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+    await expect.element(profileIconPreview()).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    const search = page.getByRole("searchbox", { name: "Search Lucide icons" });
+    await userEvent.fill(search, "tree-deciduous");
+    const tree = page.getByRole("button", { name: "Tree Deciduous", exact: true });
+    await expect.element(tree).toBeVisible();
+    await userEvent.keyboard("{Tab}");
+    if (document.activeElement !== tree.element()) await userEvent.keyboard("{Tab}");
+    await expect.element(tree).toHaveFocus();
+    await userEvent.keyboard("{Space}");
+    await expect.element(tree).toHaveAttribute("aria-pressed", "true");
+    await userEvent.keyboard("{Tab}{Tab}{Enter}");
+    await expect.element(search).not.toBeInTheDocument();
+    await expect.element(profileIconPreview()).toHaveFocus();
+    await expectProfileGlyph(profileIconPreview(), "tree-deciduous");
+    await expect.element(profileName()).toHaveValue("Systems");
+    expect(currentIcon()).toEqual(bot);
+    await userEvent.click(page.getByRole("button", { name: "Save", exact: true }));
+    await expectProfileGlyph(circle("Systems"), "tree-deciduous");
+    expect(currentIcon()).toEqual({ kind: "lucide", name: "tree-deciduous" });
+
+    await userEvent.dblClick(circle("Systems"));
+    await expect.element(profileName()).toHaveFocus();
+    await userEvent.click(profileIconPreview());
+    await userEvent.click(page.getByRole("button", { name: "Use first letter" }));
+    await expect.element(profileIconPreview()).toHaveFocus();
+    await expect.element(profileIconPreview()).toHaveTextContent("S");
+    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
+    expect(currentIcon()).toEqual({ kind: "lucide", name: "tree-deciduous" });
+
+    await userEvent.dblClick(circle("Systems"));
+    await userEvent.click(profileIconPreview());
+    await userEvent.click(page.getByRole("button", { name: "Use first letter" }));
+    await userEvent.click(page.getByRole("button", { name: "Save", exact: true }));
+    await expect.element(circle("Systems")).toHaveTextContent("S");
+    expect(currentIcon()).toBeNull();
+  });
+
+  it("allows ordinary edits when the only writable peer cannot store an icon", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID);
+    await using _app = await openApp({ server, sidebarProfilesVersion: 1 });
+    await page.viewport(1080, 480);
+    await userEvent.click(page.getByRole("button", { name: "New profile", exact: true }));
+    await expect.element(profileIconPreview()).toBeDisabled();
+    await expect
+      .element(page.getByText("Connect to a writable environment that supports profile icons."))
+      .toBeVisible();
+    await userEvent.fill(profileName(), "Office");
+    await userEvent.click(page.getByRole("button", { name: "Create", exact: true }));
+    await expect.element(circle("Office")).toHaveTextContent("O");
+    expect(
+      server.snapshot().profiles.find((profile) => profile.name === "Office"),
+    ).not.toHaveProperty("icon");
   });
 
   it("drags across circles without selecting or swiping, then allows a click and keyboard move", async () => {

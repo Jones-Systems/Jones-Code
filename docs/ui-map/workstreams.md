@@ -34,7 +34,7 @@ badges** controls the icon, name, and fill for each environment.
 | Synchronize definitions between environments                           | Writable client connected to both copies                                   | Shared controller convergence tests; isolated two-server verification |
 
 The circle preview beside the profile name opens the Lucide and emoji picker. The keyboard test
-covers applying a choice, returning focus, and clearing the icon. [Profile editor browser test](../../apps/web/src/jones/sidebarProfiles/SidebarProfileBar.browser.test.tsx)
+covers applying a choice, returning focus, and clearing the icon. [Profile editor browser test](../../apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx)
 
 Focused source coverage lives in [personalNative.browser.test.tsx](../../apps/web/src/jones/workstreams/personalNative.browser.test.tsx), [personalBulkControls.browser.test.tsx](../../apps/web/src/jones/workstreams/personalBulkControls.browser.test.tsx), [personalSettings.browser.test.tsx](../../apps/web/src/jones/workstreams/personalSettings.browser.test.tsx), [personalNotifications.test.ts](../../apps/web/src/jones/workstreams/personalNotifications.test.ts), [mobile controls](../../apps/mobile/src/features/workstreams/Controls.operations.test.tsx), [mobile presentation](../../apps/mobile/src/features/workstreams/personalPresentation.test.ts) and the shared controller’s adjacent tests. Source tests do not attest an installed client or a live cross-environment result.
 

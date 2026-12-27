@@ -1393,7 +1393,6 @@
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/web/src/jones/environmentFilters/environmentFilters.test.ts",
-        "apps/web/src/jones/sidebarProfiles/SidebarProfileBar.browser.test.tsx",
         "apps/web/src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx",
         "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
         "apps/web/src/components/HistorySwipeNavigation.browser.test.tsx",
