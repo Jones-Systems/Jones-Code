@@ -31,7 +31,7 @@ import { SidebarEnvironmentEmptyState } from "../jones/environmentFilters/Sideba
 import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSidebarEnvironmentFilter";
 import { SidebarProfileEmptyState } from "../jones/sidebarProfiles/SidebarProfileBar";
 import { ProfilePanes } from "../jones/sidebarProfiles/ProfilePanes";
-import { useActiveSidebarProfile, useSidebarProfiles } from "../jones/sidebarProfiles/state";
+import { useListedSidebarProfile, useSidebarProfiles } from "../jones/sidebarProfiles/state";
 import { threadProfileMenu } from "../jones/sidebarProfiles/threadProfileMenu";
 import {
   useProfileDraftIds,
@@ -1333,7 +1333,7 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 }
 
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
-  const activeProfile = useActiveSidebarProfile();
+  const activeProfile = useListedSidebarProfile();
   const { profiles } = useSidebarProfiles();
   const gt = useGT();
   const messages = useMessages();

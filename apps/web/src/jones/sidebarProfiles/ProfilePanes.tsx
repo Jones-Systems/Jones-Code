@@ -1,7 +1,14 @@
 import { memo, startTransition, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { stepSidebarProfile, useSidebarProfiles, type SwitchDirection } from "./state";
+import {
+  adjacentSidebarProfileId,
+  registerProfilePager,
+  renderListedProfile,
+  stepSidebarProfile,
+  useSidebarProfiles,
+  type SwitchDirection,
+} from "./state";
 import { registerSidebarSwipe } from "./swipe";
 
 type ProfileId = string | null;
@@ -10,6 +17,7 @@ const positions = new WeakMap<Window, Map<ProfileId, Position>>();
 // The common four profiles plus All fit without evictions. Larger sets keep
 // the next two targets in each direction, including the wrap from All.
 const MAX_PANES = 5;
+const SETTLE_MS = 140;
 
 function remember(id: ProfileId, viewport: HTMLElement) {
   const owner = viewport.ownerDocument.defaultView;
@@ -85,7 +93,7 @@ const MountedPane = memo(function MountedPane({
       data-profile-search={searching ? "" : undefined}
       inert={!active}
       aria-hidden={!active || undefined}
-      className="absolute inset-0 flex min-h-0 flex-col [contain:layout_paint] [&[inert]:not([data-profile-moving])]:opacity-0 [&_[data-slot=scroll-area-viewport]]:will-change-transform [&>div]:overflow-visible [&_[data-slot=sidebar-content]>[data-sidebar=group]:first-child]:pt-0"
+      className="absolute inset-0 flex min-h-0 flex-col [contain:layout_paint] [&[data-profile-hidden]:not([data-profile-moving])]:opacity-0 [&_[data-slot=scroll-area-viewport]]:will-change-transform [&>div]:overflow-visible [&_[data-slot=sidebar-content]>[data-sidebar=group]:first-child]:pt-0"
     >
       {children(id, active)}
     </div>
@@ -98,7 +106,28 @@ function createDeck() {
   let adjacent: Pane | undefined;
   let settling: Animation[] = [];
   let direction: SwitchDirection | undefined;
-  let releasedAt: CSSNumberish | null = null;
+  // The sidebar around the lists has yet to render for `current`.
+  let owesRender = false;
+  let renderTimer: ReturnType<typeof setTimeout> | undefined;
+  // Making a list inert restyles every row in it, so that also waits for the render. Until then
+  // this covers both lists, or a click would reach the invisible one.
+  let shield: HTMLElement | null = null;
+  const render = () => {
+    clearTimeout(renderTimer);
+    owesRender = false;
+    renderListedProfile();
+    if (shield) shield.hidden = true;
+  };
+  // That render blocks for tens of milliseconds, so it waits until nothing is moving. The timer
+  // is a fallback for a slide: animation events stop in a hidden window.
+  const scheduleRender = () => {
+    clearTimeout(renderTimer);
+    if (owesRender) renderTimer = setTimeout(render, SETTLE_MS * (settling.length ? 3 : 1));
+  };
+  const reveal = () => {
+    for (const pane of panes.values())
+      pane.host.toggleAttribute("data-profile-hidden", pane !== current);
+  };
   const clear = () => {
     for (const animation of settling) animation.cancel();
     settling = [];
@@ -111,7 +140,6 @@ function createDeck() {
 
     adjacent = undefined;
     direction = undefined;
-    releasedAt = null;
   };
   const settle = (commit: boolean) => {
     if (!current || !adjacent || !direction) {
@@ -127,22 +155,26 @@ function createDeck() {
       viewport.style.translate = end === 0 ? "" : `${end}%`;
       host.dataset.profileMoving = "";
       const slide = viewport.animate([{ translate: from }, { translate: `${end}%` }], {
-        duration: 140,
+        duration: SETTLE_MS,
         easing: "cubic-bezier(0.22, 1, 0.36, 1)",
       });
-      // Count from the threshold. A busy commit must not add another
-      // animation's worth of waiting before the destination settles.
-      if (commit && releasedAt !== null) slide.startTime = releasedAt;
       return slide;
     });
     const last = settling[1]!;
     last.onfinish = () => {
-      if (settling[1] === last) clear();
+      if (settling[1] !== last) return;
+      clear();
+      // Paint the settled frame first.
+      if (owesRender) {
+        clearTimeout(renderTimer);
+        renderTimer = setTimeout(render, 16);
+      }
     };
     if (commit) [current, adjacent] = [adjacent, current];
   };
   const register = (pane: Pane) => {
     panes.set(pane.id, pane);
+    pane.host.toggleAttribute("data-profile-hidden", true);
     return () => {
       if (current === pane) {
         if (!pane.host.hasAttribute("data-profile-search"))
@@ -156,9 +188,17 @@ function createDeck() {
   };
   return {
     register,
-    step(side: SwitchDirection) {
-      if (adjacent) releasedAt = adjacent.host.ownerDocument.timeline.currentTime;
-      stepSidebarProfile(side);
+    setShield(element: HTMLElement | null) {
+      shield = element;
+    },
+    /** Moves to a prepared list without waiting for React. */
+    show(id: ProfileId): boolean {
+      if (!current || !panes.has(id)) return false;
+      this.select(id, current.host.hasAttribute("data-profile-search"));
+      owesRender = true;
+      if (shield) shield.hidden = false;
+      scheduleRender();
+      return true;
     },
     select(id: ProfileId, searching: boolean) {
       const next = panes.get(id);
@@ -173,13 +213,16 @@ function createDeck() {
         if (!searching) restore(next.id, viewportOf(next.host));
         current = next;
       }
+      reveal();
     },
     follow(id: ProfileId, side: SwitchDirection, distance: number | null) {
       if (!current || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
       if (distance === null) {
         settle(false);
+        scheduleRender();
         return;
       }
+      clearTimeout(renderTimer);
       const next = panes.get(id);
       if (settling.length || direction !== side || next !== adjacent) clear();
       direction = side;
@@ -194,7 +237,11 @@ function createDeck() {
       if (adjacent)
         viewportOf(adjacent.host).style.translate = `calc(${sign * 100}% - ${sign * distance}px)`;
     },
-    clear,
+    /** Finishes a switch that is still waiting for its render. */
+    dispose() {
+      clear();
+      if (owesRender) render();
+    },
   };
 }
 
@@ -248,7 +295,7 @@ export function ProfilePanes({
     return () => cancelIdleCallback(idle);
   }, [pending, prepare]);
   const follow = useStableCallback((side: SwitchDirection, distance: number | null) => {
-    deck.follow(relative(side === "forward" ? 1 : -1), side, distance);
+    deck.follow(adjacentSidebarProfileId(side), side, distance);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- switch the committed scroll container before route reveal's animation frame
   useLayoutEffect(() => {
@@ -259,10 +306,12 @@ export function ProfilePanes({
   useLayoutEffect(() => {
     const sidebar = root.current?.closest('[data-slot="sidebar"]');
     if (!sidebar || !enabled) return;
-    const unregister = registerSidebarSwipe(sidebar, { follow, step: deck.step });
+    const unregisterSwipe = registerSidebarSwipe(sidebar, { follow, step: stepSidebarProfile });
+    const unregisterPager = registerProfilePager((id) => deck.show(id));
     return () => {
-      unregister();
-      deck.clear();
+      unregisterSwipe();
+      unregisterPager();
+      deck.dispose();
     };
   }, [deck, enabled, follow]);
   return (
@@ -284,6 +333,7 @@ export function ProfilePanes({
             {children}
           </MountedPane>
         ))}
+        <div ref={deck.setShield} hidden data-profile-shield className="absolute inset-0 z-10" />
       </div>
     </>
   );
