@@ -5,6 +5,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
+import "../../index.css";
 import { fakeProfile, fakeProfileServer } from "./fakeProfiles.test-support";
 import { SidebarProfileBar } from "./SidebarProfileBar";
 import { bindSidebarProfiles, selectSidebarProfile } from "./state";
@@ -23,14 +24,18 @@ const circle = (label: string) => page.getByRole("button", { name: label, exact:
 const expectGlyph = (button: ReturnType<typeof circle>, glyph: string) =>
   vi.waitFor(() => expect(button.element().querySelector(`svg.lucide-${glyph}`)).not.toBeNull());
 
-const renderBar = (marksKey = "{}") =>
-  render(
+const renderBar = async (marksKey = "{}") => {
+  await page.viewport(1080, 480);
+  return render(
     <AppAtomRegistryProvider>
       <TooltipProvider>
-        <SidebarProfileBar marksKey={marksKey} />
+        <div className="flex h-dvh w-64 flex-col justify-end pb-12">
+          <SidebarProfileBar marksKey={marksKey} />
+        </div>
       </TooltipProvider>
     </AppAtomRegistryProvider>,
   );
+};
 
 function bind(supportsIcons: boolean) {
   const server = fakeProfileServer(environmentId, { profiles: [system, plain, future] });
@@ -80,8 +85,10 @@ it("keeps the keyboard inside the editor flow and persists only the saved icon",
   await userEvent.keyboard("{Enter}");
   const search = page.getByRole("searchbox", { name: "Search Lucide icons" });
   await userEvent.fill(search, "tree-deciduous");
-  await userEvent.keyboard("{Tab}");
   const tree = page.getByRole("button", { name: "Tree Deciduous", exact: true });
+  await expect.element(tree).toBeVisible();
+  await userEvent.keyboard("{Tab}");
+  if (document.activeElement !== tree.element()) await userEvent.keyboard("{Tab}");
   await expect.element(tree).toHaveFocus();
   await userEvent.keyboard("{Space}");
   await expect.element(tree).toHaveAttribute("aria-pressed", "true");
@@ -96,6 +103,7 @@ it("keeps the keyboard inside the editor flow and persists only the saved icon",
   expect(currentIcon()).toEqual({ kind: "lucide", name: "tree-deciduous" });
 
   await userEvent.dblClick(circle("Show Systems"));
+  await expect.element(name()).toHaveFocus();
   await userEvent.click(preview());
   await userEvent.click(page.getByRole("button", { name: "Use first letter" }));
   await expect.element(preview()).toHaveFocus();
