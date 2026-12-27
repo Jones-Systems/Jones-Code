@@ -26,7 +26,7 @@ import recoveryTemplate from "./startupRecovery.html?raw";
 
 // Buttons are plain links to this host; will-navigate cancels them and runs the action.
 const ACTION_ORIGIN = "https://startup-recovery.invalid";
-const RECOVERY_DESCRIPTION_WORLD_ID = 1007;
+const RECOVERY_WORLD_ID = 1007;
 
 const { logInfo, logWarning } = DesktopObservability.makeComponentLogger(
   "desktop-startup-recovery",
@@ -146,8 +146,8 @@ export function resolveStartupRecoveryOffer(
   return { _tag: "Releases" };
 }
 
-const actionLink = (action: string, label: string, primary = false) =>
-  `<a class="button${primary ? " primary" : ""}" href="${ACTION_ORIGIN}/${action}">${escapeHtml(label)}</a>`;
+const actionLink = (action: string, label: string, primary = false, focus = false) =>
+  `<a class="button${primary ? " primary" : ""}" href="${ACTION_ORIGIN}/${action}"${focus ? " autofocus" : ""}>${escapeHtml(label)}</a>`;
 
 function updateKey(offer: RecoveryUpdateOffer) {
   return JSON.stringify([offer.version, offer.target]);
@@ -283,6 +283,7 @@ export const listen: Effect.Effect<
   // The latest failure; a later report refreshes an open window with the current reason.
   const failureRef = yield* Ref.make(Option.none<BackendStartupFailure>());
   let documentNumber = 0;
+  let renderRevision = 0;
   let updateInFlight = false;
   let notice = "";
   let rendered:
@@ -296,16 +297,6 @@ export const listen: Effect.Effect<
         pendingPatch?: { readonly text: string };
       }
     | undefined;
-  let displayed: typeof rendered;
-  type PressSource = "pointer" | "key";
-  const presses = new Map<
-    PressSource,
-    {
-      readonly offer: RecoveryUpdateOffer | undefined;
-      released: boolean;
-      changed: boolean;
-    }
-  >();
   const checkedRef = yield* Ref.make(false);
   let backendHasStarted = false;
   const { latest, changes: updateChanges } = yield* updates.subscribe;
@@ -317,23 +308,13 @@ export const listen: Effect.Effect<
     if (Option.isNone(currentWindow) || Option.isNone(failure) || currentWindow.value.isDestroyed())
       return;
     const window = currentWindow.value;
+    const revision = ++renderRevision;
     const currentOffer = resolveStartupRecoveryOffer(
       yield* Ref.get(updateStateRef),
       failure.value.kind,
     );
-    for (const press of presses.values()) {
-      if (
-        !press.released &&
-        !press.changed &&
-        press.offer &&
-        !matchesShownUpdate(press.offer, currentOffer)
-      ) {
-        press.changed = true;
-        notice = m(UPDATE_CHANGED);
-      }
-    }
     const description = describeOffer(currentOffer);
-    const text = notice ? `${description.text} ${notice}` : description.text;
+    let text = notice ? `${description.text} ${notice}` : description.text;
     const key = [
       failure.value.kind,
       failure.value.reason,
@@ -354,7 +335,7 @@ export const listen: Effect.Effect<
         .then(async () => {
           if (!isCurrent()) return;
           const applied = await window.webContents.executeJavaScriptInIsolatedWorld(
-            RECOVERY_DESCRIPTION_WORLD_ID,
+            RECOVERY_WORLD_ID,
             [
               {
                 code: `(() => {
@@ -379,6 +360,39 @@ export const listen: Effect.Effect<
         });
       return;
     }
+    let focus = false;
+    const actionPending = updateInFlight;
+    if (previous?.window === window && previous.update !== undefined) {
+      const { url, offer } = previous.update;
+      // Read focus and active state before replacing the document.
+      const interaction = yield* Effect.promise(() =>
+        previous.loaded
+          .then(() =>
+            window.webContents.executeJavaScriptInIsolatedWorld(RECOVERY_WORLD_ID, [
+              {
+                code: `(() => {
+                const link = document.querySelector("a.primary");
+                if (link?.href !== ${JSON.stringify(url)}) return null;
+                return { focused: link === document.activeElement, pressed: link.matches(":active") };
+              })()`,
+              },
+            ]),
+          )
+          .catch(() => undefined),
+      );
+      if (revision !== renderRevision || window.isDestroyed()) return;
+      focus = interaction?.focused === true;
+      if (
+        interaction?.pressed === true &&
+        !actionPending &&
+        !updateInFlight &&
+        !matchesShownUpdate(offer, currentOffer)
+      ) {
+        notice = m(UPDATE_CHANGED);
+        key[key.length - 1] = notice;
+        text = `${description.text} ${notice}`;
+      }
+    }
     const descriptionId = `recovery-update-${++documentNumber}`;
     const updatePath = `update/${documentNumber}`;
     const update =
@@ -393,7 +407,12 @@ export const listen: Effect.Effect<
       action:
         description.label === undefined
           ? ""
-          : actionLink(update === undefined ? "releases" : updatePath, description.label, true),
+          : actionLink(
+              update === undefined ? "releases" : updatePath,
+              description.label,
+              true,
+              focus,
+            ),
       logDir: environment.logDir,
     });
     const loaded = window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
@@ -406,14 +425,9 @@ export const listen: Effect.Effect<
       ...(update === undefined ? {} : { update }),
     };
     rendered = page;
-    void loaded.then(
-      () => {
-        if (rendered === page) displayed = page;
-      },
-      () => {
-        if (rendered === page) rendered = undefined;
-      },
-    );
+    void loaded.catch(() => {
+      if (rendered === page) rendered = undefined;
+    });
   });
 
   const runUpdate = Effect.fn("desktop.startupRecovery.runUpdate")(function* (
@@ -548,44 +562,12 @@ export const listen: Effect.Effect<
         { auxiliary: true },
       );
       window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-      const beginPress = (source: PressSource) => {
-        if (rendered?.window !== window) return;
-        for (const [previous, press] of presses) if (press.released) presses.delete(previous);
-        const offer = displayed?.window === window ? displayed.update?.offer : undefined;
-        presses.set(source, { offer, released: false, changed: false });
-      };
-      const endPress = (source: PressSource) => {
-        const press = presses.get(source);
-        if (rendered?.window === window && press) press.released = true;
-      };
-      // Capture input in the main process. The recovery document keeps scripts disabled.
-      window.webContents.on("before-mouse-event", (_event, mouse) => {
-        if (mouse.button !== "left") return;
-        if (mouse.type === "mouseDown") beginPress("pointer");
-        if (mouse.type === "mouseUp") endPress("pointer");
-      });
-      window.webContents.on("before-input-event", (event, input) => {
-        if (input.key !== "Enter" || input.isComposing) return;
-        if (input.type === "keyUp") endPress("key");
-        if (input.type !== "keyDown") return;
-        if (input.isAutoRepeat) event.preventDefault();
-        else beginPress("key");
-      });
       window.webContents.on("will-navigate", (event, url) => {
         event.preventDefault();
         if (url.startsWith(`${ACTION_ORIGIN}/update/`)) {
           const page = rendered;
           if (updateInFlight || page?.window !== window) return;
-          const candidate = page.update?.url === url ? page.update.offer : undefined;
-          let shown = candidate;
-          for (const [source, press] of presses) {
-            if (
-              press.changed ||
-              (candidate && (!press.offer || !matchesShownUpdate(press.offer, candidate)))
-            )
-              shown = undefined;
-            if (press.released) presses.delete(source);
-          }
+          const shown = page.update?.url === url ? page.update.offer : undefined;
           updateInFlight = true;
           runFork(
             runUpdate(shown).pipe(
@@ -606,8 +588,6 @@ export const listen: Effect.Effect<
       });
       window.once("closed", () => {
         if (rendered?.window === window) rendered = undefined;
-        if (displayed?.window === window) displayed = undefined;
-        presses.clear();
         runFork(
           Ref.update(windowRef, (current) =>
             Option.exists(current, (opened) => opened === window) ? Option.none() : current,

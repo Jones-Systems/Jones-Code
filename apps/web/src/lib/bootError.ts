@@ -266,29 +266,49 @@ function copyText(target: HTMLElement, onCopied: () => void, onBlocked: (hint: s
 
 function mountUpdateButton(
   bridge: DesktopBridge,
-  button: HTMLButtonElement,
+  initialButton: HTMLButtonElement,
   note: HTMLParagraphElement,
   announce: (text: string) => void,
 ) {
   let state: DesktopUpdateState | undefined;
-  let action: UpdateAction = null;
   let pending = false;
   let feedback = "";
   let announced = "";
   let pushes = 0;
-  type Press = { readonly request: UpdateRequest | undefined; changed: boolean };
-  const presses = new Map<"pointer" | "key", Press>();
+  type Control = {
+    readonly button: HTMLButtonElement;
+    readonly request: UpdateRequest | undefined;
+    touchId: number | undefined;
+  };
+  let control: Control = { button: initialButton, request: undefined, touchId: undefined };
   const render = () => {
-    action = updateActionFor(state);
-    for (const press of presses.values()) {
-      const different = press.request
-        ? !sameUpdateRequest(press.request, action)
-        : action?.kind === "download" || action?.kind === "install";
-      if (!press.changed && different) {
-        press.changed = true;
+    const action = updateActionFor(state);
+    const request = action?.kind === "download" || action?.kind === "install" ? action : undefined;
+    const replace = control.request
+      ? !sameUpdateRequest(control.request, action)
+      : request !== undefined;
+    if (replace) {
+      const { button: previous, touchId } = control;
+      if (
+        control.request &&
+        !pending &&
+        (previous.matches(":active") ||
+          (touchId !== undefined && previous.hasPointerCapture(touchId)))
+      ) {
         feedback = UPDATE_CHANGED;
       }
+      const focused = previous === document.activeElement;
+      const button = element("button", {
+        id: previous.id,
+        type: "button",
+        hidden: action === null || action.kind === "unavailable",
+      });
+      control = { button, request, touchId: undefined };
+      if (request) bind(control, request);
+      previous.replaceWith(button);
+      if (focused && !button.hidden) button.focus({ preventScroll: true });
     }
+    const { button } = control;
     button.hidden = action === null || action.kind === "unavailable";
     // aria-disabled keeps keyboard focus on the button while the download runs.
     button.setAttribute(
@@ -324,59 +344,31 @@ function mountUpdateButton(
       announced = announcement;
       announce(announcement);
     }
-    if (detail === note.textContent) return;
-    note.textContent = detail;
-    note.hidden = !detail;
+    if (detail !== note.textContent) {
+      note.textContent = detail;
+      note.hidden = !detail;
+    }
     if (detail) button.setAttribute("aria-describedby", note.id);
     else button.removeAttribute("aria-describedby");
   };
-  const beginPress = (source: "pointer" | "key") => {
-    const request =
-      !pending && (action?.kind === "download" || action?.kind === "install") ? action : undefined;
-    presses.set(source, { request, changed: false });
-  };
-  const endPress = (source: "pointer" | "key") => {
-    const press = presses.get(source);
-    if (press === undefined) return;
-    // The browser activates the button after pointerup or Space keyup.
-    setTimeout(() => {
-      if (presses.get(source) === press) presses.delete(source);
-    }, 0);
-  };
-  button.addEventListener("pointerdown", (event) => {
-    if (event.isPrimary && event.button === 0) beginPress("pointer");
-  });
-  button.addEventListener("pointerup", (event) => {
-    if (event.isPrimary && event.button === 0) endPress("pointer");
-  });
-  button.addEventListener("pointercancel", (event) => {
-    if (event.isPrimary) presses.delete("pointer");
-  });
-  const isActivationKey = (key: string) => key === "Enter" || key === " ";
-  button.addEventListener("keydown", (event) => {
-    if (!isActivationKey(event.key) || event.isComposing) return;
-    if (event.repeat) event.preventDefault();
-    else beginPress("key");
-  });
-  button.addEventListener("keyup", (event) => {
-    if (isActivationKey(event.key)) endPress("key");
-  });
-  button.addEventListener("click", async (event) => {
-    const source = event.detail === 0 ? "key" : "pointer";
-    const press = presses.get(source);
-    presses.delete(source);
-    if (press?.changed || (press?.request && !sameUpdateRequest(press.request, action))) {
-      feedback = UPDATE_CHANGED;
-      render();
-      return;
-    }
-    const request = press ? press.request : action;
-    if (
-      pending ||
-      event.detail > 1 ||
-      (request?.kind !== "download" && request?.kind !== "install")
-    )
-      return;
+  function bind(shown: Control, request: UpdateRequest) {
+    let submitted = false;
+    shown.button.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "touch" && event.isPrimary) shown.touchId = event.pointerId;
+    });
+    shown.button.addEventListener("keydown", (event) => {
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    });
+    shown.button.addEventListener("click", (event) => {
+      // Chromium can hit-test a tap again after touchend against a different button.
+      if (event.pointerType === "touch" && event.pointerId !== shown.touchId) return;
+      shown.touchId = undefined;
+      if (shown !== control || pending || (submitted && event.detail > 1)) return;
+      submitted = true;
+      void runUpdate(request);
+    });
+  }
+  async function runUpdate(request: UpdateRequest) {
     const before = pushes;
     const refused =
       request.kind === "download"
@@ -404,7 +396,7 @@ function mountUpdateButton(
       pending = false;
       render();
     }
-  });
+  }
   // A pushed state is newer than the initial read, so the read must not overwrite it.
   try {
     bridge.onUpdateState((next) => {
@@ -462,7 +454,6 @@ export function showBootError(error: unknown) {
   reload.addEventListener("click", () => window.location.reload());
   const update = element("button", { id: "boot-error-update", type: "button", hidden: true });
   const updateNote = element("p", { id: "boot-error-update-note", hidden: true });
-  if (bridge) mountUpdateButton(bridge, update, updateNote, announce);
 
   const command = element("code", { textContent: FALLBACK_TRIAGE_COMMAND });
   const copyCommand = element("button", {
@@ -559,4 +550,5 @@ export function showBootError(error: unknown) {
       status,
     ]),
   );
+  if (bridge) mountUpdateButton(bridge, update, updateNote, announce);
 }

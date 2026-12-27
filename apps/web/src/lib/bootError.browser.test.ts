@@ -2,6 +2,7 @@ import { expect, it, vi } from "vite-plus/test";
 import type { DesktopUpdateActionResult, DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { JonesUpdateDownloadInput } from "@t3tools/contracts/jones/jonesUpdates";
 import * as Schema from "effect/Schema";
+import { cdp } from "vite-plus/test/browser";
 
 import { stubGlobal } from "../../test/render";
 import { showBootError } from "./bootError";
@@ -221,48 +222,48 @@ it.each(["Jones offer", "Jones retry", "Jones drift", "legacy retry"] as const)(
     });
 
     showBootError(new Error("boom"));
-    const button = bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
+    const button = () => bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
     const note = bootShell.querySelector<HTMLParagraphElement>("#boot-error-update-note")!;
     await vi.waitFor(() =>
-      expect(button.textContent).toBe(retry ? "Retry download" : "Download update"),
+      expect(button().textContent).toBe(retry ? "Retry download" : "Download update"),
     );
     if (retry) {
       expect(note.textContent).toContain(
         legacy ? "The update download failed." : "Download failed (no data for 2 minutes).",
       );
-      expect(button.getAttribute("aria-describedby")).toBe(note.id);
+      expect(button().getAttribute("aria-describedby")).toBe(note.id);
     }
-    button.focus();
+    button().focus();
     const changed = "The update changed. Review the current build and try again.";
     if (drift) {
       currentSelection = replacement;
-      button.click();
+      button().click();
       await vi.waitFor(() => expect(note.textContent).toContain(changed));
       expect((await downloadUpdate.mock.results[0]!.value)?.accepted).toBe(false);
     }
-    button.click();
-    button.click();
+    button().click();
+    button().click();
     const encode = Schema.encodeSync(JonesUpdateDownloadInput);
-    await vi.waitFor(() => expect(button.textContent).toBe("Downloading update"));
-    expect(document.activeElement).toBe(button);
+    await vi.waitFor(() => expect(button().textContent).toBe("Downloading update"));
+    expect(document.activeElement).toBe(button());
     expect(note.hidden).toBe(true);
     finishDownload.resolve();
-    await vi.waitFor(() => expect(button.textContent).toBe("Restart to update"));
+    await vi.waitFor(() => expect(button().textContent).toBe("Restart to update"));
     if (drift) {
       currentHandle = replacementHandle;
-      button.click();
+      button().click();
       await vi.waitFor(() => expect(note.textContent).toContain(changed));
       expect((await installUpdate.mock.results[0]!.value)?.accepted).toBe(false);
     }
-    button.click();
-    button.click();
+    button().click();
+    button().click();
     expect(installUpdate.mock.calls).toEqual(
       legacy ? [[]] : drift ? [[stagedHandle], [replacementHandle]] : [[stagedHandle]],
     );
     finishRestart.resolve();
     expect((await installUpdate.mock.results.at(-1)!.value)?.accepted).toBe(true);
     await vi.waitFor(() =>
-      expect(button.textContent).toBe(legacy ? "Restart to update" : "Restarting to update"),
+      expect(button().textContent).toBe(legacy ? "Restart to update" : "Restarting to update"),
     );
     await vi.waitFor(() =>
       expect(bootShell.querySelector("[aria-live]")?.textContent).toBe(
@@ -303,22 +304,77 @@ const stageMissing: DesktopUpdateState = {
 };
 const available: DesktopUpdateState = { ...legacyDownloading, status: "available" };
 
+const changed = "The update changed. Review the current build and try again.";
+const inputs = ["touch", "mouse", "Enter", "Space"] as const;
+
+function pressAt(button: HTMLButtonElement, input: (typeof inputs)[number]) {
+  const rect = button.getBoundingClientRect();
+  const frame = window.frameElement?.getBoundingClientRect();
+  const scale = (frame?.width ?? window.innerWidth) / window.innerWidth;
+  const x = (frame?.left ?? 0) + (rect.left + 10) * scale;
+  const y = (frame?.top ?? 0) + (rect.top + rect.height / 2) * scale;
+  return async (down: boolean, autoRepeat = false) => {
+    if (input === "touch") {
+      await cdp().send("Input.dispatchTouchEvent", {
+        type: down ? "touchStart" : "touchEnd",
+        touchPoints: down ? [{ x, y }] : [],
+      });
+    } else if (input === "mouse") {
+      if (down) await cdp().send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      await cdp().send("Input.dispatchMouseEvent", {
+        type: down ? "mousePressed" : "mouseReleased",
+        x,
+        y,
+        button: "left",
+        buttons: down ? 1 : 0,
+        clickCount: 1,
+      });
+    } else {
+      await cdp().send("Input.dispatchKeyEvent", {
+        type: down ? "keyDown" : "keyUp",
+        code: input,
+        key: input === "Space" ? " " : input,
+        windowsVirtualKeyCode: input === "Space" ? 32 : 13,
+        ...(down ? { text: input === "Space" ? " " : "\r", autoRepeat } : {}),
+      });
+    }
+  };
+}
+
 it.each(
   (
     [
-      { change: "build", initial: pressStage, next: stageReplacement, keyboard: false },
-      { change: "action", initial: available, next: pressStage, keyboard: true },
-      { change: "stage availability", initial: pressStage, next: stageMissing, keyboard: false },
+      { change: "build", initial: pressStage, next: stageReplacement },
+      { change: "action", initial: available, next: pressStage },
+      { change: "stage availability", initial: pressStage, next: stageMissing },
     ] as const
   ).flatMap((change) =>
-    (["before", "during", "after"] as const).map((when) => ({ ...change, when })),
+    inputs.flatMap((input) =>
+      (["before", "during", "after"] as const).map((when) => ({ ...change, input, when })),
+    ),
   ),
-)("uses the build and action at press time when $change changes $when the press", async (test) => {
-  using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+)(
+  "binds trusted $input to the displayed build when $change changes $when the press",
+  async (test) => {
+    using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // Exercise the delayed Chromium tap repeatedly at the exact location of the replacement.
+    const trials =
+      test.input === "touch" && test.change === "build" && test.when === "during" ? 24 : 1;
+    for (let trial = 0; trial < trials; trial++) await runPressTrial(test);
+  },
+);
+
+async function runPressTrial(test: {
+  readonly initial: DesktopUpdateState;
+  readonly next: DesktopUpdateState;
+  readonly input: (typeof inputs)[number];
+  readonly when: "before" | "during" | "after";
+}) {
   using bootShell = mountBootShell();
   let publish: (state: DesktopUpdateState) => void = () => undefined;
   const reply = Promise.withResolvers<DesktopUpdateActionResult>();
-  const request = vi.fn((..._args: unknown[]) => reply.promise);
+  let result = reply.promise;
+  const request = vi.fn((..._args: unknown[]) => result);
   const downloadUpdate = vi.fn(() => request("download"));
   const installUpdate = vi.fn((handle: string) => request("install", handle));
   using _bridge = stubGlobal("desktopBridge", {
@@ -334,50 +390,93 @@ it.each(
   });
 
   showBootError(new Error("boom"));
-  const button = bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
+  const button = () => bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
   const note = bootShell.querySelector("#boot-error-update-note")!;
   publish(test.initial);
   if (test.when === "before") publish(test.next);
-  if (!button.hidden) {
-    const pressEvent = (down: boolean) =>
-      test.keyboard
-        ? new KeyboardEvent(down ? "keydown" : "keyup", { key: " " })
-        : new PointerEvent(down ? "pointerdown" : "pointerup", {
-            button: 0,
-            pointerId: 1,
-            isPrimary: true,
-          });
-    button.dispatchEvent(pressEvent(true));
-    if (test.when === "during") publish(test.next);
-    button.dispatchEvent(pressEvent(false));
-    // Deliberately deliver a click even if the push hid the button.
-    button.dispatchEvent(new MouseEvent("click", { detail: test.keyboard ? 0 : 1 }));
-  }
-  if (test.when === "after") publish(test.next);
-
+  const keyboard = test.input === "Enter" || test.input === "Space";
   const pressed = test.when === "before" ? test.next : test.initial;
   const expected =
-    test.when === "during" || pressed === stageMissing
+    (test.when === "during" && test.input !== "Enter") || pressed === stageMissing
       ? []
       : pressed === available
         ? [["download"]]
         : [["install", pressed.jones!.stagedHandle]];
+  if (!button().hidden) {
+    const original = button();
+    let observed: Event | undefined;
+    original.addEventListener(
+      keyboard ? "keydown" : "pointerdown",
+      (event) => {
+        observed = event;
+      },
+      { once: true },
+    );
+    if (keyboard) original.focus();
+    const input = pressAt(original, test.input);
+    const expectRetargetedTap =
+      test.when === "during" && test.input === "touch" && test.next !== stageMissing;
+    let retargetedTap: PointerEvent | undefined;
+    await input(true);
+    await vi.waitFor(() => expect(observed).toMatchObject({ isTrusted: true }));
+    if (test.when === "during") {
+      if (test.input === "Enter") {
+        // Enter activates on keydown. Deliver its accepted reply before the push while the key is held.
+        await vi.waitFor(() => expect(request.mock.calls).toEqual(expected));
+        reply.resolve({ accepted: true, completed: false, state: pressed });
+        await reply.promise;
+      }
+      publish(test.next);
+      expect(original.isConnected).toBe(false);
+      if (keyboard && !button().hidden) {
+        expect(document.activeElement).toBe(button());
+        await input(true, true);
+      }
+      if (expectRetargetedTap) {
+        button().addEventListener(
+          "click",
+          (event) => {
+            retargetedTap = event;
+          },
+          { capture: true, once: true },
+        );
+      }
+    }
+    await input(false);
+    if (expectRetargetedTap) {
+      await vi.waitFor(() =>
+        expect(retargetedTap).toMatchObject({ isTrusted: true, pointerType: "touch" }),
+      );
+    }
+  }
+  if (expected.length > 0) await vi.waitFor(() => expect(request.mock.calls).toEqual(expected));
   expect(request.mock.calls).toEqual(expected);
+  if (test.when === "after") publish(test.next);
   reply.resolve({ accepted: true, completed: false, state: pressed });
   await reply.promise;
   await Promise.resolve();
   expect(note.textContent).toContain(`Version ${test.next.downloadedVersion}`);
-  if (test.change === "stage availability") {
-    expect(button.hidden).toBe(true);
+  if (test.next === stageMissing) {
+    expect(button().hidden).toBe(true);
     expect(note.textContent).toContain("The staged app is missing.");
     expect(note.textContent).not.toContain("ready to install");
   } else {
-    expect(button.textContent).toBe("Restart to update");
+    expect(button().textContent).toBe("Restart to update");
   }
-  const changed = "The update changed. Review the current build and try again.";
-  if (test.when === "during") expect(note.textContent).toContain(changed);
+  if (test.when === "during" && test.input !== "Enter") expect(note.textContent).toContain(changed);
   else expect(note.textContent).not.toContain(changed);
-});
+
+  if (test.when === "during" && !button().hidden) {
+    result = Promise.resolve({ accepted: true, completed: false, state: test.next });
+    const freshPress = pressAt(button(), test.input);
+    await freshPress(true);
+    await freshPress(false);
+    await vi.waitFor(() =>
+      expect(request.mock.calls).toEqual([...expected, ["install", test.next.jones!.stagedHandle]]),
+    );
+    expect(note.textContent).not.toContain(changed);
+  }
+}
 
 it("explains when an older bridge cannot identify a Jones stage or accept its restart", async () => {
   using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -407,25 +506,25 @@ it("explains when an older bridge cannot identify a Jones stage or accept its re
     installUpdate,
   });
   showBootError(new Error("boom"));
-  const button = bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
+  const button = () => bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
   const note = bootShell.querySelector<HTMLParagraphElement>("#boot-error-update-note")!;
   await vi.waitFor(() =>
     expect(note.textContent).toContain(
       "The downloaded build cannot be identified. Copy the error details for help.",
     ),
   );
-  expect(button.hidden).toBe(true);
+  expect(button().hidden).toBe(true);
   expect(installUpdate).not.toHaveBeenCalled();
 
   const handle = "e".repeat(64);
   publish({ ...olderStage, jones: { ...olderStage.jones!, stagedHandle: handle } });
-  expect(button.textContent).toBe("Restart to update");
-  button.click();
+  expect(button().textContent).toBe("Restart to update");
+  button().click();
   await vi.waitFor(() =>
     expect(note.textContent).toContain(
       "Restart did not start. Try again or copy the error details.",
     ),
   );
   expect(installUpdate.mock.calls).toEqual([[handle]]);
-  expect(button.getAttribute("aria-disabled")).toBe("false");
+  expect(button().getAttribute("aria-disabled")).toBe("false");
 });
