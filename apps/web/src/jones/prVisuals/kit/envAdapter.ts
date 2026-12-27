@@ -152,6 +152,8 @@ function buildThread(
     }
   }
 
+  const completedAt = seed.state === "done" ? runs.at(-1)?.completedAt : undefined;
+  if (seed.state === "done" && !completedAt) ignored.add("thread.state=done");
   const projectId = seed.project === undefined ? undefined : projectIds.get(seed.project);
   if (seed.project !== undefined && projectId === undefined) {
     ignored.add(`thread.project=${seed.project}`);
@@ -164,7 +166,7 @@ function buildThread(
     ...(projectId === undefined ? {} : { projectId }),
     ...(seed.state === "settled" ? { settled: true as const } : {}),
     ...(seed.state === "woke" ? { woke: true as const } : {}),
-    ...(seed.state === "done" ? { lastVisitedAt: null } : {}),
+    ...(completedAt ? { lastVisitedAt: DateTime.subtract(completedAt, { seconds: 1 }) } : {}),
     ...(question
       ? {
           pendingRuntimeRequest: {

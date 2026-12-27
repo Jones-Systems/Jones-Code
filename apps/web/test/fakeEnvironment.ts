@@ -269,7 +269,7 @@ export interface FakeThread {
   /** Makes this a thread whose snooze has ended, which the sidebar marks Woke until it is visited. */
   readonly woke?: true;
   /** Jones: null leaves the thread unread, so opening it records a visit. */
-  readonly lastVisitedAt?: null;
+  readonly lastVisitedAt?: OrchestrationV2ThreadShell["lastVisitedAt"];
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
   /** Jones: archived on the server, which the shell and its detail show the same way. */
