@@ -1,8 +1,10 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Shared with the Promise-based Playwright pool.
 import { chromeReserved, deadLocalOwner } from "../browserEngine/ChromeProcess.ts";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import type { ServerBrowserProfile } from "@t3tools/contracts/jones/browserProfiles";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
@@ -83,6 +85,36 @@ export async function verifyClearDirectory(profilesDir: string, id: string) {
   return true;
 }
 
+// A plain POSIX rename can replace an empty, unowned directory even after a
+// successful absence check. Require exclusive publication in the same syscall.
+// Use the on-disk native dependency in the packaged server, as in os-jank.
+const requireNative = NodeModule.createRequire(import.meta.url);
+export async function publishChromeDirectory(staging: string, folder: string) {
+  const platform = HostProcess.Platform.defaultValue();
+  if (platform === "win32") return NodeFSP.rename(staging, folder);
+  const koffi = requireNative("koffi") as typeof import("koffi");
+  const libc = koffi.load(null);
+  const RENAME_EXCL = 4;
+  const AT_FDCWD = -100;
+  const RENAME_NOREPLACE = 1;
+  const result =
+    platform === "darwin"
+      ? libc.func("int renamex_np(const char *, const char *, unsigned int)")(
+          staging,
+          folder,
+          RENAME_EXCL,
+        )
+      : libc.func("int renameat2(int, const char *, int, const char *, unsigned int)")(
+          AT_FDCWD,
+          staging,
+          AT_FDCWD,
+          folder,
+          RENAME_NOREPLACE,
+        );
+  if (result !== 0)
+    throw new Error("Chrome profile publication failed (errno " + koffi.errno() + ").");
+}
+
 // Only mark a directory we just created. Opening an old folder cannot confer deletion rights.
 async function prepareChromeFolder(root: string, id: string, createdAt: string) {
   const leaf = profileLeaf(id);
@@ -98,13 +130,11 @@ async function prepareChromeFolder(root: string, id: string, createdAt: string) 
       flag: "wx",
       mode: 0o600,
     });
-    if (!(await stat(folder))) {
-      try {
-        await NodeFSP.rename(staging, folder);
-        published = true;
-      } catch (cause) {
-        if (!(await stat(folder))) throw cause;
-      }
+    try {
+      await publishChromeDirectory(staging, folder);
+      published = true;
+    } catch (cause) {
+      if (!(await stat(folder))) throw cause;
     }
   } finally {
     if (!published) {

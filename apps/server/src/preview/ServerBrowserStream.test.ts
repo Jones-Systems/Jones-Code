@@ -222,7 +222,6 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
     const released: number[] = [];
     let visible = true;
-    const painted = Promise.withResolvers<number>();
     let generation = 0;
     const frame = (id: number, captured = generation): ServerBrowser.ServerBrowserViewerOutput => ({
       isCurrent: () => captured === generation,
@@ -252,11 +251,8 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
       profileReporter: Effect.succeed(() => Effect.void),
       openDownload: () => Effect.succeedNone,
       answerFileChooser: () => Effect.succeed(false),
-      attachViewer: ({ numberedFrames }) =>
+      attachViewer: () =>
         Effect.succeed({
-          painted: (id) => {
-            if (numberedFrames) painted.resolve(id);
-          },
           output,
           mayView: () => visible,
           setPaused: () => Effect.void,
@@ -283,7 +279,7 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
       Effect.sync(
         () =>
           new WebSocket(
-            `${origin}/api/preview-stream/ws?threadId=thread&tabId=tab&viewportIds=1&wsTicket=${ticket}`,
+            `${origin}/api/preview-stream/ws?threadId=thread&tabId=tab&wsTicket=${ticket}`,
           ),
       ),
       (socket) => Effect.sync(() => socket.close()),
@@ -368,20 +364,6 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     yield* releasedCount(14);
     expect(received).not.toContain(14);
     expect(released).toContain(14);
-
-    // Frames 6–10 and 12 still occupy all six transport slots.
-    socket.send(JSON.stringify({ type: "ack" }));
-    const image = { width: 503, height: 659, viewportId: 37 };
-    yield* Queue.offer(output, {
-      _tag: "frame",
-      data: new Uint8Array([15]),
-      image,
-      ack: Effect.void,
-    });
-    yield* receivedCount(15);
-    expect(received.slice(-2)).toEqual(["image", 15]);
-    socket.send(JSON.stringify({ type: "painted", viewportId: image.viewportId }));
-    expect(yield* Effect.promise(() => painted.promise)).toBe(image.viewportId);
 
     const closed = new Promise<void>((resolve) =>
       socket.addEventListener("close", () => resolve(), { once: true }),

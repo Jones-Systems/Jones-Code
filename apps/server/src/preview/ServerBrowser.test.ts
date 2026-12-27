@@ -42,6 +42,8 @@ import {
   resolveAttachmentPathById,
   toSafeThreadAttachmentSegment,
 } from "../attachmentStore.ts";
+import { ServerBrowserContexts } from "./ServerBrowserContexts.ts";
+import { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
 import * as ProfileCatalog from "../jones/browserProfiles/ProfileCatalog.ts";
 import { prepareManagedDirectory } from "../jones/browserProfiles/profileDirectories.ts";
 import * as ServerConfig from "../config.ts";
@@ -564,15 +566,6 @@ const viewerInput = (tabId: string, canOperate: boolean) => ({
   maxHeight: 800,
   quality: 70,
 });
-
-const currentViewerFrame = (viewer: ServerBrowser.ServerBrowserViewer) =>
-  Stream.fromQueue(viewer.output).pipe(
-    Stream.filter((item) => item._tag === "frame"),
-    Stream.filter((frame) => frame.isCurrent?.() === true),
-    Stream.runHead,
-    Effect.map(Option.getOrThrow),
-  );
-
 /** Fills a viewer's output with frames; resolves once every one of them is acknowledged. */
 const stallViewer = (viewer: ServerBrowser.ServerBrowserViewer) => {
   const output = viewer.output as unknown as Queue.Queue<ServerBrowser.ServerBrowserViewerOutput>;
@@ -1416,258 +1409,19 @@ it.effect("refuses a press aimed at a picture of another page size until a new o
       yield* mouse("down");
       expect(sentMouse()).toEqual(["mousePressed"]);
 
-      // The same shape, and Chromium draws nothing. Capture proactively before the press.
+      // The same shape, and Chromium draws nothing: only the refused press asks for a picture.
       yield* resize(540, 720);
-      const pending = yield* Stream.fromQueue(viewer.output).pipe(
-        Stream.filter((item) => item._tag === "viewport" && item.width === 540),
-        Stream.runHead,
-      );
-      expect(Option.getOrThrow(pending)).toMatchObject({ inputPending: true });
-      const matching = yield* Stream.fromQueue(viewer.output).pipe(
-        Stream.filter((item) => item._tag === "frame"),
-        Stream.runHead,
-      );
       yield* mouse("up");
       yield* mouse("down");
       yield* mouse("move");
       yield* mouse("up");
       expect(sentMouse()).toEqual(["mousePressed", "mouseReleased", "mouseMoved"]);
 
-      Option.getOrThrow(matching).onReceived?.();
-      expect(yield* Queue.takeAll(viewer.output)).toContainEqual(
-        expect.objectContaining({ _tag: "viewport", width: 540, inputPending: false }),
-      );
+      yield* receiveFrame;
       yield* mouse("down");
       expect(sentMouse().at(-1)).toBe("mousePressed");
     }),
   ).pipe(Effect.provide(layer)),
-);
-
-it.effect("retries a lost matching resize frame even after a delayed old-size frame", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { browser, tabId } = yield* ready;
-      const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
-      const session = contexts[0]!.sessions.at(-1)!;
-      yield* viewer.input({ type: "takeControl" });
-      const nextFrame = Stream.fromQueue(viewer.output).pipe(
-        Stream.filter((item) => item._tag === "frame"),
-        Stream.runHead,
-        Effect.map(Option.getOrThrow),
-      );
-      (yield* nextFrame).onReceived?.();
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
-      const hold = Promise.withResolvers<void>();
-      const started = Promise.withResolvers<void>();
-      const capture = vi.fn(async () => {
-        started.resolve();
-        await hold.promise;
-      });
-      heldStill = capture;
-      yield* viewer.input({
-        type: "viewport",
-        setting: { _tag: "freeform", width: 503, height: 659 },
-      });
-      yield* Effect.promise(() => started.promise);
-      session.emit("Page.screencastFrame", {
-        data: makeJpeg(477, 659),
-        sessionId: 31,
-        metadata: { deviceWidth: 477, deviceHeight: 659 },
-      });
-      hold.resolve();
-      // Let the first still go unacknowledged. Recovery cannot require an extra click.
-      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(450));
-      expect(capture).toHaveBeenCalledTimes(2);
-      const frames = (yield* Queue.takeAll(viewer.output)).filter((item) => item._tag === "frame");
-      expect(frames).toHaveLength(2);
-      for (const frame of frames) {
-        expect(frame.data.toString()).toBe("frame");
-        frame.onReceived?.();
-        yield* frame.ack;
-      }
-      expect(yield* Queue.takeAll(viewer.output)).toContainEqual(
-        expect.objectContaining({ _tag: "viewport", width: 503, height: 659, inputPending: false }),
-      );
-      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_000));
-      expect(capture).toHaveBeenCalledTimes(2);
-      yield* viewer.input({
-        type: "viewport",
-        setting: { _tag: "freeform", width: 504, height: 659 },
-      });
-      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(30_000));
-      // A disconnected viewer cannot keep a capture loop alive.
-      expect(capture).toHaveBeenCalledTimes(7);
-      const obsolete = (yield* Queue.takeAll(viewer.output)).find((item) => item._tag === "frame")!;
-      // A → B → A before B is acknowledged must retire even queued B frames.
-      yield* viewer.input({
-        type: "viewport",
-        setting: { _tag: "freeform", width: 503, height: 659 },
-      });
-      expect(obsolete.isCurrent?.()).toBe(false);
-      obsolete.onReceived?.();
-      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(5));
-      const latest = (yield* Queue.takeAll(viewer.output)).find((item) => item._tag === "frame")!;
-      latest.onReceived?.();
-      session.emit("Page.screencastFrame", {
-        data: makeJpeg(477, 659),
-        sessionId: 32,
-        metadata: { deviceWidth: 477, deviceHeight: 659 },
-      });
-      expect((yield* Queue.takeAll(viewer.output)).some((item) => item._tag === "frame")).toBe(
-        false,
-      );
-      yield* viewer.setPaused(true);
-      yield* viewer.input({
-        type: "viewport",
-        setting: { _tag: "freeform", width: 510, height: 659 },
-      });
-      capture.mockClear();
-      yield* viewer.setPaused(false);
-      yield* Effect.promise(() => vi.advanceTimersByTimeAsync(500));
-      expect(capture).toHaveBeenCalledTimes(2);
-    }),
-  ).pipe(Effect.provide(layer)),
-);
-
-it.effect(
-  "recovers an idle numbered viewport across stale captures, private sign-in and late receipts",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { browser, tabId } = yield* ready;
-        const viewer = yield* browser.attachViewer({
-          ...viewerInput(tabId, true),
-          numberedFrames: true,
-          paused: true,
-          maxWidth: 2000,
-          maxHeight: 2000,
-        });
-        const session = contexts[0]!.sessions.at(-1)!;
-        const send = session.send.getMockImplementation()!;
-        let raster = makeJpeg(477, 659);
-        const capture = vi.fn(() => ({ data: raster }));
-        session.send.mockImplementation(async (method, input) =>
-          method === "Page.captureScreenshot" ? capture() : send(method, input),
-        );
-        yield* viewer.input({ type: "takeControl" });
-        const resize = (width: number) =>
-          viewer.input({ type: "viewport", setting: { _tag: "freeform", width, height: 659 } });
-        const down = (viewportId: number) =>
-          viewer.input({
-            type: "mouse",
-            action: "down",
-            x: 445,
-            y: 50,
-            button: "left",
-            buttons: 1,
-            viewportId,
-          });
-        const key = (viewportId: number) =>
-          viewer.input({ type: "key", action: "down", key: "a", code: "KeyA", viewportId });
-        const dispatched = () =>
-          session.send.mock.calls.flatMap(([method, params]) =>
-            method.startsWith("Input.dispatch") ? [(params as { type: string }).type] : [],
-          );
-        yield* resize(477);
-        yield* viewer.setPaused(false);
-        const first = Option.getOrThrow(
-          yield* Stream.fromQueue(viewer.output).pipe(
-            Stream.filter((item) => item._tag === "frame"),
-            Stream.runHead,
-          ),
-        );
-        const id = first.image!.viewportId;
-        first.onReceived?.();
-        yield* down(id);
-        expect(dispatched()).toEqual([]);
-        viewer.painted?.(id);
-        yield* down(id);
-        yield* key(id);
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        yield* Effect.addFinalizer(() => Effect.sync(() => vi.useRealTimers()));
-        yield* resize(503);
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(1));
-        expect(dispatched()).toEqual(["mousePressed", "rawKeyDown", "keyUp", "mouseReleased"]);
-        const pending = (yield* Queue.clear(viewer.output)).find(
-          (item) => item._tag === "viewport" && item.width === 503,
-        );
-        expect(pending).toMatchObject({ inputPending: true });
-        yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
-        first.onReceived?.();
-        viewer.painted?.(id);
-        session.emit("Page.screencastFrame", {
-          data: makeJpeg(477, 659),
-          sessionId: 16,
-          metadata: { deviceWidth: 503, deviceHeight: 659 },
-        });
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_000));
-        // An exact aspect match is still the wrong raster, even before capping.
-        raster = makeJpeg(1006, 1318);
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(12_000));
-        const stale = yield* Queue.clear(viewer.output);
-        expect(
-          stale.some(
-            (item) =>
-              item._tag === "frame" || (item._tag === "viewport" && item.inputPending === false),
-          ),
-        ).toBe(false);
-        expect(capture.mock.calls.length).toBeGreaterThan(6);
-        expect(capture.mock.calls.length).toBeLessThan(15);
-        raster = makeJpeg(503, 659);
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(3200));
-        const frame = (yield* Queue.clear(viewer.output)).find((item) => item._tag === "frame")!;
-        expect(frame.image).toMatchObject({ width: 503, height: 659 });
-        const current = frame.image!.viewportId;
-        expect(current).toBeGreaterThan(id + 1);
-        frame.onReceived?.();
-        yield* down(current);
-        yield* key(current);
-        viewer.painted?.(current);
-        yield* down(id);
-        yield* key(id);
-        expect(dispatched()).toHaveLength(4);
-        yield* down(current);
-        expect(dispatched().at(-1)).toBe("mousePressed");
-        const count = capture.mock.calls.length;
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_000));
-        expect(capture).toHaveBeenCalledTimes(count);
-        yield* viewer.input({
-          type: "mouse",
-          action: "up",
-          button: "left",
-          buttons: 0,
-          x: 445,
-          y: 50,
-          viewportId: current,
-        });
-        // A press can still be checking for a native select when privacy
-        // changes. Its input reached the queue, but has not reached Chrome.
-        const checking = Promise.withResolvers<void>();
-        const proceed = Promise.withResolvers<void>();
-        session.send.mockImplementation(async (method, input) => {
-          if (method === "Runtime.evaluate") {
-            checking.resolve();
-            await proceed.promise;
-          }
-          return method === "Page.captureScreenshot" ? capture() : send(method, input);
-        });
-        const press = yield* down(current).pipe(Effect.forkScoped);
-        yield* Effect.promise(() => checking.promise);
-        const queuedKey = viewer.enqueueInput!({
-          type: "key",
-          action: "down",
-          key: "b",
-          viewportId: current,
-        });
-        yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
-        proceed.resolve();
-        yield* Fiber.join(press);
-        yield* Effect.promise(() => queuedKey);
-        expect(dispatched().filter((type) => type === "mousePressed")).toHaveLength(2);
-        expect(dispatched().filter((type) => type === "rawKeyDown")).toHaveLength(1);
-      }),
-    ).pipe(Effect.provide(layer)),
 );
 
 it.effect("caps oversized viewer stills to the viewer's negotiated bounds without clip scale", () =>
@@ -2302,13 +2056,6 @@ it.effect(
         const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
         yield* viewer.input({ type: "takeControl" });
         yield* viewer.input({ type: "resize", width: 1000, height: 700 });
-        // The held press below must be aimed at the resized frame.
-        yield* Stream.fromQueue(viewer.output).pipe(
-          Stream.filter((item) => item._tag === "frame"),
-          Stream.filter((item) => item.isCurrent?.() === true),
-          Stream.runHead,
-          Effect.map((frame) => Option.getOrThrow(frame).onReceived?.()),
-        );
         yield* Queue.clear(viewer.output);
 
         const session = contexts[0]!.sessions.at(-1)!;
@@ -2718,82 +2465,6 @@ it.effect("sends a resized page's size again to a browser that draws its window 
         screenHeight: 715,
       });
       expect(last.order).toBeGreaterThan(page.setViewportSize.mock.invocationCallOrder.at(-1)!);
-    }),
-  ).pipe(Effect.provide(layer)),
-);
-
-it.live("maps actual Chromium JPEGs on reconnect between 477 and 503 by 659", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const chrome = yield* Effect.acquireRelease(
-        Effect.promise(() => chromium.launch({ headless: true })),
-        (instance) => Effect.promise(() => instance.close()),
-      );
-      realContextOverride = yield* Effect.promise(() =>
-        chrome.newContext({ deviceScaleFactor: 2 }),
-      );
-      drawsWindow = true;
-      yield* Effect.addFinalizer(() => Effect.sync(() => (drawsWindow = false)));
-      const { browser, tabId } = yield* ready;
-      const page = realContextOverride.pages()[0]!;
-      yield* Effect.promise(() =>
-        page.setContent(`<script>
-          document.onmousedown = (event) => document.title = innerWidth + "/" + event.clientX;
-        </script>`),
-      );
-      for (let attempt = 0; attempt < 12; attempt++) {
-        const width = attempt % 2 === 0 ? 477 : 503;
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const viewer = yield* browser.attachViewer({
-              ...viewerInput(tabId, true),
-              numberedFrames: true,
-              maxWidth: width,
-              maxHeight: 659,
-            });
-            yield* viewer.input({ type: "takeControl" });
-            yield* viewer.input({
-              type: "viewport",
-              setting: { _tag: "freeform", width, height: 659 },
-            });
-            const latest = yield* currentViewerFrame(viewer);
-            expect(latest.image).toMatchObject({ width, height: 659 });
-            latest.onReceived?.();
-            viewer.painted?.(latest.image!.viewportId);
-            expect(yield* Queue.clear(viewer.output)).toContainEqual(
-              expect.objectContaining({
-                _tag: "viewport",
-                width,
-                height: 659,
-                inputPending: false,
-                viewportId: latest.image!.viewportId,
-              }),
-            );
-            yield* viewer.input({
-              type: "mouse",
-              action: "down",
-              button: "left",
-              buttons: 1,
-              x: width - 8,
-              y: 100,
-              viewportId: latest.image!.viewportId,
-            });
-            expect(yield* Effect.promise(() => page.title())).toBe(width + "/" + (width - 8));
-            // Disconnect mid-resize without a paint receipt or an explicit release.
-            const nextWidth = width === 477 ? 503 : 477;
-            yield* viewer.input({
-              type: "viewport",
-              setting: { _tag: "freeform", width: nextWidth, height: 659 },
-            });
-            expect(latest.isCurrent?.()).toBe(false);
-            latest.onReceived?.();
-            viewer.painted?.(latest.image!.viewportId);
-            expect(yield* Queue.clear(viewer.output)).toContainEqual(
-              expect.objectContaining({ _tag: "viewport", width: nextWidth, inputPending: true }),
-            );
-          }),
-        );
-      }
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -4534,6 +4205,150 @@ it.effect("a session's own tab stays its default while other sessions' tabs are 
   ).pipe(Effect.provide(layer)),
 );
 
+it.live(
+  "streams a managed persistent Chrome context at scale two across resize, reconnect and private sign-in",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "managed-stream-" });
+        const path = yield* Path.Path;
+        const browser = yield* ServerBrowser.ServerBrowser;
+        const manager = yield* Manager.PreviewManager;
+        const { profile } = yield* browser.createProfile({
+          name: "Scale two",
+          storeClass: "managed-chrome",
+        });
+        // CI installs only the shell. Use the full Chromium build when present.
+        const executable = (yield* fs.exists(chromium.executablePath()))
+          ? chromium.executablePath()
+          : (yield* Effect.promise(() =>
+              vi.importActual<{
+                registry: {
+                  registry: { findExecutable(name: string): { executablePath(): string } };
+                };
+              }>("playwright-core/lib/coreBundle"),
+            )).registry.registry
+              .findExecutable("chromium-headless-shell")
+              .executablePath();
+        const version = "156.0.0.0";
+        const pool = new ManagedChrome(
+          {
+            profilesDir: path.join(root, "server-browser", "profiles"),
+            chrome: { platform: "darwin", version },
+            executable: async () => executable,
+            env: { HOME: root, TMPDIR: root, T3CODE_SERVER_BROWSER_SANDBOX: "0" },
+          },
+          (options) => new ServerBrowserContexts(options),
+          async () => ({ executable, version }),
+        );
+        yield* Effect.addFinalizer(() => Effect.promise(() => pool.close()));
+        const context = yield* Effect.promise(() => pool.contextFor(profile));
+        realContextOverride = context;
+        managedContexts.add(context);
+        drawsWindow = true;
+        yield* Effect.addFinalizer(() => Effect.sync(() => (drawsWindow = false)));
+        const { tabId } = yield* manager.open({ threadId, profileId: profile.id }, "owner");
+        const attach = (viewerSessionId: string, width: number) =>
+          browser.attachViewer({
+            ...viewerInput(tabId, true),
+            maxWidth: width * 2,
+            maxHeight: 659 * 2,
+            viewerSessionId,
+          });
+        // Main can still deliver an in-flight picture immediately after resize.
+        // Acknowledge it like a real viewer and click only once we see the new page.
+        const frame = (viewer: ServerBrowser.ServerBrowserViewer, width?: number) =>
+          Effect.gen(function* () {
+            while (true) {
+              const picture = yield* Queue.take(viewer.output);
+              if (picture._tag !== "frame") continue;
+              const visible = picture.isCurrent?.() === true;
+              if (visible) picture.onReceived?.();
+              yield* picture.ack;
+              if (!visible) continue;
+              expect([...picture.data.subarray(0, 2)]).toEqual([255, 216]);
+              if (width === undefined) return picture;
+              const jpeg = Buffer.from(picture.data).toString("base64");
+              const matches = yield* Effect.promise(() =>
+                context.pages()[0]!.evaluate(`(async () => {
+                  const image = new Image();
+                  image.src = "data:image/jpeg;base64,${jpeg}";
+                  await image.decode();
+                  return image.naturalWidth === ${width * 2} && image.naturalHeight === 659 * 2;
+                })()`),
+              );
+              if (matches) return picture;
+            }
+          }).pipe(Effect.timeout("5 seconds"));
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const first = yield* browser.attachViewer(viewerInput(tabId, true));
+            yield* frame(first);
+            const page = context.pages()[0]!;
+            yield* Effect.promise(() =>
+              page.setContent(`<title>Ready</title>
+                <style>body { background: navy } @media(max-width:490px) { body { background: coral } }</style>
+                <script>
+                  document.onclick = e => document.title = innerWidth + "/" + e.clientX;
+                </script>`),
+            );
+            expect(yield* Effect.promise(() => page.evaluate("devicePixelRatio"))).toBe(2);
+            yield* first.input({ type: "takeControl" });
+            yield* first.input({
+              type: "viewport",
+              setting: { _tag: "freeform", width: 477, height: 659 },
+            });
+            // Reconnect before acknowledging a picture of the resized page.
+          }),
+        );
+        const reconnectAndClick = (width: number) =>
+          Effect.gen(function* () {
+            const viewer = yield* attach("owner", width);
+            yield* frame(viewer, width);
+            const page = context.pages()[0]!;
+            yield* viewer.input({ type: "takeControl" });
+            expect(
+              yield* Effect.promise(() =>
+                page.evaluate("[innerWidth, innerHeight, devicePixelRatio]"),
+              ),
+            ).toEqual([width, 659, 2]);
+            for (const action of ["down", "up"] as const)
+              yield* viewer.input({
+                type: "mouse",
+                action,
+                x: width - 8,
+                y: 40,
+                button: "left",
+                buttons: action === "down" ? 1 : 0,
+                clickCount: 1,
+              });
+            expect(yield* Effect.promise(() => page.title())).toBe(width + "/" + (width - 8));
+            return viewer;
+          });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const viewer = yield* reconnectAndClick(477);
+            yield* viewer.input({
+              type: "viewport",
+              setting: { _tag: "freeform", width: 503, height: 659 },
+            });
+          }),
+        );
+        const owner = yield* reconnectAndClick(503);
+        const other = yield* attach("other", 503);
+        const visible = yield* frame(other);
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true }, "owner");
+        expect(visible.isCurrent?.()).toBe(false);
+        expect(other.mayView?.()).toBe(false);
+        yield* frame(owner);
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: false }, "owner");
+        expect(other.mayView?.()).toBe(true);
+        yield* frame(other);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect("reserves active names across storage types and releases them on archive", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -6101,56 +5916,6 @@ const privateChromium = Effect.gen(function* () {
   );
   return { browser, tabId, context, page, site, sensitive, manager, set, assertPublic };
 });
-
-it.live("Chromium releases private history while a numbered resize is waiting for paint", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { browser, tabId, page, site, sensitive, set, assertPublic } = yield* privateChromium;
-      const viewer = yield* browser.attachViewer({
-        ...viewerInput(tabId, true),
-        numberedFrames: true,
-        viewerSessionId: "one",
-      });
-      yield* viewer.input({ type: "takeControl" });
-      yield* set(true);
-      yield* Effect.promise(async () => {
-        await page.goto(sensitive);
-        await page.goto(site + "done");
-      });
-      yield* viewer.input({
-        type: "viewport",
-        setting: { _tag: "freeform", width: 477, height: 659 },
-      });
-      const privateFrame = yield* currentViewerFrame(viewer);
-      privateFrame.onReceived?.();
-      yield* set(false);
-      expect(privateFrame.isCurrent?.()).toBe(false);
-      viewer.painted?.(privateFrame.image!.viewportId);
-      yield* assertPublic;
-      const sharedFrame = yield* currentViewerFrame(viewer);
-      const viewportId = sharedFrame.image!.viewportId;
-      expect(viewportId).toBeGreaterThan(privateFrame.image!.viewportId);
-      sharedFrame.onReceived?.();
-      viewer.painted?.(viewportId);
-      const confirmed = expect.objectContaining({
-        _tag: "viewport",
-        width: 477,
-        height: 659,
-        viewportId,
-        inputPending: false,
-      });
-      expect(yield* Queue.clear(viewer.output)).toContainEqual(confirmed);
-      // A new observer rebroadcasts the size. If the backlog is compacted
-      // this can be the only confirmation delivered to the controller.
-      yield* browser.attachViewer({ ...viewerInput(tabId, false), viewerSessionId: "observer" });
-      const repeated = yield* Stream.fromQueue(viewer.output).pipe(
-        Stream.filter((item) => item._tag === "viewport"),
-        Stream.runHead,
-      );
-      expect(Option.getOrThrow(repeated)).toEqual(confirmed);
-    }),
-  ).pipe(Effect.provide(layer)),
-);
 
 it.live.each(["pending", "redirect", "client redirect"])(
   "Chromium stops a private %s before revealing the committed document",

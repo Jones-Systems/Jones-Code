@@ -1,7 +1,5 @@
 import {
   createPreviewFramePainter,
-  previewFrameMapped,
-  previewViewportChanged,
   createPreviewStreamClient,
   previewStreamControlLabel,
   previewStreamModifiers,
@@ -331,8 +329,6 @@ export function ServerBrowserSurface(props: {
     offerDownload(download, resolve),
   );
   const firstFrame = useEffectEvent(() => onFirstFrame?.());
-  const [inputPending, setInputPending] = useState(false);
-  const mappedFrameRef = useRef(false);
   const [framesStalled, setFramesStalled] = useState(false);
   const privateBlocked = privateSignIn && control?.canOperate === false;
   const waitingForControl = privateSignIn && control?.controller === "unclaimed";
@@ -392,14 +388,13 @@ export function ServerBrowserSurface(props: {
         input.type === "history") &&
       (!connectedRef.current ||
         !hasFreshFrameRef.current ||
-        (viewportRef.current && !mappedFrameRef.current && input.type !== "history") ||
         (controlRef.current?.phase && controlRef.current.phase !== "idle"))
     )
       return false;
     return clientRef.current?.send(input) ?? false;
   };
 
-  const clearInput = (keepFocus = false) => {
+  const clearInput = () => {
     if (inputFrameRef.current !== null) cancelAnimationFrame(inputFrameRef.current);
     inputFrameRef.current = null;
     pendingMoveRef.current = pendingWheelRef.current = null;
@@ -412,7 +407,7 @@ export function ServerBrowserSurface(props: {
     pressedKeysRef.current.clear();
     keySentRef.current = false;
     if (inputRef.current) inputRef.current.value = INPUT_SENTINEL;
-    if (!keepFocus) inputRef.current?.blur();
+    inputRef.current?.blur();
   };
 
   const flushInput = () => {
@@ -489,7 +484,6 @@ export function ServerBrowserSurface(props: {
     if (
       !canvas ||
       !viewport ||
-      !mappedFrameRef.current ||
       !hasFreshFrameRef.current ||
       controlRef.current?.controller !== "you"
     )
@@ -675,29 +669,9 @@ export function ServerBrowserSurface(props: {
       !canvas
     )
       return;
-    // Reconnect can beat the throttled ResizeObserver, including after a hidden panel.
-    const rect = canvas.parentElement?.getBoundingClientRect();
-    if (rect && rect.width >= 1 && rect.height >= 1) {
-      sizeRef.current = { width: Math.round(rect.width), height: Math.round(rect.height) };
-      const ratio = window.devicePixelRatio || 1;
-      capRef.current = {
-        width: Math.round(rect.width * ratio),
-        height: Math.round(rect.height * ratio),
-      };
-    }
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
-    // Socket ACKs precede decoding. Only the current painter can make a viewport
-    // clickable. Allow proportional downscaling and one pixel of JPEG rounding.
-    let painted = false;
-    const syncMapping = () => {
-      const viewport = viewportRef.current;
-      mappedFrameRef.current = previewFrameMapped(viewport, canvas, painted);
-      setInputPending(!!viewport && !mappedFrameRef.current);
-    };
     const startPainter = () =>
       createPreviewFramePainter(canvas, () => {
-        painted = true;
-        syncMapping();
         if (hasFreshFrameRef.current) return;
         hasFreshFrameRef.current = true;
         hasPaintedRef.current = true;
@@ -714,8 +688,6 @@ export function ServerBrowserSurface(props: {
       painter = null;
       hasFreshFrameRef.current = false;
       viewportRef.current = null;
-      painted = false;
-      syncMapping();
       setAgentCursor(null);
       setFresh(false);
       setFramesStalled(false);
@@ -726,14 +698,14 @@ export function ServerBrowserSurface(props: {
         access,
         threadId,
         tabId,
-        maxWidth: (capRef.current ?? cap).width,
-        maxHeight: (capRef.current ?? cap).height,
+        maxWidth: cap.width,
+        maxHeight: cap.height,
         paused: getDocumentHidden(),
       },
       {
-        onFrame: (jpeg, ticket) => {
+        onFrame: (jpeg) => {
           unauthorizedRef.current = 0;
-          painter?.paint(jpeg, ticket);
+          painter?.paint(jpeg);
         },
         onProbe: (result) => {
           if (controlRef.current?.controller !== "you") return;
@@ -757,21 +729,7 @@ export function ServerBrowserSurface(props: {
         onFileChooser: setFileChooser,
         onSelectMenu: setSelectMenu,
         onViewport: (viewport) => {
-          const previous = viewportRef.current;
-          if (
-            (previous || viewport.viewportId !== undefined) &&
-            previewViewportChanged(previous, viewport)
-          ) {
-            // New hosts release on the server's serialized input queue. For old
-            // hosts, send releases while the old coordinates are still available.
-            if (previous?.viewportId === undefined) releaseHeldInput();
-            clearInput(true);
-            painted = false;
-            painter?.stop();
-            painter = startPainter();
-          }
           viewportRef.current = viewport;
-          syncMapping();
           viewportChanged(viewport);
         },
         onControl: (next) => {
@@ -862,7 +820,6 @@ export function ServerBrowserSurface(props: {
     clearInput,
     environmentId,
     finishTakingPress,
-    releaseHeldInput,
     navigation,
     hostSetup,
     tabId,
@@ -962,7 +919,6 @@ export function ServerBrowserSurface(props: {
   const handlePointer = (event: PointerEvent<HTMLCanvasElement>) => {
     if (
       !hasFreshFrameRef.current ||
-      (viewportRef.current && !mappedFrameRef.current) ||
       (controlRef.current?.phase && controlRef.current.phase !== "idle")
     )
       return;
@@ -1168,7 +1124,6 @@ export function ServerBrowserSurface(props: {
         : event.key === "Enter"
           ? "\r"
           : undefined;
-    if (viewportRef.current && !mappedFrameRef.current) return;
     const keyId = event.code || event.key;
     if (keyId) {
       if (action === "down") {
@@ -1284,22 +1239,6 @@ export function ServerBrowserSurface(props: {
           onMouseDown={(event) => event.preventDefault()}
           onContextMenu={(event) => event.preventDefault()}
         />
-        {!pdfUrl && !privateBlocked && inputPending && control?.controller === "you" ? (
-          <div
-            role="status"
-            className="pointer-events-none absolute top-2 left-1/2 z-10 -translate-x-1/2 rounded-md bg-background/95 px-3 py-1 text-xs shadow"
-          >
-            <T>Resizing… Wait for the new frame before clicking.</T>
-            <Button
-              size="xs"
-              variant="outline"
-              className="pointer-events-auto ml-2"
-              onClick={reconnect}
-            >
-              <T>Reconnect stream</T>
-            </Button>
-          </div>
-        ) : null}
         {!pdfUrl && agentCursor && control?.controller !== "you" ? (
           <AgentCursorMark
             {...agentCursor}

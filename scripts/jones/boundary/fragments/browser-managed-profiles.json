@@ -9,11 +9,7 @@
     "apps/web/src/jones/browserEngine/ServerProfilesSettings.tsx",
     "apps/web/src/jones/browserEngine/serverProfiles.ts"
   ],
-  "hookPaths": [
-    "apps/mobile/src/features/browser/preview-stream.browser.ts",
-    "apps/web/src/browser/BrowserProfileReporter.ts",
-    "apps/web/src/browser/serverPictureInPicture.ts"
-  ],
+  "hookPaths": ["apps/web/src/browser/BrowserProfileReporter.ts"],
   "tombstones": [],
   "allowedImports": [
     {
@@ -39,6 +35,10 @@
     {
       "from": "apps/server/src/preview/Manager.ts",
       "to": "packages/contracts/src/jones/browserProfiles.ts"
+    },
+    {
+      "from": "apps/server/src/preview/ServerBrowser.test.ts",
+      "to": "apps/server/src/jones/browserEngine/ManagedChrome.ts"
     },
     {
       "from": "apps/server/src/preview/ServerBrowser.test.ts",

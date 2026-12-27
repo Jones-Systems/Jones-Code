@@ -1,7 +1,5 @@
 import {
   createPreviewFramePainter,
-  previewFrameMapped,
-  previewViewportChanged,
   createPreviewStreamClient,
   previewStreamModifiers,
   type PreviewStreamClient,
@@ -105,7 +103,6 @@ export function start(configuration: PreviewStreamConfiguration) {
   let mouseFrame: number | null = null;
   let pendingMouse: MouseInput | null = null;
   let mouseButtons = 0;
-  let heldPointer: PointerEvent | null = null;
   const mouseClicks = { left: 1, middle: 1, right: 1, none: 1 };
   let probe: {
     readonly x: number;
@@ -140,33 +137,19 @@ export function start(configuration: PreviewStreamConfiguration) {
     streaming = status === "streaming";
     post({ type: "status", status });
   };
-  let painted = false;
-  const startPainter = () =>
-    createPreviewFramePainter(canvas, () => {
-      painted = true;
-      if (!streaming && !stopped) reportStatus("streaming");
-      sendPictureInPictureFrame();
-    });
-  let painter = startPainter();
-  const resetPainter = () => {
-    painter.stop();
-    painter = startPainter();
-    painted = false;
-    viewport = null;
-  };
+  const painter = createPreviewFramePainter(canvas, () => {
+    if (!streaming && !stopped) reportStatus("streaming");
+    sendPictureInPictureFrame();
+  });
   const send = (message: PreviewStreamInput) => client?.send(message) ?? false;
-  const clearGestures = () => {
+  const clearInput = () => {
     if (wheelFrame !== null) cancelAnimationFrame(wheelFrame);
     if (mouseFrame !== null) cancelAnimationFrame(mouseFrame);
     wheelFrame = mouseFrame = null;
     pendingWheel = pendingMouse = null;
     mouseButtons = 0;
-    heldPointer = null;
     Object.assign(mouseClicks, { left: 1, middle: 1, right: 1, none: 1 });
     probe = probeCache = touch = lastTap = null;
-  };
-  const clearInput = () => {
-    clearGestures();
     keySent = false;
     input.value = SENTINEL;
     input.disabled = true;
@@ -176,7 +159,6 @@ export function start(configuration: PreviewStreamConfiguration) {
   const connect = () => {
     if (client) reportStatus("connecting");
     client?.stop();
-    resetPainter();
     control = null;
     clearInput();
     if (!cap || stopped) return;
@@ -190,24 +172,15 @@ export function start(configuration: PreviewStreamConfiguration) {
         interactive,
       },
       {
-        onFrame: (jpeg, ticket) => painter.paint(jpeg, ticket),
+        onFrame: (jpeg) => painter.paint(jpeg),
         onPointer: showAgentCursor,
         onClipboard: (text) => post({ type: "clipboard", text }),
         onDownload: (download) => post({ type: "download", ...download }),
         onFileChooser: (chooser) => post({ type: "fileChooser", chooser }),
         onSelectMenu: (menu) => post({ type: "selectMenu", menu }),
         onViewport: (page) => {
-          const changed = previewViewportChanged(viewport, page);
-          if (changed && (viewport || page.viewportId !== undefined)) {
-            // An older host still needs the release in the previous coordinates.
-            if (heldPointer && viewport?.viewportId === undefined) releaseMouse(heldPointer, true);
-            resetPainter();
-            // Opening the keyboard itself resizes the visual viewport. Keep
-            // focus while the stream gates keys until the new frame paints.
-            clearGestures();
-          }
+          if (viewport?.width === page.width && viewport.height === page.height) return;
           viewport = page;
-          if (!changed) return;
           post({ type: "viewport", width: page.width, height: page.height });
         },
         onProbe: (result) => {
@@ -247,7 +220,6 @@ export function start(configuration: PreviewStreamConfiguration) {
         },
         onConnectedChange: (connected) => {
           if (!connected) {
-            resetPainter();
             control = null;
             clearInput();
             if (streaming) reportStatus("connecting");
@@ -323,13 +295,7 @@ export function start(configuration: PreviewStreamConfiguration) {
   };
 
   const pagePoint = (clientX: number, clientY: number, clamp: boolean) => {
-    if (
-      !viewport ||
-      !previewFrameMapped(viewport, canvas, painted) ||
-      canvas.width === 0 ||
-      canvas.height === 0 ||
-      control?.controller !== "you"
-    )
+    if (!viewport || canvas.width === 0 || canvas.height === 0 || control?.controller !== "you")
       return null;
     const rect = canvas.getBoundingClientRect();
     const fit = Math.min(rect.width / canvas.width, rect.height / canvas.height);
@@ -414,7 +380,6 @@ export function start(configuration: PreviewStreamConfiguration) {
     if (control?.controller !== "you") return;
     if (!event.isPrimary) return;
     event.preventDefault();
-    if (!previewFrameMapped(viewport, canvas, painted)) return;
     if (event.pointerType !== "touch") {
       const point = pagePoint(event.clientX, event.clientY, false);
       if (!point) return;
@@ -423,7 +388,6 @@ export function start(configuration: PreviewStreamConfiguration) {
       flushMouse();
       flushWheel();
       mouseButtons = event.buttons & 7;
-      heldPointer = event;
       const button = mouseButton(event.button);
       mouseClicks[button] = countClick(event, button);
       send(mouseInput(event, point, "down", button));
@@ -455,7 +419,6 @@ export function start(configuration: PreviewStreamConfiguration) {
     if (event.pointerType !== "touch") {
       const point = pagePoint(event.clientX, event.clientY, mouseButtons !== 0);
       if (!point) return;
-      if (mouseButtons) heldPointer = event;
       // Chorded presses and releases arrive as pointermove while another button is held.
       const changed = mouseButtons ^ (event.buttons & 7);
       if (mouseButtons !== 0 && changed !== 0) {
@@ -505,7 +468,6 @@ export function start(configuration: PreviewStreamConfiguration) {
     let buttons = mouseButtons;
     if (buttons === 0) return;
     mouseButtons = cancelled ? 0 : event.buttons & 7;
-    if (!mouseButtons) heldPointer = null;
     flushMouse();
     flushWheel();
     const point = pagePoint(event.clientX, event.clientY, true);

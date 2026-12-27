@@ -562,8 +562,8 @@ const pngSize = (base64: string) => {
   return { width: header.readUInt32BE(16), height: header.readUInt32BE(20) };
 };
 
-export const jpegSize = (source: string | Buffer) => {
-  const bytes = typeof source === "string" ? Buffer.from(source, "base64") : source;
+const jpegSize = (base64: string) => {
+  const bytes = Buffer.from(base64, "base64");
   if (bytes.length < 4 || bytes.readUInt16BE(0) !== 0xffd8)
     throw new Error("Invalid JPEG screenshot.");
   let offset = 2;
@@ -670,8 +670,6 @@ export const captureViewport = async (
     readonly maxWidth?: number;
     readonly maxHeight?: number;
     readonly timeoutMs?: number;
-    /** Check the source raster before the frame cap erases its original dimensions. */
-    readonly expectedPixels?: { readonly width: number; readonly height: number };
   },
 ) => {
   const timeoutMs = options.timeoutMs ?? SCREENSHOT_TIMEOUT_MS;
@@ -697,12 +695,6 @@ export const captureViewport = async (
   // Hidden native guests can leave CDP captures pending forever. This deadline also
   // releases a viewer's still-capture lock, which an agent snapshot may be waiting for.
   const { data } = await Promise.race([capture, expired]).finally(() => clearTimeout(timer));
-  const expected = options.expectedPixels;
-  if (expected) {
-    const actual = jpegSize(data);
-    if (actual.width !== expected.width || actual.height !== expected.height)
-      throw new Error("Chrome has not painted the requested viewport yet.");
-  }
   if (
     options.format !== "jpeg" ||
     (options.maxWidth === undefined && options.maxHeight === undefined)

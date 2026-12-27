@@ -116,9 +116,9 @@ export async function openServerPictureInPicture(input: {
         interactive: false,
       },
       {
-        onFrame: (jpeg, ticket) => {
+        onFrame: (jpeg) => {
           refusals = 0;
-          painter.paint(jpeg, ticket);
+          painter.paint(jpeg);
         },
         onViewport: () => undefined,
         onConnectedChange: () => undefined,

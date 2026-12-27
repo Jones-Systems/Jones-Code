@@ -22,6 +22,7 @@ import { ManagedChrome } from "../jones/browserEngine/ManagedChrome.ts";
 import {
   prepareManagedDirectory,
   profilePresence,
+  publishChromeDirectory,
 } from "../jones/browserProfiles/profileDirectories.ts";
 import { EngineContexts } from "../jones/browserEngine/EngineContexts.ts";
 import {
@@ -124,6 +125,19 @@ describe("ServerBrowserContexts", () => {
     expect(failed.close).toHaveBeenCalledOnce();
     expect(await pool.contextFor("work")).toBe(retry);
     await pool.close();
+  });
+
+  it("retries a failed init cleanup at shutdown without returning the broken context", async () => {
+    const failed = makeContext();
+    failed.addInitScript.mockRejectedValueOnce(new Error("init failed"));
+    failed.close.mockRejectedValueOnce(new Error("close failed"));
+    launches.persistent.mockResolvedValueOnce(failed as unknown as BrowserContext);
+    const pool = new ServerBrowserContexts(options());
+    await expect(pool.contextFor("work")).rejects.toThrow("init failed");
+    expect(failed.isClosed()).toBe(false);
+    await pool.close();
+    expect(failed.close).toHaveBeenCalledTimes(2);
+    expect(failed.isClosed()).toBe(true);
   });
 
   it("closes the shared browser only after it holds no context for the idle period", async () => {
@@ -529,7 +543,13 @@ describe("installed Chrome", () => {
     expect(paths).toEqual([NodePath.join(root, profile.id), NodePath.join(root, profile.id)]);
     expect(await NodeFSP.readdir(paths[0])).toEqual([".jones-managed-profile"]);
     const unknown = managedProfile(2);
-    await NodeFSP.mkdir(NodePath.join(root, unknown.id));
+    // Another creator wins after staging but before the directory is published.
+    const staging = await NodeFSP.mkdtemp(NodePath.join(root, ".jones-new-"));
+    await NodeFSP.writeFile(NodePath.join(staging, ".jones-managed-profile"), "staged");
+    const destination = NodePath.join(root, unknown.id);
+    await NodeFSP.mkdir(destination);
+    await expect(publishChromeDirectory(staging, destination)).rejects.toThrow();
+    expect(await NodeFSP.readdir(staging)).toEqual([".jones-managed-profile"]);
     await expect(prepareManagedDirectory(directory, unknown)).rejects.toThrow("marker");
     expect(await NodeFSP.readdir(NodePath.join(root, unknown.id))).toEqual([]);
   });
