@@ -595,6 +595,35 @@ describe("AgentScope service", () => {
       ),
   );
 
+  it.effect.each(["failed", "gone"] as const)(
+    "Claude scope proof distinguishes a populated failed unit from one that is %s without a cgroup",
+    (end) =>
+      withFakeSystemd(({ scope, units, cgroupRoot }) =>
+        Effect.gen(function* () {
+          const launch = yield* scope.wrap({
+            command: "agent",
+            args: [],
+            name: "claude",
+            threadId: "a",
+          });
+          const unit = unitOf(launch);
+          exitedAgent(units, cgroupRoot, unit, { populated: true, oomKills: 1 });
+          units.set(unit, { activeState: "failed", result: "oom-kill", controlGroup: "/" + unit });
+          yield* scope.stop(unit);
+          const proof = yield* launch.awaitEmpty!.pipe(
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* TestClock.adjust("1 second");
+          assert.isUndefined(proof.pollUnsafe());
+          if (end === "gone") units.delete(unit);
+          else units.set(unit, { activeState: "failed", result: "oom-kill" });
+          yield* TestClock.adjust("130 seconds");
+          assert.isDefined(proof.pollUnsafe());
+          yield* Fiber.join(proof);
+        }),
+      ),
+  );
+
   it.effect("Claude writer proof survives late stop retries and unreadable probes", () =>
     withFakeSystemd(({ scope, units, cgroupRoot, failingVerbs }) =>
       Effect.gen(function* () {

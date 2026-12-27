@@ -188,6 +188,8 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly options: ClaudeAgentSdkQueryOptions;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
+  /** Capture the exact writer before initialization can fail or be interrupted. */
+  readonly onWriter?: (proof: ClaudeAgentSdkQuerySession["termination"] | undefined) => void;
   readonly autoUsageAccess?: Effect.Effect<boolean>;
   /** Jones: an Auto account selection proves the running CLI's account before any turn. */
   readonly verifyAutoAccount?: (

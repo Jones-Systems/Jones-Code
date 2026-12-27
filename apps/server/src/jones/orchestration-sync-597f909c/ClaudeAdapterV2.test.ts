@@ -5570,11 +5570,12 @@ describe("ClaudeAdapter background wake turns", () => {
         }).pipe(Effect.provide(providers)),
       );
 
-      it.effect.each([false, true])(
-        "late scope proof releases a rejected account generation exactly once (transient failure: %s)",
-        (transient) =>
+      it.effect.each(["rejection", "transient", "interruption", "defect", "unscoped"] as const)(
+        "late scope proof releases a failed account generation exactly once (%s)",
+        (end) =>
           Effect.gen(function* () {
             let probes = 0;
+            const verifying = yield* Deferred.make<void>();
             const stopped = yield* Deferred.make<void>();
             const empty = yield* Deferred.make<void>();
             const layer = ClaudeAdapter.makeLayerQueryRunner({
@@ -5606,10 +5607,10 @@ describe("ClaudeAdapter background wake turns", () => {
                     Effect.succeed({
                       command,
                       args,
-                      unit: "captured.scope",
+                      unit: end === "unscoped" ? undefined : "captured.scope",
                       awaitEmpty: Effect.suspend(() => {
                         probes++;
-                        return transient && probes === 1
+                        return end === "transient" && probes === 1
                           ? Effect.fail(
                               new AgentScopeStopError({
                                 unit: "captured.scope",
@@ -5635,14 +5636,30 @@ describe("ClaudeAdapter background wake turns", () => {
                     ...input.options,
                     pathToClaudeCodeExecutable: HostProcess.ExecutablePath.defaultValue(),
                   },
-                  verifyAutoAccount: () => Effect.succeed(false),
+                  verifyAutoAccount: () => {
+                    if (end === "interruption")
+                      return Deferred.succeed(verifying, undefined).pipe(
+                        Effect.andThen(Effect.never),
+                      );
+                    if (end === "defect") return Effect.die("verification defect");
+                    return Effect.succeed(false);
+                  },
                   autoUsageAccess: Effect.succeed(true),
                 }),
             });
-            const one = yield* startOfferedTurn(h, "first").pipe(Effect.result, Effect.forkChild);
+            const one = yield* startOfferedTurn(h, "first").pipe(Effect.forkChild);
+            if (end === "unscoped") {
+              assert.isTrue(Exit.isFailure(yield* Fiber.await(one)));
+              assert.isFalse(h.runtime.confirmsWriterTreeExit!());
+              return;
+            }
+            if (end === "interruption") {
+              yield* Deferred.await(verifying);
+              yield* Fiber.interrupt(one).pipe(Effect.forkChild);
+            }
             yield* Deferred.await(stopped);
             yield* TestClock.adjust("11 seconds");
-            assert.equal((yield* Fiber.join(one))._tag, "Failure");
+            assert.isTrue(Exit.isFailure(yield* Fiber.await(one)));
             const observer = yield* h.runtime.awaitLateRetirement!.pipe(
               Effect.forkChild({ startImmediately: true }),
             );
@@ -5655,7 +5672,7 @@ describe("ClaudeAdapter background wake turns", () => {
             );
             yield* Fiber.join(observer);
             yield* startOfferedTurn(h, "second");
-            assert.equal(probes, transient ? 2 : 1);
+            assert.equal(probes, end === "transient" ? 2 : 1);
             assert.lengthOf(h.openedInputs, 2);
           }).pipe(Effect.provide(providers)),
       );

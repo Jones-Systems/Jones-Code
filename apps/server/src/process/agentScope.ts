@@ -620,6 +620,7 @@ export const make = Effect.gen(function* () {
         "show",
         unit,
         "--property=LoadState,ActiveState,ControlGroup",
+        "--all",
       ]);
       if (shown._tag === "Some" && !shown.value.timedOut && !shown.value.stdoutTruncated) {
         const values = parseKeyValues(shown.value.stdout);
@@ -629,6 +630,15 @@ export const make = Effect.gen(function* () {
           values.get("LoadState") === "not-found" &&
           values.get("ActiveState") === "inactive" &&
           !group
+        )
+          return;
+        // systemd can retain a failed unit for OOM diagnosis after removing its cgroup.
+        // Missing fields and a failed read of an existing cgroup prove nothing.
+        if (
+          shown.value.code === 0 &&
+          values.get("LoadState") === "loaded" &&
+          values.get("ActiveState") === "failed" &&
+          group === ""
         )
           return;
         if (
