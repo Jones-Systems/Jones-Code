@@ -10,6 +10,7 @@ import {
 import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import {
   SortableContext,
+  rectSortingStrategy,
   sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
@@ -30,6 +31,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { GripVerticalIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { cn } from "~/lib/utils";
 import { toastManager } from "~/components/ui/toast";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { useEnvironmentScope } from "~/state/session";
@@ -52,6 +54,7 @@ interface Props<Row extends ProviderRow> {
   readonly environmentId: EnvironmentId;
   readonly rows: readonly Row[];
   readonly readOnly: boolean;
+  readonly layout?: "vertical" | "responsive";
   readonly renderRow: (row: Row) => ReactNode;
 }
 
@@ -63,6 +66,7 @@ function EnvironmentProviderRows<Row extends ProviderRow>({
   environmentId,
   rows,
   readOnly,
+  layout = "vertical",
   renderRow,
 }: Props<Row>) {
   const { providerInstances } = useEnvironmentSettings(environmentId);
@@ -132,8 +136,12 @@ function EnvironmentProviderRows<Row extends ProviderRow>({
       }
     }
   };
+  const responsive = layout === "responsive";
+  const groupClassName = responsive
+    ? "flex gap-0.5 @min-[48rem]/providers:w-full @min-[48rem]/providers:flex-col"
+    : "divide-y divide-border/50";
   return (
-    <div className="divide-y divide-border/50" aria-busy={saving}>
+    <div className={groupClassName} aria-busy={saving}>
       {[...groups].map(([driver, group]) => {
         const defaults = group.filter(pinned);
         const customs = group
@@ -142,13 +150,19 @@ function EnvironmentProviderRows<Row extends ProviderRow>({
             (a, b) => (rank.get(a.instanceId) ?? Infinity) - (rank.get(b.instanceId) ?? Infinity),
           );
         return (
-          <div key={driver} className="divide-y divide-border/50">
+          <div key={driver} className={groupClassName}>
             {defaults.map((row) => (
-              <div key={row.instanceId}>{renderRow(row)}</div>
+              <div
+                key={row.instanceId}
+                className={responsive ? "shrink-0 @min-[48rem]/providers:w-full" : undefined}
+              >
+                {renderRow(row)}
+              </div>
             ))}
             <ProviderDragGroup
               rows={customs}
               disabled={readOnly || !canManage || saving || customs.length < 2}
+              responsive={responsive}
               onDragEnd={(event) => void reorder(event)}
               renderRow={renderRow}
             />
@@ -162,11 +176,13 @@ function EnvironmentProviderRows<Row extends ProviderRow>({
 function ProviderDragGroup<Row extends ProviderRow>({
   rows,
   disabled,
+  responsive,
   onDragEnd,
   renderRow,
 }: {
   readonly rows: readonly Row[];
   readonly disabled: boolean;
+  readonly responsive: boolean;
   readonly onDragEnd: (event: DragEndEvent) => void;
   readonly renderRow: (row: Row) => ReactNode;
 }) {
@@ -178,16 +194,29 @@ function ProviderDragGroup<Row extends ProviderRow>({
     <DndContext
       sensors={sensors}
       collisionDetection={closestCenter}
-      modifiers={[restrictToVerticalAxis, restrictToParentElement]}
+      modifiers={
+        responsive ? [restrictToParentElement] : [restrictToVerticalAxis, restrictToParentElement]
+      }
       onDragEnd={onDragEnd}
     >
       <SortableContext
         items={rows.map((row) => row.instanceId)}
-        strategy={verticalListSortingStrategy}
+        strategy={responsive ? rectSortingStrategy : verticalListSortingStrategy}
       >
-        <div className="divide-y divide-border/50">
+        <div
+          className={
+            responsive
+              ? "flex gap-0.5 @min-[48rem]/providers:w-full @min-[48rem]/providers:flex-col"
+              : "divide-y divide-border/50"
+          }
+        >
           {rows.map((row) => (
-            <SortableProviderRow key={row.instanceId} row={row} disabled={disabled}>
+            <SortableProviderRow
+              key={row.instanceId}
+              row={row}
+              disabled={disabled}
+              responsive={responsive}
+            >
               {renderRow(row)}
             </SortableProviderRow>
           ))}
@@ -200,10 +229,12 @@ function ProviderDragGroup<Row extends ProviderRow>({
 function SortableProviderRow({
   row,
   disabled,
+  responsive,
   children,
 }: {
   readonly row: ProviderRow;
   readonly disabled: boolean;
+  readonly responsive: boolean;
   readonly children: ReactNode;
 }) {
   const {
@@ -220,7 +251,12 @@ function SortableProviderRow({
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={isDragging ? "relative z-10 bg-background shadow-md" : "relative"}
+      className={cn(
+        "relative",
+        responsive && "shrink-0 @min-[48rem]/providers:w-full",
+        isDragging && "z-10 bg-background shadow-md",
+        isDragging && responsive && "rounded-lg",
+      )}
     >
       {children}
       {!disabled && (
@@ -231,7 +267,10 @@ function SortableProviderRow({
           {...listeners}
           data-provider-reorder-handle=""
           aria-label={`Reorder ${label}`}
-          className="absolute inset-y-0 left-0 z-10 flex w-3 cursor-grab touch-none items-center justify-center text-muted-foreground/50 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing sm:w-4"
+          className={cn(
+            "absolute inset-y-0 left-0 z-10 flex w-3 cursor-grab touch-none items-center justify-center text-muted-foreground/50 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing",
+            responsive ? "rounded-l-lg" : "sm:w-4",
+          )}
         >
           <GripVerticalIcon className="h-3.5 w-2.5" />
         </button>

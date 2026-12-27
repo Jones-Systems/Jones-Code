@@ -280,7 +280,7 @@ describe("EnvironmentProviderSettings routing", () => {
     await setProviders([provider()]);
     await using _screen = await render(panel({ openInstanceId: customId }));
     await expect
-      .element(page.getByText("This provider instance is no longer available on this device."))
+      .element(page.getByText("This provider is no longer available on this device."))
       .toBeVisible();
     expect(state.updateSettings).not.toHaveBeenCalled();
   });
@@ -370,11 +370,8 @@ describe("EnvironmentProviderSettings routing", () => {
       },
     ]);
     await using _screen = await render(panel());
-    await expect
-      .element(page.getByRole("switch", { name: "Enable Antigravity" }).first())
-      .toBeVisible();
-    expect(page.getByRole("switch", { name: "Enable Antigravity" }).elements()).toHaveLength(1);
     const rows = page.getByRole("navigation").getByRole("button", { name: /Antigravity/ });
+    await expect.element(rows.first()).toBeVisible();
     expect(rows.elements()).toHaveLength(1);
   });
 
@@ -443,9 +440,8 @@ describe("EnvironmentProviderSettings instance removal", () => {
     };
     await using _screen = await render(panel({ openInstanceId: instanceId }));
 
-    await expect
-      .element(page.getByRole("button", { name: `Delete instance ${instanceId}` }))
-      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "More actions for Antigravity" }));
+    await expect.element(page.getByRole("menuitem", { name: "Remove provider" })).toBeVisible();
   });
 
   it("deletes a custom instance only once the user confirms", async () => {
@@ -457,14 +453,17 @@ describe("EnvironmentProviderSettings instance removal", () => {
       },
     };
     await using _screen = await render(panel({ openInstanceId: customId }));
-    const remove = page.getByRole("button", { name: `Delete instance ${customId}` });
-    await userEvent.click(remove);
+    const remove = async () => {
+      await userEvent.click(page.getByRole("button", { name: "More actions for Codex" }));
+      await userEvent.click(page.getByRole("menuitem", { name: "Remove provider" }));
+    };
+    await remove();
 
     expect(state.mutateProviderInstance).not.toHaveBeenCalled();
     expect(state.confirm).toHaveBeenCalledOnce();
 
     state.confirm.mockResolvedValue(true);
-    await userEvent.click(remove);
+    await remove();
     await vi.waitFor(() =>
       expect(state.mutateProviderInstance).toHaveBeenCalledWith({
         operation: "remove",
@@ -492,7 +491,7 @@ describe("EnvironmentProviderSettings instance removal", () => {
     await using _screen = await render(panel({ openInstanceId: customId }));
 
     await userEvent.fill(page.getByRole("textbox", { name: "Display name" }), "Home");
-    await userEvent.click(page.getByRole("switch", { name: "Usage access for Work" }));
+    await userEvent.click(page.getByRole("switch", { name: /in Usage/ }));
     await vi.waitFor(() => expect(finish).toHaveLength(1));
     finish[0]!();
     await vi.waitFor(() => expect(finish).toHaveLength(2));

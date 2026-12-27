@@ -5,7 +5,6 @@ import {
 } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 import { reorderProviderInstance } from "./providerOrder";
-import { resolveWizardNavigation } from "./AddProviderInstanceDialog.logic";
 
 const codex = ProviderDriverKind.make("codex");
 const claude = ProviderDriverKind.make("claudeAgent");
@@ -108,18 +107,5 @@ describe("provider order", () => {
       defaultId,
       "first",
     ]);
-  });
-});
-
-describe("resolveWizardNavigation", () => {
-  const invalidId = { instanceIdError: "Instance ID is required." };
-
-  // regression: #2813 the wizard advanced past an invalid instance id
-  it("blocks Next from Identity to Config while the instance id is invalid", () => {
-    expect(resolveWizardNavigation(1, 2, 3, invalidId)).toEqual({
-      kind: "blocked",
-      step: 1,
-      error: "Instance ID is required.",
-    });
   });
 });

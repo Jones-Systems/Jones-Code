@@ -262,12 +262,6 @@
         "src/components/sidebar/SidebarProjectScopeMenu.tsx",
         "src/components/sidebar/SidebarEnvironmentFilter.tsx",
         "src/components/sidebar/SidebarThreadHostPressure.tsx",
-        // Upstream split-pane provider settings files retained for sync; Jones Code keeps its
-        // sortable account cards and Account Routing layout pending owner review.
-        "src/components/settings/InlineCodeText.tsx",
-        "src/components/settings/ProviderInstanceDetail.tsx",
-        "src/components/settings/ProviderInstanceRow.tsx",
-        "src/components/settings/ProviderInstanceParts.tsx",
       ],
     },
     "apps/docs": {
@@ -361,11 +355,10 @@
     "packages/client-runtime": {
       "includeEntryExports": true,
       "entry": ["src/jones/*.bench.ts"],
-      // Upstream's numbered thread shortcuts, new-provider form helpers, and provider-update
-      // candidate helpers are retained for sync; Jones Code uses its own modules for those paths.
+      // Upstream's numbered thread shortcuts and provider-update candidate helpers are retained for
+      // sync; Jones Code uses its own modules for those paths.
       "ignoreIssues": {
         "src/threadJumpHints.ts": ["exports"],
-        "src/newProvider.ts": ["exports"],
         "src/providerUpdateAll.ts": ["exports"],
       },
     },
