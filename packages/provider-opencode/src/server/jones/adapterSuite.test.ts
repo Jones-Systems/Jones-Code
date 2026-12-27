@@ -453,6 +453,63 @@ describe("OpenCodeAdapter", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect(
+    "settles an unsent OpenCode 1 prompt interrupted during admission without an idle event",
+    () =>
+      Effect.gen(function* () {
+        const checking = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const id = "ses_stop_while_checking";
+        const calls: string[] = [];
+        const harness = yield* makeOpenCodeRuntimeHarness(id, id, {
+          event: { subscribe: async () => ({ stream: asyncEventStream().stream }) },
+          session: {
+            create: async () => ({ data: { id, time: { created: 1, updated: 1 } } }),
+            messages: async () => ({ data: [] }),
+            children: async () => ({ data: [] }),
+            abort: async () => {
+              calls.push("abort");
+              return { data: true };
+            },
+            promptAsync: async () => {
+              calls.push("prompt");
+              return { data: true };
+            },
+          },
+        });
+        const start = yield* harness.startTurn().pipe(
+          Effect.provideService(Admission.CurrentPromptStop, () =>
+            Deferred.succeed(checking, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(true),
+            ),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(checking);
+        const turn = yield* harness.awaitLatestTurn();
+        const ended = yield* harness.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const interrupt = yield* harness.runtime
+          .interruptTurn({ providerThread: harness.providerThread, providerTurnId: turn.id })
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(start);
+        yield* Fiber.join(interrupt);
+        assert.deepEqual(calls, ["abort"]);
+        yield* harness.startTurn("next", harness.providerThread, harness.policy, false, "next");
+        assert.deepEqual(calls, ["abort", "prompt"]);
+        assert.include(Option.getOrThrow(yield* Fiber.join(ended)), {
+          status: "interrupted",
+          promptDropped: true,
+          threadDisposition: "reusable",
+        });
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect.each(["prompt", "compact"] as const)(
     "rechecks recovered checkout after outgoing %s diagnostics",
     (operation) =>

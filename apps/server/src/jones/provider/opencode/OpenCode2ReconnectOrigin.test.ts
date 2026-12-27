@@ -1,6 +1,7 @@
 // Upstream's allocator draws ids from SecureRandom.
 // Upstream's testkit now returns the adapter; these legacy cases drive one opened session runtime.
 import * as Admission from "../StartAdmission.ts";
+import * as Launch from "@t3tools/provider-core/server/jones/StartAdmission";
 import { makeTurnItem, turnItemUpdatedEvent } from "../../../../testkit/PersistenceFixtures.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -189,7 +190,7 @@ const entries: ReadonlyArray<ProviderReplayEntry> = [
   }),
 ];
 
-const runAcrossReconnect = (lend: "same" | "replacement") =>
+const runAcrossReconnect = (lend: "same" | "replacement" | "expired") =>
   Effect.gen(function* () {
     const server = yield* replayServer(
       {
@@ -199,9 +200,18 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
         scenario: `opencode2-reconnect-origin-${lend}`,
         entries,
       },
-      { processExit: Effect.never },
+      lend === "expired" ? {} : { processExit: Effect.never },
     );
     let sessionBorrows = 0;
+    let opening = true;
+    const launches: Array<{ allowed: boolean; entry: boolean }> = [];
+    // Probe the same pre-spawn check as a managed launch. Record a refusal
+    // without cutting off the replay before its history response is consumed.
+    const launch = Effect.gen(function* () {
+      const entry = yield* Launch.CurrentEntry;
+      const result = yield* Effect.result(Launch.beforeNativeStart);
+      launches.push({ allowed: result._tag === "Success", entry: entry !== undefined });
+    });
     // A replacement lends a distinct connection on reconnect, as a restarted server does.
     const lending = OpenCode2Server.OpenCode2Server.of({
       forget: server.forget,
@@ -209,26 +219,46 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
       closeIdle: Effect.void,
       connections: server.connections,
       withConnection: (use, hooks, kind) =>
-        server.withConnection(
-          (connection) =>
-            use(
-              kind === "session" && sessionBorrows++ > 0 && lend === "replacement"
-                ? { ...connection }
-                : connection,
+        lend === "expired" && kind === "session"
+          ? launch.pipe(Effect.andThen(server.withConnection(use, hooks, kind)))
+          : server.withConnection(
+              (connection) =>
+                use(
+                  kind === "session" && sessionBorrows++ > 0 && lend === "replacement"
+                    ? { ...connection }
+                    : connection,
+                ),
+              hooks,
+              kind,
             ),
-          hooks,
-          kind,
-        ),
     });
     const adapter = yield* OpenCode2Adapter.make(instanceId).pipe(
       Effect.provideService(OpenCode2Server.OpenCode2Server, lending),
     );
-    const runtime = yield* adapter.openSession({
-      threadId,
-      providerSessionId,
-      modelSelection: bigPickle,
-      runtimePolicy: policy,
-    });
+    const runtime = yield* adapter
+      .openSession({
+        threadId,
+        providerSessionId,
+        modelSelection: bigPickle,
+        runtimePolicy: policy,
+      })
+      .pipe(
+        Effect.provideService(Launch.CurrentEntry, (check) => check),
+        Effect.provideService(
+          Launch.CurrentRevalidation,
+          Effect.suspend(() =>
+            opening
+              ? Effect.void
+              : Effect.fail(
+                  new ProviderAdapter.ProviderAdapterProtocolError({
+                    driver: OPENCODE_PROVIDER,
+                    detail: "Opening attempt expired",
+                  }),
+                ),
+          ),
+        ),
+      );
+    opening = false;
     const now = yield* DateTime.now;
     const thread = yield* runtime.resumeThread({
       providerThread: {
@@ -282,7 +312,11 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
       runtimePolicy: policy,
     });
     const collected = yield* Fiber.join(events);
-    assert.deepInclude(collected.at(-1), { type: "turn.terminal", status: "completed" });
+    assert.deepInclude(collected.at(-1), {
+      type: "turn.terminal",
+      status: "completed",
+      threadDisposition: "reusable",
+    });
 
     // Group queued events by the producer that captured them, in emission order.
     const producers: Array<object> = [];
@@ -305,6 +339,7 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
         ),
       );
     return {
+      launches,
       beforeReconnect: yield* deliverable(byProducer.get(producers[0]!)!),
       afterReconnect: yield* deliverable(byProducer.get(producers[1]!)!),
     };
@@ -324,6 +359,16 @@ const runAcrossReconnect = (lend: "same" | "replacement") =>
   );
 
 describe("OpenCode 2 event origin across an event stream reconnect", () => {
+  it.effect("replaces an exited server after the opening attempt expires", () =>
+    Effect.gen(function* () {
+      const { launches } = yield* runAcrossReconnect("expired");
+      assert.deepEqual(launches, [
+        { allowed: true, entry: true },
+        { allowed: true, entry: false },
+      ]);
+    }),
+  );
+
   it.effect("keeps events queued before a reconnect to the same server deliverable", () =>
     Effect.gen(function* () {
       const { beforeReconnect, afterReconnect } = yield* runAcrossReconnect("same");
@@ -967,6 +1012,44 @@ describe("OpenCode2 adapter legacy session runtime", () => {
         assert.lengthOf(prompts, 1);
       }),
     );
+    it.effect("honors a Stop scheduled before the OpenCode 2 command worker runs", () =>
+      Effect.gen(function* () {
+        let stopped = false;
+        const reads: boolean[] = [];
+        const { runtime, thread } = yield* resumed(
+          [
+            out("command.list", "<any>"),
+            reply("command.list", { location: { directory: WORK }, data: [{ name: "noop" }] }),
+            out("message.list", { sessionID: SESSION, order: "desc", limit: "1" }),
+            reply("message.list", { data: [], cursor: {} }),
+          ],
+          {
+            beforeResponse: (path) =>
+              path.endsWith("/message")
+                ? Effect.sync(() => {
+                    stopped = true;
+                  }).pipe(Effect.forkChild, Effect.asVoid)
+                : Effect.void,
+          },
+        );
+        const input = turnInput(thread);
+        yield* runtime.startTurn({ ...input, message: { ...input.message, text: "/noop" } }).pipe(
+          Effect.provideService(Admission.CurrentPromptStop, () =>
+            Effect.sync(() => {
+              reads.push(stopped);
+              return stopped;
+            }),
+          ),
+        );
+        assert.deepEqual(reads, [true]);
+        assert.include(yield* terminalOf(runtime), {
+          status: "interrupted",
+          promptDropped: true,
+          threadDisposition: "reusable",
+        });
+      }),
+    );
+
     it.effect("does not report a failed Stop lookup as an interruption", () =>
       Effect.gen(function* () {
         const { runtime, thread } = yield* resumed([

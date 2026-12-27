@@ -3450,7 +3450,6 @@ export const layer: Layer.Layer<
           admitOpen().pipe(
             Effect.andThen(rawSession.resumeThread(value)),
             Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
-            withOpeningStart,
           ),
         forkThread: (value: Parameters<typeof rawSession.forkThread>[0]) =>
           admitOpen().pipe(

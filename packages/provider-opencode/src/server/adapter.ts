@@ -5758,6 +5758,15 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       ),
                     ),
                   );
+                  // An unsent prompt cannot produce a native idle event. The send
+                  // path clears this id before entry, including when the reply is lost.
+                  if (
+                    turn.unsentRootPromptId !== null &&
+                    Deferred.isDoneUnsafe(turn.admissionSettled)
+                  )
+                    yield* finalizeTurn(state, turn, "interrupted", {
+                      evidenceKind: "local_failure",
+                    });
                 }),
               );
             },
