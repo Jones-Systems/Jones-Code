@@ -319,6 +319,8 @@ function trackpad() {
   let begin = () => {};
   let end = () => {};
   const bridge = {
+    // A chat still loading while the bridge is installed reads it.
+    getWindowZoomFactor: () => 1,
     onTrackpadScrollBegin: (listener: () => void) => ((begin = listener), () => {}),
     onTrackpadScrollEnd: (listener: () => void) => ((end = listener), () => {}),
   };
@@ -1083,6 +1085,73 @@ describe("sidebar profiles", () => {
     expect(swipes.history()).toEqual({ back: 0, forward: 0 });
     end();
     expect(swipes.history()).toEqual({ back: 1, forward: 0 });
+  });
+
+  it("follows fingers that turn back without lifting, and takes a moving list from where it is", async () => {
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await expect.element(circle("Home")).toBeVisible();
+    const { bridge, begin, end } = trackpad();
+    await using swipes = await renderSwipes(bridge);
+    await vi.waitFor(
+      () => expect(sidebar()!.querySelectorAll("[data-profile-pane]")).toHaveLength(3),
+      { timeout: 5000 },
+    );
+    const shown = () =>
+      sidebar()!.querySelector<HTMLElement>(
+        '[data-profile-pane]:not([data-profile-hidden]) [data-slot="scroll-area-viewport"]',
+      )!;
+    const drag = (...deltas: number[]) => {
+      for (const delta of deltas) wheel(shown(), delta);
+    };
+    const profile = () => readActiveSidebarProfile()?.id ?? null;
+    const left = () => shown().getBoundingClientRect().left;
+
+    begin();
+    drag(20, 60, 60);
+    expect(profile()).toBe("work");
+    // Momentum and a small recoil of lifting fingers leave the switch alone.
+    drag(40, 20, 8, -12, -10);
+    expect(profile()).toBe("work");
+    // One switch per turn, however far each goes.
+    drag(4, -20, -60, -60, -60, -60);
+    expect(profile()).toBeNull();
+    drag(50, 50, 50);
+    expect(profile()).toBe("work");
+    end();
+    await vi.waitFor(() => expect(selected()).toBe("Show Work"));
+
+    // Turning before the threshold pulls in the neighbour on the other side.
+    begin();
+    drag(20, 40, -60, -30);
+    expect(shown().style.translate).toBe("30px");
+    drag(-60, -40);
+    expect(profile()).toBeNull();
+    end();
+    await vi.waitFor(() => expect(sidebar()!.querySelector("[data-profile-moving]")).toBeNull());
+
+    begin();
+    drag(20, 110);
+    end();
+    expect(profile()).toBe("work");
+    for (const animation of sidebar()!.getAnimations({ subtree: true })) {
+      if (
+        !(animation.effect as KeyframeEffect).target?.matches('[data-slot="scroll-area-viewport"]')
+      )
+        continue;
+      animation.pause();
+      animation.currentTime = 30;
+    }
+    const before = left();
+    expect(before).toBeGreaterThan(sidebar()!.getBoundingClientRect().left + 20);
+    begin();
+    drag(-10);
+    expect(left()).toBeCloseTo(before + 10, 0);
+    drag(-120);
+    expect(profile()).toBeNull();
+    end();
+    await vi.waitFor(() => expect(selected()).toBe("Show All"));
+    expect(shown().style.translate).toBe("");
+    expect(swipes.history()).toEqual({ back: 0, forward: 0 });
   });
 
   it("keeps the profile label but skips finger tracking and slides with reduced motion", async () => {
