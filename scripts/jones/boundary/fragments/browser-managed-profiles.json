@@ -11,8 +11,7 @@
   ],
   "hookPaths": [
     "apps/server/src/preview/http.test.ts",
-    "apps/web/src/components/preview/openDiscoveredPort.ts",
-    "apps/web/src/components/preview/previewConstants.ts"
+    "apps/web/src/components/preview/openDiscoveredPort.ts"
   ],
   "tombstones": [],
   "allowedImports": [

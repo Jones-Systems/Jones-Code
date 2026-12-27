@@ -837,6 +837,24 @@ done
     await engines.close();
   });
 
+  it("enables the reconnect picture repair for Managed Chrome even with installed Chrome off", async () => {
+    const profile = managedProfile(1);
+    const engines = new EngineContexts(
+      {
+        profilesDir: NodePath.join(directory, "server-browser", "profiles"),
+        executable: async () => "/shell",
+        chrome: { version: "159", platform: "darwin" },
+      },
+      { profile: () => profile, useInstalledChrome: async () => false, find: async () => null },
+    );
+    const chrome = makeEngineContext() as unknown as BrowserContext;
+    using _launch = vi.spyOn(engines.managed, "contextFor").mockResolvedValue(chrome);
+    const context = await engines.contextFor(profile.id);
+    expect(context).toBe(chrome);
+    expect(engines.drawsWindowAfterResize(context)).toBe(true);
+    await engines.close();
+  });
+
   it("refuses managed launches on Linux and never clears a managed ID", async () => {
     const profile = managedProfile(1);
     const executable = vi.fn(async () => "/shell");

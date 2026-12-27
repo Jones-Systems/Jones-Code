@@ -12,9 +12,6 @@ export const PREVIEW_ERROR_CODE_MESSAGES: Readonly<Record<string, string>> = Obj
   ERR_CONNECTION_CLOSED: msg("Connection was closed"),
   ERR_CONNECTION_TIMED_OUT: msg("Connection timed out"),
   ERR_INTERNET_DISCONNECTED: msg("No internet connection"),
-  ERR_MANAGED_CHROME_NO_RESPONSE: msg(
-    "Chrome may be waiting for the Mac’s Keychain. Unlock the Mac, then retry",
-  ),
   ERR_TIMED_OUT: msg("Connection timed out"),
   ERR_CERT_AUTHORITY_INVALID: msg("Certificate authority is not trusted"),
   ERR_CERT_COMMON_NAME_INVALID: msg("Certificate hostname mismatch"),

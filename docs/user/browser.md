@@ -47,6 +47,8 @@ Close all tabs using the profile before opening setup or archiving it. Select **
 
 Choose the profile explicitly from the Browser menu. Managed Chrome always streams from that Mac, even in the desktop app. Up to two idle profiles stay open to preserve temporary sign-ins. They can expire on eviction or server shutdown. You can rename or archive the profile. Archiving closes the idle browser and hides the profile. Its folder stays on the Mac. Jones Code cannot clear a Managed Chrome profile or make it the default. Agents can use one only when explicitly selected or already open in a thread tab. Agents can request the exact managed name or ID. If an ordinary profile shares the name, the name opens the ordinary profile. Use the ID for Managed Chrome. The terminal browser commands list and open ordinary profiles only. Private sign-in blocks agent access to that tab.
 
+If a Managed Chrome tab stays blank, unlock the Mac and answer any Keychain prompt there, then reload the tab.
+
 ## Agent browser access
 
 Agents can open tabs, navigate, click, type, inspect accessibility snapshots, and take screenshots using T3 Code's `preview_*` tools.
