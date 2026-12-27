@@ -264,6 +264,15 @@ export const layer: Layer.Layer<
 
     const quiescence = yield* Quiescence;
 
+    const ended = (
+      threadId: ThreadId,
+      turn: ProjectionStore.ProjectionProviderControlContext["providerTurn"],
+      attempt: ProjectionStore.ProjectionProviderControlContext["attempt"],
+    ) => {
+      if (capturedTurnEnded(turn, attempt)) return Effect.succeed(true);
+      if (!turn?.promptDropped || !attempt) return Effect.succeed(false);
+      return eventSink.wasNeverOffered?.(threadId, turn, attempt) ?? Effect.succeed(false);
+    };
     const awaitSettled = Effect.fn("ProviderTurnControlService.awaitSettled")(function* (
       threadId: ThreadId,
       target: ProjectionStore.ProjectionProviderControlTarget,
@@ -272,10 +281,10 @@ export const layer: Layer.Layer<
       const isSettled = projections
         .getProviderControlContext(threadId, target)
         .pipe(
-          Effect.map(({ providerTurn, attempt }) =>
+          Effect.flatMap(({ providerTurn, attempt }) =>
             requireCapturedRecords
-              ? capturedTurnEnded(providerTurn, attempt)
-              : providerTurn?.status !== "running" && attempt?.status !== "running",
+              ? ended(threadId, providerTurn, attempt)
+              : Effect.succeed(providerTurn?.status !== "running" && attempt?.status !== "running"),
           ),
         );
       const afterSequence = yield* eventSink.latestSequence({ threadId });
@@ -352,7 +361,30 @@ export const layer: Layer.Layer<
               return yield* stale();
             const background = loaded.providerThread.pendingBackgroundTasks ?? [];
             if (owned.backgroundTaskId === undefined) {
-              if (capturedTurnEnded(loaded.providerTurn, loaded.context.attempt)) return;
+              if (yield* ended(input.threadId, loaded.providerTurn, loaded.context.attempt)) return;
+              // The dropped turn event can arrive one transaction ahead of the
+              // attempt and its proof. Wait for that write within this Stop budget.
+              if (
+                loaded.providerThread.driver === "claudeAgent" &&
+                loaded.providerTurn.status === "interrupted" &&
+                loaded.providerTurn.promptDropped &&
+                loaded.context.attempt.status === "running"
+              ) {
+                const proof = yield* awaitSettled(
+                  input.threadId,
+                  {
+                    providerThreadId: input.providerThreadId,
+                    providerTurnId: input.providerTurnId,
+                    attemptId: owned.attemptId,
+                  },
+                  true,
+                ).pipe(
+                  Effect.timeoutOption(
+                    Math.max(0, interruptDeadline - (yield* Clock.currentTimeMillis)),
+                  ),
+                );
+                if (Option.getOrElse(proof, () => false)) return;
+              }
               if (
                 loaded.providerTurn.status !== "pending" &&
                 loaded.providerTurn.status !== "running"

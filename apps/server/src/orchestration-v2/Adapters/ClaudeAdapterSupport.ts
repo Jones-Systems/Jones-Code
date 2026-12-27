@@ -6,6 +6,7 @@ import type {
   PermissionMode,
   Query as ClaudeQuery,
   SDKMessage,
+  SDKResultMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -17,6 +18,7 @@ import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
 } from "@t3tools/contracts/providerInstance";
+import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
@@ -178,6 +180,8 @@ export type ClaudeAgentSdkQueryOptions = Omit<
 } & ClaudeAgentSdkThreadIdentity;
 
 export interface ClaudeAgentSdkQueryOpenInput {
+  /** Recheck the initiating turn after runner setup, including each MCP reopen. */
+  readonly revalidateStartAdmission?: ProviderAdapterTurnInput["revalidateStartAdmission"];
   readonly forgetMcpTimeouts?: () => void;
   readonly retryMcpInBackground?: (name: string) => boolean;
   readonly mcpSession?: McpProviderSessionConfig | undefined;
@@ -192,6 +196,8 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly verifyAutoAccount?: (
     account: Awaited<ReturnType<ClaudeQuery["initializationResult"]>>["account"] | undefined,
   ) => Effect.Effect<boolean, ClaudeAgentSdkQueryRunnerError>;
+  /** Capture prompt ownership before a result waits for descendant tracking or logging. */
+  readonly onResultDecoded?: (message: SDKResultMessage) => void;
   /** Reports the step the CLI is on before the turn can start, such as `mcp`; `undefined` ends it. */
   readonly onStartupPhase?: (phase: string | undefined) => Effect.Effect<void>;
 }
@@ -211,6 +217,8 @@ export interface ClaudeAgentSdkQuerySession {
   readonly offer: (
     message: SDKUserMessage,
     onQueued?: () => void,
+    /** Checked synchronously at insertion into the unbounded input queue. */
+    canQueue?: () => boolean,
   ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly setModel: (model: string) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly applyFlagSettings: (

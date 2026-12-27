@@ -34,6 +34,7 @@ export class CurrentEffectClaim extends Context.Service<
   CurrentEffectClaim,
   {
     readonly nativeCustody: boolean;
+    readonly cancellation?: { readonly id: string; readonly lost: () => boolean };
     readonly check: Effect.Effect<void, EffectClaimLost>;
     readonly lost: Effect.Effect<never, EffectClaimLost>;
     readonly hasLost: Effect.Effect<boolean>;
@@ -116,6 +117,7 @@ export const withActiveEffectClaim = Effect.fn("ActiveEffectClaim.withActiveEffe
         }).pipe(Effect.tapError((cause) => invalidate(cause)));
         const claim: CurrentEffectClaim["Service"] = {
           nativeCustody: observeCustody,
+          cancellation: { id: captured.id, lost: () => !active },
           // Native SQL rechecks run inside use; child fibers still need the permit.
           check: Effect.flatMap(Effect.fiberId, (fiberId) =>
             useFiberId === fiberId

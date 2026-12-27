@@ -15,7 +15,7 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import { migrationManifest, runMigrations } from "../../persistence/Migrations.ts";
 import migration from "../persistence/Migrations/129_JonesCodexFailover.ts";
-import goalMigration from "../persistence/Migrations/218_JonesCodexGoalRestarts.ts";
+import goalMigration from "../persistence/Migrations/219_JonesCodexGoalRestarts.ts";
 import * as GoalRestart from "./CodexGoalRestart.ts";
 import * as Evidence from "./CodexFailoverEvidence.ts";
 import {
