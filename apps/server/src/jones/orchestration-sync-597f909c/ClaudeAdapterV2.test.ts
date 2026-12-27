@@ -728,18 +728,15 @@ describe("ClaudeAdapter MCP credential channel", () => {
       Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
 
-  it.effect("confirms retirement of a cold Auto query whose account does not match", () =>
+  it.effect("keeps retirement unknown after an unscoped cold Auto query rejects its account", () =>
     Effect.gen(function* () {
       const cli = makeFakeClaudeCli();
       const refusal = yield* openWith(cli, undefined, () => Effect.succeed(false)).pipe(
         Effect.flip,
       );
       assert.equal(refusal.method, "verifyAutoAccount");
-      assert.equal(refusal.nativeOutcome, "retired");
-      assert.match(
-        makeProviderFailure({ cause: refusal }).message,
-        /verify this thread's Claude subscription/,
-      );
+      assert.equal(refusal.nativeOutcome, "unknown");
+      assert.notEqual(makeProviderFailure({ cause: refusal }).retryable, true);
       assert.lengthOf(cli.spawns, 1);
       assert.isFalse(
         cli.controlRequests.some(
@@ -749,22 +746,24 @@ describe("ClaudeAdapter MCP credential channel", () => {
     }),
   );
 
-  it.effect("asks for a retry, not a sign-in, when the account check ran out of time", () =>
-    Effect.gen(function* () {
-      const cli = makeFakeClaudeCli();
-      const refusal = yield* openWith(cli, undefined, () =>
-        Effect.fail(
-          new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
-            method: "verifyAutoAccount",
-            cause: "timeout",
-          }),
-        ),
-      ).pipe(Effect.flip);
-      assert.equal(refusal.nativeOutcome, "retired");
-      const failure = makeProviderFailure({ cause: refusal });
-      assert.isTrue(failure.retryable);
-      assert.match(failure.message, /too busy.*Retry the turn; nobody needs to sign in\./);
-    }),
+  it.effect(
+    "does not suggest retrying an unverified writer after the account check timed out",
+    () =>
+      Effect.gen(function* () {
+        const cli = makeFakeClaudeCli();
+        const refusal = yield* openWith(cli, undefined, () =>
+          Effect.fail(
+            new ClaudeAdapter.ClaudeAgentSdkQueryRunnerError({
+              method: "verifyAutoAccount",
+              cause: "timeout",
+            }),
+          ),
+        ).pipe(Effect.flip);
+        assert.equal(refusal.nativeOutcome, "unknown");
+        const failure = makeProviderFailure({ cause: refusal });
+        assert.notEqual(failure.retryable, true);
+        assert.notMatch(failure.message, /Retry the turn/);
+      }),
   );
 
   it.effect("reads Claude Auto allowance using only the producing SDK query's usage control", () =>

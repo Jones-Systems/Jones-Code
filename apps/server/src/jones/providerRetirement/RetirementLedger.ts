@@ -7,9 +7,15 @@ import type * as Scope from "effect/Scope";
 
 export class WriterRetirementError extends Schema.TaggedError<WriterRetirementError>()(
   "WriterRetirementError",
-  { providerSessionId: ProviderSessionId, cause: Schema.Defect() },
+  {
+    providerSessionId: ProviderSessionId,
+    cause: Schema.Defect(),
+    writerTreeUnverified: Schema.optional(Schema.Literal(true)),
+  },
 ) {
   override get message(): string {
+    if (this.writerTreeUnverified)
+      return "Jones Code could not verify that the previous Claude session and its child processes stopped. Return to the original account or close the previous session before trying again.";
     return "The previous native writer could not be retired.";
   }
 }
@@ -87,6 +93,15 @@ export function makeRetirementLedger() {
           record.threadIds.has(threadId) &&
           (destinationKey === undefined || destinationKey === record.conversationKey),
       ),
+    // A transfer removes its attachment before the adapter answers. If the stream dies
+    // during that call the session close still owns the same writer, even after a refusal.
+    threadsForClose: (scope: Scope.Closeable, attached: ReadonlySet<ThreadId>) => {
+      const threads = new Set(attached);
+      for (const record of pending)
+        if (record.scope === scope && record.kind === "transfer")
+          for (const thread of record.threadIds) threads.add(thread);
+      return threads;
+    },
     /** Session teardowns still closing this thread's previous runtime, on any provider. */
     pendingClosures: (threadId: ThreadId) =>
       [...pending].filter(

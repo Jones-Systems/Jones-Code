@@ -34,6 +34,7 @@ import { ServerConfig } from "../../config.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import {
   ClaudeAgentSdkQueryRunner,
+  ClaudeAgentSdkQueryRunnerError,
   type ClaudeAgentSdkBindings,
   type ClaudeAgentSdkQueryOpenInput,
   layerQueryRunner,
@@ -752,6 +753,166 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
         yield* Deferred.succeed(release, undefined);
         assert.equal(Exit.isSuccess(yield* Fiber.join(proof)), verified);
       }),
+  );
+
+  it.effect.each([
+    "MCP retry",
+    "MCP proof timeout",
+    "account rejection",
+    "account timeout",
+    "synchronous throw",
+    "close and resume",
+  ] as const)("%s waits for the first captured writer tree", (scenario) =>
+    Effect.gen(function* () {
+      const registered = Promise.withResolvers<void>();
+      const stopped = yield* Deferred.make<void>();
+      const empty = yield* Deferred.make<void>();
+      const unit = "first-claude.scope";
+      let launches = 0;
+      const layer = makeTestQueryRunner({
+        query: ({ options }) => {
+          if (++launches === 1) {
+            options!.spawnClaudeCodeProcess!({
+              command: "/bin/sh",
+              args: [
+                "-c",
+                scenario === "synchronous throw" || scenario === "close and resume"
+                  ? "exit 0"
+                  : "exec cat >/dev/null",
+              ],
+              env: { PATH: "/usr/bin:/bin" },
+              signal: new AbortController().signal,
+            });
+            if (scenario === "synchronous throw") throw new Error("query rejected after spawning");
+          }
+          return {
+            initializationResult: async () => ({}),
+            setMcpServers: async () => {
+              registered.resolve();
+              if (launches === 1 && scenario.startsWith("MCP")) return new Promise(() => {});
+              return { added: [], removed: [], errors: {} };
+            },
+            close: () => {},
+            [Symbol.asyncDispose]: async () => {},
+          } as unknown as ClaudeSdk.Query;
+        },
+      }).pipe(
+        Layer.provide(
+          Layer.succeed(AgentScope, {
+            ...AgentScope.defaultValue(),
+            wrap: ({ command, args }) =>
+              Effect.succeed({ command, args, unit, awaitEmpty: Deferred.await(empty) }),
+            stop: () => Deferred.succeed(stopped, undefined).pipe(Effect.asVoid),
+          }),
+        ),
+      );
+      const runner = yield* ClaudeAgentSdkQueryRunner.pipe(Effect.provide(layer));
+      const input = {
+        ...resumedMcpQueryInput,
+        options: { ...resumedMcpQueryInput.options, pathToClaudeCodeExecutable: "/bin/sh" },
+        ...(scenario.startsWith("account")
+          ? {
+              verifyAutoAccount: () =>
+                scenario === "account timeout"
+                  ? Effect.fail(
+                      new ClaudeAgentSdkQueryRunnerError({
+                        method: "verifyAutoAccount",
+                        cause: "timeout",
+                      }),
+                    )
+                  : Effect.succeed(false),
+              autoUsageAccess: Effect.succeed(true),
+            }
+          : {}),
+      };
+      if (scenario === "close and resume") {
+        const first = yield* runner.open(input);
+        yield* first.close;
+        yield* first.exited!;
+      }
+      const opening = yield* runner
+        .open(input)
+        .pipe(Effect.result, Effect.forkChild({ startImmediately: true }));
+      if (scenario.startsWith("MCP")) {
+        yield* Effect.promise(() => registered.promise);
+        yield* TestClock.adjust("90 seconds");
+      }
+      yield* Deferred.await(stopped);
+      yield* TestClock.adjust("1 second");
+      const before = { launches, settled: opening.pollUnsafe() !== undefined };
+      if (scenario === "MCP proof timeout") {
+        yield* TestClock.adjust("10 seconds");
+        const failure = opening.pollUnsafe();
+        yield* Deferred.succeed(empty, undefined);
+        const result = yield* Fiber.join(opening);
+        assert.isDefined(failure);
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") assert.equal(result.failure.nativeOutcome, "unknown");
+        assert.equal(launches, 1);
+        return;
+      }
+      yield* Deferred.succeed(empty, undefined);
+      const result = yield* Fiber.join(opening);
+      assert.deepEqual(before, { launches: 1, settled: false });
+      if (scenario === "MCP retry" || scenario === "close and resume") {
+        assert.equal(result._tag, "Success");
+        if (result._tag === "Success") yield* result.success.close;
+        assert.equal(launches, 2);
+      } else {
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") {
+          assert.equal(result.failure.nativeOutcome, "retired");
+          const failure = makeProviderFailure({ cause: result.failure });
+          if (scenario === "account rejection")
+            assert.match(failure.message, /verify this thread's Claude subscription/);
+          if (scenario === "account timeout") {
+            assert.isTrue(failure.retryable);
+            assert.match(failure.message, /too busy.*Retry the turn; nobody needs to sign in\./);
+          }
+        }
+        assert.equal(launches, 1);
+      }
+    }),
+  );
+
+  it.effect("termination caches only successful writer proof", () =>
+    Effect.gen(function* () {
+      const cli = fakeClaudeCli("cat >/dev/null");
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(NodePath.dirname(cli), { recursive: true, force: true })),
+      );
+      const unit = "transient-claude.scope";
+      let probes = 0;
+      const session = yield* openFakeCli(cli).pipe(
+        Effect.provide(
+          realQueryRunner.pipe(
+            Layer.provide(
+              Layer.succeed(AgentScope, {
+                ...AgentScope.defaultValue(),
+                wrap: ({ command, args }) =>
+                  Effect.succeed({
+                    command,
+                    args,
+                    unit,
+                    awaitEmpty: Effect.suspend(() =>
+                      ++probes === 1
+                        ? Effect.fail(
+                            new AgentScopeStopError({ unit, detail: "temporarily unavailable" }),
+                          )
+                        : Effect.void,
+                    ),
+                  }),
+              }),
+            ),
+          ),
+        ),
+      );
+      yield* session.close;
+      yield* Effect.flip(session.termination);
+      yield* session.termination;
+      yield* session.termination;
+      assert.equal(probes, 2);
+    }),
   );
 
   // The leftover child holds a FIFO open; its death produces EOF without polling.

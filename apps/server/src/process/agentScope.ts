@@ -5,7 +5,6 @@ import {
   type AgentControlGroups,
   type AgentProcess,
   AgentScope,
-  AgentScopeStopError,
   agentScopeCommand,
   type AgentScopeShape,
   type AgentSystemdScope,
@@ -600,7 +599,7 @@ export const make = Effect.gen(function* () {
     systemctl: string,
     unit: string,
   ) {
-    for (let attempt = 0; attempt < 150; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       const shown = yield* run(systemctl, [
         "--user",
         "show",
@@ -624,12 +623,10 @@ export const make = Effect.gen(function* () {
         )
           return;
       }
-      yield* Effect.sleep("100 millis");
+      // Stop retries can outlive a caller's deadline. A late observer still needs this
+      // exact unit, including after a transient failure to reach the user manager.
+      yield* Effect.sleep(attempt < 50 ? "100 millis" : attempt < 80 ? "1 second" : "5 seconds");
     }
-    return yield* new AgentScopeStopError({
-      unit,
-      detail: "Could not confirm that the captured writer scope emptied.",
-    });
   });
 
   const kill: AgentScopeShape["kill"] = Effect.fn("AgentScope.kill")(function* (threadId) {

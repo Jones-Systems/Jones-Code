@@ -125,9 +125,17 @@ a verifier, including unscoped, macOS and Windows launches, cannot authorize
 this live transfer. A stopped turn that cleared its binding also needs a
 session whose close confirms the writer tree exited.
 
+A failed Claude query open uses the same proof before retrying MCP registration
+or reporting that a rejected query retired. If a writer started and proof is
+unavailable, the outcome stays unknown. An open that times out cannot remove
+the previous scoped launch's barrier. Only a successful observation is cached.
+Scope probes slow down while shutdown retries continue.
+
 If Claude refuses before attempting close, for example when a background task
 starts, the manager restores that same live attachment. It fails existing
 waiters and removes only that transfer's observer so a fresh send can try again.
+If the event stream already died, the refusal still settles that observer.
+It cannot restore a removed session or clear the independent close fence.
 An uncertain close keeps its fence.
 
 A session whose event stream died must not hold its thread. Its finalizer still

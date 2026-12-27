@@ -1989,6 +1989,7 @@ export const makeClaudeQueryRunner = (
     };
 
     /** Closed CLIs by session. Until it has exited, a CLI can still write its transcript. */
+    const closingTrees = new Map<string, ClaudeAgentSdkQuerySession["termination"]>();
     const closing = new Map<string, Promise<void>>();
     const noteClosing = (sessionId: string, exit: Promise<void>) => {
       closing.set(sessionId, exit);
@@ -1998,6 +1999,13 @@ export const makeClaudeQueryRunner = (
     // The open span below is the tracing boundary for both attempts.
     const openQuery = Effect.fnUntraced(function* (input: ClaudeAgentSdkQueryOpenInput) {
       let sessionId = input.options.resume ?? input.options.sessionId ?? "";
+      // A timeout only ends this open. Leave the captured barrier for every later retry.
+      const priorTree = closingTrees.get(sessionId);
+      if (priorTree !== undefined)
+        yield* priorTree.pipe(
+          Effect.timeout("10 seconds"),
+          Effect.mapError((cause) => queryRunnerError(cause, "termination")),
+        );
       const lastExit = closing.get(sessionId);
       if (lastExit !== undefined) {
         const exit = yield* Effect.promise(() => lastExit).pipe(Effect.timeoutOption("10 seconds"));
@@ -2177,7 +2185,7 @@ export const makeClaudeQueryRunner = (
         hasExited: boolean;
       }> = [];
       let knownSpawnFailures = 0;
-      let rejectedQueryRetired = false;
+      let rejectedOutcome: "not_spawned" | "retired" | "unknown" = "unknown";
       const awaitCapturedExits = Effect.suspend(() =>
         Effect.forEach(processExits, Deferred.await, {
           concurrency: "unbounded",
@@ -2188,16 +2196,24 @@ export const makeClaudeQueryRunner = (
       // as the exit handler, then verify this launch, once, even with several exit observers.
       const verifyTree =
         unit && !options.spawnClaudeCodeProcess ? (launch?.awaitEmpty ?? launch?.stop) : undefined;
-      const termination = yield* Effect.cached(
-        Deferred.await(spawnObserved).pipe(
-          Effect.andThen(awaitCapturedExits),
-          Effect.andThen(Effect.suspend(() => stopper.stop())),
-          Effect.andThen(
-            verifyTree?.pipe(Effect.mapError((cause) => queryRunnerError(cause, "termination"))) ??
-              Effect.void,
-          ),
-        ),
-      );
+      const verification = Semaphore.makeUnsafe(1);
+      let verified = false;
+      const termination: ClaudeAgentSdkQuerySession["termination"] = Effect.gen(function* () {
+        if (verified) return;
+        yield* Deferred.await(spawnObserved);
+        yield* awaitCapturedExits;
+        yield* stopper.stop();
+        if (verifyTree !== undefined)
+          yield* verifyTree.pipe(
+            Effect.mapError((cause) => queryRunnerError(cause, "termination")),
+          );
+        verified = true;
+        if (closingTrees.get(sessionId) === termination) closingTrees.delete(sessionId);
+      }).pipe(verification.withPermits(1));
+      const retainTree = () => {
+        if (sessionId && verifyTree !== undefined && !verified)
+          closingTrees.set(sessionId, termination);
+      };
       let spawnedProcess: ClaudeSpawnedProcess | undefined;
       const processExited = () => capturedChildren.every((owner) => owner.hasExited);
       let processExit: Promise<void> | undefined;
@@ -2261,7 +2277,42 @@ export const makeClaudeQueryRunner = (
             )
           : [];
       const closeStdio = Effect.sync(() => stdio?.close());
+      // A failed initialization and a synchronous SDK throw can both follow a successful
+      // spawn. SDK disposal and launcher exit alone cannot authorize another transcript writer.
+      const rejectOpen = Effect.fnUntraced(function* (runtime?: ReturnType<typeof sdkQuery>) {
+        closed = true;
+        stopper.beginTeardown();
+        retainTree();
+        yield* Queue.shutdown(promptQueue);
+        for (const owner of capturedChildren) {
+          if (!owner.hasExited)
+            yield* Effect.try({
+              try: () => owner.child.kill("SIGKILL"),
+              catch: (cause) => queryRunnerError(cause, "close"),
+            }).pipe(Effect.ignore);
+        }
+        if (runtime !== undefined) {
+          const disposed = yield* Effect.tryPromise({
+            try: () => runtime[Symbol.asyncDispose](),
+            catch: (cause) => queryRunnerError(cause, "close"),
+          }).pipe(Effect.interruptible, Effect.timeout("10 seconds"), Effect.result);
+          if (disposed._tag === "Failure") return;
+        }
+        if (processExits.length === knownSpawnFailures) {
+          rejectedOutcome = "not_spawned";
+          if (closingTrees.get(sessionId) === termination) closingTrees.delete(sessionId);
+          return;
+        }
+        const result = yield* termination.pipe(
+          Effect.interruptible,
+          Effect.timeout("10 seconds"),
+          Effect.result,
+        );
+        if (result._tag === "Success" && verifyTree !== undefined) rejectedOutcome = "retired";
+      });
       const spawnClaudeCodeProcess = (spawnOptions: ClaudeSpawnOptions) => {
+        // A deferred SDK callback cannot add a writer after cleanup took its snapshot.
+        if (closed || verified) throw queryRunnerError("Query already closed.", "query");
         const exited = Deferred.makeUnsafe<void, ClaudeAgentSdkQueryRunnerError>();
         processExits.push(exited);
         try {
@@ -2440,41 +2491,14 @@ export const makeClaudeQueryRunner = (
                   },
                 });
               }),
-            ).pipe(
-              Effect.onError(() =>
-                Effect.sync(stopper.beginTeardown).pipe(
-                  Effect.andThen(Queue.shutdown(promptQueue)),
-                  // SDK disposal can return before process exit; await the owned child's exit before retrying.
-                  Effect.andThen(
-                    Effect.gen(function* () {
-                      for (const owner of capturedChildren) {
-                        if (!owner.hasExited) owner.child.kill("SIGKILL");
-                      }
-                      yield* awaitCapturedExits.pipe(Effect.timeout("10 seconds"));
-                    }),
-                  ),
-                  Effect.ensuring(
-                    Effect.tryPromise({
-                      try: () => queryRuntime[Symbol.asyncDispose](),
-                      catch: (cause) => queryRunnerError(cause, "close"),
-                    }).pipe(Effect.orDie),
-                  ),
-                  Effect.tap(() =>
-                    Effect.sync(() => {
-                      rejectedQueryRetired =
-                        capturedChildren.length > 0 &&
-                        capturedChildren.length === processExits.length &&
-                        capturedChildren.every((owner) => owner.hasExited);
-                    }),
-                  ),
-                  Effect.orDie,
-                ),
-              ),
-            ),
+            ).pipe(Effect.onError(() => rejectOpen(queryRuntime))),
           ),
           Effect.onError(() => closeStdio),
         ),
       ).pipe(
+        // A synchronous throw provides no SDK handle to dispose. The captured spawn is
+        // still ours. Initialization failures already ran the same cleanup with their handle.
+        Effect.onError(() => (closed ? Effect.void : rejectOpen())),
         Effect.mapError(
           (error) =>
             new ClaudeAgentSdkQueryRunnerError({
@@ -2483,9 +2507,7 @@ export const makeClaudeQueryRunner = (
               nativeOutcome:
                 processExits.length > 0 && processExits.length === knownSpawnFailures
                   ? "not_spawned"
-                  : error.method === "verifyAutoAccount" && rejectedQueryRetired
-                    ? "retired"
-                    : "unknown",
+                  : rejectedOutcome,
             }),
         ),
       );
@@ -2847,7 +2869,9 @@ export const makeClaudeQueryRunner = (
           stopper.beginTeardown();
           // A Stop waits for its own CLI, and a forced Stop gives it up. The first close decides,
           // because the SDK then rejects every interrupt.
-          if (processExit && sessionId && !stopped && !closed) noteClosing(sessionId, processExit);
+          if (!closed) retainTree();
+          if (!verifyTree && processExit && sessionId && !stopped && !closed)
+            noteClosing(sessionId, processExit);
           closed = true;
           return processExited() || descendants === undefined ? Effect.void : descendants.refresh;
         }).pipe(
@@ -2933,11 +2957,14 @@ export const makeClaudeQueryRunner = (
         );
         return yield* openQuery(input).pipe(
           Effect.catchIf(
-            (error) => isClaudeMcpRegistrationTimeoutError(error.cause),
+            (error) =>
+              (error.nativeOutcome === "not_spawned" || error.nativeOutcome === "retired") &&
+              isClaudeMcpRegistrationTimeoutError(error.cause),
             () =>
               reopen(input).pipe(
                 Effect.catchIf(
                   (error) =>
+                    (error.nativeOutcome === "not_spawned" || error.nativeOutcome === "retired") &&
                     userServers.length > 0 &&
                     isClaudeMcpRegistrationTimeoutError(error.cause) &&
                     error.cause.phase === "setMcpServers",
@@ -20430,7 +20457,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             result,
             () => initial,
           );
-          return { compacted, afterTokenCount, tokensAtCut, exited: query.exited };
+          return {
+            compacted,
+            afterTokenCount,
+            tokensAtCut,
+            exited: query.confirmsWriterTreeExit ? query.termination : query.exited,
+          };
         }, scopedInSession);
 
         const prepareCompaction = Effect.fn("ClaudeAdapter.prepareCompaction")(

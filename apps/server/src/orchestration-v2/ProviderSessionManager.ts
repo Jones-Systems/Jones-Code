@@ -3282,7 +3282,10 @@ export const layerWithOptions = (
                   source: existing.runtime,
                   scope: existing.scope,
                   providerSessionId: input.providerSessionId,
-                  threadIds: existing.attachedThreadIds,
+                  threadIds: retirements.threadsForClose(
+                    existing.scope,
+                    existing.attachedThreadIds,
+                  ),
                   kind: "session",
                   sessionWide: true,
                   bindings: [],
@@ -7469,17 +7472,19 @@ export const layerWithOptions = (
               threadAttachmentKey(input),
               Ref.update(sessions, (current) => {
                 const key = sessionKey(input.providerSessionId);
+                // The stream may already have removed this session and started closing its
+                // scope. Settle only our refused observer, even when there is nothing to reattach.
+                if (recoveryRetirements.capture(observer.binding) !== observer) return current;
+                recoveryRetirements.refuse(observer, failure);
                 const latest = current.get(key);
                 if (
                   latest?.runtime !== entry.runtime ||
                   latest.scope !== entry.scope ||
                   latest.attachedThreadIds.size !== 0 ||
                   latest.loadedProviderThreadKeyByThread.has(input.threadId) ||
-                  recoveryRetirements.capture(observer.binding) !== observer ||
                   !retirements.withdrawTransfer(record)
                 )
                   return current;
-                recoveryRetirements.refuse(observer, failure);
                 captured.restoreLoad();
                 const loadedProviderThreadKeyByThread = new Map(
                   latest.loadedProviderThreadKeyByThread,
@@ -7555,6 +7560,10 @@ export const layerWithOptions = (
                     record.completion,
                     new RetirementLedger.WriterRetirementError({
                       providerSessionId: input.providerSessionId,
+                      ...(entry.runtime.driver === "claudeAgent" &&
+                      entry.runtime.confirmsWriterTreeExit?.() === false
+                        ? { writerTreeUnverified: true as const }
+                        : {}),
                       cause,
                     }),
                   ),

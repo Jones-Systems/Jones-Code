@@ -19,6 +19,7 @@ import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { readProviderReplayTranscript } from "@t3tools/provider-testing/replayTranscript";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -396,6 +397,7 @@ const claudeAccountSwitch = Effect.fn("DeadWriterSwitch.claudeAccountSwitch")(fu
   /** Ends the recording while the first turn still runs. */
   readonly interrupted?: boolean;
   readonly sharedHome?: boolean;
+  readonly crash?: Deferred.Deferred<void>;
   readonly taskGate?: ReturnType<typeof makeProviderReplayGate>;
   readonly retirement?: {
     readonly confirmsWriterTreeExit?: boolean;
@@ -466,6 +468,19 @@ const claudeAccountSwitch = Effect.fn("DeadWriterSwitch.claudeAccountSwitch")(fu
                 opened.push(runtime);
                 Object.assign(runtime, {
                   events: runtime.events.pipe(
+                    Stream.interruptWhen(
+                      options.crash === undefined
+                        ? Effect.never
+                        : Deferred.await(options.crash).pipe(
+                            Effect.andThen(
+                              new ProviderAdapter.ProviderAdapterEventStreamError({
+                                driver: claude.driver,
+                                providerSessionId: input.providerSessionId,
+                                cause: "synthetic stream loss during retirement",
+                              }),
+                            ),
+                          ),
+                    ),
                     Stream.tap((event) => {
                       return event.type === "provider_session.updated" &&
                         event.providerSession.status === "stopped"
@@ -720,6 +735,111 @@ it.live("a busy refusal before Claude closes permits a fresh send when the task 
       assert.isNull(observer);
       assert.equal(closes, 1);
       assert.lengthOf((yield* Ref.get(setup.nextState)).started, 1);
+    }).pipe(Effect.scoped, Effect.provide(setup.layer));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect(
+  "a late busy refusal settles its observer after stream loss without clearing the close fence",
+  () =>
+    Effect.gen(function* () {
+      const name = "busy-stream-loss";
+      const crash = yield* Deferred.make<void>();
+      const entered = yield* Deferred.make<void>();
+      const refuse = yield* Deferred.make<void>();
+      const closing = yield* Deferred.make<void>();
+      const exit = yield* Deferred.make<void>();
+      const setup = yield* claudeAccountSwitch({
+        name,
+        sharedHome: true,
+        crash,
+        retirement: {
+          close: Deferred.succeed(closing, undefined).pipe(Effect.asVoid),
+          termination: Deferred.await(exit),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
+        yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
+        const first = yield* thread.settled(1);
+        const old = first.projection.providerThreads.find(
+          (row) => row.id === first.run.providerThreadId,
+        )!;
+        const binding = ProviderAdapter.runtimeBinding(
+          old,
+          old.runtimeIdentity!.runtimeGeneration!,
+        )!;
+        const runtime = setup.opened[0]!;
+        Object.assign(runtime, {
+          retireThreadForTransfer: () =>
+            Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(refuse)),
+              Effect.andThen(
+                new ProviderAdapter.ProviderAdapterProtocolError({
+                  driver: runtime.driver,
+                  reason: "retirement_refused_before_close",
+                  detail: "busy",
+                }),
+              ),
+            ),
+        });
+        const detach = yield* sessions
+          .detach({
+            threadId: thread.threadId,
+            providerSessionId: old.providerSessionId!,
+            requireWriterRetirement: true,
+          })
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(entered);
+        const observer = yield* sessions.captureThreadRetirement!(binding);
+        assert.isNotNull(observer);
+        yield* Deferred.succeed(crash, undefined);
+        yield* Deferred.await(closing);
+        assert.isFalse(yield* sessions.isLive(old.providerSessionId!));
+        yield* Deferred.succeed(refuse, undefined);
+        assert.equal((yield* Fiber.join(detach))._tag, "WriterRetirementError");
+        const proof = yield* observer!.awaitRetired.pipe(
+          Effect.result,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        const fence = yield* sessions.awaitThreadRetirement!({
+          threadId: thread.threadId,
+          instanceId: setup.next.instanceId,
+        }).pipe(Effect.result, Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("1 second");
+        assert.equal(proof.pollUnsafe()?._tag, "Success");
+        assert.equal((yield* Fiber.join(proof))._tag, "Failure");
+        assert.isNull(yield* sessions.captureThreadRetirement!(binding));
+        assert.isUndefined(fence.pollUnsafe());
+        yield* Deferred.succeed(exit, undefined);
+        assert.equal((yield* Fiber.join(fence))._tag, "Success");
+      }).pipe(
+        Effect.ensuring(Deferred.succeed(exit, undefined)),
+        Effect.scoped,
+        Effect.provide(setup.layer),
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.live("a switch without writer verification explains how to recover", () =>
+  Effect.gen(function* () {
+    const name = "no-writer-proof";
+    const setup = yield* claudeAccountSwitch({
+      name,
+      sharedHome: true,
+      retirement: { confirmsWriterTreeExit: false, close: Effect.void, termination: Effect.void },
+    });
+    yield* Effect.gen(function* () {
+      const thread = yield* makeThread(name, setup.cwd, CLAUDE_MODEL_SELECTION);
+      yield* thread.send(1, MULTI_TURN_FIRST_PROMPT, CLAUDE_MODEL_SELECTION);
+      assert.equal((yield* thread.settled(1)).run.status, "completed");
+      yield* thread.send(2, "switch account", setup.next);
+      const second = yield* thread.settled(2);
+      assert.equal(second.run.status, "failed");
+      assert.include(second.errors.join("\n"), "child processes");
+      assert.include(second.errors.join("\n"), "original account");
+      assert.lengthOf((yield* Ref.get(setup.nextState)).started, 0);
     }).pipe(Effect.scoped, Effect.provide(setup.layer));
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
