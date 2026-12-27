@@ -5550,11 +5550,7 @@ export const layerWsRpc = (
             serverBrowser.setPrivateSignIn(input, currentSessionId),
           [WS_METHODS.previewReportStatus]: (input) => previewManager.reportStatus(input),
           [WS_METHODS.subscribePreviewEvents]: (_input) =>
-            Stream.unwrap(
-              previewManager
-                .projectEventsFor(currentSessionId)
-                .pipe(Effect.map((project) => Stream.map(previewManager.events, project))),
-            ),
+            PreviewManager.eventsForViewer(previewManager, currentSessionId),
           [WS_METHODS.subscribeHtmlPreviewTheme]: ({ threadId, theme }) =>
             threadViewers.watchPreviewTheme(threadId, theme),
           [WS_METHODS.deviceConfigure]: (input) => deviceService.configure(input),

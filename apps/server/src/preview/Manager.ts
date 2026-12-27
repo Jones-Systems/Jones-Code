@@ -39,6 +39,7 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 interface ServerTabRuntime {
+  readonly privateEpoch?: (key: string) => symbol | undefined;
   readonly privateOwner?: (key: string) => string | null | undefined;
   readonly inheritPrivacy?: (snapshot: PreviewSessionSnapshot) => void;
   readonly withProfile?: (
@@ -72,6 +73,7 @@ export class PreviewManager extends Context.Service<
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
     readonly reportStatus: (
       input: PreviewReportStatusInput & { readonly serverControlled?: boolean },
+      isCurrent?: () => boolean,
     ) => Effect.Effect<void, PreviewError>;
     /** Reserves headless ownership before launch, then records the actual engine for either runtime. */
     readonly markHeadless: (
@@ -130,6 +132,17 @@ export class PreviewManager extends Context.Service<
     readonly subscribeEvents: Effect.Effect<PubSub.Subscription<PreviewEvent>, never, Scope.Scope>;
   }
 >()("t3/preview/Manager/PreviewManager") {}
+
+/** Resolve once when each subscriber starts. Ownership is checked on every item. */
+export const eventsForViewer = (
+  manager: Pick<PreviewManager["Service"], "events" | "projectEventsFor">,
+  viewer: string,
+) =>
+  Stream.unwrap(
+    Effect.suspend(() => manager.projectEventsFor(viewer)).pipe(
+      Effect.map((project) => Stream.map(manager.events, project)),
+    ),
+  );
 
 interface ManagerState {
   readonly sessions: ReadonlyMap<string, PreviewSessionSnapshot>;
@@ -191,8 +204,9 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>
   >();
   let runtime: ServerTabRuntime | undefined;
-  const metadata = viewerMetadata(({ threadId, tabId }) =>
-    runtime?.privateOwner?.(compositeKey(threadId, tabId)),
+  const metadata = viewerMetadata(
+    ({ threadId, tabId }) => runtime?.privateOwner?.(compositeKey(threadId, tabId)),
+    ({ threadId, tabId }) => runtime?.privateEpoch?.(compositeKey(threadId, tabId)),
   );
   const registerRuntime: PreviewManager["Service"]["registerRuntime"] = (handler) =>
     Effect.acquireRelease(
@@ -228,7 +242,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
           new PreviewSessionLookupError({ threadId, tabId }),
         );
       }
-      return mutator(session).pipe(
+      return mutator(metadata.current(session)).pipe(
         Effect.flatMap(
           Effect.fn("PreviewManager.commitMutation")(function* ({ next, emit, result }) {
             const revision = emit ? state.revision + 1 : state.revision;
@@ -350,7 +364,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
 
   const reportStatus: PreviewManager["Service"]["reportStatus"] = Effect.fn(
     "PreviewManager.reportStatus",
-  )(function* (input) {
+  )(function* (input, isCurrent) {
     yield* mutateExistingSession(
       input.threadId,
       input.tabId,
@@ -358,6 +372,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         if (session.runtime === "server" && !input.serverControlled)
           return yield* new PreviewControlRequiredError({ tabId: input.tabId });
         const updatedAt = yield* currentIsoTimestamp;
+        if (isCurrent?.() === false) return { next: session, emit: null, result: undefined };
         const snapshot: PreviewSessionSnapshot = {
           ...session,
           navStatus: input.navStatus,

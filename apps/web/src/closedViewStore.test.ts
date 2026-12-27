@@ -36,10 +36,11 @@ describe("closedViewStore", () => {
           ...ordinary,
           tabId,
           privateSignIn: tabId === "during",
-          navStatus: { _tag: "Success", url: "https://example.test/" + tabId, title: tabId },
+          navStatus: { _tag: "Success", url: "https://example.test/?code=" + tabId, title: tabId },
         },
       });
     }
+    expect(JSON.stringify(useClosedViewStore.getState().entries)).not.toContain("during");
     await useClosedViewStore.persist.rehydrate();
     expect(
       useClosedViewStore

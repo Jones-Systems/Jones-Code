@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
-import { BrowserTabMenu } from "./BrowserTabMenu";
+import { BrowserTabMenu, PrivateSignInWarning } from "./BrowserTabMenu";
 
 import type { ReactNode } from "react";
 import { act } from "react";
@@ -19,7 +19,11 @@ vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({ goBack: vi.
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../../components/ui/EmptyState", () => ({ EmptyState: () => null }));
-vi.mock("../../state/entities", () => ({ useEnvironmentPreviewTunnelOff: () => false }));
+const config = vi.hoisted(() => vi.fn());
+vi.mock("../../state/entities", () => ({
+  useEnvironmentPreviewTunnelOff: () => false,
+  useEnvironmentServerConfig: config,
+}));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({ presentationById: new Map() }),
 }));
@@ -78,6 +82,17 @@ vi.mock("@effect/atom-react", () => ({ useAtomValue: () => true }));
 vi.mock("./useOpenLocalPreview", () => ({
   useOpenLocalPreview: () => vi.fn(),
 }));
+
+it("warns about other viewers until the server confirms exclusive sign-in", () => {
+  const warning = () =>
+    renderToStaticMarkup(<PrivateSignInWarning environmentId={EnvironmentId.make("env")} />);
+  config.mockReturnValue({ environment: { capabilities: { previewPrivateSignIn: true } } });
+  expect(warning()).toContain("Other viewers may see this page.");
+  config.mockReturnValue({
+    environment: { capabilities: { previewExclusivePrivateSignIn: true } },
+  });
+  expect(warning()).toBe("");
+});
 
 it("offers private sign-in actions only to the owner or a permitted claimant", () => {
   const end = vi.fn(),

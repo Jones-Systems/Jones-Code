@@ -21,7 +21,7 @@ import { useThreadServerBrowserTabs } from "../../state/preview";
 import { usePreparedConnection } from "../../state/session";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { BrowserChrome } from "./BrowserBar";
-import { BrowserTabMenu } from "./BrowserTabMenu";
+import { BrowserTabMenu, PrivateSignInWarning } from "./BrowserTabMenu";
 import { browserTabTitle, browserTabUrl, latestBrowserTab } from "./browserTabs";
 import {
   PreviewStreamWebView,
@@ -139,6 +139,7 @@ function BrowserPreviewScreen({
       edges={["left", "right"]}
       style={{ flex: 1, backgroundColor: themeVariables["--color-sheet-solid"] }}
     >
+      {tab?.privateSignIn ? <PrivateSignInWarning environmentId={environmentId} /> : null}
       <BrowserChrome
         key={tab ? `address:${tab.tabId}` : "address"}
         scrollsUnderBar={false}
