@@ -20,7 +20,6 @@ import {
   withPendingQuestionRequest,
   type QuestionFill,
 } from "./finishQuestionFill";
-import { finishInPopout } from "./questionCaptureRelay";
 import { questionMarksForArm } from "./questionCaptures";
 import { settleQuestionCapture } from "./questionMarks";
 import { splitTranscript } from "./splitTranscript";
@@ -163,9 +162,7 @@ export async function deliverQuestionTranscript(
   if (recorder.isDeliveryBlocked(delivery)) return;
   try {
     if (fill === null) return;
-    const popout = await finishInPopout(fill);
-    if (popout === "accepted") return;
-    await finishQuestionFill(fill, { router, respondToUserInput, maySend: popout === "none" });
+    await finishQuestionFill(fill, { router, respondToUserInput });
   } finally {
     settleQuestionCapture(armId);
   }

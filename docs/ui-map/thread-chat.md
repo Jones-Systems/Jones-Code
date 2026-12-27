@@ -673,6 +673,23 @@ navigation, provider execution, native mobile, or packaged desktop behavior.
 PR attachments retain the reviewed before/after evidence. The temporary browser
 fixture was removed after capture; no live application state was used.
 
+## Popping out a request
+
+With a pending question or destructive approval in a synthetic thread, open
+**Pop out** from its inline card. Repeat from the notification dock while
+another thread is open. The desktop panel should contain only the popped-out
+requests. In a browser, an older desktop shell or a failed open, look for the
+floating card above the workspace. The source thread and thread count stay put.
+
+Edit an answer, or untick an item and type a note. Close the native window,
+use **Dock back**, or reload the main window. Check that the pending request
+and its edits return to the thread or dock. Open it again and use the title to
+visit its thread. Answering from the panel should resolve only that request.
+The [coordinator](../../apps/web/src/jones/attentionNotifications/AttentionNotificationCoordinator.tsx)
+shares the thread's question and approval controls. Browser tests cover
+fallback and draft recovery. Native window behavior requires a separate
+desktop run with isolated synthetic state.
+
 ## Structured owner questions
 
 `t3_request_user_response` accepts a brief Markdown instruction or 1–5 structured

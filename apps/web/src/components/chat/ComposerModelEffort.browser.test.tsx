@@ -1,20 +1,24 @@
 import "~/index.css";
-import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import "~/index.css";
-
 import { act, render } from "../../../test/render";
+import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { PortalContainerContext } from "../ui/portal-container";
 import { ComposerEffortColumn, describeComposerEffort } from "./ComposerModelEffort";
-import type { TraitsSelectionInput } from "./TraitsPicker";
+import {
+  readPromptUltrathink,
+  type TraitsSelectionInput,
+  useTraitsSelection,
+} from "./TraitsPicker";
+import { getComposerEffectiveTraitsOptions } from "./composerProviderState";
 
 // Shaped like Devin over ACP: its session mode comes first, and its reasoning id is its own.
 const models: ReadonlyArray<ServerProviderModel> = [
@@ -165,4 +169,146 @@ it("moves between effort and option rows with arrow keys in a thread pop-out", a
 
   await press("ArrowUp");
   expect(popoutWindow.document.activeElement?.textContent).toContain("High");
+});
+
+it("shows the inherited effort and saves explicit picks alongside other model options", async () => {
+  const initialStore = useComposerDraftStore.getState();
+  using _draft = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(initialStore, true),
+  };
+  const draftId = DraftId.make("effort-column-draft");
+  const instanceId = ProviderInstanceId.make("effort-column-codex");
+  const provider = ProviderDriverKind.make("codex");
+  const model = "gpt-6.2-sol";
+  const choices = [
+    { id: "low", label: "Quick" },
+    { id: "medium", label: "Medium" },
+    { id: "high", label: "Deep", isDefault: true },
+    { id: "xhigh", label: "Extra High" },
+    { id: "max", label: "Maximum" },
+    { id: "adaptive", label: "Adaptive model supplied effort" },
+  ];
+  const catalog = [
+    {
+      slug: model,
+      name: "GPT-6.2 Sol",
+      isCustom: false,
+      capabilities: createModelCapabilities({
+        optionDescriptors: [
+          { id: "reasoningEffort", label: "Reasoning effort", type: "select", options: choices },
+          { id: "fastMode", label: "Fast", type: "boolean" },
+        ],
+      }),
+    },
+  ];
+  const otherOptions = [
+    { id: "fastMode", value: true },
+    { id: "futureTrait", value: "saved" },
+  ];
+  const input = { provider, instanceId, model, models: catalog, modelOptions: otherOptions };
+  const inherited = getComposerEffectiveTraitsOptions({
+    ...input,
+    defaultModelSelection: {
+      instanceId,
+      model,
+      options: [{ id: "reasoningEffort", value: "medium" }],
+    },
+    defaultDriverKind: provider,
+  });
+  await using screen = await render(
+    <ComposerEffortColumn traits={{ ...input, ...inherited, draftId }} />,
+    {
+      router: false,
+    },
+  );
+  const level = (label: string) => screen.getByRole("radio", { name: new RegExp(`^${label}`) });
+  await expect.element(level("Medium")).toHaveAttribute("aria-checked", "true");
+  expect(
+    useComposerDraftStore.getState().stickyModelSelectionByProvider[instanceId],
+  ).toBeUndefined();
+  expect(useComposerDraftStore.getState().getComposerDraft(draftId)).toBeNull();
+
+  for (const { id, label } of choices) {
+    await userEvent.click(level(label));
+    const state = useComposerDraftStore.getState();
+    const selection = state.stickyModelSelectionByProvider[instanceId];
+    expect(selection).toEqual({
+      instanceId,
+      model,
+      options: [{ id: "reasoningEffort", value: id }, ...otherOptions],
+    });
+    expect(state.getComposerDraft(draftId)?.modelSelectionByProvider[instanceId]).toEqual(
+      selection,
+    );
+    await screen.rerender(
+      <ComposerEffortColumn traits={{ ...input, draftId, modelOptions: selection?.options }} />,
+    );
+    await expect.element(level(label)).toHaveAttribute("aria-checked", "true");
+  }
+});
+
+it("keeps prompt-injected reasoning under prompt control and respects the opt-out", async () => {
+  const descriptor: Extract<ProviderOptionDescriptor, { type: "select" }> = {
+    id: "effort",
+    label: "Reasoning effort",
+    type: "select",
+    options: [
+      { id: "high", label: "High", isDefault: true },
+      { id: "ultrathink", label: "Ultrathink" },
+    ],
+    promptInjectedValues: ["ultrathink"],
+  };
+  const onModelOptionsChange = vi.fn();
+  const onPromptEdit = vi.fn();
+  const traits = {
+    provider: ProviderDriverKind.make("claudeAgent"),
+    instanceId: ProviderInstanceId.make("effort-column-claude"),
+    model: "claude-opus-5-5",
+    models: [
+      {
+        slug: "claude-opus-5-5",
+        name: "Claude Opus",
+        isCustom: false,
+        capabilities: createModelCapabilities({ optionDescriptors: [descriptor] }),
+      },
+    ],
+    onModelOptionsChange,
+    onPromptEdit,
+  } satisfies TraitsSelectionInput;
+  const view = (prompt: string) => (
+    <ComposerEffortColumn traits={{ ...traits, promptUltrathink: readPromptUltrathink(prompt) }} />
+  );
+  await using screen = await render(view("Please ultrathink about this"), { router: false });
+  const high = screen.getByRole("radio", { name: /^High/ });
+  await expect.element(high).toBeDisabled();
+  await expect.element(screen.getByRole("radio", { name: "Ultrathink" })).not.toBeInTheDocument();
+  await act(() => (high.element() as HTMLButtonElement).click());
+  expect(onPromptEdit).not.toHaveBeenCalled();
+  expect(onModelOptionsChange).not.toHaveBeenCalled();
+
+  await screen.rerender(view("Ultrathink:\nExplain"));
+  await expect.element(high).toHaveAttribute("aria-checked", "false");
+  await userEvent.click(high);
+  expect(onPromptEdit).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
+  expect(onPromptEdit.mock.calls[0]![0]("Ultrathink:\nExplain")).toBe("Explain");
+  expect(onModelOptionsChange).toHaveBeenCalledExactlyOnceWith([{ id: "effort", value: "high" }]);
+
+  onPromptEdit.mockClear();
+  onModelOptionsChange.mockClear();
+  function AttemptInjection() {
+    const selection = useTraitsSelection({
+      ...traits,
+      promptUltrathink: readPromptUltrathink("Explain"),
+      allowPromptInjectedEffort: false,
+    });
+    return (
+      <button onClick={() => selection.changeSelect(descriptor, "ultrathink")}>
+        Attempt injection
+      </button>
+    );
+  }
+  await screen.rerender(<AttemptInjection />);
+  await userEvent.click(screen.getByRole("button", { name: "Attempt injection" }));
+  expect(onPromptEdit).not.toHaveBeenCalled();
+  expect(onModelOptionsChange).not.toHaveBeenCalled();
 });

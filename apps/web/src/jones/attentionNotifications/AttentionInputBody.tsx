@@ -66,11 +66,17 @@ export function AttentionInputBody({
         ? null
         : clampFileAttachmentUploadBytes(advertisedFileBytes),
   };
+  // The inbox can list more than one question for the same thread. The composer edits
+  // the first pending request, so scope it to this card before it chooses a draft or sends.
+  const pending = projection === null ? null : derivePendingThreadRequests(projection);
   const requests = usePendingThreadRequests({
     environmentId,
     activeThreadId: threadId,
     serverProjection: projection,
-    pendingRequests: projection === null ? null : derivePendingThreadRequests(projection),
+    pendingRequests: pending && {
+      ...pending,
+      userInputs: pending.userInputs.filter((request) => request.requestId === entry.requestId),
+    },
     supportsQuestionAttachments: capabilities.supportsQuestionAttachments,
     composerDraftTarget: threadRef,
     setComposerDraftPrompt,
