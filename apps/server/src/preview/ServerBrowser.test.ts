@@ -66,6 +66,7 @@ import {
 } from "../jones/previewDownloads/saveDownload.ts";
 import { SubmissionSettle, ViewerInputSequence } from "../jones/previewHandoff/SubmissionSettle.ts";
 import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
+import { makeGoneTabs } from "../jones/previewHealth/tabHealth.ts";
 import { makePrivateSignIn } from "../jones/previewPrivacy/PrivateSignIn.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
@@ -302,6 +303,7 @@ function makeContext(onClose?: (context: BrowserContext) => void, initialUrl = "
     }),
   };
   const context = {
+    browser: () => null,
     page,
     sessions,
     cssViewport,
@@ -678,7 +680,12 @@ it.effect("navigate returns the committed page while its load event is still pen
         input: { url: heavy, timeoutMs: 4_000 },
       });
 
-      expect(status).toMatchObject({ url: heavy, title: "Heavy page", loading: true });
+      expect(status).toMatchObject({
+        url: heavy,
+        title: "Heavy page",
+        loading: true,
+        health: "loading",
+      });
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -3077,6 +3084,7 @@ it.effect("reports a pending dialog without evaluating the page and resolves it 
         operation: "status",
         input: {},
       });
+      expect(status.health).toBe("dialogPending");
       expect(status.dialog).toMatchObject({
         type: "confirm",
         message: message.slice(0, 3_999),
@@ -4343,6 +4351,27 @@ it.effect("browser automation stays available without an open tab", () =>
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("reports closed tabs only to their owner and recognizes a different server epoch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const agent = invokeAs(scope, tabId);
+      expect(yield* agent("status")).toMatchObject({ tabId, health: "ok" });
+      yield* agent("close");
+      expect(yield* agent("status")).toMatchObject({ tabId: null, goneReason: "closed" });
+      const other = asSession("other");
+      const missing = yield* invokeAs(other, PreviewTabId.make("missing"))("status");
+      expect(missing).toMatchObject({ tabId: null, goneReason: "unknown" });
+      expect(yield* invokeAs(other, tabId)("status")).toEqual(missing);
+      const previous = PreviewTabId.make("tab_1_c1aff0dd-1b70-4c77-b420-2a3dbf067ea0");
+      expect(yield* invokeAs(scope, previous)("status")).toMatchObject({
+        tabId: null,
+        goneReason: "serverRestarted",
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a session's own tab stays its default while other sessions' tabs are listed", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -5193,7 +5222,10 @@ it.effect("an agent never reaches another thread's tab, whether or not its agent
         const error = yield* reach(operation).pipe(Effect.flip);
         expect(error._tag).toBe("PreviewAutomationTabNotFoundError");
       }
-      expect(yield* reach<PreviewAutomationStatus>("status")).toMatchObject({ tabId: null });
+      expect(yield* reach<PreviewAutomationStatus>("status")).toMatchObject({
+        tabId: null,
+        goneReason: "unknown",
+      });
     }),
   ).pipe(Effect.provide(handoffLayer)),
 );
@@ -5450,6 +5482,7 @@ it.effect("no agent can see or use a tab it handed over for private sign-in", ()
           url: null,
           title: null,
           privateSignIn: true,
+          health: "privateSignIn",
           control: { owner: "human" },
         });
         for (const hidden of ["downloads", "viewport", "dialog", "fileChooser", "loadError"])
@@ -5663,6 +5696,58 @@ const openPrivateChromium = (full = false) =>
   });
 
 const privateChromium = openPrivateChromium();
+
+it.live("status leaves a stalled page alone and a same-URL recovery reports the reload", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { page, site, tabId, sessions } = yield* privateChromium;
+      const agent = invokeAs(scope, tabId);
+      yield* Effect.promise(() => page.goto(site));
+      const send = vi.spyOn(sessions[0]!, "send");
+      const started = page.waitForEvent("console");
+      yield* Effect.promise(() =>
+        page.evaluate('void setTimeout(() => { console.log("busy"); for (;;); })'),
+      );
+      yield* Effect.promise(() => started);
+      expect(yield* agent("status")).toMatchObject({ health: "stalled", tabId });
+      expect(send).not.toHaveBeenCalledWith("Runtime.terminateExecution");
+      expect(yield* agent("status")).toMatchObject({ health: "stalled" });
+      expect(yield* agent("navigate", { url: site })).toMatchObject({
+        health: "ok",
+        reloaded: true,
+        title: "Public",
+      });
+      expect(yield* agent("status")).not.toHaveProperty("reloaded");
+      expect(yield* agent("navigate", { url: site })).not.toHaveProperty("reloaded");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.live("only the owner learns that the browser exited after its pages closed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { context, tabId } = yield* privateChromium;
+      const earlier = yield* invokeAs(scope)<PreviewAutomationStatus>("open", {
+        reuseExistingTab: false,
+        show: false,
+        profileId: "default",
+      });
+      const closed = invokeAs(scope, PreviewTabId.make(earlier.tabId!));
+      yield* closed("close");
+      yield* Effect.promise(() => context.browser()!.close());
+      expect(yield* closed("status")).toMatchObject({ goneReason: "closed" });
+      expect(yield* invokeAs(scope, tabId)("status")).toMatchObject({
+        health: "browserUnavailable",
+        goneReason: "browserExited",
+        tabId: null,
+      });
+      const other = asSession("agent-b");
+      expect(yield* invokeAs(other, tabId)("status")).toEqual(
+        yield* invokeAs(other, PreviewTabId.make("never-existed"))("status"),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
 
 // Loopback gives Chromium a secure origin for a real service worker and live HTTP/WS sockets.
 const privateOrigin = Effect.gen(function* () {
@@ -7710,13 +7795,17 @@ it.effect(
         const manager = yield* Manager.PreviewManager;
         const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
         yield* viewer.input({ type: "takeControl" });
+        const agent = invokeAs(scope, tabId);
+        expect(yield* agent("status")).toMatchObject({ health: "humanControl" });
         const reload = manager.adjust({ threadId, tabId, reload: true });
         expect(yield* reload.pipe(Effect.flip)).toMatchObject({
           _tag: "PreviewControlRequiredError",
         });
         yield* viewer.input({ type: "releaseControl" });
         yield* Effect.promise(() => contexts[0]!.page.emitAsync("crash"));
+        expect(yield* agent("status")).toMatchObject({ health: "crashed" });
         yield* reload;
+        expect(yield* agent("status")).toMatchObject({ health: "ok" });
         expect(contexts[1]!.page.goto).toHaveBeenCalledWith(url, expect.anything());
         expect(contexts[1]!.page.reload).not.toHaveBeenCalled();
         yield* reload;
@@ -8143,4 +8232,12 @@ it("distinguishes an attached hidden element, a visible element and a detached e
   } finally {
     await browser.close();
   }
+});
+
+it("does not infer a restart from malformed IDs or retain unbounded close history", () => {
+  const gone = makeGoneTabs();
+  gone.remember("first", "owner");
+  expect(gone.reason("first", "owner", "tab_1", "epoch")).toBe("closed");
+  for (let i = 0; i < 256; i++) gone.remember(String(i), "owner");
+  expect(gone.reason("first", "owner", "tab_1_not-an-epoch", "epoch")).toBe("unknown");
 });
