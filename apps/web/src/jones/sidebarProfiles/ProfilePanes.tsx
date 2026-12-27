@@ -106,6 +106,8 @@ function createDeck() {
   let adjacent: Pane | undefined;
   let settling: Animation[] = [];
   let direction: SwitchDirection | undefined;
+  // How far the lists already were toward `direction` when the fingers caught a moving slide.
+  let caught = 0;
   // The sidebar around the lists has yet to render for `current`.
   let owesRender = false;
   let renderTimer: ReturnType<typeof setTimeout> | undefined;
@@ -140,6 +142,19 @@ function createDeck() {
 
     adjacent = undefined;
     direction = undefined;
+    caught = 0;
+  };
+  // Swiping back during a slide takes the lists from where they are, not from where they end.
+  const catchSlide = (side: SwitchDirection) => {
+    if (!current || !settling.length) return;
+    const { host } = current;
+    const x = viewportOf(host).getBoundingClientRect().left - host.getBoundingClientRect().left;
+    const travelled = side === "forward" ? -x : x;
+    if (travelled < 0) return;
+    for (const animation of settling) animation.cancel();
+    settling = [];
+    direction = side;
+    caught = travelled;
   };
   const settle = (commit: boolean) => {
     if (!current || !adjacent || !direction) {
@@ -224,6 +239,7 @@ function createDeck() {
       }
       clearTimeout(renderTimer);
       const next = panes.get(id);
+      if (next && next === adjacent) catchSlide(side);
       if (settling.length || direction !== side || next !== adjacent) clear();
       direction = side;
       if (next && next !== current && !adjacent) {
@@ -232,10 +248,11 @@ function createDeck() {
         next.host.dataset.profileMoving = "";
       }
       const sign = side === "forward" ? 1 : -1;
-
-      viewportOf(current.host).style.translate = `${-sign * distance}px`;
+      const viewport = viewportOf(current.host);
+      const travel = Math.min(caught + distance, viewport.clientWidth);
+      viewport.style.translate = `${-sign * travel}px`;
       if (adjacent)
-        viewportOf(adjacent.host).style.translate = `calc(${sign * 100}% - ${sign * distance}px)`;
+        viewportOf(adjacent.host).style.translate = `calc(${sign * 100}% - ${sign * travel}px)`;
     },
     /** Finishes a switch that is still waiting for its render. */
     dispose() {
