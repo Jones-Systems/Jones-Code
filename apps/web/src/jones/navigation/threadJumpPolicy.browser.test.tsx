@@ -1,7 +1,10 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SidebarProfilesConnection } from "@t3tools/client-runtime/jones/sidebarProfiles";
+import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
+import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PutPersonalWorkstreamInput } from "@t3tools/contracts/jones/workstreamsPersonal";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
@@ -20,6 +23,7 @@ import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import {
+  addFakeThread,
   answerRpc,
   deferFakeSends,
   ENVIRONMENT_ID,
@@ -146,6 +150,13 @@ const ROSTER: readonly FakeThread[] = [
   named("t-garden", "Garden task"),
 ];
 const PROFILES = [fakeProfile("work", "Work", "a0"), fakeProfile("home", "Home", "a1")];
+const PROFILE_OWNER = EnvironmentId.make("work-profile-owner");
+const {
+  bindSidebarProfiles,
+  readSidebarProfiles,
+  SELECTED_SIDEBAR_PROFILE_KEY,
+  sidebarProfilesController,
+} = await import("../sidebarProfiles/state");
 const SEED = {
   profiles: PROFILES,
   workstreams: { release: "work", garden: "home" },
@@ -225,18 +236,27 @@ async function openApp(options: {
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   await page.viewport(1400, 1000);
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threads[0]!.id}`] }),
-  );
-  await router.load();
-  const app = await render(<AppRoot router={router} />, { router: false });
-  // A retained connection still lists the previous test's threads.
-  await refreshFakeShell();
+  const mount = async (path: string) => {
+    const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
+    await router.load();
+    const view = await render(<AppRoot router={router} />, { router: false });
+    // A retained connection can still list the previous fixture's threads.
+    await refreshFakeShell();
+    return { router, view };
+  };
+  let app = await mount(`/${ENVIRONMENT_ID}/${threads[0]!.id}`);
   return {
-    router,
-    path: () => router.history.location.pathname,
+    get router() {
+      return app.router;
+    },
+    path: () => app.router.history.location.pathname,
+    remount: async () => {
+      const path = app.router.history.location.pathname;
+      await app.view[Symbol.asyncDispose]();
+      app = await mount(path);
+    },
     [Symbol.asyncDispose]: async () => {
-      await app[Symbol.asyncDispose]();
+      await app.view[Symbol.asyncDispose]();
       resources.dispose();
     },
   };
@@ -274,6 +294,46 @@ const openThread = (app: Awaited<ReturnType<typeof openApp>>, threadId: string) 
     to: "/$environmentId/$threadId",
     params: { environmentId: ENVIRONMENT_ID, threadId },
   });
+
+const savedProfile = () => localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+const threadMembership = (threadId: ThreadId) =>
+  readSidebarProfiles().profileIdByThreadKey.get(
+    personalThreadKey({ environmentId: ENVIRONMENT_ID, id: threadId }),
+  );
+
+async function publishThreadMembership(
+  server: ReturnType<typeof fakeProfileServer>,
+  threadId: ThreadId,
+  profileId: string,
+) {
+  const { memberships } = fakeProfileServer(ENVIRONMENT_ID, {
+    threads: { [threadId]: profileId },
+  }).snapshot();
+  await Effect.runPromise(server.put({ profiles: [], memberships }));
+}
+
+/** Replaces only the profile subscription sessions. The shell and Workstreams remain attached. */
+function bindProfileSessions(
+  server: ReturnType<typeof fakeProfileServer>,
+  connected: boolean,
+  includePeer = false,
+) {
+  const session = (environmentId: EnvironmentId, live: boolean): SidebarProfilesConnection => ({
+    environmentId,
+    generation: live ? "profile-test-live" : "profile-test-offline",
+    connected: live,
+    capable: true,
+    writable: live,
+  });
+  const client = {
+    "sidebarProfiles.subscribe": server.subscribe,
+    "sidebarProfiles.put": server.put,
+  } as unknown as WsRpcProtocolClient;
+  bindSidebarProfiles(
+    [session(ENVIRONMENT_ID, connected), ...(includePeer ? [session(PROFILE_OWNER, false)] : [])],
+    ({ environmentId }) => (environmentId === ENVIRONMENT_ID && connected ? client : undefined),
+  );
+}
 
 const workstreamProfile = () => page.getByRole("button", { name: /^Profile for new Workstream/ });
 async function openWorkstreamForm(name: string) {
@@ -368,36 +428,42 @@ describe("sidebar profiles", () => {
     await showsOnly([...work, ...home, "Loose open thread"], []);
   });
 
-  it("reveals an opened thread in its Workstream's profile or in All", async () => {
+  it("reveals an opened thread without changing the saved profile", async () => {
     await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
     await userEvent.click(circle("Work"));
-    const open = (threadId: string) =>
-      app.router.navigate({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: ENVIRONMENT_ID, threadId },
-      });
 
-    await open("t-garden");
+    await openThread(app, "t-garden");
     await expect.element(page.getByText("Answer 0 for t-garden.").first()).toBeVisible();
     await showsOnly(["Home loose", "Garden"], ["Release", "Work loose"]);
     expect(selected()).toBe("Show Home");
+    expect(savedProfile()).toBe("work");
 
-    await userEvent.click(circle("Work"));
-    await showsOnly(["Work loose"], ["Garden"]);
+    await openThread(app, OPEN.id);
+    await showsOnly(["Loose open thread", "Work loose"], ["Home loose", "Garden"]);
     expect(selected()).toBe("Show Work");
-    expect(app.path()).toBe(`/${ENVIRONMENT_ID}/t-garden`);
 
-    await open(OPEN.id);
-    await showsOnly(["Loose open thread", "Work loose", "Home loose"], []);
-    expect(selected()).toBe("Show All");
-
-    await open("t-home");
-    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
+    await userEvent.click(circle("All"));
+    await openThread(app, "t-home");
+    await showsOnly(["Home loose", "Work loose"], []);
     expect(selected()).toBe("Show All");
   });
 
+  it("keeps the open row visible in an unprofiled Workstream", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      ...SEED,
+      workstreams: { release: "work" },
+    });
+    await using app = await openApp({ server });
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Release task"], ["Garden task"]);
+
+    await openThread(app, "t-garden");
+    await showsOnly(["Garden task", "Release task"], ["Home loose", "Loose open thread"]);
+    expect(selected()).toBe("Show Work");
+    expect(savedProfile()).toBe("work");
+  });
+
   it("keeps the saved profile until the opened thread's Workstream snapshot arrives", async () => {
-    const { SELECTED_SIDEBAR_PROFILE_KEY } = await import("../sidebarProfiles/state");
     const ready = Promise.withResolvers<void>();
     await using app = await openApp({
       server: fakeProfileServer(ENVIRONMENT_ID, SEED),
@@ -406,17 +472,16 @@ describe("sidebar profiles", () => {
     await userEvent.click(circle("Work"));
     await openThread(app, "t-garden");
     await expect.element(page.getByText("Answer 0 for t-garden.").first()).toBeVisible();
-    const savedWhileWaiting = localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+    const savedWhileWaiting = savedProfile();
 
     ready.resolve();
     expect(savedWhileWaiting).toBe("work");
     await showsOnly(["Garden task"], ["Work loose"]);
     expect(selected()).toBe("Show Home");
+    expect(savedProfile()).toBe("work");
   });
 
-  it("keeps the saved profile until a loose thread's live profile snapshot arrives", async () => {
-    const { readSidebarProfiles, SELECTED_SIDEBAR_PROFILE_KEY, sidebarProfilesController } =
-      await import("../sidebarProfiles/state");
+  it("keeps the open row in the selected profile while a loose thread's membership is pending", async () => {
     const ready = Promise.withResolvers<void>();
     await using app = await openApp({
       server: fakeProfileServer(ENVIRONMENT_ID, SEED),
@@ -425,18 +490,190 @@ describe("sidebar profiles", () => {
     await vi.waitFor(() => expect(readSidebarProfiles().supported).toBe(true));
     act(() =>
       sidebarProfilesController.loadCache(
-        fakeProfileServer(ENVIRONMENT_ID, { profiles: PROFILES }).snapshot(),
+        fakeProfileServer(ENVIRONMENT_ID, {
+          profiles: PROFILES,
+          threads: { "t-work": "work" },
+        }).snapshot(),
       ),
     );
     await userEvent.click(circle("Work"));
     await openThread(app, "t-home");
-    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
-    const savedWhileWaiting = localStorage.getItem(SELECTED_SIDEBAR_PROFILE_KEY);
+    await showsOnly(["Home loose", "Work loose"], ["Garden"]);
+    expect(selected()).toBe("Show Work");
 
     ready.resolve();
-    expect(savedWhileWaiting).toBe("work");
     await showsOnly(["Home loose"], ["Work loose"]);
     expect(selected()).toBe("Show Home");
+    expect(savedProfile()).toBe("work");
+  });
+
+  it("reveals a new thread when inherited membership arrives after its shell on live subscriptions", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    const fork = named("t-fork", "New fork");
+    const other = named("t-other", "Another loose thread");
+    await using app = await openApp({ server, threads: [...ROSTER, other] });
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Release task", "Work loose"], ["Home loose", other.title]);
+    await addFakeThread(fork);
+    await openThread(app, fork.id);
+    await expect.element(page.getByText("Answer 0 for t-fork.").first()).toBeVisible();
+    const waiting = {
+      circle: selected(),
+      saved: savedProfile(),
+      open: listed(fork.title),
+      other: listed(other.title),
+    };
+
+    await publishThreadMembership(server, fork.id, "home");
+    await vi.waitFor(() => expect(selected()).toBe("Show Home"));
+    expect(waiting).toEqual({ circle: "Show Work", saved: "work", open: true, other: false });
+    await showsOnly([fork.title, "Home loose"], ["Work loose", other.title]);
+    expect(savedProfile()).toBe("work");
+  });
+
+  it.each(["before", "with"])(
+    "reveals membership arriving %s the thread shell",
+    async (arrival) => {
+      const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+      const fork = named("t-fork", "New fork");
+      await using app = await openApp({ server });
+      await userEvent.click(circle("Work"));
+      await showsOnly(["Release task"], [fork.title]);
+
+      if (arrival === "before") {
+        await publishThreadMembership(server, fork.id, "home");
+        await vi.waitFor(() => expect(threadMembership(fork.id)).toBe("home"));
+        await addFakeThread(fork);
+      } else {
+        await act(async () => {
+          await Promise.all([
+            publishThreadMembership(server, fork.id, "home"),
+            addFakeThread(fork),
+          ]);
+        });
+      }
+      await openThread(app, fork.id);
+      await showsOnly([fork.title, "Home loose"], ["Work loose"]);
+      expect(selected()).toBe("Show Home");
+      expect(savedProfile()).toBe("work");
+    },
+  );
+
+  it("uses the saved choice when remounting, with a reveal only for the open route", async () => {
+    await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-home");
+    await showsOnly(["Home loose"], ["Work loose"]);
+
+    await app.remount();
+    await showsOnly(["Home loose"], ["Work loose"]);
+    expect(selected()).toBe("Show Home");
+    expect(savedProfile()).toBe("work");
+
+    await openThread(app, "t-work");
+    await app.remount();
+    await showsOnly(["Work loose"], ["Home loose"]);
+    expect(selected()).toBe("Show Work");
+    expect(savedProfile()).toBe("work");
+  });
+
+  it("reveals only the latest route when an earlier thread's membership arrives", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    const fork = named("t-fork", "New fork");
+    await using app = await openApp({ server, threads: [...ROSTER, fork] });
+    await userEvent.click(circle("Work"));
+    await openThread(app, fork.id);
+    await openThread(app, "t-work");
+    await publishThreadMembership(server, fork.id, "home");
+    await vi.waitFor(() => expect(threadMembership(fork.id)).toBe("home"));
+    await showsOnly(["Work loose"], [fork.title, "Home loose"]);
+    expect(selected()).toBe("Show Work");
+    expect(savedProfile()).toBe("work");
+  });
+
+  it.each(["before", "after"])(
+    "honors a Work re-selection %s the open thread's shell arrives",
+    async (timing) => {
+      const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+      const fork = named("t-fork", "New fork");
+      await using app = await openApp({ server });
+      await userEvent.click(circle("Work"));
+      await openThread(app, fork.id);
+      if (timing === "after") {
+        await addFakeThread(fork);
+        await showsOnly([fork.title], ["Home loose"]);
+      }
+      await userEvent.click(circle("Work"));
+      if (timing === "before") await addFakeThread(fork);
+      await expect.element(page.getByText("Answer 0 for t-fork.").first()).toBeVisible();
+      await publishThreadMembership(server, fork.id, "home");
+      await vi.waitFor(() => expect(threadMembership(fork.id)).toBe("home"));
+      await showsOnly(["Work loose"], [fork.title, "Home loose"]);
+      expect(selected()).toBe("Show Work");
+      expect(savedProfile()).toBe("work");
+
+      await openThread(app, "t-home");
+      await showsOnly([fork.title, "Home loose"], ["Work loose"]);
+      expect(selected()).toBe("Show Home");
+      // Picking the revealed circle now makes it the saved choice.
+      await userEvent.click(circle("Home"));
+      expect(savedProfile()).toBe("home");
+      await openThread(app, "t-work");
+      await showsOnly(["Work loose"], ["Home loose"]);
+      expect(savedProfile()).toBe("home");
+    },
+  );
+
+  it("reveals cached thread membership while offline and keeps it through reconnect", async () => {
+    const ready = Promise.withResolvers<void>();
+    const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
+    await using app = await openApp({ server, profilesReady: ready.promise });
+    await showsOnly(["Release task", "Home loose"], []);
+    act(() => {
+      bindProfileSessions(server, false);
+      sidebarProfilesController.loadCache(server.snapshot());
+    });
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-home");
+    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
+    expect(threadMembership(ThreadId.make("t-home"))).toBe("home");
+    const offline = { circle: selected(), visible: listed("Home loose"), saved: savedProfile() };
+
+    act(() => bindProfileSessions(server, true));
+    await vi.waitFor(() => expect(readSidebarProfiles().canEdit).toBe(true));
+    await showsOnly(["Home loose"], ["Work loose"]);
+    expect(offline).toEqual({ circle: "Show Home", visible: true, saved: "work" });
+    expect(savedProfile()).toBe("work");
+  });
+
+  it("keeps revealing the open thread when the saved profile's environment returns", async () => {
+    const ready = Promise.withResolvers<void>();
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      profiles: [PROFILES[1]!],
+      threads: { "t-home": "home" },
+    });
+    const peer = fakeProfileServer(PROFILE_OWNER, { profiles: [PROFILES[0]!] });
+    await using app = await openApp({ server, profilesReady: ready.promise });
+    await showsOnly(["Release task", "Home loose"], []);
+    act(() => {
+      bindProfileSessions(server, false, true);
+      sidebarProfilesController.loadCache(peer.snapshot());
+    });
+    await userEvent.click(circle("Work"));
+    await openThread(app, "t-home");
+    await expect.element(page.getByText("Answer 0 for t-home.").first()).toBeVisible();
+    act(() => bindProfileSessions(server, true));
+    await vi.waitFor(() => expect(threadMembership(ThreadId.make("t-home"))).toBe("home"));
+    expect(readSidebarProfiles().profiles.map(({ name }) => name)).toEqual(["Home"]);
+    await showsOnly(["Home loose"], []);
+
+    act(() => {
+      bindProfileSessions(server, true, true);
+      sidebarProfilesController.loadCache(peer.snapshot());
+    });
+    await showsOnly(["Home loose"], ["Work loose"]);
+    expect(selected()).toBe("Show Home");
+    expect(savedProfile()).toBe("work");
   });
 
   it("keeps a manual profile choice made while the open thread's environment is filtered out", async () => {

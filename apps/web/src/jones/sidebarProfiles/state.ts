@@ -122,30 +122,24 @@ const profileOrder = (): readonly (string | null)[] => [
   ...readSidebarProfiles().profiles.map((profile) => profile.id),
 ];
 
-let profileSelectionGeneration = 0;
+const profileSelectionGenerationAtom = Atom.make(0).pipe(Atom.keepAlive);
 
-export const readProfileSelectionGeneration = (): number => profileSelectionGeneration;
+export const useProfileSelectionGeneration = () => useAtomValue(profileSelectionGenerationAtom);
 
 export function selectSidebarProfile(id: string | null, direction?: SwitchDirection): void {
-  // Re-selecting the same circle still supersedes a pending navigation reveal.
-  profileSelectionGeneration++;
-  applySidebarProfile(id, direction);
-}
-
-export function revealSidebarProfile(id: string | null, expectedGeneration: number): void {
-  if (profileSelectionGeneration === expectedGeneration) applySidebarProfile(id);
-}
-
-function applySidebarProfile(id: string | null, direction?: SwitchDirection): void {
-  const from = readActiveSidebarProfile()?.id ?? null;
-  appAtomRegistry.set(selectedProfileIdAtom, id);
-  if (from === id) return;
-  moveEmptyDrafts(from, id);
-  const order = profileOrder();
-  const previous = appAtomRegistry.get(sidebarProfileSwitchAtom);
-  appAtomRegistry.set(sidebarProfileSwitchAtom, {
-    sequence: previous.sequence + 1,
-    direction: direction ?? (order.indexOf(id) < order.indexOf(from) ? "back" : "forward"),
+  Atom.batch(() => {
+    // Re-selecting the same circle still overrides the navigation's view.
+    appAtomRegistry.update(profileSelectionGenerationAtom, (generation) => generation + 1);
+    const from = readActiveSidebarProfile()?.id ?? null;
+    appAtomRegistry.set(selectedProfileIdAtom, id);
+    if (from === id) return;
+    moveEmptyDrafts(from, id);
+    const order = profileOrder();
+    const previous = appAtomRegistry.get(sidebarProfileSwitchAtom);
+    appAtomRegistry.set(sidebarProfileSwitchAtom, {
+      sequence: previous.sequence + 1,
+      direction: direction ?? (order.indexOf(id) < order.indexOf(from) ? "back" : "forward"),
+    });
   });
 }
 
@@ -165,9 +159,12 @@ function moveEmptyDrafts(from: string | null, to: string | null): void {
 }
 
 /** One step along the circles. Past the last profile comes All; before All comes the last one. */
-export function stepSidebarProfile(direction: SwitchDirection): void {
+export function stepSidebarProfile(
+  direction: SwitchDirection,
+  displayedProfileId = readActiveSidebarProfile()?.id ?? null,
+): void {
   const order = profileOrder();
-  const from = order.indexOf(readActiveSidebarProfile()?.id ?? null);
+  const from = order.indexOf(displayedProfileId);
   const to = (from + (direction === "forward" ? 1 : -1) + order.length) % order.length;
   selectSidebarProfile(order[to] ?? null, direction);
 }

@@ -7,7 +7,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import { cn } from "../../lib/utils";
 import { ensureLocalApi } from "../../localApi";
 import { personalStatusFilterColors } from "../workstreams/PersonalSidebarGroupHeader";
-import type { ProfileMark, ProfileMarks } from "./filter";
+import type { ProfileBarView, ProfileMark } from "./filter";
 import { showProfileFailure } from "./notices";
 import { profileColors, profileInitial } from "./presentation";
 import { ProfileEditor } from "./ProfileEditor";
@@ -34,7 +34,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
   const [menuOpen, setMenuOpen] = useState(false);
   if (!supported || (profiles.length === 0 && !canEdit)) return null;
 
-  const marks = JSON.parse(marksKey) as ProfileMarks;
+  const { profileId, marks } = JSON.parse(marksKey) as ProfileBarView;
+  const profile = profiles.find(({ id }) => id === profileId);
   const colors = profileColors(profiles);
   const menuIndex = profiles.findIndex((profile) => profile.id === menu?.id);
   const menuProfile = profiles[menuIndex];
@@ -68,8 +69,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
         <ProfileCircle
           label={gt`All`}
           color={null}
-          selected={active === null}
-          mark={active === null ? NO_MARK : (marks[""] ?? NO_MARK)}
+          selected={profileId === null}
+          mark={profileId === null ? NO_MARK : (marks[""] ?? NO_MARK)}
           onSelect={() => selectSidebarProfile(null)}
         >
           <span className="text-3xs tracking-tight">{gt`All`}</span>
@@ -79,8 +80,8 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
             key={profile.id}
             label={profile.name}
             color={colors.get(profile.id)!}
-            selected={active?.id === profile.id}
-            mark={active?.id === profile.id ? NO_MARK : (marks[profile.id] ?? NO_MARK)}
+            selected={profileId === profile.id}
+            mark={profileId === profile.id ? NO_MARK : (marks[profile.id] ?? NO_MARK)}
             onSelect={() => selectSidebarProfile(profile.id)}
             onEdit={canEdit ? (anchor) => setEditing({ profile, anchor }) : undefined}
             onMenu={(anchor) => {
@@ -151,8 +152,9 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
         />
       ) : null}
       <ProfileSwitchMotion
-        name={active?.name ?? gt`All`}
-        color={active ? colors.get(active.id)! : null}
+        name={profile?.name ?? gt`All`}
+        color={profile ? colors.get(profile.id)! : null}
+        profileId={profileId}
         swipeEnabled={profiles.length > 0}
       />
     </div>

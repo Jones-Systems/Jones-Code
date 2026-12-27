@@ -73,7 +73,6 @@ interface Change {
 const emptyState: SidebarProfilesState = {
   supported: false,
   canEdit: false,
-  confirmedEnvironmentIds: new Set(),
   profiles: [],
   profileIdByWorkstreamId: new Map(),
   profileIdByThreadKey: new Map(),
@@ -169,9 +168,6 @@ export function createSidebarProfilesController(options: {
     options.registry.set(state, {
       supported: values.some((entry) => entry.connection.capable || entry.snapshot !== undefined),
       canEdit: values.some((entry) => blocked(entry) === null),
-      confirmedEnvironmentIds: new Set(
-        values.filter((entry) => entry.confirmed).map((entry) => entry.connection.environmentId),
-      ),
       profiles,
       profileIdByWorkstreamId: liveMemberships(rows.workstreams),
       profileIdByThreadKey,

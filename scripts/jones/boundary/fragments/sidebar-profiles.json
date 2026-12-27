@@ -69,10 +69,6 @@
     },
     {
       "from": "apps/web/src/components/Sidebar.tsx",
-      "to": "apps/web/src/jones/sidebarProfiles/state.ts"
-    },
-    {
-      "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/sidebarProfiles/threadProfileMenu.ts"
     },
     {

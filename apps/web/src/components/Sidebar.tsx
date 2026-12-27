@@ -30,10 +30,9 @@ import { filterSidebarEnvironmentThreads } from "../jones/environmentFilters/mod
 import { SidebarEnvironmentEmptyState } from "../jones/environmentFilters/SidebarEnvironmentEmptyState";
 import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSidebarEnvironmentFilter";
 import { SidebarProfileEmptyState } from "../jones/sidebarProfiles/SidebarProfileBar";
-import { useActiveSidebarProfile } from "../jones/sidebarProfiles/state";
 import { threadProfileMenu } from "../jones/sidebarProfiles/threadProfileMenu";
 import {
-  useDraftIdsInActiveProfile,
+  useDraftIdsInProfile,
   useSidebarProfileFilter,
 } from "../jones/sidebarProfiles/useSidebarProfileFilter";
 import {
@@ -716,13 +715,12 @@ function useSidebarThreads(input: {
       : roster.filter((thread) => !workstreamSnooze.hidesThread(thread));
   const [statusWakeAt, setStatusWakeAt] = useState(() => new Date().toISOString());
   const unprofiledThreads = applyWorkstreamSnoozes(scopedThreads);
-  // Jones: the selected profile limits every section below; with All selected it changes nothing.
+  // Jones: the profile view limits every section below.
   const profileFilter = useSidebarProfileFilter({
     roster: unprofiledThreads,
     currentRoster: scopedThreads,
     heldThreads: threads,
     route: input.profileRoute,
-    serverConfigs,
     excludedEnvironmentIds: input.excludedEnvironmentIds,
     workstreams: input.personalWorkstreams,
     visibleWorkstreams: workstreamSnooze.visibleState,
@@ -733,7 +731,7 @@ function useSidebarThreads(input: {
   const settledResetKey = JSON.stringify([
     projectScopeKey,
     input.excludedEnvironmentKey,
-    profileFilter.profileId,
+    profileFilter.profile?.id ?? null,
   ]);
   const {
     statusFilter,
@@ -942,6 +940,7 @@ function useSidebarThreads(input: {
       ),
     snoozedWorkstreams: profileFilter.snoozedWorkstreams,
     hiddenWorkstreamIds: profileFilter.hiddenWorkstreamIds,
+    activeProfile: profileFilter.profile,
     profileMarksKey: profileFilter.marksKey,
     // Menus offer every Workstream, so work can move out of the selected profile.
     visibleWorkstreamState: workstreamSnooze.visibleState,
@@ -1833,6 +1832,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readWorkstreamOrderRoster,
     snoozedWorkstreams,
     hiddenWorkstreamIds,
+    activeProfile,
     profileMarksKey,
     visibleWorkstreamState,
     settledVisibleCount,
@@ -2156,8 +2156,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draftTerminalLabels,
     draftExcludedEnvironmentIds,
   );
-  const activeProfile = useActiveSidebarProfile();
-  const profileDraftIds = useDraftIdsInActiveProfile(draftIds);
+  const profileDraftIds = useDraftIdsInProfile(draftIds, activeProfile?.id ?? null);
   const listedDraftIds = showThreadList ? profileDraftIds : EMPTY_DRAFT_IDS;
   const draftIdByRowKey = new Map<string, DraftId>(listedDraftIds.map((id) => [`draft:${id}`, id]));
   const draftRowKeys = [...draftIdByRowKey.keys()];

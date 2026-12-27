@@ -1,4 +1,3 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { SidebarProfile } from "@t3tools/contracts/jones/sidebarProfiles";
 import type { PersonalThreadRef, PersonalWorkstreamsState } from "../workstreams/personal/types.ts";
 import { personalThreadKey } from "../workstreams/personal/controller.ts";
@@ -8,8 +7,6 @@ export interface SidebarProfilesState {
   readonly supported: boolean;
   /** A connected environment accepts profile changes now. */
   readonly canEdit: boolean;
-  /** Environments whose current connection has delivered a profile snapshot. */
-  readonly confirmedEnvironmentIds: ReadonlySet<EnvironmentId>;
   /** Live profiles, left to right. */
   readonly profiles: readonly SidebarProfile[];
   /** Only memberships in live profiles. */

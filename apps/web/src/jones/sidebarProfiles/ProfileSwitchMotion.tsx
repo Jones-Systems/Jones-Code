@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { sidebarProfileSwitchAtom, stepSidebarProfile, type SwitchDirection } from "./state";
 import { registerSidebarSwipe } from "./swipe";
 
@@ -21,16 +22,21 @@ const side = (direction: SwitchDirection) => (direction === "forward" ? 1 : -1);
 export function ProfileSwitchMotion({
   name,
   color,
+  profileId,
   swipeEnabled,
 }: {
   readonly name: string;
   readonly color: string | null;
+  readonly profileId: string | null;
   readonly swipeEnabled: boolean;
 }) {
   const markerRef = useRef<HTMLSpanElement>(null);
   const latest = useAtomValue(sidebarProfileSwitchAtom);
   const [shown, setShown] = useState(latest.sequence);
   const [sidebar, setSidebar] = useState<HTMLElement | null>(null);
+  const step = useStableCallback((direction: SwitchDirection) =>
+    stepSidebarProfile(direction, profileId),
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- finds the sidebar this bar was mounted in and registers it for swipes
   useLayoutEffect(() => {
@@ -38,7 +44,7 @@ export function ProfileSwitchMotion({
     setSidebar(root);
     if (!root || !swipeEnabled) return;
     return registerSidebarSwipe(root, {
-      step: stepSidebarProfile,
+      step,
       follow: (direction, progress) => {
         const list = listOf(root);
         if (!list) return;
@@ -48,7 +54,7 @@ export function ProfileSwitchMotion({
             : `${-side(direction) * progress * FOLLOW_PX}px`;
       },
     });
-  }, [swipeEnabled]);
+  }, [step, swipeEnabled]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- plays the slide once per switch, then retires the label
   useLayoutEffect(() => {

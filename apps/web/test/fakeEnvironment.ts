@@ -1194,3 +1194,8 @@ export async function refreshFakeShell(): Promise<void> {
     await Effect.runPromise(Queue.offer(queue, shellSnapshot()));
   }
 }
+
+export async function addFakeThread(thread: FakeThread): Promise<void> {
+  threads = [...threads, thread];
+  await refreshFakeShell();
+}
