@@ -8,8 +8,9 @@ import {
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
 import { useGT, useMessages } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
+import { showPrivateReleaseNotice } from "./showPrivateReleaseNotice";
 import { toastManager } from "../../components/ui/toast";
 import { previewEnvironment } from "../../state/preview";
 import { serverEnvironment } from "../../state/server";
@@ -36,6 +37,7 @@ export function usePrivateSignIn(
     useAtomValue(serverEnvironment.configValueAtom(threadRef.environmentId))?.environment
       .capabilities.previewExclusivePrivateSignIn === true;
   const setPrivateSignIn = useAtomCommand(previewEnvironment.setPrivateSignIn, "private sign-in");
+  const warning = useRef<{ key: string; id: string } | null>(null);
   const [busyTabs, setBusyTabs] = useState<ReadonlySet<string>>(() => new Set());
   if (snapshot?.runtime !== "server") return null;
   const unavailable = !supported
@@ -53,7 +55,14 @@ export function usePrivateSignIn(
     setBusyTabs((tabs) => new Set(tabs).add(key));
     const result = await setPrivateSignIn({
       environmentId: threadRef.environmentId,
-      input: { threadId: threadRef.threadId, tabId: snapshot.tabId, private: active },
+      input: {
+        threadId: threadRef.threadId,
+        tabId: snapshot.tabId,
+        private: active,
+        ...(!active
+          ? { releaseWarningId: warning.current?.key === key ? warning.current.id : null }
+          : {}),
+      },
     }).finally(() => {
       setBusyTabs((tabs) => {
         const next = new Set(tabs);
@@ -61,13 +70,21 @@ export function usePrivateSignIn(
         return next;
       });
     });
-    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    if (result._tag === "Success") {
+      const notice = result.value;
+      if (notice)
+        showPrivateReleaseNotice(notice.outcome, messages, () => {
+          if (notice.outcome === "changed") warning.current = { key, id: notice.warningId };
+        });
+      return;
+    }
+    if (isAtomCommandInterrupted(result)) return;
+    if (!active) return showPrivateReleaseNotice("failed", messages);
     toastManager.add({
       type: "error",
-      title: active ? gt`Private sign-in did not start` : gt`Private sign-in is still on`,
-      description: active
-        ? (thrownErrorMessage(squashAtomCommandFailure(result), messages) ?? gt`An error occurred.`)
-        : gt`Wait for the page to settle, then try again or close the tab.`,
+      title: gt`Private sign-in did not start`,
+      description:
+        thrownErrorMessage(squashAtomCommandFailure(result), messages) ?? gt`An error occurred.`,
     });
   };
   return {

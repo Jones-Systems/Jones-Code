@@ -1,11 +1,86 @@
+import * as Schema from "effect/Schema";
+import type { CDPSession } from "playwright-core";
 import type { PreviewNavStatus } from "@t3tools/contracts/preview";
 import type { PreviewAutomationStatus } from "@t3tools/contracts/previewAutomation";
 
 import { BrowserControlInterrupted, type SessionControl } from "../../preview/SessionControl.ts";
 
+/** Only the top-level document is handed off. Stop cancels other traffic too,
+ * so never use it for child frames, scheduled refreshes or subresources. */
+export function watchPrivateNavigation(cdp: CDPSession, main: string) {
+  let pending = false;
+  let commits = 0;
+  let changes = 0;
+  let address: string | undefined;
+  const committed = (url: string) => {
+    commits++;
+    if (url !== address) changes++;
+    address = url;
+  };
+  cdp.on("Page.frameStartedNavigating", ({ frameId, navigationType }) => {
+    if (
+      frameId === main &&
+      navigationType !== "sameDocument" &&
+      navigationType !== "historySameDocument"
+    )
+      pending = true;
+  });
+  cdp.on("Page.frameNavigated", ({ frame }) => {
+    if (frame.id !== main) return;
+    pending = false;
+    committed(frame.url + (frame.urlFragment ?? ""));
+  });
+  cdp.on("Page.navigatedWithinDocument", ({ frameId, url }) => {
+    if (frameId === main) committed(url);
+  });
+  cdp.on("Page.frameStoppedLoading", ({ frameId }) => {
+    if (frameId === main) pending = false;
+  });
+  return {
+    releaseWarningId: undefined as string | undefined,
+    get commits() {
+      return commits;
+    },
+    get changes() {
+      return changes;
+    },
+    get pending() {
+      return pending;
+    },
+    async stopPending() {
+      if (pending) await cdp.send("Page.stopLoading");
+    },
+    // A renderer read can hang for the entire provisional navigation.
+    async read<A>(run: () => Promise<A>) {
+      const started = Promise.withResolvers<null>();
+      const wake = ({ frameId }: { frameId: string }) => {
+        if (frameId === main) started.resolve(null);
+      };
+      cdp.on("Page.frameStartedNavigating", wake);
+      try {
+        return await Promise.race([run(), started.promise]);
+      } finally {
+        cdp.off("Page.frameStartedNavigating", wake);
+      }
+    },
+  };
+}
+
+export class PrivatePageChanged extends Schema.TaggedError<PrivatePageChanged>()(
+  "PrivatePageChanged",
+  { warningId: Schema.String },
+) {}
+export interface PrivateRelease {
+  readonly signal: AbortSignal;
+  changes: number;
+  readonly retry: boolean;
+  cleared: boolean;
+}
+
 /** The part of a server browser tab that private sign-in works with. */
 interface PrivateTab {
   readonly control: SessionControl;
+  readonly privateNavigation?: ReturnType<typeof watchPrivateNavigation>;
 }
 
 /** A tab and every pop-up that led from it. Their pages can script each other. */
@@ -20,7 +95,7 @@ interface Family {
   starts: number;
   waits?: AbortController;
   inputDropped?: boolean;
-  ending?: { readonly starts: number; readonly done: Promise<void> };
+  ending?: { readonly starts: number; readonly done: Promise<"cleared" | void> };
 }
 
 /**
@@ -40,7 +115,11 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     navStatus?: PreviewNavStatus,
   ) => Promise<void>;
   /** Returns only the document the owner is sharing. Validate the entire group before opening it. */
-  readonly prepareRelease: (tab: Tab) => Promise<{
+  readonly prepareRelease: (
+    tab: Tab,
+    attempt: PrivateRelease,
+    until: number,
+  ) => Promise<{
     readonly navStatus: PreviewNavStatus;
     readonly current: () => boolean;
   }>;
@@ -234,6 +313,8 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       family.private = true;
       family.epoch ??= Symbol();
       family.starts += 1;
+      for (const tab of openTabs(family))
+        if (tab.privateNavigation) tab.privateNavigation.releaseWarningId = undefined;
       delete family.inputDropped;
       family.waits?.abort();
       delete family.waits;
@@ -248,7 +329,11 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       ]);
     },
 
-    end: (tabKey: string, sessionId: string): Promise<void> => {
+    end: (
+      tabKey: string,
+      sessionId: string,
+      warningId?: string | null,
+    ): Promise<"cleared" | void> => {
       const family = families.get(tabKey);
       if (!family?.private) return family?.ending?.done ?? Promise.resolve();
       const owned = () =>
@@ -256,39 +341,60 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
       if (!owned()) return Promise.reject(new BrowserControlInterrupted());
       const { starts, ending } = family;
       if (ending?.starts === starts) return ending.done;
+      // One failed tab also retires any sibling still preparing this attempt.
+      const release = new AbortController();
       const done = (async () => {
         // A release from an earlier sign-in may still be draining viewer input.
         if (ending) await ending.done;
         if (family.starts !== starts) return;
         if (!owned()) throw new BrowserControlInterrupted();
-        await Promise.all(openTabs(family).map(host.releaseViewer));
+        const tabs = openTabs(family);
+        const begin = (tab: Tab): PrivateRelease => {
+          const navigation = tab.privateNavigation;
+          // A lost reply or a client that cannot display the warning cannot authorize a clear.
+          const retry = !!warningId && navigation?.releaseWarningId === warningId;
+          if (navigation) navigation.releaseWarningId = undefined;
+          return {
+            signal: release.signal,
+            changes: navigation?.changes ?? 0,
+            retry,
+            cleared: false,
+          };
+        };
+        const attempts = new Map(tabs.map((tab) => [tab, begin(tab)]));
+        await Promise.all(tabs.map(host.releaseViewer));
         if (family.starts !== starts) return;
         if (!owned()) throw new BrowserControlInterrupted();
         assertInputComplete(tabKey);
-        // A pop-up can join while input drains. No viewer or agent may see
-        // any member until every member has crossed the browser barrier.
-        const pages = await Promise.all(
-          [...family.keys].map(async (key) => {
-            const tab = host.tabs.get(key);
-            if (!tab) throw new BrowserControlInterrupted();
-            const document = await host.prepareRelease(tab);
-            return { key, tab, document };
-          }),
-        );
-        if (family.starts !== starts) return;
-        if (
-          !owned() ||
-          pages.length !== family.keys.size ||
-          pages.some(
-            ({ key, tab, document }) =>
-              !family.keys.has(key) ||
-              host.tabs.get(key) !== tab ||
-              tab.control.controller !== null ||
-              !document.current(),
+        // Validate the whole family synchronously. If a sibling navigates while
+        // another is preparing, repeat within the original release budget.
+        const deadline = performance.now() + 5000;
+        const prepare = async (key: string) => {
+          const tab = host.tabs.get(key);
+          if (!tab) throw new BrowserControlInterrupted();
+          const attempt = attempts.get(tab) ?? begin(tab);
+          attempts.set(tab, attempt);
+          const document = await host.prepareRelease(tab, attempt, deadline);
+          return { key, tab, document };
+        };
+        let pages;
+        do {
+          if (performance.now() >= deadline) throw new BrowserControlInterrupted();
+          pages = await Promise.all([...family.keys].map(prepare));
+          if (family.starts !== starts) return;
+          if (
+            !owned() ||
+            pages.length !== family.keys.size ||
+            pages.some(
+              ({ key, tab }) =>
+                !family.keys.has(key) ||
+                host.tabs.get(key) !== tab ||
+                tab.control.controller !== null,
+            )
           )
-        )
-          throw new BrowserControlInterrupted();
-        assertInputComplete(tabKey);
+            throw new BrowserControlInterrupted();
+          assertInputComplete(tabKey);
+        } while (pages.some(({ document }) => !document.current()));
         family.private = false;
         delete family.epoch;
         delete family.exclusivePrivateViewerSessionId;
@@ -296,7 +402,9 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
         await Promise.all(
           pages.map(({ key, document }) => host.publish(key, false, document.navStatus)),
         );
+        if (pages.some(({ tab }) => attempts.get(tab)?.cleared)) return "cleared" as const;
       })().finally(() => {
+        release.abort();
         if (family.ending?.done === done) delete family.ending;
       });
       family.ending = { starts, done };

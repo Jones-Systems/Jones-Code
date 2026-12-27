@@ -33,6 +33,7 @@ import {
 } from "react";
 import { type M, getMessages, msg, T, useGT, useMessages } from "gt-react";
 
+import { showPrivateReleaseNotice } from "~/jones/previewPrivacy/showPrivateReleaseNotice";
 import { createBrowserNavigation } from "~/jones/browserSession/navigation";
 import type { StreamState } from "~/jones/browserSession/sessionState";
 import { AgentCursorMark } from "~/components/preview/AgentBrowserCursor";
@@ -360,13 +361,13 @@ export function ServerBrowserSurface(props: {
     onViewport?.(viewport),
   );
   const controlBarResized = useEffectEvent((height: number) => onControlBarHeight?.(height));
+  const releaseWarning = useRef<string | undefined>(undefined);
   const controlChanged = useEffectEvent((next: PreviewStreamControl | null) => {
-    if (next?.privateReleaseFailed)
-      toastManager.add({
-        type: "error",
-        title: gt`Private sign-in is still on`,
-        description: gt`Wait for the page to settle, then try again or close the tab.`,
+    if (next?.privateReleaseNotice || next?.privateReleaseFailed) {
+      showPrivateReleaseNotice(next.privateReleaseNotice ?? "failed", resolve, () => {
+        releaseWarning.current = next.releaseWarningId;
       });
+    }
     onControl?.(next);
   });
   const popupOpened = useEffectEvent((popupTabId: string) => onPopup?.(popupTabId));
@@ -549,7 +550,10 @@ export function ServerBrowserSurface(props: {
     if (type === "endPrivateSignIn" && controlRef.current?.phase === undefined) return false;
     flushInput();
     releaseHeldInput();
-    return send({ type });
+    return send({
+      type,
+      ...(releaseWarning.current ? { releaseWarningId: releaseWarning.current } : {}),
+    });
   };
 
   const reconnect = () => {

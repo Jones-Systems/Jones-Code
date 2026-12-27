@@ -76,6 +76,7 @@ describe("preview stream control", () => {
       holdRemainingMs: -1,
       droppedInputs: 1.2,
       lastInputSeq: "late",
+      privateReleaseNotice: "unrecognized",
     });
     expect(onControl).toHaveBeenLastCalledWith({
       controller: "you",
@@ -91,10 +92,16 @@ describe("preview stream control", () => {
       lastInputSeq: 12,
       droppedInputs: 2,
       privateReleaseFailed: true,
+      privateReleaseNotice: "changed",
+      releaseWarningId: "first",
       holdRemainingMs: 0,
     };
     control(details);
     expect(onControl).toHaveBeenLastCalledWith(expect.objectContaining(details));
+    control({ privateReleaseNotice: "cleared" });
+    expect(onControl).toHaveBeenLastCalledWith(
+      expect.objectContaining({ privateReleaseNotice: "cleared" }),
+    );
     client.send({ type: "text", text: "hello" });
     client.send({ type: "reload" });
     client.send({ type: "releaseControl" });

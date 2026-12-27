@@ -27,7 +27,10 @@ import {
   type PreviewViewportSetting,
   type PreviewAppearancePreference,
 } from "@t3tools/contracts/preview";
-import type { PrivateSignInInput } from "@t3tools/contracts/jones/privateSignIn";
+import type {
+  PrivateReleaseNotice,
+  PrivateSignInInput,
+} from "@t3tools/contracts/jones/privateSignIn";
 import type { PreviewSaveDownloadInput } from "@t3tools/contracts/jones/previewDownloads";
 import {
   PREVIEW_AUTOMATION_SERVER_OPERATIONS,
@@ -110,7 +113,13 @@ import {
   ServerBrowserContexts,
 } from "./ServerBrowserContexts.ts";
 import { BrowserControlInterrupted, SessionControl } from "./SessionControl.ts";
-import { makePrivateSignIn, privateTabStatus } from "../jones/previewPrivacy/PrivateSignIn.ts";
+import {
+  makePrivateSignIn,
+  privateTabStatus,
+  watchPrivateNavigation,
+  type PrivateRelease,
+  PrivatePageChanged,
+} from "../jones/previewPrivacy/PrivateSignIn.ts";
 import {
   saveDownloadToThread,
   UnfinishedDownloads,
@@ -249,6 +258,8 @@ export class ServerBrowserTabNotFoundError extends Schema.TaggedError<ServerBrow
 }
 
 const isTabNotFound = Schema.is(ServerBrowserTabNotFoundError);
+const isPrivatePageChanged = Schema.is(PrivatePageChanged);
+const isBrowserControlInterrupted = Schema.is(BrowserControlInterrupted);
 const isHostSetupError = Schema.is(
   Schema.Union([
     PreviewBrowserHost.PreviewBrowserSandboxError,
@@ -296,6 +307,8 @@ export type ServerBrowserViewerOutput =
       readonly lastInputSeq?: number;
       readonly droppedInputs?: number;
       readonly privateReleaseFailed?: boolean;
+      readonly privateReleaseNotice?: "changed" | "cleared";
+      readonly releaseWarningId?: string;
       readonly dialog: {
         readonly dialogId: string;
         readonly type: string;
@@ -402,7 +415,10 @@ export class ServerBrowser extends Context.Service<
     readonly setPrivateSignIn: (
       input: PrivateSignInInput,
       viewerSessionId?: string,
-    ) => Effect.Effect<void, PreviewSessionLookupError | PreviewControlRequiredError>;
+    ) => Effect.Effect<
+      void | PrivateReleaseNotice,
+      PreviewSessionLookupError | PreviewControlRequiredError
+    >;
   }
 >()("t3/preview/ServerBrowser") {}
 
@@ -564,6 +580,7 @@ interface ServerTab {
   desktopResize: PromiseWithResolvers<void>;
   /** The last resize failed undrawn, so the tab's setting is a size the page never took. */
   desktopResizeUndrawn: boolean;
+  readonly privateNavigation: ReturnType<typeof watchPrivateNavigation>;
   openingPopups: number;
   loading: boolean;
   loadError: PreviewAutomationLoadError | undefined;
@@ -759,16 +776,16 @@ const make = Effect.gen(function* () {
     return document.url === url && !document.failed ? document.title : "";
   };
 
-  // Preserve the signed-in document and its live form/sessionStorage. Only a
-  // failed or crashed document needs replacing: Reload would retry its private URL.
-  const prepareRelease = async (tab: ServerTab) => {
+  // Share the document the owner saw. A different address needs a fresh
+  // decision. A second consecutive race must not trap the owner in a loop.
+  const prepareRelease = async (tab: ServerTab, attempt: PrivateRelease, until: number) => {
     const key = tabKey(tab.threadId, tab.tabId);
     const stillPrivate = privacy.currentSignIn(key);
-    let expired = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const navigation = tab.privateNavigation;
     const check = () => {
       if (
-        expired ||
+        attempt.signal.aborted ||
+        performance.now() >= until ||
         !stillPrivate() ||
         tabs.get(key) !== tab ||
         tab.closing ||
@@ -779,61 +796,115 @@ const make = Effect.gen(function* () {
         throw new BrowserControlInterrupted();
     };
     const prepare = async () => {
-      check();
-      await tab.cdp.send("Page.stopLoading");
-      check();
-      if (tab.crash || tab.loadError || (await committedDocument(tab)).failed) {
+      while (true) {
         check();
-        await tab.page.goto("about:blank", { waitUntil: "load", timeout: 3000 });
-        check();
-        if (tab.page.url() !== "about:blank") throw new BrowserControlInterrupted();
-        tab.crash = tab.crashRetry = tab.loadError = undefined;
+        const commits = navigation.commits;
+        const generation = tab.navigationGeneration;
+        try {
+          // Flush prior browser events before deciding whether Stop is necessary.
+          await tab.cdp.send("Page.getNavigationHistory");
+          check();
+          const changed = attempt.changes !== navigation.changes;
+          if (changed && !attempt.retry) {
+            navigation.releaseWarningId = NodeCrypto.randomUUID();
+            throw new PrivatePageChanged({ warningId: navigation.releaseWarningId });
+          }
+          await navigation.stopPending();
+          check();
+          if (navigation.pending || commits !== navigation.commits) continue;
+          const document =
+            changed || tab.crash || tab.loadError
+              ? null
+              : await navigation.read(() => committedDocument(tab));
+          check();
+          if (navigation.pending || commits !== navigation.commits) continue;
+          if (changed || tab.crash || tab.loadError || document?.failed) {
+            // Reload on Chromium's error page would replay the private request.
+            await tab.page.goto("about:blank", { waitUntil: "load", timeout: 3000 });
+            check();
+            if (tab.page.url() !== "about:blank") throw new BrowserControlInterrupted();
+            attempt.cleared ||= changed;
+            attempt.changes = navigation.changes;
+            tab.crash = tab.crashRetry = tab.loadError = undefined;
+            continue;
+          }
+          if (!document) continue;
+          await tab.cdp.send("Page.resetNavigationHistory");
+          check();
+          if (navigation.pending || commits !== navigation.commits) continue;
+          const shared = await navigation.read(() => committedDocument(tab));
+          const history = await tab.cdp.send("Page.getNavigationHistory");
+          check();
+          if (
+            !shared ||
+            navigation.pending ||
+            commits !== navigation.commits ||
+            generation !== tab.navigationGeneration ||
+            shared.url !== document.url ||
+            tab.page.url() !== shared.url ||
+            shared.failed ||
+            tab.loadError ||
+            tab.crash
+          )
+            continue;
+          // A child can append a joint entry between reset and read. Repeat
+          // the reset without stopping the child or exposing earlier Back entries.
+          if (
+            history.entries.length > 1 &&
+            history.entries.every((entry) => entry.url === shared.url)
+          )
+            continue;
+          if (
+            history.currentIndex !== 0 ||
+            history.entries.length !== 1 ||
+            history.entries[0]?.url !== shared.url
+          )
+            throw new BrowserControlInterrupted();
+          // Retire delayed stops, failures and download timers.
+          tab.navigationGeneration++;
+          tab.loading = false;
+          tab.pendingInitialRequestUrl = null;
+          clearAbortedNavigation(tab);
+          const navStatus: PreviewNavStatus =
+            shared.url === "about:blank"
+              ? { _tag: "Idle" }
+              : {
+                  _tag: "Success",
+                  url: ServerBrowserPage.withoutDataPayload(shared.url).slice(0, 2048),
+                  title: truncatePreviewTitle(shared.title),
+                };
+          return {
+            navStatus,
+            current: () =>
+              !tab.closing &&
+              !tab.openingPopups &&
+              !tab.loading &&
+              !tab.crash &&
+              !tab.loadError &&
+              !tab.dialog &&
+              commits === navigation.commits &&
+              !navigation.pending &&
+              generation + 1 === tab.navigationGeneration &&
+              tab.page.url() === shared.url,
+          };
+        } catch (error) {
+          if (isPrivatePageChanged(error) || isBrowserControlInterrupted(error)) throw error;
+          // Chrome briefly detaches the old document during a same-address reload.
+          if (
+            !navigation.pending &&
+            commits === navigation.commits &&
+            !String(error).includes("Not attached to an active page")
+          )
+            throw error;
+        }
       }
-      check();
-      // Retire pending failures and download timers even if Playwright reports
-      // the abort after the owner has already handed the browser back.
-      tab.navigationGeneration++;
-      tab.loading = false;
-      tab.pendingInitialRequestUrl = null;
-      clearAbortedNavigation(tab);
-      const generation = tab.navigationGeneration;
-      await tab.cdp.send("Page.resetNavigationHistory");
-      const history = await tab.cdp.send("Page.getNavigationHistory");
-      const document = await committedDocument(tab);
-      check();
-      if (
-        history.currentIndex !== 0 ||
-        history.entries.length !== 1 ||
-        document.failed ||
-        history.entries[0]?.url !== document.url
-      )
-        throw new BrowserControlInterrupted();
-      const navStatus: PreviewNavStatus =
-        document.url === "about:blank"
-          ? { _tag: "Idle" }
-          : {
-              _tag: "Success",
-              url: ServerBrowserPage.withoutDataPayload(document.url).slice(0, 2048),
-              title: truncatePreviewTitle(document.title),
-            };
-      return {
-        navStatus,
-        current: () =>
-          !tab.closing &&
-          !tab.openingPopups &&
-          !tab.loading &&
-          !tab.crash &&
-          !tab.loadError &&
-          !tab.dialog &&
-          generation === tab.navigationGeneration &&
-          tab.page.url() === document.url,
-      };
     };
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        expired = true;
-        reject(new BrowserControlInterrupted());
-      }, 5000);
+      timer = setTimeout(
+        () => reject(new BrowserControlInterrupted()),
+        Math.max(0, until - performance.now()),
+      );
     });
     return Promise.race([prepare(), deadline]).finally(() => clearTimeout(timer));
   };
@@ -1050,7 +1121,10 @@ const make = Effect.gen(function* () {
     else tab.page.off("filechooser", tab.onFileChooser);
   };
 
-  const broadcastControl = (tab: ServerTab, failedRelease?: ViewerState) => {
+  const broadcastControl = (
+    tab: ServerTab,
+    release?: PrivateReleaseNotice & { sessionId: string },
+  ) => {
     updateFileChooserInterception(tab);
     for (const viewer of tab.viewers)
       viewer.push({
@@ -1068,9 +1142,40 @@ const make = Effect.gen(function* () {
         ...tab.control.handoffStatus,
         lastInputSeq: viewer.sequence.last,
         droppedInputs: viewer.sequence.dropped,
-        ...(viewer === failedRelease ? { privateReleaseFailed: true } : {}),
+        ...(release && viewer.sessionId === release.sessionId
+          ? {
+              ...(release.outcome !== "cleared" ? { privateReleaseFailed: true } : {}),
+              ...(release.outcome !== "failed" ? { privateReleaseNotice: release.outcome } : {}),
+              ...(release.outcome === "changed" ? { releaseWarningId: release.warningId } : {}),
+            }
+          : {}),
         dialog: viewerDialogStatus(tab),
       });
+  };
+
+  const endPrivateSignIn = async (
+    key: string,
+    sessionId: string,
+    warningId?: string | null,
+  ): Promise<PrivateReleaseNotice | void> => {
+    const tab = tabs.get(key);
+    const viewer = tab && [...tab.viewers].find((item) => item.id === tab.control.controller);
+    try {
+      if (await privacy.end(key, sessionId, warningId)) return { outcome: "cleared" };
+    } catch (error) {
+      if (!privacy.owns(key, sessionId)) throw error;
+      // Preparing the page can fail after the owner's input has drained and control was released.
+      if (
+        viewer?.sessionId === sessionId &&
+        tab?.control.controller === null &&
+        tab.viewers.has(viewer)
+      )
+        await tab.control.take(viewer.id).catch(Function.constVoid);
+      if (tab) broadcastControl(tab);
+      return isPrivatePageChanged(error)
+        ? { outcome: "changed", warningId: error.warningId }
+        : { outcome: "failed" };
+    }
   };
 
   const resolveDialog = async (tab: ServerTab, input: DialogResponse) => {
@@ -1732,6 +1837,10 @@ const make = Effect.gen(function* () {
       desktopResize: Promise.withResolvers<void>(),
       desktopResizeUndrawn: false,
       loading: false,
+      privateNavigation: watchPrivateNavigation(
+        cdp,
+        (await cdp.send("Page.getFrameTree")).frameTree.frame.id,
+      ),
       openingPopups: 0,
       loadError: undefined,
       // The page a crash left behind is blank; the session still names what crashed.
@@ -4243,19 +4352,38 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const releaseViewerInput = async (viewer: ViewerState, session: CDPSession) => {
+  const releaseViewerInput = async (
+    viewer: ViewerState,
+    session: CDPSession,
+    deadline?: number,
+  ) => {
+    // Bound each acknowledgement inside the control queue. A late reply must
+    // never clear held input belonging to a retry or the next viewer.
+    const acknowledge = async (sent: Promise<unknown>) => {
+      if (deadline === undefined) return sent;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new BrowserControlInterrupted()),
+          Math.max(0, deadline - performance.now()),
+        );
+      });
+      return Promise.race([sent, timeout]).finally(() => clearTimeout(timer));
+    };
     for (const { key, code } of viewer.pressedKeys.values()) {
-      await session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code });
+      await acknowledge(session.send("Input.dispatchKeyEvent", { type: "keyUp", key, code }));
     }
     viewer.pressedKeys.clear();
     for (const [button, point] of viewer.pressedButtons) {
-      await session.send("Input.dispatchMouseEvent", {
-        type: "mouseReleased",
-        button,
-        ...point,
-        buttons: 0,
-        clickCount: 1,
-      });
+      await acknowledge(
+        session.send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          button,
+          ...point,
+          buttons: 0,
+          clickCount: 1,
+        }),
+      );
     }
     viewer.pressedButtons.clear();
     const press = viewer.selectPress;
@@ -4696,8 +4824,8 @@ const make = Effect.gen(function* () {
       }
     };
     let releasing: Promise<void> | undefined;
-    const finishInput = async () => {
-      await releaseViewerInput(viewer, session);
+    const finishInput = async (deadline?: number) => {
+      await releaseViewerInput(viewer, session, deadline);
       const resized = viewer.requestedSize !== null;
       viewer.requestedSize = null;
       if (tab.closing) return;
@@ -4846,9 +4974,10 @@ const make = Effect.gen(function* () {
         const release = tab.control.release(
           viewer.id,
           async (signal, deadline) => {
-            await finishInput();
+            const privateRelease = privacy.owns(key, viewerSessionId);
+            await finishInput(privateRelease ? deadline : undefined);
             const outcome = await tab.submission.settle(
-              () => tab.loading && !tab.dialog,
+              () => !tab.dialog && (privateRelease ? tab.privateNavigation.pending : tab.loading),
               signal,
               deadline,
             );
@@ -4862,9 +4991,8 @@ const make = Effect.gen(function* () {
           privacy.owns(key, viewerSessionId)
             ? async () => {
                 if (tab.dialog) throw new BrowserControlInterrupted();
-                if (!tab.loading && !tab.control.hasPendingViewerNavigation) return;
                 const stopped = await withinStatusDeadline(
-                  tab.cdp.send("Page.stopLoading").then(() => true),
+                  tab.privateNavigation.stopPending().then(() => true),
                   () => false,
                 );
                 if (!stopped) throw new BrowserControlInterrupted();
@@ -5088,8 +5216,14 @@ const make = Effect.gen(function* () {
         } else if (ending) {
           if (tab.control.controller !== viewer.id) throw new BrowserControlInterrupted();
           // Clients that do not know private sign-in end it with their release button.
-          if (privacy.isPrivate(key)) await privacy.end(key, viewerSessionId);
-          else if (message.type === "releaseControl") await viewer.release();
+          if (privacy.isPrivate(key)) {
+            const notice = await endPrivateSignIn(
+              key,
+              viewerSessionId,
+              typeof message.releaseWarningId === "string" ? message.releaseWarningId : undefined,
+            );
+            if (notice) broadcastControl(tab, { sessionId: viewerSessionId, ...notice });
+          } else if (message.type === "releaseControl") await viewer.release();
         } else if (
           message.type === "dialog" &&
           tab.control.controller === viewer.id &&
@@ -5148,7 +5282,7 @@ const make = Effect.gen(function* () {
       } catch {
         // A failed release (for example a key-up) is itself retryable. Failed input is not.
         if (ending && privacy.owns(key, viewerSessionId)) {
-          broadcastControl(tab, viewer);
+          broadcastControl(tab, { sessionId: viewerSessionId, outcome: "failed" });
           return;
         }
         if (admitted) privacy.inputDropped(key);
@@ -5367,12 +5501,15 @@ const make = Effect.gen(function* () {
 
   const setPrivateSignIn: ServerBrowser["Service"]["setPrivateSignIn"] = Effect.fn(
     "ServerBrowser.setPrivateSignIn",
-  )(function* ({ threadId, tabId, private: isPrivate, afterSeq }, viewerSessionId = "") {
+  )(function* (
+    { threadId, tabId, private: isPrivate, afterSeq, releaseWarningId },
+    viewerSessionId = "",
+  ) {
     const { sessions } = yield* manager.list({ threadId });
     if (!sessions.some((session) => session.tabId === tabId && session.runtime === "server"))
       return yield* new PreviewSessionLookupError({ threadId, tabId });
     const key = tabKey(threadId, tabId);
-    yield* Effect.tryPromise({
+    return yield* Effect.tryPromise({
       try: async () => {
         if (isPrivate) return privacy.start(key, viewerSessionId);
         if (privacy.isPrivate(key) && !privacy.owns(key, viewerSessionId))
@@ -5388,7 +5525,9 @@ const make = Effect.gen(function* () {
           if (!stillPrivate() || generation !== tab.control.generation)
             throw new BrowserControlInterrupted();
         }
-        await privacy.end(key, viewerSessionId);
+        const notice = await endPrivateSignIn(key, viewerSessionId, releaseWarningId);
+        if (notice && releaseWarningId === undefined) throw new BrowserControlInterrupted();
+        return notice;
       },
       catch: () => new PreviewControlRequiredError({ tabId }),
     });

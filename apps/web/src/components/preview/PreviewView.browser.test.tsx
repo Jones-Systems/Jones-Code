@@ -573,6 +573,41 @@ describe("PreviewView", () => {
     await expect.element(mini.getByRole("button", { name: "End private sign-in" })).toBeEnabled();
   });
 
+  it("shows the floating browser owner a warning before acknowledging it on the next End", async () => {
+    setup();
+    mocks.setPrivateSignIn
+      .mockResolvedValueOnce({ _tag: "Success", value: { outcome: "changed", warningId: "first" } })
+      .mockResolvedValueOnce({ _tag: "Success", value: { outcome: "cleared" } });
+    const { PrivateSignInBar } = await import("~/jones/previewPrivacy/PrivateSignInBar");
+    await using mini = await render(
+      <ToastProvider timeout={0}>
+        <PrivateSignInBar
+          threadRef={TEST_THREAD_REF}
+          snapshot={{
+            threadId: TEST_THREAD_REF.threadId,
+            tabId: "tab-1",
+            runtime: "server",
+            headless: true,
+            privateSignIn: true,
+            navStatus: { _tag: "Idle" },
+            canGoBack: false,
+            canGoForward: false,
+            updatedAt: "2026-07-13T00:00:00.000Z",
+          }}
+        />
+      </ToastProvider>,
+    );
+    const end = mini.getByRole("button", { name: "End private sign-in" });
+    await userEvent.click(end);
+    await expect
+      .element(page.getByText(/The page changed. Check it before ending again/))
+      .toBeVisible();
+    expect(mocks.setPrivateSignIn.mock.calls[0]![0].input.releaseWarningId).toBeNull();
+    await userEvent.click(end);
+    expect(mocks.setPrivateSignIn.mock.calls[1]![0].input.releaseWarningId).toBe("first");
+    await expect.element(page.getByText(/it was cleared before sharing/)).toBeVisible();
+  });
+
   it("ends a private sign-in over the ordered stream without a concurrent RPC", async () => {
     setup();
     mocks.streamedServerTab = mocks.privateSignIn = true;
@@ -610,7 +645,12 @@ describe("PreviewView", () => {
     await userEvent.click(page.getByRole("menuitem", { name: "Sign in privately" }));
     const call = (active: boolean) => ({
       environmentId: TEST_THREAD_REF.environmentId,
-      input: { threadId: TEST_THREAD_REF.threadId, tabId: "tab-1", private: active },
+      input: {
+        threadId: TEST_THREAD_REF.threadId,
+        tabId: "tab-1",
+        private: active,
+        ...(!active ? { releaseWarningId: null } : {}),
+      },
     });
     expect(mocks.setPrivateSignIn).toHaveBeenLastCalledWith(call(true));
     // Only the server's word turns the bar on or off.

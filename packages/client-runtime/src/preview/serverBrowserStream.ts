@@ -38,6 +38,8 @@ export interface PreviewStreamControl {
   readonly lastInputSeq?: number;
   readonly droppedInputs?: number;
   readonly privateReleaseFailed?: boolean;
+  readonly privateReleaseNotice?: "changed" | "cleared";
+  readonly releaseWarningId?: string;
   readonly holdRemainingMs?: number;
   readonly dialog: null | {
     readonly dialogId?: string;
@@ -83,8 +85,8 @@ const isCounter = (value: unknown): value is number =>
 export type PreviewStreamInput =
   | { readonly type: "takeControl" }
   | { readonly type: "cancelRelease" }
-  | { readonly type: "endPrivateSignIn" }
-  | { readonly seq?: number; readonly type: "releaseControl" }
+  | { readonly type: "endPrivateSignIn"; readonly releaseWarningId?: string }
+  | { readonly seq?: number; readonly type: "releaseControl"; readonly releaseWarningId?: string }
   | {
       readonly type: "dialog";
       readonly accept: boolean;
@@ -391,6 +393,8 @@ export function createPreviewStreamClient(
         lastInputSeq,
         droppedInputs,
         privateReleaseFailed,
+        privateReleaseNotice,
+        releaseWarningId,
         holdRemainingMs,
         sequence,
         tabId,
@@ -496,6 +500,12 @@ export function createPreviewStreamClient(
             : {}),
           ...(isCounter(lastInputSeq) ? { lastInputSeq } : {}),
           ...(privateReleaseFailed === true ? { privateReleaseFailed } : {}),
+          ...(privateReleaseNotice === "changed" || privateReleaseNotice === "cleared"
+            ? { privateReleaseNotice }
+            : {}),
+          ...(privateReleaseNotice === "changed" && typeof releaseWarningId === "string"
+            ? { releaseWarningId }
+            : {}),
           ...(isCounter(droppedInputs) ? { droppedInputs } : {}),
           ...(isCounter(holdRemainingMs) ? { holdRemainingMs } : {}),
         };
