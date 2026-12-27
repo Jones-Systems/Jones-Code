@@ -5,7 +5,6 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ChevronDownIcon,
   ChevronUpIcon,
-  ExternalLinkIcon,
   FolderCodeIcon,
   TriangleAlertIcon,
   XIcon,
@@ -192,13 +191,11 @@ function HeaderIconButton({
   label,
   onClick,
   children,
-  pressed,
   slot,
 }: {
   label: string;
   onClick: () => void;
   children: React.ReactNode;
-  pressed?: boolean;
   slot: string;
 }) {
   return (
@@ -211,7 +208,6 @@ function HeaderIconButton({
             variant="ghost"
             data-slot={slot}
             aria-label={label}
-            {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
             onClick={onClick}
           />
         }
@@ -258,24 +254,22 @@ function AskedAt({ entry }: { entry: AttentionEntry }) {
 
 /**
  * The card's header, in two rows. First who is asking (project icon and thread title), then the
- * pull request, a divider, and icon-only pop-out, hide and minimize controls with minimize
+ * pull request, a divider, and icon-only side panel, hide and minimize controls with minimize
  * farthest right. Below, the Workstream, the `Context` pill and, under the controls, when it was
  * asked; whichever is missing leaves no gap.
  */
 export function AttentionRequestHeader({
   entry,
-  poppedOut,
   tone = "neutral",
-  onTogglePopout,
+  panelButton,
   onHide,
   onMinimize,
   onOpenThread,
   contextToggle,
 }: {
   entry: AttentionEntry;
-  poppedOut: boolean;
   tone?: "neutral" | "destructive";
-  onTogglePopout: (() => void) | undefined;
+  panelButton?: React.ReactNode;
   onHide: () => void;
   onMinimize: () => void;
   onOpenThread: () => void;
@@ -306,16 +300,7 @@ export function AttentionRequestHeader({
         ) : null}
         <span aria-hidden className="h-4 w-px shrink-0 bg-border/70" />
         <div className="flex shrink-0 items-center gap-0.5">
-          {onTogglePopout ? (
-            <HeaderIconButton
-              slot="attention-popout"
-              label={poppedOut ? gt`Dock back` : gt`Pop out`}
-              pressed={poppedOut}
-              onClick={onTogglePopout}
-            >
-              <ExternalLinkIcon />
-            </HeaderIconButton>
-          ) : null}
+          {panelButton}
           <HeaderIconButton
             slot="attention-hide"
             label={
@@ -445,7 +430,7 @@ export function AttentionQueueBar({
       aria-label={gt`Waiting requests`}
       className={cn(
         "flex min-w-0 items-center gap-1.5 px-2 py-1",
-        inline ? "flex-1" : "rounded-xl border border-border/70 bg-card/95 shadow-lg/10",
+        inline ? "flex-1" : "rounded-xl border border-border/70 bg-card shadow-lg/10",
       )}
     >
       <span

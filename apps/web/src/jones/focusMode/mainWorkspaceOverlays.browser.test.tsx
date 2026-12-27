@@ -87,7 +87,6 @@ function Overlays() {
     <ToastProvider>
       <AttentionNotificationDock
         entries={[]}
-        surface="dock"
         tombstones={[{ key: "answered", title: "Answered thread", text: "draft" }]}
         onOpenThread={vi.fn()}
         onHide={vi.fn()}
@@ -129,41 +128,36 @@ describe("overlays over the main workspace", () => {
     expect(rectOf(viewport).left).toBeGreaterThanOrEqual(300 + toastInset);
   });
 
-  it.each(["floating", "floating-top"] as const)(
-    "keeps the %s input-request dock inside the main workspace, and only its cards take the pointer",
-    async (layout) => {
-      await using _fixture = await overlayFixture(VIEWPORT);
-      await using _screen = await render(
-        <AttentionNotificationDock
-          entries={[]}
-          surface="dock"
-          layout={layout}
-          tombstones={[{ key: "answered", title: "Answered thread", text: "draft" }]}
-          onOpenThread={vi.fn()}
-          onHide={vi.fn()}
-        />,
-      );
-      const dock = '[data-slot="attention-dock"]';
-      await expect.poll(() => document.querySelector(dock)).not.toBeNull();
-      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
-      expect(rightGap(dock)).toBe(rem);
-      expect(rectOf(dock).width).toBe(28 * rem);
+  it("keeps the floating input-request dock inside the main workspace, and only its cards take the pointer", async () => {
+    await using _fixture = await overlayFixture(VIEWPORT);
+    await using _screen = await render(
+      <AttentionNotificationDock
+        entries={[]}
+        tombstones={[{ key: "answered", title: "Answered thread", text: "draft" }]}
+        onOpenThread={vi.fn()}
+        onHide={vi.fn()}
+      />,
+    );
+    const dock = '[data-slot="attention-dock"]';
+    await expect.poll(() => document.querySelector(dock)).not.toBeNull();
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+    expect(rightGap(dock)).toBe(rem);
+    expect(rectOf(dock).width).toBe(34 * rem);
 
-      setMainWorkspaceInsets("focus-mode", { left: 300, right: 280 });
-      await expect.poll(() => rightGap(dock)).toBe(rem + 280);
-      expect(rectOf(dock).width).toBe(28 * rem);
+    setMainWorkspaceInsets("focus-mode", { left: 300, right: 280 });
+    await expect.poll(() => rightGap(dock)).toBe(rem + 280);
+    expect(rectOf(dock).width).toBe(34 * rem);
 
-      // Narrower than a card: the dock shrinks to the workspace between the gutters.
-      setMainWorkspaceInsets("focus-mode", { left: 500, right: 600 });
-      await expect.poll(() => rightGap(dock)).toBe(rem + 600);
-      expect(rectOf(dock).width).toBe(VIEWPORT - 500 - 600 - 2 * rem);
+    // Narrower than a card: the dock shrinks to the workspace between the gutters.
+    setMainWorkspaceInsets("focus-mode", { left: 500, right: 600 });
+    await expect.poll(() => rightGap(dock)).toBe(rem + 600);
+    expect(rectOf(dock).width).toBe(VIEWPORT - 500 - 600 - 2 * rem);
 
-      // The dock's empty space passes the pointer through to the chat; its cards take it.
-      const element = document.querySelector<HTMLElement>(dock)!;
-      expect(getComputedStyle(element).pointerEvents).toBe("none");
-      expect(getComputedStyle(element.firstElementChild!).pointerEvents).toBe("auto");
-    },
-  );
+    // The dock's empty space passes the pointer through to the chat; its cards take it.
+    const element = document.querySelector<HTMLElement>(dock)!;
+    expect(getComputedStyle(element).pointerEvents).toBe("none");
+    expect(getComputedStyle(element.firstElementChild!).pointerEvents).toBe("auto");
+  });
 
   it("keeps toasts and input requests in the main panel across inline right-panel open, resize, maximize, and close", async () => {
     await using _fixture = await overlayFixture(1280);

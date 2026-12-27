@@ -22,6 +22,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { useGuardDraft } from "./attentionStores";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import { Button } from "../../components/ui/button";
+import { ScrollArea } from "../../components/ui/scroll-area";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
@@ -39,11 +40,12 @@ function sizeLabel(bytes: number | null): string | null {
 }
 
 /** The item's whole expected size; the footer totals what is still selected. */
-function ItemSize({ item }: { item: DestructiveBatchItem }) {
-  const label = sizeLabel(item.sizeBytes) ?? item.sizeSummary ?? null;
-  if (label === null) return null;
+function ItemSize({ label }: { label: string }) {
   return (
-    <span data-slot="destructive-item-size" className="text-xs text-muted-foreground tabular-nums">
+    <span
+      data-slot="destructive-item-size"
+      className="text-xs text-muted-foreground tabular-nums wrap-anywhere"
+    >
       {label}
     </span>
   );
@@ -72,6 +74,7 @@ function DestructiveItemRow({
   const labelId = useId();
   const state = itemCheckState(item, selection);
   const hasDetails = itemHasDetails(item);
+  const measuredSize = sizeLabel(item.sizeBytes);
   const selectedMembers = selection.get(item.id);
   const liveBytes = itemSelectedBytes(item, selection);
   return (
@@ -99,7 +102,7 @@ function DestructiveItemRow({
             {item.riskLabel ? (
               <span
                 data-slot="destructive-item-risk"
-                className="rounded-full border border-border/70 px-1.5 text-2xs text-muted-foreground"
+                className="min-w-0 rounded-full border border-border/70 px-1.5 wrap-anywhere text-2xs text-muted-foreground"
               >
                 {item.riskLabel}
               </span>
@@ -113,9 +116,11 @@ function DestructiveItemRow({
               {item.description}
             </span>
           ) : null}
+          {/* A written summary can be a sentence, so it wraps here: the side column never shrinks. */}
+          {measuredSize === null && item.sizeSummary ? <ItemSize label={item.sizeSummary} /> : null}
         </span>
         <span className="flex shrink-0 flex-col items-end gap-0.5">
-          <ItemSize item={item} />
+          {measuredSize === null ? null : <ItemSize label={measuredSize} />}
           {hasDetails ? (
             <button
               type="button"
@@ -141,7 +146,7 @@ function DestructiveItemRow({
       {hasDetails && expanded ? (
         <div
           data-slot="destructive-item-details"
-          className="ms-[calc(1rem+--spacing(2)+1rem+--spacing(2))] flex min-w-0 flex-col gap-1.5 pb-1 text-xs text-muted-foreground"
+          className="ms-[calc(1rem+--spacing(2)+1rem+--spacing(2))] flex min-w-0 flex-col gap-1.5 pb-1 text-xs wrap-anywhere text-muted-foreground"
         >
           {item.expandedExplanation ? <p>{item.expandedExplanation}</p> : null}
           {item.bullets && item.bullets.length > 0 ? (
@@ -254,7 +259,14 @@ export function DestructiveGuardHoldCard({
       detached={!inline}
       variant="error"
       data-slot="destructive-hold-card"
-      className={cn(QUIET_TINT_CLASS, "flex flex-col", className)}
+      className={cn(
+        QUIET_TINT_CLASS,
+        "flex flex-col overflow-y-auto overscroll-contain",
+        inline
+          ? "max-h-[max(14rem,min(74dvh,calc(100dvh-12rem)))] after:shrink-0"
+          : "max-h-[max(12rem,calc(100dvh-7rem))] rounded-2xl bg-card",
+        className,
+      )}
     >
       {header}
       <div
@@ -293,39 +305,46 @@ export function DestructiveGuardHoldCard({
         {transcriptOpen && hasTranscriptExcerpt(batch.origin) ? (
           <p
             data-slot="destructive-transcript"
-            className="basis-full text-xs text-muted-foreground italic"
+            className="max-h-20 basis-full overflow-y-auto wrap-anywhere text-xs text-muted-foreground italic"
           >
             “{batch.origin.transcriptExcerpt}”
           </p>
         ) : null}
       </div>
-      <ol
-        data-slot="destructive-items"
-        aria-label={gt`Items to remove`}
-        className="flex max-h-64 min-w-0 flex-col gap-2 overflow-y-auto overscroll-contain px-3 pb-2"
+      <ScrollArea
+        scrollFade
+        observeContent
+        radius="none"
+        className="flex h-auto min-h-16 flex-col [&>[data-slot=scroll-area-viewport]]:min-h-0"
       >
-        {batch.items.map((item, index) => (
-          <DestructiveItemRow
-            key={item.id}
-            index={index}
-            item={item}
-            selection={selection}
-            expanded={expanded.has(item.id)}
-            disabled={disabled}
-            onToggleItem={() =>
-              setSelection((current) => toggleDestructiveItem(batch.items, current, item.id))
-            }
-            onToggleMember={(memberId) =>
-              setSelection((current) =>
-                toggleDestructiveMember(batch.items, current, item.id, memberId),
-              )
-            }
-            onToggleExpanded={() => toggleExpanded(item.id)}
-          />
-        ))}
-      </ol>
-      <div className="flex min-w-0 flex-col gap-2 px-3 pb-3">
-        <div className="relative min-w-0">
+        <ol
+          data-slot="destructive-items"
+          aria-label={gt`Items to remove`}
+          className="flex min-w-0 flex-col gap-3 px-3 py-2"
+        >
+          {batch.items.map((item, index) => (
+            <DestructiveItemRow
+              key={item.id}
+              index={index}
+              item={item}
+              selection={selection}
+              expanded={expanded.has(item.id)}
+              disabled={disabled}
+              onToggleItem={() =>
+                setSelection((current) => toggleDestructiveItem(batch.items, current, item.id))
+              }
+              onToggleMember={(memberId) =>
+                setSelection((current) =>
+                  toggleDestructiveMember(batch.items, current, item.id, memberId),
+                )
+              }
+              onToggleExpanded={() => toggleExpanded(item.id)}
+            />
+          ))}
+        </ol>
+      </ScrollArea>
+      <div className="flex min-w-0 shrink-0 flex-col gap-2 border-t border-border/60 px-3 pt-3 pb-3">
+        <div className="relative min-w-0 overflow-hidden rounded-md border border-input bg-background py-1.5 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
           <textarea
             id={noteId}
             aria-label={gt`Note to the agent`}
@@ -336,7 +355,7 @@ export function DestructiveGuardHoldCard({
             rows={1}
             data-slot="destructive-note"
             className={cn(
-              "block w-full resize-none overflow-y-auto rounded-md border border-input bg-background py-1.5 ps-3 text-sm/5 outline-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50",
+              "block min-h-5 max-h-[clamp(3.75rem,15dvh,8.75rem)] w-full resize-none overflow-y-auto overscroll-contain bg-transparent ps-3 text-sm/5 outline-none field-sizing-content wrap-anywhere disabled:opacity-50",
               onAttachFiles ? "pe-10" : "pe-3",
             )}
             onChange={(event) => setNote(event.target.value)}
@@ -395,11 +414,11 @@ export function DestructiveGuardHoldCard({
             ))}
           </ul>
         ) : null}
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           <p
             data-slot="destructive-summary"
             aria-live="polite"
-            className="min-w-0 flex-1 basis-48 text-xs text-muted-foreground tabular-nums"
+            className="min-w-0 flex-1 basis-full text-xs @min-[31rem]:basis-48 text-muted-foreground tabular-nums"
           >
             {summaryText}
           </p>
@@ -423,7 +442,7 @@ export function DestructiveGuardHoldCard({
             disabled={disabled || summary.selectedCount === 0}
             onClick={() => onApprove(buildDestructiveDecision(batch.items, selection, note), files)}
           >
-            {approveButtonLabel(summary, note, m)}
+            {approveButtonLabel(summary, m)}
           </Button>
         </div>
       </div>

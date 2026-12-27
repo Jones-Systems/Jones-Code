@@ -70,7 +70,7 @@ describe("answer draft store", () => {
     const panel = createAnswerDraftStore({ windowId: "panel", createChannel: bus.create });
     expect(panel.get(KEY)?.guardDraft).toEqual(draft);
     panel.setGuardDraft(KEY, { ...draft, note: "Changed in pop-out" });
-    panel.dockBack(KEY);
+    panel.claimLease(KEY, "dock");
     expect(main.get(KEY)?.guardDraft).toEqual({ ...draft, note: "Changed in pop-out" });
     main.prune(new Set());
     expect(panel.get(KEY)).toBeUndefined();
@@ -112,23 +112,18 @@ describe("answer draft store", () => {
     store.dispose();
   });
 
-  it("keeps a pop-out lease against inline and dock claims until docked back", () => {
-    const store = createAnswerDraftStore({ createChannel: () => null });
-    store.claimLease(KEY, "popout");
-    store.claimLease(KEY, "inline");
-    store.claimLease(KEY, "dock");
-    expect(store.get(KEY)?.lease).toBe("popout");
-    store.claimLease(KEY, "inline", { force: true });
-    expect(store.get(KEY)?.lease).toBe("inline");
-    store.claimLease(KEY, "popout");
-    store.dockBack(KEY);
-    expect(store.get(KEY)?.lease).toBe("dock");
-    // Docking back something that is not popped out changes nothing.
-    store.claimLease(KEY, "inline");
-    store.dockBack(KEY);
-    expect(store.get(KEY)?.lease).toBe("inline");
-    store.dispose();
-  });
+  it.each(["inline", "dock"] as const)(
+    "lets %s reclaim an obsolete pop-out without losing edits",
+    (surface) => {
+      const store = createAnswerDraftStore({ createChannel: () => null });
+      store.setAnswer(KEY, "q1", { customAnswer: "Keep this" });
+      store.claimLease(KEY, "popout");
+      store.claimLease(KEY, surface);
+      expect(store.get(KEY)?.lease).toBe(surface);
+      expect(store.get(KEY)?.answers.q1?.customAnswer).toBe("Keep this");
+      store.dispose();
+    },
+  );
 
   it("prunes drafts whose request is no longer pending, and only those", () => {
     const store = createAnswerDraftStore({ createChannel: () => null });
@@ -236,7 +231,7 @@ describe("answer draft store", () => {
       }
       bus.pause();
       a.setGuardDraft(key, { note: "Do not remove" });
-      b.dockBack(key);
+      b.claimLease(key, "dock");
       b.setGuardDraft(key, { selection: new Map([...selection, ["logs", false]]) });
       bus.flush();
       for (const store of [a, b, joined]) {

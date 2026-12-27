@@ -66,11 +66,17 @@ export function AttentionInputBody({
         ? null
         : clampFileAttachmentUploadBytes(advertisedFileBytes),
   };
+  // Several questions can be pending in the same thread. Bind the form and its
+  // submission callbacks to the request selected in the queue, even during replay.
+  const pending = projection === null ? null : derivePendingThreadRequests(projection);
   const requests = usePendingThreadRequests({
     environmentId,
     activeThreadId: threadId,
     serverProjection: projection,
-    pendingRequests: projection === null ? null : derivePendingThreadRequests(projection),
+    pendingRequests: pending && {
+      ...pending,
+      userInputs: pending.userInputs.filter((input) => input.requestId === entry.requestId),
+    },
     supportsQuestionAttachments: capabilities.supportsQuestionAttachments,
     composerDraftTarget: threadRef,
     setComposerDraftPrompt,

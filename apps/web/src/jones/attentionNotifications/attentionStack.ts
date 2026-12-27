@@ -1,4 +1,3 @@
-import type { AnswerSurface } from "@t3tools/client-runtime/jones/attention-notifications";
 import {
   answerDraftKey,
   dismissedNotificationKey,
@@ -245,24 +244,13 @@ export interface AttentionVisibilityInput {
   readonly dismissedKeys: ReadonlySet<string>;
   /** The thread open in this window, if any. */
   readonly activeThread: { readonly environmentId: string; readonly threadId: string } | null;
-  /** Which surface currently holds each input request's editing lease. */
-  readonly leaseOf: (entry: AttentionEntry) => AnswerSurface | undefined;
-  /** `dock` is the floating notification stack; `popout` is the pop-out panel. */
-  readonly surface: "dock" | "popout";
 }
 
-/**
- * What one surface shows. The dock leaves out requests the user hid, requests popped out to the
- * panel, and the open thread's own entries. The pop-out shows exactly the requests sent to it,
- * even for the open thread.
- */
 export function visibleAttentionEntries(
   input: AttentionVisibilityInput,
 ): ReadonlyArray<AttentionEntry> {
   const visible = input.entries.filter((entry) => {
-    const poppedOut = input.leaseOf(entry) === "popout";
-    if (input.surface === "popout") return poppedOut;
-    if (poppedOut || input.dismissedKeys.has(entry.key)) return false;
+    if (input.dismissedKeys.has(entry.key)) return false;
     return !(
       input.activeThread !== null &&
       entry.threadId !== null &&
@@ -318,7 +306,7 @@ export function isGuardDraftKey(key: string) {
   return key.startsWith("::guard:", key.indexOf(":"));
 }
 
-/** A pop-out window gets the lease before it has necessarily seen this thread. */
+/** A draft can arrive before its thread shell. */
 export function guardDraftThread(key: string) {
   if (!isGuardDraftKey(key)) return undefined;
   const [environment, , , thread] = key.split(":");

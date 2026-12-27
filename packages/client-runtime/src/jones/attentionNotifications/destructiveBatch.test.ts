@@ -129,6 +129,18 @@ describe("destructive batch presentation", () => {
     expect(originPillLabel({ kind: "manual", device: " " })).toBe("Manual");
   });
 
+  it("does not repeat a kind the server's label already names", () => {
+    expect(originPillLabel({ kind: "manual", device: "Manual" })).toBe("Manual");
+    expect(originPillLabel({ kind: "voice", device: "Voice · MacBook" })).toBe("Voice · MacBook");
+    expect(originPillLabel({ kind: "mobile", device: "Mobile Dispatcher" })).toBe(
+      "Mobile Dispatcher",
+    );
+    // A word that only begins like the kind is still a device.
+    expect(originPillLabel({ kind: "manual", device: "Manually run" })).toBe(
+      "Manual · Manually run",
+    );
+  });
+
   it("shows the transcript toggle only for a voice request with an excerpt", () => {
     expect(
       hasTranscriptExcerpt({ kind: "voice", device: "MacBook", transcriptExcerpt: "clean" }),
@@ -142,11 +154,10 @@ describe("destructive batch presentation", () => {
     ).toBe(false);
   });
 
-  it("appends & Send to the approve label only once a note is typed", () => {
-    const summary = { selectedCount: 2, totalCount: 4 };
-    expect(approveButtonLabel(summary, "")).toBe("Approve 2 of 4");
-    expect(approveButtonLabel(summary, "   ")).toBe("Approve 2 of 4");
-    expect(approveButtonLabel(summary, "keep logs")).toBe("Approve 2 of 4 & Send");
+  it("labels the selection as a count, even for one row or a partly selected group", () => {
+    expect(approveButtonLabel({ selectedCount: 0 })).toBe("Approve selected");
+    expect(approveButtonLabel({ selectedCount: 1 })).toBe("Approve 1 selected");
+    expect(approveButtonLabel({ selectedCount: 3 })).toBe("Approve 3 selected");
   });
 });
 

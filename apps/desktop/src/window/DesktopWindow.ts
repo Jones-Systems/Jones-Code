@@ -62,8 +62,6 @@ import { linuxTrayHostAvailable } from "./LinuxTrayHost.ts";
 import { watchMacKeyHold } from "./MacKeyHold.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
-import { attachAttentionPanel } from "../jones/attentionPanel/attach.ts";
-import type { AttentionPanelManager } from "../jones/attentionPanel/manager.ts";
 import { installMainWindowNetworkDiagnostics } from "../jones/networkDiagnostics.ts";
 import { attachFocusDisplay } from "../jones/focusDisplay/attach.ts";
 import type { FocusDisplayHost } from "../jones/focusDisplay/host.ts";
@@ -541,14 +539,11 @@ export const make = Effect.gen(function* () {
   );
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
   const threadMonitors = new Set<ThreadMonitorHost>();
-  const attentionPanels = new Set<AttentionPanelManager>();
   const focusDisplays = new Set<FocusDisplayHost>();
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       for (const monitor of threadMonitors) monitor.dispose();
       threadMonitors.clear();
-      for (const panel of attentionPanels) panel.dispose();
-      attentionPanels.clear();
       for (const display of focusDisplays) display.dispose();
       focusDisplays.clear();
     }),
@@ -683,23 +678,6 @@ export const make = Effect.gen(function* () {
     );
     threadMonitors.add(threadMonitor);
     focusDisplays.add(attachFocusDisplay(window));
-    attentionPanels.add(
-      attachAttentionPanel({
-        main: window,
-        applicationUrl,
-        preloadPath: environment.preloadPath,
-        platform: environment.platform,
-        backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
-        iconPath: "icon" in iconOption ? iconOption.icon : undefined,
-        openExternal: (url) => {
-          void runPromise(electronShell.openExternal(url));
-        },
-        isWebUrl: (url) => Option.isSome(ElectronShell.parseWebExternalUrl(url)),
-        revealMain: () => {
-          void runPromise(revealMain(window));
-        },
-      }),
-    );
 
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {

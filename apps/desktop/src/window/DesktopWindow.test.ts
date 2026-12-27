@@ -46,15 +46,6 @@ vi.mock("../jones/threadMonitor/host.ts", () => ({
   }),
 }));
 
-// Likewise for the attention panel's Electron adapter: this suite's partial
-// `electron` mock has no `ipcMain`; manager behavior is covered by
-// jones/attentionPanel/manager.test.ts.
-vi.mock("../jones/attentionPanel/attach.ts", () => ({
-  attachAttentionPanel: () => ({
-    dispose: vi.fn(),
-  }),
-}));
-
 vi.mock("../jones/focusDisplay/attach.ts", () => ({
   attachFocusDisplay: () => ({
     dispose: vi.fn(),

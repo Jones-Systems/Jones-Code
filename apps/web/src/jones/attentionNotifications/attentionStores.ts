@@ -1,12 +1,11 @@
 import {
-  answerDraftKey,
   createAnswerDraftStore,
   createAttentionFocusScope,
   createDismissedNotificationsStore,
   DISMISSED_NOTIFICATIONS_STORAGE_KEY,
   type AnswerDraftEntry,
   type AnswerDraftStore,
-  type AnswerSurface,
+  type FocusSurface,
   type AttentionFocusScope,
   type DismissedNotificationsStore,
   initialDestructiveSelection,
@@ -81,20 +80,6 @@ export function wasAnsweredLocally(key: string): boolean {
   return answeredLocally.has(key);
 }
 
-export function useAnswerDraftEntry(
-  environmentId: string,
-  threadId: string,
-  requestId: string,
-): AnswerDraftEntry | undefined {
-  const store = getAnswerDraftStore();
-  const key = answerDraftKey(environmentId, threadId, requestId);
-  return useSyncExternalStore(
-    store.subscribe,
-    () => store.get(key),
-    () => undefined,
-  );
-}
-
 const NO_DISMISSED_KEYS: ReadonlySet<string> = new Set();
 let dismissedSnapshot: {
   readonly store: unknown;
@@ -160,7 +145,7 @@ export function useDismissedNotificationKeys(): ReadonlySet<string> {
  * Registers a question panel with the window's shortcut arbiter. Only the panel the user last
  * focused or pointed at (the inline one until they touch another) handles the `1`–`9` shortcuts.
  */
-export function useAttentionShortcutScope(surface: AnswerSurface) {
+export function useAttentionShortcutScope(surface: FocusSurface) {
   const id = useId();
   const scope = getAttentionFocusScope();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this panel with the window's shortcut arbiter for its mounted lifetime

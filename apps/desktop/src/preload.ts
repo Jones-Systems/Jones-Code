@@ -17,7 +17,6 @@ import { createJarvisStatusBridge } from "./jones/jarvis/preloadBridge.ts";
 import { createUiVariationsBridge } from "./jones/uiVariations/preloadBridge.ts";
 import { createDesktopUpdateBridge } from "./jones/updates/updateBridge.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
-import { createAttentionPanelBridge } from "./jones/attentionPanel/bridge.ts";
 import { createFocusDisplayBridge } from "./jones/focusDisplay/bridge.ts";
 import { createThreadMonitorMainBridge } from "./jones/threadMonitor/mainBridge.ts";
 
@@ -114,7 +113,6 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 
 // Its own global, so the shared desktop bridge contract stays unchanged.
 if (process.isMainFrame) {
-  contextBridge.exposeInMainWorld("jonesAttentionPanel", createAttentionPanelBridge());
   contextBridge.exposeInMainWorld("jonesFocusDisplay", createFocusDisplayBridge());
 }
 

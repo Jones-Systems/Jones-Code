@@ -52,7 +52,6 @@ const sharedForkTests = [
   "src/ipc/methods/snapShot.test.ts",
   "src/ipc/methods/sshEnvironment.test.ts",
   "src/ipc/methods/wsl.test.ts",
-  "src/jones/attentionPanel/policy.test.ts",
   "src/jones/backendAppNap/backendAppNapGuard.test.ts",
   "src/jones/backendSupervision/backendPort.test.ts",
   "src/jones/backendSupervision/backendSupervision.test.ts",

@@ -14,7 +14,7 @@ import { guardDraftKey, guardDraftThread, type InboxThreadContext } from "./atte
 import { getAnswerDraftStore } from "./attentionStores";
 
 // Share the composer's scoped reads. A successful read can retire only the exact
-// drafts that existed when it started, even if it finishes after a pop-out opens.
+// drafts that existed when it started, even if it finishes after the user edits the draft.
 const fallbackHolds = Atom.family((keys: string) =>
   Atom.make((get) => {
     const holds = new Map<string, DestructiveGuardHold>();
@@ -53,7 +53,7 @@ export function useFallbackHolds(
 ) {
   const keys = [];
   const active = new Set<string>();
-  for (const [key, draft] of drafts) {
+  for (const key of drafts.keys()) {
     const target = guardDraftThread(key);
     if (!target || !inboxes.guardHoldEnvironments.has(target.environmentId)) continue;
     const thread = threads.get(`${target.environmentId}:${target.threadId}`);
@@ -63,7 +63,7 @@ export function useFallbackHolds(
     // Confirm that omission against the unfiltered list before broadcasting deletion.
     if (inboxes.byEnvironment.has(target.environmentId)) {
       if (thread && !liveDrafts.has(key)) keys.push(key);
-    } else if (draft.lease === "popout") keys.push(key);
+    } else keys.push(key);
   }
   const { holds, ended } = useAtomValue(fallbackHolds(JSON.stringify(keys)));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire the lease only after a fresh successful scoped read

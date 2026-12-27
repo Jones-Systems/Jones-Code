@@ -3027,7 +3027,6 @@
   "5a71c832489d5820": "Acelerar o cache de build",
   "5a7d7ce57f3fea7a": [["count", "plural", { "one": ["Recebeu ", ["count"], " atualização"], "other": ["Recebeu ", ["count"], " atualizações"] }]],
   "5a9071da109c45cb": "Esse arquivo de tema não é um JSON válido.",
-  "5aa2038596e4b3fe": ["Approve ", ["selected"], " of ", ["total"], " & Send"],
   "5aa20c68a0588ae4": "Subscription failed",
   "5aa542d96a0586e4": "Aguarde um minuto. O T3 Code tenta novamente sozinho.",
   "5ab61492f25b40ff": [
@@ -4331,7 +4330,6 @@
   "80d426b3ede86087": "Chave de requisição duplicada",
   "80dda7d46d5390cd": "Adicionar escolha",
   "80f07b79587c75c0": "Carregando branches...",
-  "80f2e36348f96b2e": ["Approve ", ["selected"], " of ", ["total"]],
   "80f2e896f90df81a": "O ambiente não está conectado.",
   "80f92def206defa8": ["Você não pode editar ", ["term", "select", { "cr": "esta solicitação de alteração", "mr": "este merge request", "other": "este pull request" }], "."],
   "80fc2800a419891f": "Ativado em alguns checkouts deste projeto e desativado em outros.",
@@ -7021,6 +7019,8 @@
     ]
   ],
   "cc563f6e2a0129a4": "Este diretório ZIP está danificado.",
+  "9faaff91f522e59a": "Aprovar seleção",
+  "bfe0b17d87fb7580": ["Aprovar seleção (", ["selected"], ")"],
   "cc68f10e6c5a1150": "Os agentes ficam esperando enquanto o sistema libera memória, então podem parar de responder. Parar o maior agente ajuda os demais.",
   "cc6d02876c26af67": "Cancelar commit",
   "cc6d88f9820517a8": "Atualize o app desktop nesta máquina.",

@@ -8,17 +8,16 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { DestructiveGuardHold } from "@t3tools/contracts/jones/destructiveGuardHold";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
-import { T, useGT, useMessages } from "gt-react";
-import { ExternalLinkIcon } from "lucide-react";
+import { T, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import { Button } from "../../components/ui/button";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { AttentionPanelButton, useAttentionPanel } from "./AttentionSidePanel";
 import { AttentionQueueBar } from "./AttentionCardChrome";
 import { pendingHolds, useAttentionInboxes } from "./attentionInbox";
 import { guardAttentionEntry, guardDraftKey, guardDraftVersionPrefix } from "./attentionStack";
-import { getAnswerDraftStore, useAnswerDrafts } from "./attentionStores";
+import { getAnswerDraftStore } from "./attentionStores";
 import { DestructiveGuardHoldCard } from "./DestructiveGuardHoldCard";
 import { useGuardHoldHandlers, useGuardHoldOverlayState } from "./guardHoldActions";
 
@@ -119,11 +118,10 @@ function GuardHoldReview({
   entries: ReadonlyArray<GuardEntry>;
   canOperateThread: boolean;
 }) {
-  const gt = useGT();
   const handlers = useGuardHoldHandlers();
-  const drafts = useAnswerDrafts();
   const [selected, setSelected] = useState(entries[0]?.key);
   const current = entries.find((entry) => entry.key === selected) ?? entries[0];
+  const panel = useAttentionPanel(current ? guardDraftKey(current.hold) : null);
   if (current === undefined) return null;
   const draftKey = guardDraftKey(current.hold);
   const switcher =
@@ -140,64 +138,43 @@ function GuardHoldReview({
       {switcher ?? (
         <span className="min-w-0 flex-1 truncate px-1 font-medium">{current.batch.shortTitle}</span>
       )}
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              aria-label={gt`Pop out`}
-              onClick={() => getAnswerDraftStore().claimLease(draftKey, "popout", { force: true })}
-            />
-          }
-        >
-          <ExternalLinkIcon />
-        </TooltipTrigger>
-        <TooltipPopup>{gt`Pop out`}</TooltipPopup>
-      </Tooltip>
+      <AttentionPanelButton
+        inPanel={panel.inPanel}
+        toggle={() => {
+          // A fallback hold may have no inbox entry. Remember its thread for scoped
+          // reads after navigation even if the user hasn't touched a checkbox yet.
+          getAnswerDraftStore().claimLease(draftKey, "inline");
+          panel.toggle();
+        }}
+      />
     </div>
   );
-  return (
-    <ComposerBanner.Attachment data-inline-guard-holds="">
-      {drafts.get(draftKey)?.lease === "popout" ? (
-        <ComposerBanner.Root variant="info">
-          {switcher}
-          <div className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
-            <span className="min-w-0 flex-1 truncate">
-              <T>Answering in pop-out</T> · {current.batch.shortTitle}
-            </span>
-            <Button
-              type="button"
-              size="xs"
-              variant="link"
-              onClick={() => getAnswerDraftStore().dockBack(draftKey)}
-            >
-              <T>Dock back</T>
-            </Button>
-          </div>
-        </ComposerBanner.Root>
-      ) : (
-        <DestructiveGuardHoldCard
-          key={draftKey}
-          draftKey={draftKey}
-          inline
-          batch={current.batch}
-          header={
-            <>
-              {header}
-              {!canOperateThread ? (
-                <p className="px-3 pb-1 text-muted-foreground">
-                  <T>Read-only access. You cannot answer approvals in this thread.</T>
-                </p>
-              ) : null}
-            </>
-          }
-          disabled={!canOperateThread || handlers.isResolving?.(current) === true}
-          onApprove={(decision, files) => handlers.onApprove(current, decision, files)}
-          onDenyAll={(note, files) => handlers.onDenyAll(current, note, files)}
-        />
-      )}
-    </ComposerBanner.Attachment>
+  const card = (
+    <DestructiveGuardHoldCard
+      key={draftKey}
+      draftKey={draftKey}
+      inline={!panel.inPanel}
+      batch={current.batch}
+      header={
+        <>
+          {header}
+          {!canOperateThread ? (
+            <p className="px-3 pb-1 text-muted-foreground">
+              <T>Read-only access. You cannot answer approvals in this thread.</T>
+            </p>
+          ) : null}
+        </>
+      }
+      disabled={!canOperateThread || handlers.isResolving?.(current) === true}
+      onApprove={(decision, files) => handlers.onApprove(current, decision, files)}
+      onDenyAll={(note, files) => handlers.onDenyAll(current, note, files)}
+    />
+  );
+  return panel.present(
+    panel.inPanel ? (
+      card
+    ) : (
+      <ComposerBanner.Attachment data-inline-guard-holds="">{card}</ComposerBanner.Attachment>
+    ),
   );
 }

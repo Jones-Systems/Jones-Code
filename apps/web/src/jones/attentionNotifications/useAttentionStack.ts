@@ -389,10 +389,6 @@ function useAttentionEntries(drafts: ReturnType<typeof useAnswerDrafts>): {
   return stable;
 }
 
-/**
- * Read the complete shell list and inboxes once per window. The dock and the in-page
- * pop-out share these inputs even when a desktop panel is showing the popped-out entries.
- */
 export function useAttentionStack() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors this window's answer drafts to the app's other windows for as long as it is mounted
   useEffect(() => startAnswerDraftBridge(getAnswerDraftStore()), []);
@@ -416,11 +412,8 @@ export function useAttentionStack() {
   return { ...attention, dismissedKeys, activeThread, draftsByKey };
 }
 
-/** Each surface applies its own visibility rules and tracks the drafts it was editing. */
-export function useAttentionSurface(
-  stack: ReturnType<typeof useAttentionStack>,
-  surface: "dock" | "popout",
-) {
+/** Only the dock watches for answers elsewhere. Its panel is the same form. */
+export function useAttentionSurface(stack: ReturnType<typeof useAttentionStack>) {
   const {
     entries: allEntries,
     loadedEnvironmentIds,
@@ -438,15 +431,12 @@ export function useAttentionSurface(
       activeThread === null
         ? null
         : { environmentId: activeThread.environmentId, threadId: activeThread.threadId },
-    leaseOf: (entry) => draftsByKey.get(draftKeyOf(entry))?.lease,
-    surface,
   });
 
   // Hidden requests and drafts of requests that resolved are dropped, but only for environments
   // that are connected: while one is offline its requests cannot be judged.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retires persisted hide marks and drafts once their request has resolved
   useEffect(() => {
-    if (surface !== "dock") return;
     const live = attentionKeysOf(allEntries);
     const dismissedStore = getDismissedNotificationsStore();
     dismissedStore.prune(
@@ -467,7 +457,7 @@ export function useAttentionSurface(
           ),
       ]),
     );
-  }, [allEntries, drafts, loadedEnvironmentIds, surface]);
+  }, [allEntries, drafts, loadedEnvironmentIds]);
 
   // A request that resolves in another window while this one holds an unsent draft for it leaves
   // a tombstone with the draft; the tracker decides, this feeds it each change.
@@ -476,14 +466,14 @@ export function useAttentionSurface(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- feeds the tombstone tracker each successive request list so it can notice a draft whose request was answered elsewhere
   useEffect(() => {
     tracker.observe({
-      surface,
+      surface: "dock",
       entries: allEntries,
       drafts: draftsByKey,
       pendingRequestKeys,
       threadKeys,
       answeredLocally: wasAnsweredLocally,
     });
-  }, [tracker, surface, allEntries, draftsByKey, pendingRequestKeys, threadKeys]);
+  }, [tracker, allEntries, draftsByKey, pendingRequestKeys, threadKeys]);
 
   return {
     entries: visible,
@@ -491,10 +481,6 @@ export function useAttentionSurface(
     dismissTombstone: tracker.dismiss,
     hide: (entry: AttentionEntry) => {
       getDismissedNotificationsStore().dismiss(entry.key);
-      if (surface === "popout" && entry.kind === "destructive") drafts.dockBack(draftKeyOf(entry));
     },
-    popOut: (entry: AttentionEntry) =>
-      drafts.claimLease(draftKeyOf(entry), "popout", { force: true }),
-    dockBack: (entry: AttentionEntry) => drafts.dockBack(draftKeyOf(entry)),
   };
 }
