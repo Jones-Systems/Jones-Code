@@ -7808,9 +7808,12 @@
     },
     {
       "id": "jones-assistant-citation",
-      "tests": ["apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"],
+      "tests": [
+        "apps/web/src/components/files/BrowserDocumentFrame.browser.test.tsx",
+        "apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"
+      ],
       "commands": [
-        "cd apps/web && vp test run --project browser src/jones/syncComposition/blendedChoices.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
+        "cd apps/web && vp test run --project browser src/components/files/BrowserDocumentFrame.browser.test.tsx src/jones/syncComposition/blendedChoices.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {
