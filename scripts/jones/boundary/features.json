@@ -1607,7 +1607,7 @@
       "tests": [
         "apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx",
         "apps/web/src/components/chat/ProviderModelPicker.favorites.browser.test.tsx",
-        "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx",
+        "apps/web/src/jones/composer/ComposerShortcutRails.browser.test.tsx",
         "apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts",
         "apps/web/src/jones/subagents/accountDisplayName.test.ts",
         "apps/web/src/jones/composer/useWorktreeSetupRoute.browser.test.tsx",
@@ -5616,7 +5616,7 @@
         "apps/server/src/cli/browser.test.ts",
         "apps/server/src/preview/ServerBrowser.test.ts"
       ],
-      "scope": "Server browser control drains interactive input and reports uncertain submissions. A disconnect hold protects active viewers. Thread and profile selection, diagnostic snapshots and strict browser CLI receipts keep actions on the intended tab. The shared browser CLI and ServerBrowser suites cover the command, HTTP, broker and viewer handoff paths."
+      "scope": "Server browser control drains interactive input and reports uncertain submissions. A disconnect hold protects active viewers. Viewer cleanup in the shared ServerBrowser service finishes even when a closing browser tab stops answering. Thread and profile selection, diagnostic snapshots and strict browser CLI receipts keep actions on the intended tab. The shared browser CLI and ServerBrowser suites cover the command, HTTP, broker and viewer handoff paths."
     },
     {
       "id": "preview-tab-handoff",

@@ -801,6 +801,8 @@
     "apps/server/src/environment/NativePlacementTrust.ts": "jones-owned",
     "apps/server/src/environment/NativeStoreAuthority.test.ts": "jones-owned",
     "apps/server/src/environment/NativeStoreAuthority.ts": "jones-owned",
+    "apps/server/src/environment/RemoteOpenTargets.test.ts": "accepted-shared",
+    "apps/server/src/environment/RemoteOpenTargets.ts": "accepted-shared",
     "apps/server/src/environment/ServerEnvironment.test.ts": "jones-tests-in-upstream",
     "apps/server/src/environment/ServerEnvironment.ts": "accepted-shared",
     "apps/server/src/environment/nativeStoreAuthorityPath.ts": "jones-owned",
@@ -2116,13 +2118,11 @@
     "apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/composer/ComposerQuickControls.tsx": "jones-owned",
     "apps/web/src/jones/composer/ComposerShortcutPlate.tsx": "jones-owned",
+    "apps/web/src/jones/composer/ComposerShortcutRails.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts": "jones-tests-in-upstream",
     "apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx": "jones-owned",
-    "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx": "jones-owned",
-    "apps/web/src/jones/composer/ReasoningEffortShortcuts.tsx": "jones-owned",
     "apps/web/src/jones/composer/attachmentCapacity.test.ts": "jones-owned",
     "apps/web/src/jones/composer/attachmentCapacity.ts": "jones-owned",
-    "apps/web/src/jones/composer/composerModelEffortShortcuts.ts": "jones-owned",
     "apps/web/src/jones/composer/composerQuickControlOptions.ts": "jones-owned",
     "apps/web/src/jones/composer/composerShortcutRails.ts": "jones-owned",
     "apps/web/src/jones/composer/editorSerializationCache.browser.test.tsx": "jones-owned",
@@ -2450,6 +2450,7 @@
     "packages/terminal-ghostty/src/surface.ts": "accepted-shared",
     "apps/web/src/test/reactElementTree.ts": "jones-owned",
     "apps/web/src/test/reactHookHarness.ts": "jones-owned",
+    "apps/web/src/threadPopoutStore.ts": "accepted-shared",
     "apps/web/src/uiStateStore.test.ts": "jones-tests-in-upstream",
     "apps/web/src/uiStateStore.ts": "accepted-shared",
     "apps/web/src/versionSkew.test.ts": "accepted-shared",
@@ -5373,10 +5374,6 @@
     {
       "from": "apps/web/src/components/chat/useComposerContextImport.ts",
       "to": "apps/web/src/jones/threadReferenceExcerpt/useThreadReferenceCapture.ts"
-    },
-    {
-      "from": "apps/web/src/components/chat/useComposerSelection.ts",
-      "to": "apps/web/src/jones/composer/composerModelEffortShortcuts.ts"
     },
     {
       "from": "apps/web/src/components/chat/useComposerSelection.ts",

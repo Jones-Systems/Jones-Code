@@ -237,6 +237,34 @@ describe("sidebar profiles", () => {
     expect(servers.get("laptop")!.profiles.size).toBe(3);
   });
 
+  it("moves across several positions in one optimistic write per server and rolls back a rejection", async () => {
+    const { client, registry, servers } = fleet({ laptop: [], mini: [] });
+    const controller = client("a");
+    controller.setEnvironments([connect("laptop"), connect("mini")]);
+    const home = await created(controller, "Home");
+    for (const name of ["Work", "Mobile", "Systems"]) await created(controller, name);
+    const names = () => registry.get(controller.state).profiles.map((profile) => profile.name);
+    const puts = () => [...servers.values()].map((server) => server.puts);
+    const before = puts();
+    const saving = controller.moveTo(home, 3);
+    expect(names()).toEqual(["Work", "Mobile", "Systems", "Home"]);
+    expect(await saving).toEqual({ ok: true, value: undefined });
+    for (const index of [3, -1, 4, 1.5]) await controller.moveTo(home, index);
+    expect(await controller.moveTo("missing", 1)).toEqual({
+      ok: false,
+      reason: "profile_not_found",
+    });
+    expect(puts()).toEqual(before.map((value) => value + 1));
+    for (const server of servers.values()) {
+      expect(server.profiles.get(home)?.rev).toBe(2);
+      server.rejects = true;
+    }
+    const failing = controller.moveTo(home, 0);
+    expect(names()).toEqual(["Home", "Work", "Mobile", "Systems"]);
+    expect(await failing).toEqual({ ok: false, reason: "failed" });
+    expect(names()).toEqual(["Work", "Mobile", "Systems", "Home"]);
+  });
+
   it("does not ask a server again after it refused a repair", async () => {
     const { client, servers } = fleet({ laptop: [], mini: [] });
     const controller = client("a");

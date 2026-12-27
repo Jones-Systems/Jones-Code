@@ -9,7 +9,6 @@ import {
   accountRoutingChoices,
   accountRoutingFamily,
   AUTO_ACCOUNT_ROUTING,
-  type AccountRoutingModelSelectOptions,
   type ComposerAccountRoutingPicker,
 } from "../../jones/accountRouting/composerAccountRouting";
 import { ComposerShortcutRails } from "../../jones/composer/ComposerShortcutPlate";
@@ -19,12 +18,10 @@ import {
   composerLayoutPromptClassName,
   composerLayoutPlaceholderClassName,
 } from "../../jones/composer/ComposerLayout";
-import { ReasoningEffortShortcuts } from "../../jones/composer/ReasoningEffortShortcuts";
 import { ProviderInstanceShortcuts } from "../../jones/composer/ProviderInstanceShortcuts";
 import { useComposerShortcutRails } from "../../jones/composer/composerShortcutRails";
 import { useComposerCardViewport } from "../../jones/composer/useComposerCardViewport";
-import { getComposerEffectiveTraitsOptions } from "./composerProviderState";
-import type { ComposerModelSelectOptions } from "../../jones/composer/composerModelEffortShortcuts";
+import type { ComposerModelSelectOptions } from "./useComposerSelection";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
@@ -703,7 +700,7 @@ export interface ChatComposerProps {
   onProviderModelSelect: (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: ComposerModelSelectOptions & AccountRoutingModelSelectOptions,
+    options?: ComposerModelSelectOptions,
   ) => void;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
@@ -1572,7 +1569,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const composerAttachInputRef = useRef<HTMLInputElement>(null);
   const shortcutBandRef = useRef<HTMLDivElement>(null);
   const accountShortcutGroupRef = useRef<HTMLDivElement>(null);
-  const effortShortcutGroupRef = useRef<HTMLDivElement>(null);
   const composerSurfaceRef = useRef<HTMLDivElement>(null);
   const providerInputRejectedRef = useRef(false);
   const composerSelectLockRef = useRef(false);
@@ -5209,29 +5205,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
       />
     ) : null;
-  const providerTraitsPickerInput = {
-    provider: selectedProvider,
-    instanceId: selectedInstanceId,
-    ...(routeKind === "server" ? { threadRef: routeThreadRef } : {}),
-    ...(routeKind === "draft" && draftId ? { draftId } : {}),
-    model: selectedModel,
-    models: selectedProviderModels,
-    modelOptions: composerModelOptions?.[selectedInstanceId],
-    reportedModelSelection: undefined,
-    promptUltrathink,
-    onPromptEdit: editPromptFromTraitsStable,
-  };
-  const effectiveTraitsOptions = getComposerEffectiveTraitsOptions({
-    ...providerTraitsPickerInput,
-    defaultModelSelection: activeProjectDefaultModelSelection,
-    defaultDriverKind: configuredDefaultDriverKind,
-  });
-  const shortcutRailsContentKey = [
-    modelOptionsByInstance,
-    selectedInstanceId,
-    selectedModel,
-    effectiveTraitsOptions,
-  ];
   const attachedCardViewport = useComposerCardViewport(shortcutWorkspaceElement);
   const shortcutRails = useComposerShortcutRails({
     host: shortcutControlsHost,
@@ -5239,8 +5212,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     formRef: composerFormRef,
     bandRef: shortcutBandRef,
     accountGroupRef: accountShortcutGroupRef,
-    effortGroupRef: effortShortcutGroupRef,
-    contentKey: shortcutRailsContentKey,
+    contentKey: providerInstanceEntries,
     eligible:
       !isComposerApprovalState &&
       pendingUserInputs.length === 0 &&
@@ -5364,41 +5336,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               bandRef={shortcutBandRef}
               visible={shortcutRails.visible}
               height={shortcutRails.height}
-              accounts={
-                <ProviderInstanceShortcuts
-                  instanceEntries={providerInstanceEntries}
-                  settings={settings}
-                  modelOptionsByInstance={modelOptionsByInstance}
-                  rememberedSelections={composerDraft.modelSelectionByProvider}
-                  activeInstanceId={selectedInstanceId}
-                  model={selectedModelForPickerWithCustomFallback}
-                  lockedProvider={lockedProvider}
-                  lockedContinuationGroupKey={lockedContinuationGroupKey ?? null}
-                  lockedInstanceId={
-                    activeThread?.runtime?.providerInstanceId ??
-                    activeThreadModelSelection?.instanceId ??
-                    null
-                  }
-                  disabled={isSendBusy}
-                  visible={shortcutRails.visible}
-                  groupRef={accountShortcutGroupRef}
-                  getModelDisabledReason={getModelDisabledReason}
-                  onSelect={onProviderModelSelect}
-                />
-              }
-              effort={
-                selectedModel !== "" ? (
-                  <ReasoningEffortShortcuts
-                    {...providerTraitsPickerInput}
-                    {...effectiveTraitsOptions}
-                    onProviderModelSelect={onProviderModelSelect}
-                    getModelDisabledReason={getModelDisabledReason}
-                    groupRef={effortShortcutGroupRef}
-                    visible={shortcutRails.visible}
-                  />
-                ) : null
-              }
-            />,
+            >
+              <ProviderInstanceShortcuts
+                instanceEntries={providerInstanceEntries}
+                settings={settings}
+                modelOptionsByInstance={modelOptionsByInstance}
+                rememberedSelections={composerDraft.modelSelectionByProvider}
+                activeInstanceId={selectedInstanceId}
+                model={selectedModelForPickerWithCustomFallback}
+                lockedProvider={lockedProvider}
+                lockedContinuationGroupKey={lockedContinuationGroupKey ?? null}
+                lockedInstanceId={
+                  activeThread?.runtime?.providerInstanceId ??
+                  activeThreadModelSelection?.instanceId ??
+                  null
+                }
+                disabled={isSendBusy}
+                visible={shortcutRails.visible}
+                groupRef={accountShortcutGroupRef}
+                getModelDisabledReason={getModelDisabledReason}
+                onSelect={onProviderModelSelect}
+              />
+            </ComposerShortcutRails>,
             shortcutControlsHost,
           )
         : null}

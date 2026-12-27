@@ -4,11 +4,15 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/sidebarProfiles/",
     "apps/web/src/jones/sidebarProfiles/",
+    "apps/web/src/jones/workstreams/renderPainted.test-support.ts",
     "apps/web/src/jones/workstreams/writerIdentity.ts",
     "packages/client-runtime/src/jones/sidebarProfiles/",
     "docs/user/sidebar-profiles.md"
   ],
-  "hookPaths": ["apps/web/src/components/HistorySwipeNavigation.tsx"],
+  "hookPaths": [
+    "apps/web/src/components/HistorySwipeNavigation.tsx",
+    "apps/web/src/components/sidebar/SidebarThreadGroup.tsx"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
@@ -50,6 +54,10 @@
     {
       "from": "apps/web/src/components/HistorySwipeNavigation.tsx",
       "to": "apps/web/src/jones/sidebarProfiles/swipe.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/sidebarProfiles/ProfilePanes.tsx"
     },
     {
       "from": "apps/web/src/components/Sidebar.tsx",
