@@ -2438,6 +2438,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   let refreshingSizeLimit = false;
   let sizeLimitRetry: ReturnType<typeof setTimeout> | undefined;
   let sizeLimitRetryMs = CHECKPOINT_IDLE_MS;
+  let retryFailure: SqlError.SqlError | undefined;
   let lastWriterSizeLimitExceeded: boolean | null = null;
   let sampled = false;
   readers.onSnapshot(() => ({
@@ -2515,6 +2516,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     if (stopped) return;
     stopped = true;
     clearTimeout(sizeLimitRetry);
+    retryFailure = undefined;
     generation++;
     publish();
     restoreFallback();
@@ -2551,23 +2553,24 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
               ? readSafeSqliteInteger(reply.value[0]?.journal_size_limit)
               : undefined;
             if (limit === undefined) {
+              const failure = failed(
+                Exit.isFailure(reply) ? reply.cause : new Error("SQLite returned an invalid limit"),
+                "Failed to read the SQLite writer journal size limit",
+                "execute",
+              );
+              // Let a transient fault recover on the first retry. If that retry fails,
+              // writers queued behind the current lease must not each wait another backoff.
+              if (sizeLimitRetryMs > CHECKPOINT_IDLE_MS) retryFailure = failure;
               // Readers may be the only callers left. Retry at a bounded rate even without writes.
               // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- Checkpoint admission owns this timer and clears it on retirement.
               sizeLimitRetry = setTimeout(() => {
                 sizeLimitRetry = undefined;
+                retryFailure = undefined;
                 request();
               }, sizeLimitRetryMs);
               sizeLimitRetry.unref();
               sizeLimitRetryMs = Math.min(sizeLimitRetryMs * 2, WAL_LIMIT_RETRY_MAX_MS);
-              publish(
-                failed(
-                  Exit.isFailure(reply)
-                    ? reply.cause
-                    : new Error("SQLite returned an invalid limit"),
-                  "Failed to read the SQLite writer journal size limit",
-                  "execute",
-                ),
-              );
+              publish(failure);
               return;
             }
             sizeLimitRetryMs = CHECKPOINT_IDLE_MS;
@@ -2781,7 +2784,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     listeners.add(ready);
     worker.ref();
     if (pressure || uncertain || truncate !== undefined) request(true);
-    ready();
+    ready(retryFailure);
     return Effect.sync(() => {
       listeners.delete(ready);
       if (listeners.size === 0) worker.unref();

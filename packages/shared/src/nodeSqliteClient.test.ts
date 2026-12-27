@@ -3109,6 +3109,65 @@ const failedWalLimitQuery = (writer: NodeWorkerThreads.Worker) =>
     });
   });
 
+it.effect(
+  "shares a failed WAL limit retry across queued writer leases until the next attempt",
+  () =>
+    withWalObservationControl((control) =>
+      withFileClient(
+        (sql) =>
+          Effect.gen(function* () {
+            yield* Effect.acquireRelease(
+              Effect.sync(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })),
+              () => Effect.sync(() => vi.useRealTimers()),
+            );
+            yield* sql`PRAGMA journal_mode = WAL`;
+            yield* sql`CREATE TABLE entries(name TEXT NOT NULL)`;
+            const writer = startedWorkers.findLast(
+              (worker) => !checkpointWorkers.includes(worker),
+            )!;
+            Atomics.store(control, 0, 7);
+            const initial = yield* Effect.forkChild(failedWalLimitQuery(writer), {
+              startImmediately: true,
+            });
+            yield* sql`INSERT INTO entries VALUES ('committed')`;
+            yield* Fiber.join(initial);
+            yield* eventLoopTurn;
+
+            using posts = vi.spyOn(writer, "postMessage");
+            const insert = sql`INSERT INTO entries VALUES ('blocked')`;
+            const waiting = yield* Effect.forkChild(
+              Effect.all(
+                [
+                  insert.pipe(Effect.flip),
+                  sql.withTransaction(insert).pipe(Effect.flip),
+                  SqliteClient.withAtomicBatches(sql, (batch) => batch([insert])).pipe(Effect.flip),
+                ],
+                { concurrency: "unbounded" },
+              ),
+              { startImmediately: true },
+            );
+            vi.advanceTimersByTime(100);
+            const failures = yield* Fiber.join(waiting);
+            for (const failure of failures) {
+              assert.equal(failure._tag, "SqlError");
+              assert.equal(failure.message, "Failed to read the SQLite writer journal size limit");
+            }
+            assert.lengthOf(posts.mock.calls, 1, "the retry alone reached the writer");
+            assert.equal(posts.mock.calls[0]![0].sql, "PRAGMA journal_size_limit");
+
+            Atomics.store(control, 0, 0);
+            vi.advanceTimersByTime(200);
+            yield* sql`INSERT INTO entries VALUES ('recovered')`;
+            assert.deepEqual(yield* sql`SELECT name FROM entries ORDER BY rowid`.values, [
+              ["committed"],
+              ["recovered"],
+            ]);
+          }).pipe(Effect.scoped),
+        { writerWorker: true, checkpointWorker: true },
+      ),
+    ),
+);
+
 it.effect.each(["transient", "persistent"] as const)(
   "retries a %s WAL limit read failure without depending on another write",
   (fault) =>
