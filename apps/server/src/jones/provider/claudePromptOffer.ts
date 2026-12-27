@@ -3,6 +3,7 @@ import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderAdapterError } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import {
   atClaudeEntry,
   claudeStartCancelled,
@@ -94,17 +95,26 @@ export const offerClaudePrompt = Effect.fnUntraced(function* <E>(input: {
 }) {
   const { context, offer, attached, revalidate, checkAuto, commit } = input;
   const { start } = offer;
-  yield* revalidate;
-  const stopped = yield* CurrentPromptStop;
-  if (stopped && (yield* stopped(context.providerTurnId))) {
-    offer.stopped = true;
-    return "stopped" as const;
-  }
-  yield* checkAuto;
+
+  // A read can mask interruption. Bound its join and request cancellation
+  // without waiting for cleanup. Only the waiting fiber can offer the prompt.
+  const read = <A>(checks: Effect.Effect<A, E | ProviderAdapterError>) =>
+    Effect.acquireUseRelease(
+      Effect.forkDetach(checks, { startImmediately: true }),
+      Fiber.join,
+      (fiber) => Effect.sync(() => fiber.interruptUnsafe()),
+    );
+  const checks = Effect.gen(function* () {
+    yield* revalidate;
+    const stopped = yield* CurrentPromptStop;
+    if (stopped && (yield* stopped(context.providerTurnId))) return false;
+    yield* checkAuto;
+    return true;
+  });
 
   // Entry into an opaque offer can mean delivery, even on failure. Only an
   // explicit rejection at the synchronous queue boundary rules that out.
-  const send = atClaudeEntry(start, Effect.andThen(revalidate, checkAuto), (allowed) => {
+  const send = atClaudeEntry(start, read(Effect.andThen(revalidate, checkAuto)), (allowed) => {
     const canQueue = () => {
       if (context.promptOfferCommitted) return false;
       offer.entered = allowed() && attached();
@@ -114,15 +124,21 @@ export const offerClaudePrompt = Effect.fnUntraced(function* <E>(input: {
       canQueue() ? input.send(canQueue) : Effect.fail(input.cancelled()),
     );
   });
+  const checkedSend = Effect.gen(function* () {
+    if (yield* read(checks)) yield* send;
+    else offer.stopped = true;
+  });
   const hung = yield* Effect.uninterruptibleMask((restore) =>
-    restore(offerWithinClaudeBudget(send)).pipe(
-      Effect.tap((abandoned) => (abandoned ? Effect.void : Effect.sync(commit))),
+    restore(offerWithinClaudeBudget(checkedSend)).pipe(
+      Effect.tap((abandoned) => (abandoned || offer.stopped ? Effect.void : Effect.sync(commit))),
       Effect.catchIf(
         () => beforeClaudeOffer(context) && claudeStartCancelled(start),
         () => Effect.succeed(false),
       ),
     ),
   );
-  if (hung) return "hung" as const;
+  // Expiry before entry is a local refusal. Only a possibly delivered offer
+  // needs to retire the query, which may still own earlier background work.
+  if (hung && !beforeClaudeOffer(context)) return "hung" as const;
   return context.promptOfferCommitted ? ("sent" as const) : ("stopped" as const);
 });

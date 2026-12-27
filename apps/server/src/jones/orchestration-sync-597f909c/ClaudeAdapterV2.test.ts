@@ -11,6 +11,7 @@ import {
   atClaudeEntry,
   ClaudeStopWrites,
   CurrentClaudeStart,
+  CurrentPromptStop,
   makeClaudeStarts,
 } from "../provider/StartAdmission.ts";
 import { ScopedTaskStop, makeTaskStopStore } from "../remoteDelegation/StopScope.ts";
@@ -3167,6 +3168,90 @@ describe("ClaudeAdapter background wake turns", () => {
         assert.lengthOf(harness.offeredMessages, 2);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
+
+    for (const timing of ["never returns", "returns late"] as const) {
+      it.effect.each(["admission", "Stop", "Auto"] as const)(
+        `expires the published prompt when the final %s check ${timing}`,
+        (guard) =>
+          Effect.gen(function* () {
+            const { home, environment, initialAccount, identity } = yield* boundClaudeHome;
+            yield* routingMigration;
+            yield* billingMigration;
+            const blocked = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const finished = yield* Deferred.make<void>();
+            const check = (name: typeof guard) =>
+              Effect.gen(function* () {
+                if (name !== guard || !(yield* CurrentClaudeStart)?.turnId) return;
+                yield* Deferred.succeed(blocked, undefined);
+                // A read already in flight can return even after cancellation.
+                const wait =
+                  timing === "returns late"
+                    ? Effect.uninterruptible(Deferred.await(release))
+                    : Effect.never;
+                yield* wait.pipe(Effect.ensuring(Deferred.succeed(finished, undefined)));
+              });
+            const h = yield* makeWakeHarnessWithOptions({
+              environment,
+              initialAccount,
+              usageAccess: check("Auto").pipe(Effect.as(true)),
+              reinitializeAccount: Effect.succeed(initialAccount),
+              readUsage: Effect.succeed(autoClaudeUsage(false)),
+            }).pipe(
+              Effect.provideService(HostProcess.Environment, environment),
+              Effect.provideService(HostProcess.HomeDirectory, home),
+            );
+            const turn = yield* turnFor(h);
+            const runtimePolicy = {
+              ...turn.runtimePolicy,
+              cwd: home,
+              autoAccountDigest: accountIdentityDigest("claudeAgent", identity),
+            };
+            const start = yield* makeClaudeStarts()
+              .during(
+                turn,
+                h.runtime.startTurn({
+                  ...turn,
+                  runtimePolicy,
+                  revalidateStartAdmission: check("admission"),
+                }),
+              )
+              .pipe(
+                Effect.provideService(CurrentPromptStop, () =>
+                  check("Stop").pipe(Effect.as(false)),
+                ),
+                Effect.forkChild,
+              );
+            yield* Deferred.await(blocked);
+            yield* TestClock.adjust(PROVIDER_RETRY_BUDGET_MS - 1);
+            assert.isEmpty(h.terminalEvents());
+            assert.isEmpty(h.offeredMessages);
+            yield* TestClock.adjust(2);
+            const beforeRelease = h.terminalEvents();
+            yield* Deferred.succeed(release, undefined);
+            assert.lengthOf(beforeRelease, 1);
+            yield* Deferred.await(finished);
+            yield* Fiber.join(start);
+            assert.isEmpty(h.offeredMessages);
+            const terminal = yield* Queue.take(h.terminalReceipts);
+            assert.equal(terminal.status, "failed");
+            assert.equal(terminal.evidenceKind, "local_failure");
+            assert.isTrue(terminal.promptDropped);
+
+            const next = yield* turnFor(h, 2);
+            yield* h.runtime.startTurn({
+              ...next,
+              runtimePolicy,
+              message: { ...next.message, text: "next prompt" },
+            });
+            assert.lengthOf(h.offeredMessages, 1);
+            assert.include(JSON.stringify(h.offeredMessages[0]?.message), "next prompt");
+            yield* h.offerAndWait(turnOneResult);
+            assert.equal((yield* Queue.take(h.terminalReceipts)).status, "completed");
+            assert.lengthOf(h.terminalEvents(), 2);
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+      );
+    }
 
     const autoScenarios = [
       "late Auto refusal",
