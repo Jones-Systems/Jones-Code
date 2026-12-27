@@ -1241,6 +1241,14 @@ function BrowserProfilesSetting({
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     },
   };
+  // Legacy servers shared the desktop catalog. Removing a desktop profile
+  // must not delete a managed server's independent copy of the same ID.
+  const removalTargets = {
+    ...serverProfileData,
+    environmentIds: serverProfileData.environmentIds.filter(
+      (id) => !serverConfigs.get(id)?.environment.capabilities.previewManagedProfiles,
+    ),
+  };
   const removalAvailable = browserProfileRemovalAvailable(
     previewBridge !== null,
     environmentsReady,
@@ -1322,7 +1330,7 @@ function BrowserProfilesSetting({
         previewBridge,
         environmentsReady ? environments.map((environment) => environment.environmentId) : [],
         id,
-        serverProfileData,
+        removalTargets,
       );
     } catch {
       setProfileRemovalError(gt`Profile data could not be deleted. Try again.`);
@@ -1399,7 +1407,7 @@ function BrowserProfilesSetting({
       {...searchableSetting("browser-profiles")}
       description={
         serverManaged
-          ? gt`Add or import desktop profiles on this computer. To rename, archive or choose a server default, use the browser profiles section for that computer above.`
+          ? gt`Manage desktop profiles on this computer. Server profiles have separate names and defaults.`
           : gt`Profiles separate cookies and logins. Sign-ins are separate on each computer and in each browser. Incognito data is cleared when the app closes.`
       }
       control={
@@ -1493,7 +1501,7 @@ function BrowserProfilesSetting({
               )}
             >
               <span className="flex min-w-0 flex-1 items-center gap-2">
-                {builtIn || serverManaged ? (
+                {builtIn ? (
                   <span
                     dir="auto"
                     className={cn(
@@ -1515,7 +1523,7 @@ function BrowserProfilesSetting({
                     onCommit={(next) => renameProfile(profile.id, next)}
                   />
                 )}
-                {isDefault && !serverManaged ? (
+                {isDefault ? (
                   <span className={cn("flex", profileWritesDisabled && "opacity-64")}>
                     <Badge>{gt({ context: "default browser profile badge" })`Default`}</Badge>
                   </span>
@@ -1535,18 +1543,16 @@ function BrowserProfilesSetting({
                   <MoreVertical />
                 </MenuTrigger>
                 <MenuPopup align="end">
-                  {!serverManaged ? (
-                    <MenuItem
-                      disabled={!settingsHydrated || isDefault || defaultProfileReadOnly}
-                      onClick={() => {
-                        if (settingsHydrated) {
-                          updateDefaultProfile({ browserDefaultProfileId: profile.id });
-                        }
-                      }}
-                    >
-                      <T>Set as default</T>
-                    </MenuItem>
-                  ) : null}
+                  <MenuItem
+                    disabled={!settingsHydrated || isDefault || defaultProfileReadOnly}
+                    onClick={() => {
+                      if (settingsHydrated) {
+                        updateDefaultProfile({ browserDefaultProfileId: profile.id });
+                      }
+                    }}
+                  >
+                    <T>Set as default</T>
+                  </MenuItem>
                   <MenuItem
                     disabled={!settingsHydrated || !removalAvailable}
                     onClick={() => {
@@ -1557,7 +1563,7 @@ function BrowserProfilesSetting({
                   >
                     <T>Clear cookies and cache</T>
                   </MenuItem>
-                  {builtIn || serverManaged ? null : (
+                  {builtIn ? null : (
                     <MenuItem
                       variant="destructive"
                       disabled={!settingsHydrated || !removalAvailable}
@@ -1601,10 +1607,9 @@ function BrowserProfilesSetting({
               </T>
             </AlertDialogTitle>
             <AlertDialogDescription>
-              <T>
-                Its cookies and logins are deleted. Desktop tabs already open in this profile stay
-                open until you close them; server browser tabs close now.
-              </T>
+              {removalTargets.environmentIds.length > 0
+                ? gt`Its cookies and logins are deleted. Desktop tabs stay open until you close them. Tabs on servers that share this profile close now.`
+                : gt`Its desktop cookies and logins are deleted. Open desktop tabs stay open until you close them.`}
             </AlertDialogDescription>
             {profileRemovalError ? (
               <p aria-live="polite" className="text-sm text-destructive">

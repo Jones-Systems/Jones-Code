@@ -39,6 +39,7 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 interface ServerTabRuntime {
+  readonly profileName?: (profileId: string) => string | undefined;
   readonly privateEpoch?: (key: string) => symbol | undefined;
   readonly privateOwner?: (key: string) => string | null | undefined;
   readonly inheritPrivacy?: (snapshot: PreviewSessionSnapshot) => void;
@@ -204,6 +205,15 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>
   >();
   let runtime: ServerTabRuntime | undefined;
+  const currentProfile = (snapshot: PreviewSessionSnapshot) => {
+    const profileName =
+      snapshot.runtime === "server" && snapshot.profileId
+        ? runtime?.profileName?.(snapshot.profileId)
+        : undefined;
+    return profileName && profileName !== snapshot.profileName
+      ? { ...snapshot, profileName }
+      : snapshot;
+  };
   const metadata = viewerMetadata(
     ({ threadId, tabId }) => runtime?.privateOwner?.(compositeKey(threadId, tabId)),
     ({ threadId, tabId }) => runtime?.privateEpoch?.(compositeKey(threadId, tabId)),
@@ -242,7 +252,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
           new PreviewSessionLookupError({ threadId, tabId }),
         );
       }
-      return mutator(metadata.current(session)).pipe(
+      return mutator(currentProfile(metadata.current(session))).pipe(
         Effect.flatMap(
           Effect.fn("PreviewManager.commitMutation")(function* ({ next, emit, result }) {
             const revision = emit ? state.revision + 1 : state.revision;
@@ -641,7 +651,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       return yield* SynchronizedRef.get(stateRef).pipe(
         Effect.map((state): PreviewListResult => ({
           sessions: sessionsForThread(state, input.threadId)
-            .map((snapshot) => metadata.snapshotFor(snapshot, viewerSessionId))
+            .map((snapshot) => currentProfile(metadata.snapshotFor(snapshot, viewerSessionId)))
             .toSorted((a, b) => a.updatedAt.localeCompare(b.updatedAt)),
           serverEpoch,
           revision: state.revision,

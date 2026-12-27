@@ -37,6 +37,8 @@ const catalog = Schema.fromJsonString(
     version: Schema.optionalKey(Schema.Literal(1)),
     profiles: Schema.Array(ServerBrowserProfile),
     defaultProfileId: BrowserProfileId,
+    // Older catalogs also stored "default" before anyone had selected a profile.
+    defaultSelected: Schema.optionalKey(Schema.Boolean),
   }),
 );
 type Catalog = typeof catalog.Type;
@@ -174,7 +176,7 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
             (p) => p.id === previous.defaultProfileId && p.id !== INCOGNITO_BROWSER_PROFILE_ID,
           )
         )
-          next = { ...next, defaultProfileId: previous.defaultProfileId };
+          next = { ...next, defaultProfileId: previous.defaultProfileId, defaultSelected: true };
       }
     }
     yield* save(next);
@@ -282,11 +284,11 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
         if (name !== undefined && nameTaken(name, profileId)) return yield* duplicateName();
         const edited = name === undefined ? { ...profile, archived: true } : { ...profile, name };
         const next = {
+          ...before,
           profiles: before.profiles.map((p) => (p.id === profileId ? edited : p)),
-          defaultProfileId:
-            edited.archived && before.defaultProfileId === profileId
-              ? DEFAULT_BROWSER_PROFILE_ID
-              : before.defaultProfileId,
+          ...(edited.archived && before.defaultProfileId === profileId
+            ? { defaultProfileId: DEFAULT_BROWSER_PROFILE_ID, defaultSelected: false }
+            : {}),
         };
         return [next, edited] as const;
       }),
@@ -349,7 +351,7 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
               message: "Choose Managed Chrome explicitly when opening a tab.",
             });
           return [
-            { ...before, defaultProfileId: profileId },
+            { ...before, defaultProfileId: profileId, defaultSelected: true },
             { defaultProfileId: profileId },
           ] as const;
         }),
@@ -385,7 +387,10 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
     setupOpen,
     find,
     active,
-    defaultId: () => current?.defaultProfileId ?? DEFAULT_BROWSER_PROFILE_ID,
+    defaultId: () =>
+      current?.defaultProfileId === DEFAULT_BROWSER_PROFILE_ID && !current.defaultSelected
+        ? undefined
+        : current?.defaultProfileId,
     report: (input: PreviewReportProfilesInput) =>
       update((before) =>
         Effect.gen(function* () {
@@ -395,6 +400,14 @@ export const make = Effect.fn("ProfileCatalog.make")(function* (
             yield* now,
             input.profiles.length > 0 && (yield* Effect.promise(useInstalled)),
           );
+          // A legacy report of Default opts into its persistent store. A client
+          // cannot redirect the server to another profile or override a choice.
+          if (
+            input.defaultProfileId === DEFAULT_BROWSER_PROFILE_ID &&
+            next.defaultProfileId === DEFAULT_BROWSER_PROFILE_ID &&
+            !next.defaultSelected
+          )
+            return [{ ...next, defaultSelected: true }, undefined] as const;
           return [next, undefined] as const;
         }),
       ).pipe(Effect.catch(() => Effect.logWarning("Could not save legacy browser profiles."))),

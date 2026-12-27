@@ -29,10 +29,6 @@
       "to": "apps/web/src/jones/browserEngine/serverProfiles.ts"
     },
     {
-      "from": "apps/server/src/environment/ServerEnvironment.ts",
-      "to": "apps/server/src/jones/browserEngine/installedChrome.ts"
-    },
-    {
       "from": "apps/server/src/preview/Manager.ts",
       "to": "packages/contracts/src/jones/browserProfiles.ts"
     },

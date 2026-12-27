@@ -3,7 +3,10 @@ import { chromeReserved, deadLocalOwner } from "../browserEngine/ChromeProcess.t
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
-import type { ServerBrowserProfile } from "@t3tools/contracts/jones/browserProfiles";
+import {
+  PreviewProfileError,
+  type ServerBrowserProfile,
+} from "@t3tools/contracts/jones/browserProfiles";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -181,8 +184,15 @@ export async function prepareManagedDirectory(stateDir: string, profile: ServerB
   const root = await directory(stateDir, managedParts, true);
   if (!root) throw new Error("Cannot prepare the managed profile directory.");
   await NodeFSP.chmod(root, 0o700);
-  const folder = await prepareChromeFolder(root, profile.id, profile.createdAt);
-  await checkMarker(folder, profile.id, true);
+  let folder: string;
+  try {
+    folder = await prepareChromeFolder(root, profile.id, profile.createdAt);
+    await checkMarker(folder, profile.id, true);
+  } catch {
+    throw new PreviewProfileError({
+      message: "The profile folder could not be verified. Create another profile.",
+    });
+  }
   if (
     chromeReserved(folder) ||
     (await lockHeld(folder, "SingletonLock")) ||

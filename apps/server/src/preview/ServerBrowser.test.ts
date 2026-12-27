@@ -4577,7 +4577,8 @@ it.effect(
       const host = {
         available: async () => true,
         setupOpen: () => setupOpen,
-        setup: async () => {
+        setup: async (profile: Parameters<typeof prepareManagedDirectory>[1]) => {
+          await prepareManagedDirectory(stateDir, profile);
           setupOpen = true;
           return "opened" as const;
         },
@@ -4612,6 +4613,11 @@ it.effect(
         provisioningState: "uninitialized",
       });
       expect(damaged.profiles.some((p) => p.id === "old")).toBe(true);
+      expect(
+        yield* catalog.rpc.openProfileSetupWindow({ profileId }).pipe(Effect.flip),
+      ).toMatchObject({
+        message: "The profile folder could not be verified. Create another profile.",
+      });
       yield* fs.writeFileString(marker, original);
       yield* catalog.report({
         profiles: [
@@ -4653,6 +4659,64 @@ it.effect(
       if ((yield* HostProcess.Platform) !== "win32")
         expect((yield* fs.stat(path.join(dir, "profiles-catalog.json"))).mode & 0o777).toBe(0o600);
     }).pipe(Effect.provide(dependencies)),
+);
+
+it.effect.each(["selection", "report"] as const)(
+  "a fresh agent uses persistent Default after a Default %s",
+  (source) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const browser = yield* ServerBrowser.ServerBrowser;
+        yield* Effect.yieldNow;
+        const open = () =>
+          invokeAs(scope)<PreviewAutomationStatus>("open", {
+            reuseExistingTab: false,
+            show: false,
+          });
+        const initial = yield* open();
+        expect(initial.profileName).toBe("Incognito");
+        expect(contextRequests.at(-1)?.isolated).toBe(true);
+        if (source === "report") {
+          const report = yield* browser.profileReporter;
+          yield* report({ profiles: [], defaultProfileId: "default" });
+        } else {
+          yield* browser.setDefaultProfile({ profileId: "default" });
+        }
+        expect(yield* open()).toMatchObject({
+          defaultProfileId: "default",
+          profileId: "default",
+          profileName: "Default",
+        });
+        expect(contextRequests.at(-1)).toEqual({ profileId: "default", isolated: false });
+        expect(initial.defaultProfileId).toBeUndefined();
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
+it.effect("keeps the current profile name on an open tab when its old name is reused", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const browser = yield* ServerBrowser.ServerBrowser;
+      const manager = yield* Manager.PreviewManager;
+      const work = { name: "Work", storeClass: "managed-chrome" as const };
+      const { profile } = yield* browser.createProfile(work);
+      const profileId = profile.id;
+      const opened = yield* invokeAs(scope)<PreviewAutomationStatus>("open", {
+        profileId,
+        show: false,
+      });
+      const tabId = PreviewTabId.make(opened.tabId!);
+      expect(opened.profileName).toBe("Work");
+      yield* browser.renameProfile({ profileId, name: "Home" });
+      yield* browser.createProfile(work);
+      const expected = { profileId, profileName: "Home" };
+      const status = yield* invokeAs(scope, tabId)<PreviewAutomationStatus>("status");
+      expect(status).toMatchObject(expected);
+      expect(status.tabs).toMatchObject([expected]);
+      expect(manager.runtime!()!.status(threadId).tabs).toMatchObject([expected]);
+      expect(yield* sessionOf(tabId)).toMatchObject(expected);
+    }),
+  ).pipe(Effect.provide(layer)),
 );
 
 it.effect(
@@ -4794,6 +4858,7 @@ it.effect(
         );
         const reportFromB = yield* browser.profileReporter;
         const reportFromC = yield* browser.profileReporter;
+        yield* browser.setDefaultProfile({ profileId: "default" });
         yield* reportFromA({ profiles: fromA, defaultProfileId: "profile-work" });
         gate.pauseNext();
         const savingB = yield* reportFromB({

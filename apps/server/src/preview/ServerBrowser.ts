@@ -1741,13 +1741,10 @@ const make = Effect.gen(function* () {
           label: contexts.engineLabel?.(context) ?? "Built-in browser",
         });
     const storeClass = desktop ? ("desktop" as const) : engine.kind;
-    const profileName =
-      catalog.find(
-        snapshot.profileId ??
-          (isolatedContext ? INCOGNITO_BROWSER_PROFILE_ID : DEFAULT_BROWSER_PROFILE_ID),
-      )?.name ??
+    const nameId =
       snapshot.profileId ??
-      "Default";
+      (isolatedContext ? INCOGNITO_BROWSER_PROFILE_ID : DEFAULT_BROWSER_PROFILE_ID);
+    const profileName = () => catalog.find(nameId)?.name ?? nameId;
     await runPromise(
       manager
         .markHeadless({
@@ -1757,7 +1754,7 @@ const make = Effect.gen(function* () {
           engineLabel: engine.label,
           engine,
           storeClass,
-          profileName,
+          profileName: profileName(),
         })
         .pipe(Effect.ignore),
     );
@@ -1784,7 +1781,9 @@ const make = Effect.gen(function* () {
       droppedInputs: 0,
       engine,
       storeClass,
-      profileName,
+      get profileName() {
+        return profileName();
+      },
       automationViewport:
         fixedViewportSize(snapshot.viewport ?? FILL_PREVIEW_VIEWPORT) ?? UNATTACHED_FILL_VIEWPORT,
       threadId: ThreadId.make(snapshot.threadId),
@@ -2825,20 +2824,20 @@ const make = Effect.gen(function* () {
 
   const profileStatus = () => {
     const profiles = catalog.active();
+    const defaultProfileId = catalog.defaultId();
     return {
       profiles: profiles.map((profile) => ({
         id: profile.id,
         name: profile.name,
         ...(profile.id === INCOGNITO_BROWSER_PROFILE_ID ? { incognito: true } : {}),
       })),
-      defaultProfileId: catalog.defaultId(),
+      ...(defaultProfileId === undefined ? {} : { defaultProfileId }),
     };
   };
 
   const resolveOpenProfile = (requested: string | undefined): string | undefined => {
     // Unnamed agent tabs stay ephemeral until a persistent server default is selected.
-    if (requested === undefined)
-      return catalog.defaultId() === DEFAULT_BROWSER_PROFILE_ID ? undefined : catalog.defaultId();
+    if (requested === undefined) return catalog.defaultId();
     const profiles = catalog.active();
     if (profiles.some((profile) => profile.id === requested)) return requested;
     const wanted = browserProfileNameKey(requested);
@@ -5351,11 +5350,14 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.repeat(Schedule.spaced(IDLE_SWEEP_INTERVAL)), Effect.forkScoped);
   const environmentId = yield* environment.getEnvironmentId;
   yield* manager.registerRuntime({
+    profileName: (id) => catalog.find(id)?.name,
     withProfile: (input, open) => {
       // Resolve the default once so a settings change cannot move the open to a different lock.
       const id =
         input.profileId ??
-        (input.runtime === "server" && !input.automationOwner ? catalog.defaultId() : undefined);
+        (input.runtime === "server" && !input.automationOwner
+          ? (catalog.defaultId() ?? DEFAULT_BROWSER_PROFILE_ID)
+          : undefined);
       if (!id || !catalog.find(id)) return open(input);
       return catalog.withLifecycle(id, open({ ...input, profileId: id }));
     },
@@ -5430,6 +5432,7 @@ const make = Effect.gen(function* () {
     status: (threadId) => ({
       environmentId,
       ...(threadId ? { threadId } : {}),
+      defaultProfileId: DEFAULT_BROWSER_PROFILE_ID,
       ...profileStatus(),
       tabs: [...tabs.values()]
         .filter((tab) => tab.control.isOpen && tab.threadId === threadId)

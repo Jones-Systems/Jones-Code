@@ -550,7 +550,10 @@ describe("installed Chrome", () => {
     await NodeFSP.mkdir(destination);
     await expect(publishChromeDirectory(staging, destination)).rejects.toThrow();
     expect(await NodeFSP.readdir(staging)).toEqual([".jones-managed-profile"]);
-    await expect(prepareManagedDirectory(directory, unknown)).rejects.toThrow("marker");
+    await expect(prepareManagedDirectory(directory, unknown)).rejects.toMatchObject({
+      _tag: "PreviewProfileError",
+      message: "The profile folder could not be verified. Create another profile.",
+    });
     expect(await NodeFSP.readdir(NodePath.join(root, unknown.id))).toEqual([]);
   });
 
