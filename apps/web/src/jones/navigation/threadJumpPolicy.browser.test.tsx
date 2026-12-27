@@ -301,17 +301,6 @@ const threadMembership = (threadId: ThreadId) =>
     personalThreadKey({ environmentId: ENVIRONMENT_ID, id: threadId }),
   );
 
-async function publishThreadMembership(
-  server: ReturnType<typeof fakeProfileServer>,
-  threadId: ThreadId,
-  profileId: string,
-) {
-  const { memberships } = fakeProfileServer(ENVIRONMENT_ID, {
-    threads: { [threadId]: profileId },
-  }).snapshot();
-  await Effect.runPromise(server.put({ profiles: [], memberships }));
-}
-
 /** Replaces only the profile subscription sessions. The shell and Workstreams remain attached. */
 function bindProfileSessions(
   server: ReturnType<typeof fakeProfileServer>,
@@ -524,7 +513,7 @@ describe("sidebar profiles", () => {
       other: listed(other.title),
     };
 
-    await publishThreadMembership(server, fork.id, "home");
+    server.commitThreadMembership(fork.id, "home");
     await vi.waitFor(() => expect(selected()).toBe("Show Home"));
     expect(waiting).toEqual({ circle: "Show Work", saved: "work", open: true, other: false });
     await showsOnly([fork.title, "Home loose"], ["Work loose", other.title]);
@@ -541,15 +530,13 @@ describe("sidebar profiles", () => {
       await showsOnly(["Release task"], [fork.title]);
 
       if (arrival === "before") {
-        await publishThreadMembership(server, fork.id, "home");
+        server.commitThreadMembership(fork.id, "home");
         await vi.waitFor(() => expect(threadMembership(fork.id)).toBe("home"));
         await addFakeThread(fork);
       } else {
         await act(async () => {
-          await Promise.all([
-            publishThreadMembership(server, fork.id, "home"),
-            addFakeThread(fork),
-          ]);
+          server.commitThreadMembership(fork.id, "home");
+          await addFakeThread(fork);
         });
       }
       await openThread(app, fork.id);
@@ -584,7 +571,7 @@ describe("sidebar profiles", () => {
     await userEvent.click(circle("Work"));
     await openThread(app, fork.id);
     await openThread(app, "t-work");
-    await publishThreadMembership(server, fork.id, "home");
+    server.commitThreadMembership(fork.id, "home");
     await vi.waitFor(() => expect(threadMembership(fork.id)).toBe("home"));
     await showsOnly(["Work loose"], [fork.title, "Home loose"]);
     expect(selected()).toBe("Show Work");
@@ -606,7 +593,7 @@ describe("sidebar profiles", () => {
       await userEvent.click(circle("Work"));
       if (timing === "before") await addFakeThread(fork);
       await expect.element(page.getByText("Answer 0 for t-fork.").first()).toBeVisible();
-      await publishThreadMembership(server, fork.id, "home");
+      server.commitThreadMembership(fork.id, "home");
       await vi.waitFor(() => expect(threadMembership(fork.id)).toBe("home"));
       await showsOnly(["Work loose"], [fork.title, "Home loose"]);
       expect(selected()).toBe("Show Work");
