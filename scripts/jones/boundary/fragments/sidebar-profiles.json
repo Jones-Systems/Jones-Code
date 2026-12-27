@@ -4,6 +4,7 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/sidebarProfiles/",
     "apps/web/src/jones/sidebarProfiles/",
+    "apps/web/src/jones/workstreams/renderPainted.test-support.ts",
     "apps/web/src/jones/workstreams/writerIdentity.ts",
     "packages/client-runtime/src/jones/sidebarProfiles/",
     "docs/user/sidebar-profiles.md"
