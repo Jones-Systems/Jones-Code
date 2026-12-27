@@ -5654,7 +5654,7 @@
     {
       "id": "preview-durable-downloads",
       "tests": [
-        "apps/server/src/jones/previewDownloads/saveDownload.test.ts",
+        "apps/server/src/jones/mcp/LinkedAttachmentSend.test.ts",
         "apps/server/src/preview/ServerBrowser.test.ts",
         "apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts",
         "packages/shared/src/toolOutput.test.ts"
