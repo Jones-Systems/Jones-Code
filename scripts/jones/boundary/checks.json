@@ -152,10 +152,12 @@
         "packages/contracts/src/jones/uiVariations.test.ts",
         "apps/server/src/jones/uiVariations/UiVariationsService.test.ts",
         "apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "apps/desktop/src/jones/uiVariations/selection.test.ts",
+        "scripts/jones/publish-ui-variation.test.ts",
         "apps/web/src/jones/uiVariations/UiVariations.browser.test.tsx"
       ],
       "commands": [
-        "vp test run packages/contracts/src/jones/uiVariations.test.ts apps/server/src/jones/uiVariations/UiVariationsService.test.ts apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts",
+        "vp test run packages/contracts/src/jones/uiVariations.test.ts apps/server/src/jones/uiVariations/UiVariationsService.test.ts apps/desktop/src/jones/uiVariations/DesktopUiVariationsService.test.ts apps/desktop/src/jones/uiVariations/selection.test.ts scripts/jones/publish-ui-variation.test.ts",
         "vp run --filter @t3tools/web test src/jones/uiVariations/UiVariations.browser.test.tsx",
         "vp run --filter @t3tools/contracts typecheck",
         "vp run --filter t3 typecheck",
@@ -1981,6 +1983,12 @@
     {
       "id": "jones-sidebar-profiles",
       "tests": [
+        "apps/server/src/cli/thread.test.ts",
+        "apps/server/src/cli/deferredImports.test.ts",
+        "apps/server/src/jones/mcp/registrationInventory.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts",
+        "apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
         "packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts",
         "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
@@ -1995,6 +2003,7 @@
       "commands": [
         "vp test run packages/client-runtime/src/jones/sidebarProfiles/controller.test.ts apps/server/src/jones/workstreams/personal/service.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts",
         "vp test run --root apps/web --config vite.config.ts --project unit src/jones/environmentFilters/environmentFilters.test.ts src/hooks/useHandleNewThread.test.ts",
+        "vp test run apps/server/src/cli/thread.test.ts apps/server/src/cli/deferredImports.test.ts apps/server/src/jones/mcp/registrationInventory.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts apps/server/src/provider/AgentContextBudget.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/threadStatusFilter/useThreadStatusFilter.browser.test.tsx src/jones/navigation/threadJumpPolicy.browser.test.tsx src/components/HistorySwipeNavigation.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },
@@ -2263,7 +2272,7 @@
         "apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx",
         "apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts",
         "apps/web/src/components/chat/ProviderModelPicker.favorites.browser.test.tsx",
-        "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx",
+        "apps/web/src/jones/composer/ComposerShortcutRails.browser.test.tsx",
         "apps/web/src/jones/subagents/accountDisplayName.test.ts",
         "apps/web/src/jones/composer/useWorktreeSetupRoute.browser.test.tsx",
         "apps/web/src/jones/composer/useComposerCardViewport.browser.test.tsx",
@@ -2271,7 +2280,7 @@
       ],
       "commands": [
         "vp test run apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts apps/web/src/jones/subagents/accountDisplayName.test.ts",
-        "vp test run --root apps/web --config vite.config.ts --project browser src/components/chat/FavoriteModelShortcuts.browser.test.tsx src/components/chat/ProviderModelPicker.favorites.browser.test.tsx src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx --maxWorkers=1 --no-file-parallelism src/jones/composer/useWorktreeSetupRoute.browser.test.tsx src/jones/composer/useComposerCardViewport.browser.test.tsx",
+        "vp test run --root apps/web --config vite.config.ts --project browser src/components/chat/FavoriteModelShortcuts.browser.test.tsx src/components/chat/ProviderModelPicker.favorites.browser.test.tsx src/jones/composer/ComposerShortcutRails.browser.test.tsx --maxWorkers=1 --no-file-parallelism src/jones/composer/useWorktreeSetupRoute.browser.test.tsx src/jones/composer/useComposerCardViewport.browser.test.tsx",
         "cd apps/web && vp test run --project browser src/jones/subagents/accountGlyph.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },
@@ -6400,6 +6409,7 @@
     {
       "id": "jones-provider-core-reliability",
       "tests": [
+        "packages/provider-opencode/src/server/jones/stopDuringStart.test.ts",
         "packages/contracts/src/jones/deliveryEvidence.test.ts",
         "packages/client-runtime/src/jones/deliveryEvidence.test.ts",
         "packages/client-runtime/src/jones/preparedThreadTurn.test.ts",
@@ -8598,14 +8608,30 @@
       ]
     },
     {
+      "id": "jones-preview-tab-health",
+      "tests": [
+        "apps/server/src/mcp/ToolFailures.test.ts",
+        "packages/contracts/src/previewAutomation.test.ts",
+        "apps/server/src/mcp/McpHttpServer.test.ts",
+        "apps/server/src/preview/ServerBrowser.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/mcp/ToolFailures.test.ts packages/contracts/src/previewAutomation.test.ts apps/server/src/mcp/McpHttpServer.test.ts apps/server/src/preview/ServerBrowser.test.ts apps/server/src/mcp/PreviewAutomationBroker.test.ts apps/server/src/preview/ServerBrowserPage.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "vp run --filter @t3tools/contracts typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-preview-durable-downloads",
       "tests": [
+        "apps/server/src/jones/mcp/LinkedAttachmentSend.test.ts",
         "apps/server/src/preview/ServerBrowser.test.ts",
         "apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts",
         "packages/shared/src/toolOutput.test.ts"
       ],
       "commands": [
-        "vp test run apps/server/src/preview/ServerBrowser.test.ts apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts packages/shared/src/toolOutput.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/mcp/LinkedAttachmentSend.test.ts apps/server/src/preview/ServerBrowser.test.ts apps/server/src/orchestration-v2/ProjectionMaintenance.test.ts packages/shared/src/toolOutput.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]

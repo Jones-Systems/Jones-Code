@@ -55,6 +55,7 @@ import {
   getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateDisabledReason,
+  getJonesDesktopDownloadMessage,
   isDesktopUpdateButtonDisabled,
   manualUpdateGuidance,
   resolveDesktopUpdateButtonAction,
@@ -330,8 +331,13 @@ export function AboutVersionSection() {
   };
   const buttonLabel =
     actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
+  const downloadMessage =
+    updateState?.status === "downloading"
+      ? getJonesDesktopDownloadMessage(updateState, messages)
+      : undefined;
   const description =
     getJonesDesktopUpdateBlockedMessage(updateState, action) ??
+    downloadMessage ??
     (updateState?.status === "manual" && updateState.availableVersion && !updatesDenial ? (
       <>
         {gt`Update ${{ version: updateState.availableVersion }} available`}.{" "}
@@ -386,7 +392,9 @@ export function AboutVersionSection() {
                   </Button>
                 }
               />
-              {buttonTooltip ? <TooltipPopup>{buttonTooltip}</TooltipPopup> : null}
+              {buttonTooltip && buttonTooltip !== description ? (
+                <TooltipPopup>{buttonTooltip}</TooltipPopup>
+              ) : null}
             </Tooltip>
           </div>
         }

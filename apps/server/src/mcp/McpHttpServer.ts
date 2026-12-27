@@ -20,6 +20,7 @@ import * as ThreadSelfConfigurationTools from "../jones/threadConfiguration/tool
 import { ThreadChecklistService } from "../jones/threadChecklists/ThreadChecklistService.ts";
 import * as ThreadChecklistTools from "../jones/threadChecklists/mcpTools.ts";
 import * as AgentWorkstreams from "../jones/workstreams/personal/agentService.ts";
+import * as SidebarProfileTools from "../jones/sidebarProfiles/mcpTools.ts";
 import { WorkstreamToolkit } from "../jones/mcp/workstreams/tools.ts";
 import { handlers as workstreamHandlers } from "../jones/mcp/workstreams/handlers.ts";
 import * as WorkstreamFleetPeerTools from "../jones/workstreams/personal/fleetPeerTools.ts";
@@ -115,6 +116,7 @@ import {
   hostStartAdmissionHandlers,
 } from "../jones/hostAdmission/tools.ts";
 import * as OrganizationMetadata from "../jones/mcp/organizationMetadata/OrganizationMetadataMcpService.ts";
+import { previewFailureCode, withPreviewFailureCode } from "../jones/previewHealth/toolFailure.ts";
 import { deviceSecretRefRefusal } from "../jones/previewPrivacy/secretRefGuard.ts";
 import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
@@ -920,6 +922,10 @@ const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
     structuredContent: {
       error: {
         _tag: errorTag,
+        code:
+          parameterValidationMessage(firstFailure) === undefined
+            ? previewFailureCode(firstFailure)
+            : "invalid_request",
         operation: "snapshot",
         failureCount: failures.length,
         ...(message === undefined ? {} : { message }),
@@ -1612,7 +1618,8 @@ const withToolSpans = Effect.fn("McpHttpServer.withToolSpans")(function* <A, E, 
   const dispatcher = Option.getOrUndefined(yield* Effect.serviceOption(DispatcherSlotService));
   const tracingServer = McpServer.McpServer.of({
     ...server,
-    addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (options) {
+    addTool: Effect.fn("McpServer.addTool", { attributes: routineSpan })(function (original) {
+      const options = withPreviewFailureCode(original);
       const name = options.tool.name;
       return server.addTool({
         ...options,
@@ -2043,6 +2050,7 @@ export const layerTools = Layer.mergeAll(
     }),
   ),
   layerWorkstreamToolkit,
+  toolkitRegistration(SidebarProfileTools.toolkit, SidebarProfileTools.handlers),
   layerAgentSettingsToolkit,
   toolkitRegistration(UserResponseRequestToolkit, userResponseRequestHandlers).pipe(
     Layer.provide(UserResponseRequest.layer),

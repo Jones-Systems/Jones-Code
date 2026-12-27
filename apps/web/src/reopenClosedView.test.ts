@@ -41,6 +41,28 @@ beforeEach(() => {
 });
 
 describe("reopenClosedView", () => {
+  it("refuses a private entry held by a stale reopen action", async () => {
+    const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
+    const reopened = await reopenClosedView(
+      {
+        kind: "browser",
+        threadRef,
+        snapshot: {
+          ...snapshot,
+          privateSignIn: true,
+          navStatus: {
+            _tag: "Success",
+            url: "https://example.test/?code=query-marker-2217",
+            title: "private",
+          },
+        },
+      },
+      { openPreview, workspaceAvailable: true },
+    );
+    expect(reopened).toBe(false);
+    expect(openPreview).not.toHaveBeenCalled();
+  });
+
   it.each([{ relativePath: "src/app.ts", line: 18, folderTrail: undefined }])(
     "restores the captured file or folder tab at '$relativePath'",
     async ({ relativePath, line, folderTrail }) => {

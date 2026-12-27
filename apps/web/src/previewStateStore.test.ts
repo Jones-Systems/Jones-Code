@@ -53,6 +53,28 @@ beforeEach(() => {
 });
 
 describe("previewStateStore (single-tab)", () => {
+  it("omits private sign-in addresses from recent URLs on events and snapshot replay", () => {
+    const page = (name: string, privateSignIn = false) =>
+      makeSnapshot({
+        privateSignIn,
+        navStatus: { _tag: "Success", url: "https://example.test/" + name, title: name },
+      });
+    applyPreviewServerSnapshot(ref, page("before"));
+    applyPreviewServerEvent(ref, {
+      type: "navigated",
+      threadId: ref.threadId,
+      tabId: "tab_a",
+      createdAt: page("event").updatedAt,
+      snapshot: page("during", true),
+    });
+    applyPreviewServerSnapshot(ref, page("replay", true));
+    applyPreviewServerSnapshot(ref, page("after"));
+    expect(readThreadPreviewState(ref).recentlySeenUrls).toEqual([
+      "https://example.test/after",
+      "https://example.test/before",
+    ]);
+  });
+
   it("resized event updates tab viewport without changing the active tab", () => {
     const active = makeSnapshot({ tabId: "tab_a" });
     const background = makeSnapshot({ tabId: "tab_b" });

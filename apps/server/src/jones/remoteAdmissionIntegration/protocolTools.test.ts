@@ -177,6 +177,7 @@ it.effect(
       const inspectionSelectors: ReadonlyArray<DTO.RemoteAdmissionRecoveryStatusInput> = [
         { locator: "retained-locator" },
         { clientRequestId: "original-request", originThreadId: "exact-origin" },
+        { clientRequestId: "original-request", originThreadId: "t".repeat(4096) },
       ];
       for (const input of inspectionSelectors) {
         const result = yield* call("t3_remote_admission_recovery_status", input);
@@ -225,6 +226,7 @@ const invalidInspections: ReadonlyArray<Record<string, unknown>> = [
   { locator: "x".repeat(257) },
   { locator: 1 },
   { clientRequestId: "original", originThreadId: "" },
+  { clientRequestId: "original", originThreadId: "t".repeat(4097) },
   { clientRequestId: "original", originThreadId: null },
 ];
 it.effect(

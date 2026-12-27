@@ -84,6 +84,25 @@ const prepareJob = {
 } as unknown as Extract<import("./stagingJobs.ts").JonesStagingJob, { kind: "prepare" }>;
 
 describe("createJonesStagingWorker", () => {
+  it("reports transfer samples for the bound job up to copy admission", async () => {
+    const child = fakeChild();
+    const worker = createJonesStagingWorker(() => child.child);
+    const onDownloadProgress = vi.fn();
+    const result = worker.run(prepareJob, undefined, { onDownloadProgress });
+    await child.ready;
+    const progress = { receivedBytes: 10, totalBytes: 20, bytesPerSecond: 5, stalled: false };
+    child.reply({ type: "download-progress", jobId: "another-job", progress });
+    child.reply({ type: "download-progress", progress: { ...progress, receivedBytes: -1 } });
+    child.reply({ type: "download-progress", progress });
+    child.reply({ type: "download-progress", progress: null });
+    child.reply({ type: "admit-request" });
+    child.reply({ type: "download-progress", progress });
+    child.reply({ type: "result", value: {} });
+    child.exit(0);
+    await expect(result).resolves.toEqual({});
+    expect(onDownloadProgress.mock.calls).toEqual([[progress], [undefined]]);
+  });
+
   it("keeps the queue occupied after a result until actual exit", async () => {
     const scripts = [fakeChild(), fakeChild()];
     let spawned = 0;

@@ -655,13 +655,15 @@ node scripts/jones/publish-ui-variation.ts \
   --name "<Clear Display Name>" \
   --description "<One-line summary of what changed>" \
   --branch <branch-name> \
-  --commit <short-sha> \
+  --commit <ui-source-sha> \
+  --anchor-commit <installed-desktop-sha> \
   --source-label "PR #<number>"
 ```
 
 Metadata and lifecycle rules:
 
 - **Fill out metadata clearly.** Always supply `--id` (short, stable kebab-case slug), `--name` (readable title shown in the switcher), `--description` (concise plain-language summary of the visible change), `--branch`, `--commit`, and `--source-label` (for example `PR #1713` or `Variation A`).
+- **Keep the two commits distinct.** Use the target desktop package’s full `jonesSource.sha` for `--anchor-commit` and the renderer revision for `--commit` (written as both `sourceCommit` and the older `commit`). Omit the anchor for an untargeted build. The desktop records the installed commit when selecting it. Never infer the target from the build checkout.
 - **Reuse the same `--id` on updates.** Republishing into an existing slug automatically preserves the original `createdAt` in `variation.json` and advances `updatedAt`. Because Jones Code sorts variations by `createdAt` (newest created first), list order stays stable while the green unseen-update dot alerts the owner that the variation has new changes to view.
 - **Clean up after merge or abandonment.** Removing a published variation once its PR has merged into `main` (or once the owner rejects/abandons that variation) is part of task closeout so `~/.t3/ui-variations/` does not accumulate stale builds:
 
@@ -669,4 +671,6 @@ Metadata and lifecycle rules:
 node scripts/jones/publish-ui-variation.ts --remove <short-kebab-slug>
 ```
 
-Avoid deleting a variation folder while the owner is actively testing it unless they asked to remove it or have already switched back / merged. The script omits `.map` files by default, writes `variation.json`, and swaps the destination directory atomically so the desktop app and server discover updates immediately under **Settings → Jones Code → Appearance → UI variations**, the sidebar quick switcher, and **View → UI Variations**. See [UI variations](../user/ui-variations.md).
+- **Roll back with** `node scripts/jones/publish-ui-variation.ts --rollback <slug>`, then reselect the variation. The publisher keeps one hidden previous build per ID and checks file integrity before swapping. This detects missing or changed files, not runtime errors. Use `--remove` to retire both copies. If interrupted during a swap, inspect the hidden `.publishing-<slug>` directory for displaced files before recovery.
+
+Avoid removing a variation the owner is testing. Published builds omit source maps by default. Desktop keeps the selected copy until you switch, reselect or restart. See [UI variations](../user/ui-variations.md).

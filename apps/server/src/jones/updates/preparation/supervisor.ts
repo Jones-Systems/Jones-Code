@@ -2,6 +2,7 @@
 // Parent side of off-process update preparation. The serving process only spawns, watches and
 // reads bounded results; every hash, extraction and validation runs in the worker's group.
 import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
+import type { JonesUpdateDownloadProgress } from "@t3tools/contracts/jones/jonesUpdates";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -178,6 +179,7 @@ export interface PreparationSupervisor {
       /** Await the caller's durable job binding before the worker can launch. */
       readonly onReserved?: (jobId: string) => Promise<void>;
       readonly onPhase?: (phase: PreparationPhase) => void;
+      readonly onDownloadProgress?: (progress: JonesUpdateDownloadProgress | undefined) => void;
     },
   ) => {
     readonly outcome: Promise<PreparationOutcomeFor<J["kind"]>>;
@@ -210,6 +212,7 @@ function superviseWorker(input: {
   readonly limits: PreparationLimits;
   readonly signal?: AbortSignal;
   readonly onPhase?: (phase: PreparationPhase) => void;
+  readonly onDownloadProgress?: (progress: JonesUpdateDownloadProgress | undefined) => void;
   readonly onSpawned?: (pid: number) => void;
 }): Promise<PreparationWorkerExit> {
   return new Promise((resolve) => {
@@ -345,12 +348,15 @@ function superviseWorker(input: {
           if (event.protocol !== PREPARATION_PROTOCOL || event.pid !== pid) return stop("protocol");
           ready = true;
           priority = event.priority;
-        } else if (event.type === "phase")
+        } else {
           try {
-            input.onPhase?.(event.phase);
+            if (event.type === "phase") input.onPhase?.(event.phase);
+            else if (event.phase === "downloading")
+              input.onDownloadProgress?.(event.downloadProgress);
           } catch {
             // A progress observer never stops the job.
           }
+        }
         armStall();
       }
       if (buffered.length > PREPARATION_LIMITS.eventLineBytes) stop("output-limit");
@@ -422,7 +428,13 @@ export function makePreparationSupervisor(options: {
   const joins = new Map<string, PreparationJoin | "running">();
   const runOnce = async <J extends PreparationJob>(
     job: J,
-    { jobId, signal, onReserved, onPhase }: Parameters<PreparationSupervisor["start"]>[1],
+    {
+      jobId,
+      signal,
+      onReserved,
+      onPhase,
+      onDownloadProgress,
+    }: Parameters<PreparationSupervisor["start"]>[1],
     observed: { exit?: PreparationWorkerExit; spawning?: boolean; release?: string },
   ): Promise<PreparationOutcomeFor<J["kind"]>> => {
     const env = { ...(options.env ?? process.env) };
@@ -493,6 +505,7 @@ export function makePreparationSupervisor(options: {
           },
           ...(signal === undefined ? {} : { signal }),
           ...(onPhase === undefined ? {} : { onPhase }),
+          ...(onDownloadProgress === undefined ? {} : { onDownloadProgress }),
         });
         observed.exit = exit;
         // Failure to retain a spawned identity is uncertainty even if this process saw its exit.

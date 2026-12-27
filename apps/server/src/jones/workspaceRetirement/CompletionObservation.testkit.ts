@@ -24,7 +24,9 @@ export const completionCases: Record<string, () => Promise<void>> = {
       fixture(async ({ base, worktree, input }) => {
         const invalidRoot = NodePath.join(base, "not-a-directory");
         await NodeFSP.writeFile(invalidRoot, "large-tree descriptor; not traversable");
-        for (const status of ["succeeded", "failed", "cancelled"] as const) {
+        const statuses = ["succeeded", "failed", "cancelled"] as const;
+        const directory = NodePath.join(input.expected.git_dir, "workspace-completions");
+        for (const status of statuses) {
           const observation = completionObservation({
             producer: "fixture",
             owner: "thread",
@@ -39,6 +41,7 @@ export const completionCases: Record<string, () => Promise<void>> = {
           });
           const result = recordCompletion(observation, undefined, RECORD_TEST_DEADLINE_MS);
           NodeAssert.equal(result.status, "recorded", result.reason ?? undefined);
+          NodeAssert.equal(NodePath.dirname(result.reference!), directory);
           const stored = JSON.parse(await NodeFSP.readFile(result.reference!, "utf8"));
           NodeAssert.equal(stored.status, status);
           NodeAssert.equal(stored.proofStatus, "deferred");
@@ -55,6 +58,7 @@ export const completionCases: Record<string, () => Promise<void>> = {
             NodeAssert.equal(prohibited in stored, false);
           NodeAssert.equal(stored.schema, "workspace-output-observation/v1");
         }
+        NodeAssert.equal((await NodeFSP.readdir(directory)).length, statuses.length);
         NodeAssert.deepEqual(await outputObligations(worktree), []);
         NodeAssert.equal(
           await NodeFSP.stat(NodePath.join(input.expected.git_dir, "workspace-outputs")).catch(

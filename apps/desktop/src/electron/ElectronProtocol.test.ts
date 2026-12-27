@@ -30,6 +30,7 @@ vi.mock("electron", () => ({
 
 import * as ElectronProtocol from "./ElectronProtocol.ts";
 import * as DesktopCustomFrontend from "../app/DesktopCustomFrontend.ts";
+import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as ElectronDialog from "./ElectronDialog.ts";
@@ -38,6 +39,12 @@ const layerProtocol = ElectronProtocol.layer.pipe(Layer.provide(NodeServices.lay
 
 const frontendLayer = (settings = DesktopAppSettings.layerTest()) =>
   DesktopCustomFrontend.layer.pipe(
+    Layer.provide(
+      Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        baseDir: "/unused",
+        appRoot: "/unused",
+      } as DesktopEnvironment.DesktopEnvironment["Service"]),
+    ),
     Layer.provideMerge(settings),
     Layer.provideMerge(
       Layer.mock(DesktopWindow.DesktopWindow, { runMainContentsCommand: () => Effect.void }),

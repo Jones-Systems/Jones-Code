@@ -25,7 +25,7 @@ import {
   draftThreadProfiles,
   listedThreadProfileId,
   profileMarks,
-  unheldProfileThreadCount,
+  unheldProfileThreadCounts,
 } from "../sidebarProfiles/filter";
 import { profileColors, profileInitial } from "../sidebarProfiles/presentation";
 
@@ -377,13 +377,12 @@ describe("sidebar profile filter", () => {
 
   it("counts only a profile's own threads that are not loaded yet", () => {
     const count = (profileId: string, held: readonly string[], excluded: readonly string[] = []) =>
-      unheldProfileThreadCount({
+      unheldProfileThreadCounts({
         profiles,
         workstreams,
-        profileId,
         heldThreads: held.map((id) => thread(id)),
         excludedEnvironmentIds: new Set(excluded),
-      });
+      }).get(profileId) ?? 0;
     expect(count("home", [])).toBe(2);
     expect(count("home", ["loose"])).toBe(1);
     expect(count("home", ["loose"], ["vps"])).toBe(0);

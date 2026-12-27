@@ -1583,6 +1583,7 @@ export const stopUnresponsiveScript = async (cdp: CDPSession, budgetMs = Infinit
   const responsive = await Promise.race([answered, expired]).finally(() => clearTimeout(timer));
   // Not awaited: a renderer blocked on something other than script may never acknowledge it.
   if (!responsive) void cdp.send("Runtime.terminateExecution").catch(Function.constVoid);
+  return !responsive;
 };
 
 /** Terminate expired page scripts so a hung expression cannot block the tab's control queue. */

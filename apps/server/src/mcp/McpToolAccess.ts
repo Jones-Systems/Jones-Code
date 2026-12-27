@@ -30,6 +30,7 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { PreviewFailure, previewFailureCode } from "../jones/previewHealth/toolFailure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
@@ -328,13 +329,19 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
-  options?: { readonly allowUnattachedConversation?: true },
+  options?: {
+    readonly allowUnattachedConversation?: true;
+    /** A mixed batch must also respect the link fence for changes outside its threads. */
+    readonly sharedWrite?: (params: P) => string | undefined;
+  },
 ) => {
   const callerCheck = options?.allowUnattachedConversation ? writingCallerBase : writingCaller;
   return declare(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* callerCheck;
+        const sharedWrite = options?.sharedWrite?.(params);
+        if (sharedWrite !== undefined) yield* assertNotLinked(caller, sharedWrite);
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads
@@ -742,6 +749,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       ).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
+            const preview = yield* PreviewFailure;
+            if (preview) preview.code = previewFailureCode(error);
             const failure = yield* ToolFailures.ToolCallFailure;
             const code = ToolFailures.declaredFailureCode(error);
             if (failure !== undefined && code !== undefined) failure.code = code;

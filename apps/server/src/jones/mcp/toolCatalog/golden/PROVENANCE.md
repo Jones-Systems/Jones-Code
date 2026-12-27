@@ -23,6 +23,25 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-27 EST after merging `941755bae5` into
+`c441b7dbec`. The 203 tools include both timer tools and retain the five
+updated input schemas for opaque IDs and observation tokens described below.
+
+Regenerated in write mode on 2026-12-27 EST from `901281b494` plus redundant
+timers. Added `bulletproof_timer` for threads and `t3_timer_replica` for linked
+callers. The other 201 entries are unchanged.
+
+Regenerated in write mode on 2026-12-27 EST from `b65dbbe954` plus the
+runtime-only length checks for opaque IDs and observation tokens. Removed
+those `maxLength` entries from the advertised inputs of `t3_thread_send`,
+`t3_thread_request_fulfill`, `t3_thread_request_observe`,
+`t3_thread_dependency_release` and `t3_remote_admission_recovery_status`.
+
+Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the
+sidebar profile tools. Added `t3_profiles_list`, `t3_profile_create`,
+`t3_profile_update` and `t3_profile_members_set`. The 197 existing entries
+are unchanged.
+
 Regenerated on 2026-12-26 EST on `work/enhanced-thread-checklists` from
 `d805108baa` plus the checklist changes. Only `t3_thread_checklist_update`
 changed. Item drafts and patches accept `needs_you` and optional `details`.

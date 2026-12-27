@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesRecoveryPreflightInput } from "@t3tools/contracts/jones/jonesOperations";
 import type {
+  JonesUpdateDownloadProgress,
   JonesUpdateProvenance,
   JonesUpdateState,
 } from "@t3tools/contracts/jones/jonesUpdates";
@@ -336,6 +337,7 @@ function downloadFailureCategory(cause: unknown): string {
     "authentication-required": "GitHub sign-in required",
     "rate-limited": "GitHub rate limit reached",
     unavailable: "GitHub unavailable",
+    "download-stalled": "no data for 2 minutes",
     unqualified: "build no longer qualified",
     integrity: "artifact integrity check failed",
     "occupied-cache": "download cache needs recovery",
@@ -539,6 +541,7 @@ export interface JonesDesktopUpdateOptions {
     | { readonly pid: number; readonly processGroup: number }
     | undefined;
   readonly onState: (state: DesktopUpdateState) => Promise<void>;
+  readonly onDownloadProgressState?: (state: DesktopUpdateState) => Promise<void>;
   /** Resolves with the backend's state; its message explains a missing preparation receipt. */
   readonly prepareNative?: (
     stagedHandle: string,
@@ -567,6 +570,7 @@ export interface JonesDesktopUpdateOptions {
     onVerifying: () => Promise<void>,
     options: {
       readonly token: string;
+      readonly onDownloadProgress: (progress: JonesUpdateDownloadProgress | undefined) => void;
       readonly onStarted?: (worker: {
         readonly pid: number;
         readonly processGroup: number;
@@ -666,6 +670,8 @@ export class JonesDesktopUpdateController {
   #candidateBuildStartedAt: string | undefined;
   #currentBuildStartedAt: string | undefined;
   #staged: StagedMacApp | undefined;
+  #unavailableStage: { readonly stage: StagedMacApp; readonly message: string } | undefined;
+  #stageHydrationBlocked = false;
   #provedCopyOperation: string | undefined;
   #selectedAttempt: SelectedAttempt | undefined;
   #exitedActivation: ExitedActivation | undefined;
@@ -709,6 +715,33 @@ export class JonesDesktopUpdateController {
   }
   get busy() {
     return this.#busy;
+  }
+  async refreshStageAvailability(): Promise<void> {
+    const stage = this.#staged;
+    if (this.#busy !== null || stage === undefined || this.#unavailableStage?.stage === stage)
+      return;
+    let message: string;
+    try {
+      await Promise.all([
+        NodeFSP.access(stage.executablePath, NodeFS.constants.R_OK),
+        NodeFSP.access(
+          NodePath.join(stage.appPath, "Contents", "Resources", "app.asar"),
+          NodeFS.constants.R_OK,
+        ),
+      ]);
+      return;
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException).code;
+      message =
+        code === "ENOENT" || code === "ENOTDIR"
+          ? "The staged app is missing."
+          : "The staged app could not be read.";
+    }
+    if (this.#busy !== null || this.#staged !== stage || this.#unavailableStage?.stage === stage)
+      return;
+    // Keep the bound selection and receipts intact for recovery.
+    this.#unavailableStage = { stage, message };
+    await this.#publish("blocked", "downloaded", message);
   }
   get latestAvailable() {
     return this.#latest;
@@ -1627,7 +1660,18 @@ export class JonesDesktopUpdateController {
     phase: JonesUpdateState["phase"],
     status: DesktopUpdateState["status"],
     message?: string,
+    errorContext: DesktopUpdateState["errorContext"] = null,
   ): Promise<void> {
+    const unavailable = this.#unavailableStage;
+    const stageUnavailable = unavailable !== undefined && unavailable.stage === this.#staged;
+    if (
+      stageUnavailable &&
+      status === "downloaded" &&
+      (phase === "staged" || phase === "blocked")
+    ) {
+      phase = "blocked";
+      message = unavailable.message;
+    }
     const candidateGateUnavailable =
       this.#candidateStartupGateUnavailable ||
       (this.#staged !== undefined && this.#staged.startupGateProtocol !== 1);
@@ -1640,7 +1684,7 @@ export class JonesDesktopUpdateController {
     const reason =
       this.#source === undefined
         ? "source-unqualified"
-        : this.#activationBlocked
+        : this.#activationBlocked || stageUnavailable
           ? "blocked"
           : this.#options.disabledByEnv || this.#bootstrap === undefined
             ? "bootstrap-required"
@@ -1721,6 +1765,7 @@ export class JonesDesktopUpdateController {
         check: this.#source !== undefined && !this.#options.disabledByEnv,
         download: this.#source !== undefined && !this.#options.disabledByEnv,
         install: reason === undefined && phase !== "installing",
+        downloadProgress: 1,
         ...(reason === undefined ? {} : { reason }),
       },
       ...(this.#candidate === undefined
@@ -1736,6 +1781,7 @@ export class JonesDesktopUpdateController {
               ? {}
               : { currentBuildStartedAt: this.#currentBuildStartedAt }),
           }),
+      statusRevision: (this.#state.jones?.statusRevision ?? 0) + 1,
       ...(message === undefined ? {} : { message }),
       ...(checkedAt === null ? {} : { checkedAt }),
     };
@@ -1749,6 +1795,7 @@ export class JonesDesktopUpdateController {
       downloadedVersion: this.#staged?.version ?? null,
       downloadPercent: this.#staged === undefined ? null : 100,
       message: message ?? null,
+      errorContext,
       canRetry: phase === "error" || phase === "blocked" || phase === "staged",
     };
     await this.#options.onState(this.#state);
@@ -2162,8 +2209,11 @@ export class JonesDesktopUpdateController {
     }
     try {
       const selection = await this.#hydrateStage();
+      this.#stageHydrationBlocked = false;
+      await this.refreshStageAvailability();
       if (
         selection !== undefined &&
+        this.#unavailableStage?.stage !== selection.stage &&
         helper !== undefined &&
         this.#bootstrap !== undefined &&
         this.#installedSource !== undefined &&
@@ -2172,6 +2222,7 @@ export class JonesDesktopUpdateController {
       )
         this.#startupInspection = { active: this.#bootstrap, helper, selection };
     } catch (cause) {
+      this.#stageHydrationBlocked = true;
       this.#nativeActivationBlocked = true;
       await this.#publish(
         "blocked",
@@ -2303,7 +2354,8 @@ export class JonesDesktopUpdateController {
     // Reload a missing stable-path binding after an independently completed native transaction.
     // The production startup owner holds readiness until its exact commit grant.
     if (this.#bootstrap === undefined) await this.configure();
-    if (this.#busy !== null) return false;
+    await this.refreshStageAvailability();
+    if (this.#busy !== null || this.#stageHydrationBlocked) return false;
     this.#busy = "check";
     try {
       await this.#publish(
@@ -2614,6 +2666,26 @@ export class JonesDesktopUpdateController {
       };
       const work = this.#download!;
       if (work.stopRequested) throw new JonesStagingStopped();
+      const onDownloadProgress = (progress: JonesUpdateDownloadProgress | undefined) => {
+        if (
+          this.#download !== work ||
+          work.stopRequested ||
+          this.#state.jones?.phase !== "downloading"
+        )
+          return;
+        const { downloadProgress: previous, ...jones } = this.#state.jones;
+        if (progress === undefined && previous === undefined) return;
+        this.#state = {
+          ...this.#state,
+          jones: { ...jones, ...(progress === undefined ? {} : { downloadProgress: progress }) },
+          downloadPercent:
+            progress?.totalBytes === undefined
+              ? null
+              : Math.min(100, (progress.receivedBytes / progress.totalBytes) * 100),
+        };
+        const publish = this.#options.onDownloadProgressState ?? this.#options.onState;
+        void publish(this.#state).catch(() => undefined);
+      };
       const onVerifying = async () => {
         work.admitted = true;
         await this.#serializeDownloadBinding(work, async () => {
@@ -2634,9 +2706,11 @@ export class JonesDesktopUpdateController {
               work.admitted = true;
             },
             onVerifying,
+            onDownloadProgress,
           })
         : this.#options.prepareStage(candidate, roots, onVerifying, {
             token: work.token,
+            onDownloadProgress,
             onStarted: async (worker) => {
               work.worker = worker;
               await this.#serializeDownloadBinding(work, async () => {
@@ -2684,7 +2758,8 @@ export class JonesDesktopUpdateController {
       await this.#publish(
         "error",
         "available",
-        `Download failed (${downloadFailureCategory(cause)}). Check for builds and retry; the active app is still running.`,
+        `Download failed (${downloadFailureCategory(cause)}). Try downloading the update again.`,
+        "download",
       );
       return { accepted: true, completed: false };
     } finally {
@@ -3425,6 +3500,7 @@ export class JonesDesktopUpdateController {
     ) {
       return { accepted: false, completed: false, failed: false };
     }
+    await this.refreshStageAvailability();
     // Refuse an inadmissible review before claims, preparation, or any activation effect.
     if (plan?.recovery !== undefined) {
       try {
@@ -3448,6 +3524,7 @@ export class JonesDesktopUpdateController {
       this.#busy !== null ||
       this.#staged !== staged ||
       this.#bootstrap !== expected ||
+      this.#unavailableStage?.stage === staged ||
       this.#activationBlocked
     )
       return { accepted: false, completed: false, failed: false };

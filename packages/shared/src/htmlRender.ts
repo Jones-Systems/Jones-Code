@@ -516,8 +516,18 @@ export interface HtmlRenderShortcut {
 export function htmlRenderShortcutsMessage(
   shortcuts: ReadonlyArray<HtmlRenderShortcut>,
   blocked: ReadonlyArray<HtmlRenderShortcut>,
+  pendingSelection?: {
+    readonly shortcuts: ReadonlyArray<HtmlRenderShortcut>;
+    readonly blocked: ReadonlyArray<HtmlRenderShortcut>;
+    readonly revision: number;
+    readonly maxTextLength: number;
+  },
 ) {
-  return { jsonrpc: "2.0", method: SHORTCUTS_METHOD, params: { shortcuts, blocked } } as const;
+  return {
+    jsonrpc: "2.0",
+    method: SHORTCUTS_METHOD,
+    params: { shortcuts, blocked, ...(pendingSelection && { pendingSelection }) },
+  } as const;
 }
 
 export function htmlRenderResult(id: string | number) {
@@ -684,7 +694,7 @@ export function readHtmlRenderSelection(data: unknown) {
   const { jsonrpc, method, params } = data as Record<string, unknown>;
   if (jsonrpc !== "2.0" || method !== SELECTION_METHOD) return undefined;
   if (typeof params !== "object" || params === null) return undefined;
-  const { text, left, top, bottom } = params as Record<string, unknown>;
+  const { text, left, top, bottom, revision } = params as Record<string, unknown>;
   if (
     typeof text !== "string" ||
     text.length > 8001 ||
@@ -696,5 +706,14 @@ export function readHtmlRenderSelection(data: unknown) {
     !Number.isFinite(bottom)
   )
     return undefined;
-  return text.trim() ? { text, left, top, bottom } : null;
+  if (!text.trim()) return null;
+  return {
+    text,
+    left,
+    top,
+    bottom,
+    ...(typeof revision === "number" && Number.isSafeInteger(revision) && revision > 0
+      ? { revision }
+      : {}),
+  };
 }

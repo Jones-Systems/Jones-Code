@@ -159,7 +159,7 @@ export function deviceAttention(
       };
   }
   if (liveness.kind !== "live") return liveness;
-  if (progress?.active) {
+  if (progress?.active && !progress.liveDownload) {
     const idle = hostElapsedMs(progress.updatedAt, now, progress.skewMs);
     if (idle >= STALLED_AFTER_MS)
       return { kind: "stalled", text: `No progress for ${Math.floor(idle / 60_000)}m` };

@@ -583,6 +583,66 @@ it.effect("advertises the compact input schema for every registered tool", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("keeps preview errors machine-readable with and without the snapshot adapter", () =>
+  Effect.gen(function* () {
+    for (const name of ["preview_status", "preview_snapshot"]) {
+      const result = yield* callTool(name, {});
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: { code: "noAvailableHost" },
+        ...(name === "preview_status" ? { health: "browserUnavailable" } : {}),
+      });
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining("No preview automation host"),
+      });
+    }
+    const invalid = yield* callTool("preview_navigate", { unknown: "field" });
+    expect(invalid.structuredContent).toMatchObject({ error: { code: "invalid_request" } });
+    expect(invalid.content[0]).toMatchObject({ text: expect.stringContaining("Unknown argument") });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "keeps concurrent control and stale-ref errors separate without copying remote details",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+        const clientId = "mcp-error-client";
+        const events = yield* broker.connect({ clientId, environmentId });
+        const connected = yield* Deferred.make<void>();
+        yield* Stream.runForEach(events, (event) => {
+          if (event.type === "connected") return Deferred.succeed(connected, undefined);
+          const click = event.request.operation === "click";
+          return broker.respond({
+            clientId,
+            connectionId: event.connectionId,
+            requestId: event.request.requestId,
+            ok: false,
+            error: {
+              _tag: click
+                ? "PreviewAutomationInvalidSelectorError"
+                : "PreviewAutomationControlInterruptedError",
+              message: "private diagnostic",
+              detail: click ? { staleRef: true } : "humanControl",
+            },
+          });
+        }).pipe(Effect.forkScoped);
+        yield* Deferred.await(connected);
+        const [stale, controlled] = yield* Effect.all(
+          [
+            callTool("preview_act", { action: "click", locator: "text=Send" }),
+            callTool("preview_evaluate", { expression: "0" }),
+          ],
+          { concurrency: 2 },
+        );
+        expect(stale.structuredContent).toEqual({ error: { code: "staleRef" } });
+        expect(controlled.structuredContent).toEqual({ error: { code: "humanControl" } });
+        expect(JSON.stringify([stale, controlled])).not.toContain("private diagnostic");
+      }),
+    ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("checks each preview_act action against that action's own input", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -590,6 +650,7 @@ it.effect("checks each preview_act action against that action's own input", () =
 
       const missingKey = yield* callTool("preview_act", { action: "press" });
       expect(missingKey.isError).toBe(true);
+      expect(missingKey.structuredContent).toMatchObject({ error: { code: "invalid_request" } });
       expect(inputs).toEqual([]);
 
       const click = yield* callTool("preview_act", {

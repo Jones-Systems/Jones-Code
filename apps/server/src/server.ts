@@ -9,6 +9,8 @@ import * as SearchGitProbe from "./jones/workspace/SearchGitProbe.ts";
 import * as RepoFreshness from "./jones/git/RepoFreshness.ts";
 import * as CoreFollowUpOwner from "./jones/orchestration/FollowUpCommandOwnerLayer.ts";
 import * as ControlAdmission from "./jones/orchestration/ControlAdmission.ts";
+import * as BulletproofTimers from "./jones/scheduledTasks/timers/BulletproofTimers.ts";
+import * as TimerDelivery from "./jones/scheduledTasks/timers/TimerDelivery.ts";
 import * as Scheduler from "./scheduling/Scheduler.ts";
 import * as WorkMode from "./jones/workMode/WorkMode.ts";
 import * as DependencyChanges from "./jones/threadResultDependencies/DependencyChanges.ts";
@@ -1304,6 +1306,10 @@ const layerMakeRoutes = Layer.mergeAll(
     // Links to other environments, shared by Settings (WebSocket) and agents (/mcp).
     Layer.provide(
       Layer.mergeAll(
+        BulletproofTimers.layer.pipe(
+          Layer.provide(TimerDelivery.layer.pipe(Layer.provide(IngressProvenance.layer))),
+          Layer.provide(Scheduler.layer),
+        ),
         PeerForwarding.layer.pipe(Layer.provide(LinkedAttachmentSend.layer)),
         PeerThreadRelay.layer,
         PeerClientPairing.layer,

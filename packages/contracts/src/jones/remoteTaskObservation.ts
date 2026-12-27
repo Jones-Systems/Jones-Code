@@ -68,4 +68,5 @@ export const LinkedMessagePolicy = Schema.Struct({
   schemaVersion: Schema.Literal("t3.linked-message-policy/v1"),
   authenticatedOrigin: Schema.Literal(true),
   incomingAcceptance: Schema.Literal(true),
+  maxThreadIdLength: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 });

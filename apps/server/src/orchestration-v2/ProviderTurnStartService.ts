@@ -731,18 +731,18 @@ export const layer: Layer.Layer<
           );
       const isCurrentAttemptInStatus = (expectedStatus: OrchestrationV2Run["status"]) =>
         isCurrentAttemptIn([expectedStatus]);
+      const interruptRequests = () =>
+        projectionStore.getThreadRecords(input.threadId, ["turnItems"], {
+          turnItemTypes: ["run_interrupt_request"],
+          turnItemRunIds: [input.runId],
+        });
       const loadRunInterruptRequest = () =>
-        projectionStore
-          .getThreadRecords(input.threadId, ["turnItems"], {
-            turnItemTypes: ["run_interrupt_request"],
-            turnItemRunIds: [input.runId],
-          })
-          .pipe(
-            Effect.map(({ turnItems }) =>
-              turnItems.find((item) => item.type === "run_interrupt_request"),
-            ),
-            Effect.catchCause(() => Effect.undefined),
-          );
+        interruptRequests().pipe(
+          Effect.map(({ turnItems }) =>
+            turnItems.find((item) => item.type === "run_interrupt_request"),
+          ),
+          Effect.catchCause(() => Effect.undefined),
+        );
       const readStop = Effect.fnUntraced(
         function* (providerTurnId: ProviderTurnId | null) {
           const run = yield* projectionStore.getRun(input.threadId, input.runId);
@@ -764,6 +764,18 @@ export const layer: Layer.Layer<
       return {
         isCurrentAttemptInStatus,
         wasStopped: readStop(null),
+        promptStopped: (providerTurnId: ProviderTurnId) =>
+          interruptRequests().pipe(
+            Effect.map(({ turnItems }) =>
+              turnItems.some(
+                (item) =>
+                  item.type === "run_interrupt_request" &&
+                  item.status !== "cancelled" &&
+                  item.providerThreadId === input.providerThreadId &&
+                  item.providerTurnId === providerTurnId,
+              ),
+            ),
+          ),
         queuedStartStop: (providerTurnId: ProviderTurnId) => {
           const wasStopped = readStop(providerTurnId);
           return {
@@ -3280,6 +3292,16 @@ export const layer: Layer.Layer<
         });
         return;
       }
+      const withProviderStart = StartAdmission.withProviderStart(
+        providerThread.driver === "opencode" || providerThread.driver === "claudeAgent"
+          ? eventSink.claudeStarts
+          : undefined,
+        run,
+        attempt.id,
+        () => admissionError("The provider start was stopped."),
+      );
+      const withOpeningStart =
+        providerThread.driver === "claudeAgent" ? <A>(effect: A) => effect : withProviderStart;
       const admitOpen = () =>
         revalidatePreparedCheckout().pipe(Effect.andThen(assertAdmission(providerThread)));
       yield* admitOpen();
@@ -3334,7 +3356,7 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
-      const sessionResult = yield* Effect.result(
+      const openSession =
         keepWarm && !plannedWorkResume
           ? providerSessions.get(providerSessionId).pipe(
               Effect.flatMap((live) =>
@@ -3378,8 +3400,8 @@ export const layer: Layer.Layer<
                     initialProviderItemIdentityVersion:
                       providerThread.nativeMetadata.itemIdentityVersion,
                   }),
-            }),
-      );
+            });
+      const sessionResult = yield* openSession.pipe(withOpeningStart, Effect.result);
       if (sessionResult._tag === "Failure") {
         const failure = sessionResult.failure;
         const requiresSignIn =
@@ -3422,6 +3444,7 @@ export const layer: Layer.Layer<
               }),
             ),
             Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
+            withOpeningStart,
           ),
         resumeThread: (value: Parameters<typeof rawSession.resumeThread>[0]) =>
           admitOpen().pipe(
@@ -3432,6 +3455,7 @@ export const layer: Layer.Layer<
           admitOpen().pipe(
             Effect.andThen(rawSession.forkThread(value)),
             Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
+            withOpeningStart,
           ),
       };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
@@ -5498,7 +5522,11 @@ export const layer: Layer.Layer<
       );
       const withNativeStartContext = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         effect.pipe(
+          withProviderStart,
           Effect.provideService(RequiredNativeSession, requiredNativeSession),
+          Effect.provideService(StartAdmission.CurrentPromptStop, (id) =>
+            runControls.promptStopped(id).pipe(Effect.mapError(admissionError)),
+          ),
           Effect.provideService(CodexPendingStartStop, runControls.wasStopped),
           Effect.provideService(CodexQueuedStartStop, runControls.queuedStartStop),
         );
@@ -5987,6 +6015,7 @@ export const layer: Layer.Layer<
               }),
             ),
             Effect.provideService(StartAdmission.CurrentRevalidation, admitReplacement),
+            withOpeningStart,
             Effect.provideService(StartAdmission.CurrentHandoffReplacement, {
               runId,
               attemptId: attempt.id,

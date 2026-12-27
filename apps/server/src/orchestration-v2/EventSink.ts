@@ -1,3 +1,4 @@
+import { ClaudeStopWrites, makeClaudeStarts } from "../jones/provider/StartAdmission.ts";
 import { commitRotation, type RotationCommitInput } from "../jones/dispatcher/slotStore.ts";
 import {
   makeQuestionAnswerStore,
@@ -12,6 +13,7 @@ import {
   CommandId,
   ProviderThreadId,
   type ProviderSessionId,
+  type ProviderTurnId,
   RunAttemptId,
   RunId,
   RuntimeRequestId,
@@ -287,6 +289,8 @@ type EffectCancellation = Omit<
 >;
 
 export interface EventSinkV2Shape {
+  readonly claudeStarts?: ReturnType<typeof makeClaudeStarts>;
+  readonly wasNeverOffered?: ReturnType<typeof makeTaskStopStore>["wasNeverOffered"];
   readonly idleWorktreeAdmission?: IdleWorktreeAdmission.Store;
   readonly readDeletionWorktreeRemovalStartForTarget?: (
     threadId: ThreadId,
@@ -460,6 +464,7 @@ export interface EventSinkV2Shape {
   readonly writeIfRunCurrent: (
     input: RuntimeWriteContext & {
       readonly startRefusalReason?: RefusalReason;
+      readonly unofferedClaudeTurnId?: ProviderTurnId;
       readonly deferRecoveryFailureForAncestorStop?: true;
       /** Jones: commit only while the thread still records this checkout; the events must bind it. */
       readonly checkoutRecreation?: ExpectedCheckout;
@@ -830,6 +835,7 @@ const layerBase: Layer.Layer<
     const legacyCleanup = yield* Effect.serviceOption(LegacyCleanup.TerminalCleanupWorker);
     const historicalTerminals = yield* HistoricalTerminalHistory.make;
     const taskStops = makeTaskStopStore(sql);
+    const claudeStarts = makeClaudeStarts();
     const supersededTerminalTrace = SupersededTerminalTrace.make();
     const runtimeEvidenceGuard = RuntimeEvidenceGuard.makeRuntimeEvidenceGuard(sql);
     const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
@@ -1013,6 +1019,7 @@ const layerBase: Layer.Layer<
     ) =>
       Effect.uninterruptibleMask((restore) => {
         const changedThreadIds = new Set<ThreadId>();
+        const stopWrites: Array<(committed: boolean) => void> = [];
         const alwaysShowChanged = { cleared: false };
         let dependencySequence = 0;
         let holdsLane = false;
@@ -1031,6 +1038,7 @@ const layerBase: Layer.Layer<
           Effect.provideService(SqlClient.SqlClient, sql),
           Effect.provideService(ChangedThreads, changedThreadIds),
           Effect.provideService(AlwaysShowChanged, alwaysShowChanged),
+          Effect.provideService(ClaudeStopWrites, stopWrites),
           Effect.tap(() =>
             changedThreadIds.size === 0
               ? Effect.void
@@ -1061,7 +1069,11 @@ const layerBase: Layer.Layer<
                 body,
               ).pipe(Effect.map(({ value }) => value));
         return commit.pipe(
-          Effect.tap(publish),
+          Effect.tap((committed) => {
+            for (const finish of stopWrites) finish(true);
+            stopWrites.length = 0;
+            return publish(committed);
+          }),
           Effect.tap(() =>
             changedThreadIds.size > 0 && Option.isSome(dependencyChanges)
               ? dependencyChanges.value.publish({
@@ -1075,7 +1087,12 @@ const layerBase: Layer.Layer<
               ? personalWorkstreams.value.notifyChanged()
               : Effect.void,
           ),
-          Effect.ensuring(Effect.suspend(() => (holdsLane ? publishLane.release(1) : Effect.void))),
+          Effect.ensuring(
+            Effect.suspend(() => {
+              for (const rollback of stopWrites) rollback(false);
+              return holdsLane ? publishLane.release(1) : Effect.void;
+            }),
+          ),
         );
       });
 
@@ -2196,6 +2213,13 @@ const layerBase: Layer.Layer<
               })
               .pipe(Effect.map((stored) => stored.filter(isPublicStoredOrchestrationEvent)));
             const outcomes = yield* applyStoredEvents(storedEvents, { queueHold: input.queueHold });
+            if (input.unofferedClaudeTurnId !== undefined)
+              yield* taskStops.recordUnoffered(
+                input.threadId,
+                input.runId,
+                input.activeAttemptId,
+                input.unofferedClaudeTurnId,
+              );
             if (input.backgroundShellRosterClosedFor === input.activeAttemptId)
               yield* taskStops.recordClosedShellRoster(
                 input.backgroundShellRosterClosedFor,
@@ -2227,6 +2251,7 @@ const layerBase: Layer.Layer<
                 { storedEvents, effects },
                 checkoutIntent.value.linkEffects({ storedEvents, effects }),
               );
+            yield* claudeStarts.stage(storedEvents, cancelledEffectIds);
             return { committed: true as const, storedEvents, outcomes, cancelledEffectIds };
           }),
           (result) =>
@@ -3380,12 +3405,15 @@ const layerBase: Layer.Layer<
             input.threadId,
             input.cancelUnsettledEffects,
           );
+          if (receipt.status === "accepted")
+            yield* claudeStarts.stage(storedEvents, cancelledEffectIds);
           return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
         }),
         (result) =>
           Effect.gen(function* () {
-            if (result.committed && result.receipt.status === "accepted")
+            if (result.committed && result.receipt.status === "accepted") {
               historicalTerminals.rememberCommitted(input.effects, result.storedEvents);
+            }
             // This publication callback runs only after the outer SQL commit.
             if (
               result.committed &&
@@ -4095,6 +4123,8 @@ const layerBase: Layer.Layer<
     );
 
     const eventSinkService: EventSinkV2Shape = EventSinkV2.of({
+      claudeStarts,
+      wasNeverOffered: taskStops.wasNeverOffered,
       idleWorktreeAdmission,
       supersededTerminalTrace,
       writeHistoricalTerminal: (input) => {

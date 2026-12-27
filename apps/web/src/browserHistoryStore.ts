@@ -676,7 +676,7 @@ function recordPreviewTitles(
   );
   for (const session of sessions) {
     const status = session.navStatus;
-    if (session.profileId === INCOGNITO_BROWSER_PROFILE_ID) continue;
+    if (session.privateSignIn || session.profileId === INCOGNITO_BROWSER_PROFILE_ID) continue;
     if (status._tag !== "Success" || !status.title || !include(session, status.url)) continue;
     state.setTitleForUrl(projectKey, status.url, status.title, {
       environmentHostname,
