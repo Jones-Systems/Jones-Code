@@ -65,7 +65,8 @@ import {
   UnfinishedDownloads,
 } from "../jones/previewDownloads/saveDownload.ts";
 import { SubmissionSettle, ViewerInputSequence } from "../jones/previewHandoff/SubmissionSettle.ts";
-import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
+import * as TabHandoff from "../jones/previewHandoff/TabHandoff.ts";
+import { makeGoneTabs } from "../jones/previewHealth/tabHealth.ts";
 import { makePrivateSignIn } from "../jones/previewPrivacy/PrivateSignIn.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
@@ -302,6 +303,7 @@ function makeContext(onClose?: (context: BrowserContext) => void, initialUrl = "
     }),
   };
   const context = {
+    browser: () => null,
     page,
     sessions,
     cssViewport,
@@ -678,7 +680,12 @@ it.effect("navigate returns the committed page while its load event is still pen
         input: { url: heavy, timeoutMs: 4_000 },
       });
 
-      expect(status).toMatchObject({ url: heavy, title: "Heavy page", loading: true });
+      expect(status).toMatchObject({
+        url: heavy,
+        title: "Heavy page",
+        loading: true,
+        health: "loading",
+      });
     }),
   ).pipe(Effect.provide(layer)),
 );
@@ -2632,6 +2639,37 @@ it.effect("sends a resized page's size again to a browser that draws its window 
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect.each(["appearance", "zoom"] as const)(
+  "retries a rejected %s change when the same setting is requested again",
+  (setting) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { tabId } = yield* ready;
+        const manager = yield* Manager.PreviewManager;
+        const { page, sessions } = contexts[0]!;
+        const cdp = sessions[0]!;
+        const send = cdp.send.getMockImplementation()!;
+        const applied = Promise.withResolvers<void>();
+        let zoomAttempts = 0;
+        cdp.send.mockImplementation(async (method, input) => {
+          if (method === "Emulation.setDeviceMetricsOverride" && ++zoomAttempts === 1)
+            throw new Error("Zoom rejected");
+          if (method === "Network.clearBrowserCache") applied.resolve();
+          return send(method, input);
+        });
+        page.emulateMedia.mockRejectedValueOnce(new Error("Appearance rejected"));
+        const change =
+          setting === "appearance" ? { colorScheme: "dark" as const } : { zoomFactor: 2 as const };
+        yield* manager.adjust({ threadId, tabId, ...change });
+        // Clearing the cache runs after rendering in the same queued settings event.
+        yield* manager.adjust({ threadId, tabId, ...change, clear: "cache" });
+        yield* Effect.promise(() => applied.promise);
+        if (setting === "appearance") expect(page.emulateMedia).toHaveBeenCalledTimes(2);
+        else expect(zoomAttempts).toBe(2);
+      }),
+    ).pipe(Effect.provide(layer)),
+);
+
 it.effect("restores the layout and screen size when built-in browser zoom returns to 100%", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -3077,6 +3115,7 @@ it.effect("reports a pending dialog without evaluating the page and resolves it 
         operation: "status",
         input: {},
       });
+      expect(status.health).toBe("dialogPending");
       expect(status.dialog).toMatchObject({
         type: "confirm",
         message: message.slice(0, 3_999),
@@ -4343,6 +4382,27 @@ it.effect("browser automation stays available without an open tab", () =>
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("reports closed tabs only to their owner and recognizes a different server epoch", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { tabId } = yield* ready;
+      const agent = invokeAs(scope, tabId);
+      expect(yield* agent("status")).toMatchObject({ tabId, health: "ok" });
+      yield* agent("close");
+      expect(yield* agent("status")).toMatchObject({ tabId: null, goneReason: "closed" });
+      const other = asSession("other");
+      const missing = yield* invokeAs(other, PreviewTabId.make("missing"))("status");
+      expect(missing).toMatchObject({ tabId: null, goneReason: "unknown" });
+      expect(yield* invokeAs(other, tabId)("status")).toEqual(missing);
+      const previous = PreviewTabId.make("tab_1_c1aff0dd-1b70-4c77-b420-2a3dbf067ea0");
+      expect(yield* invokeAs(scope, previous)("status")).toMatchObject({
+        tabId: null,
+        goneReason: "serverRestarted",
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a session's own tab stays its default while other sessions' tabs are listed", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -5193,7 +5253,10 @@ it.effect("an agent never reaches another thread's tab, whether or not its agent
         const error = yield* reach(operation).pipe(Effect.flip);
         expect(error._tag).toBe("PreviewAutomationTabNotFoundError");
       }
-      expect(yield* reach<PreviewAutomationStatus>("status")).toMatchObject({ tabId: null });
+      expect(yield* reach<PreviewAutomationStatus>("status")).toMatchObject({
+        tabId: null,
+        goneReason: "unknown",
+      });
     }),
   ).pipe(Effect.provide(handoffLayer)),
 );
@@ -5450,6 +5513,7 @@ it.effect("no agent can see or use a tab it handed over for private sign-in", ()
           url: null,
           title: null,
           privateSignIn: true,
+          health: "privateSignIn",
           control: { owner: "human" },
         });
         for (const hidden of ["downloads", "viewport", "dialog", "fileChooser", "loadError"])
@@ -5663,6 +5727,58 @@ const openPrivateChromium = (full = false) =>
   });
 
 const privateChromium = openPrivateChromium();
+
+it.live("status leaves a stalled page alone and a same-URL recovery reports the reload", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { page, site, tabId, sessions } = yield* privateChromium;
+      const agent = invokeAs(scope, tabId);
+      yield* Effect.promise(() => page.goto(site));
+      const send = vi.spyOn(sessions[0]!, "send");
+      const started = page.waitForEvent("console");
+      yield* Effect.promise(() =>
+        page.evaluate('void setTimeout(() => { console.log("busy"); for (;;); })'),
+      );
+      yield* Effect.promise(() => started);
+      expect(yield* agent("status")).toMatchObject({ health: "stalled", tabId });
+      expect(send).not.toHaveBeenCalledWith("Runtime.terminateExecution");
+      expect(yield* agent("status")).toMatchObject({ health: "stalled" });
+      expect(yield* agent("navigate", { url: site })).toMatchObject({
+        health: "ok",
+        reloaded: true,
+        title: "Public",
+      });
+      expect(yield* agent("status")).not.toHaveProperty("reloaded");
+      expect(yield* agent("navigate", { url: site })).not.toHaveProperty("reloaded");
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
+it.live("only the owner learns that the browser exited after its pages closed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { context, tabId } = yield* privateChromium;
+      const earlier = yield* invokeAs(scope)<PreviewAutomationStatus>("open", {
+        reuseExistingTab: false,
+        show: false,
+        profileId: "default",
+      });
+      const closed = invokeAs(scope, PreviewTabId.make(earlier.tabId!));
+      yield* closed("close");
+      yield* Effect.promise(() => context.browser()!.close());
+      expect(yield* closed("status")).toMatchObject({ goneReason: "closed" });
+      expect(yield* invokeAs(scope, tabId)("status")).toMatchObject({
+        health: "browserUnavailable",
+        goneReason: "browserExited",
+        tabId: null,
+      });
+      const other = asSession("agent-b");
+      expect(yield* invokeAs(other, tabId)("status")).toEqual(
+        yield* invokeAs(other, PreviewTabId.make("never-existed"))("status"),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
 
 // Loopback gives Chromium a secure origin for a real service worker and live HTTP/WS sockets.
 const privateOrigin = Effect.gen(function* () {
@@ -6702,6 +6818,77 @@ it.effect("private sign-in a person starts outlasts their connection, but not th
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect.each(["active", "ended"] as const)(
+  "blocks a delayed agent dialog answer when private sign-in is %s after the claim",
+  (interval) => {
+    const handoff = TabHandoff.makeTabHandoff();
+    const factory = vi.spyOn(TabHandoff, "makeTabHandoff").mockReturnValueOnce(handoff);
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        using _claim = vi.spyOn(handoff, "claim").mockReturnValueOnce(
+          Effect.promise(() => {
+            entered.resolve();
+            return resume.promise;
+          }),
+        );
+        const answer = yield* invokeAs(scope, tabId)("dialog", { accept: true }).pipe(
+          Effect.flip,
+          Effect.forkScoped,
+        );
+        yield* Effect.promise(() => entered.promise);
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+        if (interval === "ended")
+          yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+        const accept = vi.fn(async () => {});
+        contexts[0]!.page.emit("dialog", {
+          type: () => "confirm",
+          message: () => "Confirm sign-in?",
+          defaultValue: () => "",
+          accept,
+          dismiss: async () => {},
+        });
+        resume.resolve();
+        const result = yield* Fiber.join(answer);
+        expect(accept).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ reason: "privateSignInInterrupted" });
+      }),
+    ).pipe(Effect.provide(layer), Effect.ensuring(Effect.sync(() => factory.mockRestore())));
+  },
+);
+
+it.effect("interrupts an agent dialog answer when private sign-in starts during acceptance", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      contexts[0]!.page.emit("dialog", {
+        type: () => "confirm",
+        message: () => "Continue?",
+        defaultValue: () => "",
+        accept: () => {
+          entered.resolve();
+          return resume.promise;
+        },
+        dismiss: async () => {},
+      });
+      const answer = yield* invokeAs(scope, tabId)("dialog", { accept: true }).pipe(
+        Effect.flip,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() => entered.promise);
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      resume.resolve();
+      expect(yield* Fiber.join(answer)).toMatchObject({
+        reason: "privateSignInInterrupted",
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("work an agent had running or queued gives nothing away once a tab is private", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -6927,7 +7114,7 @@ describe("SessionControl.inherit", () => {
 
 describe("assertSeen", () => {
   it("asks for a new snapshot after every change of hands, and only then", async () => {
-    const handoff = makeTabHandoff();
+    const handoff = TabHandoff.makeTabHandoff();
     const control = new SessionControl("agent");
     const refused = () => expect(() => handoff.assertSeen(control, "agent")).toThrow();
     handoff.assertSeen(control, "agent");
@@ -7710,13 +7897,17 @@ it.effect(
         const manager = yield* Manager.PreviewManager;
         const viewer = yield* browser.attachViewer(viewerInput(tabId, true));
         yield* viewer.input({ type: "takeControl" });
+        const agent = invokeAs(scope, tabId);
+        expect(yield* agent("status")).toMatchObject({ health: "humanControl" });
         const reload = manager.adjust({ threadId, tabId, reload: true });
         expect(yield* reload.pipe(Effect.flip)).toMatchObject({
           _tag: "PreviewControlRequiredError",
         });
         yield* viewer.input({ type: "releaseControl" });
         yield* Effect.promise(() => contexts[0]!.page.emitAsync("crash"));
+        expect(yield* agent("status")).toMatchObject({ health: "crashed" });
         yield* reload;
+        expect(yield* agent("status")).toMatchObject({ health: "ok" });
         expect(contexts[1]!.page.goto).toHaveBeenCalledWith(url, expect.anything());
         expect(contexts[1]!.page.reload).not.toHaveBeenCalled();
         yield* reload;
@@ -7998,7 +8189,7 @@ it("disconnect without input has no hold, expiry invalidates even observations t
   vi.useFakeTimers();
   try {
     const control = new SessionControl("agent");
-    const handoff = makeTabHandoff();
+    const handoff = TabHandoff.makeTabHandoff();
     const expired = vi.fn();
     await control.take("idle");
     await control.disconnect("idle");
@@ -8143,4 +8334,12 @@ it("distinguishes an attached hidden element, a visible element and a detached e
   } finally {
     await browser.close();
   }
+});
+
+it("does not infer a restart from malformed IDs or retain unbounded close history", () => {
+  const gone = makeGoneTabs();
+  gone.remember("first", "owner");
+  expect(gone.reason("first", "owner", "tab_1", "epoch")).toBe("closed");
+  for (let i = 0; i < 256; i++) gone.remember(String(i), "owner");
+  expect(gone.reason("first", "owner", "tab_1_not-an-epoch", "epoch")).toBe("unknown");
 });

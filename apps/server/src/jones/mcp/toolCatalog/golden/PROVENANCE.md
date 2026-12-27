@@ -23,9 +23,20 @@ one tool, sorted by name:
 
 ## Provenance
 
+Regenerated in write mode on 2026-12-27 EST while merging `main` at
+`cde5e98b79` into `1aa41c878d`. The catalog contains 201 tools. The
+`t3_profile_create` and `t3_profile_update` inputs include icons, and every
+other catalog entry matches `main`.
+
 Regenerated in write mode on 2026-12-27 EST from `1dd72e7be2` plus sidebar
 profile icons. Only `t3_profile_create` and `t3_profile_update` changed their
 input schemas. Both accept a Lucide icon, an emoji, or an explicit null.
+
+Regenerated in write mode on 2026-12-27 EST from `b65dbbe954` plus the
+runtime-only length checks for opaque IDs and observation tokens. Removed
+those `maxLength` entries from the advertised inputs of `t3_thread_send`,
+`t3_thread_request_fulfill`, `t3_thread_request_observe`,
+`t3_thread_dependency_release` and `t3_remote_admission_recovery_status`.
 
 Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the
 sidebar profile tools. Added `t3_profiles_list`, `t3_profile_create`,

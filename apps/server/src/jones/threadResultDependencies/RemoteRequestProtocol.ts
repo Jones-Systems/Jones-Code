@@ -1,7 +1,13 @@
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type { RemoteAdmissionEnvelope } from "@t3tools/contracts/jones/remoteAdmission";
 import { ThreadResultRequestDescriptor } from "@t3tools/contracts/jones/threadResultDependency";
+import { ThreadResultId } from "@t3tools/contracts/jones/threadToolIds";
 import * as Schema from "effect/Schema";
+
+// The dependency prefix is longer than both "request:" and "result:". Refuse
+// overflow before accepting a message that the receiver could never answer.
+const validResultId = Schema.is(ThreadResultId);
+export const canRequestResult = (messageId: MessageId) => validResultId(`dependency:${messageId}`);
 
 /** The send and its admission observer use the original immutable MCP namespace and key. */
 export function threadSendIdentity(requestNamespace: string, requestKey: string) {
