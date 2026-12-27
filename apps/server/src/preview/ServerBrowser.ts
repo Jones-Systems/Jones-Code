@@ -4746,13 +4746,15 @@ const make = Effect.gen(function* () {
         catch: (cause) => new ServerBrowserLaunchError({ cause }),
       }),
       (session) =>
-        Effect.promise(() =>
-          session
-            .send("Page.stopScreencast")
-            .catch(Function.constVoid)
-            .then(() => session.detach())
-            .catch(Function.constVoid),
-        ),
+        Effect.promise(async () => {
+          // A disappearing guest can leave either cleanup command unanswered.
+          if (!tab.closing && !tab.page.isClosed()) {
+            await settleScreencasts([
+              session.send("Page.stopScreencast").catch(Function.constVoid),
+            ]);
+          }
+          await settleScreencasts([session.detach().catch(Function.constVoid)]);
+        }),
     );
     const quality = Math.min(100, Math.max(1, Math.round(input.quality)));
     // Chromium may drop the final frame during a burst; send a still when it settles.
