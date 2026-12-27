@@ -65,7 +65,7 @@ import {
   UnfinishedDownloads,
 } from "../jones/previewDownloads/saveDownload.ts";
 import { SubmissionSettle, ViewerInputSequence } from "../jones/previewHandoff/SubmissionSettle.ts";
-import { makeTabHandoff } from "../jones/previewHandoff/TabHandoff.ts";
+import * as TabHandoff from "../jones/previewHandoff/TabHandoff.ts";
 import { makeGoneTabs } from "../jones/previewHealth/tabHealth.ts";
 import { makePrivateSignIn } from "../jones/previewPrivacy/PrivateSignIn.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
@@ -2637,6 +2637,37 @@ it.effect("sends a resized page's size again to a browser that draws its window 
       );
     }),
   ).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["appearance", "zoom"] as const)(
+  "retries a rejected %s change when the same setting is requested again",
+  (setting) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { tabId } = yield* ready;
+        const manager = yield* Manager.PreviewManager;
+        const { page, sessions } = contexts[0]!;
+        const cdp = sessions[0]!;
+        const send = cdp.send.getMockImplementation()!;
+        const applied = Promise.withResolvers<void>();
+        let zoomAttempts = 0;
+        cdp.send.mockImplementation(async (method, input) => {
+          if (method === "Emulation.setDeviceMetricsOverride" && ++zoomAttempts === 1)
+            throw new Error("Zoom rejected");
+          if (method === "Network.clearBrowserCache") applied.resolve();
+          return send(method, input);
+        });
+        page.emulateMedia.mockRejectedValueOnce(new Error("Appearance rejected"));
+        const change =
+          setting === "appearance" ? { colorScheme: "dark" as const } : { zoomFactor: 2 as const };
+        yield* manager.adjust({ threadId, tabId, ...change });
+        // Clearing the cache runs after rendering in the same queued settings event.
+        yield* manager.adjust({ threadId, tabId, ...change, clear: "cache" });
+        yield* Effect.promise(() => applied.promise);
+        if (setting === "appearance") expect(page.emulateMedia).toHaveBeenCalledTimes(2);
+        else expect(zoomAttempts).toBe(2);
+      }),
+    ).pipe(Effect.provide(layer)),
 );
 
 it.effect("restores the layout and screen size when built-in browser zoom returns to 100%", () =>
@@ -6787,6 +6818,77 @@ it.effect("private sign-in a person starts outlasts their connection, but not th
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect.each(["active", "ended"] as const)(
+  "blocks a delayed agent dialog answer when private sign-in is %s after the claim",
+  (interval) => {
+    const handoff = TabHandoff.makeTabHandoff();
+    const factory = vi.spyOn(TabHandoff, "makeTabHandoff").mockReturnValueOnce(handoff);
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const { browser, tabId } = yield* ready;
+        const entered = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        using _claim = vi.spyOn(handoff, "claim").mockReturnValueOnce(
+          Effect.promise(() => {
+            entered.resolve();
+            return resume.promise;
+          }),
+        );
+        const answer = yield* invokeAs(scope, tabId)("dialog", { accept: true }).pipe(
+          Effect.flip,
+          Effect.forkScoped,
+        );
+        yield* Effect.promise(() => entered.promise);
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+        if (interval === "ended")
+          yield* browser.setPrivateSignIn({ threadId, tabId, private: false });
+        const accept = vi.fn(async () => {});
+        contexts[0]!.page.emit("dialog", {
+          type: () => "confirm",
+          message: () => "Confirm sign-in?",
+          defaultValue: () => "",
+          accept,
+          dismiss: async () => {},
+        });
+        resume.resolve();
+        const result = yield* Fiber.join(answer);
+        expect(accept).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ reason: "privateSignInInterrupted" });
+      }),
+    ).pipe(Effect.provide(layer), Effect.ensuring(Effect.sync(() => factory.mockRestore())));
+  },
+);
+
+it.effect("interrupts an agent dialog answer when private sign-in starts during acceptance", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId } = yield* ready;
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      contexts[0]!.page.emit("dialog", {
+        type: () => "confirm",
+        message: () => "Continue?",
+        defaultValue: () => "",
+        accept: () => {
+          entered.resolve();
+          return resume.promise;
+        },
+        dismiss: async () => {},
+      });
+      const answer = yield* invokeAs(scope, tabId)("dialog", { accept: true }).pipe(
+        Effect.flip,
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() => entered.promise);
+      yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+      resume.resolve();
+      expect(yield* Fiber.join(answer)).toMatchObject({
+        reason: "privateSignInInterrupted",
+      });
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("work an agent had running or queued gives nothing away once a tab is private", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -7012,7 +7114,7 @@ describe("SessionControl.inherit", () => {
 
 describe("assertSeen", () => {
   it("asks for a new snapshot after every change of hands, and only then", async () => {
-    const handoff = makeTabHandoff();
+    const handoff = TabHandoff.makeTabHandoff();
     const control = new SessionControl("agent");
     const refused = () => expect(() => handoff.assertSeen(control, "agent")).toThrow();
     handoff.assertSeen(control, "agent");
@@ -8087,7 +8189,7 @@ it("disconnect without input has no hold, expiry invalidates even observations t
   vi.useFakeTimers();
   try {
     const control = new SessionControl("agent");
-    const handoff = makeTabHandoff();
+    const handoff = TabHandoff.makeTabHandoff();
     const expired = vi.fn();
     await control.take("idle");
     await control.disconnect("idle");
