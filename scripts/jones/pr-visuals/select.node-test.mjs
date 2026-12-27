@@ -12,7 +12,7 @@ import {
 const registry = loadRegistry();
 const SCENE_DIRECTORY = "apps/web/src/jones/prVisuals/scenes";
 
-NodeTest.test("the committed registry declares nine scenes", () => {
+NodeTest.test("the committed registry declares the supported scenes and titles", () => {
   NodeAssert.deepEqual(
     registry.scenarios.map((scenario) => scenario.id),
     [
@@ -26,6 +26,7 @@ NodeTest.test("the committed registry declares nine scenes", () => {
       "workstreamCreate",
       "linkedRequests",
       "dispatcherMains",
+      "sidebarProfileIcons",
     ],
   );
   NodeAssert.deepEqual(
@@ -41,6 +42,7 @@ NodeTest.test("the committed registry declares nine scenes", () => {
       "New Workstream form",
       "Requests from linked computers",
       "Watched mains in the Dispatcher card",
+      "Sidebar profile icons",
     ],
   );
   for (const scenario of registry.scenarios) {

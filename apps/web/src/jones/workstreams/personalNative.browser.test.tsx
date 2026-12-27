@@ -816,6 +816,7 @@ describe("personal Workstreams native presentation", () => {
       {
         supported: true,
         canEdit: true,
+        canEditIcons: false,
         profiles: [fakeProfile("work", "Work", "a0"), fakeProfile("long", longName, "a1")],
         profileIdByWorkstreamId: new Map(),
         profileIdByThreadKey: new Map(),
@@ -901,6 +902,7 @@ describe("personal Workstreams native presentation", () => {
       {
         supported: true,
         canEdit: true,
+        canEditIcons: false,
         profiles: [fakeProfile("work", "Work", "a0"), fakeProfile("long", longProfile, "a1")],
         profileIdByWorkstreamId: new Map(),
         profileIdByThreadKey: new Map(),
@@ -979,6 +981,7 @@ describe("personal Workstreams native presentation", () => {
     const profiles: SidebarProfilesState = {
       supported: true,
       canEdit: true,
+      canEditIcons: false,
       profiles: [fakeProfile("work", "Work", "a0"), fakeProfile("home", "Home", "a1")],
       profileIdByWorkstreamId: new Map(),
       profileIdByThreadKey: new Map(),

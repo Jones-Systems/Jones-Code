@@ -2012,6 +2012,7 @@
     "apps/web/src/components/settings/EnvironmentRow.tsx": "accepted-shared",
     "apps/web/src/components/settings/IntegrationsSettings.browser.test.tsx": "accepted-shared",
     "apps/web/src/components/settings/LinkedEnvironmentsSettings.tsx": "accepted-shared",
+    "apps/web/src/components/settings/ProjectIconPickerDialog.tsx": "accepted-shared",
     "apps/web/src/components/settings/ProjectDefaultsSettings.tsx": "hook",
     "apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/settings/ProjectSettingsPanel.tsx": "accepted-shared",

@@ -6,13 +6,17 @@ above the environment pills switch between profiles. **All** shows everything.
 ## Create and edit a profile
 
 1. Select **+** beside the circles.
-2. Enter a name. Choose a color, or keep **Automatic**.
+2. Enter a name. Select the preview beside the name to choose a Lucide icon or emoji. You can also
+   choose a color or keep **Automatic**.
 3. Select **Create**. The sidebar switches to the new profile.
+
+Double-click a circle or right-click it and choose **Edit profile…**. Select **Use first letter** in
+the picker to remove an icon. Use **Save** to apply your edits together.
 
 Drag a circle left or right to reorder your profiles. **All** always stays first. To move a profile
 with the keyboard, focus its circle, press **Shift+F10**, then choose **Move left** or **Move right**.
 
-Double-click a circle to change its name or color. Right-click it to edit, move or delete the profile.
+Right-click a circle to delete the profile.
 Deleting a profile keeps its Workstreams and threads, which then appear only in **All**.
 
 ## Put work in a profile
@@ -44,7 +48,9 @@ counts. Search, the command palette, the Dispatcher and attention cards always c
 
 Profiles are saved on your environments, so your connected web and desktop clients share them. Each
 client remembers its own selected profile. If an environment does not support profiles yet, update it
-to use them there. The mobile app does not show profiles.
+to use them there. Saving an icon requires a connected, writable environment that supports icons.
+Renaming or recoloring a profile on an older environment keeps its saved icon. The mobile app does
+not show profiles.
 
 ## Manage profiles from the CLI or an agent
 
@@ -53,9 +59,11 @@ environment. Pass `--environment-id <id>` to use a linked environment.
 
 ```sh
 t3 profile list --json
-t3 profile create Work --id work
+t3 profile create Work --id work --icon bot
 t3 profile rename work Office
 t3 profile recolor work '#2266AA'
+t3 profile icon work 'emoji:🌳'
+t3 profile icon work none
 t3 profile reorder work 1
 t3 profile assign work --workstream billing --thread notes --thread followup
 t3 profile unassign --workstream billing --thread notes
@@ -70,6 +78,8 @@ move that Workstream instead. A missing or grouped thread rejects the whole batc
 Agents use `t3_profiles_list`, `t3_profile_create`, `t3_profile_update` and
 `t3_profile_members_set`. Pass `environmentId` to target a linked server. For updates and
 membership changes, pass the target's latest `sequence` from the list as `expectedSequence`.
+For an icon, pass `{"kind":"lucide","name":"bot"}` or `{"kind":"emoji","emoji":"🌳"}` as `icon`.
+Use `icon: null` to return to the first letter.
 Use `profileId: null` to unassign. The CLI reads the sequence for you unless you supply
 `--expected-sequence`. If the sequence changed, list again and review the new state before
 retrying.

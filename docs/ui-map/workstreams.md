@@ -33,6 +33,9 @@ badges** controls the icon, name, and fill for each environment.
 | Observe changes on another client                                      | Subscription to the thread’s environment                                   | Shared controller tests; isolated two-client verification             |
 | Synchronize definitions between environments                           | Writable client connected to both copies                                   | Shared controller convergence tests; isolated two-server verification |
 
+The circle preview beside the profile name opens the Lucide and emoji picker. The keyboard test
+covers applying a choice, returning focus, and clearing the icon. [Profile editor browser test](../../apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx)
+
 Focused source coverage lives in [personalNative.browser.test.tsx](../../apps/web/src/jones/workstreams/personalNative.browser.test.tsx), [personalBulkControls.browser.test.tsx](../../apps/web/src/jones/workstreams/personalBulkControls.browser.test.tsx), [personalSettings.browser.test.tsx](../../apps/web/src/jones/workstreams/personalSettings.browser.test.tsx), [personalNotifications.test.ts](../../apps/web/src/jones/workstreams/personalNotifications.test.ts), [mobile controls](../../apps/mobile/src/features/workstreams/Controls.operations.test.tsx), [mobile presentation](../../apps/mobile/src/features/workstreams/personalPresentation.test.ts) and the shared controller’s adjacent tests. Source tests do not attest an installed client or a live cross-environment result.
 
 Availability rows use the ordinary settings primitives and say Ready, Offline, Update required, Read only or Couldn’t sync. Failures use deduplicated native notifications with ordinary connection/update destinations. A cached snapshot is display-only; an environment without the personal capability shows no cached grouping and receives no writes.
