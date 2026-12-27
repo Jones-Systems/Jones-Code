@@ -734,7 +734,7 @@ export function leavesReadUnknown(
   );
 }
 
-export function provesRecoverableSteer(
+function provesRecoverableSteer(
   effect: SteeringEffect,
   receipt: CommandReceiptV2 | undefined,
   item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
@@ -784,7 +784,7 @@ export const steerFollowUpReceiptId = (effect: Pick<OrchestrationEffectV2, "id">
 export const unreadSteerReceiptId = (runId: OrchestrationV2Run["id"], messageId: MessageId) =>
   CommandId.make(`command:unread-steer:${runId}:${messageId}`);
 
-export function recordedSteerSource(
+function recordedSteerSource(
   effect: SteeringEffect,
   receipt: CommandReceiptV2 | undefined,
   events: ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -820,7 +820,7 @@ export function recordedSteerSource(
     : undefined;
 }
 
-export function provesPriorSteerRestoration(
+function provesPriorSteerRestoration(
   effect: SteeringEffect,
   promotionSequence: number,
   expectedReceipt: CommandId,
