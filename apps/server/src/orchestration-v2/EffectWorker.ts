@@ -70,7 +70,6 @@ import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
 import { isLaunchCompletion } from "./NotificationMailbox.ts";
-import { isActiveRun } from "./CommandPolicy.ts";
 import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
 import * as RuntimeRequestService from "./RuntimeRequestService.ts";
 import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
@@ -86,6 +85,7 @@ import {
 } from "../jones/orchestration/DelegatedWakeDelivery.ts";
 import {
   HoldRecoveredSteer,
+  decideSteerDelivery,
   SteerBatchFollowUps,
   SteerBatchQueuePredecessors,
   SteerFollowUpQueuePlacement,
@@ -744,7 +744,12 @@ export const layerExecutor: Layer.Layer<
                       ),
                       Effect.provideService(
                         HoldRecoveredSteer,
-                        effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true,
+                        decideSteerDelivery(
+                          "not-offered",
+                          effect.lastError?.startsWith(restoreSteerBatchAfterProcessLoss) === true
+                            ? "exited"
+                            : "completed",
+                        ) === "hold",
                       ),
                     );
                 }
@@ -847,25 +852,6 @@ export const layerExecutor: Layer.Layer<
               const refusalSaved = Effect.suspend(() =>
                 unsavedRefusal === undefined ? Effect.void : Fiber.join(unsavedRefusal),
               );
-              const settleRefusal = Effect.gen(function* () {
-                yield* refusalSaved;
-                if (request.type === "provider-turn.steer") return;
-                const { runs, turnItems } = yield* threads.getThreadRecords(
-                  effect.threadId,
-                  ["messages", "runs", "turnItems"],
-                  {
-                    messageIds: [request.messageId],
-                    turnItemTypes: ["user_message"],
-                    turnItemStatuses: ["pending"],
-                  },
-                );
-                const item = turnItems.find(
-                  (row) => row.type === "user_message" && row.messageId === request.messageId,
-                );
-                const run = runs.find((row) => row.id === item?.runId);
-                if (run === undefined || isActiveRun(run)) return;
-                yield* restoreBatch;
-              });
               const saveUnconfirmed = (offer = unconfirmedSteer) =>
                 discardedSteerBatches?.recordUncertainty(effect, offer) ?? Effect.succeed(false);
               // The terminal may have been processed while the adapter was sending. Recheck
@@ -873,6 +859,9 @@ export const layerExecutor: Layer.Layer<
               const reconcileUnconfirmed = Effect.suspend(() =>
                 threads.reconcileUnconfirmedSteer(effect.threadId, request.messageId),
               );
+              // A native refusal can race a read or a terminal. Use the same journal and
+              // outcome check as run settlement, including when retrying a saved refusal.
+              const settleRefusal = refusalSaved.pipe(Effect.andThen(reconcileUnconfirmed));
               const refusedOffer = yield* (
                 discardedSteerBatches?.refusedBefore(effect) ?? Effect.undefined
               );

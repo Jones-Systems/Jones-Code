@@ -278,9 +278,7 @@ import {
   hasSteerBatchRestoration,
   indexSteerEffects,
   originalSteerRequestTime,
-  provesPriorSteerRestoration,
-  recordedSteerSource,
-  provesRecoverableSteer,
+  makeSteerDeliveryReader,
   steerEvidence,
   decideSteerDelivery,
   findPromotedSteerRun,
@@ -299,8 +297,9 @@ import {
   type SteerRecoveryCandidate,
   steerBatchRestoreReceiptId,
   steerFollowUpPosition,
-  steerFollowUpReceiptId,
   unreadSteerReceiptId,
+  unreadSteerSignal,
+  unreportedSteer,
   unclaimedRetiredSteer,
 } from "../jones/orchestration/SteerRecovery.ts";
 import * as CoreFollowUpCommandOwner from "../jones/orchestration/FollowUpCommandOwner.ts";
@@ -5737,22 +5736,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       },
     );
-    const steerReceipts = new Map<
-      CommandId,
-      { receipt: CommandReceiptV2 | undefined; events: ReadonlyArray<OrchestrationV2StoredEvent> }
-    >();
-    const readSteerReceipt = Effect.fnUntraced(function* (commandId: CommandId) {
-      const cached = steerReceipts.get(commandId);
-      if (cached !== undefined) return cached;
-      const receipt = Option.getOrUndefined(yield* commandReceipts.getByCommandId(commandId));
-      const events =
-        receipt === undefined
-          ? []
-          : yield* eventSink.readByCommandId({ commandId }).pipe(Stream.runCollect);
-      const recorded = { receipt, events };
-      steerReceipts.set(commandId, recorded);
-      return recorded;
-    });
+    const { readSteerReceipt, resolveDelivery } = makeSteerDeliveryReader(
+      commandReceipts,
+      eventSink,
+    );
     const neverOffered = new Set<string>();
     const placed: SteerRecoveryCandidate[] = [];
     // Written together: a batch is known to be unread only while its first message is pending.
@@ -5810,102 +5797,57 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const providerTurn = projection.providerTurns.find(
         (candidate) => candidate.id === item.providerTurnId,
       );
+      const offerId =
+        latest && (discarded.get(latest.id) ?? effectOutbox.pendingSteerRefusals?.get(latest));
+      const explicitRead =
+        latest !== undefined &&
+        offerId === unreportedSteer &&
+        !pendingIds.has(latest.request.messageId) &&
+        item.status === "completed" &&
+        (yield* discardedSteerBatches.reportedRead(latest));
       const evidence =
         item.status === "cancelled" ||
         (latest !== undefined && cancelledIds.has(latest.request.messageId))
           ? "unknown"
           : systemDelivery || latest === undefined
             ? "unread"
-            : steerEvidence(
-                latest,
-                discarded.get(latest.id) ?? effectOutbox.pendingSteerRefusals?.get(latest),
-                pendingIds.has(latest.request.messageId),
-                providerTurn,
-                steerRecords.attempts.find((attempt) => attempt.id === providerTurn?.runAttemptId)
-                  ?.providerSettlement,
-                { run, records: steerRecords },
-              );
-      const refused = evidence === "declined" || evidence === "not-offered";
-      let proof: SteerRecoveryCandidate["proof"];
-      if (
-        !systemDelivery &&
-        item.type === "user_message" &&
-        latest !== undefined &&
-        (unclaimedRetiredSteer(latest, run) || refused)
-      ) {
-        const { receipt, events } = yield* readSteerReceipt(latest.commandId);
-        if (
-          receipt !== undefined &&
-          provesRecoverableSteer(latest, receipt, item, run, providerTurn, refused) &&
-          recordedSteerMembership(latest, receipt, run, events)
-        ) {
-          proof = { effect: latest, resultSequence: receipt.resultSequence };
-          for (const prior of attempts.slice(0, -1)) {
-            if (unclaimedRetiredSteer(prior)) continue;
-            const promotion = yield* readSteerReceipt(prior.commandId);
-            const source = recordedSteerSource(prior, promotion.receipt, promotion.events);
-            let restored = false;
-            if (source !== undefined && promotion.receipt !== undefined) {
-              const receipts =
-                prior.request.type === "provider-turn.steer-batch"
-                  ? [steerBatchRestoreReceiptId(prior)]
-                  : [
-                      steerFollowUpReceiptId(prior),
-                      unreadSteerReceiptId(source, prior.request.messageId),
-                    ];
-              for (const id of receipts) {
-                const record = yield* readSteerReceipt(id);
-                if (
-                  provesPriorSteerRestoration(
-                    prior,
-                    promotion.receipt.resultSequence,
-                    id,
-                    record.receipt,
-                    record.events,
-                    receipt.resultSequence,
-                  )
-                ) {
-                  restored = true;
-                  break;
-                }
-              }
-            }
-            if (!restored) {
-              proof = undefined;
-              break;
-            }
-          }
-        }
-      }
+            : steerEvidence(latest, {
+                nativeOfferId: offerId,
+                explicitRead,
+                pending: pendingIds.has(latest.request.messageId),
+                turn: providerTurn,
+                settlement: steerRecords.attempts.find(
+                  (attempt) => attempt.id === providerTurn?.runAttemptId,
+                )?.providerSettlement,
+                replacement: { run, records: steerRecords },
+              });
       const stopped = yield* hasRunStop(threadId, run.id);
-      // Only the original receipt authorizes replay after loss of the server or
-      // of the queue placement of a batch. The queue planner enforces live holds.
-      const lacksProof =
-        evidence !== "read" &&
-        !systemDelivery &&
-        proof === undefined &&
-        (lostProcess ||
-          latest?.request.type === "provider-turn.steer-batch" ||
-          evidence === "unclaimed");
-      const disposition = decideSteerDelivery(
-        lacksProof ? "unknown" : evidence,
-        stopped && !systemDelivery
-          ? "stopped"
-          : recovering
-            ? "restart"
-            : lostProcess
-              ? "exited"
-              : run.status === "failed"
-                ? "failed"
-                : "completed",
-      );
+      const { proof, disposition } = yield* resolveDelivery({
+        run,
+        item,
+        latest,
+        attempts,
+        providerTurn,
+        evidence,
+        systemDelivery,
+        lostProcess,
+        end:
+          stopped && !systemDelivery
+            ? "stopped"
+            : recovering
+              ? "restart"
+              : lostProcess
+                ? "exited"
+                : run.status === "failed"
+                  ? "failed"
+                  : "completed",
+      });
       if (disposition === "read") continue;
       if (disposition === "warn") {
         if (orderedOnly) continue;
-        const noticeId = idAllocator.derive.runSignalTurnItem({
-          runId: run.id,
-          signal: `unread-steer:${message.id}`,
-        });
+        const noticeId = idAllocator.derive.runSignalTurnItem(
+          unreadSteerSignal(run.id, message.id),
+        );
         if (
           item.status === "cancelled" &&
           (yield* projectionStore.getTurnItem({ threadId, itemId: noticeId })) !== null
@@ -11194,15 +11136,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const askingSession = askingScheduledSession(projection, askedOn);
     const askingProviderThreadId = askingSession?.id;
     const launchNotice = isLaunchCompletion(command);
-    let stoppedFollowUp = false;
+    let holdFollowUp = false;
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       // Jones: a workspace change ends the run but still owes it the delegated result.
-      stoppedFollowUp =
+      const stoppedFollowUp =
         source !== undefined &&
         (command.delegatedCompletion === undefined
           ? yield* stopReachedRun(command, command.threadId, source.id)
           : yield* hasStopRequest(command.threadId, source.id).pipe(mapDispatchError(command)));
+      // A follow-up has already proved non-delivery. Recheck Stop under the same
+      // lock that places worker restorations and late single declines on the queue.
+      const disposition = decideSteerDelivery(
+        "unread",
+        stoppedFollowUp ? "stopped" : (yield* HoldRecoveredSteer) ? "restart" : "completed",
+      );
+      holdFollowUp = disposition === "hold" || (launchNotice && stoppedFollowUp);
       if (
         source === undefined ||
         command.dispatchMode.type !== "queue_after_active" ||
@@ -11211,7 +11160,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        (stoppedFollowUp && !launchNotice)
+        (!launchNotice && disposition === "warn")
       ) {
         yield* emit(
           events,
@@ -12684,8 +12633,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         ...(worktreeMissingRun !== undefined ||
         stoppedNotificationSource !== undefined ||
-        stoppedFollowUp ||
-        (steerFollowUpSource !== undefined && (yield* HoldRecoveredSteer)) ||
+        holdFollowUp ||
         (queueIsHeld && !skipsInheritedHold && queuedRunStop?.skipsHeldQueue !== true)
           ? { queueHeld: true }
           : {}),

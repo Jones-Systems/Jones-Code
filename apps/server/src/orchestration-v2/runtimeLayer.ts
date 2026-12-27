@@ -345,6 +345,7 @@ export const layerCapturedProviderTurnStart = Layer.effect(
 
 const layerProviderTurnStartServiceProvided = layerCapturedProviderTurnStart.pipe(
   Layer.provide(ProviderTurnStartService.layer),
+  Layer.provide(layerCommandReceiptStoreProvided),
   // Fresh Auto replacement uses the same contextual checks as launch.
   Layer.provide(ManagedProjectFolders.layer),
   Layer.provide(Layer.merge(ProjectStore.layer, GitVcsDriver.layer)),

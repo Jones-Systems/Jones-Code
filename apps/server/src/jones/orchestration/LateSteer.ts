@@ -1,5 +1,12 @@
+import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
+import type { ProviderTurnId } from "@t3tools/contracts/baseSchemas";
+import type {
+  CodexSteerState,
+  CodexSteerUpdate,
+} from "../../orchestration-v2/Adapters/CodexSteerReceipts.ts";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -11,6 +18,78 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ControlAdmission from "./ControlAdmission.ts";
 
 export const CODEX_STEER_TIMEOUT_MS = 30_000;
+export const CodexSteerTimeout = Context.Reference<number>(
+  "t3/jones/orchestration/CodexSteerTimeout",
+  { defaultValue: () => CODEX_STEER_TIMEOUT_MS },
+);
+
+export type SteerOrigin = {
+  readonly providerThread: ProviderAdapterTurnInput["providerThread"];
+  readonly providerTurnId: ProviderTurnId;
+  readonly input: Pick<ProviderAdapterTurnInput, "runId" | "attemptId">;
+};
+
+/** A sparse interrupt can precede the original user item. Until the next terminal
+ * keep just receipt IDs and origin, never the previous prompt or active resources. */
+export function makeInterruptedSteerReads() {
+  const prior = new Map<
+    string,
+    {
+      generation: string;
+      turnId: string;
+      origin: SteerOrigin;
+      updates: Map<string, CodexSteerUpdate>;
+    }
+  >();
+  const close = (generation: string, threadId: string) => {
+    if (prior.get(threadId)?.generation === generation) prior.delete(threadId);
+  };
+  return {
+    close,
+    terminal(
+      generation: string,
+      threadId: string,
+      turnId: string,
+      interrupted?: SteerOrigin & CodexSteerState,
+    ) {
+      close(generation, threadId);
+      if (!interrupted?.pendingSteers?.size) return;
+      const {
+        providerThread,
+        providerTurnId,
+        input: { runId, attemptId },
+      } = interrupted;
+      prior.set(threadId, {
+        generation,
+        turnId,
+        origin: { providerThread, providerTurnId, input: { runId, attemptId } },
+        updates: new Map([...interrupted.pendingSteers].map(([id, steer]) => [id, steer.update])),
+      });
+    },
+    take(
+      generation: string,
+      threadId: string,
+      turnId: string,
+      clientId: string | null | undefined,
+      owns: (providerThreadId: string) => boolean,
+    ) {
+      if (clientId == null) return;
+      const offer = prior.get(threadId);
+      if (
+        !offer ||
+        offer.generation !== generation ||
+        offer.turnId !== turnId ||
+        !owns(offer.origin.providerThread.id)
+      )
+        return;
+      const update = offer.updates.get(clientId);
+      if (!update) return;
+      offer.updates.delete(clientId);
+      if (!offer.updates.size) prior.delete(threadId);
+      return { origin: offer.origin, update: { ...update, status: "completed" as const } };
+    },
+  };
+}
 
 export const verifyCodexProcessExit = Effect.fn("LateSteer.verifyCodexProcessExit")(
   function* (handle: Pick<ChildProcessSpawner.ChildProcessHandle, "exitCode" | "isRunning">) {
@@ -139,7 +218,7 @@ export const boundedSteer = Effect.fn("LateSteer.boundedSteer")(function* <E, R>
     yield* Fiber.join(pending);
   }).pipe(
     Effect.timeoutOrElse({
-      duration: CODEX_STEER_TIMEOUT_MS,
+      duration: yield* CodexSteerTimeout,
       orElse: () =>
         Effect.fail(
           dispatch === undefined

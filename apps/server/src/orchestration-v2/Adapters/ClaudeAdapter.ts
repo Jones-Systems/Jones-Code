@@ -1,4 +1,5 @@
 import { withLostConnection } from "../../jones/provider/silenceContinuation/policy.ts";
+import { decideSteerDelivery, unreadSteerSignal } from "../../jones/orchestration/SteerRecovery.ts";
 import * as QueryExitObserver from "../../jones/provider/claudeQueryExitObserver.ts";
 import { STOP_CHILD_BUDGET_MS } from "../../jones/provider/stopBudgets.ts";
 import {
@@ -12938,8 +12939,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             });
           }
 
-          if (stoppedSteers || input.status !== "completed") {
-            for (const [uuid, { text, requeuedIfUnread, liveQuery }] of unsavedSteers) {
+          if (
+            unsavedSteers.length > 0 &&
+            decideSteerDelivery("unknown", stoppedSteers ? "stopped" : "failed") === "warn"
+          ) {
+            for (const [uuid, { text, messageId, requeuedIfUnread, liveQuery }] of unsavedSteers) {
               // Only a CLI proven to echo prompt uuids can leave a steer unconfirmed.
               if (
                 requeuedIfUnread ||
@@ -12955,10 +12959,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 type: "turn_item.updated",
                 driver: CLAUDE_PROVIDER,
                 turnItem: {
-                  id: idAllocator.derive.turnItemFromProviderItem({
-                    driver: CLAUDE_PROVIDER,
-                    nativeItemId,
-                  }),
+                  id: idAllocator.derive.runSignalTurnItem(
+                    unreadSteerSignal(input.context.input.runId, messageId),
+                  ),
                   threadId: input.context.input.threadId,
                   runId: input.context.input.runId,
                   nodeId: input.context.input.rootNodeId,

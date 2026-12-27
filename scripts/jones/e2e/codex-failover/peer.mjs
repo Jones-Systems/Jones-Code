@@ -47,8 +47,9 @@ for (let i = 0; i < args.length; i++) {
     options[arg] = args[++i];
   else throw new Error("Unsupported synthetic CLI argument");
 }
+const version = options["--steer"]?.startsWith("timeout-") ? "0.166.0" : "0.162.0";
 if (options["--version"]) {
-  process.stdout.write("codex-cli 0.162.0\n");
+  process.stdout.write(`codex-cli ${version}\n`);
   process.exit(0);
 }
 const instance = options["--account"];
@@ -100,6 +101,11 @@ const model = "synthetic-codex-model";
 const safeToken = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,96}$/.test(value);
 const currentInputMarker = (text) => {
   if (typeof text !== "string" || Buffer.byteLength(text) > 65536) return null;
+  // Distinguish a combined offer and an accidental replay without logging prompt text.
+  if (text.includes("SYNTHETIC_ONE") && text.includes("SYNTHETIC_TWO"))
+    return text.includes("SYNTHETIC_RESTART") ? "SYNTHETIC_DUPLICATE_BOTH" : "SYNTHETIC_BOTH";
+  if (text.includes("SYNTHETIC_ONE") && text.includes("SYNTHETIC_RESTART"))
+    return "SYNTHETIC_DUPLICATE_ONE";
   const directMarker = (value) =>
     /^SYNTHETIC_[A-Z0-9_]{1,80}$/.test(value)
       ? value
@@ -153,6 +159,7 @@ let sequence = 0;
 let thread;
 let active;
 let delayedSteer;
+let delayedRead;
 let timer;
 let closing;
 let closeTimer;
@@ -424,6 +431,10 @@ const markerTimer = setInterval(() => {
         if (read("release-steer") === "SYNTHETIC_RELEASE\n") {
           write(delayedSteer);
           delayedSteer = undefined;
+          if (options["--steer"] === "timeout-before") {
+            delayedRead();
+            delayedRead = undefined;
+          }
         }
       } catch (error) {
         if (error.code !== "ENOENT") throw error;
@@ -447,7 +458,7 @@ const handle = ({ id, method, params = {} }) => {
   if (id === undefined || typeof method !== "string") throw new Error("Invalid request");
   if (method === "initialize")
     return respond({
-      userAgent: "synthetic-codex/0.162.0",
+      userAgent: `synthetic-codex/${version}`,
       codexHome: root,
       platformFamily: "unix",
       platformOs: "linux",
@@ -584,7 +595,7 @@ const handle = ({ id, method, params = {} }) => {
       createdAt: 1,
       updatedAt: 1,
       cwd: typeof params.cwd === "string" && NodePath.isAbsolute(params.cwd) ? params.cwd : root,
-      cliVersion: "0.162.0",
+      cliVersion: version,
       source: "cli",
       modelProvider: "openai",
       preview: "",
@@ -699,11 +710,16 @@ const handle = ({ id, method, params = {} }) => {
     }
     respond({ turn: active });
     notify("turn/started", { threadId: thread.id, turn: active });
+    if (delayedRead) {
+      trace("synthetic/late-read");
+      delayedRead();
+      delayedRead = undefined;
+    }
     // Like a real model request, a goal thread's turn outlasts the recording of its start.
     const turnMs = thread.syntheticGoal ? 500 : 0;
     if (options["--hold"] || currentInputMarker(input[0].text) === options["--hold-marker"]) {
       trace("synthetic/held");
-      timer = setTimeout(fail, 30000);
+      timer = setTimeout(fail, options["--steer"]?.startsWith("timeout-") ? 60000 : 30000);
       release();
     } else
       timer = setTimeout(() => {
@@ -778,6 +794,18 @@ const handle = ({ id, method, params = {} }) => {
       };
     };
     const read = () => record()();
+    if (options["--steer"]?.startsWith("timeout-")) {
+      delayedSteer = { id, result: { turnId: active.id } };
+      if (options["--steer"] === "timeout-unreported") return;
+      const report = record();
+      if (options["--steer"] === "timeout-before") delayedRead = report;
+      if (options["--steer"] === "timeout-late" || options["--steer"] === "timeout-after") {
+        // The interrupted terminal is sparse. Send the original item once the replacement starts.
+        active.items.pop();
+        delayedRead = report;
+      }
+      return;
+    }
     // The turn's closing items are the first report of the read; its own item follows the end.
     if (options["--steer"] === "record-refuse-end" || options["--steer"] === "record-end-refuse") {
       const reportLate = record();
@@ -832,6 +860,11 @@ const handle = ({ id, method, params = {} }) => {
     trace(method);
     respond({});
     finish("interrupted");
+    if (options["--steer"] === "timeout-after" && delayedSteer) {
+      trace("synthetic/late-ack");
+      write(delayedSteer);
+      delayedSteer = undefined;
+    }
     return;
   }
   write({ id, error: { code: -32601, message: "Unsupported synthetic method" } });

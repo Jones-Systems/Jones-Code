@@ -38,6 +38,8 @@ import {
 } from "../../jones/accountRouting/routingPolicyStore.ts";
 import {
   boundedSteer,
+  makeInterruptedSteerReads,
+  type SteerOrigin,
   isNonApplyingRejection,
   verifyCodexProcessExit,
 } from "../../jones/orchestration/LateSteer.ts";
@@ -5322,7 +5324,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           );
         });
         const emitProviderEvent = Effect.fn("CodexAdapter.emitProviderEvent")(
-          (event: ProviderAdapterEvent, capturedTurn?: ActiveCodexTurnContext) =>
+          (event: ProviderAdapterEvent, capturedTurn?: SteerOrigin) =>
             Effect.gen(function* () {
               yield* Effect.annotateCurrentSpan(routineSpan);
               const producer = (yield* CodexProducerContext) ?? currentProducer;
@@ -7607,6 +7609,27 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }),
         });
 
+        const interruptedSteers = makeInterruptedSteerReads();
+        const recordInterruptedSteer = Effect.fnUntraced(function* (
+          producer: CodexRuntimeProducer,
+          {
+            threadId,
+            turnId,
+            item,
+          }: Pick<CodexSchema.V2ItemCompletedNotification, "threadId" | "turnId" | "item">,
+        ) {
+          if (item.type !== "userMessage") return false;
+          const receipt = interruptedSteers.take(
+            producer.generation,
+            threadId,
+            turnId,
+            item.clientId,
+            (id) => ownsNativeBinding(producer, threadId, id),
+          );
+          if (!receipt) return false;
+          yield* emitProviderEvent(receipt.update, receipt.origin);
+          return true;
+        });
         const markSteerRecorded = Effect.fn("CodexAdapter.markSteerRecorded")(function* (
           context: ActiveCodexTurnContext,
           clientId: string | null | undefined,
@@ -9473,6 +9496,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           Effect.gen(function* () {
             const producer = (yield* CodexProducerContext) ?? currentProducer;
             pinnedMcpServers.get(producer)?.delete(payload.threadId);
+            interruptedSteers.close(producer.generation, payload.threadId);
             const closedThread = rootProviderThreads.get(payload.threadId);
             if (closedThread !== undefined) threadCwds.delete(closedThread.id);
             yield* endOrphanTurn(payload.threadId);
@@ -9534,6 +9558,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         yield* client.handleServerNotification("item/started", (payload) =>
           Effect.gen(function* () {
             const producer = (yield* CodexProducerContext) ?? currentProducer;
+            if (yield* recordInterruptedSteer(producer, payload)) return;
             if (payload.item.type === "contextCompaction")
               yield* continuityTransition(
                 producer,
@@ -9719,6 +9744,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const handleCompletedItem = Effect.fn("CodexAdapter.handleCompletedItem")(
           function* (payload: CodexSchema.V2ItemCompletedNotification) {
             const producer = (yield* CodexProducerContext) ?? currentProducer;
+            if (yield* recordInterruptedSteer(producer, payload)) return;
             const binding = {
               runtimeGeneration: producer.generation,
               nativeThreadId: payload.threadId,
@@ -12194,6 +12220,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }
           const producer = (yield* CodexProducerContext) ?? currentProducer;
           const nativeStatus = mapCodexTurnStatus(payload.turn.status);
+          interruptedSteers.terminal(
+            producer.generation,
+            payload.threadId,
+            payload.turn.id,
+            nativeStatus === "interrupted" ? context : undefined,
+          );
           if (nativeStatus === "interrupted" && silenceStops.has(context)) {
             const captured = yield* turnTerminalizationPermit.withPermits(1)(
               Effect.gen(function* () {

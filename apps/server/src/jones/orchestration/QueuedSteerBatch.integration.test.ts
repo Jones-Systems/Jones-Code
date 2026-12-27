@@ -81,7 +81,9 @@ const failedOffers = [
   "validation before offer",
   "lost response without offer callback",
   "single lost response without offer callback",
+  "single explicit read after uncertain submission",
   "restart after refusal",
+  "restart after refusal with a missing receipt",
   "ordinary Stop",
   "scoped Stop",
   "process loss during single write",
@@ -129,10 +131,13 @@ const makeQueuedProviderFixture = ({
       failSteer !== undefined &&
       failSteer !== "never reports" &&
       failSteer !== "single" &&
+      failSteer !== "single explicit read after uncertain submission" &&
       driver !== "pi" &&
       !lost;
     const refused =
-      failSteer === "refused" || failSteer === "oom" || failSteer === "restart after refusal";
+      failSteer === "refused" ||
+      failSteer === "oom" ||
+      failSteer?.startsWith("restart after refusal") === true;
     const capabilities = CodexProviderCapabilities;
     const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
       instanceId,
@@ -231,10 +236,20 @@ const makeQueuedProviderFixture = ({
                 });
               }),
             reportsSteerAcceptance: reportsReads,
-            supportsRestartSteerReceipts: () => failSteer === "restart after refusal",
+            supportsRestartSteerReceipts: () =>
+              failSteer?.startsWith("restart after refusal") === true,
             steerTurn: (turn) =>
               Effect.gen(function* () {
                 steered.push(turn.message);
+                if (failSteer === "single explicit read after uncertain submission")
+                  yield* Queue.offer(events, {
+                    type: "steer.updated",
+                    driver,
+                    threadId: turn.threadId,
+                    runId: turn.runId,
+                    messageId: turn.message.messageId,
+                    status: "pending",
+                  });
                 if (
                   failSteer === "turn ends before offer" ||
                   failSteer === "accepted after the turn ended"
@@ -299,7 +314,7 @@ const makeQueuedProviderFixture = ({
                 if (
                   failSteer !== "ordinary Stop" &&
                   failSteer !== "scoped Stop" &&
-                  failSteer !== "restart after refusal"
+                  !failSteer?.startsWith("restart after refusal")
                 )
                   return;
                 assert.equal(turn.providerTurnId, activeTurn.id);
@@ -2482,11 +2497,14 @@ it.effect.each(failedOffers)(
     Effect.scoped(
       Effect.gen(function* () {
         const restartSingle = failSteer === "restart after failure cancels a Pi steer";
-        const driverName = restartSingle
-          ? "pi"
-          : failSteer === "single lost response without offer callback"
-            ? "copilot"
-            : "codex";
+        const lateRead = failSteer === "single explicit read after uncertain submission";
+        const driverName = lateRead
+          ? "opencode"
+          : restartSingle
+            ? "pi"
+            : failSteer === "single lost response without offer callback"
+              ? "copilot"
+              : "codex";
         const driver = ProviderDriverKind.make(driverName);
         const modelSelection = {
           instanceId: ProviderInstanceId.make(driverName),
@@ -2531,8 +2549,9 @@ it.effect.each(failedOffers)(
           );
           const lost = failSteer.startsWith("process loss");
           const stopping = failSteer === "ordinary Stop" || failSteer === "scoped Stop";
-          const restart = failSteer === "restart after refusal";
+          const restart = failSteer?.startsWith("restart after refusal") === true;
           const single =
+            lateRead ||
             restartSingle ||
             failSteer === "single" ||
             failSteer === "single not offered" ||
@@ -2609,6 +2628,9 @@ it.effect.each(failedOffers)(
           if (restart) {
             yield* worker.drain();
             assert.lengthOf(steered, 1);
+            const missingReceipt = failSteer.endsWith("missing receipt");
+            if (missingReceipt)
+              yield* sql`DELETE FROM orchestration_command_receipts WHERE command_id = 'batch'`;
             yield* orchestrator
               .dispatch({
                 type: "message.dispatch",
@@ -2626,6 +2648,13 @@ it.effect.each(failedOffers)(
             yield* worker.drain();
             assert.lengthOf(started, 2);
             const replacement = started[1]!.message;
+            if (missingReceipt) {
+              assert.isUndefined(replacement.carriedSteerMessageIds);
+              assert.equal(replacement.text, "Restart now");
+              assert.isEmpty(replacement.attachments);
+              assert.lengthOf(steered, 1);
+              return;
+            }
             assert.deepEqual(replacement.carriedSteerMessageIds, members);
             assert.include(replacement.text, "Do one\n\nDo two\n\nRestart now");
             assert.deepEqual(
@@ -2723,6 +2752,28 @@ it.effect.each(failedOffers)(
             : undefined;
           if (inPreparation) yield* Deferred.await(preparing);
           if (!endsFirst) yield* settleSteers;
+          if (lateRead) {
+            assert.lengthOf(
+              yield* sql`SELECT 1 FROM jones_discarded_steer_batches WHERE native_offer_id = 'unreported'`,
+              1,
+            );
+            const confirmation = yield* until(
+              (event) =>
+                event.type === "turn-item.updated" &&
+                event.payload.type === "user_message" &&
+                event.payload.messageId === members[0] &&
+                event.payload.status === "completed",
+            );
+            yield* emitForThread(threadId, {
+              type: "steer.updated",
+              driver,
+              threadId,
+              runId: started[0]!.runId,
+              messageId: members[0]!,
+              status: "completed",
+            });
+            yield* Fiber.join(confirmation);
+          }
           if (failSteer !== "not offered") assert.lengthOf(steered, unclaimed ? 0 : 1);
           if (
             failSteer === "refused" ||
@@ -2849,7 +2900,7 @@ it.effect.each(failedOffers)(
               failSteer === "turn ends before offer" ||
               failSteer === "validation before offer"
               ? { queued: members, warned: [] }
-              : { queued: [], warned: members },
+              : { queued: [], warned: lateRead ? [] : members },
             JSON.stringify(after.runs, null, 2),
           );
           assert.lengthOf(started, 1);

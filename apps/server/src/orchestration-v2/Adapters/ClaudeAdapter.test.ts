@@ -4846,8 +4846,12 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       yield* h.claude.emitAndWait(
         F.assistantText("Working.", { userMessageUuids: [h.claude.promptUuid(0)] }),
       );
-      for (const text of ["Codeword: PELICAN.", "Codeword: HERON."])
-        yield* h.steerTurn(turn, text, { onUnconfirmed: Effect.never });
+      const allocator = yield* IdAllocator.IdAllocatorV2;
+      for (const word of ["PELICAN", "HERON"])
+        yield* h.steerTurn(turn, `Codeword: ${word}.`, {
+          messageId: MessageId.make(word),
+          onUnconfirmed: Effect.never,
+        });
       const stopping = yield* h.runtime
         .interruptTurn({
           providerThread: h.providerThread,
@@ -4861,13 +4865,18 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
         .events()
         .flatMap((event) =>
           event.type === "turn_item.updated" && event.turnItem.type === "system_notice"
-            ? [event.turnItem.message ?? ""]
+            ? [event.turnItem]
             : [],
         );
       for (const word of ["PELICAN", "HERON"])
-        assert.lengthOf(
-          notices.filter((notice) => notice.includes(word)),
-          1,
+        assert.deepEqual(
+          notices.filter((notice) => notice.message?.includes(word)).map((notice) => notice.id),
+          [
+            allocator.derive.runSignalTurnItem({
+              runId: turn.runId,
+              signal: `unread-steer:${word}`,
+            }),
+          ],
         );
     }).pipe(Effect.provide(layerAdapterTest)),
   );

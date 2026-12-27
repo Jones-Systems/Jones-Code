@@ -170,7 +170,7 @@ export const send = Effect.fn("CodexFailoverTestkit.send")(function* (
     readonly dispatchMode?:
       | { readonly type: "queue_after_active" }
       | {
-          readonly type: "steer_active";
+          readonly type: "steer_active" | "restart_active";
           readonly targetRunId: OrchestrationV2ThreadProjection["runs"][number]["id"];
         };
   },

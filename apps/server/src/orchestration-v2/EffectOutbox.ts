@@ -236,6 +236,7 @@ export interface EffectOutboxV2Shape {
   readonly listByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
+  readonly listSteerDiscards: ReturnType<typeof makeDiscardedSteerBatchStore>["list"];
   /** Retained ordered delivery attempts, including every member of a batch. */
   readonly listSteersByMessageIds: (
     threadId: ThreadId,
@@ -832,6 +833,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               : new EffectOutboxError({ operation: "list", cause }),
           ),
         ),
+      listSteerDiscards: discardedSteerBatches.list,
       listSteersByMessageIds: (threadId, messageIds, restorationEvidence) =>
         sql<EffectRow>`
           WITH messages AS MATERIALIZED (SELECT value AS id FROM json_each(${JSON.stringify(messageIds)}))

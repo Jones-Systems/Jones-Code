@@ -93,6 +93,7 @@ import {
 } from "./CodexFailover.testkit.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
+import { CodexSteerTimeout } from "../orchestration/LateSteer.ts";
 import * as ProcessAttribution from "../resourceTelemetry/ProcessAttribution.ts";
 
 const accounts = ["A", "B", "C", "D", "E"] as const;
@@ -1251,6 +1252,124 @@ const countOf = (
   method: string,
 ) => rows.filter((row) => row.method === method && row.inputMarker === "SYNTHETIC_STEER").length;
 
+describe("Restart after a Codex steer times out", () => {
+  it.live.each([
+    ["direct", "late"],
+    ["single", "before"],
+    ["single", "late"],
+    ["single", "after"],
+    ["batch", "terminal"],
+    ["batch", "before"],
+    ["batch", "late"],
+    ["batch", "after"],
+    ["batch", "unreported"],
+  ] as const)("never repeats a %s offer (read: %s)", ([size, read]) =>
+    Effect.gen(function* () {
+      const members = size === "batch" ? ["SYNTHETIC_ONE", "SYNTHETIC_TWO"] : ["SYNTHETIC_ONE"];
+      const admission = yield* ControlAdmission.ControlAdmission;
+      const acknowledged = yield* Deferred.make<void>();
+      const server = yield* makeServer(
+        `restart-${size}-${read}`,
+        {
+          A: `--hold-marker SYNTHETIC_ORIGINAL --outcome success --steer timeout-${read}`,
+        },
+        ["A"],
+      ).pipe(
+        Effect.provideService(ControlAdmission.ControlAdmission, {
+          ...admission,
+          acknowledge: (dispatch, binding) =>
+            admission
+              .acknowledge(dispatch, binding)
+              .pipe(
+                Effect.tap((matched) =>
+                  matched ? Deferred.succeed(acknowledged, undefined) : Effect.void,
+                ),
+              ),
+        }),
+      );
+      const after = yield* server.run(
+        Effect.gen(function* () {
+          yield* send("SYNTHETIC_ORIGINAL");
+          const { run, projection, nativeTurnId } = yield* awaitHeldOn("A");
+          if (size === "direct") {
+            yield* send(members[0]!, {
+              dispatchMode: { type: "steer_active", targetRunId: run.id },
+            });
+            const turn = projection.providerTurns.find(
+              (row) => row.nativeTurnRef?.nativeId === nativeTurnId,
+            )!;
+            const outbox = yield* EffectOutbox.EffectOutboxV2;
+            yield* outbox.awaitSettled(`effect:send:${members[0]}:provider-turn.steer:${turn.id}`);
+          } else {
+            for (const marker of members) yield* send(marker, { dispatchMode: queued });
+            yield* sendNow(...members);
+          }
+          const sql = yield* SqlClient.SqlClient;
+          assert.deepEqual(
+            (yield* sql`SELECT native_offer_id FROM jones_discarded_steer_batches`).map(
+              (row) => row.native_offer_id,
+            ),
+            ["unconfirmed"],
+          );
+          const dispatches = admission.snapshot(instanceId("A"));
+          assert.deepEqual(
+            (yield* dispatches).map((row) => row.unknown),
+            [true],
+          );
+          if (read !== "after") {
+            yield* server.release("steer");
+            // A matching RPC acknowledgement unblocks Restart. It is not a read receipt.
+            yield* Deferred.await(acknowledged).pipe(Effect.timeout("10 seconds"));
+            assert.isEmpty(yield* dispatches);
+          }
+          if (read === "before")
+            yield* awaitThread((p) =>
+              p.turnItems.some(
+                (item) =>
+                  item.type === "user_message" &&
+                  item.messageId === members[0] &&
+                  item.status === "completed",
+              ),
+            );
+          yield* send("SYNTHETIC_RESTART", {
+            dispatchMode: { type: "restart_active", targetRunId: run.id },
+          });
+          return yield* awaitThread(
+            (p) =>
+              isIdle(p) &&
+              (read !== "unreported" ||
+                p.turnItems.some(
+                  (item) =>
+                    item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+                )),
+          );
+        }),
+      );
+      assert.isTrue(yield* Deferred.isDone(acknowledged));
+      const traces = yield* server.traces;
+      const inputs = (method: string) =>
+        traces.filter((row) => row.method === method).map((row) => row.inputMarker);
+      const offered = size === "batch" ? "SYNTHETIC_BOTH" : "SYNTHETIC_ONE";
+      assert.deepEqual(inputs("turn/steer"), [offered]);
+      assert.deepEqual(inputs("synthetic/steer-read"), read === "unreported" ? [] : [offered]);
+      assert.lengthOf(inputs("turn/interrupt"), 1);
+      assert.deepEqual(inputs("turn/start"), ["SYNTHETIC_ORIGINAL", "SYNTHETIC_RESTART"]);
+      assert.lengthOf(inputs("synthetic/late-ack"), read === "after" ? 1 : 0);
+      assert.lengthOf(inputs("synthetic/late-read"), read === "late" || read === "after" ? 1 : 0);
+      const notices = after.turnItems.filter(
+        (item) => item.type === "system_notice" && item.title === "Steer delivery not confirmed",
+      );
+      assert.lengthOf(notices, read === "unreported" ? members.length : 0);
+      assert.deepEqual(
+        after.turnItems.flatMap((item) =>
+          item.type === "user_message" && members.includes(item.messageId) ? [item.status] : [],
+        ),
+        members.map(() => (read === "unreported" ? "cancelled" : "completed")),
+      );
+    }).pipe(Effect.provideService(CodexSteerTimeout, 1000), provideFailoverTest),
+  );
+});
+
 describe("a steer Codex reads but also refuses", () => {
   it.live.each([
     ["read-then-refuse", "fails"],
@@ -1443,7 +1562,7 @@ describe("a steer Codex never confirms", () => {
     const item = projection.turnItems.find(
       (row) => row.type === "user_message" && row.messageId === marker,
     );
-    const warned = projection.turnItems.some(
+    const warnings = projection.turnItems.filter(
       (row) =>
         row.type === "system_notice" &&
         row.title === "Steer delivery not confirmed" &&
@@ -1451,15 +1570,15 @@ describe("a steer Codex never confirms", () => {
     );
     return {
       status: item?.status,
-      warned,
+      warnings: warnings.length,
       requeued: runOf(projection, marker)?.status === "queued",
     };
   };
-  const unclear = { status: "cancelled", warned: true, requeued: false } as const;
+  const unclear = { status: "cancelled", warnings: 1, requeued: false } as const;
   const moved = (projection: OrchestrationV2ThreadProjection) =>
     isIdle(projection) && projection.runs.at(-1)?.status === "completed";
 
-  it.live.each(["late", "blocked"] as const)(
+  it.live.each(["late", "blocked", "promoted"] as const)(
     "does not replay a steer when a usage limit cancels the claim before its %s answer",
     (answer) =>
       Effect.gen(function* () {
@@ -1468,7 +1587,7 @@ describe("a steer Codex never confirms", () => {
           {
             A:
               "--hold-marker SYNTHETIC_ORIGINAL --steer " +
-              (answer === "late" ? "end-then-error" : "error"),
+              (answer === "blocked" ? "error" : "end-then-error"),
           },
           ["A", "C"],
         );
@@ -1498,15 +1617,19 @@ describe("a steer Codex never confirms", () => {
                 Stream.runDrain,
                 Effect.forkScoped,
               );
-              yield* send("SYNTHETIC_STEER", {
-                dispatchMode: { type: "steer_active", targetRunId: run.id },
-              });
+              if (answer === "promoted") {
+                yield* send("SYNTHETIC_STEER", { dispatchMode: queued });
+                yield* sendNow("SYNTHETIC_STEER");
+              } else
+                yield* send("SYNTHETIC_STEER", {
+                  dispatchMode: { type: "steer_active", targetRunId: run.id },
+                });
               if (answer === "blocked") {
                 yield* Deferred.await(writeBlocked).pipe(Effect.timeout("10 seconds"));
                 yield* server.release(nativeTurnId);
               }
               yield* Fiber.join(ended).pipe(Effect.timeout("10 seconds"));
-              if (answer === "late") yield* server.release("steer");
+              if (answer !== "blocked") yield* server.release("steer");
               const after = yield* awaitThread(
                 (p) =>
                   moved(p) &&
@@ -1554,7 +1677,7 @@ describe("a steer Codex never confirms", () => {
           yield* server.release(nativeTurnId);
           assert.deepEqual(fate(yield* awaitThread(moved), "SYNTHETIC_STEER"), {
             status: "completed",
-            warned: false,
+            warnings: 0,
             requeued: false,
           });
         }),
@@ -1600,7 +1723,7 @@ describe("a steer Codex never confirms", () => {
           members.map((marker) => fate(projection, marker));
         const after = yield* server.run(
           awaitThread(
-            (current) => isIdle(current) && everyFate(current).every((row) => row.warned),
+            (current) => isIdle(current) && everyFate(current).every((row) => row.warnings > 0),
           ),
         );
         assert.deepEqual(

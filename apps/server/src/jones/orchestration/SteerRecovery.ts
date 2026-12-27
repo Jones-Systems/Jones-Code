@@ -4,15 +4,22 @@ import type {
   OrchestrationV2ProviderTurn,
   OrchestrationV2ProviderSettlement,
   OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
   OrchestrationV2ServerCommand,
   OrchestrationV2StoredEvent,
   OrchestrationV2TurnItem,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
-import type { CommandReceiptV2 } from "../../orchestration-v2/CommandReceiptStore.ts";
+import type { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
+import type {
+  CommandReceiptV2,
+  CommandReceiptStoreV2,
+} from "../../orchestration-v2/CommandReceiptStore.ts";
 import type { OrchestrationEffectV2 } from "../../orchestration-v2/EffectOutbox.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as Schedule from "effect/Schedule";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -51,6 +58,11 @@ export function decideSteerDelivery(evidence: SteerEvidence, end: SteerEnd) {
   if (evidence === "unknown" || end === "stopped") return "warn";
   return end === "completed" || end === "continued" ? "queue" : "hold";
 }
+
+export const unreadSteerSignal = (runId: OrchestrationV2Run["id"], messageId: MessageId) => ({
+  runId,
+  signal: `unread-steer:${messageId}`,
+});
 
 export const restoreSteerBatchRetry = "Restore accepted steer batch: ";
 export const restoreSteerBatchAfterProcessLoss =
@@ -263,7 +275,23 @@ export function makeDiscardedSteerBatchStore(
       )`;
   });
 
-  return { record, recordUncertainty, refusedBefore, list, recoveryUnion, prune };
+  // A no-receipt provider starts optimistically completed. Only a later pending →
+  // completed transition for this exact promotion proves it subsequently reported a read.
+  const reportedRead = Effect.fnUntraced(function* (effect: SteeringEffect) {
+    const { threadId, request } = effect;
+    const rows = yield* sql<{ status: string }>`
+      SELECT json_extract(payload_json, '$.status') AS status
+      FROM orchestration_events
+      WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+        AND application_event_version = 2 AND event_type = 'turn-item.updated'
+        AND sequence > (SELECT MAX(sequence) FROM orchestration_events WHERE command_id = ${effect.commandId})
+        AND json_extract(payload_json, '$.type') = 'user_message'
+        AND json_extract(payload_json, '$.providerTurnId') = ${request.providerTurnId}
+        AND json_extract(payload_json, '$.messageId') = ${request.messageId}
+      ORDER BY sequence DESC LIMIT 2`.pipe(NodeSqliteClient.readOnly);
+    return rows[0]?.status === "completed" && rows[1]?.status === "pending";
+  });
+  return { record, recordUncertainty, refusedBefore, list, recoveryUnion, prune, reportedRead };
 }
 
 export const HoldRecoveredSteer = Context.Reference<boolean>(
@@ -399,44 +427,189 @@ export function indexSteerEffects(effects: ReadonlyArray<OrchestrationEffectV2>)
   return byMessageId;
 }
 
-/** A replacement prompt can acknowledge a batch head only if it carries the whole offer. */
-export function restartSteerMembers(
-  items: ReadonlyArray<Extract<OrchestrationV2TurnItem, { type: "user_message" }>>,
-  effects: ReadonlyArray<OrchestrationEffectV2>,
+/** Read each command receipt once per sweep. A later promotion cannot erase a prior unresolved offer. */
+export function makeSteerDeliveryReader(
+  commandReceipts: Pick<CommandReceiptStoreV2["Service"], "getByCommandId">,
+  eventSink: Pick<EventSinkV2["Service"], "readByCommandId">,
 ) {
-  const byMessage = new Map(items.map((item) => [item.messageId, item]));
-  const attempts = indexSteerEffects(effects);
-  return items.flatMap((item) => {
-    if (item.status !== "pending") return [];
-    if (item.inputIntent !== "promoted_queued_to_steer") return [item];
-    const request = attempts.get(item.messageId)?.at(-1)?.request;
-    // Missing or stale membership cannot authorize a partial carry.
-    if (
-      request === undefined ||
-      request.providerTurnId !== item.providerTurnId ||
-      request.providerThreadId !== item.providerThreadId ||
-      request.messageId !== item.messageId
-    )
-      return [];
-    if (request.type === "provider-turn.steer") return [item];
-    if (
-      request.messageIds[0] !== item.messageId ||
-      new Set(request.messageIds).size !== request.messageIds.length
-    )
-      return [];
-    const members = [];
-    for (const id of request.messageIds) {
-      const member = byMessage.get(id);
-      if (
-        member?.providerTurnId !== request.providerTurnId ||
-        member.inputIntent !== "promoted_queued_to_steer"
-      )
-        return [];
-      members.push(member);
-    }
-    return members;
+  const steerReceipts = new Map<
+    CommandId,
+    { receipt: CommandReceiptV2 | undefined; events: ReadonlyArray<OrchestrationV2StoredEvent> }
+  >();
+  const readSteerReceipt = Effect.fnUntraced(function* (commandId: CommandId) {
+    const cached = steerReceipts.get(commandId);
+    if (cached !== undefined) return cached;
+    const receipt = Option.getOrUndefined(yield* commandReceipts.getByCommandId(commandId));
+    const events =
+      receipt === undefined
+        ? []
+        : yield* eventSink.readByCommandId({ commandId }).pipe(Stream.runCollect);
+    const recorded = { receipt, events };
+    steerReceipts.set(commandId, recorded);
+    return recorded;
   });
+
+  const resolveDelivery = Effect.fnUntraced(function* ({
+    run,
+    item,
+    latest,
+    attempts,
+    providerTurn,
+    evidence,
+    end,
+    previousAttemptId,
+    systemDelivery = false,
+    lostProcess = false,
+  }: {
+    run: OrchestrationV2Run;
+    item: SteerRecoveryCandidate["item"];
+    latest: SteeringEffect | undefined;
+    attempts: ReadonlyArray<SteeringEffect>;
+    providerTurn: OrchestrationV2ProviderTurn | undefined;
+    evidence: SteerEvidence;
+    end: SteerEnd;
+    previousAttemptId?: OrchestrationV2RunAttempt["id"];
+    systemDelivery?: boolean;
+    lostProcess?: boolean;
+  }) {
+    const provenOffer =
+      evidence === "declined" ||
+      evidence === "not-offered" ||
+      (previousAttemptId !== undefined && evidence === "unread");
+    let proof: SteerRecoveryCandidate["proof"];
+    if (
+      !systemDelivery &&
+      item.type === "user_message" &&
+      latest !== undefined &&
+      (unclaimedRetiredSteer(latest, run) || provenOffer)
+    ) {
+      const { receipt, events } = yield* readSteerReceipt(latest.commandId);
+      if (
+        receipt !== undefined &&
+        provesRecoverableSteer(
+          latest,
+          receipt,
+          item,
+          run,
+          providerTurn,
+          provenOffer,
+          previousAttemptId,
+        ) &&
+        recordedSteerMembership(latest, receipt, run, events)
+      ) {
+        proof = { effect: latest, resultSequence: receipt.resultSequence };
+        for (const prior of attempts.slice(0, -1)) {
+          if (unclaimedRetiredSteer(prior)) continue;
+          const promotion = yield* readSteerReceipt(prior.commandId);
+          const source = recordedSteerSource(prior, promotion.receipt, promotion.events);
+          let restored = false;
+          if (source !== undefined && promotion.receipt !== undefined) {
+            const receipts =
+              prior.request.type === "provider-turn.steer-batch"
+                ? [steerBatchRestoreReceiptId(prior)]
+                : [
+                    steerFollowUpReceiptId(prior),
+                    unreadSteerReceiptId(source, prior.request.messageId),
+                  ];
+            for (const id of receipts) {
+              const record = yield* readSteerReceipt(id);
+              if (
+                provesPriorSteerRestoration(
+                  prior,
+                  promotion.receipt.resultSequence,
+                  id,
+                  record.receipt,
+                  record.events,
+                  receipt.resultSequence,
+                )
+              ) {
+                restored = true;
+                break;
+              }
+            }
+          }
+          if (!restored) {
+            proof = undefined;
+            break;
+          }
+        }
+      }
+    }
+    // A replacement can deliver only the preceding attempt's own proven input.
+    const lacksProof =
+      evidence !== "read" &&
+      !systemDelivery &&
+      proof === undefined &&
+      (previousAttemptId !== undefined ||
+        lostProcess ||
+        latest?.request.type === "provider-turn.steer-batch" ||
+        evidence === "unclaimed");
+    return { proof, disposition: decideSteerDelivery(lacksProof ? "unknown" : evidence, end) };
+  });
+  return { readSteerReceipt, resolveDelivery };
 }
+
+/** A replacement must carry an entire proven offer or none of it. */
+export const restartSteerMembers = Effect.fnUntraced(function* (input: {
+  items: ReadonlyArray<Extract<OrchestrationV2TurnItem, { type: "user_message" }>>;
+  effects: ReadonlyArray<OrchestrationEffectV2>;
+  run: OrchestrationV2Run;
+  previous: OrchestrationV2RunAttempt;
+  turns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  offerId: (effect: SteeringEffect) => string | undefined;
+  resolveDelivery: ReturnType<typeof makeSteerDeliveryReader>["resolveDelivery"];
+}) {
+  const { items, effects, run, previous } = input;
+  const byMessage = new Map(items.map((item) => [item.messageId, item]));
+  const index = indexSteerEffects(effects);
+  const carried = [];
+  for (const head of items) {
+    if (head.status !== "pending") continue;
+    const latest = index.get(head.messageId)?.at(-1);
+    if (!latest || latest.request.messageId !== head.messageId) continue;
+    const { request } = latest;
+    const turn = input.turns.find(
+      (row) => row.id === request.providerTurnId && row.runAttemptId === previous.id,
+    );
+    if (turn === undefined || turn.status !== "interrupted" || previous.status !== "superseded")
+      continue;
+    const ids = request.type === "provider-turn.steer" ? [head.messageId] : request.messageIds;
+    const evidence = steerEvidence(latest, {
+      nativeOfferId: input.offerId(latest),
+      pending: true,
+      turn,
+      settlement: previous.providerSettlement,
+      interruptedAttemptId: previous.id,
+    });
+    const members = [];
+    for (const id of ids) {
+      const item = byMessage.get(id);
+      const attempts = index.get(id);
+      if (
+        !item ||
+        !attempts ||
+        attempts.at(-1)?.id !== latest.id ||
+        (request.type === "provider-turn.steer-batch" &&
+          item.inputIntent !== "promoted_queued_to_steer")
+      )
+        break;
+      const { disposition } = yield* input.resolveDelivery({
+        run,
+        item,
+        latest,
+        attempts,
+        providerTurn: turn,
+        previousAttemptId: previous.id,
+        evidence,
+        end: "continued",
+      });
+      if (disposition !== "queue") break;
+      members.push(item);
+    }
+    if (members.length === ids.length) carried.push(...members);
+  }
+  return carried;
+});
 
 export function retiredSteer(effect: OrchestrationEffectV2) {
   return effect.status === "cancelled" && effect.lastError === processLossCancellation;
@@ -487,26 +660,47 @@ function replacementDroppedSteer(
 
 export function steerEvidence(
   effect: SteeringEffect,
-  nativeOfferId: string | undefined,
-  pending: boolean,
-  turn: OrchestrationV2ProviderTurn | undefined,
-  settlement: OrchestrationV2ProviderSettlement | null | undefined,
-  replacement?: {
-    readonly run: OrchestrationV2Run;
-    readonly records: Pick<OrchestrationV2ThreadProjection, "attempts" | "providerTurns">;
+  {
+    nativeOfferId,
+    pending,
+    turn,
+    settlement,
+    replacement,
+    interruptedAttemptId,
+    explicitRead,
+  }: {
+    readonly nativeOfferId: string | undefined;
+    readonly pending: boolean;
+    readonly turn: OrchestrationV2ProviderTurn | undefined;
+    readonly settlement: OrchestrationV2ProviderSettlement | null | undefined;
+    readonly replacement?: {
+      readonly run: OrchestrationV2Run;
+      readonly records: Pick<OrchestrationV2ThreadProjection, "attempts" | "providerTurns">;
+    };
+    readonly interruptedAttemptId?: OrchestrationV2RunAttempt["id"];
+    readonly explicitRead?: boolean;
   },
 ): SteerEvidence {
-  if (unclaimedRetiredSteer(effect, replacement?.run)) return "unclaimed";
+  if (explicitRead) return "read";
   if (nativeOfferId === unreportedSteer) return "unknown";
+  if (nativeOfferId === unconfirmedSteer) return pending ? "unknown" : "read";
+  if (unclaimedRetiredSteer(effect, replacement?.run)) return "unclaimed";
   if (hasSteerBatchRestoration(effect) || nativeOfferId === unofferedSteer) return "not-offered";
   if (!pending) return "read";
-  if (nativeOfferId === unconfirmedSteer || turn?.nativeTurnRef == null) return "unknown";
+  if (turn?.nativeTurnRef == null) return "unknown";
   // A pending item from a receipt-reporting adapter predates the send. When
   // failure cancelled its claim, even a native terminal cannot prove refusal.
   // For other adapters pending is a provider event, never the initial status.
   if (nativeOfferId === undefined && effect.status !== "succeeded" && !effect.request.noReadReceipt)
     return "unknown";
-  if (leavesReadUnknown(effect, nativeOfferId, turn, settlement, replacement)) return "unknown";
+  // A manual Restart supersedes the attempt before interrupting it, so it has no
+  // ordinary settlement. Only its own interrupted turn can close a known offer.
+  const interrupted =
+    interruptedAttemptId !== undefined &&
+    turn.runAttemptId === interruptedAttemptId &&
+    turn.status === "interrupted";
+  if (!interrupted && leavesReadUnknown(effect, nativeOfferId, turn, settlement, replacement))
+    return "unknown";
   return nativeOfferId === undefined ? "unread" : "declined";
 }
 
@@ -546,11 +740,12 @@ export function provesRecoverableSteer(
   item: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }>,
   run: OrchestrationV2Run,
   turn: OrchestrationV2ProviderTurn | undefined,
-  refused: boolean,
+  provenOffer: boolean,
+  attemptId = run.activeAttemptId,
 ) {
   const { request } = effect;
   return (
-    (unclaimedRetiredSteer(effect, run) || (refused && effect.attemptCount > 0)) &&
+    (unclaimedRetiredSteer(effect, run) || (provenOffer && effect.attemptCount > 0)) &&
     effect.threadId === run.threadId &&
     effect.id === `effect:${effect.commandId}:${request.type}:${request.providerTurnId}` &&
     receipt?.threadId === effect.threadId &&
@@ -565,7 +760,7 @@ export function provesRecoverableSteer(
         receipt.commandType === "queued-message.promote-to-steer") &&
     turn?.id === request.providerTurnId &&
     turn.id === item.providerTurnId &&
-    turn.runAttemptId === run.activeAttemptId &&
+    turn.runAttemptId === attemptId &&
     turn.providerThreadId === request.providerThreadId &&
     turn.providerThreadId === item.providerThreadId
   );
