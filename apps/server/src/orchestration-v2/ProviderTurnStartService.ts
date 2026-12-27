@@ -3292,6 +3292,16 @@ export const layer: Layer.Layer<
         });
         return;
       }
+      const withProviderStart = StartAdmission.withProviderStart(
+        providerThread.driver === "opencode" || providerThread.driver === "claudeAgent"
+          ? eventSink.claudeStarts
+          : undefined,
+        run,
+        attempt.id,
+        () => admissionError("The provider start was stopped."),
+      );
+      const withOpeningStart =
+        providerThread.driver === "claudeAgent" ? <A>(effect: A) => effect : withProviderStart;
       const admitOpen = () =>
         revalidatePreparedCheckout().pipe(Effect.andThen(assertAdmission(providerThread)));
       yield* admitOpen();
@@ -3346,7 +3356,7 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
-      const sessionResult = yield* Effect.result(
+      const openSession =
         keepWarm && !plannedWorkResume
           ? providerSessions.get(providerSessionId).pipe(
               Effect.flatMap((live) =>
@@ -3390,8 +3400,8 @@ export const layer: Layer.Layer<
                     initialProviderItemIdentityVersion:
                       providerThread.nativeMetadata.itemIdentityVersion,
                   }),
-            }),
-      );
+            });
+      const sessionResult = yield* openSession.pipe(withOpeningStart, Effect.result);
       if (sessionResult._tag === "Failure") {
         const failure = sessionResult.failure;
         const requiresSignIn =
@@ -3434,6 +3444,7 @@ export const layer: Layer.Layer<
               }),
             ),
             Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
+            withOpeningStart,
           ),
         resumeThread: (value: Parameters<typeof rawSession.resumeThread>[0]) =>
           admitOpen().pipe(
@@ -3444,6 +3455,7 @@ export const layer: Layer.Layer<
           admitOpen().pipe(
             Effect.andThen(rawSession.forkThread(value)),
             Effect.provideService(StartAdmission.CurrentRevalidation, admitOpen()),
+            withOpeningStart,
           ),
       };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
@@ -5510,11 +5522,7 @@ export const layer: Layer.Layer<
       );
       const withNativeStartContext = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         effect.pipe(
-          StartAdmission.withClaudeStart(
-            session.driver === "claudeAgent" ? eventSink.claudeStarts : undefined,
-            run,
-            attempt.id,
-          ),
+          withProviderStart,
           Effect.provideService(RequiredNativeSession, requiredNativeSession),
           Effect.provideService(StartAdmission.CurrentPromptStop, (id) =>
             runControls.promptStopped(id).pipe(Effect.mapError(admissionError)),
@@ -6007,6 +6015,7 @@ export const layer: Layer.Layer<
               }),
             ),
             Effect.provideService(StartAdmission.CurrentRevalidation, admitReplacement),
+            withOpeningStart,
             Effect.provideService(StartAdmission.CurrentHandoffReplacement, {
               runId,
               attemptId: attempt.id,

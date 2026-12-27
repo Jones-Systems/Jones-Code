@@ -2464,6 +2464,7 @@
     "assets/jones-code/jc-macos-1024.png": "jones-owned",
     "assets/jones-code/jc-mark.svg": "jones-owned",
     "docs/internals/06_t3-connect.md": "accepted-shared",
+    "docs/internals/bulletproof-timers.md": "jones-owned",
     "docs/internals/checkpoint-safety.md": "policy",
     "docs/internals/connection-runtime.md": "accepted-shared",
     "docs/internals/devices.md": "accepted-shared",

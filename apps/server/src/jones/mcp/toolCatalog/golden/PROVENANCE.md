@@ -23,10 +23,18 @@ one tool, sorted by name:
 
 ## Provenance
 
-Regenerated in write mode on 2026-12-27 EST from `cde5e98b79` plus browser
+Regenerated in write mode on 2026-12-27 EST from `fdf55a2a3e` plus browser
 action receipts. The optional `actionId` changed the schemas of
 `preview_status`, `preview_act`, `preview_navigate`, `preview_dialog` and
 `preview_evaluate`.
+
+Regenerated in write mode on 2026-12-27 EST after merging `941755bae5` into
+`c441b7dbec`. The 203 tools include both timer tools and retain the five
+updated input schemas for opaque IDs and observation tokens described below.
+
+Regenerated in write mode on 2026-12-27 EST from `901281b494` plus redundant
+timers. Added `bulletproof_timer` for threads and `t3_timer_replica` for linked
+callers. The other 201 entries are unchanged.
 
 Regenerated in write mode on 2026-12-27 EST from `b65dbbe954` plus the
 runtime-only length checks for opaque IDs and observation tokens. Removed

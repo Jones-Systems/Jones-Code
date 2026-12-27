@@ -1,4 +1,8 @@
 import {
+  CurrentEntry,
+  UnappliedThreadLoad,
+} from "@t3tools/provider-core/server/jones/StartAdmission";
+import {
   ProviderAdapterTurnStartError,
   resumeTurnInput,
 } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -26,26 +30,35 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { CurrentEffectClaim } from "../workspaceLifecycle/ActiveEffectClaim.ts";
 
-// Codex emits this locally when admission fails before thread/start enqueue.
-// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
-export class UnappliedEnsureThread extends Error {
-  readonly threadId: ThreadId;
+export {
+  UnappliedThreadLoad as UnappliedEnsureThread,
+  CurrentPromptStop,
+  CurrentRevalidation,
+} from "@t3tools/provider-core/server/jones/StartAdmission";
 
-  constructor(threadId: ThreadId, cause: ProviderAdapterError) {
-    super(cause.message, { cause });
-    this.threadId = threadId;
-  }
+// Only the exact pre-dispatch refusal frees a retained load. A source that
+// still exists must not be reported missing to trigger conversation recovery.
+export function isUnappliedLoad(
+  cause: ProviderAdapterError,
+  threadId: ThreadId,
+  forkSource: OrchestrationV2ProviderThread | undefined,
+) {
+  if (
+    cause._tag !== "ProviderAdapterEnsureThreadError" &&
+    cause._tag !== "ProviderAdapterForkThreadError"
+  )
+    return false;
+  const proof = cause.cause;
+  if (!(proof instanceof UnappliedThreadLoad) || proof.threadId !== threadId) return false;
+  return cause._tag === "ProviderAdapterEnsureThreadError"
+    ? forkSource === undefined &&
+        cause.threadId === threadId &&
+        (cause.driver === "codex" || cause.driver === "opencode") &&
+        proof.operation === "ensure"
+    : cause.driver === "opencode" &&
+        cause.providerThreadId === forkSource?.id &&
+        proof.operation === "fork";
 }
-
-export const CurrentRevalidation = Context.Reference<
-  Effect.Effect<void, ProviderAdapterError> | undefined
->("jones/provider/CurrentStartRevalidation", { defaultValue: () => undefined });
-
-// After a running turn is published, Stop can target that turn without
-// cancelling its start claim. Only the owner of this turn can check that intent.
-export const CurrentPromptStop = Context.Reference<
-  ((providerTurnId: ProviderTurnId) => Effect.Effect<boolean, ProviderAdapterError>) | undefined
->("jones/provider/CurrentPromptStop", { defaultValue: () => undefined });
 
 // A running publication leaves its start claim live. The synchronous gate is scoped
 // to one start in one event sink, including any in-flight SDK reopen in that start.
@@ -158,11 +171,12 @@ export const makeClaudeStarts = () => {
   };
 };
 
-export const withClaudeStart =
+export const withProviderStart =
   (
     starts: ReturnType<typeof makeClaudeStarts> | undefined,
-    run: OrchestrationV2Run,
+    run: Pick<OrchestrationV2Run, "id" | "threadId">,
     attemptId: RunAttemptId,
+    refused: () => ProviderAdapterError,
   ) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) => {
     if (!starts?.during) return effect;
@@ -170,7 +184,19 @@ export const withClaudeStart =
       const claim = Option.isSome(current) ? current.value.cancellation : undefined;
       return starts.during(
         { threadId: run.threadId, runId: run.id, attemptId, ...(claim && { claim }) },
-        effect,
+        Effect.gen(function* () {
+          const start = yield* CurrentClaudeStart;
+          return yield* Effect.provideService(effect, CurrentEntry, (checks, turnId) => {
+            if (start && turnId !== undefined) start.turnId = turnId;
+            return checks.pipe(
+              Effect.andThen(
+                atClaudeEntry(start, checks, (allowed) =>
+                  Effect.suspend(() => (allowed() ? Effect.void : Effect.fail(refused()))),
+                ),
+              ),
+            );
+          });
+        }),
       );
     });
   };

@@ -72,6 +72,7 @@
       "types": "./src/server/jones/GoalContinuityContext.ts",
       "import": "./src/server/jones/GoalContinuityContext.ts"
     },
+    "./server/jones/StartAdmission": "./src/server/jones/StartAdmission.ts",
     "./server/jones/ProviderEventOrigin": {
       "types": "./src/server/jones/ProviderEventOrigin.ts",
       "import": "./src/server/jones/ProviderEventOrigin.ts"

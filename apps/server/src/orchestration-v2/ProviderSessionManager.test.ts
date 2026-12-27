@@ -976,15 +976,17 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           readThreadSnapshot: () => unimplemented("readThreadSnapshot unused in test"),
           rollbackThread: () => unimplemented("rollbackThread unused in test"),
           // Like Codex, forking an archived source unarchives it.
-          forkThread: ({ sourceProviderThread, targetThreadId }) =>
-            Effect.sync(() => {
-              archivedNativeThreadIds.delete(sourceProviderThread.nativeThreadRef?.nativeId);
-              return {
-                ...sourceProviderThread,
-                appThreadId: targetThreadId,
-                nativeThreadRef: null,
-              };
-            }),
+          forkThread:
+            options.runtime?.forkThread ??
+            (({ sourceProviderThread, targetThreadId }) =>
+              Effect.sync(() => {
+                archivedNativeThreadIds.delete(sourceProviderThread.nativeThreadRef?.nativeId);
+                return {
+                  ...sourceProviderThread,
+                  appThreadId: targetThreadId,
+                  nativeThreadRef: null,
+                };
+              })),
         } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
       }),
   });
@@ -15168,12 +15170,32 @@ it.effect(
     }),
 );
 
-it.effect.each(["before dispatch", "with unknown outcome"] as const)(
-  "handles a failed retained ensure %s",
-  (stage) =>
+const retainedLoadCases = [
+  ["codex", "ensure", "before dispatch"],
+  ["codex", "ensure", "with unknown outcome"],
+  ["opencode", "ensure", "before dispatch"],
+  ["opencode", "ensure", "before model change"],
+  ["opencode", "ensure", "with unknown outcome"],
+  ["opencode", "fork", "before dispatch"],
+  ["opencode", "fork", "with unknown outcome"],
+] as const;
+
+it.effect.each(retainedLoadCases)(
+  "handles a failed retained %s %s %s",
+  ([kind, operation, stage]) =>
     Effect.gen(function* () {
+      const driver = ProviderDriverKind.make(kind);
       const state = yield* Ref.make(emptyState);
-      let ensureCount = 0;
+      const refusal = (id: ThreadId) => {
+        const refused = new ProviderAdapter.ProviderAdapterProtocolError({
+          driver,
+          detail: "Synthetic native load admission refusal.",
+        });
+        return stage === "with unknown outcome"
+          ? refused
+          : new StartAdmission.UnappliedEnsureThread(id, refused, operation);
+      };
+      let loadCount = 0;
       const threadId = ThreadId.make("retry-exact-native-ensure");
       yield* Effect.gen(function* () {
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -15184,12 +15206,15 @@ it.effect.each(["before dispatch", "with unknown outcome"] as const)(
           threadId,
           providerInstanceId: modelSelection.instanceId,
         });
-        const providerThread = makeProviderThread({
-          idAllocator: ids,
-          threadId,
-          providerSessionId,
-          now,
-        });
+        const providerThread = {
+          ...makeProviderThread({
+            idAllocator: ids,
+            threadId,
+            providerSessionId,
+            now,
+          }),
+          driver,
+        };
         yield* sink.write({
           events: [yield* makeThreadCreatedEvent({ idAllocator: ids, threadId, now })],
         });
@@ -15200,44 +15225,70 @@ it.effect.each(["before dispatch", "with unknown outcome"] as const)(
           modelSelection,
           runtimePolicy,
         });
-        const input = {
-          threadId,
-          modelSelection,
-          runtimePolicy,
-          existingProviderThread: providerThread,
-        };
-        assert.isTrue(Exit.isFailure(yield* runtime.ensureThread(input).pipe(Effect.exit)));
-        const retried = yield* runtime.ensureThread(input).pipe(Effect.exit);
-        if (stage === "before dispatch") {
+        const load = (selection: ModelSelection) =>
+          operation === "ensure"
+            ? runtime.ensureThread({
+                threadId,
+                modelSelection: selection,
+                runtimePolicy,
+                existingProviderThread: providerThread,
+              })
+            : runtime.forkThread({
+                targetThreadId: threadId,
+                sourceProviderThread: providerThread,
+                modelSelection: selection,
+                runtimePolicy,
+              });
+        assert.isTrue(Exit.isFailure(yield* load(modelSelection).pipe(Effect.exit)));
+        const retried = yield* load(
+          stage === "before model change"
+            ? { ...modelSelection, model: "opencode/other" }
+            : modelSelection,
+        ).pipe(Effect.exit);
+        if (stage !== "with unknown outcome") {
           assert.isTrue(Exit.isSuccess(retried));
-          assert.equal(ensureCount, 2);
+          assert.equal(loadCount, 2);
         } else {
           assert.isTrue(Exit.isFailure(retried));
-          assert.equal(ensureCount, 1);
+          assert.equal(loadCount, 1);
         }
         assert.equal((yield* Ref.get(state)).openCount, 1);
       }).pipe(
         Effect.provide(
           layerTest({
             state,
+            getMetadata: () =>
+              Effect.succeed({
+                driver,
+                continuationKey: kind,
+                enabled: true,
+                capabilities: CodexCapabilities,
+              }),
             ensureThread: (input) =>
               Effect.suspend(() => {
-                if (++ensureCount !== 1) return Effect.succeed(input.existingProviderThread!);
-                const refused = new ProviderAdapter.ProviderAdapterProtocolError({
-                  driver: CODEX_DRIVER,
-                  detail: "Synthetic native load admission refusal.",
-                });
+                if (++loadCount !== 1) return Effect.succeed(input.existingProviderThread!);
                 return Effect.fail(
                   new ProviderAdapter.ProviderAdapterEnsureThreadError({
-                    driver: CODEX_DRIVER,
+                    driver,
                     threadId: input.threadId,
-                    cause:
-                      stage === "before dispatch"
-                        ? new StartAdmission.UnappliedEnsureThread(input.threadId, refused)
-                        : refused,
+                    cause: refusal(input.threadId),
                   }),
                 );
               }),
+            runtime: {
+              forkThread: ({ sourceProviderThread, targetThreadId }) =>
+                Effect.suspend(() => {
+                  if (++loadCount !== 1)
+                    return Effect.succeed({ ...sourceProviderThread, appThreadId: targetThreadId });
+                  return Effect.fail(
+                    new ProviderAdapter.ProviderAdapterForkThreadError({
+                      driver,
+                      providerThreadId: sourceProviderThread.id,
+                      cause: refusal(targetThreadId),
+                    }),
+                  );
+                }),
+            },
           }),
         ),
       );
