@@ -2,6 +2,7 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "preview-durable-downloads",
   "jonesOwnedPaths": [
+    "apps/server/src/jones/previewDownloads/saveDownload.test.ts",
     "apps/server/src/jones/previewDownloads/saveDownload.ts",
     "apps/server/src/jones/previewDownloads/tool.ts"
   ],

@@ -15,7 +15,7 @@ import * as ThreadManagementService from "../../orchestration-v2/ThreadManagemen
 
 export const PreviewSaveDownloadTool = Tool.make("preview_save_download", {
   description:
-    "Keep a file the chosen tab downloaded. Copies a `complete` download from `preview_status` to this thread's attachments (max 50 MiB) and returns its `path`. The tab's own copy goes when the tab closes or the server restarts. Save only files the task needs. Needs your tab, or an unclaimed one, without human control.",
+    "Keep a file the chosen tab downloaded. Copies a `complete` download from `preview_status` to this thread's attachments (max 50 MiB) and returns its `path` and `sha256`. The tab's own copy goes when the tab closes or the server restarts. Save only files the task needs. Needs your tab, or an unclaimed one, without human control.",
   parameters: PreviewSaveDownloadInput,
   success: Schema.Struct({
     ...PreviewSavedDownload.fields,
