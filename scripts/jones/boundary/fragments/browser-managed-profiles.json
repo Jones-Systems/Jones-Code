@@ -9,7 +9,11 @@
     "apps/web/src/jones/browserEngine/ServerProfilesSettings.tsx",
     "apps/web/src/jones/browserEngine/serverProfiles.ts"
   ],
-  "hookPaths": ["apps/web/src/browser/BrowserProfileReporter.ts"],
+  "hookPaths": [
+    "apps/mobile/src/features/browser/preview-stream.browser.ts",
+    "apps/web/src/browser/BrowserProfileReporter.ts",
+    "apps/web/src/browser/serverPictureInPicture.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {

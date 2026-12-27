@@ -291,6 +291,7 @@ describe("preview stream control", () => {
         let painted = 0;
         let unlocked = 0;
         const late: Array<() => void> = [];
+        let acknowledge = () => {};
         const announce = (next: number) => {
           size = next;
           const [width, height] = sizes[size]!;
@@ -307,6 +308,7 @@ describe("preview stream control", () => {
             )
               unlocked = viewportId;
           };
+          acknowledge = ack;
           late.push(ack);
           return ack;
         };
@@ -356,6 +358,9 @@ describe("preview stream control", () => {
           ).toBe(ready);
           if (ready) expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ viewportId, x: 445 });
           expect(client.send({ type: "text", text: "x" })).toBe(ready);
+          expect(
+            client.send({ type: "key", action: "down", code: "KeyX", key: "x", modifiers: 0 }),
+          ).toBe(ready);
         };
         reconnect();
         for (let step = 0; step < 32; step++) {
@@ -399,11 +404,14 @@ describe("preview stream control", () => {
           }
           check();
         }
-        paused = false;
-        client.setPaused(false);
-        const ack = announce(3);
+        // Recover the outstanding target itself. A new resize could mask a stuck one.
+        if (paused) {
+          paused = false;
+          client.setPaused(false);
+          announce(size);
+        }
         frame()?.();
-        ack();
+        acknowledge();
         expect(unlocked).toBe(viewportId);
         check();
         client.stop();
@@ -411,6 +419,33 @@ describe("preview stream control", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps a viewport immutable across late notices and repeats paint on a recovery still", () => {
+    const { client, socket, onFrame, onViewport } = connect();
+    socket.control({ ...agent, controller: "you" });
+    const page = { width: 503, height: 659, viewportId: 2 };
+    const notice = (inputPending: boolean, width = page.width) =>
+      socket.message(JSON.stringify({ type: "viewport", ...page, inputPending, width }));
+    const draw = () => {
+      socket.message(JSON.stringify({ type: "image", ...page }));
+      socket.message(new ArrayBuffer(10));
+      const ticket = onFrame.mock.calls.at(-1)![1] as PreviewFrameTicket;
+      expect(ticket.current(page)).toBe(true);
+      ticket.painted();
+    };
+    notice(true);
+    draw();
+    draw();
+    expect(socket.sent.filter((message) => JSON.parse(message).type === "painted")).toHaveLength(2);
+    notice(false, 477);
+    socket.message(JSON.stringify({ type: "viewport", ...page }));
+    expect(client.send({ type: "text", text: "early" })).toBe(false);
+    notice(false);
+    notice(true);
+    expect(onViewport).toHaveBeenLastCalledWith({ ...page, inputPending: false });
+    expect(client.send({ type: "text", text: "ready" })).toBe(true);
+    client.stop();
   });
 
   it("discards a paused legacy frame when the next viewport has the same proportions", () => {
@@ -423,6 +458,22 @@ describe("preview stream control", () => {
     );
     client.setPaused(false);
     expect(onFrame).not.toHaveBeenCalled();
+    socket.control({ ...agent, controller: "you" });
+    const key = { type: "key", code: "KeyA", key: "a", modifiers: 0 } as const;
+    expect(client.send({ ...key, action: "down" })).toBe(false);
+    expect(client.send({ ...key, action: "up" })).toBe(true);
+    expect(
+      client.send({
+        type: "mouse",
+        action: "up",
+        button: "left",
+        buttons: 0,
+        x: 1,
+        y: 2,
+        clickCount: 1,
+        modifiers: 0,
+      }),
+    ).toBe(true);
     client.stop();
   });
 

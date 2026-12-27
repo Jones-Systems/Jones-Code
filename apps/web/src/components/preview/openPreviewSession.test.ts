@@ -1,7 +1,10 @@
 import type { PreviewStreamControl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
+import {
+  PreviewControlRequiredError,
+  type PreviewSessionSnapshot,
+} from "@t3tools/contracts/preview";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -27,7 +30,10 @@ import {
   selectActiveRightPanelSurface,
   useRightPanelStore,
 } from "~/rightPanelStore";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import * as entities from "~/state/entities";
+import { previewEnvironment } from "~/state/preview";
+import { environmentServerConfigsAtom } from "~/state/server";
 
 import { addBrowserSurface } from "./addBrowserSurface";
 import { openPreviewSession } from "./openPreviewSession";
@@ -65,6 +71,33 @@ afterEach(() => {
 });
 
 describe("openPreviewSession", () => {
+  it("refreshes the chooser when setup opened after a managed profile was listed", async () => {
+    const { environmentId } = threadRef;
+    const configs = new Map([
+      [environmentId, { environment: { capabilities: { previewManagedProfiles: true } } }],
+    ]);
+    const get = appAtomRegistry.get.bind(appAtomRegistry);
+    vi.spyOn(appAtomRegistry, "get").mockImplementation(((atom: Parameters<typeof get>[0]) =>
+      atom === environmentServerConfigsAtom ? configs : get(atom)) as typeof get);
+    const refresh = vi.spyOn(appAtomRegistry, "refresh").mockImplementation(() => {});
+    const busy = new PreviewControlRequiredError({
+      tabId: "",
+      profileMessage: "Quit Chrome before opening this profile.",
+    });
+    const result = await openPreviewSession({
+      threadRef,
+      runtime: "server",
+      profileId: "managed-work",
+      openPreview: async () => AsyncResult.failure(Cause.fail(busy)),
+    });
+    expect(result._tag).toBe("Failure");
+    if (result._tag === "Failure") expect(Cause.squash(result.cause)).toBe(busy);
+    expect(refresh).toHaveBeenCalledWith(
+      previewEnvironment.listProfiles({ environmentId, input: {} }),
+    );
+    expect(readThreadPreviewState(threadRef).sessions).toEqual({});
+  });
+
   it("duplicates a browser beside its source using its URL, profile, viewport and runtime", async () => {
     const source: PreviewSessionSnapshot = {
       ...snapshot,

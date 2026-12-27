@@ -369,6 +369,8 @@ it.effect("sends replies ahead of stale frames and only the newest frame after a
     expect(received).not.toContain(14);
     expect(released).toContain(14);
 
+    // Frames 6–10 and 12 still occupy all six transport slots.
+    socket.send(JSON.stringify({ type: "ack" }));
     const image = { width: 503, height: 659, viewportId: 37 };
     yield* Queue.offer(output, {
       _tag: "frame",

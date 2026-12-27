@@ -105,6 +105,7 @@ export function start(configuration: PreviewStreamConfiguration) {
   let mouseFrame: number | null = null;
   let pendingMouse: MouseInput | null = null;
   let mouseButtons = 0;
+  let heldPointer: PointerEvent | null = null;
   const mouseClicks = { left: 1, middle: 1, right: 1, none: 1 };
   let probe: {
     readonly x: number;
@@ -154,14 +155,18 @@ export function start(configuration: PreviewStreamConfiguration) {
     viewport = null;
   };
   const send = (message: PreviewStreamInput) => client?.send(message) ?? false;
-  const clearInput = () => {
+  const clearGestures = () => {
     if (wheelFrame !== null) cancelAnimationFrame(wheelFrame);
     if (mouseFrame !== null) cancelAnimationFrame(mouseFrame);
     wheelFrame = mouseFrame = null;
     pendingWheel = pendingMouse = null;
     mouseButtons = 0;
+    heldPointer = null;
     Object.assign(mouseClicks, { left: 1, middle: 1, right: 1, none: 1 });
     probe = probeCache = touch = lastTap = null;
+  };
+  const clearInput = () => {
+    clearGestures();
     keySent = false;
     input.value = SENTINEL;
     input.disabled = true;
@@ -194,11 +199,14 @@ export function start(configuration: PreviewStreamConfiguration) {
         onViewport: (page) => {
           const changed = previewViewportChanged(viewport, page);
           if (changed && (viewport || page.viewportId !== undefined)) {
+            // An older host still needs the release in the previous coordinates.
+            if (heldPointer && viewport?.viewportId === undefined) releaseMouse(heldPointer, true);
             resetPainter();
-            clearInput();
+            // Opening the keyboard itself resizes the visual viewport. Keep
+            // focus while the stream gates keys until the new frame paints.
+            clearGestures();
           }
           viewport = page;
-          input.disabled = !interactive || control?.controller !== "you" || !!page.inputPending;
           if (!changed) return;
           post({ type: "viewport", width: page.width, height: page.height });
         },
@@ -406,6 +414,7 @@ export function start(configuration: PreviewStreamConfiguration) {
     if (control?.controller !== "you") return;
     if (!event.isPrimary) return;
     event.preventDefault();
+    if (!previewFrameMapped(viewport, canvas, painted)) return;
     if (event.pointerType !== "touch") {
       const point = pagePoint(event.clientX, event.clientY, false);
       if (!point) return;
@@ -414,6 +423,7 @@ export function start(configuration: PreviewStreamConfiguration) {
       flushMouse();
       flushWheel();
       mouseButtons = event.buttons & 7;
+      heldPointer = event;
       const button = mouseButton(event.button);
       mouseClicks[button] = countClick(event, button);
       send(mouseInput(event, point, "down", button));
@@ -445,6 +455,7 @@ export function start(configuration: PreviewStreamConfiguration) {
     if (event.pointerType !== "touch") {
       const point = pagePoint(event.clientX, event.clientY, mouseButtons !== 0);
       if (!point) return;
+      if (mouseButtons) heldPointer = event;
       // Chorded presses and releases arrive as pointermove while another button is held.
       const changed = mouseButtons ^ (event.buttons & 7);
       if (mouseButtons !== 0 && changed !== 0) {
@@ -494,6 +505,7 @@ export function start(configuration: PreviewStreamConfiguration) {
     let buttons = mouseButtons;
     if (buttons === 0) return;
     mouseButtons = cancelled ? 0 : event.buttons & 7;
+    if (!mouseButtons) heldPointer = null;
     flushMouse();
     flushWheel();
     const point = pagePoint(event.clientX, event.clientY, true);

@@ -416,7 +416,9 @@ export function createPreviewStreamClient(
               current: (bitmap) =>
                 current() && bitmap.width === frame.width && bitmap.height === frame.height,
               painted: () => {
-                if (!current() || paintedId === frame.viewportId) return;
+                // Recovery stills repeat until the server has seen a paint.
+                if (!current() || (paintedId === frame.viewportId && !viewport?.inputPending))
+                  return;
                 paintedId = frame.viewportId;
                 ws.send(JSON.stringify({ type: "painted", viewportId: paintedId }));
               },
@@ -530,6 +532,11 @@ export function createPreviewStreamClient(
         failures = 0;
         if (isCounter(viewportId)) {
           if (viewportId <= retiredId || viewportId < (viewport?.viewportId ?? 0)) return;
+          if (viewportId === viewport?.viewportId) {
+            // A generation has exactly one layout and its release is final.
+            if (width !== viewport.width || height !== viewport.height) return;
+            if (viewport.inputPending === false || typeof inputPending !== "boolean") return;
+          }
           if (paused) retiredId = viewportId;
           // A late transport acknowledgement cannot make an unpainted picture usable.
           if (inputPending === false && paintedId !== viewportId) return;
@@ -633,10 +640,15 @@ export function createPreviewStreamClient(
       if (input.type !== "takeControl" && control.controller !== "you") return false;
       const mapped = ["mouse", "key", "wheel", "text", "probe", "selectMenu"].includes(input.type);
       const id = viewport?.viewportId;
+      // Old hosts rely on the viewer to release buttons and keys across a resize.
+      const legacyRelease =
+        id === undefined &&
+        (input.type === "mouse" || input.type === "key") &&
+        input.action === "up";
       if (
         mapped &&
         (paused ||
-          viewport?.inputPending ||
+          (viewport?.inputPending && !legacyRelease) ||
           (id !== undefined && (id <= retiredId || paintedId !== id)))
       )
         return false;

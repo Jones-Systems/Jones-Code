@@ -564,6 +564,15 @@ const viewerInput = (tabId: string, canOperate: boolean) => ({
   maxHeight: 800,
   quality: 70,
 });
+
+const currentViewerFrame = (viewer: ServerBrowser.ServerBrowserViewer) =>
+  Stream.fromQueue(viewer.output).pipe(
+    Stream.filter((item) => item._tag === "frame"),
+    Stream.filter((frame) => frame.isCurrent?.() === true),
+    Stream.runHead,
+    Effect.map(Option.getOrThrow),
+  );
+
 /** Fills a viewer's output with frames; resolves once every one of them is acknowledged. */
 const stallViewer = (viewer: ServerBrowser.ServerBrowserViewer) => {
   const output = viewer.output as unknown as Queue.Queue<ServerBrowser.ServerBrowserViewerOutput>;
@@ -1536,8 +1545,8 @@ it.effect(
         });
         const session = contexts[0]!.sessions.at(-1)!;
         const send = session.send.getMockImplementation()!;
-        let rasterWidth = 477;
-        const capture = vi.fn(() => ({ data: makeJpeg(rasterWidth, 659) }));
+        let raster = makeJpeg(477, 659);
+        const capture = vi.fn(() => ({ data: raster }));
         session.send.mockImplementation(async (method, input) =>
           method === "Page.captureScreenshot" ? capture() : send(method, input),
         );
@@ -1592,7 +1601,10 @@ it.effect(
           sessionId: 16,
           metadata: { deviceWidth: 503, deviceHeight: 659 },
         });
-        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(22_000));
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_000));
+        // An exact aspect match is still the wrong raster, even before capping.
+        raster = makeJpeg(1006, 1318);
+        yield* Effect.promise(() => vi.advanceTimersByTimeAsync(12_000));
         const stale = yield* Queue.clear(viewer.output);
         expect(
           stale.some(
@@ -1602,7 +1614,7 @@ it.effect(
         ).toBe(false);
         expect(capture.mock.calls.length).toBeGreaterThan(6);
         expect(capture.mock.calls.length).toBeLessThan(15);
-        rasterWidth = 503;
+        raster = makeJpeg(503, 659);
         yield* Effect.promise(() => vi.advanceTimersByTimeAsync(3200));
         const frame = (yield* Queue.clear(viewer.output)).find((item) => item._tag === "frame")!;
         expect(frame.image).toMatchObject({ width: 503, height: 659 });
@@ -1610,6 +1622,7 @@ it.effect(
         expect(current).toBeGreaterThan(id + 1);
         frame.onReceived?.();
         yield* down(current);
+        yield* key(current);
         viewer.painted?.(current);
         yield* down(id);
         yield* key(id);
@@ -1619,6 +1632,40 @@ it.effect(
         const count = capture.mock.calls.length;
         yield* Effect.promise(() => vi.advanceTimersByTimeAsync(10_000));
         expect(capture).toHaveBeenCalledTimes(count);
+        yield* viewer.input({
+          type: "mouse",
+          action: "up",
+          button: "left",
+          buttons: 0,
+          x: 445,
+          y: 50,
+          viewportId: current,
+        });
+        // A press can still be checking for a native select when privacy
+        // changes. Its input reached the queue, but has not reached Chrome.
+        const checking = Promise.withResolvers<void>();
+        const proceed = Promise.withResolvers<void>();
+        session.send.mockImplementation(async (method, input) => {
+          if (method === "Runtime.evaluate") {
+            checking.resolve();
+            await proceed.promise;
+          }
+          return method === "Page.captureScreenshot" ? capture() : send(method, input);
+        });
+        const press = yield* down(current).pipe(Effect.forkScoped);
+        yield* Effect.promise(() => checking.promise);
+        const queuedKey = viewer.enqueueInput!({
+          type: "key",
+          action: "down",
+          key: "b",
+          viewportId: current,
+        });
+        yield* browser.setPrivateSignIn({ threadId, tabId, private: true });
+        proceed.resolve();
+        yield* Fiber.join(press);
+        yield* Effect.promise(() => queuedKey);
+        expect(dispatched().filter((type) => type === "mousePressed")).toHaveLength(2);
+        expect(dispatched().filter((type) => type === "rawKeyDown")).toHaveLength(1);
       }),
     ).pipe(Effect.provide(layer)),
 );
@@ -2675,7 +2722,7 @@ it.effect("sends a resized page's size again to a browser that draws its window 
   ).pipe(Effect.provide(layer)),
 );
 
-it.effect("maps actual Chromium JPEGs on reconnect between 477 and 503 by 659", () =>
+it.live("maps actual Chromium JPEGs on reconnect between 477 and 503 by 659", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const chrome = yield* Effect.acquireRelease(
@@ -2685,8 +2732,17 @@ it.effect("maps actual Chromium JPEGs on reconnect between 477 and 503 by 659", 
       realContextOverride = yield* Effect.promise(() =>
         chrome.newContext({ deviceScaleFactor: 2 }),
       );
+      drawsWindow = true;
+      yield* Effect.addFinalizer(() => Effect.sync(() => (drawsWindow = false)));
       const { browser, tabId } = yield* ready;
-      for (const width of [477, 503, 477, 503]) {
+      const page = realContextOverride.pages()[0]!;
+      yield* Effect.promise(() =>
+        page.setContent(`<script>
+          document.onmousedown = (event) => document.title = innerWidth + "/" + event.clientX;
+        </script>`),
+      );
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const width = attempt % 2 === 0 ? 477 : 503;
         yield* Effect.scoped(
           Effect.gen(function* () {
             const viewer = yield* browser.attachViewer({
@@ -2700,13 +2756,7 @@ it.effect("maps actual Chromium JPEGs on reconnect between 477 and 503 by 659", 
               type: "viewport",
               setting: { _tag: "freeform", width, height: 659 },
             });
-            const latest = Option.getOrThrow(
-              yield* Stream.fromQueue(viewer.output).pipe(
-                Stream.filter((item) => item._tag === "frame" && item.isCurrent?.() === true),
-                Stream.runHead,
-              ),
-            );
-            if (latest._tag !== "frame") throw new Error("missing frame");
+            const latest = yield* currentViewerFrame(viewer);
             expect(latest.image).toMatchObject({ width, height: 659 });
             latest.onReceived?.();
             viewer.painted?.(latest.image!.viewportId);
@@ -2719,7 +2769,28 @@ it.effect("maps actual Chromium JPEGs on reconnect between 477 and 503 by 659", 
                 viewportId: latest.image!.viewportId,
               }),
             );
-            yield* viewer.input({ type: "releaseControl" });
+            yield* viewer.input({
+              type: "mouse",
+              action: "down",
+              button: "left",
+              buttons: 1,
+              x: width - 8,
+              y: 100,
+              viewportId: latest.image!.viewportId,
+            });
+            expect(yield* Effect.promise(() => page.title())).toBe(width + "/" + (width - 8));
+            // Disconnect mid-resize without a paint receipt or an explicit release.
+            const nextWidth = width === 477 ? 503 : 477;
+            yield* viewer.input({
+              type: "viewport",
+              setting: { _tag: "freeform", width: nextWidth, height: 659 },
+            });
+            expect(latest.isCurrent?.()).toBe(false);
+            latest.onReceived?.();
+            viewer.painted?.(latest.image!.viewportId);
+            expect(yield* Queue.clear(viewer.output)).toContainEqual(
+              expect.objectContaining({ _tag: "viewport", width: nextWidth, inputPending: true }),
+            );
           }),
         );
       }
@@ -4588,6 +4659,15 @@ it.effect(
         expect(yield* manager.open({ threadId, profileId }).pipe(Effect.flip)).toMatchObject({
           _tag: "PreviewProfileError",
         });
+        expect(
+          yield* manager.open({ threadId, profileId }, "viewer").pipe(Effect.flip),
+        ).toMatchObject({
+          _tag: "PreviewControlRequiredError",
+          profileMessage: expect.stringContaining("Quit Chrome"),
+        });
+        expect((yield* browser.listProfiles({})).profiles).toContainEqual(
+          expect.objectContaining({ id: profileId, provisioningState: "setup-open" }),
+        );
         managedSetupOpen = false;
         managedAvailable = false;
         expect(yield* manager.open({ threadId, profileId }).pipe(Effect.flip)).toMatchObject({
@@ -6021,6 +6101,56 @@ const privateChromium = Effect.gen(function* () {
   );
   return { browser, tabId, context, page, site, sensitive, manager, set, assertPublic };
 });
+
+it.live("Chromium releases private history while a numbered resize is waiting for paint", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { browser, tabId, page, site, sensitive, set, assertPublic } = yield* privateChromium;
+      const viewer = yield* browser.attachViewer({
+        ...viewerInput(tabId, true),
+        numberedFrames: true,
+        viewerSessionId: "one",
+      });
+      yield* viewer.input({ type: "takeControl" });
+      yield* set(true);
+      yield* Effect.promise(async () => {
+        await page.goto(sensitive);
+        await page.goto(site + "done");
+      });
+      yield* viewer.input({
+        type: "viewport",
+        setting: { _tag: "freeform", width: 477, height: 659 },
+      });
+      const privateFrame = yield* currentViewerFrame(viewer);
+      privateFrame.onReceived?.();
+      yield* set(false);
+      expect(privateFrame.isCurrent?.()).toBe(false);
+      viewer.painted?.(privateFrame.image!.viewportId);
+      yield* assertPublic;
+      const sharedFrame = yield* currentViewerFrame(viewer);
+      const viewportId = sharedFrame.image!.viewportId;
+      expect(viewportId).toBeGreaterThan(privateFrame.image!.viewportId);
+      sharedFrame.onReceived?.();
+      viewer.painted?.(viewportId);
+      const confirmed = expect.objectContaining({
+        _tag: "viewport",
+        width: 477,
+        height: 659,
+        viewportId,
+        inputPending: false,
+      });
+      expect(yield* Queue.clear(viewer.output)).toContainEqual(confirmed);
+      // A new observer rebroadcasts the size. If the backlog is compacted
+      // this can be the only confirmation delivered to the controller.
+      yield* browser.attachViewer({ ...viewerInput(tabId, false), viewerSessionId: "observer" });
+      const repeated = yield* Stream.fromQueue(viewer.output).pipe(
+        Stream.filter((item) => item._tag === "viewport"),
+        Stream.runHead,
+      );
+      expect(Option.getOrThrow(repeated)).toEqual(confirmed);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
 
 it.live.each(["pending", "redirect", "client redirect"])(
   "Chromium stops a private %s before revealing the committed document",

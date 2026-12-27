@@ -40,7 +40,6 @@ const textDecoder = new TextDecoder();
 const MAX_FRAME_WIDTH = 7680;
 const MAX_FRAME_HEIGHT = 4320;
 const FRAME_CAP_SUPPORTED = JSON.stringify({ type: "frameCapSupported" });
-const encodeFrameHeader = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const intValue = (raw: unknown, fallback: number, max: number) => {
   const value = Number(raw);
@@ -215,7 +214,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
         held.push({ frame, ack: release ? null : frame.ack });
         // One write, so no other frame can come between the empty message and its image.
         const messages: [string | Uint8Array, ...Array<string | Uint8Array>] = [frame.data];
-        if (frame.image) messages.unshift(encodeFrameHeader({ type: "image", ...frame.image }));
+        if (frame.image) messages.unshift(encodeJson({ type: "image", ...frame.image }));
         if (probing) messages.unshift(LATENCY_PROBE);
         yield* writeAll(messages);
         if (release) yield* Effect.forkScoped(frame.ack);
@@ -270,7 +269,9 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
           if (nextPaused) pending = null;
           return yield* Effect.andThen(
             dropped ? Effect.forkScoped(dropped.ack) : Effect.void,
-            viewer.setPaused(nextPaused).pipe(Effect.forkScoped, Effect.asVoid),
+            viewer
+              .setPaused(nextPaused)
+              .pipe(Effect.forkScoped({ startImmediately: true }), Effect.asVoid),
           );
         }
         if (

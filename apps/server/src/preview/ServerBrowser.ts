@@ -4320,10 +4320,9 @@ const make = Effect.gen(function* () {
     tab: ServerTab,
     session: CDPSession,
     viewer: ViewerState,
-    raw: unknown,
+    message: Record<string, unknown>,
+    stale: (event: Record<string, unknown>) => boolean,
   ) => {
-    const message = asRecord(raw);
-    if (!message) return;
     const modifiers = modifiersOf(message);
     if (
       ["key", "wheel", "navigate", "history", "reload", "stopLoading", "selectMenu"].includes(
@@ -4338,9 +4337,9 @@ const make = Effect.gen(function* () {
         const action = message.action;
         const left = message.button === "left";
         if (left && action === "down") {
-          const stale = viewer.selectPress;
+          const previous = viewer.selectPress;
           viewer.selectPress = null;
-          if (stale) releaseSelectHandle(viewer, session, stale);
+          if (previous) releaseSelectHandle(viewer, session, previous);
           if (!tab.dialog) {
             viewer.selectPress = await guardSelectPress(
               session,
@@ -4356,6 +4355,8 @@ const make = Effect.gen(function* () {
           ? (message.button as "none" | "left" | "middle" | "right")
           : "none";
         try {
+          // The select guard can span a privacy, pause or viewport change.
+          if (stale(message)) return;
           await session.send("Input.dispatchMouseEvent", {
             type,
             x: num(message.x),
@@ -4417,6 +4418,7 @@ const make = Effect.gen(function* () {
         // Copy keys get disjoint millisecond windows so each frame's copy belongs to one key.
         if (copying)
           while (Date.now() <= tab.copyKeyedUntil) await sleepUntil(tab.copyKeyedUntil + 1);
+        if (stale(message)) return;
         const since = Date.now();
         await session.send("Input.dispatchKeyEvent", {
           type: text ? "keyDown" : "rawKeyDown",
@@ -4930,7 +4932,9 @@ const make = Effect.gen(function* () {
           const request = announceViewport(next);
           next = {
             ...next,
-            ...(request.pending ? { inputPending: true } : {}),
+            // A compacted output queue retains only the latest viewport. A
+            // repeated announcement must carry its paint confirmation too.
+            ...(numbered || request.pending ? { inputPending: request.pending } : {}),
             ...(numbered ? { viewportId: request.viewportId } : {}),
           };
         }
@@ -5289,7 +5293,7 @@ const make = Effect.gen(function* () {
           if (stale(message)) return;
           const dispatch = async (input: Record<string, unknown>) => {
             if (stale(input)) return;
-            await dispatchViewerInput(tab, session, viewer, input);
+            await dispatchViewerInput(tab, session, viewer, input, stale);
           };
           if (
             message.type === "mouse" &&
@@ -5320,7 +5324,7 @@ const make = Effect.gen(function* () {
             const copyRead = await tab.control.human(viewer.id, async () =>
               stale(message) || (!numbered && refusesPress(message, aimedAt))
                 ? undefined
-                : dispatchViewerInput(tab, session, viewer, message),
+                : dispatchViewerInput(tab, session, viewer, message, stale),
             );
             await copyRead?.();
           }

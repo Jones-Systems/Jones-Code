@@ -768,6 +768,32 @@ describe("ServerBrowserSurface taking control", () => {
     ]);
   });
 
+  it("requires another paint and confirmation after a same-size viewport change", async () => {
+    const { screen, canvas, input } = await watch("you");
+    await using _cleanup = screen;
+    const handlers = mocks.createClient.mock.calls.at(-1)![1];
+    const viewport = { width: canvas.width, height: canvas.height, viewportId: 2 };
+    const key = () =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "b", code: "KeyB" }));
+    mocks.sent.length = 0;
+    await act(() => {
+      input.focus();
+      handlers.onViewport({ ...viewport, inputPending: true });
+      key();
+      mocks.painted?.();
+      key();
+    });
+    expect(keys()).toHaveLength(0);
+    expect(input.ownerDocument.activeElement).toBe(input);
+    await act(() => {
+      handlers.onViewport({ ...viewport, inputPending: false });
+      key();
+      handlers.onViewport({ ...viewport, viewportId: 3, inputPending: true });
+      key();
+    });
+    expect(keys().map((event) => event.action)).toEqual(["down"]);
+  });
+
   it("shows when clicks must wait for the resized page", async () => {
     const { screen, canvas } = await watch("you");
     await using _screen = screen;

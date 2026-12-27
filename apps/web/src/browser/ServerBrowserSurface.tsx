@@ -399,7 +399,7 @@ export function ServerBrowserSurface(props: {
     return clientRef.current?.send(input) ?? false;
   };
 
-  const clearInput = () => {
+  const clearInput = (keepFocus = false) => {
     if (inputFrameRef.current !== null) cancelAnimationFrame(inputFrameRef.current);
     inputFrameRef.current = null;
     pendingMoveRef.current = pendingWheelRef.current = null;
@@ -412,7 +412,7 @@ export function ServerBrowserSurface(props: {
     pressedKeysRef.current.clear();
     keySentRef.current = false;
     if (inputRef.current) inputRef.current.value = INPUT_SENTINEL;
-    inputRef.current?.blur();
+    if (!keepFocus) inputRef.current?.blur();
   };
 
   const flushInput = () => {
@@ -765,7 +765,7 @@ export function ServerBrowserSurface(props: {
             // New hosts release on the server's serialized input queue. For old
             // hosts, send releases while the old coordinates are still available.
             if (previous?.viewportId === undefined) releaseHeldInput();
-            clearInput();
+            clearInput(true);
             painted = false;
             painter?.stop();
             painter = startPainter();
