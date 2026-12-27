@@ -1199,10 +1199,14 @@ const finished = (marker: string) => (projection: OrchestrationV2ThreadProjectio
   isIdle(projection) && runOf(projection, marker)?.status === "completed";
 
 /** Sends a steer into the running turn, and returns once the server is done offering it. */
-const steerInto = Effect.fn("steerInto")(function* (account: Account) {
+const steerInto = Effect.fn("steerInto")(function* (
+  account: Account,
+  modelSelection?: ModelSelection,
+) {
   const { run, projection, nativeTurnId } = yield* awaitHeldOn(account);
   yield* send("SYNTHETIC_STEER", {
     dispatchMode: { type: "steer_active", targetRunId: run.id },
+    ...(modelSelection === undefined ? {} : { modelSelection }),
   });
   const turn = projection.providerTurns.find((row) => row.nativeTurnRef?.nativeId === nativeTurnId);
   const outbox = yield* EffectOutbox.EffectOutboxV2;
@@ -1626,11 +1630,7 @@ describe("messages waiting when Codex moves to another account", () => {
   const holdingC = { A: "--hold", C: "--hold-marker SYNTHETIC_CONTINUATION" };
   const steerAndFollower = (modelSelection?: ModelSelection) =>
     Effect.gen(function* () {
-      const { run } = yield* awaitHeldOn("A");
-      yield* send("SYNTHETIC_STEER", {
-        dispatchMode: { type: "steer_active", targetRunId: run.id },
-        ...(modelSelection === undefined ? {} : { modelSelection }),
-      });
+      yield* steerInto("A", modelSelection);
       yield* send("SYNTHETIC_BEHIND", { dispatchMode: queued });
     });
 
@@ -2270,7 +2270,6 @@ describe("messages waiting when Codex moves to another account", () => {
         const server = yield* makeServer(`promoted-${choice}`, holdingC);
         yield* server.run(
           Effect.gen(function* () {
-            const orchestrator = yield* Orchestrator.OrchestratorV2;
             yield* send("SYNTHETIC_ORIGINAL");
             const { projection } = yield* moveToC(
               server,
@@ -2279,20 +2278,21 @@ describe("messages waiting when Codex moves to another account", () => {
                   dispatchMode: queued,
                   ...(choice === "picked" ? { modelSelection: selectionOn("A") } : {}),
                 });
-                const { run, projection } = yield* awaitHeldOn("A");
-                yield* orchestrator.dispatch({
-                  type: "queued-message.promote-to-steer",
-                  commandId: CommandId.make("owner-send-now"),
-                  threadId,
-                  queuedRunId: runOf(projection, "SYNTHETIC_QUEUED")!.id,
-                  targetRunId: run.id,
-                });
+                // Wait for the worker to record the offer before failing A.
+                // A claim cancelled mid-send has unknown delivery and must warn.
+                yield* sendNow("SYNTHETIC_QUEUED");
               }),
             );
             const returned = runOf(projection, "SYNTHETIC_QUEUED");
             assert.equal(returned?.status, "queued");
             assert.deepEqual(returned?.modelSelection, selectionOn(account));
           }),
+        );
+        assert.deepEqual(
+          (yield* server.traces)
+            .filter((row) => row.method === "turn/steer")
+            .map((row) => row.inputMarker),
+          ["SYNTHETIC_QUEUED"],
         );
         assert.deepEqual(yield* server.startedOn("SYNTHETIC_QUEUED"), []);
       }).pipe(provideFailoverTest),
