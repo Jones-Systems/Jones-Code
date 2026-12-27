@@ -287,10 +287,10 @@ const handlers = {
     invokeMutation<PreviewAutomationStatus>("navigate", input, input.timeoutMs),
   ),
   preview_resize: McpToolAccess.actsAsCaller((input) =>
-    invokeMutation<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
+    invokeTargeted<PreviewAutomationResizeResult>("resize", input, input.timeoutMs),
   ),
   preview_set_appearance: McpToolAccess.actsAsCaller((input) =>
-    invokeMutation<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
+    invokeTargeted<PreviewAutomationSetColorSchemeResult>("setColorScheme", input),
   ),
   preview_snapshot: McpToolAccess.readsAsCaller((input) => {
     const { includeImage, save, ...operationInput } = input ?? {};

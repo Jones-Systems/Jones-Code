@@ -270,7 +270,6 @@ export const PreviewAutomationNavigateInput = Schema.Struct({
 export type PreviewAutomationNavigateInput = typeof PreviewAutomationNavigateInput.Type;
 
 export const PreviewAutomationResizeInput = Schema.Struct({
-  actionId: OptionalPreviewActionId,
   ...PreviewAutomationTabTargetFields,
   mode: Schema.Literals(["fill", "freeform", "preset"]),
   preset: Schema.optional(PreviewViewportPresetId),
@@ -318,7 +317,6 @@ export const PreviewAutomationColorScheme = Schema.Literals(["system", "light", 
 export type PreviewAutomationColorScheme = typeof PreviewAutomationColorScheme.Type;
 
 export const PreviewAutomationSetColorSchemeInput = Schema.Struct({
-  actionId: OptionalPreviewActionId,
   ...PreviewAutomationTabTargetFields,
   colorScheme: PreviewAutomationColorScheme,
 });

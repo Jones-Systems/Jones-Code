@@ -157,10 +157,7 @@ const PreviewResizeTool = safeBrowserTool(
     description:
       "Resize the chosen tab: {mode:'fill'}, {mode:'freeform',width,height}, or {mode:'preset',preset,orientation}. Changes CSS size only, not the user agent.",
     parameters: PreviewAutomationResizeInput,
-    success: Schema.Union([
-      PreviewActionReceipt,
-      Schema.Struct({ ...PreviewAutomationResizeResult.fields, ...presentationFields }),
-    ]),
+    success: Schema.Struct({ ...PreviewAutomationResizeResult.fields, ...presentationFields }),
     failure: PreviewToolFailure,
     dependencies,
   })
@@ -173,13 +170,10 @@ const PreviewSetAppearanceTool = safeBrowserTool(
     description:
       "Set `prefers-color-scheme` for the chosen tab: 'dark', 'light', or 'system' to clear the override.",
     parameters: PreviewAutomationSetColorSchemeInput,
-    success: Schema.Union([
-      PreviewActionReceipt,
-      Schema.Struct({
-        ...PreviewAutomationSetColorSchemeResult.fields,
-        ...presentationFields,
-      }),
-    ]),
+    success: Schema.Struct({
+      ...PreviewAutomationSetColorSchemeResult.fields,
+      ...presentationFields,
+    }),
     failure: PreviewToolFailure,
     dependencies,
   })

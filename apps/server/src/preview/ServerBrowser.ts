@@ -957,24 +957,30 @@ const make = Effect.gen(function* () {
       broadcastControl(tab);
     },
   });
+  const receiptControl = (threadId: string, tabId: string) => {
+    const key = tabKey(threadId, tabId);
+    const tab = tabs.get(key);
+    return tab && !tab.closing && tab.control.isOpen && !privacy.isPrivate(key)
+      ? tab.control
+      : undefined;
+  };
   const actionReceipts = new ActionReceipts(
-    (threadId, tabId, agentSessionId) => {
-      const key = tabKey(threadId, tabId);
-      const tab = tabs.get(key);
+    (threadId, tabId, agentSessionId, predecessor) => {
+      const control = receiptControl(threadId, tabId);
       return (
-        !!tab &&
-        !tab.closing &&
-        tab.control.isOpen &&
-        !privacy.isPrivate(key) &&
-        tab.control.agentMayAct(agentSessionId)
+        !!control &&
+        (control.agentMayAct(agentSessionId) ||
+          (control.agentId === predecessor && !control.held && control.controller === null))
       );
     },
     ({ threadId, tabId, agentSessionId }) => {
-      const key = tabKey(threadId, tabId);
-      const tab = tabs.get(key);
-      return tab && !tab.closing && tab.control.isOpen && !privacy.isPrivate(key)
-        ? handoff.claim(tab.control, agentSessionId)
-        : Effect.void;
+      const control = receiptControl(threadId, tabId);
+      const owner = control?.agentId;
+      if (!owner || owner === agentSessionId || control.held || control.controller !== null)
+        return Effect.undefined;
+      return handoff
+        .succeeds(agentSessionId, owner)
+        .pipe(Effect.map((eligible) => (eligible ? owner : undefined)));
     },
   );
   const pendingTabs = new Map<

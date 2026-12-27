@@ -27,6 +27,14 @@ interface Target extends PreviewActionLookup {
   readonly providerInstanceId: string;
 }
 
+type Accessible = (
+  threadId: string,
+  tabId: string,
+  agentSessionId: string,
+  predecessor?: string,
+) => boolean;
+type Predecessor = (target: Target) => Effect.Effect<string | undefined>;
+
 interface Entry {
   readonly owner: string;
   readonly fingerprint: string;
@@ -53,15 +61,12 @@ export class ActionReceipts {
   readonly #tabs = new Map<string, Map<string, Entry>>();
   // The in-process host sees the very same request, even if its caller stopped waiting.
   readonly #requests = new WeakMap<PreviewAutomationRequest, Entry>();
-  readonly #accessible: (threadId: string, tabId: string, agentSessionId: string) => boolean;
-  readonly #claim: (target: Target) => Effect.Effect<void>;
+  readonly #accessible: Accessible;
+  readonly #predecessor: Predecessor;
 
-  constructor(
-    accessible: (threadId: string, tabId: string, agentSessionId: string) => boolean,
-    claim: (target: Target) => Effect.Effect<void> = () => Effect.void,
-  ) {
-    this.#claim = claim;
+  constructor(accessible: Accessible, predecessor: Predecessor = () => Effect.undefined) {
     this.#accessible = accessible;
+    this.#predecessor = predecessor;
   }
 
   close(threadId: string, tabId: string) {
@@ -89,73 +94,79 @@ export class ActionReceipts {
     input: unknown,
     send: (dispatch: ActionDispatch) => Effect.Effect<A, E>,
   ) {
-    return Effect.andThen(
-      Effect.suspend(() => this.#claim(target)),
-      Effect.uninterruptibleMask((restore) =>
-        Effect.suspend<ActionResponse<A>, E | PreviewActionRefusal, never>(() => {
-          if (!this.#accessible(target.threadId, target.tabId, target.agentSessionId))
-            return Effect.fail(unavailable());
-          const key = tabKey(target.threadId, target.tabId);
-          const owner = this.#owner(target);
-          const tab = this.#tabs.get(key) ?? new Map<string, Entry>();
-          // An eligible successor can use fresh IDs. Old IDs remain reserved across sessions.
-          const id = this.#digest(target.actionId);
-          const fingerprint = this.#digest([operation, input]);
-          const previous = tab.get(id);
-          if (previous) {
-            if (previous.owner !== owner || previous.fingerprint !== fingerprint)
+    // Credential checks may suspend. Only inspect the ledger once they finish, and
+    // recheck live access, deduplicate and reserve in one synchronous step. The
+    // browser's normal dispatch path owns any actual handoff.
+    return Effect.flatMap(
+      Effect.suspend(() => this.#predecessor(target)),
+      (predecessor) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.suspend<ActionResponse<A>, E | PreviewActionRefusal, never>(() => {
+            if (
+              !this.#accessible(target.threadId, target.tabId, target.agentSessionId, predecessor)
+            )
+              return Effect.fail(unavailable());
+            const key = tabKey(target.threadId, target.tabId);
+            const owner = this.#owner(target);
+            const tab = this.#tabs.get(key) ?? new Map<string, Entry>();
+            // An eligible successor can use fresh IDs. Old IDs remain reserved across sessions.
+            const id = this.#digest(target.actionId);
+            const fingerprint = this.#digest([operation, input]);
+            const previous = tab.get(id);
+            if (previous) {
+              if (previous.owner !== owner || previous.fingerprint !== fingerprint)
+                return Effect.fail(
+                  new PreviewActionRefusal({
+                    code: "action_id_conflict",
+                    message: "This actionId is already in use.",
+                  }),
+                );
+              return Effect.succeed({ receipt: previous.receipt });
+            }
+            // Forgetting an ID while its tab is open would turn a retry into a new action.
+            if (
+              tab.size >= MAX_IDS_PER_TAB ||
+              (!this.#tabs.has(key) && this.#tabs.size >= MAX_TRACKED_TABS)
+            )
               return Effect.fail(
                 new PreviewActionRefusal({
-                  code: "action_id_conflict",
-                  message: "This actionId is already in use.",
+                  code: "action_receipts_full",
+                  message:
+                    "The action receipt limit was reached. No action was sent. Use a new tab for new actions.",
                 }),
               );
-            return Effect.succeed({ receipt: previous.receipt });
-          }
-          // Forgetting an ID while its tab is open would turn a retry into a new action.
-          if (
-            tab.size >= MAX_IDS_PER_TAB ||
-            (!this.#tabs.has(key) && this.#tabs.size >= MAX_TRACKED_TABS)
-          )
-            return Effect.fail(
-              new PreviewActionRefusal({
-                code: "action_receipts_full",
-                message:
-                  "The action receipt limit was reached. No action was sent. Use a new tab for new actions.",
-              }),
-            );
 
-          // Cancellation can land at any Effect boundary. Mask reservation until the cleanup
-          // is installed, then restore interruptibility for dispatch and the entire wait.
-          const entry: Entry = {
-            owner,
-            fingerprint,
-            phase: "reserved",
-            receipt: { state: "running" },
-          };
-          tab.set(id, entry);
-          this.#tabs.set(key, tab);
-          return restore(
-            Effect.suspend(() =>
-              send({
-                ledger: this,
-                offered: (request) => {
-                  entry.phase = "offered";
-                  this.#requests.set(request, entry);
-                },
-              }),
-            ),
-          ).pipe(
-            Effect.map((result) => ({ result })),
-            Effect.ensuring(
-              Effect.sync(() => {
-                if (entry.receipt.state === "running")
-                  entry.receipt = entry.phase === "reserved" ? { state: "not_started" } : unknown;
-              }),
-            ),
-          );
-        }),
-      ),
+            // Cancellation can land at any Effect boundary. Mask reservation until the cleanup
+            // is installed, then restore interruptibility for dispatch and the entire wait.
+            const entry: Entry = {
+              owner,
+              fingerprint,
+              phase: "reserved",
+              receipt: { state: "running" },
+            };
+            tab.set(id, entry);
+            this.#tabs.set(key, tab);
+            return restore(
+              Effect.suspend(() =>
+                send({
+                  ledger: this,
+                  offered: (request) => {
+                    entry.phase = "offered";
+                    this.#requests.set(request, entry);
+                  },
+                }),
+              ),
+            ).pipe(
+              Effect.map((result) => ({ result })),
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (entry.receipt.state === "running")
+                    entry.receipt = entry.phase === "reserved" ? { state: "not_started" } : unknown;
+                }),
+              ),
+            );
+          }),
+        ),
     );
   }
 

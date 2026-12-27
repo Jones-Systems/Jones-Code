@@ -8506,13 +8506,40 @@ it.effect(
         yield* broker.invokeAction({ ...action, scope: first.scope });
         yield* first.end;
         const second = yield* startAgent();
-        yield* invokeAs(second.scope, tabId)("snapshot");
+        const ownTab = invokeAs(second.scope);
+        const own = yield* ownTab<PreviewAutomationStatus>("open", {
+          reuseExistingTab: false,
+          show: false,
+        });
+        expect(own.tabId).not.toBe(tabId);
         expect(yield* broker.actionStatus(second.scope, action)).toEqual({ state: "unknown" });
         expect(
           yield* broker.invokeAction({ ...action, scope: second.scope }).pipe(Effect.flip),
         ).toMatchObject({ code: "action_id_conflict" });
+        // The refused ID must not make this session the owner of two tabs.
+        expect(yield* ownTab<string>("evaluate")).toBe("evaluated");
+        const inherited = invokeAs(second.scope, tabId);
+        expect((yield* inherited<PreviewAutomationStatus>("status")).control?.ownedByCaller).toBe(
+          false,
+        );
+        yield* inherited("snapshot");
         const next = { ...action, scope: second.scope, actionId: "new" };
-        expect(yield* broker.invokeAction(next)).toEqual({ result: "evaluated" });
+        const send = contexts[0]!.sessions[0]!.send;
+        send.mockClear();
+        const results = yield* Effect.all([broker.invokeAction(next), broker.invokeAction(next)], {
+          concurrency: 2,
+        });
+        expect(results).toContainEqual({ result: "evaluated" });
+        expect(results).toContainEqual({
+          receipt: { state: expect.stringMatching(/^(running|completed)$/) },
+        });
+        expect(
+          send.mock.calls.filter(
+            ([method, input]) =>
+              method === "Runtime.evaluate" &&
+              (input as { expression?: string }).expression === action.input.expression,
+          ),
+        ).toHaveLength(1);
         expect(yield* broker.actionStatus(second.scope, next)).toEqual({ state: "completed" });
         expect(yield* broker.actionStatus(second.scope, action)).toEqual({ state: "unknown" });
       }),

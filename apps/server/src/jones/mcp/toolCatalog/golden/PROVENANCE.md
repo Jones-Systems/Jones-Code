@@ -23,10 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
-Regenerated in write mode on 2026-12-27 EST from `16b57d9e08` plus revised browser
+Regenerated in write mode on 2026-12-27 EST from `e009271af9` plus revised browser
 action receipts. The optional `actionId` changed the schemas of
-`preview_status`, `preview_act`, `preview_navigate`, `preview_dialog`,
-`preview_evaluate`, `preview_resize` and `preview_set_appearance`.
+`preview_status`, `preview_act`, `preview_navigate`, `preview_dialog` and
+`preview_evaluate`.
 
 Regenerated in write mode on 2026-12-26 EST from `787aa764fb` plus the
 sidebar profile tools. Added `t3_profiles_list`, `t3_profile_create`,
