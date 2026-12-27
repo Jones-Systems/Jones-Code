@@ -30,6 +30,7 @@ import {
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import { PreviewFailure, previewFailureCode } from "../jones/previewHealth/toolFailure.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
@@ -748,6 +749,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       ).pipe(
         Effect.tapError(
           Effect.fnUntraced(function* (error) {
+            const preview = yield* PreviewFailure;
+            if (preview) preview.code = previewFailureCode(error);
             const failure = yield* ToolFailures.ToolCallFailure;
             const code = ToolFailures.declaredFailureCode(error);
             if (failure !== undefined && code !== undefined) failure.code = code;

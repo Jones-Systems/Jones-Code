@@ -17,6 +17,7 @@ import {
   PreviewHandoffOutcome,
 } from "./jones/browserHandoff.ts";
 import { OptionalPreviewActionId } from "./jones/previewActions.ts";
+import { previewHealthFields } from "./jones/previewHealth.ts";
 import { PreviewDownloadState } from "./jones/previewDownloads.ts";
 
 const BoundedUrl = Schema.String.check(Schema.isTrimmed())
@@ -93,6 +94,7 @@ export const PreviewAutomationLoadError = Schema.Struct({
 export type PreviewAutomationLoadError = typeof PreviewAutomationLoadError.Type;
 
 export const PreviewAutomationStatus = Schema.Struct({
+  ...previewHealthFields,
   available: Schema.Boolean,
   visible: Schema.Boolean.annotate({ description: VISIBLE_DESCRIPTION }),
   /** Set when `visible` is false for an open tab, so an agent can tell the user where to find it. */
