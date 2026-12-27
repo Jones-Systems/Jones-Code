@@ -5086,7 +5086,7 @@
     },
     {
       "id": "assistant-citation",
-      "scope": "Placement of the Cite and Ask in side chat actions at the start of the selected line.",
+      "scope": "Placement of the Cite and Ask in side chat actions at the start of the selected line, and Cite shortcut focus before an HTML preview receives its updated shortcut configuration.",
       "tests": ["apps/web/src/jones/syncComposition/blendedChoices.browser.test.tsx"]
     },
     {
