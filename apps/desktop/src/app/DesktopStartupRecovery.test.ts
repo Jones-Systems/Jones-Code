@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -17,6 +18,10 @@ import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 
 import { createInitialDesktopUpdateState } from "../updates/updateMachine.ts";
 import { listen, resolveStartupRecoveryOffer } from "./DesktopStartupRecovery.ts";
+
+type DownloadSelection = Parameters<
+  NonNullable<DesktopUpdates.DesktopUpdates["Service"]["downloadSelected"]>
+>[0];
 
 const updateState = (patch: Partial<DesktopUpdateState>): DesktopUpdateState => ({
   ...createInitialDesktopUpdateState(
@@ -38,9 +43,28 @@ const timedOutDownload = updateState({
     channel: "jones-main",
     phase: "error",
     capability: { check: true, download: true, install: false },
+    provenance: {
+      artifactId: 13,
+      sourceSha: "b".repeat(40),
+      repository: "Jones-Systems/Jones-Code",
+      sourceTree: "c".repeat(40),
+      workflow: ".github/workflows/artifact-desktop-mac.yml",
+      runId: 11,
+      runAttempt: 1,
+      artifactDigest: "d".repeat(64),
+      platform: "darwin",
+      architecture: "arm64",
+      version: "0.1.4",
+    },
   },
   message: "Download failed (no data for 2 minutes). Try downloading the update again.",
 });
+
+function updateLink(html: string): string {
+  const link = html.match(/href="(https:\/\/startup-recovery\.invalid\/update[^"]*)"/)?.[1];
+  if (link === undefined) throw new Error(`No update link in:\n${html}`);
+  return link;
+}
 
 it("does not offer a downgrade after a startup failure", () => {
   expect(
@@ -160,17 +184,19 @@ it.effect("installs the build the update action downloaded, not the one it offer
   Effect.scoped(
     Effect.gen(function* () {
       const installed = yield* Deferred.make<string>();
-      const shown = yield* Deferred.make<void>();
+      const shown = yield* Deferred.make<string>();
       let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
       const recovery = {
         isDestroyed: () => false,
-        loadURL: () => Promise.resolve(),
+        loadURL: async (url: string) => {
+          await Promise.resolve();
+          Deferred.doneUnsafe(shown, Effect.succeed(decodeURIComponent(url)));
+        },
         once: () => {},
         webContents: {
           setWindowOpenHandler: () => {},
           on: (_event: string, listener: typeof navigate) => {
             navigate = listener;
-            Deferred.doneUnsafe(shown, Effect.void);
           },
         },
       } as unknown as Electron.BrowserWindow;
@@ -207,7 +233,15 @@ it.effect("installs the build the update action downloaded, not the one it offer
                 completed: true,
                 state: updateState({ status: "downloaded", downloadedVersion: "0.1.5" }),
               }),
-              installPrepared: (version: string) => Deferred.succeed(installed, version),
+              installPrepared: (version: string) =>
+                Deferred.succeed(installed, version).pipe(
+                  Effect.as({
+                    accepted: true,
+                    completed: false,
+                    failed: false,
+                    state: updateState({ status: "downloaded", downloadedVersion: version }),
+                  }),
+                ),
             } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
           ),
         ),
@@ -218,9 +252,167 @@ it.effect("installs the build the update action downloaded, not the one it offer
         kind: "incompatible-database",
         output: "Failure details",
       });
-      yield* Deferred.await(shown);
-      navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/update");
+      const html = yield* Deferred.await(shown);
+      navigate!({ preventDefault: () => {} }, updateLink(html));
       expect(yield* Deferred.await(installed)).toBe("0.1.5");
+    }),
+  ).pipe(Effect.provide(DesktopState.layer)),
+);
+
+it.effect("binds native recovery Retry and Restart to what the window showed", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const initial = timedOutDownload;
+      const jones = initial.jones!;
+      const next = {
+        ...initial,
+        jones: { ...jones, provenance: { ...jones.provenance!, artifactId: 99 } },
+      };
+      const downloading = updateState({
+        status: "downloading",
+        availableVersion: next.availableVersion,
+        jones: { ...next.jones, phase: "downloading" },
+      });
+      const staged = updateState({
+        status: "downloaded",
+        availableVersion: next.availableVersion,
+        downloadedVersion: next.availableVersion,
+        jones: { ...next.jones, phase: "staged", stagedHandle: "first-stage" },
+      });
+      const replacement = {
+        ...staged,
+        jones: { ...staged.jones!, stagedHandle: "replacement-stage" },
+      };
+      const events = yield* Queue.unbounded<
+        | { kind: "document"; html: string }
+        | { kind: "download"; selection: DownloadSelection | undefined }
+        | { kind: "restart"; version: string; handle: string | undefined }
+      >();
+      const live = yield* Ref.make(initial);
+      const changes = yield* Queue.unbounded<DesktopUpdateState>();
+      const finishDownload = yield* Deferred.make<void>();
+      const finishRestart = yield* Deferred.make<void>();
+      const restartAccepted = yield* Deferred.make<boolean>();
+      const publish = (state: DesktopUpdateState) =>
+        Ref.set(live, state).pipe(Effect.andThen(Queue.offer(changes, state)));
+      let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
+      const click = (url: string) => navigate!({ preventDefault: () => {} }, url);
+      const read = Effect.gen(function* () {
+        const event = yield* Queue.take(events);
+        expect(event.kind, JSON.stringify(event)).toBe("document");
+        return event.kind === "document" ? event.html : "";
+      });
+      const recovery = {
+        isDestroyed: () => false,
+        loadURL: (url: string) => {
+          Queue.offerUnsafe(events, { kind: "document", html: decodeURIComponent(url) });
+          return Promise.resolve();
+        },
+        once: () => {},
+        webContents: {
+          setWindowOpenHandler: () => {},
+          on: (_event: string, listener: typeof navigate) => {
+            navigate = listener;
+          },
+        },
+      } as unknown as Electron.BrowserWindow;
+      const state = yield* DesktopState.DesktopState;
+      yield* listen.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              appVersion: "0.1.3",
+              logDir: "/task/logs",
+            } as DesktopEnvironment.DesktopEnvironment["Service"]),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              on: () => Effect.void,
+            } as unknown as ElectronApp.ElectronApp["Service"]),
+            Layer.succeed(
+              ElectronShell.ElectronShell,
+              {} as ElectronShell.ElectronShell["Service"],
+            ),
+            Layer.succeed(ElectronTheme.ElectronTheme, {
+              shouldUseDarkColors: Effect.succeed(false),
+            } as ElectronTheme.ElectronTheme["Service"]),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              main: Effect.succeedNone,
+              create: () => Effect.succeed(recovery),
+            } as unknown as ElectronWindow.ElectronWindow["Service"]),
+            Layer.succeed(DesktopUpdates.DesktopUpdates, {
+              subscribe: Effect.succeed({ latest: initial, changes: Stream.fromQueue(changes) }),
+              check: () => Effect.void,
+              getState: Ref.get(live),
+              download: Effect.gen(function* () {
+                yield* Queue.offer(events, { kind: "download", selection: undefined });
+                return { accepted: false, completed: false, state: yield* Ref.get(live) };
+              }),
+              downloadSelected: (selection: DownloadSelection) =>
+                Effect.gen(function* () {
+                  yield* Queue.offer(events, { kind: "download", selection });
+                  yield* publish(downloading);
+                  yield* Deferred.await(finishDownload);
+                  yield* publish(staged);
+                  return { accepted: true, completed: true, state: staged };
+                }),
+              installPrepared: (version: string, handle?: string) =>
+                Effect.gen(function* () {
+                  yield* Queue.offer(events, { kind: "restart", version, handle });
+                  yield* Deferred.await(finishRestart);
+                  const accepted = handle === (yield* Ref.get(live)).jones?.stagedHandle;
+                  const installing = updateState({
+                    ...replacement,
+                    jones: { ...replacement.jones, phase: "installing" },
+                  });
+                  if (accepted) yield* publish(installing);
+                  yield* Deferred.succeed(restartAccepted, accepted);
+                  return { accepted, completed: false, failed: false, state: yield* Ref.get(live) };
+                }),
+            } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+          ),
+        ),
+      );
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        kind: "generic",
+        reason: "The server failed before readiness",
+        output: "Synthetic startup failure",
+      });
+
+      const firstOffer = updateLink(yield* read);
+      yield* Ref.set(live, next); // Authority changed before its notification reached the window.
+      click(firstOffer);
+      const latestOffer = yield* read;
+      expect(latestOffer).toContain("The update changed. Review the current build and try again.");
+      const retry = updateLink(latestOffer);
+      expect(retry).not.toBe(firstOffer);
+      click(retry);
+      click(retry);
+      expect(yield* Queue.take(events)).toEqual({
+        kind: "download",
+        selection: { artifactId: 99, sourceSha: next.jones.provenance.sourceSha },
+      });
+      expect(yield* read).toContain("Downloading 0.1.4.");
+      yield* Deferred.succeed(finishDownload, undefined);
+      const firstStage = yield* read;
+      expect(firstStage).toContain("Restart to update");
+
+      yield* Ref.set(live, replacement);
+      click(updateLink(firstStage));
+      const latestStage = yield* read;
+      expect(latestStage).toContain("The update changed. Review the current build and try again.");
+      const restart = updateLink(latestStage);
+      expect(restart).not.toBe(updateLink(firstStage));
+      click(restart);
+      click(restart);
+      expect(yield* Queue.take(events)).toEqual({
+        kind: "restart",
+        version: "0.1.4",
+        handle: "replacement-stage",
+      });
+      yield* Deferred.succeed(finishRestart, undefined);
+      expect(yield* Deferred.await(restartAccepted)).toBe(true);
+      expect(yield* read).toContain("Restarting to update");
+      expect(yield* Queue.size(events)).toBe(0);
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
 );
@@ -232,7 +424,7 @@ it.effect("patches transfer text and copies changed startup failures", () =>
       const rendered = yield* Queue.unbounded<{ kind: "document" | "text"; content: string }>();
       const updates = yield* Queue.unbounded<DesktopUpdateState>();
       const copied = yield* Deferred.make<string>();
-      let failNextPatch = false;
+      let patchFailure: "rejected" | "missing" | undefined;
       let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
       const recovery = {
         isDestroyed: () => false,
@@ -244,11 +436,14 @@ it.effect("patches transfer text and copies changed startup failures", () =>
         webContents: {
           executeJavaScriptInIsolatedWorld: (_world: number, scripts: Electron.WebSource[]) => {
             Queue.offerUnsafe(rendered, { kind: "text", content: scripts[0]!.code });
-            if (failNextPatch) {
-              failNextPatch = false;
-              return Promise.reject(new Error("Synthetic isolated-world failure"));
+            if (patchFailure !== undefined) {
+              const failure = patchFailure;
+              patchFailure = undefined;
+              return failure === "rejected"
+                ? Promise.reject(new Error("Synthetic isolated-world failure"))
+                : Promise.resolve(false);
             }
-            return Promise.resolve();
+            return Promise.resolve(true);
           },
           setWindowOpenHandler: () => {},
           on: (_event: string, listener: typeof navigate) => {
@@ -305,13 +500,14 @@ it.effect("patches transfer text and copies changed startup failures", () =>
               }),
               check: () => Effect.void,
               getState: Effect.succeed(timedOutDownload),
-              download: Queue.offer(updates, downloading).pipe(
-                Effect.as({
-                  accepted: true,
-                  completed: false,
-                  state: downloading,
-                }),
-              ),
+              downloadSelected: () =>
+                Queue.offer(updates, downloading).pipe(
+                  Effect.as({
+                    accepted: true,
+                    completed: false,
+                    state: downloading,
+                  }),
+                ),
             } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
           ),
         ),
@@ -348,23 +544,28 @@ it.effect("patches transfer text and copies changed startup failures", () =>
         content: expect.stringContaining("2.0 MB of 5.0 MB · No data for 30+ seconds"),
       });
       expect(sample.content).toContain(`document.getElementById("${descriptionId}")`);
-      failNextPatch = true;
       const { jones: _jones, ...legacy } = downloading;
-      yield* Queue.offer(updates, { ...legacy, downloadPercent: null });
-      expect(yield* Queue.take(rendered)).toEqual({
-        kind: "text",
-        content: expect.stringContaining("Downloading 0.1.4."),
-      });
-      expect(yield* Queue.take(rendered)).toEqual({
-        kind: "document",
-        content: expect.stringContaining("Downloading 0.1.4."),
-      });
+      for (const [failure, downloadPercent, text] of [
+        ["rejected", null, "Downloading 0.1.4."],
+        ["missing", 32, "Downloading 0.1.4 (30%)."],
+      ] as const) {
+        patchFailure = failure;
+        yield* Queue.offer(updates, { ...legacy, downloadPercent });
+        expect(yield* Queue.take(rendered)).toEqual({
+          kind: "text",
+          content: expect.stringContaining(text),
+        });
+        expect(yield* Queue.take(rendered)).toEqual({
+          kind: "document",
+          content: expect.stringContaining(text),
+        });
+      }
       yield* Queue.offer(updates, timedOutDownload);
       const retry = yield* Queue.take(rendered);
       expect(retry.kind).toBe("document");
       expect(retry.content).toContain("Download failed (no data for 2 minutes).");
-      expect(retry.content).toContain("Retry update to 0.1.4");
-      navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/update");
+      expect(retry.content).toContain("Retry download of 0.1.4");
+      navigate!({ preventDefault: () => {} }, updateLink(retry.content));
       expect(yield* Queue.take(rendered)).toEqual({
         kind: "document",
         content: expect.stringContaining("1.0 MB of 5.0 MB, 1.0 MB/s"),

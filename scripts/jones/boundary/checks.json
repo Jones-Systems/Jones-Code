@@ -2524,7 +2524,6 @@
         "apps/server/src/jones/updates/nativeAuthorityTransition.test.ts",
         "apps/server/src/jones/updates/trialGate.test.ts",
         "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
-        "apps/desktop/src/jones/updates/startupRecoveryIpc.test.ts",
         "apps/desktop/src/jones/updates/previewUpdateTarget.test.ts",
         "apps/desktop/src/jones/updates/jonesMacStaging.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
@@ -2608,7 +2607,6 @@
         "vp test run packages/contracts/src/environment.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/persistence/ForeignHistoryCompatibility.test.ts apps/server/src/persistence/Migrations/064_CanonicalizeThreadPullRequestLinks.test.ts apps/server/src/persistence/Migrations/066_RepairClientSettlementTimestamps.test.ts apps/server/src/jones/updates/recoverStagedSelection.test.ts scripts/jones/updates/recover-staged-selection.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run scripts/jones/updates/desktop-worker-smoke.test.ts --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/desktop/src/jones/updates/startupRecoveryIpc.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/web/src/jones/updates/qualifiedBuildReview.browser.test.tsx packages/contracts/src/jones/jonesUpdates.catalog.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/updates/configComposition.test.ts apps/server/src/jones/updates/launcherConnectComposition.test.ts apps/server/src/jones/updates/retainedPolicyConfig.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/cloud/qualifiedRollback.test.ts --maxWorkers=1 --no-file-parallelism"

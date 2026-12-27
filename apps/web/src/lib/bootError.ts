@@ -16,6 +16,9 @@ const MAX_ERROR_CHARS = 6_000;
 const COPY_BLOCKED = "Copy was blocked. The text is selected so you can copy it manually.";
 const UPDATE_DOWNLOAD_FAILED = "The update download failed. Try downloading it again.";
 const UPDATE_INSTALL_FAILED = "The update install failed. Try Restart to update again.";
+const UPDATE_CHANGED = "The update changed. Review the current build and try again.";
+const UPDATE_STAGE_UNKNOWN =
+  "The downloaded build cannot be identified. Copy the error details for help.";
 
 /** The Windows launcher is a `.cmd` run from PowerShell, which needs `&` to run a quoted path. */
 function launcherCommand(launcherPath: string) {
@@ -63,11 +66,31 @@ function updateActionFor(state: DesktopUpdateState | null | undefined) {
       const percent = state.downloadPercent === null ? null : Math.round(state.downloadPercent);
       return { kind: "downloading", percent, transfer } as const;
     }
-    case "downloaded":
-      return { kind: "install" } as const;
+    case "downloaded": {
+      if (state.jones === undefined) return { kind: "install", stagedHandle: undefined } as const;
+      if (state.jones.phase === "preparing" || state.jones.phase === "installing")
+        return { kind: "restarting" } as const;
+      const stagedHandle = state.jones.stagedHandle;
+      return stagedHandle === undefined
+        ? ({ kind: "unidentified" } as const)
+        : ({ kind: "install", stagedHandle } as const);
+    }
     default:
       return null;
   }
+}
+
+type UpdateAction = ReturnType<typeof updateActionFor>;
+type UpdateRequest = Extract<UpdateAction, { kind: "download" | "install" }>;
+
+function sameUpdateRequest(request: UpdateRequest, current: UpdateAction) {
+  if (request.kind === "install")
+    return current?.kind === "install" && request.stagedHandle === current.stagedHandle;
+  return (
+    current?.kind === "download" &&
+    request.selection?.artifactId === current.selection?.artifactId &&
+    request.selection?.sourceSha === current.selection?.sourceSha
+  );
 }
 
 function safeString(value: unknown) {
@@ -226,56 +249,100 @@ function mountUpdateButton(
   note: HTMLParagraphElement,
   announce: (text: string) => void,
 ) {
-  let action: ReturnType<typeof updateActionFor> = null;
-  const render = (state: DesktopUpdateState) => {
+  let state: DesktopUpdateState | undefined;
+  let action: UpdateAction = null;
+  let pending = false;
+  let feedback = "";
+  let announced = "";
+  let pushes = 0;
+  const render = () => {
     action = updateActionFor(state);
-    button.hidden = action === null;
+    button.hidden = action === null || action.kind === "unidentified";
     // aria-disabled keeps keyboard focus on the button while the download runs.
-    button.setAttribute("aria-disabled", String(action?.kind === "downloading"));
-    const retryDownload = action?.kind === "download" && state.errorContext === "download";
+    button.setAttribute(
+      "aria-disabled",
+      String(pending || action?.kind === "downloading" || action?.kind === "restarting"),
+    );
+    const retryDownload = action?.kind === "download" && state?.errorContext === "download";
     if (action?.kind === "download")
       button.textContent = retryDownload ? "Retry download" : "Download update";
     if (action?.kind === "downloading")
       button.textContent =
         action.percent === null ? "Downloading update" : `Downloading update (${action.percent}%)`;
     if (action?.kind === "install") button.textContent = "Restart to update";
-    const failure = retryDownload
-      ? ((state.jones?.phase === "error" ? state.message : null) ?? UPDATE_DOWNLOAD_FAILED)
-      : action?.kind === "install" && state.errorContext === "install"
-        ? UPDATE_INSTALL_FAILED
-        : "";
+    if (action?.kind === "restarting") button.textContent = "Restarting to update";
+    const failure =
+      feedback ||
+      (retryDownload
+        ? ((state?.jones?.phase === "error" ? state.message : null) ?? UPDATE_DOWNLOAD_FAILED)
+        : action?.kind === "install" && state?.errorContext === "install"
+          ? UPDATE_INSTALL_FAILED
+          : action?.kind === "unidentified"
+            ? UPDATE_STAGE_UNKNOWN
+            : "");
     const transfer = action?.kind === "downloading" ? action.transfer : undefined;
     const detail = transfer ?? failure;
+    const announcement =
+      action?.kind === "restarting" ? "Restarting to update" : detail === failure ? failure : "";
+    if (announced !== announcement) {
+      announced = announcement;
+      announce(announcement);
+    }
     if (detail === note.textContent) return;
     note.textContent = detail;
     note.hidden = !detail;
     if (detail) button.setAttribute("aria-describedby", note.id);
     else button.removeAttribute("aria-describedby");
-    if (failure) announce(failure);
   };
-  button.addEventListener("click", () => {
-    const run =
-      action?.kind === "install"
-        ? bridge.installUpdate()
-        : action?.kind === "download"
-          ? action.selection === undefined
-            ? bridge.downloadUpdate()
-            : bridge.downloadUpdate(action.selection)
-          : undefined;
-    run?.then(
-      (result) => render(result.state),
-      (error: unknown) => console.warn("Could not update T3 Code.", error),
-    );
+  button.addEventListener("click", async (event) => {
+    const request = action;
+    if (
+      pending ||
+      event.detail > 1 ||
+      (request?.kind !== "download" && request?.kind !== "install")
+    )
+      return;
+    const before = pushes;
+    const refused =
+      request.kind === "download"
+        ? "Download did not start. Try again or copy the error details."
+        : "Restart did not start. Try again or copy the error details.";
+    pending = true;
+    feedback = "";
+    render();
+    try {
+      const result = await (request.kind === "install"
+        ? request.stagedHandle === undefined
+          ? bridge.installUpdate()
+          : bridge.installUpdate(request.stagedHandle)
+        : request.selection === undefined
+          ? bridge.downloadUpdate()
+          : bridge.downloadUpdate(request.selection));
+      // A status push may describe a newer offer or stage than the command reply.
+      if (pushes === before) state = result.state;
+      if (!result.accepted)
+        feedback = sameUpdateRequest(request, updateActionFor(state)) ? refused : UPDATE_CHANGED;
+    } catch (error) {
+      feedback = refused;
+      console.warn("Could not update T3 Code.", error);
+    } finally {
+      pending = false;
+      render();
+    }
   });
   // A pushed state is newer than the initial read, so the read must not overwrite it.
-  let pushed = false;
   try {
-    bridge.onUpdateState((state) => {
-      pushed = true;
-      render(state);
+    bridge.onUpdateState((next) => {
+      pushes++;
+      state = next;
+      render();
     });
     bridge.getUpdateState().then(
-      (state) => pushed || render(state),
+      (initial) => {
+        if (pushes !== 0) return;
+        state = initial;
+        render();
+      },
       (error: unknown) => console.warn("Could not read the desktop update state.", error),
     );
   } catch (error) {
@@ -299,7 +366,7 @@ export function showBootError(error: unknown) {
   const announce = (text: string) => {
     clearTimeout(announcement);
     status.textContent = "";
-    announcement = setTimeout(() => (status.textContent = text), 100);
+    announcement = text ? setTimeout(() => (status.textContent = text), 100) : undefined;
   };
 
   const message = element("div", {}, [

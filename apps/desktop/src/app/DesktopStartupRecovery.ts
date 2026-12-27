@@ -32,20 +32,38 @@ const { logInfo, logWarning } = DesktopObservability.makeComponentLogger(
   "desktop-startup-recovery",
 );
 
+type DownloadSelection = Parameters<
+  NonNullable<DesktopUpdates.DesktopUpdates["Service"]["downloadSelected"]>
+>[0];
+
+type RecoveryUpdateTarget =
+  | { readonly kind: "legacy"; readonly prepared: boolean }
+  | { readonly kind: "download"; readonly selection: DownloadSelection }
+  | { readonly kind: "install"; readonly stagedHandle: string };
+
+interface RecoveryUpdateOffer {
+  readonly _tag: "Update";
+  readonly version: string;
+  readonly target: RecoveryUpdateTarget;
+  readonly retryMessage?: string;
+}
+
 export type StartupRecoveryOffer =
   | { readonly _tag: "Checking" }
-  | { readonly _tag: "Update"; readonly version: string; readonly retryMessage?: string }
+  | RecoveryUpdateOffer
   | {
       readonly _tag: "Downloading";
       readonly version: string;
       readonly percent: number | null;
       readonly transfer?: string;
     }
+  | { readonly _tag: "Restarting" }
   | { readonly _tag: "Releases" }
   | { readonly _tag: "ManagedPolicy" };
 
-const STARTUP_RECOVERY_ACTIONS = ["update", "releases", "copy", "quit"] as const;
+const STARTUP_RECOVERY_ACTIONS = ["releases", "copy", "quit"] as const;
 type StartupRecoveryAction = (typeof STARTUP_RECOVERY_ACTIONS)[number];
+const UPDATE_CHANGED = msg("The update changed. Review the current build and try again.");
 
 // Even a build that failed before readiness may have migrated the database past the last good version.
 function isRecoveryUpdate(update: DesktopUpdateState, version: string) {
@@ -75,15 +93,34 @@ export function resolveStartupRecoveryOffer(
   const updateVersion =
     update.downloadedVersion ?? (update.status === "available" ? update.availableVersion : null);
   if (updateVersion !== null && isRecoveryUpdate(update, updateVersion)) {
-    if (update.downloadedVersion === null && update.errorContext === "download") {
-      const detail = update.jones?.phase === "error" ? update.message : null;
+    const { jones } = update;
+    if (jones?.phase === "preparing" || jones?.phase === "installing")
+      return { _tag: "Restarting" };
+    let target: RecoveryUpdateTarget | undefined;
+    if (jones === undefined) {
+      target = { kind: "legacy", prepared: update.downloadedVersion !== null };
+    } else if (update.downloadedVersion !== null) {
+      if (jones.stagedHandle !== undefined)
+        target = { kind: "install", stagedHandle: jones.stagedHandle };
+    } else if (jones.capability.download && jones.provenance !== undefined) {
+      const { artifactId, sourceSha } = jones.provenance;
+      target = { kind: "download", selection: { artifactId, sourceSha } };
+    }
+    if (target !== undefined) {
+      const retry = update.downloadedVersion === null && update.errorContext === "download";
+      const detail = jones?.phase === "error" ? update.message : null;
       return {
         _tag: "Update",
         version: updateVersion,
-        retryMessage: detail ?? m(msg("The update download failed. Try downloading it again.")),
+        target,
+        ...(retry
+          ? {
+              retryMessage:
+                detail ?? m(msg("The update download failed. Try downloading it again.")),
+            }
+          : {}),
       };
     }
-    return { _tag: "Update", version: updateVersion };
   }
   // A newer release can know a key this one refuses; an older one or the releases page cannot help.
   if (kind === "managed-policy") return { _tag: "ManagedPolicy" };
@@ -93,24 +130,52 @@ export function resolveStartupRecoveryOffer(
   return { _tag: "Releases" };
 }
 
-const actionLink = (action: StartupRecoveryAction, label: string, primary = false) =>
+const actionLink = (action: string, label: string, primary = false) =>
   `<a class="button${primary ? " primary" : ""}" href="${ACTION_ORIGIN}/${action}">${escapeHtml(label)}</a>`;
 
-function describeOffer(offer: StartupRecoveryOffer): { text: string; action: string } {
+function updateKey(offer: RecoveryUpdateOffer) {
+  return JSON.stringify([offer.version, offer.target]);
+}
+
+function matchesShownUpdate(shown: RecoveryUpdateOffer, current: StartupRecoveryOffer) {
+  if (current._tag !== "Update") return false;
+  // The legacy updater may refresh an offer before it downloads.
+  if (shown.target.kind === "legacy" && !shown.target.prepared)
+    return current.target.kind === "legacy";
+  return updateKey(shown) === updateKey(current);
+}
+
+function describeOffer(offer: StartupRecoveryOffer): { text: string; label?: string } {
   switch (offer._tag) {
     case "Checking":
-      return { text: m(msg("Checking for a newer version…")), action: "" };
-    case "Update":
-      if (offer.retryMessage !== undefined) {
+      return { text: m(msg("Checking for a newer version…")) };
+    case "Update": {
+      const { version, target, retryMessage } = offer;
+      if (target.kind === "install") {
         return {
-          text: offer.retryMessage,
-          action: actionLink("update", m(msg`Retry update to ${{ version: offer.version }}`), true),
+          text: m(msg`Version ${{ version }} is ready to install.`),
+          label: m(msg("Restart to update")),
+        };
+      }
+      const text =
+        retryMessage ?? m(msg`Version ${{ version }} is available. It can contain a fix.`);
+      if (target.kind === "download") {
+        return {
+          text,
+          label:
+            retryMessage === undefined
+              ? m(msg`Download ${{ version }}`)
+              : m(msg`Retry download of ${{ version }}`),
         };
       }
       return {
-        text: m(msg`Version ${{ version: offer.version }} is available. It can contain a fix.`),
-        action: actionLink("update", m(msg`Update to ${{ version: offer.version }}`), true),
+        text,
+        label:
+          retryMessage === undefined
+            ? m(msg`Update to ${{ version }}`)
+            : m(msg`Retry update to ${{ version }}`),
       };
+    }
     case "Downloading": {
       const downloading = m(msg`Downloading ${{ version: offer.version }}.`);
       return {
@@ -122,14 +187,15 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
               : m(
                   msg`Downloading ${{ version: offer.version }} (${{ percent: String(Math.floor(offer.percent / 10) * 10) }}%).`,
                 ),
-        action: "",
       };
     }
+    case "Restarting":
+      return { text: m(msg("Restarting to update.")) };
     // Jones: no upstream releases link; the offer copies Jones install help instead.
     case "Releases":
       return {
         text: JonesRemedies.startupRecoveryHelpSummary({}),
-        action: actionLink("releases", "Copy install help", true),
+        label: "Copy install help",
       };
     case "ManagedPolicy":
       return {
@@ -138,7 +204,6 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
             "Your organization's managed policy stopped T3 Code from starting. Send the details below to your IT administrator.",
           ),
         ),
-        action: "",
       };
   }
 }
@@ -146,8 +211,9 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
 function buildStartupRecoveryHtml(input: {
   readonly appVersion: string;
   readonly failure: BackendStartupFailure;
-  readonly description: ReturnType<typeof describeOffer>;
+  readonly description: string;
   readonly descriptionId: string;
+  readonly action: string;
   readonly logDir: string;
 }): string {
   const output = input.failure.output.trim();
@@ -161,9 +227,9 @@ function buildStartupRecoveryHtml(input: {
   return renderHtml(recoveryTemplate, {
     title,
     reason: escapeHtml(input.failure.reason),
-    description: escapeHtml(input.description.text),
+    description: escapeHtml(input.description),
     descriptionId: input.descriptionId,
-    action: input.description.action,
+    action: input.action,
     copy: actionLink("copy", m(msg("Copy details"))),
     quit: actionLink("quit", m(msg({ context: "button, quits the app" })`Quit`)),
     output: escapeHtml(output.length > 0 ? output : m(msg("The server wrote no output."))),
@@ -197,25 +263,23 @@ export const listen: Effect.Effect<
   // The latest failure; a later report refreshes an open window with the current reason.
   const failureRef = yield* Ref.make(Option.none<BackendStartupFailure>());
   let documentNumber = 0;
+  let updateInFlight = false;
+  let notice = "";
   let rendered:
     | {
         readonly window: Electron.BrowserWindow;
         readonly key: readonly string[];
         readonly descriptionId: string;
         readonly loaded: Promise<void>;
+        readonly update?: { readonly url: string; readonly offer: RecoveryUpdateOffer };
         text: string;
+        pendingPatch?: { readonly text: string };
       }
     | undefined;
   const checkedRef = yield* Ref.make(false);
   let backendHasStarted = false;
   const { latest, changes: updateChanges } = yield* updates.subscribe;
   const updateStateRef = yield* Ref.make(latest);
-
-  const offer = Effect.all([Ref.get(updateStateRef), Ref.get(failureRef)]).pipe(
-    Effect.map(([state, failure]) =>
-      resolveStartupRecoveryOffer(state, Option.isSome(failure) ? failure.value.kind : "generic"),
-    ),
-  );
 
   const render: Effect.Effect<void> = Effect.gen(function* () {
     const currentWindow = yield* Ref.get(windowRef);
@@ -228,76 +292,145 @@ export const listen: Effect.Effect<
       failure.value.kind,
     );
     const description = describeOffer(currentOffer);
+    const text = notice ? `${description.text} ${notice}` : description.text;
     const key = [
       failure.value.kind,
       failure.value.reason,
       currentOffer._tag,
       currentOffer._tag === "Downloading" ? currentOffer.version : description.text,
-      description.action,
+      currentOffer._tag === "Update" ? updateKey(currentOffer) : "",
+      notice,
     ];
     const previous = rendered;
     if (previous?.window === window && previous.key.every((value, index) => value === key[index])) {
-      if (previous.text === description.text) return;
-      previous.text = description.text;
+      if ((previous.pendingPatch?.text ?? previous.text) === text) return;
+      const patch = { text };
+      previous.pendingPatch = patch;
       // Patch only the transfer readout. The page stays script-disabled and navigation stays denied.
+      const isCurrent = () =>
+        rendered === previous && previous.pendingPatch === patch && !window.isDestroyed();
       void previous.loaded
         .then(async () => {
-          if (rendered !== previous || previous.text !== description.text || window.isDestroyed())
-            return;
-          await window.webContents.executeJavaScriptInIsolatedWorld(RECOVERY_DESCRIPTION_WORLD_ID, [
-            {
-              code: `{
+          if (!isCurrent()) return;
+          const applied = await window.webContents.executeJavaScriptInIsolatedWorld(
+            RECOVERY_DESCRIPTION_WORLD_ID,
+            [
+              {
+                code: `(() => {
             const description = document.getElementById(${JSON.stringify(previous.descriptionId)});
-            const text = ${JSON.stringify(description.text)};
-            if (description && description.textContent !== text) description.textContent = text;
-          }`,
-            },
-          ]);
+            if (!description) return false;
+            const text = ${JSON.stringify(patch.text)};
+            if (description.textContent !== text) description.textContent = text;
+            return true;
+          })()`,
+              },
+            ],
+          );
+          if (applied !== true) throw new Error("The recovery description was not updated.");
+          if (!isCurrent()) return;
+          previous.text = patch.text;
+          delete previous.pendingPatch;
         })
         .catch(() => {
-          if (rendered !== previous || previous.text !== description.text || window.isDestroyed())
-            return;
+          if (!isCurrent()) return;
           rendered = undefined;
           runFork(render);
         });
       return;
     }
     const descriptionId = `recovery-update-${++documentNumber}`;
+    const updatePath = `update/${documentNumber}`;
+    const update =
+      currentOffer._tag === "Update"
+        ? { url: `${ACTION_ORIGIN}/${updatePath}`, offer: currentOffer }
+        : undefined;
     const html = buildStartupRecoveryHtml({
       appVersion: environment.appVersion,
       failure: failure.value,
-      description,
+      description: text,
       descriptionId,
+      action:
+        description.label === undefined
+          ? ""
+          : actionLink(update === undefined ? "releases" : updatePath, description.label, true),
       logDir: environment.logDir,
     });
     const loaded = window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
-    const page = { window, key, descriptionId, loaded, text: description.text };
+    const page = {
+      window,
+      key,
+      descriptionId,
+      loaded,
+      text,
+      ...(update === undefined ? {} : { update }),
+    };
     rendered = page;
     void loaded.catch(() => {
       if (rendered === page) rendered = undefined;
     });
   });
 
+  const runUpdate = Effect.fn("desktop.startupRecovery.runUpdate")(function* (
+    shown: RecoveryUpdateOffer | undefined,
+  ) {
+    yield* logInfo("startup recovery action", { action: "update" });
+    const failure = yield* Ref.get(failureRef);
+    if (Option.isNone(failure)) return;
+    const kind = failure.value.kind;
+    const before = yield* updates.getState;
+    if (
+      shown === undefined ||
+      !matchesShownUpdate(shown, resolveStartupRecoveryOffer(before, kind))
+    ) {
+      notice = m(UPDATE_CHANGED);
+      yield* Ref.set(updateStateRef, before);
+      yield* render;
+      return;
+    }
+    notice = "";
+    const refused = Effect.fn("desktop.startupRecovery.updateRefused")(function* (
+      action: "download" | "restart",
+    ) {
+      const latest = yield* updates.getState;
+      notice = !matchesShownUpdate(shown, resolveStartupRecoveryOffer(latest, kind))
+        ? m(UPDATE_CHANGED)
+        : action === "download"
+          ? m(msg("Download did not start. Try again or copy the failure details."))
+          : m(msg("Restart did not start. Try again or copy the failure details."));
+      yield* Ref.set(updateStateRef, latest);
+      yield* render;
+    });
+    const { target } = shown;
+    if (target.kind === "download") {
+      const download = updates.downloadSelected?.(target.selection);
+      if (download === undefined || !(yield* download).accepted) yield* refused("download");
+      return;
+    }
+    if (target.kind === "install") {
+      if (!(yield* updates.installPrepared(shown.version, target.stagedHandle)).accepted)
+        yield* refused("restart");
+      return;
+    }
+    let state = before;
+    if (state.downloadedVersion === null) {
+      const download = yield* updates.download;
+      if (!download.completed) {
+        if (!download.accepted) yield* refused("download");
+        return;
+      }
+      state = download.state;
+    }
+    if (state.downloadedVersion !== null && isRecoveryUpdate(state, state.downloadedVersion)) {
+      if (!(yield* updates.installPrepared(state.downloadedVersion)).accepted)
+        yield* refused("restart");
+    }
+  });
+
   const runAction = Effect.fn("desktop.startupRecovery.runAction")(function* (
     action: StartupRecoveryAction,
   ) {
     yield* logInfo("startup recovery action", { action });
-    const current = yield* offer;
     switch (action) {
-      case "update": {
-        if (current._tag !== "Update") return;
-        let state = yield* updates.getState;
-        if (state.downloadedVersion === null) {
-          // Jones retries the qualified offer. The legacy updater may refresh its offer.
-          const download = yield* updates.download;
-          if (!download.completed) return;
-          state = download.state;
-        }
-        if (state.downloadedVersion !== null && isRecoveryUpdate(state, state.downloadedVersion)) {
-          yield* updates.installPrepared(state.downloadedVersion);
-        }
-        return;
-      }
       case "releases":
         yield* electronShell.copyText(
           JonesRemedies.startupRecoveryHelpDetails({
@@ -364,6 +497,22 @@ export const listen: Effect.Effect<
       window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
       window.webContents.on("will-navigate", (event, url) => {
         event.preventDefault();
+        if (url.startsWith(`${ACTION_ORIGIN}/update/`)) {
+          const page = rendered;
+          if (updateInFlight || page?.window !== window || page.update === undefined) return;
+          updateInFlight = true;
+          const shown = page.update.url === url ? page.update.offer : undefined;
+          runFork(
+            runUpdate(shown).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  updateInFlight = false;
+                }),
+              ),
+            ),
+          );
+          return;
+        }
         const action = STARTUP_RECOVERY_ACTIONS.find((name) => url === `${ACTION_ORIGIN}/${name}`);
         if (action !== undefined) runFork(runAction(action));
       });

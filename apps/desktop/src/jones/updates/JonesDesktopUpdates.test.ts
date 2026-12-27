@@ -6,12 +6,15 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 import { JonesActiveInstall, JonesInstallIntent } from "./jonesActivation.ts";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import { JonesUpdateDownloadInput } from "@t3tools/contracts/jones/jonesUpdates";
 import {
   jonesCandidateHandle,
   JONES_ACTIONS_RECEIPT_FILE,
@@ -27,6 +30,8 @@ import {
   type JonesDesktopUpdateOptions,
 } from "./JonesDesktopUpdates.ts";
 import { createInitialDesktopUpdateState } from "../../updates/updateMachine.ts";
+import { DesktopUpdates } from "../../updates/DesktopUpdatesService.ts";
+import { downloadUpdate, installUpdate } from "../../ipc/methods/updates.ts";
 import { hashMacApp, hashMacFile, preflightJonesCandidateStartupGate } from "./jonesMacStaging.ts";
 import { prepareJonesStage, type JonesPreparedStage } from "./stagingJobs.ts";
 import { createJonesStagingWorker, type JonesStagingChild } from "./stagingWorkerClient.ts";
@@ -772,6 +777,156 @@ describe("Jones desktop updates", () => {
       await f.cleanup();
     }
   });
+
+  effectIt.effect("retries a stalled build and restarts through the real update IPC handlers", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const f = yield* Effect.acquireRelease(
+          Effect.promise(() => fixture()),
+          ({ cleanup }) => Effect.promise(cleanup),
+        );
+        const stage = vi.fn(f.options.client!.stage);
+        stage.mockRejectedValueOnce(new JonesActionsError("download-stalled"));
+        let transactionId = "";
+        const controller = new JonesDesktopUpdateController({
+          ...f.options,
+          client: { ...f.options.client!, stage },
+          prepareNative: async (stagedHandle, id) => {
+            transactionId = id;
+            await NodeFSP.writeFile(
+              NodePath.join(controller.updaterRoot, "transactions", id, "continuation.json"),
+              JSON.stringify({
+                prepared: true,
+                preparationClaimProtocol: 3,
+                stagedHandle,
+                transactionId: id,
+              }),
+            );
+          },
+        });
+        yield* Effect.promise(async () => {
+          await controller.configure();
+          await controller.check();
+        });
+
+        const unused = Effect.die("Unexpected updater service call in the selected-download test");
+        const install = (stagedHandle?: string) =>
+          Effect.promise(async () => ({
+            ...(await controller.install(stagedHandle)),
+            state: controller.state,
+          }));
+        const service = DesktopUpdates.of({
+          getState: Effect.sync(() => controller.state),
+          isActionActive: unused,
+          isInstallActive: unused,
+          subscribe: unused,
+          emitState: unused,
+          disabledReason: unused,
+          configure: unused,
+          setChannel: () => unused,
+          check: () => unused,
+          download: unused,
+          downloadSelected: (selection) =>
+            Effect.promise(async () => ({
+              ...(await controller.download(selection)),
+              state: controller.state,
+            })),
+          install: install(),
+          installStaged: install,
+          installPrepared: () => unused,
+        });
+        const invoke = (payload: unknown) =>
+          downloadUpdate.handler(payload).pipe(Effect.provideService(DesktopUpdates, service));
+        const encode = Schema.encodeEffect(JonesUpdateDownloadInput);
+        const selection = { artifactId: candidate.artifactId, sourceSha: candidate.source };
+        const payload = yield* encode(selection);
+        const stalled = yield* invoke(payload);
+        expect(stalled).toMatchObject({
+          accepted: true,
+          completed: false,
+          state: {
+            status: "available",
+            errorContext: "download",
+            canRetry: true,
+            jones: { phase: "error", provenance: selection },
+          },
+        });
+
+        for (const payload of [
+          undefined,
+          yield* encode({ ...selection, artifactId: selection.artifactId + 1 }),
+          yield* encode({ ...selection, sourceSha: "f".repeat(40) }),
+        ]) {
+          expect(yield* invoke(payload)).toMatchObject({ accepted: false, completed: false });
+        }
+        expect(stage).toHaveBeenCalledOnce();
+        expect(yield* invoke(payload)).toMatchObject({
+          accepted: true,
+          completed: true,
+          state: { jones: { phase: "staged", provenance: selection, stagedHandle: handle } },
+        });
+        expect(f.stages()).toBe(1);
+
+        const restart = (payload: unknown) =>
+          installUpdate.handler(payload).pipe(Effect.provideService(DesktopUpdates, service));
+        const preflight = vi.mocked(preflightJonesCandidateStartupGate);
+        const nativeCommand = vi.mocked(NodeChildProcess.execFile);
+        const spawn = vi.mocked(NodeChildProcess.spawn);
+        preflight.mockResolvedValueOnce(undefined);
+        nativeCommand.mockImplementation((command, args, _options, callback) => {
+          if (command !== "/usr/bin/python3" || typeof callback !== "function")
+            throw new Error("Unexpected native command in the synthetic recovery test.");
+          if (args?.[0] === "--version") callback(null, "Python 3", "");
+          else if (args?.[3] === "--claim-preparation")
+            callback(null, claimedPreparation(f.home, args[6]), "");
+          else if (args?.[3] === "--claim-activation")
+            callback(
+              null,
+              JSON.stringify({
+                protocol: 1,
+                operation: "claim-activation",
+                handle,
+                transactionId,
+                status: "claimed",
+                intentPath: NodePath.join(
+                  controller.updaterRoot,
+                  "transactions",
+                  transactionId,
+                  "intent.json",
+                ),
+              }),
+              "",
+            );
+          else throw new Error("Unexpected helper operation in the synthetic recovery test.");
+          return new NodeChildProcess.ChildProcess();
+        });
+        spawn.mockImplementation(() => {
+          const child = new NodeChildProcess.ChildProcess();
+          void Promise.resolve().then(() => child.emit("spawn"));
+          return child;
+        });
+        try {
+          // The previous renderer sent no handle. Both that and a replaced stage are refused.
+          for (const payload of [undefined, "0".repeat(64)]) {
+            expect(yield* restart(payload)).toMatchObject({ accepted: false, completed: false });
+          }
+          expect(preflight).not.toHaveBeenCalled();
+          expect(nativeCommand).not.toHaveBeenCalled();
+          expect(spawn).not.toHaveBeenCalled();
+          expect(yield* restart(handle)).toMatchObject({
+            accepted: true,
+            completed: false,
+            state: { jones: { phase: "installing", stagedHandle: handle } },
+          });
+          expect(spawn).toHaveBeenCalledOnce();
+        } finally {
+          preflight.mockReset();
+          nativeCommand.mockReset();
+          spawn.mockReset();
+        }
+      }),
+    ),
+  );
 
   it("preserves an occupied manifest that does not bind the current source", async () => {
     const f = await fixture(false);

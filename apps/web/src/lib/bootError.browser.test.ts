@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vite-plus/test";
-import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
+import type { DesktopUpdateActionResult, DesktopUpdateState } from "@t3tools/contracts/ipc";
+import { JonesUpdateDownloadInput } from "@t3tools/contracts/jones/jonesUpdates";
+import * as Schema from "effect/Schema";
 
 import { stubGlobal } from "../../test/render";
 import { showBootError } from "./bootError";
@@ -10,6 +12,25 @@ function mountBootShell() {
   document.body.append(bootShell);
   return Object.assign(bootShell, { [Symbol.dispose]: () => bootShell.remove() });
 }
+
+const legacyDownloading: DesktopUpdateState = {
+  enabled: true,
+  status: "downloading",
+  channel: "latest",
+  hostArch: "arm64",
+  appArch: "arm64",
+  runningUnderArm64Translation: false,
+  currentVersion: "0.1.3",
+  availableVersion: "0.1.4",
+  downloadedVersion: null,
+  downloadPercent: 53,
+  releaseNotes: [],
+  omittedReleaseCount: 0,
+  checkedAt: null,
+  message: null,
+  errorContext: null,
+  canRetry: false,
+};
 
 it("offers Jones recovery help instead of an upstream download link on desktop", () => {
   using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -50,24 +71,6 @@ it("keeps the recovery button concise and describes live transfer samples below 
     },
     getUpdateState: () => new Promise(() => undefined),
   });
-  const legacy: DesktopUpdateState = {
-    enabled: true,
-    status: "downloading",
-    channel: "latest",
-    hostArch: "arm64",
-    appArch: "arm64",
-    runningUnderArm64Translation: false,
-    currentVersion: "0.1.3",
-    availableVersion: "0.1.4",
-    downloadedVersion: null,
-    downloadPercent: 53,
-    releaseNotes: [],
-    omittedReleaseCount: 0,
-    checkedAt: null,
-    message: null,
-    errorContext: null,
-    canRetry: false,
-  };
   const jones = {
     source: "jones-actions",
     channel: "jones-main",
@@ -84,75 +87,239 @@ it("keeps the recovery button concise and describes live transfer samples below 
   showBootError(new Error("boom"));
   const button = bootShell.querySelector("#boot-error-update")!;
   const note = bootShell.querySelector<HTMLParagraphElement>("#boot-error-update-note")!;
-  publish(legacy);
+  publish(legacyDownloading);
   expect(button.textContent).toBe("Downloading update (53%)");
   expect(note.hidden).toBe(true);
-  publish({ ...legacy, jones });
+  publish({ ...legacyDownloading, jones });
   expect(note.textContent).toBe("142 MB of 269 MB, 768 KB/s");
   expect(note.hidden).toBe(false);
   publish({
-    ...legacy,
+    ...legacyDownloading,
     jones: { ...jones, downloadProgress: { ...jones.downloadProgress, stalled: true } },
   });
   expect(button.textContent).toBe("Downloading update (53%)");
   expect(note.textContent).toBe("142 MB of 269 MB · No data for 30+ seconds");
   expect(button.getAttribute("aria-describedby")).toBe(note.id);
   expect(button.getAttribute("aria-disabled")).toBe("true");
-  publish(legacy);
+  publish(legacyDownloading);
   expect(note.hidden).toBe(true);
-  publish({ ...legacy, downloadPercent: null });
+  publish({ ...legacyDownloading, downloadPercent: null });
   expect(button.textContent).toBe("Downloading update");
   expect(note.hidden).toBe(true);
 });
 
-it("keeps the stalled download failure and retries the displayed build", async () => {
+it.each(["Jones offer", "Jones retry", "Jones drift", "legacy retry"] as const)(
+  "downloads and restarts the displayed build for a %s",
+  async (mode) => {
+    using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    using bootShell = mountBootShell();
+    const legacy = mode === "legacy retry";
+    const retry = mode !== "Jones offer";
+    const drift = mode === "Jones drift";
+    const selection = { artifactId: 13, sourceSha: "b".repeat(40) };
+    const replacement = { artifactId: 99, sourceSha: "f".repeat(40) };
+    const jones: NonNullable<DesktopUpdateState["jones"]> = {
+      source: "jones-actions",
+      channel: "jones-main",
+      phase: retry ? "error" : "available",
+      capability: { check: true, download: true, install: false },
+      provenance: {
+        ...selection,
+        repository: "Jones-Systems/Jones-Code",
+        sourceTree: "c".repeat(40),
+        workflow: ".github/workflows/artifact-desktop-mac.yml",
+        runId: 11,
+        runAttempt: 1,
+        artifactDigest: "d".repeat(64),
+        platform: "darwin",
+        architecture: "arm64",
+        version: "0.1.4",
+      },
+    };
+    const offered: DesktopUpdateState = {
+      ...legacyDownloading,
+      status: "available",
+      downloadPercent: null,
+      canRetry: retry,
+      errorContext: retry ? "download" : null,
+      message:
+        retry && !legacy
+          ? "Download failed (no data for 2 minutes). Try downloading the update again."
+          : null,
+      ...(legacy ? {} : { jones }),
+    };
+    const replacementJones = { ...jones, provenance: { ...jones.provenance!, ...replacement } };
+    const replacementOffer: DesktopUpdateState = { ...offered, jones: replacementJones };
+    const chosenJones = drift ? replacementJones : jones;
+    const downloading: DesktopUpdateState = {
+      ...legacyDownloading,
+      downloadPercent: null,
+      ...(legacy ? {} : { jones: { ...chosenJones, phase: "downloading" } }),
+    };
+    const stagedHandle = "e".repeat(64);
+    const replacementHandle = "f".repeat(64);
+    const staged: DesktopUpdateState = {
+      ...downloading,
+      status: "downloaded",
+      downloadedVersion: offered.availableVersion,
+      ...(legacy
+        ? {}
+        : {
+            jones: {
+              ...chosenJones,
+              phase: "staged",
+              stagedHandle,
+              capability: { ...jones.capability, install: true },
+            },
+          }),
+    };
+    let publish: (state: DesktopUpdateState) => void = () => undefined;
+    let currentSelection = legacy ? undefined : selection;
+    let currentHandle = legacy ? undefined : stagedHandle;
+    const finishDownload = Promise.withResolvers<void>();
+    const finishRestart = Promise.withResolvers<void>();
+    const downloadUpdate = vi.fn(
+      async (request?: typeof selection): Promise<DesktopUpdateActionResult> => {
+        if (
+          request?.artifactId !== currentSelection?.artifactId ||
+          request?.sourceSha !== currentSelection?.sourceSha
+        ) {
+          return { accepted: false, completed: false, state: replacementOffer };
+        }
+        await Promise.resolve();
+        publish(downloading);
+        await finishDownload.promise;
+        publish(staged);
+        return { accepted: true, completed: true, state: staged };
+      },
+    );
+    const installUpdate = vi.fn(async (handle?: string): Promise<DesktopUpdateActionResult> => {
+      if (handle !== currentHandle) {
+        return {
+          accepted: false,
+          completed: false,
+          state: { ...staged, jones: { ...staged.jones!, stagedHandle: currentHandle! } },
+        };
+      }
+      await finishRestart.promise;
+      const installing: DesktopUpdateState = legacy
+        ? staged
+        : { ...staged, jones: { ...staged.jones!, phase: "installing", stagedHandle: handle! } };
+      publish(installing);
+      return { accepted: true, completed: false, state: installing };
+    });
+    using _bridge = stubGlobal("desktopBridge", {
+      getClientPlatform: () => "darwin",
+      cliCommand: { getState: () => Promise.resolve(null) },
+      onUpdateState: (listener: typeof publish) => {
+        publish = listener;
+        return () => undefined;
+      },
+      getUpdateState: () => Promise.resolve(offered),
+      downloadUpdate,
+      installUpdate,
+    });
+
+    showBootError(new Error("boom"));
+    const button = bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
+    const note = bootShell.querySelector<HTMLParagraphElement>("#boot-error-update-note")!;
+    await vi.waitFor(() =>
+      expect(button.textContent).toBe(retry ? "Retry download" : "Download update"),
+    );
+    if (retry) {
+      expect(note.textContent).toContain(
+        legacy ? "The update download failed." : "Download failed (no data for 2 minutes).",
+      );
+      expect(button.getAttribute("aria-describedby")).toBe(note.id);
+    }
+    button.focus();
+    const changed = "The update changed. Review the current build and try again.";
+    if (drift) {
+      currentSelection = replacement;
+      button.click();
+      await vi.waitFor(() => expect(note.textContent).toBe(changed));
+      expect((await downloadUpdate.mock.results[0]!.value)?.accepted).toBe(false);
+    }
+    button.click();
+    button.click();
+    const encode = Schema.encodeSync(JonesUpdateDownloadInput);
+    await vi.waitFor(() => expect(button.textContent).toBe("Downloading update"));
+    expect(document.activeElement).toBe(button);
+    expect(note.hidden).toBe(true);
+    finishDownload.resolve();
+    await vi.waitFor(() => expect(button.textContent).toBe("Restart to update"));
+    if (drift) {
+      currentHandle = replacementHandle;
+      button.click();
+      await vi.waitFor(() => expect(note.textContent).toBe(changed));
+      expect((await installUpdate.mock.results[0]!.value)?.accepted).toBe(false);
+    }
+    button.click();
+    button.click();
+    expect(installUpdate.mock.calls).toEqual(
+      legacy ? [[]] : drift ? [[stagedHandle], [replacementHandle]] : [[stagedHandle]],
+    );
+    finishRestart.resolve();
+    expect((await installUpdate.mock.results.at(-1)!.value)?.accepted).toBe(true);
+    await vi.waitFor(() =>
+      expect(button.textContent).toBe(legacy ? "Restart to update" : "Restarting to update"),
+    );
+    await vi.waitFor(() =>
+      expect(bootShell.querySelector("[aria-live]")?.textContent).toBe(
+        legacy ? "" : "Restarting to update",
+      ),
+    );
+    expect(downloadUpdate.mock.calls).toEqual(
+      legacy ? [[]] : drift ? [[encode(selection)], [encode(replacement)]] : [[encode(selection)]],
+    );
+  },
+);
+
+it("explains when an older bridge cannot identify a Jones stage or accept its restart", async () => {
   using _consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  using _consoleWarn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   using bootShell = mountBootShell();
-  const selection = { artifactId: 19, sourceSha: "a".repeat(40) };
-  const failure = {
-    status: "available",
-    availableVersion: "0.1.4",
-    canRetry: true,
-    errorContext: "download",
-    message: "Download failed (no data for 2 minutes). Try downloading the update again.",
+  const olderStage: DesktopUpdateState = {
+    ...legacyDownloading,
+    status: "downloaded",
+    downloadedVersion: "0.1.4",
     jones: {
       source: "jones-actions",
       channel: "jones-main",
-      phase: "error",
-      capability: { check: true, download: true, install: false },
-      provenance: selection,
+      phase: "staged",
+      capability: { check: true, download: true, install: true },
     },
-  } as const;
-  const downloadUpdate = vi.fn(async () => ({
-    accepted: true,
-    completed: false,
-    state: {
-      ...failure,
-      status: "downloading",
-      downloadPercent: null,
-      message: null,
-      errorContext: null,
-      jones: { ...failure.jones, phase: "downloading" },
-    },
-  }));
+  };
+  let publish: (state: DesktopUpdateState) => void = () => undefined;
+  const installUpdate = vi.fn().mockRejectedValue(new Error("Unsupported install argument"));
   using _bridge = stubGlobal("desktopBridge", {
     getClientPlatform: () => "darwin",
     cliCommand: { getState: () => Promise.resolve(null) },
-    onUpdateState: () => () => undefined,
-    getUpdateState: () => Promise.resolve(failure),
-    downloadUpdate,
+    onUpdateState: (listener: typeof publish) => {
+      publish = listener;
+      return () => undefined;
+    },
+    getUpdateState: () => Promise.resolve(olderStage),
+    installUpdate,
   });
-
   showBootError(new Error("boom"));
   const button = bootShell.querySelector<HTMLButtonElement>("#boot-error-update")!;
   const note = bootShell.querySelector<HTMLParagraphElement>("#boot-error-update-note")!;
-  await vi.waitFor(() => expect(button.textContent).toBe("Retry download"));
-  expect(note.textContent).toContain("Download failed (no data for 2 minutes).");
-  expect(button.getAttribute("aria-describedby")).toBe(note.id);
-  button.focus();
+  await vi.waitFor(() =>
+    expect(note.textContent).toBe(
+      "The downloaded build cannot be identified. Copy the error details for help.",
+    ),
+  );
+  expect(button.hidden).toBe(true);
+  expect(installUpdate).not.toHaveBeenCalled();
+
+  const handle = "e".repeat(64);
+  publish({ ...olderStage, jones: { ...olderStage.jones!, stagedHandle: handle } });
+  expect(button.textContent).toBe("Restart to update");
   button.click();
-  expect(downloadUpdate).toHaveBeenCalledExactlyOnceWith(selection);
-  await vi.waitFor(() => expect(button.textContent).toBe("Downloading update"));
-  expect(document.activeElement).toBe(button);
-  expect(note.hidden).toBe(true);
+  await vi.waitFor(() =>
+    expect(note.textContent).toBe("Restart did not start. Try again or copy the error details."),
+  );
+  expect(installUpdate.mock.calls).toEqual([[handle]]);
+  expect(button.getAttribute("aria-disabled")).toBe("false");
 });

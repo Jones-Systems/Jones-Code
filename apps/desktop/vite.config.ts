@@ -17,10 +17,7 @@ if (process.env.VITEST === "true") {
   process.env.NODE_COMPILE_CACHE ??= `${import.meta.dirname}/node_modules/.cache/node-compile-cache`;
 }
 const repoEnv = loadRepoEnv();
-const domTests = [
-  "src/jones/updates/startupRecoveryIpc.test.ts",
-  "src/preview/PickPreload.test.ts",
-];
+const domTests = ["src/preview/PickPreload.test.ts"];
 const retentionTests = ["src/jones/updates/installRetention.test.ts"];
 const unitSetupFiles = [
   "../../packages/shared/src/testing/longTempDir.ts",
@@ -438,7 +435,7 @@ export default defineConfig({
         test: {
           name: "dom",
           include: domTests,
-          // These tests drive renderer and guest preload code against a DOM.
+          // Guest preloads run in the page; these tests drive them against a DOM.
           environment: "jsdom",
           setupFiles: [
             "../../packages/shared/src/testing/providerEnv.ts",
