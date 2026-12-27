@@ -42,6 +42,17 @@ type SwipeGesture =
       y: number;
       bounds: SwipeBounds;
     }
+  // Jones: a decided profile swipe whose fingers may still be down. Momentum never changes
+  // direction, so clear travel the other way is the owner swiping back without lifting.
+  | {
+      kind: "turnable";
+      sidebar: SidebarSwipeTarget;
+      direction: HistoryDirection;
+      travelX: number;
+      travelY: number;
+      y: number;
+      bounds: SwipeBounds;
+    }
   // Not a swipe, or one already decided: the rest of its events are ignored.
   | { kind: "ignored" };
 type SwipeIndicatorState = {
@@ -96,7 +107,7 @@ function isVerticalScroll(travelX: number, travelY: number): boolean {
 
 function lockSwipeAxis(
   pending: Extract<SwipeGesture, { kind: "pending" }>,
-): Exclude<SwipeGesture, { kind: "pending" }> {
+): Extract<SwipeGesture, { kind: "tracking" | "ignored" }> {
   const { path, sumX, sumY, notchesOnly } = pending;
   if (Math.abs(sumX) <= Math.abs(sumY) || isVerticalScroll(Math.abs(sumX), Math.abs(sumY))) {
     return { kind: "ignored" };
@@ -130,6 +141,9 @@ function lockSwipeAxis(
     bounds: readMainContentBounds(),
   };
 }
+
+const opposite = (direction: HistoryDirection): HistoryDirection =>
+  direction === "back" ? "forward" : "back";
 
 /**
  * macOS momentum after the fingers lift decays by a near-constant ratio per
@@ -175,11 +189,22 @@ export function HistorySwipeNavigation() {
           navigateHistory(gesture.direction);
         }
       } else hideIndicator();
-      gesture = { kind: "ignored" };
+      gesture =
+        gesture?.kind === "tracking" && gesture.sidebar && !gesture.notchesOnly
+          ? {
+              kind: "turnable",
+              sidebar: gesture.sidebar,
+              direction: gesture.direction,
+              travelX: 0,
+              travelY: 0,
+              y: gesture.y,
+              bounds: gesture.bounds,
+            }
+          : { kind: "ignored" };
     };
     // Chromium brackets each trackpad scroll, momentum included, with these.
     const unsubscribeScrollBegin = window.desktopBridge?.onTrackpadScrollBegin(() => {
-      if (gesture?.kind === "ignored") gesture = null;
+      if (gesture?.kind === "ignored" || gesture?.kind === "turnable") gesture = null;
     });
     const unsubscribeScrollEnd = window.desktopBridge?.onTrackpadScrollEnd(() => {
       if (gesture?.kind === "tracking") release();
@@ -205,6 +230,34 @@ export function HistorySwipeNavigation() {
               };
       }
       if (gesture.kind === "ignored") return;
+      if (gesture.kind === "turnable") {
+        const back = gesture.direction === "back" ? event.deltaX : -event.deltaX;
+        if (back < 0) gesture.travelX = gesture.travelY = 0;
+        else {
+          gesture.travelX += back;
+          gesture.travelY += Math.abs(event.deltaY);
+        }
+        // Fingers can recoil a little as they lift.
+        if (gesture.travelX < SWIPE_DOMINANCE_DISTANCE) return;
+        if (isVerticalScroll(gesture.travelX, gesture.travelY) || isDraggingSidebarProfile()) {
+          gesture = { kind: "ignored" };
+          return;
+        }
+        gesture = {
+          ...gesture,
+          kind: "tracking",
+          direction: opposite(gesture.direction),
+          notchesOnly: false,
+          distance: gesture.travelX,
+          deltas: [],
+        };
+        gesture.sidebar?.follow(
+          gesture.direction,
+          Math.min(gesture.distance, SWIPE_TRIGGER_DISTANCE),
+        );
+        if (gesture.distance >= SWIPE_TRIGGER_DISTANCE) release();
+        return;
+      }
       const moved = event.deltaX !== 0 || event.deltaY !== 0;
       if (gesture.notchesOnly && moved && !isMouseWheelNotch(event)) gesture.notchesOnly = false;
       if (gesture.kind === "pending") {
@@ -225,7 +278,15 @@ export function HistorySwipeNavigation() {
         }
         gesture.deltas = [...gesture.deltas.slice(1 - MOMENTUM_SAMPLE_SIZE), delta];
         if (isMomentumTail(gesture.deltas)) return release();
-        gesture.distance = Math.max(0, gesture.distance + delta);
+        gesture.distance += delta;
+        if (gesture.distance < 0) {
+          if (gesture.sidebar) {
+            // Back past the start: the list follows the fingers to its other neighbour.
+            gesture.direction = opposite(gesture.direction);
+            gesture.distance = -gesture.distance;
+            gesture.deltas = [];
+          } else gesture.distance = 0;
+        }
       }
       if (gesture.notchesOnly) return;
       const progress = Math.min(1, gesture.distance / SWIPE_TRIGGER_DISTANCE);
