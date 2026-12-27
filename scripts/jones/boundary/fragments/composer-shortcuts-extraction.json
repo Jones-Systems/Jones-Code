@@ -5,11 +5,9 @@
     "apps/web/src/jones/composer/ComposerLayout.tsx",
     "apps/web/src/jones/composer/ComposerLayout.module.css",
     "apps/web/src/jones/composer/ComposerShortcutPlate.tsx",
+    "apps/web/src/jones/composer/ComposerShortcutRails.browser.test.tsx",
     "apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts",
     "apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx",
-    "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx",
-    "apps/web/src/jones/composer/ReasoningEffortShortcuts.tsx",
-    "apps/web/src/jones/composer/composerModelEffortShortcuts.ts",
     "apps/web/src/jones/composer/composerShortcutRails.ts",
     "apps/web/src/jones/composer/ProviderShortcutIcon.tsx",
     "apps/web/src/jones/composer/providerShortcutLabelColor.ts",
@@ -45,7 +43,10 @@
     "apps/web/src/components/chat/ReasoningEffortShortcuts.test.tsx",
     "apps/web/src/components/chat/ReasoningEffortShortcuts.tsx",
     "apps/web/src/components/chat/composerShortcutRails.test.ts",
-    "apps/web/src/components/chat/composerShortcutRails.ts"
+    "apps/web/src/components/chat/composerShortcutRails.ts",
+    "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx",
+    "apps/web/src/jones/composer/ReasoningEffortShortcuts.tsx",
+    "apps/web/src/jones/composer/composerModelEffortShortcuts.ts"
   ],
   "allowedImports": [
     {
@@ -66,10 +67,6 @@
     },
     {
       "from": "apps/web/src/components/chat/ChatComposer.tsx",
-      "to": "apps/web/src/jones/composer/ReasoningEffortShortcuts.tsx"
-    },
-    {
-      "from": "apps/web/src/components/chat/ChatComposer.tsx",
       "to": "apps/web/src/jones/composer/composerShortcutRails.ts"
     },
     {
@@ -77,16 +74,8 @@
       "to": "apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx"
     },
     {
-      "from": "apps/web/src/components/ChatView.tsx",
-      "to": "apps/web/src/jones/composer/composerModelEffortShortcuts.ts"
-    },
-    {
       "from": "apps/web/src/components/chat/ChatComposer.tsx",
       "to": "apps/web/src/jones/composer/ComposerShortcutPlate.tsx"
-    },
-    {
-      "from": "apps/web/src/components/chat/ChatComposer.tsx",
-      "to": "apps/web/src/jones/composer/composerModelEffortShortcuts.ts"
     },
     {
       "from": "apps/web/src/components/chat/V2LifecycleRow.tsx",
@@ -115,10 +104,6 @@
     {
       "from": "apps/web/src/components/chat/useComposerSelection.ts",
       "to": "apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx"
-    },
-    {
-      "from": "apps/web/src/components/chat/useComposerSelection.ts",
-      "to": "apps/web/src/jones/composer/composerModelEffortShortcuts.ts"
     },
     {
       "from": "apps/web/src/components/chat/ChatComposer.tsx",
