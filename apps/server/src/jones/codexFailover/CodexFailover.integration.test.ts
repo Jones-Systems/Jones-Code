@@ -92,6 +92,8 @@ import {
   type Account,
 } from "./CodexFailover.testkit.ts";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
+import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
 import { CodexSteerTimeout } from "../orchestration/LateSteer.ts";
 import * as ProcessAttribution from "../resourceTelemetry/ProcessAttribution.ts";
@@ -1681,8 +1683,100 @@ describe("a steer Codex never confirms", () => {
     };
   };
   const unclear = { status: "cancelled", warnings: 1, requeued: false } as const;
+  const confirmed = { status: "completed", warnings: 0, requeued: false } as const;
+  const read = ["SYNTHETIC_READ_A", "SYNTHETIC_READ_B"] as const;
   const moved = (projection: OrchestrationV2ThreadProjection) =>
     isIdle(projection) && projection.runs.at(-1)?.status === "completed";
+
+  it.live("recovers a cancelled Steer all head after cleanup and warns once per message", () =>
+    Effect.gen(function* () {
+      const server = yield* makeServer("cancelled-head", { A: "--hold --steer mixed" }, ["A"]);
+      const members = ["SYNTHETIC_ONE", "SYNTHETIC_TWO"] as const;
+      yield* server.run(
+        Effect.gen(function* () {
+          const store = yield* ProjectionStore.ProjectionStoreV2;
+          const sql = yield* SqlClient.SqlClient;
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          yield* send("SYNTHETIC_ORIGINAL");
+          yield* awaitHeldOn("A");
+          // Keep a resolved offer in the outbox across both restarts.
+          for (const marker of read) yield* send(marker, { dispatchMode: queued });
+          yield* sendNow(...read);
+          yield* awaitThread((p) => fate(p, read[0]).status === "completed");
+          for (const marker of members) yield* send(marker, { dispatchMode: queued });
+          const { run } = yield* sendNow(...members);
+          const current = yield* awaitThread((p) => fate(p, members[0]).status === "pending");
+          const head = current.turnItems.find(
+            (row) => row.type === "user_message" && row.messageId === members[0],
+          )!;
+          // Reproduce the persisted state after Claude cancels the offer and the run
+          // ends, before any live subscriber can record the per-message warnings.
+          const now = yield* DateTime.now;
+          yield* store.apply({
+            id: EventId.make("cancel-steer"),
+            type: "turn-item.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...head, status: "cancelled", updatedAt: now, completedAt: now },
+          });
+          yield* store.apply({
+            id: EventId.make("end-run"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "interrupted", completedAt: now },
+          });
+          const statements: Array<ReturnType<Statement.Statement<unknown>["compile"]>> = [];
+          assert.deepEqual(
+            yield* store.getRecoveryThreadIds("unread-steers").pipe(
+              Effect.provideService(Statement.CurrentTransformer, (statement) => {
+                statements.push(statement.compile());
+                return Effect.succeed(statement);
+              }),
+            ),
+            [threadId],
+          );
+          const [query, params] = statements.find(([text]) =>
+            text.includes("orchestration_v2_projection_threads"),
+          )!;
+          const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params);
+          assert.isTrue(plan.some((row) => row.detail.includes("effect_outbox_prune_settled_idx")));
+          assert.isTrue(plan.some((row) => row.detail.includes("turn_items_message_ordinal_idx")));
+          assert.lengthOf(
+            yield* sql`UPDATE orchestration_v2_effect_outbox
+            SET completed_at = '2000-01-01T00:00:00.000Z'
+            WHERE effect_type = 'provider-turn.steer-batch'
+              AND json_extract(payload_json, '$.messageId') = ${members[0]} RETURNING effect_id`,
+            1,
+          );
+          assert.equal(yield* outbox.pruneSettled, 0);
+        }),
+      );
+      for (const restart of [1, 2]) {
+        yield* server.run(
+          Effect.gen(function* () {
+            const store = yield* ProjectionStore.ProjectionStoreV2;
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const after = yield* orchestrator.getThreadProjection(threadId);
+            for (const marker of read) assert.deepEqual(fate(after, marker), confirmed);
+            for (const marker of members) assert.deepEqual(fate(after, marker), unclear);
+            assert.isEmpty(yield* store.getRecoveryThreadIds("unread-steers"));
+            if (restart === 2)
+              assert.equal(yield* (yield* EffectOutbox.EffectOutboxV2).pruneSettled, 1);
+          }),
+        );
+      }
+      const traces = yield* server.traces;
+      assert.deepEqual(
+        traces
+          .filter((row) => row.method === "turn/steer" || row.method === "turn/start")
+          .map((row) => row.inputMarker),
+        ["SYNTHETIC_ORIGINAL", "SYNTHETIC_READ_BATCH", "SYNTHETIC_BOTH"],
+      );
+    }).pipe(provideFailoverTest),
+  );
 
   it.live.each(["Restart", "Stop", "server restart"] as const)(
     "keeps unread Steer all members through cleanup before %s",
@@ -1694,7 +1788,6 @@ describe("a steer Codex never confirms", () => {
           ["A"],
         );
         // Each batch gets one receipt. Only the first offer on this turn is read.
-        const read = ["SYNTHETIC_READ_A", "SYNTHETIC_READ_B"] as const;
         const unread = ["SYNTHETIC_ONE", "SYNTHETIC_TWO"] as const;
         const prune = Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
@@ -1707,12 +1800,7 @@ describe("a steer Codex never confirms", () => {
         });
         const checkRecovery = Effect.gen(function* () {
           const after = yield* awaitThread((p) => isIdle(p) && fate(p, unread[0]).warnings > 0);
-          for (const marker of read)
-            assert.deepEqual(fate(after, marker), {
-              status: "completed",
-              warnings: 0,
-              requeued: false,
-            });
+          for (const marker of read) assert.deepEqual(fate(after, marker), confirmed);
           for (const marker of unread) assert.deepEqual(fate(after, marker), unclear);
           assert.isEmpty(yield* prune);
         });

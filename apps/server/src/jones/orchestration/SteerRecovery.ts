@@ -80,11 +80,22 @@ export function pendingSteerBatchRestoration(sql: SqlClient.SqlClient) {
     AND status IN ('pending', 'running') AND completed_at IS NULL`;
 }
 
-// Only the first item gets a receipt for the combined offer. A provider can
-// cancel it before Stop settles. After the run ends, give pending recovery the
-// normal retention window from that terminal, even for a much older offer.
-export function unresolvedSteerBatch(sql: SqlClient.SqlClient, cutoff: string) {
-  return sql`settled.effect_type = 'provider-turn.steer-batch' AND json_valid(settled.payload_json) AND EXISTS (
+// Claude can cancel the first item without saving an uncertainty marker. The
+// other items start completed and stay that way until recovery cancels them
+// together with their warnings. A return to the queue changes their turn.
+function unresolvedBatch(sql: SqlClient.SqlClient, scope: "startup" | { cutoff: string }) {
+  const cancelled = sql`head.status = 'cancelled' AND EXISTS (
+    SELECT 1 FROM json_each(settled.payload_json, '$.messageIds') AS member
+    CROSS JOIN orchestration_v2_projection_turn_items AS tail
+      INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+    WHERE member.key > 0 AND tail.thread_id = head.thread_id
+      AND tail.type IN ('user_message', 'assistant_message') AND json_valid(tail.payload_json)
+      AND tail.type = 'user_message' AND json_extract(tail.payload_json, '$.messageId') = member.value
+      AND tail.run_id = head.run_id AND tail.provider_turn_id = head.provider_turn_id
+      AND tail.status IN ('pending', 'completed')
+  )`;
+  return sql`settled.effect_type = 'provider-turn.steer-batch'
+    AND CASE WHEN json_valid(settled.payload_json) THEN EXISTS (
     SELECT 1 FROM orchestration_v2_projection_turn_items AS head
       INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
     JOIN orchestration_v2_projection_runs AS run ON run.run_id = head.run_id
@@ -93,10 +104,18 @@ export function unresolvedSteerBatch(sql: SqlClient.SqlClient, cutoff: string) {
       AND head.type = 'user_message'
       AND json_extract(head.payload_json, '$.messageId') = json_extract(settled.payload_json, '$.messageId')
       AND head.provider_turn_id = json_extract(settled.payload_json, '$.providerTurnId')
-      AND head.status IN ('pending', 'cancelled')
-      AND (run.status IN ('preparing', 'starting', 'running', 'waiting')
-        OR (head.status = 'pending' AND run.completed_at >= ${cutoff}))
-  )`;
+      AND ${
+        scope === "startup"
+          ? sql`run.status IN ('completed', 'interrupted', 'failed', 'cancelled') AND ${cancelled}`
+          : sql`(run.status IN ('preparing', 'starting', 'running', 'waiting')
+          OR run.completed_at >= ${scope.cutoff}) AND (head.status = 'pending' OR (${cancelled}))`
+      }
+  ) ELSE 0 END`;
+}
+
+// Use the normal retention window from the terminal for abandoned recovery.
+export function unresolvedSteerBatch(sql: SqlClient.SqlClient, cutoff: string) {
+  return unresolvedBatch(sql, { cutoff });
 }
 
 export function hasSteerBatchRestoration(effect: OrchestrationEffectV2) {
@@ -286,6 +305,15 @@ export function makeDiscardedSteerBatchStore(
             SELECT effect.thread_id FROM orchestration_v2_effect_outbox AS effect
             WHERE ${lostUnreported}`
         : sql``,
+    ),
+    // The ordinary startup query already covers pending heads. A cancelled
+    // head can have no pending item and no corresponding Jones discard row.
+    Effect.map(
+      (discards) => sql`${discards}
+      UNION
+      SELECT settled.thread_id FROM orchestration_v2_effect_outbox AS settled
+        INDEXED BY orchestration_v2_effect_outbox_prune_settled_idx
+      WHERE settled.status IN ('succeeded', 'cancelled') AND ${unresolvedBatch(sql, "startup")}`,
     ),
   );
 
