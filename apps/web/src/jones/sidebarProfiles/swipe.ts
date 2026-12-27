@@ -1,8 +1,8 @@
 import type { SwitchDirection } from "./state";
 
 export interface SidebarSwipeTarget {
-  /** Moves the list with the fingers; 0 to 1 of the distance that switches, null when it ends. */
-  readonly follow: (direction: SwitchDirection, progress: number | null) => void;
+  /** Moves the list with the fingers; in CSS pixels up to the switch threshold, null when it ends. */
+  readonly follow: (direction: SwitchDirection, distance: number | null) => void;
   readonly step: (direction: SwitchDirection) => void;
 }
 

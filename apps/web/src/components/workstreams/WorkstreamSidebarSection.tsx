@@ -1,9 +1,12 @@
+import { shallow } from "zustand/shallow";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { T, useGT } from "gt-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import "../../jones/sidebarAppearance/sidebarAppearance.workstreams.css";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import {
+  memo,
   useEffect,
   useEffectEvent,
   useId,
@@ -126,10 +129,6 @@ import {
 } from "../../jones/workstreams/workstreamReferenceDrop";
 import { useRegisterNamedWorkstreamsReveal } from "../../jones/workstreams/workstreamSidebarFocus";
 import { useRegisterWorkstreamThreadReveal } from "../../jones/threadSidebarFocus/threadSidebarFocus";
-import {
-  useGroupMountQueue,
-  WorkstreamGroupSlot,
-} from "../../jones/workstreams/WorkstreamGroupMount";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
 import {
   createWorkstreamInsertionStore,
@@ -870,8 +869,57 @@ export function WorkstreamGroup<T extends PersonalThreadRef>({
     </section>
   );
 }
+// Compare the small derived collections by contents. Event handlers below
+// stay current through the committed render even on a memo hit.
+const MemoGroup = memo(WorkstreamGroup, (previous, next) => {
+  const { members, summary, snoozedIds, nameIconProjects, newThreadAction, ...rest } = previous;
+  const {
+    members: rows,
+    summary: counts,
+    snoozedIds: hidden,
+    nameIconProjects: projects,
+    newThreadAction: action,
+    ...other
+  } = next;
+  return (
+    shallow(rest, other) &&
+    shallow(summary, counts) &&
+    shallow(newThreadAction, action) &&
+    shallow(nameIconProjects, projects) &&
+    shallow(members, rows) &&
+    shallow(snoozedIds, hidden)
+  );
+}) as typeof WorkstreamGroup;
+
+function SidebarWorkstream<T extends PersonalThreadRef>({
+  renderMembers,
+  ...props
+}: Omit<Parameters<typeof WorkstreamGroup<T>>[0], "children"> & {
+  renderMembers: (id: string | null, members: readonly T[], collapsed: boolean) => ReactNode;
+}) {
+  const { item, newThreadAction } = props;
+  const render = (members: readonly T[], collapsed: boolean) =>
+    renderMembers(item.id, members, collapsed);
+  const run = useStableCallback(() => {
+    if (newThreadAction && "run" in newThreadAction) newThreadAction.run();
+  });
+  return (
+    <MemoGroup
+      {...props}
+      newThreadAction={
+        newThreadAction && "run" in newThreadAction ? { ...newThreadAction, run } : newThreadAction
+      }
+      onMinimize={useStableCallback(props.onMinimize)}
+      onDeleteRequested={useStableCallback(props.onDeleteRequested)}
+      onDragStart={useStableCallback(props.onDragStart)}
+    >
+      {render}
+    </MemoGroup>
+  );
+}
+
 export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
-  profileId = null,
+  interactive = true,
   controller,
   nameIconProjects = [],
   newThreadAction,
@@ -890,7 +938,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   snoozedIds = new Set<string>(),
 }: {
   controller: PersonalWorkstreamsController;
-  profileId?: string | null;
+  interactive?: boolean;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   newThreadAction?: ((workstream: PersonalWorkstreamView) => WorkstreamThreadAction) | undefined;
   drafts?: ReactNode;
@@ -934,17 +982,14 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
     false,
     collapsedSchema,
   );
-  const mounts = useGroupMountQueue(profileId);
   useRegisterNamedWorkstreamsReveal(() => {
-    mounts?.flush();
     setNamedHidden(false);
-  });
+  }, interactive);
   const gt = useGT();
   const namedGroupsId = useId();
   const allOpenWorkstreams = openPersonalWorkstreams(state);
   const openWorkstreams = allOpenWorkstreams.filter((entry) => !snoozedIds.has(entry.id));
   useRegisterWorkstreamThreadReveal((threadKey) => {
-    mounts?.flush();
     const matchesThread = (member: T) =>
       scopedThreadKey(scopeThreadRef(member.environmentId, member.id)) === threadKey;
     const unassignedMembers = membersByGroup.get(null) ?? [];
@@ -971,10 +1016,8 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
       }
       return;
     }
-  });
+  }, interactive);
   const automaticColors = personalWorkstreamAutomaticColors(allOpenWorkstreams);
-  // Prioritize more headers when there are few loose threads above the groups.
-  const eagerGroups = unassigned.visibleThreads.length >= 5 ? 1 : 3;
   const namedIds = openWorkstreams.map((entry) => entry.id);
   const dismissRoutedPeeks = (
     ids: readonly string[],
@@ -1300,17 +1343,20 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
       {/* The container stays mounted so the disclosure's aria-controls always resolves. */}
       <div id={namedGroupsId} hidden={namedHidden} className="relative">
         {!namedHidden
-          ? openWorkstreams.map((item, index) => (
-              <WorkstreamGroupSlot
+          ? openWorkstreams.map((item) => (
+              <div
                 key={item.id}
-                queue={index < eagerGroups || openWorkstreams.length <= 3 ? null : mounts}
                 data-workstream-group-slot={item.id}
-                className="relative py-1"
+                className="relative py-1 [content-visibility:auto]"
+                style={{
+                  containIntrinsicBlockSize: `auto ${34 + 76 * Math.min(membersByGroup.get(item.id)?.length ?? 0, 5)}px`,
+                }}
                 onDragOver={(event) => dragOver(event, item.id)}
                 onDrop={(event) => drop(event, item.id)}
               >
                 <WorkstreamInsertionLine store={insertion} afterId={item.id} />
-                <WorkstreamGroup
+                <SidebarWorkstream
+                  renderMembers={renderMembers}
                   item={item}
                   automaticColor={automaticColors.get(item.id)}
                   nameIconProjects={nameIconProjects}
@@ -1349,10 +1395,8 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
                     setDraggedId(item.id);
                     insertion.set(null);
                   }}
-                >
-                  {(members, collapsed) => renderMembers(item.id, members, collapsed)}
-                </WorkstreamGroup>
-              </WorkstreamGroupSlot>
+                />
+              </div>
             ))
           : null}
         <WorkstreamInsertionLine store={insertion} afterId={null} />

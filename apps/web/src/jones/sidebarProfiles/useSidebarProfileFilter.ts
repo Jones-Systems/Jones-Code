@@ -3,16 +3,17 @@ import type {
   PersonalWorkstreamView,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
 import { countCurrentThreads } from "../threadStatusFilter/model";
-import { useThreadStatusSelection } from "../threadStatusFilter/useThreadStatusFilter";
+
 import {
-  draftIdsInProfile,
+  draftProfileId,
   draftThreadProfiles,
   listedThreadProfileId,
   profileMarks,
-  unheldProfileThreadCount,
+  unheldProfileThreadCounts,
 } from "./filter";
 import { useSidebarProfiles } from "./state";
 
@@ -28,7 +29,9 @@ export function useSidebarProfileFilter(input: {
   readonly workstreams: PersonalWorkstreamsState;
   readonly visibleWorkstreams: PersonalWorkstreamsState;
   readonly snoozedWorkstreams: readonly PersonalWorkstreamView[];
-  readonly now: string;
+  readonly classified: Readonly<
+    Record<"working" | "input" | "done", readonly EnvironmentThreadShell[]>
+  >;
 }) {
   const { roster, workstreams, visibleWorkstreams, profileId } = input;
   const profiles = useSidebarProfiles();
@@ -42,67 +45,93 @@ export function useSidebarProfileFilter(input: {
   );
   const profileOf = (thread: EnvironmentThreadShell) =>
     listedThreadProfileId(profiles, workstreams, draftProfiles, thread);
-  const markRoster = hasProfiles ? roster : NO_THREADS;
-  const input_ = useThreadStatusSelection(markRoster, "input", "current", input.now);
-  const done = useThreadStatusSelection(markRoster, "done", "current", input.now);
-  // A string, so the footer only renders again when a mark changes and not on every thread event.
-  const marksKey = hasProfiles
-    ? JSON.stringify(profileMarks(profileOf, input_.threads, done.threads))
-    : "{}";
-
-  if (profileId === null)
-    return {
-      profileId,
-      marksKey,
-      threads: roster,
-      currentThreadCount: countCurrentThreads(input.currentRoster),
-      visibleWorkstreams,
-      snoozedWorkstreams: input.snoozedWorkstreams,
-      hiddenWorkstreamIds: NO_IDS,
-      unheldCount: null,
-    };
-  const inProfile = (workstream: { readonly id: string }) =>
-    profiles.profileIdByWorkstreamId.get(workstream.id) === profileId;
+  // Membership is shared by status, section, count and list projections. A drop may
+  // replace a shell, so key by machine and thread, not by object reference.
+  const membership = new Map<string, string | null>();
+  if (hasProfiles) {
+    for (const thread of input.currentRoster)
+      membership.set(personalThreadKey(thread), profileOf(thread));
+  }
+  const split = <T>(items: readonly T[], owner: (item: T) => string | null | undefined) => {
+    const byProfile = new Map<string, T[]>();
+    if (hasProfiles) {
+      for (const item of items) {
+        const id = owner(item);
+        if (id == null) continue;
+        const bucket = byProfile.get(id);
+        if (bucket) bucket.push(item);
+        else byProfile.set(id, [item]);
+      }
+    }
+    return (id: string | null): readonly T[] => (id === null ? items : (byProfile.get(id) ?? []));
+  };
+  const splitThreads = (rows: readonly EnvironmentThreadShell[]) =>
+    split(rows, (thread) => membership.get(personalThreadKey(thread)));
+  // Classify once in the shared status filter, including its activity window
+  // and wake clock. A retained route row never contributes a status mark.
+  const ownerOf = (thread: EnvironmentThreadShell) =>
+    membership.get(personalThreadKey(thread)) ?? null;
+  const marks = hasProfiles
+    ? profileMarks(ownerOf, input.classified.input, input.classified.done)
+    : {};
+  const saved = marks[profileId ?? ""];
+  const counts = {
+    input: saved?.input ?? 0,
+    done: saved?.done ?? 0,
+    working:
+      profileId === null
+        ? 0
+        : input.classified.working.filter((thread) => ownerOf(thread) === profileId).length,
+  };
+  const marksKey = JSON.stringify(marks);
+  const threadsFor = splitThreads(roster);
+  const snoozedFor = split(input.snoozedWorkstreams, (item) =>
+    profiles.profileIdByWorkstreamId.get(item.id),
+  );
+  const unheld = hasProfiles
+    ? unheldProfileThreadCounts({
+        profiles,
+        workstreams,
+        heldThreads: input.heldThreads,
+        excludedEnvironmentIds: input.excludedEnvironmentIds,
+      })
+    : new Map<string, number>();
   return {
     profileId,
     marksKey,
-    threads: roster.filter((thread) => profileOf(thread) === profileId),
-    currentThreadCount: countCurrentThreads(
-      input.currentRoster.filter((thread) => profileOf(thread) === profileId),
-    ),
-    visibleWorkstreams: {
-      ...visibleWorkstreams,
-      workstreams: visibleWorkstreams.workstreams.filter(inProfile),
-    },
-    snoozedWorkstreams: input.snoozedWorkstreams.filter(inProfile),
-    hiddenWorkstreamIds: new Set(
-      workstreams.workstreams.flatMap((workstream) =>
-        inProfile(workstream) ? [] : [workstream.id],
-      ),
-    ),
-    /** Null means the server's own count applies. */
-    unheldCount: unheldProfileThreadCount({
-      profiles,
-      workstreams,
-      profileId,
-      heldThreads: input.heldThreads,
-      excludedEnvironmentIds: input.excludedEnvironmentIds,
+    splitThreads,
+    counts,
+    currentThreadCount: countCurrentThreads(splitThreads(input.currentRoster)(profileId)),
+    visibleWorkstreams,
+    forProfile: (id: string | null) => ({
+      workstreamRosterThreads: threadsFor(id),
+      snoozedWorkstreams: snoozedFor(id),
+      hiddenWorkstreamIds:
+        id === null
+          ? NO_IDS
+          : new Set(
+              workstreams.workstreams.flatMap((item) =>
+                profiles.profileIdByWorkstreamId.get(item.id) === id ? [] : [item.id],
+              ),
+            ),
+      unheldCount: id === null ? null : (unheld.get(id) ?? 0),
     }),
   };
 }
 
-const NO_THREADS: readonly EnvironmentThreadShell[] = [];
 const NO_IDS: ReadonlySet<string> = new Set();
 const NO_DRAFT_PROFILES: Readonly<Record<string, string>> = {};
 
-export function useDraftIdsInActiveProfile(
-  draftIds: readonly DraftId[],
-  profileId: string | null,
-): readonly DraftId[] {
+export function useProfileDraftIds(draftIds: readonly DraftId[]) {
   const profiles = useSidebarProfiles();
-  return useComposerDraftStore(
+  const owners = useComposerDraftStore(
     useShallow((store) =>
-      draftIdsInProfile(profiles, profileId, store.draftThreadsByThreadKey, draftIds),
+      draftIds.map((id) => {
+        const draft = store.draftThreadsByThreadKey[id];
+        return draft ? draftProfileId(profiles, draft) : null;
+      }),
     ),
   );
+  return (id: string | null) =>
+    id === null ? draftIds : draftIds.filter((_, index) => owners[index] === id);
 }

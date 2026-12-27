@@ -191,7 +191,6 @@ export function SidebarProfileBar({ marksKey }: { readonly marksKey: string }) {
       <ProfileSwitchMotion
         name={active?.name ?? gt`All`}
         color={active ? colors.get(active.id)! : null}
-        swipeEnabled={profiles.length > 0}
       />
     </div>
   );

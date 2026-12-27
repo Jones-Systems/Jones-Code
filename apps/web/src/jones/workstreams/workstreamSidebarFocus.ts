@@ -20,16 +20,17 @@ function subscribeWorkstreamSidebarFocus(listener: FocusListener): () => void {
   };
 }
 
-export function useRegisterNamedWorkstreamsReveal(reveal: () => void): void {
+export function useRegisterNamedWorkstreamsReveal(reveal: () => void, enabled = true): void {
   const onReveal = useStableCallback(reveal);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the mounted named-workstreams reveal callback with the module listener registry until unmount
   useEffect(() => {
+    if (!enabled) return;
     const listener: NamedRevealListener = () => onReveal();
     namedRevealListeners.add(listener);
     return () => {
       namedRevealListeners.delete(listener);
     };
-  }, [onReveal]);
+  }, [onReveal, enabled]);
 }
 
 function escapeAttributeValue(value: string): string {
@@ -111,7 +112,10 @@ export function useWorkstreamSidebarReveal(options: {
       let remainingFrames = MAX_REVEAL_FRAMES;
       const attempt = () => {
         rafId = null;
-        const target = findWorkstreamSidebarTarget(document, workstreamId);
+        const target = findWorkstreamSidebarTarget(
+          document.querySelector("[data-profile-pane]:not([inert])") ?? document,
+          workstreamId,
+        );
         if (target && target.isConnected && target.getClientRects().length > 0) {
           const reducedMotion =
             typeof window.matchMedia === "function" &&

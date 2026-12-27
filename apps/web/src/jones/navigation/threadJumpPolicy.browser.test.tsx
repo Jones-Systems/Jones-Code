@@ -40,6 +40,34 @@ import {
 } from "../sidebarProfiles/fakeProfiles.test-support";
 import { readActiveSidebarProfile, selectSidebarProfile } from "../sidebarProfiles/state";
 
+const observed = vi.hoisted(() => ({ rows: vi.fn(), advanceOwners: 0 }));
+vi.mock(import("~/components/sidebar/SidebarThreadRow"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    NonSortableThreadRow: (props: Parameters<typeof actual.NonSortableThreadRow>[0]) => {
+      observed.rows(props.thread.id);
+      return <actual.NonSortableThreadRow {...props} />;
+    },
+  };
+});
+vi.mock(import("~/advanceToNextThread"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    registerAdvanceToNextThread: (
+      handler: Parameters<typeof actual.registerAdvanceToNextThread>[0],
+    ) => {
+      observed.advanceOwners++;
+      const release = actual.registerAdvanceToNextThread(handler);
+      return () => {
+        observed.advanceOwners--;
+        release();
+      };
+    },
+  };
+});
+
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
   async (importOriginal) => {
@@ -238,7 +266,8 @@ const circle = (name: string) =>
   page
     .getByRole("group", { name: "Sidebar profiles" })
     .getByRole("button", { name: new RegExp(`^Show ${name}`) });
-const listed = (title: string) => sidebar()?.textContent.includes(title) === true;
+const activePane = () => sidebar()!.querySelector<HTMLElement>("[data-profile-pane]:not([inert])");
+const listed = (title: string) => activePane()?.textContent.includes(title) === true;
 const selected = () =>
   bar()?.querySelector('[aria-pressed="true"]')?.getAttribute("aria-label") ?? null;
 const showsOnly = (shown: readonly string[], hidden: readonly string[]) =>
@@ -276,7 +305,7 @@ const wheel = (target: Element, deltaX: number, deltaY = 0) =>
   target.dispatchEvent(
     new WheelEvent("wheel", { deltaX, deltaY, bubbles: true, composed: true, cancelable: true }),
   );
-const listRow = () => sidebar()!.querySelector('[data-slot="scroll-area-viewport"] *')!;
+const listRow = () => activePane()!.querySelector('[data-slot="scroll-area-viewport"] *')!;
 
 /** Fingers move, lift, and macOS momentum decays; the next gesture starts after `end`. */
 function trackpad() {
@@ -334,7 +363,7 @@ describe("sidebar profiles", () => {
     await showsOnly([...work, ...home, "Loose open thread"], []);
     expect(selected()).toBe("Show All");
     const shelfCounts = () =>
-      [...sidebar()!.querySelectorAll("button")]
+      [...activePane()!.querySelectorAll("button")]
         .map((button) => button.textContent!.trim())
         .filter((text) => /^(Settled|Snoozed)/.test(text));
     await vi.waitFor(() => expect(shelfCounts().join()).toMatch(/Settled.*2/));
@@ -383,7 +412,7 @@ describe("sidebar profiles", () => {
     await showsOnly(titles(work), titles(home));
     await userEvent.click(circle("All"));
     await showsOnly(titles(groups), []);
-    const slots = [...sidebar()!.querySelectorAll("[data-workstream-group-slot]")];
+    const slots = [...activePane()!.querySelectorAll("[data-workstream-group-slot]")];
     expect(slots.map((slot) => slot.getAttribute("data-workstream-group-slot")).sort()).toEqual(
       ["", ...groups.map(({ id }) => id)].sort(),
     );
@@ -538,7 +567,7 @@ describe("sidebar profiles", () => {
   it("moves a loose thread from its menu; a Workstream's thread follows the Workstream", async () => {
     const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
     await using _app = await openApp({ server });
-    const row = (title: string) => page.elementLocator(sidebar()!).getByText(title).first();
+    const row = (title: string) => page.elementLocator(activePane()!).getByText(title).first();
     const moveToProfile = page.getByRole("menuitem", { name: /^Move to profile/ });
     // Rows ignore presses for a moment after the list moves.
     const openMenu = (title: string) =>
@@ -652,6 +681,165 @@ describe("sidebar profiles", () => {
     await userEvent.click(page.getByRole("button", { name: "Show All", exact: true }).last());
     await vi.waitFor(() => expect(selected()).toBe("Show All"));
     await showsOnly(["Unfiled"], []);
+  });
+
+  it("has one advance owner and only updates cards belonging to the changed thread", async () => {
+    const threads = [...ROSTER];
+    await using app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED), threads });
+    await expect.element(circle("Home")).toBeVisible();
+    await vi.waitFor(
+      () => expect(sidebar()!.querySelectorAll("[data-profile-pane]")).toHaveLength(3),
+      { timeout: 5000 },
+    );
+    expect(observed.advanceOwners).toBe(1);
+    const release = threads.findIndex((thread) => thread.id === "t-release");
+    observed.rows.mockClear();
+    threads[release] = { ...threads[release]!, title: "Release updated" };
+    await refreshFakeShell();
+    await showsOnly(["Release updated"], ["Release task"]);
+    expect(observed.rows.mock.calls.map(([id]) => id)).toContain("t-release");
+    expect(observed.rows.mock.calls.map(([id]) => id)).not.toContain("t-garden");
+    expect(new Set(observed.rows.mock.calls.map(([id]) => id))).toEqual(new Set(["t-release"]));
+    await userEvent.click(circle("Work"));
+    await showsOnly(["Release updated"], ["Garden task"]);
+    expect(observed.advanceOwners).toBe(1);
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    await userEvent.keyboard("{Meta>}{Shift>}]{/Shift}{/Meta}");
+    await vi.waitFor(() => expect(app.path()).toMatch(/\/t-(work|release)/));
+  });
+
+  it("prepares both neighbours, keeps only one list interactive and follows a short swipe back", async () => {
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED) });
+    await showsOnly(["Release", "Garden"], []);
+    const { bridge, begin, end } = trackpad();
+    await using _swipes = await renderSwipes(bridge);
+    await expect.element(circle("Home")).toBeVisible();
+    await vi.waitFor(
+      () => expect(sidebar()!.querySelectorAll("[data-profile-pane]")).toHaveLength(3),
+      { timeout: 5000 },
+    );
+    const all = activePane()!;
+    const work = sidebar()!.querySelector<HTMLElement>('[data-profile-pane="work"]')!;
+    const home = sidebar()!.querySelector<HTMLElement>('[data-profile-pane="home"]')!;
+    const row = work.querySelector<HTMLElement>('[data-thread-item$=":t-release"]')!;
+    expect(row.textContent).toContain("Release task");
+    expect(home.textContent).toContain("Garden task");
+    const ids = Array.from(sidebar()!.querySelectorAll("[id]"), (n) => n.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    const checkOwner = (owner: HTMLElement) => {
+      expect(activePane()).toBe(owner);
+      expect(sidebar()!.querySelectorAll("[data-thread-title-sidebar]")).toHaveLength(1);
+      expect(owner.querySelector("[data-thread-title-sidebar]")).not.toBeNull();
+      for (const pane of [all, work, home]) {
+        expect(pane.inert).toBe(pane !== owner);
+        expect(pane.getAttribute("aria-hidden")).toBe(pane !== owner ? "true" : null);
+        if (pane !== owner) {
+          pane.querySelector("button")!.focus();
+          expect(pane.contains(document.activeElement)).toBe(false);
+        }
+      }
+    };
+    checkOwner(all);
+    const viewport = (pane: HTMLElement) =>
+      pane.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    begin();
+    wheel(viewport(all), 32);
+    expect(viewport(all).style.translate).toBe("-32px");
+    expect(viewport(work).style.translate).toContain("100% - 32px");
+    expect(getComputedStyle(viewport(work)).visibility).toBe("visible");
+    end();
+    await vi.waitFor(() => expect(viewport(work).style.translate).toBe(""));
+    expect(viewport(all).style.translate).toBe("");
+    checkOwner(all);
+    begin();
+    wheel(viewport(all), -40);
+    expect(viewport(home).style.translate).toContain("-100%");
+    end();
+    await userEvent.click(circle("Work"));
+    checkOwner(work);
+    expect(work.querySelector('[data-thread-item$=":t-release"]')).toBe(row);
+    expect(
+      sidebar()!.querySelectorAll(
+        '[data-profile-pane]:not([inert]) [data-thread-item$=":t-release"]',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("restores the same visible thread after a click, a hidden insertion and a pane eviction, and clamps on shrink", async () => {
+    const profiles = Array.from({ length: 6 }, (_, i) =>
+      fakeProfile("scroll-" + i, "List " + i, "a" + i),
+    );
+    const groups = Array.from({ length: 18 }, (_, i) => ({
+      id: "scroll-group-" + i,
+      name: "Section " + i,
+      threads: ["scroll-item-" + i],
+    }));
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      profiles,
+      workstreams: Object.fromEntries(groups.map((g) => [g.id, "scroll-0"])),
+    });
+    const threads = [OPEN, ...groups.map((g, i) => named(g.threads[0]!, "Visible " + i))];
+    await using app = await openApp({ server, threads, workstreams: groups });
+    await showsOnly(["Visible 17"], []);
+    const { bridge, swipe } = trackpad();
+    await using _swipes = await renderSwipes(bridge);
+    const viewport = () =>
+      activePane()!.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+    const target = () =>
+      viewport().querySelector<HTMLElement>('[data-thread-item$=":scroll-item-8"]')!;
+    const offset = () =>
+      target().getBoundingClientRect().top - viewport().getBoundingClientRect().top;
+    await userEvent.click(circle("List 0"));
+    await vi.waitFor(() => expect(viewport().scrollTop).toBe(0));
+    const first = viewport();
+    first.scrollTop = offset() + 4;
+    const top = first.scrollTop;
+    expect(top).toBeGreaterThan(200);
+    const before = offset();
+    await userEvent.click(circle("All"));
+    viewport().scrollTop = 111;
+    await userEvent.click(circle("List 0"));
+    expect(viewport()).toBe(first);
+    expect(viewport().scrollTop).toBe(top);
+    await userEvent.click(circle("All"));
+    expect(viewport().scrollTop).toBe(111);
+    // Grow a group above the visible row while the list is parked.
+    const prior = first.querySelector<HTMLElement>(
+      '[data-workstream-group-slot="scroll-group-0"]',
+    )!;
+    prior.style.paddingTop = "120px";
+    swipe(listRow(), 1);
+    await vi.waitFor(() => expect(activePane()?.dataset.profilePane).toBe("scroll-0"));
+    expect(Math.abs(offset() - before)).toBeLessThan(2);
+    expect(viewport().scrollTop).toBeGreaterThan(top);
+    await userEvent.click(circle("List 3"));
+    expect(first.isConnected).toBe(false);
+    await userEvent.click(circle("List 0"));
+    expect(viewport()).not.toBe(first);
+    expect(Math.abs(offset() - before)).toBeLessThan(2);
+    // An external route to a thread above this viewport overrides the bookmark.
+    await app.router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: "scroll-item-0" },
+    });
+    await vi.waitFor(() => {
+      const bounds = viewport().getBoundingClientRect();
+      // Route reveal scrolls the focusable row. Its outer list item also has
+      // two pixels of spacing above and below the card.
+      const row = viewport()
+        .querySelector<HTMLElement>('[data-sidebar-row$=":scroll-item-0"][aria-current="page"]')!
+        .getBoundingClientRect();
+      expect(row.height).toBeGreaterThan(0);
+      expect(Math.round(row.top)).toBeGreaterThanOrEqual(Math.round(bounds.top));
+      expect(Math.round(row.bottom)).toBeLessThanOrEqual(Math.round(bounds.bottom));
+    });
+    viewport().scrollTop = top;
+    const short = viewport();
+    await userEvent.click(circle("All"));
+    for (const slot of short.querySelectorAll<HTMLElement>("[data-workstream-group-slot]"))
+      slot.hidden = true;
+    await userEvent.click(circle("List 0"));
+    expect(viewport().scrollTop).toBe(0);
   });
 
   it("switches one profile per swipe over the sidebar, wraps, and leaves history to the thread", async () => {

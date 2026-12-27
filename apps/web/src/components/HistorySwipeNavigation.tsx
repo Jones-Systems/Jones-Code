@@ -163,7 +163,6 @@ export function HistorySwipeNavigation() {
     };
     // History waits for lift. Profiles commit at the threshold and consume the same momentum tail.
     const release = () => {
-      hideIndicator();
       if (
         gesture?.kind === "tracking" &&
         !gesture.notchesOnly &&
@@ -171,8 +170,11 @@ export function HistorySwipeNavigation() {
         !isDraggingSidebarProfile()
       ) {
         if (gesture.sidebar) gesture.sidebar.step(gesture.direction);
-        else navigateHistory(gesture.direction);
-      }
+        else {
+          hideIndicator();
+          navigateHistory(gesture.direction);
+        }
+      } else hideIndicator();
       gesture = { kind: "ignored" };
     };
     // Chromium brackets each trackpad scroll, momentum included, with these.
@@ -228,8 +230,12 @@ export function HistorySwipeNavigation() {
       if (gesture.notchesOnly) return;
       const progress = Math.min(1, gesture.distance / SWIPE_TRIGGER_DISTANCE);
       if (gesture.sidebar) {
-        if (progress === 1) return release();
-        return gesture.sidebar.follow(gesture.direction, progress);
+        gesture.sidebar.follow(
+          gesture.direction,
+          Math.min(gesture.distance, SWIPE_TRIGGER_DISTANCE),
+        );
+        if (progress === 1) release();
+        return;
       }
       setSwipe({
         direction: gesture.direction,

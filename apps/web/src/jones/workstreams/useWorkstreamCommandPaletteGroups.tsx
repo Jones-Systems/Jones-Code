@@ -152,7 +152,7 @@ export function useWorkstreamCommandPalette(input: {
         }
         requestWorkspaceFocus({
           area: "sidebar",
-          selector: workstreamSidebarButtonSelector(workstream.id),
+          selector: `:is(${workstreamSidebarButtonSelector(workstream.id)}):not([data-profile-pane][inert] *)`,
         });
         requestWorkstreamSidebarFocus(workstream.id);
       },
