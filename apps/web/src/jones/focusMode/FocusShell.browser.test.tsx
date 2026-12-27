@@ -13,7 +13,10 @@ import { ChatRightPanel } from "../../components/chat/ChatRightPanel";
 import { RightPanelMaximizeControl } from "../../components/chat/PanelLayoutControls";
 import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
 import { CommandDialog, CommandDialogPopup } from "../../components/ui/command";
+import { Dialog, DialogPopup } from "../../components/ui/dialog";
+import { PortalContainerContext } from "../../components/ui/portal-container";
 import { useRightPanelSheetLayout } from "../../hooks/useRightPanelSheetLayout";
+import { createPopoutContainer } from "../../threadPopoutStore";
 import { act, render } from "../../../test/render";
 import { useReportFocusRightPanel } from "./FocusModeLayoutContext";
 import { FocusShell } from "./FocusShell";
@@ -209,10 +212,12 @@ const placement = () =>
   document.querySelector("[data-focus-core]")?.getAttribute("data-focus-right-panel");
 
 describe("FocusShell layout", () => {
-  it.each(["Settings", "Command palette"])(
+  it.each(["Settings", "Command palette", "Pop-out dialog"])(
     "keeps focus in %s when the right panel changes layout",
     async (name) => {
       await using _fixture = await focusFixture({ viewport: 1200 });
+      const popups = name === "Pop-out dialog" ? createPopoutContainer(document) : undefined;
+      using _popups = { [Symbol.dispose]: () => popups?.remove() };
       const onCloseSheet = vi.fn();
       const panel = <Workspace panelOpen maximized={false} onCloseSheet={onCloseSheet} />;
       const fields = (
@@ -224,18 +229,24 @@ describe("FocusShell layout", () => {
       const dialog =
         name === "Settings" ? (
           <AppRouteModal label={name}>{fields}</AppRouteModal>
+        ) : popups ? (
+          <Dialog defaultOpen>
+            <DialogPopup aria-label={name} showCloseButton={false}>
+              {fields}
+            </DialogPopup>
+          </Dialog>
         ) : (
           <CommandDialog defaultOpen>
             <CommandDialogPopup aria-label={name}>{fields}</CommandDialogPopup>
           </CommandDialog>
         );
       const view = (open: boolean) => (
-        <>
+        <PortalContainerContext value={popups}>
           <button type="button">Chat</button>
           <button type="button">Send</button>
           {panel}
           {open && dialog}
-        </>
+        </PortalContainerContext>
       );
       await using screen = await render(view(false));
       await page.getByRole("button", { name: "Chat" }).click();
