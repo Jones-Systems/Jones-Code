@@ -4847,6 +4847,34 @@ const make = Effect.gen(function* () {
     let hidden = !mayView();
     const refusedButtons = new Set<unknown>();
     let recovering = false;
+    let repairedSize: PageSize | null = null;
+    const recoverPress = async () => {
+      if (!contexts.drawsWindowAfterResize?.(tab.page.context())) return pushStill(true);
+      // A screenshot overlapping a resize can leave full Chrome drawing its window indefinitely.
+      // Let the resize settle, then reassert the metrics once for this viewport announcement.
+      const size = tab.announcedSize;
+      if (!size || size === repairedSize) return;
+      const generation = streamGeneration;
+      const current = () =>
+        !viewerClosed &&
+        !streamPaused &&
+        mayView() &&
+        tab.control.acceptsInput(viewer.id) &&
+        generation === streamGeneration &&
+        size === tab.announcedSize &&
+        !sizesDiffer(size, currentPageSize(tab));
+      await sleepUntil(Date.now() + SCREENCAST_SETTLE_MS);
+      await tab.captureLock;
+      if (
+        !current() ||
+        !sizesDiffer(receivedFrame?.size, size) ||
+        !sizesDiffer(lastFrame?.size, size)
+      )
+        return;
+      repairedSize = size;
+      await applyZoom(tab);
+      if (current()) await pushStill(false);
+    };
     // A press aimed at a picture of another page size would land on something else. Its release
     // is refused with it, and moves and scrolls still pass, since they can make the page repaint.
     const refusesPress = (message: Record<string, unknown>, aimedAt: SentFrame | null) => {
@@ -4864,9 +4892,11 @@ const make = Effect.gen(function* () {
       // Chromium can draw no frame after a resize, and an idle page never sends another.
       if (sizesDiffer(lastFrame?.size, current) && !recovering) {
         recovering = true;
-        void pushStill(true).finally(() => {
-          recovering = false;
-        });
+        void recoverPress()
+          .catch(Function.constVoid)
+          .finally(() => {
+            recovering = false;
+          });
       }
       return true;
     };
