@@ -85,7 +85,8 @@ export const readEvidence = Effect.fn("TimerDelivery.readEvidence")(function* (
        AND (t.status = 'completed' OR EXISTS (
          SELECT 1 FROM orchestration_v2_projection_turn_items i
          WHERE i.run_id = a.run_id AND i.provider_turn_id = t.provider_turn_id
-           AND i.type IN ('assistant_message', 'command_execution', 'dynamic_tool', 'mcp_tool_call')
+           AND (i.type IN ('command_execution', 'dynamic_tool', 'mcp_tool_call')
+             OR (i.type = 'assistant_message' AND trim(json_extract(i.payload_json,'$.text')) <> ''))
        ))) AS started_at
     FROM orchestration_v2_projection_messages m
     LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id AND r.thread_id = m.thread_id

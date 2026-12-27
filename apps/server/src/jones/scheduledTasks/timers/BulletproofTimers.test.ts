@@ -42,6 +42,7 @@ const fleet = Effect.gen(function* () {
   const dbs = new Map<EnvironmentId, SqlClient.SqlClient>();
   const offline = new Set<EnvironmentId>();
   const noAgent = new Set<EnvironmentId>();
+  const onInspect = new Map<EnvironmentId, Effect.Effect<void>>();
   const fired: string[] = [];
   const notices: string[] = [];
   const restart = Effect.fn("test.restart")(function* (id: EnvironmentId) {
@@ -61,6 +62,8 @@ const fleet = Effect.gen(function* () {
             if (offline.has(input.environmentId) || offline.has(id) || !other)
               return yield* invalid("Disconnected.");
             const request = yield* decodePeer(input.arguments).pipe(Effect.orDie);
+            if (request.action === "inspect")
+              yield* onInspect.get(input.environmentId) ?? Effect.void;
             return (yield* other.peer(request)) as never;
           }),
       }),
@@ -90,6 +93,10 @@ const fleet = Effect.gen(function* () {
             yield* sql`INSERT INTO orchestration_v2_projection_provider_turns
             (provider_turn_id,thread_id,provider_thread_id,node_id,run_attempt_id,ordinal,status,started_at,payload_json)
             VALUES (${key},${thread},${key},${key},${key},1,${state},${at},'{}')`;
+            if (noAgent.has(id))
+              yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+              (turn_item_id, thread_id, run_id, provider_turn_id, ordinal, type, status, updated_at, payload_json)
+              VALUES (${key},${thread},${key},${key},1,'assistant_message','failed',${at},'{"text":""}')`;
             fired.push(here);
           }),
       }),
@@ -102,8 +109,21 @@ const fleet = Effect.gen(function* () {
   const tick = (i: number, at: number) =>
     TestClock.setTime(at).pipe(Effect.andThen(scanAndSettle(node(i).scan)));
   const request = (input: TimerInput) => node(0).request(owner, input);
-  return { restart, node, tick, request, offline, noAgent, fired, notices };
+  return { restart, node, tick, request, offline, noAgent, fired, notices, onInspect };
 });
+
+it.effect("retains a slot when the clock rolls back during a peer check", () =>
+  Effect.gen(function* () {
+    const f = yield* fleet;
+    yield* f.request(arm);
+    f.onInspect.set(hosts[1], TestClock.setTime(due - 1));
+    yield* f.tick(0, due);
+    assert.deepEqual(f.fired, []);
+    f.onInspect.clear();
+    yield* f.tick(0, due);
+    assert.deepEqual(f.fired, ["A"]);
+  }),
+);
 
 it.effect(
   "reads back UTC offsets, recovers before due and suppresses repeat scans and reachable backups",

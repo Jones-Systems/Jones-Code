@@ -145,6 +145,7 @@ const make = Effect.gen(function* () {
   const dispatch = Effect.fn("BulletproofTimers.dispatch")(function* (
     job: TimerDefinition,
     due: number,
+    eligibleAt = due,
   ) {
     const row = yield* load(job.jobKey);
     const now = yield* Clock.currentTimeMillis;
@@ -152,15 +153,16 @@ const make = Effect.gen(function* () {
       !same(row?.job ?? null, job) ||
       job.cancelled ||
       !validSlot(job, due) ||
-      now < due ||
       now >= due + GRACE_MS
     )
-      return;
-    if (yield* evidence(job, due)) return;
+      return false;
+    if (now < eligibleAt) return false;
+    if (yield* evidence(job, due)) return true;
     yield* delivery
       .dispatch(job, here, due)
       .pipe(Effect.timeout(Math.min(15_000, due + GRACE_MS - now)));
     yield* evidence(job, due);
+    return true;
   });
   const peer: BulletproofTimers["Service"]["peer"] = Effect.fn("BulletproofTimers.peer")(function* (
     input,
@@ -310,6 +312,13 @@ const make = Effect.gen(function* () {
       WHERE job_key=${job.jobKey} AND revision=${job.revision} AND next_ms=${next}`;
     if ((yield* Clock.currentTimeMillis) >= due + GRACE_MS) return yield* advance;
     const reports = yield* census(job, false, iso(due));
+    // A peer lookup can span a clock correction or a local cancellation. Leave a
+    // future slot pending instead of consuming it on the strength of an old scan.
+    if (
+      (yield* Clock.currentTimeMillis) < due + delay ||
+      !same((yield* load(job.jobKey))?.job ?? null, job)
+    )
+      return;
     for (const report of reports) {
       const newer = report?.definition;
       if (
@@ -338,7 +347,7 @@ const make = Effect.gen(function* () {
         });
         if (!receipt?.evidence) return;
       } else {
-        yield* locked(job.jobKey, dispatch(job, due));
+        if (!(yield* locked(job.jobKey, dispatch(job, due, due + delay)))) return;
       }
     }
     yield* advance;
@@ -351,6 +360,11 @@ const make = Effect.gen(function* () {
     const first = deadline - GRACE_MS;
     const due = latestSlot(job, first, (yield* Clock.currentTimeMillis) - GRACE_MS);
     const reports = yield* census(job, false, iso(due));
+    if (
+      (yield* Clock.currentTimeMillis) < due + GRACE_MS ||
+      !same((yield* load(job.jobKey))?.job ?? null, job)
+    )
+      return;
     const proved = reports.some(
       (r) =>
         r?.evidence?.startedAt &&
