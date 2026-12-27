@@ -6590,6 +6590,7 @@ interface ActiveClaudeTurnContext {
   // (queued, init, hook progress) restart the silence budget instead of clearing it.
   awaitingPromptStart?: boolean | undefined;
   runningPublished?: true;
+  terminalQueued?: true;
   readonly promptOffer?: ClaudePromptOffer;
   promptOfferCommitted?: true;
   promptNeverOffered?: true;
@@ -8760,6 +8761,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const emitProviderEvent = Effect.fn("ClaudeAdapter.emitProviderEvent")(function* (
           event: ProviderAdapter.ProviderAdapterEvent,
+          terminalContext?: ActiveClaudeTurnContext,
         ) {
           yield* Effect.annotateCurrentSpan(routineSpan);
           const producer = yield* ClaudeProducerContext;
@@ -8868,7 +8870,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // Those terminal footprints also need their own SQL receipt.
             producer.terminalDrain.capture(queuedEvent);
           }
-          yield* Queue.offer(events, queuedEvent);
+          const queued = yield* Queue.offer(events, queuedEvent);
+          if (queued && terminalContext && queuedEvent.type === "turn.terminal") {
+            terminalContext.terminalQueued = true;
+          }
         }, Effect.asVoid);
 
         // `launch` describes the next turn, so an open turn (one being stopped too) never shows it.
@@ -13212,7 +13217,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   pendingBackgroundWork: owedWakeTasks.length > 0,
                 });
               }),
-              emitProviderEvent(terminalEvent),
+              emitProviderEvent(terminalEvent, input.context),
             ],
             { concurrency: 1 },
           );
@@ -19246,13 +19251,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ) {
               yield* Deferred.succeed(context.canPrepareCompaction, false);
             }
-            // The reader settles this exact turn even if it has already cleared
-            // activeTurn. Failing the start would cancel its ingestion fiber.
+            // A result can settle this exact turn on an open stream. Failing
+            // the start would cancel ingestion of the reader's queued terminal.
+            // On stream exit the reader may still be preparing that terminal.
             const readerSettles = () =>
-              beforeClaudeOffer(context) &&
-              querySession.lastTurn === context &&
-              querySession.streamEnded &&
-              querySession.nativeSessionFailure === undefined;
+              context.terminalQueued === true ||
+              (beforeClaudeOffer(context) &&
+                querySession.lastTurn === context &&
+                querySession.streamEnded &&
+                querySession.nativeSessionFailure === undefined);
             const detachUnsentTurn = () =>
               Ref.update(activeTurn, (current) => {
                 if (
@@ -19411,7 +19418,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               );
               if (refusal) return yield* queryRunnerError(refusal, "verifyAutoAllowance");
             });
+            // Finalization closes steers before it yields to emit the terminal.
+            // The pending initial prompt must respect the same cutoff.
             const attached = () =>
+              !context.steersClosed &&
               Ref.getUnsafe(activeTurn) === context &&
               Ref.getUnsafe(queryContext) === querySession &&
               !hasClaudeQueryEnded(querySession);
@@ -19470,6 +19480,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   commit: commitOffer,
                 }),
               );
+              if (context.terminalQueued) return false;
               if (result._tag === "Failure" || result.success === "stopped") {
                 yield* unlessReaderSettles(
                   Effect.gen(function* () {
