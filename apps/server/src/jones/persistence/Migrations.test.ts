@@ -556,6 +556,7 @@ it.effect(
           [216, "SelfSettlementAnswers"],
           [217, "ThreadChecklistDetails"],
           [218, "UnofferedClaudePrompts"],
+          [219, "BulletproofTimers"],
         ],
       );
       assert.deepStrictEqual(
@@ -849,6 +850,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [216, "SelfSettlementAnswers"],
       [217, "ThreadChecklistDetails"],
       [218, "UnofferedClaudePrompts"],
+      [219, "BulletproofTimers"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;
