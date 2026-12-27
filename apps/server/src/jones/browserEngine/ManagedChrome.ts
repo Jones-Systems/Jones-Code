@@ -99,7 +99,7 @@ export class ManagedChrome {
         const file = NodePath.join(root, "launch-" + NodeCrypto.randomUUID());
         await NodeFSP.writeFile(
           file,
-          managedWatchdog(executable, process.pid, NodePath.join(root, "profiles")),
+          managedWatchdog(executable, process.pid, NodePath.join(root, "profiles"), file),
           {
             mode: 0o700,
             flag: "wx",
