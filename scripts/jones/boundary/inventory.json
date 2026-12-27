@@ -2116,13 +2116,11 @@
     "apps/web/src/jones/composer/ComposerQuickControls.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/composer/ComposerQuickControls.tsx": "jones-owned",
     "apps/web/src/jones/composer/ComposerShortcutPlate.tsx": "jones-owned",
+    "apps/web/src/jones/composer/ComposerShortcutRails.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts": "jones-tests-in-upstream",
     "apps/web/src/jones/composer/ProviderInstanceShortcuts.tsx": "jones-owned",
-    "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx": "jones-owned",
-    "apps/web/src/jones/composer/ReasoningEffortShortcuts.tsx": "jones-owned",
     "apps/web/src/jones/composer/attachmentCapacity.test.ts": "jones-owned",
     "apps/web/src/jones/composer/attachmentCapacity.ts": "jones-owned",
-    "apps/web/src/jones/composer/composerModelEffortShortcuts.ts": "jones-owned",
     "apps/web/src/jones/composer/composerQuickControlOptions.ts": "jones-owned",
     "apps/web/src/jones/composer/composerShortcutRails.ts": "jones-owned",
     "apps/web/src/jones/composer/editorSerializationCache.browser.test.tsx": "jones-owned",
@@ -5372,10 +5370,6 @@
     {
       "from": "apps/web/src/components/chat/useComposerContextImport.ts",
       "to": "apps/web/src/jones/threadReferenceExcerpt/useThreadReferenceCapture.ts"
-    },
-    {
-      "from": "apps/web/src/components/chat/useComposerSelection.ts",
-      "to": "apps/web/src/jones/composer/composerModelEffortShortcuts.ts"
     },
     {
       "from": "apps/web/src/components/chat/useComposerSelection.ts",
