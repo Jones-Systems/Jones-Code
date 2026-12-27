@@ -121,6 +121,7 @@
     "./jones/threadResultDependency": "./src/jones/threadResultDependency.ts",
     "./jones/threadSelfConfiguration": "./src/jones/threadSelfConfiguration.ts",
     "./jones/threadTimelineMetadata": "./src/jones/threadTimelineMetadata.ts",
+    "./jones/threadToolIds": "./src/jones/threadToolIds.ts",
     "./jones/threadWait": "./src/jones/threadWait.ts",
     "./jones/uiVariations": "./src/jones/uiVariations.ts",
     "./jones/userResponseRequest": "./src/jones/userResponseRequest.ts",

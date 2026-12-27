@@ -949,6 +949,7 @@ const make = Effect.gen(function* () {
       if (tab.control.controller !== null || tab.closing) throw new BrowserControlInterrupted();
     },
     changed: (tab, isPrivate) => {
+      if (isPrivate) actionReceipts.interruptForSignIn(tab.threadId, tab.tabId);
       tab.lastReport = null;
       for (const viewer of tab.viewers) {
         if (isPrivate) viewer.sequence.beginPrivateSignIn();
@@ -1425,7 +1426,7 @@ const make = Effect.gen(function* () {
     }));
 
   /** The size last measured; null while a desktop page's new size is still unread. */
-  const currentPageSize = (tab: ServerTab): PageSize | null => {
+  const currentPageSize = (tab: ServerTab, zoomFactor = tab.zoomFactor): PageSize | null => {
     if (tab.desktop) {
       return tab.desktopViewportMeasuredChanges === tab.desktopViewportChanges
         ? tab.desktopViewport
@@ -1434,8 +1435,8 @@ const make = Effect.gen(function* () {
     const size = tab.page.viewportSize();
     return (
       size && {
-        width: Math.max(1, Math.round(size.width / tab.zoomFactor)),
-        height: Math.max(1, Math.round(size.height / tab.zoomFactor)),
+        width: Math.max(1, Math.round(size.width / zoomFactor)),
+        height: Math.max(1, Math.round(size.height / zoomFactor)),
       }
     );
   };
@@ -1459,9 +1460,9 @@ const make = Effect.gen(function* () {
     return tab.desktopViewport;
   };
 
-  const applyZoom = async (tab: ServerTab) => {
+  const applyZoom = async (tab: ServerTab, zoomFactor = tab.zoomFactor) => {
     if (tab.desktop) return;
-    const layout = currentPageSize(tab);
+    const layout = currentPageSize(tab, zoomFactor);
     if (!layout) return;
     // Also for a return to 100%: Playwright skips a size it already set, so it would stay zoomed.
     await tab.cdp.send("Emulation.setDeviceMetricsOverride", {
@@ -1469,7 +1470,7 @@ const make = Effect.gen(function* () {
       height: layout.height,
       screenWidth: layout.width,
       screenHeight: layout.height,
-      deviceScaleFactor: RENDER_SCALE * tab.zoomFactor,
+      deviceScaleFactor: RENDER_SCALE * zoomFactor,
       mobile: false,
     });
   };
@@ -1513,18 +1514,18 @@ const make = Effect.gen(function* () {
     await broadcastViewport(tab);
   };
 
+  // After setup, the tab's control queue serializes agent and manager changes.
   const applyRendering = async (tab: ServerTab, snapshot: PreviewSessionSnapshot) => {
     const colorScheme = snapshot.colorScheme ?? "system";
     if (colorScheme !== tab.colorScheme) {
-      tab.colorScheme = colorScheme;
       await tab.page.emulateMedia({ colorScheme: colorScheme === "system" ? null : colorScheme });
+      tab.colorScheme = colorScheme;
     }
     const zoomFactor = snapshot.zoomFactor ?? 1;
     if (zoomFactor !== tab.zoomFactor) {
+      await applyZoom(tab, zoomFactor);
       tab.zoomFactor = zoomFactor;
-      if (tab.desktop) return;
-      await applyZoom(tab);
-      await broadcastViewport(tab);
+      if (!tab.desktop) await broadcastViewport(tab);
     }
   };
 
@@ -3644,6 +3645,12 @@ const make = Effect.gen(function* () {
     );
   };
 
+  const noServerTab = () =>
+    new ServerBrowserPage.ServerBrowserOperationError({
+      tag: "PreviewAutomationTabNotFoundError",
+      message: "No server preview tab is open for this thread. Call preview_open first.",
+    });
+
   const requireTab = async (request: PreviewAutomationRequest) => {
     if (!request.agentSessionId)
       throw new BrowserControlInterrupted({
@@ -3662,12 +3669,7 @@ const make = Effect.gen(function* () {
       request.tabId === undefined
         ? latestThreadTab(request.threadId, request.agentSessionId)
         : await runPromise(lookupForAutomation(request.threadId, request.tabId));
-    if (!tab) {
-      throw new ServerBrowserPage.ServerBrowserOperationError({
-        tag: "PreviewAutomationTabNotFoundError",
-        message: "No server preview tab is open for this thread. Call preview_open first.",
-      });
-    }
+    if (!tab) throw noServerTab();
     privacy.assertAgentMayUse(tabKey(tab.threadId, tab.tabId));
     if (READ_OPERATIONS.has(request.operation)) return tab;
     // Asking for private sign-in takes nothing from the person who already has the tab.
@@ -3729,14 +3731,42 @@ const make = Effect.gen(function* () {
       )
     )
       privacy.assertAgentMayUse(tabKey(request.threadId, request.tabId));
-    await runPromise(
-      handoff.refresh(
-        [...tabs.values()]
-          .filter((tab) => tab.threadId === request.threadId)
-          .map((tab) => tab.control),
-        request.agentSessionId,
-      ),
+    const refresh = handoff.refresh(
+      [...tabs.values()]
+        .filter((tab) => tab.threadId === request.threadId)
+        .map((tab) => tab.control),
+      request.agentSessionId,
     );
+    // Resolve dialogs outside the queue to unblock waiting clicks. Watch the same tab
+    // through both ownership checks, the answer and the resulting status read.
+    if (request.operation === "dialog") {
+      const tabId =
+        request.tabId ?? latestThreadTab(request.threadId, request.agentSessionId)?.tabId;
+      if (tabId === undefined) throw noServerTab();
+      return privacy.guard(tabKey(request.threadId, tabId), async (check) => {
+        await runPromise(refresh);
+        check();
+        const tab = await requireTab({ ...request, tabId });
+        check();
+        tab.control.assertOpen();
+        if (tab.control.held || tab.control.controller !== null)
+          throw new BrowserControlInterrupted({
+            message: "A human controls this tab.",
+            reason: "humanControl",
+          });
+        const { accept, promptText, authChallengeId } = input as PreviewAutomationDialogInput;
+        if (tab.dialog?.type === "auth" && accept)
+          throw new BrowserControlInterrupted({
+            message: "Enter HTTP sign-in credentials in the Browser panel.",
+            reason: "dialogPending",
+          });
+        actionReceipts.begin(request);
+        await resolveDialog(tab, { accept, promptText, authChallengeId });
+        check();
+        return statusWithTitle(tab, request.agentSessionId);
+      });
+    }
+    await runPromise(refresh);
     switch (request.operation) {
       case "status":
         return statusWithTitle(
@@ -4001,24 +4031,6 @@ const make = Effect.gen(function* () {
       await runPromise(manager.close({ threadId: tab.threadId, tabId: tab.tabId }));
       dropTab(tab, false);
       return {};
-    }
-    // Resolve dialogs outside the queue, with ownership checked, to unblock waiting clicks.
-    if (request.operation === "dialog") {
-      if (tab.control.controller !== null)
-        throw new BrowserControlInterrupted({
-          message: "A human controls this tab.",
-          reason: "humanControl",
-        });
-      const response = input as PreviewAutomationDialogInput;
-      if (tab.dialog?.type === "auth" && response.accept)
-        throw new BrowserControlInterrupted({
-          message: "Enter HTTP sign-in credentials in the Browser panel.",
-          reason: "dialogPending",
-        });
-      const { accept, promptText, authChallengeId } = response;
-      actionReceipts.begin(request);
-      await resolveDialog(tab, { accept, promptText, authChallengeId });
-      return statusWithTitle(tab, request.agentSessionId);
     }
     // Not queued: a page that waits for HTTP sign-in is one a person is needed for.
     if (request.operation === "privateSignIn") {

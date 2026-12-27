@@ -1,3 +1,4 @@
+import { MAX_THREAD_TOOL_ID_LENGTH } from "@t3tools/contracts/jones/threadToolIds";
 import { AuthSessionId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   WorkDiffInput,
@@ -25,7 +26,6 @@ import { exportSnapshot, type SnapshotPackage } from "./snapshotExport.ts";
 import { type ExcludedCheckout, resolveWorktrees, type ThreadCheckout } from "./worktrees.ts";
 
 const MAX_THREADS = 128;
-const MAX_THREAD_ID_LENGTH = 512;
 const REQUEST_MS = 12_000;
 const denied = (message: string) =>
   new OrchestratorMcpFailure({ code: "capability_denied", message });
@@ -154,7 +154,7 @@ const make = Effect.gen(function* () {
     const threads: ThreadCheckout[] = [];
     const excluded: ExcludedCheckout[] = [];
     for (const row of pending) {
-      if (visited.has(row.thread_id) || row.thread_id.length > MAX_THREAD_ID_LENGTH) continue;
+      if (visited.has(row.thread_id) || row.thread_id.length > MAX_THREAD_TOOL_ID_LENGTH) continue;
       visited.add(row.thread_id);
       const threadId = ThreadId.make(row.thread_id);
       if (row.project_id !== root.project_id) {
@@ -190,7 +190,7 @@ const make = Effect.gen(function* () {
   ) =>
     gate.withPermits(1)(
       Effect.gen(function* () {
-        if (input.threadId.length > MAX_THREAD_ID_LENGTH)
+        if (input.threadId.length > MAX_THREAD_TOOL_ID_LENGTH)
           return yield* invalid("The thread ID is too long.");
         const owner = yield* ownership(scope, input.threadId);
         const result = yield* Effect.tryPromise({

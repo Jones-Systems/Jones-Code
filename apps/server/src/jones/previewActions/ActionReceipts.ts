@@ -40,6 +40,7 @@ interface Entry {
   readonly fingerprint: string;
   phase: "reserved" | "offered" | "executing" | "unconfirmed";
   receipt: PreviewActionReceipt;
+  interrupted?: boolean;
 }
 
 export type ActionResponse<A> = { result: A } | { receipt: PreviewActionReceipt };
@@ -71,6 +72,18 @@ export class ActionReceipts {
 
   close(threadId: string, tabId: string) {
     this.#tabs.delete(tabKey(threadId, tabId));
+  }
+
+  /** Do not expose pending work again on release, even before the privacy guard unwinds.
+   * A caller that stopped waiting can also have an unknown receipt with a late reply due. */
+  interruptForSignIn(threadId: string, tabId: string) {
+    const tab = this.#tabs.get(tabKey(threadId, tabId));
+    if (!tab) return;
+    for (const entry of tab.values()) {
+      if (entry.receipt.state !== "running" && entry.receipt.state !== "unknown") continue;
+      entry.interrupted = true;
+      entry.receipt = unknown;
+    }
   }
 
   #digest(value: unknown) {
@@ -187,6 +200,7 @@ export class ActionReceipts {
     const entry = this.#requests.get(request);
     if (!entry) return;
     this.#requests.delete(request);
+    if (entry.interrupted) return;
     if (outcome.ok) {
       entry.receipt = entry.phase === "executing" ? { state: "completed" } : unknown;
       return;

@@ -234,22 +234,28 @@ export const makePrivateSignIn = <Tab extends PrivateTab>(host: {
     },
 
     /** Runs an agent's work, unless the tab is private or becomes private before it is done. */
-    guard: async <A>(tabKey: string, run: () => Promise<A>): Promise<A> => {
+    guard: async <A>(tabKey: string, run: (check: () => void) => Promise<A>): Promise<A> => {
       assertAgentMayUse(tabKey);
-      const wasPrivate = watch(tabKey);
-      const outcome = await run().then(
+      // Dialog lookup can name a missing tab. Don't create a family before it joins its opener.
+      const wasPrivate =
+        host.tabs.has(tabKey) || families.has(tabKey)
+          ? watch(tabKey)
+          : () => isPrivate(tabKey) || (families.get(tabKey)?.starts ?? 0) > 0;
+      const check = () => {
+        if (wasPrivate())
+          throw new BrowserControlInterrupted({
+            reason: "privateSignInInterrupted",
+            message: "Private sign-in interrupted work already in progress. Its effect is unknown.",
+          });
+      };
+      const outcome = await run(check).then(
         (value) => () => value,
         (cause: unknown) => () => {
           throw cause;
         },
       );
-      if (wasPrivate()) {
-        throw new BrowserControlInterrupted({
-          reason: "privateSignInInterrupted",
-          message: "Private sign-in interrupted work already in progress. Its effect is unknown.",
-        });
-      }
       // An error can quote the page too, so it comes out only after the check.
+      check();
       return outcome();
     },
 
