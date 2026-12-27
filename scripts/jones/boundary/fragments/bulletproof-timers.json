@@ -2,7 +2,6 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "bulletproof-timers",
   "jonesOwnedPaths": [
-    "apps/server/src/jones/scheduledTasks/timers/BulletproofTimers.test.ts",
     "apps/server/src/jones/scheduledTasks/timers/BulletproofTimers.ts",
     "apps/server/src/jones/scheduledTasks/timers/TimerDelivery.ts",
     "apps/server/src/jones/scheduledTasks/timers/policy.ts",

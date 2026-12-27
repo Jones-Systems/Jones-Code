@@ -5275,7 +5275,6 @@
       "id": "scheduled-task-timing-reliability",
       "tests": [
         "apps/server/src/jones/scheduledTasks/dueDispatch.test.ts",
-        "apps/server/src/jones/scheduledTasks/timers/BulletproofTimers.test.ts",
         "apps/server/src/jones/scheduledTasks/dispatchTimeout.test.ts",
         "apps/server/src/jones/scheduledTasks/schedulePolicy.test.ts",
         "apps/server/src/jones/scheduledTasks/schedulerHealth.test.ts",

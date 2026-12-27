@@ -66,7 +66,7 @@ exempts scheduled wakes from worker load holds but respects macOS swap holds.
 Update fences, project availability, sign-in and usage limits still apply.
 [Provider failover](./providers.md#codex-account-failover) needs compatible
 history for existing threads. Independent new threads can use separate accounts.
-The [failure tests](../../apps/server/src/jones/scheduledTasks/timers/BulletproofTimers.test.ts)
+The [failure tests](../../apps/server/src/jones/scheduledTasks/scheduledDispatchReliability.test.ts)
 exercise isolated databases and a controlled clock with synthetic links and providers.
 
 ## Usable today

@@ -4,7 +4,7 @@ import type { TimerDefinition } from "@t3tools/contracts/jones/bulletproofTimer"
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 
 export const GRACE_MS = 90_000;
-export const STAGGER_MS = 20_000;
+const STAGGER_MS = 20_000;
 export const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 export const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
