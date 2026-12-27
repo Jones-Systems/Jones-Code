@@ -8657,5 +8657,10 @@
   "fff08167428f5fd4": ["Förklara den här ", ["term", "select", { "cr": "ändringsbegäran", "mr": "MR:en", "other": "PR:en" }]],
   "fff1c3d17603f394": "Leverantören accepterar ett granskar-id men kan inte lista kandidater.",
   "fffe0c4762768026": "Återställ alla",
-  "fffee9da1a1944db": "Enhetsinställningen sparades. Uppdatera äldre miljöservrar för att tillämpa inställningen där."
+  "fffee9da1a1944db": "Enhetsinställningen sparades. Uppdatera äldre miljöservrar för att tillämpa inställningen där.",
+  "2c1960b3212935d0": [["received"], " mottaget"],
+  "ff3cbc9cc4c77f3a": [["received"], " av ", ["total"]],
+  "3ddea9aed68bdefb": [["amount"], " · Inga data på minst 30 sekunder"],
+  "e2dc75dadd00d0b5": [["amount"], ", ", ["rate"], "/s"],
+  "4938373e171f4874": ["Laddar ner · ", ["transfer"]]
 }

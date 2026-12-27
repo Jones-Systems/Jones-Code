@@ -17,7 +17,7 @@ import {
   JonesOperationReadResult,
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import {
   useContext,
   useEffect,
@@ -56,6 +56,7 @@ export function JonesUpdateControls({
   readonly allowed: boolean;
 }) {
   const gt = useGT();
+  const resolve = useMessages();
   const observed = useAtomValue(jonesUpdates.observation(environmentId));
   const registry = useContext(RegistryContext);
   const action = useAtomCommand(jonesUpdates.action, { reportFailure: false, reportDefect: false });
@@ -130,9 +131,10 @@ export function JonesUpdateControls({
   const observation = mobileJonesObservation(observed, saved);
   const state = observation.state;
   const check = jonesCheckOutcome(state);
-  const presentation = state === null ? undefined : jonesUpdatePresentation(state);
+  const presentation = state === null ? undefined : jonesUpdatePresentation(state, resolve);
   const status = jonesTargetStatus(observation, {
     canOperate: allowed && state?.environmentId === environmentId,
+    resolve,
     targetSource: state?.provenance?.sourceSha,
     capability: observation.freshness === "fresh" ? (state?.capability ?? null) : null,
   });
