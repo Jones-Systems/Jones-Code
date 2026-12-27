@@ -62,6 +62,7 @@ import * as RuntimeStop from "../runtime/RuntimeStop.ts";
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { ScopedTaskStop } from "../remoteDelegation/StopScope.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
+import { pruneEventLogLikeUpstream } from "../persistence/prunedEventLog.testkit.ts";
 
 useReplayWorkspaceCopies();
 
@@ -72,6 +73,7 @@ const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
   Layer.provide(NodeCrypto.layerSecureRandom),
 );
 
+const explicitRead = "single explicit read after uncertain submission";
 const failedOffers = [
   "turn ends before claim",
   "turn ends before claim, recovery first",
@@ -81,7 +83,8 @@ const failedOffers = [
   "validation before offer",
   "lost response without offer callback",
   "single lost response without offer callback",
-  "single explicit read after uncertain submission",
+  explicitRead,
+  `${explicitRead}, pending event pruned`,
   "restart after refusal",
   "restart after refusal with a missing receipt",
   "ordinary Stop",
@@ -92,6 +95,7 @@ const failedOffers = [
   "not offered",
   "single not offered",
   "refused",
+  "refused, first promotion event pruned",
   "unconfirmed",
   "write fails",
   "oom",
@@ -131,11 +135,11 @@ const makeQueuedProviderFixture = ({
       failSteer !== undefined &&
       failSteer !== "never reports" &&
       failSteer !== "single" &&
-      failSteer !== "single explicit read after uncertain submission" &&
+      !failSteer.startsWith(explicitRead) &&
       driver !== "pi" &&
       !lost;
     const refused =
-      failSteer === "refused" ||
+      failSteer?.startsWith("refused") === true ||
       failSteer === "oom" ||
       failSteer?.startsWith("restart after refusal") === true;
     const capabilities = CodexProviderCapabilities;
@@ -241,7 +245,7 @@ const makeQueuedProviderFixture = ({
             steerTurn: (turn) =>
               Effect.gen(function* () {
                 steered.push(turn.message);
-                if (failSteer === "single explicit read after uncertain submission")
+                if (failSteer?.startsWith(explicitRead))
                   yield* Queue.offer(events, {
                     type: "steer.updated",
                     driver,
@@ -2497,7 +2501,7 @@ it.effect.each(failedOffers)(
     Effect.scoped(
       Effect.gen(function* () {
         const restartSingle = failSteer === "restart after failure cancels a Pi steer";
-        const lateRead = failSteer === "single explicit read after uncertain submission";
+        const lateRead = failSteer.startsWith(explicitRead);
         const driverName = lateRead
           ? "opencode"
           : restartSingle
@@ -2774,6 +2778,27 @@ it.effect.each(failedOffers)(
             });
             yield* Fiber.join(confirmation);
           }
+          if (failSteer.endsWith("event pruned")) {
+            // The provider acknowledges the entire batch through its head. The tail starts completed.
+            const [pending] = yield* sql<{ sequence: number }>`
+              SELECT sequence FROM orchestration_events
+              WHERE stream_id = ${threadId} AND event_type = 'turn-item.updated'
+                AND json_extract(payload_json, '$.messageId') = ${members[0]!}
+                AND json_extract(payload_json, '$.status') = 'pending'
+              ORDER BY sequence LIMIT 1`;
+            assert.include(yield* pruneEventLogLikeUpstream(pending!.sequence), pending!.sequence);
+            assert.isNotEmpty(
+              yield* sql`SELECT 1 FROM orchestration_events
+                WHERE stream_id = ${threadId} AND event_type = 'turn-item.updated'
+                  AND json_extract(payload_json, '$.messageId') = ${members.at(-1)!}
+                  AND json_extract(payload_json, '$.status') = 'completed'`,
+            );
+            assert.lengthOf(
+              yield* sql`SELECT 1 FROM orchestration_command_receipts
+                WHERE command_id = ${single ? "single" : "batch"}`,
+              1,
+            );
+          }
           if (failSteer !== "not offered") assert.lengthOf(steered, unclaimed ? 0 : 1);
           if (
             failSteer === "refused" ||
@@ -2900,10 +2925,11 @@ it.effect.each(failedOffers)(
               failSteer === "turn ends before offer" ||
               failSteer === "validation before offer"
               ? { queued: members, warned: [] }
-              : { queued: [], warned: lateRead ? [] : members },
+              : { queued: [], warned: failSteer === explicitRead ? [] : members },
             JSON.stringify(after.runs, null, 2),
           );
           assert.lengthOf(started, 1);
+          if (failSteer.endsWith("event pruned")) assert.lengthOf(steered, 1);
         }).pipe(
           Effect.provide(
             ProviderReplayHarness.layerWithRegistryAndServices(
