@@ -455,7 +455,15 @@ it("keeps install-plan details additive for legacy update decoders and missing c
   };
   const additive = {
     ...base,
-    capability: { ...base.capability, operations: 1, boundAdmission: 1, recoveryPolicy: 1 },
+    capability: {
+      ...base.capability,
+      operations: 1,
+      boundAdmission: 1,
+      recoveryPolicy: 1,
+      downloadProgress: 1,
+    },
+    statusRevision: 2,
+    downloadProgress: { receivedBytes: 64, bytesPerSecond: 32, stalled: false },
     policy: { ...base.policy, reviewTarget: { source, tree, directiveId: operationId } },
     recovery: { ...base.recovery, requested: "clone-required" },
     operation: {
@@ -487,6 +495,7 @@ it("keeps install-plan details additive for legacy update decoders and missing c
   expect(decodeJonesUpdateState(base).capability.operations).toBeUndefined();
   expect(decodeJonesUpdateState(base).capability.boundAdmission).toBeUndefined();
   expect(decodeJonesUpdateState(base).capability.recoveryPolicy).toBeUndefined();
+  expect(decodeJonesUpdateState(base).capability.downloadProgress).toBeUndefined();
   for (const phase of [
     "checking",
     "building",

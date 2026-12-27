@@ -1,3 +1,4 @@
+import * as Admission from "@t3tools/provider-core/server/jones/StartAdmission";
 import * as OpenCodeCreationPolicy from "./jones/OpenCodeCreationPolicy.ts";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import * as NodeURL from "node:url";
@@ -694,10 +695,26 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       yield* Scope.addFinalizer(runtimeScope, agentScope.stop(launch.unit));
     }
     const ledgerScope = yield* Scope.fork(runtimeScope);
+    const admitLaunch = Admission.beforeNativeStart.pipe(
+      Effect.mapError(
+        (cause) =>
+          new OpenCodeRuntimeError({
+            operation: "startOpenCodeServerProcess",
+            detail: "Start admission was withdrawn before launch.",
+            cause,
+          }),
+      ),
+    );
+    const hooks = input.creationHooks;
+    // Include the final check in authorization so refusal abandons the unspawned generation.
     const capture =
-      input.creationHooks === undefined
-        ? undefined
-        : yield* OpenCodeCreationPolicy.prepareGeneration(input.directory, input.creationHooks);
+      hooks === undefined
+        ? yield* admitLaunch.pipe(Effect.as(undefined))
+        : yield* OpenCodeCreationPolicy.prepareGeneration(input.directory, {
+            ...hooks,
+            authorize: (generation) =>
+              hooks.authorize(generation).pipe(Effect.andThen(admitLaunch)),
+          });
     const child = yield* spawner
       .spawn(
         ChildProcess.make(spawnCommand.command, spawnCommand.args, {

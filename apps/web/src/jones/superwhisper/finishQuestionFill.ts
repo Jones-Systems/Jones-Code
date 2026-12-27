@@ -56,18 +56,21 @@ export interface QuestionFill extends QuestionRequestRef {
 export interface FinishQuestionFillOptions {
   readonly router?: AnyRouter | undefined;
   readonly respondToUserInput: RespondToUserInput;
-  /** False when another window may hold attachments this one cannot see. */
-  readonly maySend?: boolean;
 }
 
 let lastTypedAt = Number.NEGATIVE_INFINITY;
+let typingDocument: Document | undefined;
 
-export function trackTyping(): () => void {
+export function trackTyping(owner: Document = document): () => void {
   const typed = () => {
+    typingDocument = owner;
     lastTypedAt = Date.now();
   };
-  document.addEventListener("input", typed, true);
-  return () => document.removeEventListener("input", typed, true);
+  owner.addEventListener("input", typed, true);
+  return () => {
+    owner.removeEventListener("input", typed, true);
+    if (typingDocument === owner) typingDocument = undefined;
+  };
 }
 
 /** Why a thread takes no more messages. */
@@ -214,7 +217,7 @@ function removedAfterFillText(
 /** Sends the request if the recording completed it. Otherwise shows what is left to answer. */
 export async function finishQuestionFill(
   fill: QuestionFill,
-  { router, respondToUserInput, maySend = true }: FinishQuestionFillOptions,
+  { router, respondToUserInput }: FinishQuestionFillOptions,
 ): Promise<void> {
   await withPendingQuestionRequest(fill, async (state) => {
     const { ref, request, modelSelection, live, removed } = state;
@@ -243,7 +246,6 @@ export async function finishQuestionFill(
     if (
       unanswered.length === 0 &&
       draft.activePendingResolvedAnswers !== null &&
-      maySend &&
       live &&
       !hasActiveVoiceInputForQuestionRequest(environmentId, threadId, requestId, request.questions)
     ) {
@@ -276,7 +278,9 @@ export async function finishQuestionFill(
       }
     }
     const next = unanswered[0];
-    const typing = Date.now() - lastTypedAt < TYPING_PAUSE_MS && isEditableFocused();
+    const typing =
+      Date.now() - lastTypedAt < TYPING_PAUSE_MS &&
+      isEditableFocused(typingDocument?.activeElement);
     if (next !== undefined && !typing) {
       usePendingUserInputQuestionIndex.setState({
         [userInputDraftKey(environmentId, threadId, requestId)]: next,

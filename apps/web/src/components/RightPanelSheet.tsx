@@ -1,6 +1,7 @@
 import { T } from "gt-react";
 import { type ReactNode } from "react";
 
+import { useCoveredPanelSheet } from "../jones/focusMode/useCoveredPanelSheet";
 import { Sheet, SheetHeader, SheetPopup, SheetTitle } from "./ui/sheet";
 
 export function RightPanelSheet(props: {
@@ -9,11 +10,15 @@ export function RightPanelSheet(props: {
   open: boolean;
   onClose: () => void;
 }) {
+  const { covered, popupRef } = useCoveredPanelSheet();
   return (
     <Sheet
       open={props.open}
+      modal={!covered}
+      disablePointerDismissal={covered}
       onOpenChange={(open, eventDetails) => {
         if (open) return;
+        if (covered) return eventDetails.cancel();
         // Base UI's dismiss handler fires on held Esc repeats after a nested popup closes.
         if (eventDetails.reason === "escape-key" && eventDetails.event.repeat) {
           return eventDetails.cancel();
@@ -22,6 +27,9 @@ export function RightPanelSheet(props: {
       }}
     >
       <SheetPopup
+        ref={popupRef}
+        inert={covered}
+        initialFocus={covered ? false : undefined}
         transitionDurationMs={props.animationDurationMs}
         side="right"
         showCloseButton={false}

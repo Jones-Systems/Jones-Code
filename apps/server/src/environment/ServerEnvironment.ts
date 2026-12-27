@@ -395,6 +395,7 @@ export const make = Effect.gen(function* () {
       ...(desktopAppUpdate ? { desktopAppUpdate: true, desktopAppChannelSwitch: true } : {}),
       serverBrowser: true,
       previewPrivateSignIn: true,
+      previewExclusivePrivateSignIn: true,
       previewHandoffV2: true,
       peerLinks: true,
       threadHandoffBlocked: true,

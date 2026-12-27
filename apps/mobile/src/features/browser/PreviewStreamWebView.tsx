@@ -299,10 +299,17 @@ function PreviewStreamDocumentView({
       .finally(() => setUploadingChooser((current) => (current === chooser ? null : current)));
   };
   const [selectMenu, setSelectMenu] = useState<PreviewStreamSelectMenu | null>(null);
-  const command = (input: PreviewStreamInput) =>
+  const releaseWarning = useRef<string | undefined>(undefined);
+  const command = (input: PreviewStreamInput) => {
+    if (
+      (input.type === "releaseControl" || input.type === "endPrivateSignIn") &&
+      releaseWarning.current
+    )
+      input = { ...input, releaseWarningId: releaseWarning.current };
     webView.current?.injectJavaScript(
       `window.T3PreviewStream?.command(${JSON.stringify(input)}); true;`,
     );
+  };
   // Reads here rather than in the screen: a tab switch during the iOS paste prompt unmounts
   // this view and nulls its WebView ref, so the text can never type into another tab.
   const paste = () =>
@@ -422,6 +429,39 @@ function PreviewStreamDocumentView({
             if (message === null) return;
             switch (message.type) {
               case "control": {
+                if (message.privateReleaseNotice === "cleared")
+                  Dialog.alert(
+                    messages(
+                      msg(
+                        "Private sign-in ended. The page changed again, so it was cleared before sharing.",
+                      ),
+                    ),
+                  );
+                else if (message.privateReleaseNotice === "changed")
+                  Dialog.alert(
+                    messages(
+                      msg(
+                        "Private sign-in is still on. The page changed. Check it before ending again. If it changes during the next attempt, it will be cleared.",
+                      ),
+                    ),
+                    undefined,
+                    [
+                      {
+                        text: messages(msg("OK")),
+                        onPress: () => {
+                          releaseWarning.current = message.releaseWarningId;
+                        },
+                      },
+                    ],
+                  );
+                else if (message.privateReleaseFailed)
+                  Dialog.alert(
+                    messages(
+                      msg(
+                        "Private sign-in is still on. Close any open dialog or pop-up, wait for the page to settle, then try again.",
+                      ),
+                    ),
+                  );
                 setControl(message);
                 if (message.controller !== "you") setSelectMenu(null);
                 const previousDialog = dialogRef.current;

@@ -1,3 +1,4 @@
+import { viewerMetadata } from "../jones/previewPrivacy/ViewerMetadata.ts";
 import type { ServerBrowserOperationError } from "./ServerBrowserPage.ts";
 import type {
   PreviewCliOpenReceipt,
@@ -37,6 +38,10 @@ import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
 interface ServerTabRuntime {
+  readonly privateEpoch?: (key: string) => symbol | undefined;
+  readonly privateOwner?: (key: string) => string | null | undefined;
+  readonly inheritPrivacy?: (snapshot: PreviewSessionSnapshot) => void;
+  readonly mayOperate?: (threadId: string, tabId: string | undefined, sessionId: string) => boolean;
   readonly reload: (input: PreviewAdjustInput) => Effect.Effect<void, PreviewError>;
   readonly open: (
     input: EnvironmentPreviewOpenRequest,
@@ -53,9 +58,11 @@ export class PreviewManager extends Context.Service<
         /** Runs before the `opened` event publishes, so subscribers find state keyed by the tab. */
         readonly beforePublish?: (snapshot: PreviewSessionSnapshot) => void;
       },
+      viewerSessionId?: string,
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
     readonly reportStatus: (
       input: PreviewReportStatusInput & { readonly serverControlled?: boolean },
+      isCurrent?: () => boolean,
     ) => Effect.Effect<void, PreviewError>;
     /** Reserves headless ownership before launch, then records the actual engine for either runtime. */
     readonly markHeadless: (
@@ -74,6 +81,9 @@ export class PreviewManager extends Context.Service<
         readonly tabId: string;
         readonly privateSignIn: boolean;
         readonly navStatus?: PreviewNavStatus | undefined;
+        readonly canGoBack?: boolean;
+        readonly canGoForward?: boolean;
+        readonly isCurrent?: () => boolean;
       },
     ) => Effect.Effect<void, PreviewError>;
     readonly requestReveal: (
@@ -81,11 +91,16 @@ export class PreviewManager extends Context.Service<
     ) => Effect.Effect<void, PreviewError>;
     readonly resize: (
       input: PreviewResizeInput,
+      viewerSessionId?: string,
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
     readonly adjust: (
       input: PreviewAdjustInput,
+      viewerSessionId?: string,
     ) => Effect.Effect<PreviewSessionSnapshot, PreviewError>;
-    readonly close: (input: PreviewCloseInput) => Effect.Effect<void, PreviewError>;
+    readonly close: (
+      input: PreviewCloseInput,
+      viewerSessionId?: string,
+    ) => Effect.Effect<void, PreviewError>;
     readonly registerRuntime: (
       runtime: ServerTabRuntime,
     ) => Effect.Effect<void, never, Scope.Scope>;
@@ -94,11 +109,28 @@ export class PreviewManager extends Context.Service<
     readonly registerBeforeClose: (
       handler: (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
-    readonly list: (input: PreviewListInput) => Effect.Effect<PreviewListResult>;
+    readonly projectEventsFor: (
+      viewer: string,
+    ) => Effect.Effect<(event: PreviewEvent) => PreviewEvent>;
+    readonly list: (
+      input: PreviewListInput,
+      viewerSessionId?: string,
+    ) => Effect.Effect<PreviewListResult>;
     readonly events: Stream.Stream<PreviewEvent>;
     readonly subscribeEvents: Effect.Effect<PubSub.Subscription<PreviewEvent>, never, Scope.Scope>;
   }
 >()("t3/preview/Manager/PreviewManager") {}
+
+/** Resolve once when each subscriber starts. Ownership is checked on every item. */
+export const eventsForViewer = (
+  manager: Pick<PreviewManager["Service"], "events" | "projectEventsFor">,
+  viewer: string,
+) =>
+  Stream.unwrap(
+    Effect.suspend(() => manager.projectEventsFor(viewer)).pipe(
+      Effect.map((project) => Stream.map(manager.events, project)),
+    ),
+  );
 
 interface ManagerState {
   readonly sessions: ReadonlyMap<string, PreviewSessionSnapshot>;
@@ -160,6 +192,10 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>
   >();
   let runtime: ServerTabRuntime | undefined;
+  const metadata = viewerMetadata(
+    ({ threadId, tabId }) => runtime?.privateOwner?.(compositeKey(threadId, tabId)),
+    ({ threadId, tabId }) => runtime?.privateEpoch?.(compositeKey(threadId, tabId)),
+  );
   const registerRuntime: PreviewManager["Service"]["registerRuntime"] = (handler) =>
     Effect.acquireRelease(
       Effect.sync(() => {
@@ -194,16 +230,22 @@ export const make = Effect.gen(function* PreviewManagerMake() {
           new PreviewSessionLookupError({ threadId, tabId }),
         );
       }
-      return mutator(session).pipe(
+      return mutator(metadata.current(session)).pipe(
         Effect.flatMap(
           Effect.fn("PreviewManager.commitMutation")(function* ({ next, emit, result }) {
             const revision = emit ? state.revision + 1 : state.revision;
             if (emit) {
-              yield* PubSub.publish(eventsPubSub, {
-                ...emit,
-                revision,
-                serverEpoch,
-              } as PreviewEvent);
+              yield* PubSub.publish(
+                eventsPubSub,
+                metadata.classify(
+                  {
+                    ...emit,
+                    revision,
+                    serverEpoch,
+                  } as PreviewEvent,
+                  next,
+                ),
+              );
             }
             const sessions = new Map(state.sessions);
             sessions.set(compositeKey(threadId, tabId), next);
@@ -214,10 +256,16 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     });
 
   const open: PreviewManager["Service"]["open"] = Effect.fn("PreviewManager.open")(
-    function* (input) {
-      const runtime = input.runtime;
+    function* (input, viewerSessionId) {
+      if (
+        input.openerTabId &&
+        viewerSessionId !== undefined &&
+        runtime?.mayOperate?.(input.threadId, input.openerTabId, viewerSessionId) === false
+      )
+        return yield* new PreviewControlRequiredError({ tabId: input.openerTabId });
+      const targetRuntime = input.runtime;
       // Persisted client surfaces must not bind to a different tab after a server restart.
-      const tabId = `${newPreviewTabId()}${runtime === "server" ? `_${serverEpoch}` : ""}`;
+      const tabId = `${newPreviewTabId()}${targetRuntime === "server" ? `_${serverEpoch}` : ""}`;
       const updatedAt = yield* currentIsoTimestamp;
       const snapshot: PreviewSessionSnapshot = {
         threadId: input.threadId,
@@ -229,44 +277,58 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         canGoForward: false,
         viewport: input.viewport ?? FILL_PREVIEW_VIEWPORT,
         ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
-        ...(runtime === undefined ? {} : { runtime }),
+        ...(targetRuntime === undefined ? {} : { runtime: targetRuntime }),
         ...(input.colorScheme === undefined ? {} : { colorScheme: input.colorScheme }),
         ...(input.zoomFactor === undefined ? {} : { zoomFactor: input.zoomFactor }),
-        ...(runtime === "server" && input.automationOwner !== undefined
+        ...(targetRuntime === "server" && input.automationOwner !== undefined
           ? { automationOwner: input.automationOwner }
           : {}),
         ...(input.reveal === undefined ? {} : { reveal: input.reveal }),
         ...(input.openerTabId === undefined ? {} : { openerTabId: input.openerTabId }),
         updatedAt,
       };
-      yield* SynchronizedRef.modifyEffect(stateRef, (state) =>
+      return yield* SynchronizedRef.modifyEffect(stateRef, (state) =>
         Effect.gen(function* () {
           const revision = state.revision + 1;
           const sessions = new Map(state.sessions);
           // Jones: a tab that a private one opens is private from its first event on.
           const opener = sessions.get(compositeKey(input.threadId, input.openerTabId ?? ""));
-          const opened = opener?.privateSignIn ? { ...snapshot, privateSignIn: true } : snapshot;
-          sessions.set(compositeKey(input.threadId, tabId), opened);
+          const key = compositeKey(input.threadId, tabId);
           input.beforePublish?.(snapshot);
-          yield* PubSub.publish(eventsPubSub, {
-            type: "opened",
-            threadId: input.threadId,
-            tabId,
-            createdAt: snapshot.updatedAt,
-            serverEpoch,
-            revision,
-            snapshot: opened,
-          });
-          return [snapshot, { sessions, revision }] as const;
+          const privateOpener =
+            opener?.privateSignIn ||
+            (opener &&
+              runtime?.privateOwner?.(compositeKey(opener.threadId, opener.tabId)) !== undefined);
+          const opened: PreviewSessionSnapshot =
+            privateOpener || runtime?.privateOwner?.(key) !== undefined
+              ? { ...snapshot, privateSignIn: true, headless: true, runtime: "server" }
+              : snapshot;
+          runtime?.inheritPrivacy?.(opened);
+          sessions.set(compositeKey(input.threadId, tabId), opened);
+          yield* PubSub.publish(
+            eventsPubSub,
+            metadata.classify(
+              {
+                type: "opened",
+                threadId: input.threadId,
+                tabId,
+                createdAt: snapshot.updatedAt,
+                serverEpoch,
+                revision,
+                snapshot: opened,
+              },
+              opened,
+            ),
+          );
+          return [metadata.snapshotFor(opened, viewerSessionId), { sessions, revision }] as const;
         }),
       );
-      return snapshot;
     },
   );
 
   const reportStatus: PreviewManager["Service"]["reportStatus"] = Effect.fn(
     "PreviewManager.reportStatus",
-  )(function* (input) {
+  )(function* (input, isCurrent) {
     yield* mutateExistingSession(
       input.threadId,
       input.tabId,
@@ -274,6 +336,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
         if (session.runtime === "server" && !input.serverControlled)
           return yield* new PreviewControlRequiredError({ tabId: input.tabId });
         const updatedAt = yield* currentIsoTimestamp;
+        if (isCurrent?.() === false) return { next: session, emit: null, result: undefined };
         const snapshot: PreviewSessionSnapshot = {
           ...session,
           navStatus: input.navStatus,
@@ -357,13 +420,19 @@ export const make = Effect.gen(function* PreviewManagerMake() {
       input.threadId,
       input.tabId,
       Effect.fn("PreviewManager.markSessionPrivate")(function* (session) {
-        if ((session.privateSignIn ?? false) === input.privateSignIn)
+        if (input.isCurrent?.() === false || (!session.privateSignIn && !input.privateSignIn))
           return { next: session, emit: null, result: undefined };
         const { privateSignIn: _, ...rest } = session;
         const snapshot: PreviewSessionSnapshot = {
           ...rest,
           ...(input.privateSignIn ? { privateSignIn: true } : {}),
-          ...(input.navStatus ? { navStatus: input.navStatus } : {}),
+          ...(input.privateSignIn
+            ? {}
+            : {
+                navStatus: input.navStatus ?? { _tag: "Idle" },
+                canGoBack: input.canGoBack ?? false,
+                canGoForward: input.canGoForward ?? false,
+              }),
           updatedAt: yield* currentIsoTimestamp,
         };
         return {
@@ -404,7 +473,12 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   );
 
   const resize: PreviewManager["Service"]["resize"] = Effect.fn("PreviewManager.resize")(
-    function* (input) {
+    function* (input, viewerSessionId) {
+      if (
+        viewerSessionId !== undefined &&
+        runtime?.mayOperate?.(input.threadId, input.tabId, viewerSessionId) === false
+      )
+        return yield* new PreviewControlRequiredError({ tabId: input.tabId });
       return yield* mutateExistingSession(
         input.threadId,
         input.tabId,
@@ -424,7 +498,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
               createdAt: snapshot.updatedAt,
               snapshot,
             },
-            result: snapshot,
+            result: metadata.snapshotFor(snapshot, viewerSessionId),
           };
         }),
       );
@@ -432,7 +506,12 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   );
 
   const adjust: PreviewManager["Service"]["adjust"] = Effect.fn("PreviewManager.adjust")(
-    function* (input) {
+    function* (input, viewerSessionId) {
+      if (
+        viewerSessionId !== undefined &&
+        runtime?.mayOperate?.(input.threadId, input.tabId, viewerSessionId) === false
+      )
+        return yield* new PreviewControlRequiredError({ tabId: input.tabId });
       // A reload needs a synchronous admission decision from the live tab. A
       // published settings event alone cannot tell the caller it was refused.
       if (input.reload) {
@@ -470,7 +549,7 @@ export const make = Effect.gen(function* PreviewManagerMake() {
               createdAt: snapshot.updatedAt,
               snapshot,
             },
-            result: snapshot,
+            result: metadata.snapshotFor(snapshot, viewerSessionId),
           };
         }),
       );
@@ -479,6 +558,8 @@ export const make = Effect.gen(function* PreviewManagerMake() {
 
   const close: PreviewManager["Service"]["close"] = Effect.fn("PreviewManager.close")(
     function* (input) {
+      // The RPC requires preview:operate. Closing reveals no page data and must remain
+      // possible after the session that claimed private sign-in has been lost.
       // Unload runs outside the state lock; tabs opened meanwhile belong to a later close.
       const current = yield* SynchronizedRef.get(stateRef);
       const targets = input.tabId
@@ -518,12 +599,12 @@ export const make = Effect.gen(function* PreviewManagerMake() {
   );
 
   const list: PreviewManager["Service"]["list"] = Effect.fn("PreviewManager.list")(
-    function* (input) {
+    function* (input, viewerSessionId) {
       return yield* SynchronizedRef.get(stateRef).pipe(
         Effect.map((state): PreviewListResult => ({
-          sessions: sessionsForThread(state, input.threadId).toSorted((a, b) =>
-            a.updatedAt.localeCompare(b.updatedAt),
-          ),
+          sessions: sessionsForThread(state, input.threadId)
+            .map((snapshot) => metadata.snapshotFor(snapshot, viewerSessionId))
+            .toSorted((a, b) => a.updatedAt.localeCompare(b.updatedAt)),
           serverEpoch,
           revision: state.revision,
         })),
@@ -575,6 +656,10 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     registerBeforeClose,
     registerRuntime,
     runtime: () => runtime,
+    // Bind once per subscription. The projection still checks current ownership on every delivery.
+    projectEventsFor: Effect.fn("PreviewManager.projectEventsFor")((viewer: string) =>
+      Effect.succeed((event: PreviewEvent) => metadata.eventFor(event, viewer)),
+    ),
     list,
     events,
     subscribeEvents: PubSub.subscribe(eventsPubSub),

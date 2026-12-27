@@ -80,7 +80,82 @@ const badges = (container: HTMLElement) => [
 const precedes = (first: Node, second: Node) =>
   (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
+const downloading: JonesUpdateState = {
+  ...available,
+  phase: "downloading",
+  message: "Downloading",
+  capability: { ...available.capability, downloadProgress: 1 },
+  downloadProgress: {
+    receivedBytes: 2 * 1024 ** 2,
+    totalBytes: 10 * 1024 ** 2,
+    bytesPerSecond: 1024 ** 2,
+    stalled: false,
+  },
+};
+
 describe("Jones build status", () => {
+  it("puts connectivity first and hides cached transfer numbers even in Details", async () => {
+    await using screen = await renderStatus({ state: downloading });
+    expect(screen.container.textContent).toContain("2.0 MB of 10 MB, 1.0 MB/s");
+    await act(async () => buttonNamed(screen.container, "Details").click());
+    await screen.rerender(
+      statusUi({
+        state: downloading,
+        freshness: "stale",
+        freshnessMessage: "Waiting for a connection.",
+        operation: {
+          headline: "Downloading",
+          operationId: "transfer",
+          held: false,
+          unknown: false,
+          planCorrelated: false,
+        },
+      }),
+    );
+    expect(screen.container.querySelector('[role="status"]')?.textContent).toBe(
+      "Waiting for a connection.",
+    );
+    expect(screen.container.textContent).not.toMatch(/2\.0 MB of 10 MB|1\.0 MB\/s/);
+    expect(buttonNamed(screen.container, "Download").getAttribute("aria-disabled")).toBe("true");
+    await screen.rerender(statusUi({ state: downloading }));
+    expect(screen.container.textContent).toContain("2.0 MB of 10 MB, 1.0 MB/s");
+  });
+
+  it("announces a download once at start, then reports only stall, resume and completion", async () => {
+    await using screen = await renderStatus();
+    const announcement = screen.container.querySelector('[role="status"].sr-only');
+    expect(announcement?.textContent).toBe("");
+    const { downloadProgress: _progress, ...beforeBytes } = downloading;
+    await screen.rerender(statusUi({ state: beforeBytes }));
+    expect(announcement?.textContent).toBe("downloading");
+    await screen.rerender(statusUi({ state: downloading }));
+    expect(announcement?.textContent).toBe("downloading");
+    const live = '[role="status"], [role="alert"], [aria-live]:not([aria-live="off"])';
+    const transfer = [...screen.container.querySelectorAll("span")].find((span) =>
+      span.textContent?.startsWith("Downloading · 2.0 MB of 10 MB"),
+    );
+    expect(transfer).toBeDefined();
+    expect(transfer?.closest(live)).toBeNull();
+    const newBytes = {
+      ...downloading.downloadProgress!,
+      receivedBytes: 3 * 1024 ** 2,
+    };
+    const announcements = () =>
+      [...screen.container.querySelectorAll(live)].map((node) => node.textContent);
+    await screen.rerender(statusUi({ state: { ...downloading, downloadProgress: newBytes } }));
+    expect(announcement?.textContent).toBe("downloading");
+    expect(announcements().join(" ")).not.toMatch(/3\.0 MB|1\.0 MB\/s|resumed/i);
+    const stalled = { ...newBytes, bytesPerSecond: 0, stalled: true };
+    await screen.rerender(statusUi({ state: { ...downloading, downloadProgress: stalled } }));
+    expect(announcements()).toContain("No data for 30+ seconds");
+    await screen.rerender(statusUi({ state: { ...downloading, downloadProgress: newBytes } }));
+    expect(announcements()).toContain("Download resumed");
+    await screen.rerender(
+      statusUi({ state: { ...downloading, phase: "verifying", message: "Verifying and staging" } }),
+    );
+    expect(announcements()).toContain("Download complete");
+  });
+
   it("disables an already-running stage without dispatch and explains fresh bound proof", async () => {
     const state = {
       ...available,

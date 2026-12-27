@@ -96,7 +96,7 @@ interface ConformanceFixture {
   worktree: string;
   input: QualificationInput;
 }
-export async function acquireFixture(): Promise<ConformanceFixture> {
+async function acquireFixture(): Promise<ConformanceFixture> {
   const base = await NodeFSP.realpath(
     await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-swl-j2-")),
   );

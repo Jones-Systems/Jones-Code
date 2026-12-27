@@ -4,6 +4,8 @@
  * `@t3tools/shared/t3McpToolPresentation` lets its entry here be removed.
  */
 export type JonesUnpresentedT3McpToolId =
+  | "bulletproof_timer"
+  | "t3_timer_replica"
   | "device_fill"
   | "device_open_app"
   | "device_press"

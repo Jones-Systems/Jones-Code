@@ -52,7 +52,18 @@ it("bounds answers, tokens and observation holds and rejects unsupported protoco
   expect(observe({ operationId: "operation", timeoutMs: 50_000 }).timeoutMs).toBe(50_000);
   for (const timeoutMs of [-1, 50_001, Infinity, NaN])
     expect(() => observe({ operationId: "operation", timeoutMs })).toThrow();
-  expect(() => observe({ operationId: "operation", afterToken: "x".repeat(4097) })).toThrow();
+  const operationId = "x".repeat(8192);
+  expect(observe({ operationId, afterToken: "t".repeat(16_384) }).operationId).toBe(operationId);
+  expect(() => observe({ operationId: operationId + "x" })).toThrow();
+  expect(() => observe({ operationId, afterToken: "t".repeat(16_385) })).toThrow();
+  expect(() =>
+    fulfill({
+      requestId: operationId,
+      outcome: "fulfilled",
+      result: "ok",
+      clientRequestId: "x".repeat(257),
+    }),
+  ).toThrow();
   expect(() =>
     compiledDecodeUnknownSync1({
       operationId: "operation",

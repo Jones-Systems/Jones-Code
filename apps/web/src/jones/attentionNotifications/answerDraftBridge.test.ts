@@ -10,6 +10,7 @@ import {
   usePendingUserInputAnswers,
   usePendingUserInputQuestionIndex,
 } from "../../questionAttachments";
+import { mirrorGuardDrafts } from "./attentionPanelBridge";
 import { readLocalAnswerDraft, startAnswerDraftBridge } from "./answerDraftBridge";
 
 const localKey = userInputDraftKey("env-1", "thread-1", "request-1");
@@ -258,4 +259,36 @@ describe("unsent answers when the page reloads", () => {
     reopened.answers.setState({ [localKey]: longer });
     expect(reopened.answers.getState()).toEqual({ [localKey]: longer });
   });
+});
+
+it("restores a reloaded approval's note and member ticks without reviving a panel lease", () => {
+  let snapshot: string | null = null;
+  const memory = {
+    readDrafts: () => snapshot,
+    saveDrafts: (next: string | null) => {
+      snapshot = next;
+    },
+    onClosed: () => () => {},
+  };
+  const key = "env::guard:thread:hold:1";
+  const draft = {
+    note: "Keep the report",
+    selection: new Map<string, boolean | Set<string>>([
+      ["cache", false],
+      ["reports", new Set(["first"])],
+      ["empty", new Set()],
+    ]),
+  };
+  using before = bridge();
+  const stop = mirrorGuardDrafts(before.shared, memory);
+  before.shared.claimLease(key, "popout");
+  before.shared.setGuardDraft(key, draft);
+  stop?.();
+  using after = bridge();
+  mirrorGuardDrafts(after.shared, memory);
+  expect(after.shared.get(key)?.lease).toBe("inline");
+  expect(after.shared.get(key)?.guardDraft).toEqual(draft);
+  expect(after.shared.get("env::guard:thread:hold:2")).toBeUndefined();
+  after.shared.remove(key);
+  expect(snapshot).toBeNull();
 });

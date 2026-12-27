@@ -1,3 +1,4 @@
+import { ThreadToolId } from "./threadToolIds.ts";
 import * as Schema from "effect/Schema";
 
 /**
@@ -99,7 +100,9 @@ export const DesignRequestRoute = closed({
   state: Schema.Literals(["routable", "held"]),
   routeToken: Schema.optional(RouteToken),
   workstream: Schema.optional(closed({ id: Id, name: Text(500) })),
-  thread: Schema.optional(closed({ id: Id, title: Schema.String.check(Schema.isMaxLength(1000)) })),
+  thread: Schema.optional(
+    closed({ id: ThreadToolId, title: Schema.String.check(Schema.isMaxLength(1000)) }),
+  ),
   reason: Schema.optional(DesignRequestHeldReason),
 });
 export type DesignRequestRoute = typeof DesignRequestRoute.Type;
@@ -131,7 +134,7 @@ export type DesignRequestSubmit = typeof DesignRequestSubmit.Type;
 export const DesignRequestDestination = closed({
   jonesOrigin: Text(2000),
   workstreamId: Id,
-  threadId: Id,
+  threadId: ThreadToolId,
   commandId: Id,
   messageId: Id,
 });
@@ -167,7 +170,7 @@ export const DesignRequestReconcile = closed({
   nonceJ: Nonce,
   nonceG: Nonce,
   requestNonce: Nonce,
-  threadId: Id,
+  threadId: ThreadToolId,
   commandId: Id,
   messageId: Id,
   packetId: PacketId,

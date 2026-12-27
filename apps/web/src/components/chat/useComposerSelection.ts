@@ -1,7 +1,3 @@
-import {
-  type ComposerModelSelectOptions,
-  withShortcutEffort,
-} from "../../jones/composer/composerModelEffortShortcuts";
 import { matchesProviderModelLock } from "../../jones/composer/ProviderInstanceShortcuts";
 import { type ProviderInstanceEntry, isProviderInstancePickerReady } from "../../providerInstances";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -40,6 +36,10 @@ import { useMessages } from "gt-react";
 import { cancelHeldComposerSend } from "./preparingComposerImages";
 import { composerTargetKey } from "../../composerDraftStore";
 import type { AccountRoutingModelSelectOptions } from "../../jones/accountRouting/composerAccountRouting";
+
+export interface ComposerModelSelectOptions extends AccountRoutingModelSelectOptions {
+  readonly focusComposer?: boolean;
+}
 
 interface ComposerSelectionInput {
   readonly providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
@@ -159,7 +159,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   const onProviderModelSelect = (
     instanceId: ProviderInstanceId,
     model: string,
-    options?: ComposerModelSelectOptions & AccountRoutingModelSelectOptions,
+    options?: ComposerModelSelectOptions,
   ) => {
     if (
       !activeThread ||
@@ -229,8 +229,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       draft?.modelSelectionByProvider[shownInstanceId] ?? activeThread.modelSelection;
     if (
       !resolvedModel ||
-      (!options?.effort &&
-        !options?.accountRouting &&
+      (!options?.accountRouting &&
         !storedDraft?.accountRouting &&
         instanceId === shownInstanceId &&
         shownSelection.instanceId === instanceId &&
@@ -242,8 +241,6 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;
     }
-    // Resolve remembered traits first; a shortcut supplies its explicit effort
-    // before the complete model selection is persisted.
     const currentInstance = pickerDraft?.activeProvider ?? activeThread.modelSelection.instanceId;
     const currentSelection =
       pickerDraft?.modelSelectionByProvider?.[currentInstance] ?? activeThread.modelSelection;
@@ -271,12 +268,8 @@ export function useComposerSelection(input: ComposerSelectionInput) {
               currentSelection,
               rememberedOptions,
             });
-    const shortcutSelection = options?.effort
-      ? withShortcutEffort(pickerSelection, resolvedModel, entry.models, options.effort)
-      : pickerSelection;
-    if (!shortcutSelection) return;
     const nextModelSelection = normalizeSelectionOptions(
-      shortcutSelection,
+      pickerSelection,
       entry.driver,
       entry.models.find((candidate) => candidate.slug === resolvedModel)?.capabilities,
     );
@@ -299,8 +292,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
       if (options?.focusComposer !== false) scheduleComposerFocus();
       return;
     }
-    // An effort shortcut keeps the account shown; every other pick names one.
-    if (!options?.effort) onAccountPicked();
+    onAccountPicked();
     setComposerDraftModelSelection(composerDraftTarget, nextModelSelection, {
       explicit: true,
       replaceOptions: true,

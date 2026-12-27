@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -18,6 +19,10 @@ import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import { createInitialDesktopUpdateState } from "../updates/updateMachine.ts";
 import { listen, resolveStartupRecoveryOffer } from "./DesktopStartupRecovery.ts";
 
+type DownloadSelection = Parameters<
+  NonNullable<DesktopUpdates.DesktopUpdates["Service"]["downloadSelected"]>
+>[0];
+
 const updateState = (patch: Partial<DesktopUpdateState>): DesktopUpdateState => ({
   ...createInitialDesktopUpdateState(
     "0.1.3",
@@ -28,6 +33,39 @@ const updateState = (patch: Partial<DesktopUpdateState>): DesktopUpdateState => 
   ...patch,
 });
 
+const timedOutDownload = updateState({
+  status: "available",
+  availableVersion: "0.1.4",
+  canRetry: true,
+  errorContext: "download",
+  jones: {
+    source: "jones-actions",
+    channel: "jones-main",
+    phase: "error",
+    capability: { check: true, download: true, install: false },
+    provenance: {
+      artifactId: 13,
+      sourceSha: "b".repeat(40),
+      repository: "Jones-Systems/Jones-Code",
+      sourceTree: "c".repeat(40),
+      workflow: ".github/workflows/artifact-desktop-mac.yml",
+      runId: 11,
+      runAttempt: 1,
+      artifactDigest: "d".repeat(64),
+      platform: "darwin",
+      architecture: "arm64",
+      version: "0.1.4",
+    },
+  },
+  message: "Download failed (no data for 2 minutes). Try downloading the update again.",
+});
+
+function updateLink(html: string): string {
+  const link = html.match(/href="(https:\/\/startup-recovery\.invalid\/update[^"]*)"/)?.[1];
+  if (link === undefined) throw new Error(`No update link in:\n${html}`);
+  return link;
+}
+
 it("does not offer a downgrade after a startup failure", () => {
   expect(
     resolveStartupRecoveryOffer(
@@ -35,6 +73,32 @@ it("does not offer a downgrade after a startup failure", () => {
       "generic",
     ),
   ).toEqual({ _tag: "Releases" });
+});
+
+it("includes the idle warning in the startup recovery download offer", () => {
+  const state = updateState({
+    status: "downloading",
+    availableVersion: "0.1.4",
+    downloadPercent: 53,
+    jones: {
+      source: "jones-actions",
+      channel: "jones-main",
+      phase: "downloading",
+      capability: { check: true, download: true, install: false, downloadProgress: 1 },
+      downloadProgress: {
+        receivedBytes: 142 * 1024 ** 2,
+        totalBytes: 269 * 1024 ** 2,
+        bytesPerSecond: 0,
+        stalled: true,
+      },
+    },
+  });
+  expect(resolveStartupRecoveryOffer(state, "generic")).toEqual({
+    _tag: "Downloading",
+    version: "0.1.4",
+    percent: 53,
+    transfer: "142 MB of 269 MB · No data for 30+ seconds",
+  });
 });
 
 it.effect.each([false, true])("shows a refusal after a crash (started: %s)", (started) =>
@@ -120,17 +184,19 @@ it.effect("installs the build the update action downloaded, not the one it offer
   Effect.scoped(
     Effect.gen(function* () {
       const installed = yield* Deferred.make<string>();
-      const shown = yield* Deferred.make<void>();
+      const shown = yield* Deferred.make<string>();
       let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
       const recovery = {
         isDestroyed: () => false,
-        loadURL: () => Promise.resolve(),
+        loadURL: async (url: string) => {
+          await Promise.resolve();
+          Deferred.doneUnsafe(shown, Effect.succeed(decodeURIComponent(url)));
+        },
         once: () => {},
         webContents: {
           setWindowOpenHandler: () => {},
           on: (_event: string, listener: typeof navigate) => {
             navigate = listener;
-            Deferred.doneUnsafe(shown, Effect.void);
           },
         },
       } as unknown as Electron.BrowserWindow;
@@ -167,7 +233,15 @@ it.effect("installs the build the update action downloaded, not the one it offer
                 completed: true,
                 state: updateState({ status: "downloaded", downloadedVersion: "0.1.5" }),
               }),
-              installPrepared: (version: string) => Deferred.succeed(installed, version),
+              installPrepared: (version: string) =>
+                Deferred.succeed(installed, version).pipe(
+                  Effect.as({
+                    accepted: true,
+                    completed: false,
+                    failed: false,
+                    state: updateState({ status: "downloaded", downloadedVersion: version }),
+                  }),
+                ),
             } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
           ),
         ),
@@ -178,34 +252,272 @@ it.effect("installs the build the update action downloaded, not the one it offer
         kind: "incompatible-database",
         output: "Failure details",
       });
-      yield* Deferred.await(shown);
-      navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/update");
+      const html = yield* Deferred.await(shown);
+      navigate!({ preventDefault: () => {} }, updateLink(html));
       expect(yield* Deferred.await(installed)).toBe("0.1.5");
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
 );
 
-// Jones backend supervision: a later report must replace the reason the window opened with.
-it.effect("shows and copies the latest startup failure reason", () =>
+it.effect("binds native recovery links and keeps accepted Enter actions quiet", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const loads = yield* Queue.unbounded<string>();
-      const copied = yield* Deferred.make<string>();
+      const initial = timedOutDownload;
+      const jones = initial.jones!;
+      const next = {
+        ...initial,
+        jones: { ...jones, provenance: { ...jones.provenance!, artifactId: 99 } },
+      };
+      const downloading = updateState({
+        status: "downloading",
+        availableVersion: next.availableVersion,
+        jones: { ...next.jones, phase: "downloading" },
+      });
+      const staged = updateState({
+        status: "downloaded",
+        availableVersion: next.availableVersion,
+        downloadedVersion: next.availableVersion,
+        jones: {
+          ...next.jones,
+          phase: "staged",
+          stagedHandle: "first-stage",
+          capability: { ...next.jones.capability, install: true },
+        },
+      });
+      const replacement = {
+        ...staged,
+        downloadedVersion: "0.1.5",
+        jones: { ...staged.jones!, stagedHandle: "replacement-stage" },
+      };
+      const events = yield* Queue.unbounded<
+        | { kind: "document"; html: string }
+        | { kind: "download"; selection: DownloadSelection | undefined }
+        | { kind: "restart"; version: string; handle: string | undefined }
+        | { kind: "help" }
+      >();
+      const live = yield* Ref.make(initial);
+      const changes = yield* Queue.unbounded<DesktopUpdateState>();
+      const finishDownload = yield* Deferred.make<void>();
+      const finishRestart = yield* Deferred.make<void>();
+      const restartAccepted = yield* Deferred.make<boolean>();
+      const publish = (state: DesktopUpdateState) =>
+        Ref.set(live, state).pipe(Effect.andThen(Queue.offer(changes, state)));
       let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
+      let input:
+        | ((event: { preventDefault(): void }, key: Partial<Electron.Input>) => void)
+        | undefined;
+      let interaction = { focused: false, pressed: false };
+      const click = (url: string) => navigate!({ preventDefault: () => {} }, url);
+      const enter = (type: "keyDown" | "keyUp") =>
+        input?.({ preventDefault() {} }, { type, key: "Enter" });
+      const read = Effect.gen(function* () {
+        const event = yield* Queue.take(events);
+        expect(event.kind, JSON.stringify(event)).toBe("document");
+        return event.kind === "document" ? event.html : "";
+      });
       const recovery = {
         isDestroyed: () => false,
         loadURL: (url: string) => {
-          Queue.offerUnsafe(loads, decodeURIComponent(url));
+          Queue.offerUnsafe(events, { kind: "document", html: decodeURIComponent(url) });
           return Promise.resolve();
         },
         once: () => {},
         webContents: {
+          executeJavaScriptInIsolatedWorld: async () => interaction,
+          setWindowOpenHandler: () => {},
+          on: (event: string, listener: unknown) => {
+            if (event === "will-navigate") navigate = listener as typeof navigate;
+            if (event === "before-input-event") input = listener as typeof input;
+          },
+        },
+      } as unknown as Electron.BrowserWindow;
+      const state = yield* DesktopState.DesktopState;
+      yield* listen.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+              appVersion: "0.1.3",
+              logDir: "/task/logs",
+            } as DesktopEnvironment.DesktopEnvironment["Service"]),
+            Layer.succeed(ElectronApp.ElectronApp, {
+              on: () => Effect.void,
+            } as unknown as ElectronApp.ElectronApp["Service"]),
+            Layer.succeed(ElectronShell.ElectronShell, {
+              copyText: () => Queue.offer(events, { kind: "help" }).pipe(Effect.asVoid),
+            } as unknown as ElectronShell.ElectronShell["Service"]),
+            Layer.succeed(ElectronTheme.ElectronTheme, {
+              shouldUseDarkColors: Effect.succeed(false),
+            } as ElectronTheme.ElectronTheme["Service"]),
+            Layer.succeed(ElectronWindow.ElectronWindow, {
+              main: Effect.succeedNone,
+              create: () => Effect.succeed(recovery),
+            } as unknown as ElectronWindow.ElectronWindow["Service"]),
+            Layer.succeed(DesktopUpdates.DesktopUpdates, {
+              subscribe: Effect.succeed({ latest: initial, changes: Stream.fromQueue(changes) }),
+              check: () => Effect.void,
+              getState: Ref.get(live),
+              download: Effect.gen(function* () {
+                yield* Queue.offer(events, { kind: "download", selection: undefined });
+                return { accepted: false, completed: false, state: yield* Ref.get(live) };
+              }),
+              downloadSelected: (selection: DownloadSelection) =>
+                Effect.gen(function* () {
+                  yield* Queue.offer(events, { kind: "download", selection });
+                  yield* publish(downloading);
+                  yield* Deferred.await(finishDownload);
+                  yield* publish(staged);
+                  return { accepted: true, completed: true, state: staged };
+                }),
+              installPrepared: (version: string, handle?: string) =>
+                Effect.gen(function* () {
+                  yield* Queue.offer(events, { kind: "restart", version, handle });
+                  yield* Deferred.await(finishRestart);
+                  const accepted = handle === (yield* Ref.get(live)).jones?.stagedHandle;
+                  const installing = updateState({
+                    ...replacement,
+                    jones: { ...replacement.jones, phase: "installing" },
+                  });
+                  if (accepted) yield* publish(installing);
+                  yield* Deferred.succeed(restartAccepted, accepted);
+                  return { accepted, completed: false, failed: false, state: yield* Ref.get(live) };
+                }),
+            } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+          ),
+        ),
+      );
+      yield* SubscriptionRef.set(state.primaryBackendStartup, {
+        _tag: "Failing",
+        kind: "generic",
+        reason: "The server failed before readiness",
+        output: "Synthetic startup failure",
+      });
+
+      const firstOffer = updateLink(yield* read);
+      yield* Ref.set(live, next); // Authority changed before its notification reached the window.
+      click(firstOffer);
+      const latestOffer = yield* read;
+      expect(latestOffer).toContain("The update changed. Review the current build and try again.");
+      const retry = updateLink(latestOffer);
+      expect(retry).not.toBe(firstOffer);
+      interaction = { focused: true, pressed: false };
+      enter("keyDown");
+      click(retry);
+      click(retry);
+      expect(yield* Queue.take(events)).toEqual({
+        kind: "download",
+        selection: { artifactId: 99, sourceSha: next.jones.provenance.sourceSha },
+      });
+      const progress = yield* read;
+      expect(progress).toContain("Downloading 0.1.4.");
+      expect(progress).not.toContain("The update changed.");
+      yield* Deferred.succeed(finishDownload, undefined);
+      const firstStage = yield* read;
+      expect(firstStage).toContain("Restart to update");
+      expect(firstStage).not.toContain("The update changed.");
+      enter("keyUp");
+
+      interaction = { focused: true, pressed: true };
+      yield* publish({
+        ...staged,
+        message: "The staged app is missing.",
+        jones: {
+          ...staged.jones!,
+          phase: "blocked",
+          capability: { ...staged.jones!.capability, install: false },
+        },
+      });
+      const missing = yield* read;
+      expect(missing).toContain("The staged app is missing.");
+      expect(missing).toContain("The update changed.");
+      expect(missing).not.toContain("Restart to update");
+      expect(missing).toContain("Copy install help");
+      interaction = { focused: true, pressed: false };
+      click(updateLink(firstStage));
+      click("https://startup-recovery.invalid/releases");
+      expect(yield* Queue.take(events)).toEqual({ kind: "help" });
+
+      yield* publish(staged);
+      const oldRestart = updateLink(yield* read);
+      yield* publish(replacement);
+      const latestStage = yield* read;
+      expect(latestStage).toContain("The update changed. Review the current build and try again.");
+      expect(latestStage).toContain("Version 0.1.5 is ready to install.");
+      expect(latestStage).toContain(" autofocus>");
+      const restart = updateLink(latestStage);
+      expect(restart).not.toBe(oldRestart);
+      click(oldRestart);
+      yield* Effect.yieldNow;
+      expect(yield* Queue.size(events)).toBe(0);
+      click(restart);
+      click(restart);
+      expect(yield* Queue.take(events)).toEqual({
+        kind: "restart",
+        version: "0.1.5",
+        handle: "replacement-stage",
+      });
+      yield* Deferred.succeed(finishRestart, undefined);
+      expect(yield* Deferred.await(restartAccepted)).toBe(true);
+      const restarting = yield* read;
+      expect(restarting).toContain("Restarting to update");
+      expect(restarting).not.toContain("The update changed.");
+      expect(yield* Queue.size(events)).toBe(0);
+    }),
+  ).pipe(Effect.provide(DesktopState.layer)),
+);
+
+// Jones backend supervision: a later report must replace the reason the window opened with.
+it.effect("patches transfer text and copies changed startup failures", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const rendered = yield* Queue.unbounded<{ kind: "document" | "text"; content: string }>();
+      const updates = yield* Queue.unbounded<DesktopUpdateState>();
+      const copied = yield* Deferred.make<string>();
+      let patchFailure: "rejected" | "missing" | undefined;
+      let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
+      const recovery = {
+        isDestroyed: () => false,
+        loadURL: (url: string) => {
+          Queue.offerUnsafe(rendered, { kind: "document", content: decodeURIComponent(url) });
+          return Promise.resolve();
+        },
+        once: () => {},
+        webContents: {
+          executeJavaScriptInIsolatedWorld: (_world: number, scripts: Electron.WebSource[]) => {
+            const content = scripts[0]!.code;
+            if (content.includes("document.activeElement")) return Promise.resolve(null);
+            Queue.offerUnsafe(rendered, { kind: "text", content });
+            if (patchFailure !== undefined) {
+              const failure = patchFailure;
+              patchFailure = undefined;
+              return failure === "rejected"
+                ? Promise.reject(new Error("Synthetic isolated-world failure"))
+                : Promise.resolve(false);
+            }
+            return Promise.resolve(true);
+          },
           setWindowOpenHandler: () => {},
           on: (_event: string, listener: typeof navigate) => {
             navigate = listener;
           },
         },
       } as unknown as Electron.BrowserWindow;
+      const downloading = updateState({
+        status: "downloading",
+        availableVersion: "0.1.4",
+        downloadPercent: 31,
+        jones: {
+          source: "jones-actions",
+          channel: "jones-main",
+          phase: "downloading",
+          capability: { check: true, download: true, install: false, downloadProgress: 1 },
+          downloadProgress: {
+            receivedBytes: 1024 ** 2,
+            totalBytes: 5 * 1024 ** 2,
+            bytesPerSecond: 1024 ** 2,
+            stalled: false,
+          },
+        },
+      });
       const state = yield* DesktopState.DesktopState;
       yield* listen.pipe(
         Effect.provide(
@@ -233,10 +545,19 @@ it.effect("shows and copies the latest startup failure reason", () =>
             } as unknown as ElectronWindow.ElectronWindow["Service"]),
             Layer.succeed(DesktopUpdates.DesktopUpdates, {
               subscribe: Effect.succeed({
-                latest: updateState({ status: "disabled" }),
-                changes: Stream.empty,
+                latest: downloading,
+                changes: Stream.fromQueue(updates),
               }),
               check: () => Effect.void,
+              getState: Effect.succeed(timedOutDownload),
+              downloadSelected: () =>
+                Queue.offer(updates, downloading).pipe(
+                  Effect.as({
+                    accepted: true,
+                    completed: false,
+                    state: downloading,
+                  }),
+                ),
             } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
           ),
         ),
@@ -247,14 +568,65 @@ it.effect("shows and copies the latest startup failure reason", () =>
         kind: "generic",
         output: "first run output",
       });
-      expect(yield* Queue.take(loads)).toContain("did not become ready in time");
+      const shown = yield* Queue.take(rendered);
+      expect(shown).toEqual({
+        kind: "document",
+        content: expect.stringContaining("did not become ready in time"),
+      });
+      expect(shown.content).toContain("1.0 MB of 5.0 MB, 1.0 MB/s");
+      const descriptionId = shown.content.match(/<p id="([^"]+)">Downloading 0\.1\.4/)?.[1];
+      expect(descriptionId).toBeDefined();
+      yield* Queue.offer(updates, {
+        ...downloading,
+        jones: {
+          ...downloading.jones!,
+          downloadProgress: {
+            ...downloading.jones!.downloadProgress!,
+            receivedBytes: 2 * 1024 ** 2,
+            bytesPerSecond: 0,
+            stalled: true,
+          },
+        },
+      });
+      const sample = yield* Queue.take(rendered);
+      expect(sample).toEqual({
+        kind: "text",
+        content: expect.stringContaining("2.0 MB of 5.0 MB · No data for 30+ seconds"),
+      });
+      expect(sample.content).toContain(`document.getElementById("${descriptionId}")`);
+      const { jones: _jones, ...legacy } = downloading;
+      for (const [failure, downloadPercent, text] of [
+        ["rejected", null, "Downloading 0.1.4."],
+        ["missing", 32, "Downloading 0.1.4 (30%)."],
+      ] as const) {
+        patchFailure = failure;
+        yield* Queue.offer(updates, { ...legacy, downloadPercent });
+        expect(yield* Queue.take(rendered)).toEqual({
+          kind: "text",
+          content: expect.stringContaining(text),
+        });
+        expect(yield* Queue.take(rendered)).toEqual({
+          kind: "document",
+          content: expect.stringContaining(text),
+        });
+      }
+      yield* Queue.offer(updates, timedOutDownload);
+      const retry = yield* Queue.take(rendered);
+      expect(retry.kind).toBe("document");
+      expect(retry.content).toContain("Download failed (no data for 2 minutes).");
+      expect(retry.content).toContain("Retry download of 0.1.4");
+      navigate!({ preventDefault: () => {} }, updateLink(retry.content));
+      expect(yield* Queue.take(rendered)).toEqual({
+        kind: "document",
+        content: expect.stringContaining("1.0 MB of 5.0 MB, 1.0 MB/s"),
+      });
       yield* SubscriptionRef.set(state.primaryBackendStartup, {
         _tag: "Failing",
         reason: "The server did not become ready after 3 restarts.",
         kind: "generic",
         output: "latest run output",
       });
-      const refreshed = yield* Queue.take(loads);
+      const refreshed = (yield* Queue.take(rendered)).content;
       expect(refreshed).toContain("did not become ready after 3 restarts");
       expect(refreshed).toContain("latest run output");
       // A repeat of the same reason does not reload the window for its new output alone.
@@ -270,7 +642,7 @@ it.effect("shows and copies the latest startup failure reason", () =>
         kind: "generic",
         output: "newest run output",
       });
-      expect(yield* Queue.take(loads)).toContain("could not start (code=1)");
+      expect((yield* Queue.take(rendered)).content).toContain("could not start (code=1)");
       navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/copy");
       const text = yield* Deferred.await(copied);
       expect(text).toContain("could not start (code=1)");
