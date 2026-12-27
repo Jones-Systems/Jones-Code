@@ -1,5 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import -- The frozen V3 contract uses absolute lexical paths, independently of filesystem observations.
-import { MAX_THREAD_TOOL_ID_LENGTH } from "@t3tools/contracts/jones/threadToolIds";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 import { Target, Utc } from "../ordinaryCheckout/CheckoutProtocol.ts";
@@ -29,7 +28,7 @@ const branch = text(1024).check(
 );
 const bindingFields = {
   environment_id: text(1024),
-  thread_id: text(MAX_THREAD_TOOL_ID_LENGTH),
+  thread_id: text(1024),
   incarnation_id: text(1024),
   repository: text(1024),
   worktree: path,
@@ -155,7 +154,7 @@ export type Provenance = typeof Provenance.Type;
 export const ProvenanceFact = Schema.Struct({
   id: text(1024),
   incarnation_id: text(1024),
-  thread_id: text(MAX_THREAD_TOOL_ID_LENGTH),
+  thread_id: text(1024),
   kind: Schema.Literals([
     "first_meaningful_write",
     "production",
@@ -171,8 +170,8 @@ export const ProvenanceFact = Schema.Struct({
 export type ProvenanceFact = typeof ProvenanceFact.Type;
 export const ProvenanceEntry = Schema.Struct({
   provenance: Provenance,
-  threads: Schema.Array(text(MAX_THREAD_TOOL_ID_LENGTH)),
-  tasks: Schema.Array(text(MAX_THREAD_TOOL_ID_LENGTH)),
+  threads: Schema.Array(text(1024)),
+  tasks: Schema.Array(text(1024)),
   facts: Schema.Array(ProvenanceFact),
 });
 export type ProvenanceEntry = typeof ProvenanceEntry.Type;
