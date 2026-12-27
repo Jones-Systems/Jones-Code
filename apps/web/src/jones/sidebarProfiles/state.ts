@@ -97,18 +97,59 @@ export const readActiveSidebarProfile = (): SidebarProfile | null =>
 export const useSidebarProfiles = () => useAtomValue(sidebarProfilesController.state);
 export const useActiveSidebarProfile = () => useAtomValue(activeSidebarProfileAtom);
 
-export type SwitchDirection = "back" | "forward";
-export interface SidebarProfileChoice {
-  readonly sequence: number;
-  readonly swipeDirection: SwitchDirection | null;
-}
-/** Every explicit choice takes precedence over the navigation's profile view. */
-export const sidebarProfileChoiceAtom = Atom.make<SidebarProfileChoice>({
-  sequence: 0,
-  swipeDirection: null,
+/** The profile the sidebar around the lists still renders for, while a prepared list slides in. */
+const heldProfileAtom = Atom.make<{
+  readonly id: string | null;
+  readonly draftProfileId: string | null;
+} | null>(null).pipe(Atom.keepAlive);
+const listedSidebarProfileAtom = Atom.make((get): SidebarProfile | null => {
+  const held = get(heldProfileAtom);
+  if (held === null) return get(activeSidebarProfileAtom);
+  return (
+    get(sidebarProfilesController.state).profiles.find((profile) => profile.id === held.id) ?? null
+  );
 }).pipe(Atom.keepAlive);
+/**
+ * The selected profile for the sidebar's expensive render. It follows the selection only once a
+ * prepared list is on screen, so that render cannot delay the switch the owner sees.
+ */
+export const useListedSidebarProfile = () => useAtomValue(listedSidebarProfileAtom);
 
+type ProfilePager = {
+  readonly currentId: () => string | null | undefined;
+  /** Shows a prepared list and later calls `renderListedProfile`; false if none is ready. */
+  readonly show: (id: string | null) => boolean;
+};
+let pager: ProfilePager | null = null;
+export function registerProfilePager(next: ProfilePager): () => void {
+  pager = next;
+  return () => {
+    if (pager === next) pager = null;
+  };
+}
+
+/** Lets the sidebar render for the selected profile, once its list is on screen. */
+export function renderListedProfile(): void {
+  const held = appAtomRegistry.get(heldProfileAtom);
+  if (held === null) return;
+  appAtomRegistry.set(heldProfileAtom, null);
+  moveEmptyDrafts(held.draftProfileId, readActiveSidebarProfile()?.id ?? null);
+}
+
+// Re-selecting a circle still overrides a temporary profile reveal for the open route.
+const sidebarProfileChoiceAtom = Atom.make(0).pipe(Atom.keepAlive);
 export const useSidebarProfileChoice = () => useAtomValue(sidebarProfileChoiceAtom);
+
+export type SwitchDirection = "back" | "forward";
+export interface SidebarProfileSwitch {
+  readonly sequence: number;
+  readonly direction: SwitchDirection;
+}
+/** The latest visible switch; the sidebar shows its label once per sequence number. */
+export const sidebarProfileSwitchAtom = Atom.make<SidebarProfileSwitch>({
+  sequence: 0,
+  direction: "forward",
+}).pipe(Atom.keepAlive);
 
 /** Circle order: All first, then profiles left to right. */
 const profileOrder = (): readonly (string | null)[] => [
@@ -121,14 +162,27 @@ export function directionBetweenProfiles(from: string | null, to: string | null)
   return order.indexOf(to) < order.indexOf(from) ? "back" : "forward";
 }
 
+export function announceSidebarProfileSwitch(direction: SwitchDirection): void {
+  appAtomRegistry.update(sidebarProfileSwitchAtom, ({ sequence }) => ({
+    sequence: sequence + 1,
+    direction,
+  }));
+}
+
+function displayedSidebarProfileId(): string | null {
+  const id = pager?.currentId();
+  return id === undefined ? (readActiveSidebarProfile()?.id ?? null) : id;
+}
+
 export function selectSidebarProfile(id: string | null, direction?: SwitchDirection): void {
+  const saved = readActiveSidebarProfile()?.id ?? null;
+  const from = displayedSidebarProfileId();
+  const held = from !== id && pager?.show(id) === true;
   Atom.batch(() => {
-    // Re-selecting the same circle still overrides the navigation's view.
-    appAtomRegistry.update(sidebarProfileChoiceAtom, ({ sequence }) => ({
-      sequence: sequence + 1,
-      swipeDirection: direction ?? null,
-    }));
-    const from = readActiveSidebarProfile()?.id ?? null;
+    // Hold before selecting, or the sidebar would render for the new profile first.
+    if (held && appAtomRegistry.get(heldProfileAtom) === null)
+      appAtomRegistry.set(heldProfileAtom, { id: from, draftProfileId: saved });
+    appAtomRegistry.update(sidebarProfileChoiceAtom, (sequence) => sequence + 1);
     try {
       if (id === null) localStorage.removeItem(SELECTED_SIDEBAR_PROFILE_KEY);
       else localStorage.setItem(SELECTED_SIDEBAR_PROFILE_KEY, id);
@@ -136,12 +190,15 @@ export function selectSidebarProfile(id: string | null, direction?: SwitchDirect
       /* The choice still applies until this window reloads. */
     }
     appAtomRegistry.set(selectedProfileIdAtom, id);
-    if (from !== id) moveEmptyDrafts(from, id);
+    if (!held && from !== id) renderListedProfile();
+    if (!held && appAtomRegistry.get(heldProfileAtom) === null) moveEmptyDrafts(saved, id);
+    if (from !== id) announceSidebarProfileSwitch(direction ?? directionBetweenProfiles(from, id));
   });
 }
 
 /** An open new thread nobody has typed in follows the switch, unless the owner chose otherwise. */
 function moveEmptyDrafts(from: string | null, to: string | null): void {
+  if (from === to) return;
   const store = useComposerDraftStore.getState();
   for (const [key, draft] of Object.entries(store.draftThreadsByThreadKey)) {
     if (
@@ -156,17 +213,17 @@ function moveEmptyDrafts(from: string | null, to: string | null): void {
 }
 
 /** One step along the circles. Past the last profile comes All; before All comes the last one. */
-export function stepSidebarProfile(
-  direction: SwitchDirection,
-  displayedProfileId = readActiveSidebarProfile()?.id ?? null,
-): void {
+export function adjacentSidebarProfileId(direction: SwitchDirection): string | null {
   const order = profileOrder();
-  const from = order.indexOf(displayedProfileId);
-  const to = (from + (direction === "forward" ? 1 : -1) + order.length) % order.length;
-  selectSidebarProfile(order[to] ?? null, direction);
+  const from = order.indexOf(displayedSidebarProfileId());
+  return order[(from + (direction === "forward" ? 1 : -1) + order.length) % order.length] ?? null;
 }
 
-/** Reconcile with shared storage when a deletion finishes, since another window can pick a profile. */
+export function stepSidebarProfile(direction: SwitchDirection): void {
+  selectSidebarProfile(adjacentSidebarProfileId(direction), direction);
+}
+
+/** Reconcile with shared storage when deletion finishes, since another window can pick a profile. */
 export function clearDeletedSidebarProfile(id: string): void {
   let saved = appAtomRegistry.get(selectedProfileIdAtom);
   try {

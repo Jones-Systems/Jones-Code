@@ -9,6 +9,9 @@ above the environment pills switch between profiles. **All** shows everything.
 2. Enter a name. Choose a color, or keep **Automatic**.
 3. Select **Create**. The sidebar switches to the new profile.
 
+Drag a circle left or right to reorder your profiles. **All** always stays first. To move a profile
+with the keyboard, focus its circle, press **Shift+F10**, then choose **Move left** or **Move right**.
+
 Double-click a circle to change its name or color. Right-click it to edit, move or delete the profile.
 Deleting a profile keeps its Workstreams and threads. Browse them in **All**. An open thread can
 stay visible beside the chosen profile's threads.
@@ -31,8 +34,13 @@ Workstreams in the new thread's profile. Use **All** to browse threads and Works
 ## Switch profiles
 
 Select a circle. In the macOS desktop app, you can also swipe left or right with two fingers over the
-sidebar. Swiping past the last profile returns to **All**. The same swipe over a thread still goes back
-or forward.
+sidebar. The lists move with your fingers. Let go after a short swipe to stay where you are. Swipe
+farther to move one profile, wrapping back to **All** after the last one. With Reduce Motion on, the
+list changes without sliding. Swiping over a conversation still goes back or forward.
+
+Each profile, including **All**, remembers where you scrolled in this window. Switch back by clicking
+or swiping to pick up where you left off. Opening a thread takes priority so you can see its row.
+Closing the window clears these scroll positions.
 
 A dot on a circle means a thread in that profile needs you or has finished. Point to the circle for the
 counts. Sidebar search follows the profile shown. The command palette, the Dispatcher and attention

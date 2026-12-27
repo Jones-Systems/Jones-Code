@@ -4746,13 +4746,15 @@ const make = Effect.gen(function* () {
         catch: (cause) => new ServerBrowserLaunchError({ cause }),
       }),
       (session) =>
-        Effect.promise(() =>
-          session
-            .send("Page.stopScreencast")
-            .catch(Function.constVoid)
-            .then(() => session.detach())
-            .catch(Function.constVoid),
-        ),
+        Effect.promise(async () => {
+          // A disappearing guest can leave either cleanup command unanswered.
+          if (!tab.closing && !tab.page.isClosed()) {
+            await settleScreencasts([
+              session.send("Page.stopScreencast").catch(Function.constVoid),
+            ]);
+          }
+          await settleScreencasts([session.detach().catch(Function.constVoid)]);
+        }),
     );
     const quality = Math.min(100, Math.max(1, Math.round(input.quality)));
     // Chromium may drop the final frame during a burst; send a still when it settles.
@@ -4769,6 +4771,7 @@ const make = Effect.gen(function* () {
     let lastFrameData: Buffer | null = null;
     let lastFrame: SentFrame | null = null;
     let receivedFrame: SentFrame | null = null;
+    const drawsWindow = contexts.drawsWindowAfterResize?.(tab.page.context());
     // A plain page can draw the same bytes at two sizes; the viewer still needs the second.
     const isDuplicateFrame = (data: Buffer, size: PageSize | null) =>
       data.byteLength > 0 &&
@@ -4813,6 +4816,7 @@ const make = Effect.gen(function* () {
       const onReceived = () => {
         if (!isCurrent()) return;
         receivedFrame = sent;
+        checkPictureSize();
       };
       if (Queue.offerUnsafe(output, { _tag: "frame", data, ack, onReceived, isCurrent })) {
         if (data.byteLength > 0) lastFrameData = data;
@@ -4898,7 +4902,59 @@ const make = Effect.gen(function* () {
     };
     let hidden = !mayView();
     const refusedButtons = new Set<unknown>();
-    let recovering = false;
+    let recovering: { size: PageSize | null; generation: number } | null = null;
+    let repairedSize: PageSize | null = null;
+    const recoverPicture = async (size: PageSize | null, generation: number) => {
+      if (!drawsWindow) return pushStill(true);
+      // Full Chrome can draw its window instead of the page even after accepting the new metrics.
+      // Let the resize and any overlapping capture settle, then reassert this announcement once.
+      if (!size || size === repairedSize) return;
+      const current = () =>
+        !viewerClosed &&
+        !streamPaused &&
+        mayView() &&
+        tab.control.acceptsInput(viewer.id) &&
+        generation === streamGeneration &&
+        size === tab.announcedSize &&
+        !sizesDiffer(size, currentPageSize(tab));
+      await sleepUntil(Date.now() + SCREENCAST_SETTLE_MS);
+      await tab.captureLock;
+      if (
+        !current() ||
+        !sizesDiffer(receivedFrame?.size, size) ||
+        !sizesDiffer(lastFrame?.size, size)
+      )
+        return;
+      repairedSize = size;
+      await applyZoom(tab);
+      if (current()) await pushStill(false);
+    };
+    const requestRecovery = () => {
+      // A drag can settle on a new size while the previous repair is still waiting.
+      const size = tab.announcedSize;
+      if (
+        recovering &&
+        (!drawsWindow || (recovering.generation === streamGeneration && recovering.size === size))
+      )
+        return;
+      const attempt = { size, generation: streamGeneration };
+      recovering = attempt;
+      void recoverPicture(attempt.size, attempt.generation)
+        .catch(Function.constVoid)
+        .finally(() => {
+          if (recovering === attempt) recovering = null;
+        });
+    };
+    // The picture and control can arrive in either order. Only the controller repairs the tab.
+    const checkPictureSize = () => {
+      if (
+        drawsWindow &&
+        sizesDiffer(receivedFrame?.size, tab.announcedSize) &&
+        tab.control.acceptsInput(viewer.id)
+      ) {
+        requestRecovery();
+      }
+    };
     // A press aimed at a picture of another page size would land on something else. Its release
     // is refused with it, and moves and scrolls still pass, since they can make the page repaint.
     const refusesPress = (message: Record<string, unknown>, aimedAt: SentFrame | null) => {
@@ -4914,12 +4970,7 @@ const make = Effect.gen(function* () {
       }
       refusedButtons.add(message.button);
       // Chromium can draw no frame after a resize, and an idle page never sends another.
-      if (sizesDiffer(lastFrame?.size, current) && !recovering) {
-        recovering = true;
-        void pushStill(true).finally(() => {
-          recovering = false;
-        });
-      }
+      if (sizesDiffer(lastFrame?.size, current)) requestRecovery();
       return true;
     };
     const viewer: ViewerState = {
@@ -5268,6 +5319,7 @@ const make = Effect.gen(function* () {
           const taking = tab.control.take(viewer.id);
           broadcastControl(tab);
           await taking;
+          checkPictureSize();
           pushFileChooser(tab);
         } else if (message.type === "cancelRelease") {
           if (tab.control.cancelRelease(viewer.id)) releasing = undefined;

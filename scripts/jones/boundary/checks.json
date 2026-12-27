@@ -2274,7 +2274,7 @@
         "apps/web/src/components/chat/FavoriteModelShortcuts.browser.test.tsx",
         "apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts",
         "apps/web/src/components/chat/ProviderModelPicker.favorites.browser.test.tsx",
-        "apps/web/src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx",
+        "apps/web/src/jones/composer/ComposerShortcutRails.browser.test.tsx",
         "apps/web/src/jones/subagents/accountDisplayName.test.ts",
         "apps/web/src/jones/composer/useWorktreeSetupRoute.browser.test.tsx",
         "apps/web/src/jones/composer/useComposerCardViewport.browser.test.tsx",
@@ -2282,7 +2282,7 @@
       ],
       "commands": [
         "vp test run apps/web/src/jones/composer/ProviderInstanceShortcuts.test.ts apps/web/src/jones/subagents/accountDisplayName.test.ts",
-        "vp test run --root apps/web --config vite.config.ts --project browser src/components/chat/FavoriteModelShortcuts.browser.test.tsx src/components/chat/ProviderModelPicker.favorites.browser.test.tsx src/jones/composer/ReasoningEffortShortcuts.browser.test.tsx --maxWorkers=1 --no-file-parallelism src/jones/composer/useWorktreeSetupRoute.browser.test.tsx src/jones/composer/useComposerCardViewport.browser.test.tsx",
+        "vp test run --root apps/web --config vite.config.ts --project browser src/components/chat/FavoriteModelShortcuts.browser.test.tsx src/components/chat/ProviderModelPicker.favorites.browser.test.tsx src/jones/composer/ComposerShortcutRails.browser.test.tsx --maxWorkers=1 --no-file-parallelism src/jones/composer/useWorktreeSetupRoute.browser.test.tsx src/jones/composer/useComposerCardViewport.browser.test.tsx",
         "cd apps/web && vp test run --project browser src/jones/subagents/accountGlyph.browser.test.tsx --maxWorkers=1 --no-file-parallelism"
       ]
     },
