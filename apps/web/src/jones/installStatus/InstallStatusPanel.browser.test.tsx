@@ -941,6 +941,38 @@ describe("Install status receipt fixture", () => {
     }
   });
 
+  it("shows the app preparation failure in the Laptop row and details after download", async () => {
+    await using world = await setup();
+    const { screen, fixture } = world;
+    await click(screen, "Download on Laptop");
+    const native = fixture.store.get().native!;
+    const plan = native.current!;
+    const message =
+      "Download finished. App preparation failed (an incomplete or unknown Mac stage needs cleanup).";
+    await act(() =>
+      fixture.store.update({
+        native: {
+          ...native,
+          current: {
+            ...plan,
+            revision: plan.revision + 1,
+            laptop: {
+              ...plan.laptop,
+              operations: plan.laptop.operations.map((operation) => ({
+                ...operation,
+                result: { status: "failed", at: operation.requestedAt, message },
+              })),
+            },
+          },
+        },
+      }),
+    );
+    expect(rowText(screen, "Laptop")).toBe(message);
+    await click(screen, "Laptop update details");
+    expect(rowText(screen, "Laptop")).toBe(message);
+    expect(screen.container.textContent).not.toContain("Download didn't finish");
+  });
+
   it("sends Laptop Stop for the displayed plan and download", async () => {
     await using world = await setup();
     const { screen, fixture, calls } = world;

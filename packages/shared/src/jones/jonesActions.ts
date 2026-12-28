@@ -15,12 +15,15 @@ import * as NodeZlib from "node:zlib";
 import {
   createJonesStageAttempt,
   findJonesCompletedStage,
+  inspectJonesStageIndex,
   publishJonesCompletedStage,
 } from "./jonesActionsStage.ts";
 export {
   createJonesStageAttempt,
   findJonesCompletedStage,
   publishJonesCompletedStage,
+  inspectJonesStageIndex,
+  retireMissingJonesStageIndex,
   requireJonesStageDirectory,
 } from "./jonesActionsStage.ts";
 
@@ -1269,6 +1272,8 @@ export class JonesActionsClient {
     }
     const stagedHandle = jonesCandidateHandle(candidate);
     await makePrivateDirectory(NodePath.resolve(cacheRoot), { recursive: true });
+    if (!(await NodeFSP.lstat(NodePath.resolve(cacheRoot))).isDirectory())
+      throw new JonesActionsError("occupied-cache");
     const root = await NodeFSP.realpath(NodePath.resolve(cacheRoot));
     try {
       const completed = await findJonesCompletedStage(
@@ -1398,6 +1403,48 @@ export class JonesActionsClient {
         }
       }
     }
+  }
+}
+
+/** The app receipt is immutable. Only a re-downloaded copy of the exact same artifact can move. */
+export async function matchesJonesArtifactReceipt(
+  recorded: unknown,
+  artifact: JonesStagedArtifact,
+  root: string,
+): Promise<boolean> {
+  if (JSON.stringify(recorded) === JSON.stringify(artifact)) return true;
+  if (
+    !recorded ||
+    typeof recorded !== "object" ||
+    !("payloadPath" in recorded) ||
+    typeof recorded.payloadPath !== "string" ||
+    JSON.stringify(recorded) !== JSON.stringify({ ...artifact, payloadPath: recorded.payloadPath })
+  )
+    return false;
+  const handle = artifact.stagedHandle;
+  const attempt = NodePath.dirname(NodePath.dirname(recorded.payloadPath));
+  if (
+    !/^stage-[a-zA-Z0-9]+$/.test(NodePath.basename(attempt)) ||
+    recorded.payloadPath !==
+      NodePath.join(root, "attempts", NodePath.basename(attempt), handle, artifact.receipt.artifact)
+  )
+    return false;
+  const current = await inspectJonesStageIndex(root, handle);
+  if (
+    !current ||
+    current.missing ||
+    artifact.payloadPath !== NodePath.join(current.path, artifact.receipt.artifact)
+  )
+    return false;
+  try {
+    await NodeFSP.lstat(attempt);
+    return false;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
+    const parent = await NodeFSP.lstat(NodePath.dirname(attempt));
+    return (
+      parent.isDirectory() && parent.dev === current.info.dev && parent.uid === current.info.uid
+    );
   }
 }
 

@@ -736,6 +736,46 @@ describe("Jones desktop updates", () => {
     }
   });
 
+  it("reports failed preparation after transfer and logs only the bounded cause", async () => {
+    const f = await fixture();
+    try {
+      const onStagingFailure = vi.fn(async () => undefined);
+      const controller = new JonesDesktopUpdateController({
+        ...f.options,
+        onStagingFailure,
+        stageApp: async () => {
+          throw new Error(
+            "An incomplete or unknown Mac stage needs exact cleanup before preparing another app.",
+            {
+              cause: Object.assign(new Error("private /secret/path"), { code: "ENOENT" }),
+            },
+          );
+        },
+      });
+      await controller.configure();
+      await controller.check();
+      const message =
+        "Download finished. App preparation failed (an incomplete or unknown Mac stage needs cleanup).";
+      expect(await controller.download()).toEqual({
+        accepted: true,
+        completed: false,
+        failureMessage: message,
+      });
+      expect(controller.state).toMatchObject({
+        message,
+        canRetry: true,
+        jones: { phase: "error", message },
+      });
+      expect(onStagingFailure).toHaveBeenCalledWith({
+        artifactReady: true,
+        category: "an incomplete or unknown Mac stage needs cleanup",
+        code: "ENOENT",
+      });
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it.each([
     [
       Object.assign(new Error("secret /private/download"), { code: "ENOSPC" }),
@@ -764,7 +804,11 @@ describe("Jones desktop updates", () => {
       });
       await controller.configure();
       await controller.check();
-      expect(await controller.download()).toEqual({ accepted: true, completed: false });
+      expect(await controller.download()).toEqual({
+        accepted: true,
+        completed: false,
+        failureMessage: `Download failed (${category}). Try downloading the update again.`,
+      });
       expect(controller.state).toMatchObject({
         status: "available",
         canRetry: true,
@@ -1788,7 +1832,11 @@ describe("Jones desktop updates", () => {
       });
       await forged.configure();
       await forged.check();
-      expect(await forged.download()).toEqual({ accepted: true, completed: false });
+      expect(await forged.download()).toEqual({
+        accepted: true,
+        completed: false,
+        failureMessage: "Download finished. App preparation failed (app validation failed).",
+      });
       expect(forged.state.jones?.stagedHandle).toBeUndefined();
       await NodeFSP.rm(NodePath.join(f.home, "runtime", "jones-updates", "apps", handle), {
         recursive: true,

@@ -1,6 +1,8 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Read-only listing in the main process; removal stays in the preparation process.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { isValidInstallPlanDocument, closedPlans } from "@t3tools/shared/jones/installPlanStore";
+import { planHasLaptopRecoveryDuty } from "@t3tools/client-runtime/jones/install-plan/model";
 import { JONES_ACTIONS_DOWNLOAD_WORKER_FILE } from "@t3tools/shared/jones/jonesActions";
 
 const HANDLE = /^[a-f0-9]{64}$/;
@@ -49,7 +51,7 @@ export async function hasJonesPartialDownloadSweepCandidate(updatesRoot: string)
 
 /**
  * Historical stage handles (legacy, indexed or attempt stages under `artifacts/` and `apps/`) that the bounded sweep may offer to the
- * reclaim job. A handle named by any install plan journal, current or archived, is left out;
+ * reclaim job. Current and recoverable plans keep their handles;
  * anything unknown offers nothing. The reclaim job's own reference proof decides each removal.
  */
 export async function listJonesStageSweepHandles(updatesRoot: string): Promise<string[]> {
@@ -80,22 +82,62 @@ export async function listJonesStageSweepHandles(updatesRoot: string): Promise<s
       for (const name of inner) if (HANDLE.test(name)) handles.add(name);
     }
   }
+  // The worker may have synced both index removals and crashed before retiring its markers.
+  const cleanup = await entries(NodePath.join(root, "stage-cleanup"), info.dev);
+  if (cleanup === undefined) return [];
+  for (const name of cleanup) {
+    const handle = /^(?:apps|artifacts)-([a-f0-9]{64})\.json$/.exec(name)?.[1];
+    if (handle) handles.add(handle);
+  }
   if (handles.size === 0) return [];
+  return (await excludePlanReferences(root, info.dev, handles)).toSorted();
+}
+
+/** Recheck in the worker too: ledger retries do not necessarily pass through sweep discovery. */
+export async function excludePlanReferences(
+  root: string,
+  device: number,
+  handles: Set<string>,
+): Promise<string[]> {
   const plans = NodePath.join(NodePath.dirname(root), "jones-install-plan");
-  const journals = await entries(plans, info.dev);
+  const journals = await entries(plans, device);
   if (journals === undefined) return [];
   for (const journal of journals) {
     const directory = NodePath.join(plans, journal);
-    const names = await entries(directory, info.dev);
+    const names = await entries(directory, device);
     if (names === undefined) return [];
     for (const name of names) {
       if (!name.endsWith(".json")) continue;
       const file = NodePath.join(directory, name);
       const record = await NodeFSP.lstat(file);
-      if (!record.isFile() || record.size > MAX_PLAN_RECORD_BYTES) return [];
+      if (
+        !record.isFile() ||
+        record.dev !== device ||
+        record.uid !== process.getuid?.() ||
+        record.size > MAX_PLAN_RECORD_BYTES
+      )
+        return [];
       const raw = await NodeFSP.readFile(file, "utf8");
-      for (const handle of handles) if (raw.includes(handle)) handles.delete(handle);
+      const value: unknown = JSON.parse(raw);
+      // A verified, archived Laptop install with no outstanding recovery needs only its history.
+      const references =
+        name === "plan.json" &&
+        isValidInstallPlanDocument(value) &&
+        value.pendingMigration === undefined
+          ? {
+              ...value,
+              last: null,
+              older: closedPlans(value).filter(
+                (plan) =>
+                  !plan.laptop.gate ||
+                  plan.laptop.gateClosed !== undefined ||
+                  planHasLaptopRecoveryDuty(plan),
+              ),
+            }
+          : value;
+      const text = JSON.stringify(references);
+      for (const handle of handles) if (text.includes(handle)) handles.delete(handle);
     }
   }
-  return [...handles].toSorted();
+  return [...handles];
 }

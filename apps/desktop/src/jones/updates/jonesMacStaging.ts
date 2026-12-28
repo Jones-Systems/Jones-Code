@@ -21,6 +21,8 @@ import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import {
   createJonesStageAttempt,
   findJonesCompletedStage,
+  matchesJonesArtifactReceipt,
+  inspectJonesStageIndex,
   publishJonesCompletedStage,
   validateJonesStagedArtifact,
 } from "@t3tools/shared/jones/jonesActions";
@@ -226,11 +228,24 @@ async function requireNoIncompleteMacAttempts(root: string): Promise<void> {
         const indexes = await NodeFSP.readdir(path);
         if (indexes.length > 1000) throw new Error("Too many Mac completion indexes.");
         for (const index of indexes) {
+          if (index === "lock.sqlite") {
+            const lock = await NodeFSP.lstat(NodePath.join(path, index));
+            if (
+              !lock.isFile() ||
+              lock.uid !== rootInfo.uid ||
+              lock.dev !== rootInfo.dev ||
+              lock.nlink !== 1 ||
+              (lock.mode & 0o077) !== 0 ||
+              lock.size !== 0
+            )
+              throw new Error("Unknown Mac completion lock.");
+            continue;
+          }
           if (!/^[a-f0-9]{64}\.json$/.test(index)) throw new Error("Unknown Mac completion index.");
           const handle = index.slice(0, -5);
-          const directory = await findJonesCompletedStage(root, handle, "mac-app-receipt.json");
-          if (directory === undefined) throw new Error("Missing completed Mac stage.");
-          await requireReceipt(directory, handle);
+          const completed = await inspectJonesStageIndex(root, handle);
+          if (!completed) throw new Error("Missing Mac completion index.");
+          if (!completed.missing) await requireReceipt(completed.path, handle);
         }
         continue;
       }
@@ -387,13 +402,18 @@ export async function stageJonesMacApp(
   if (platform !== "darwin" || artifact.candidate.platform !== "darwin")
     throw new Error("Mac staging requires macOS.");
   await validateJonesStagedArtifact(NodePath.dirname(artifact.payloadPath), artifact.candidate);
+  if (!(await NodeFSP.lstat(root)).isDirectory()) throw new Error("Unknown Mac stage directory.");
   const canonicalRoot = await NodeFSP.realpath(root);
   const receiptName = "mac-app-receipt.json";
   const readCompleted = async (directory: string): Promise<StagedMacApp> => {
     const receiptPath = NodePath.join(directory, receiptName);
     const receipt = decodeAppReceipt(JSON.parse(await NodeFSP.readFile(receiptPath, "utf8")));
     if (
-      JSON.stringify(receipt.artifact) !== JSON.stringify(artifact) ||
+      !(await matchesJonesArtifactReceipt(
+        receipt.artifact,
+        artifact,
+        NodePath.join(NodePath.dirname(canonicalRoot), "artifacts"),
+      )) ||
       JSON.stringify(receipt.candidate) !== JSON.stringify(artifact.candidate) ||
       receipt.app.handle !== artifact.stagedHandle ||
       receipt.app.receiptPath !== receiptPath ||
