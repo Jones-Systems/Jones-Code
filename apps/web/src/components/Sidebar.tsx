@@ -3408,15 +3408,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           threadByKey,
           operableEnvironments,
         }).activeKeysById,
-        // Filters limit writes. The order roster also includes fixed siblings outside those filters.
-        reorderableKeys:
-          neighbor === null || workingShelfEnabled
-            ? activeReorderableThreadKeys
-            : resolveSidebarReorderableThreadKeys({
-                threads: workstreamSummaryThreads,
-                serverConfigs,
-                connectedEnvironmentIds,
-              }).activeReorderableThreadKeys,
+        // These keys respect project, environment and status filters across all profiles.
+        reorderableKeys: activeReorderableThreadKeys,
         allowReorder: !workingShelfEnabled,
         controller: workstreamController.controller,
         canOperate: canOperateThreads,
