@@ -99,7 +99,9 @@ async function prepareWorkspace(
           vcsEnvironment.refreshStatus,
           {
             environmentId: project.environmentId,
-            input: { cwd: project.workspaceRoot },
+            // Only `isRepo` is read. A full refresh fetches the remote, which holds the send for
+            // seconds while the transcript already sits in the draft.
+            input: { cwd: project.workspaceRoot, localOnly: true },
           },
           { reportFailure: false },
         )

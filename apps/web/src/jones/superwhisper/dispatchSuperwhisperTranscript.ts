@@ -63,6 +63,7 @@ import {
   interruptedSendText,
 } from "./superwhisperPresentation";
 import { openSuperwhisperTarget, superwhisperTargetToast } from "./SuperwhisperToastLink";
+import { watchHandSend } from "./watchHandSend";
 
 const handledDeliveries = new Set<string>();
 const acknowledgedDeliveries = new Set<string>();
@@ -369,6 +370,28 @@ async function sendTranscript(
     return;
   }
 
+  const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+  const watchedSession = typeof target === "string" ? store.getDraftSession(target) : null;
+  const watchedRef =
+    typeof target !== "string"
+      ? target
+      : watchedSession && scopeThreadRef(watchedSession.environmentId, watchedSession.threadId);
+  // A transcript sent alone is not in the draft, so the owner's own send cannot take it.
+  const handSend =
+    alone || watchedRef === null ? null : watchHandSend(watchedRef, messageId, delivery.text);
+  /** The owner's own send reports its outcome, so this delivery has nothing left to send or say. */
+  const leftToHandSend = () => {
+    if (!handSend || !watchedRef) return false;
+    const live = resolveTarget(originalTarget);
+    const draftNow = live === null ? "" : (store.getComposerDraft(live)?.prompt ?? "");
+    if (!handSend.tookTranscript(draftNow)) return false;
+    // A later retranscription of this recording must not send it again.
+    useSuperwhisperStore.getState().recordAutoSentFolder(delivery.folderId, delivery.deliveryId);
+    const own = pendingSends.get(watchedRef.environmentId, watchedRef.threadId, messageId);
+    if (own) pendingSends.dismiss(own.key);
+    return true;
+  };
+
   let recoveryTarget: ComposerThreadTarget = target;
   let recover: ((error: unknown) => void) | undefined;
   let submitted: ComposerThreadDraftState | undefined;
@@ -405,7 +428,7 @@ async function sendTranscript(
     try {
       const { input, snapshot } = await prepareSuperwhisperTurn({ ref, session, target, draft });
       if (blocked()) return;
-      const messageId = MessageId.make(`superwhisper:${delivery.deliveryId}`);
+      if (leftToHandSend()) return;
       const commandId = CommandId.make(messageId);
       const createdAt = new Date().toISOString();
       const draftId = typeof target === "string" ? target : null;
@@ -528,7 +551,7 @@ async function sendTranscript(
       sendingTargets.delete(owner);
     }
   } catch (error) {
-    if (!submitted && blocked()) return;
+    if (!submitted && (blocked() || leftToHandSend())) return;
     recover?.(error);
     const live = resolveLiveComposerDraftTarget(recoveryTarget);
     if (alone && !accepted && live !== null) {
@@ -555,6 +578,7 @@ async function sendTranscript(
       }),
     );
   } finally {
+    handSend?.stop();
     // Undo only our own append if cancellation arrived during asynchronous preparation.
     if (!submitted && blocked()) {
       const live = resolveTarget(originalTarget);
