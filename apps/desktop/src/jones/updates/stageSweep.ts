@@ -2,7 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { isValidInstallPlanDocument, closedPlans } from "@t3tools/shared/jones/installPlanStore";
-import { planHasLaptopRecoveryDuty } from "@t3tools/client-runtime/jones/install-plan/model";
+import { planHasLaptopRecoveryDuty } from "@t3tools/client-runtime/jones/install-plan/recovery-duty";
 import { JONES_ACTIONS_DOWNLOAD_WORKER_FILE } from "@t3tools/shared/jones/jonesActions";
 
 const HANDLE = /^[a-f0-9]{64}$/;

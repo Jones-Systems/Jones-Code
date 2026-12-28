@@ -135,8 +135,15 @@ export async function retireMissingJonesStageIndex(
   handle: string,
   expected: { readonly dev: number; readonly ino: number; readonly raw: string },
 ) {
-  const completed = NodePath.join(root, "completed");
-  await withPrivateJournalLock(completed, async () => {
+  const canonicalRoot = await directory(root);
+  const completed = NodePath.join(canonicalRoot, "completed");
+  // Beside the store, never inside it: after a rollback, an older version refuses every new app
+  // preparation when it finds an unknown name in the store or its completed directory.
+  const lock = await childDirectory(
+    NodePath.dirname(canonicalRoot),
+    `${NodePath.basename(canonicalRoot)}-completion-lock`,
+  );
+  await withPrivateJournalLock(lock, async () => {
     const current = await inspectJonesStageIndex(root, handle);
     if (!current) return;
     if (

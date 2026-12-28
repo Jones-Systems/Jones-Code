@@ -18,7 +18,10 @@ const receipt = "receipt.json";
 async function withRoot(run: (root: string) => Promise<void>): Promise<void> {
   const allocated = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-stage-test-"));
   try {
-    await run(await NodeFSP.realpath(allocated));
+    // The completion lock sits beside the store, so the store needs a parent of its own.
+    const root = NodePath.join(await NodeFSP.realpath(allocated), "store");
+    await NodeFSP.mkdir(root, { mode: 0o700 });
+    await run(root);
   } finally {
     await NodeFSP.rm(allocated, { recursive: true, force: true });
     await expect(NodeFSP.lstat(allocated)).rejects.toMatchObject({ code: "ENOENT" });
@@ -153,4 +156,7 @@ it("never unlinks a live winner when stale cleanup resumes late", () =>
       }),
     ).rejects.toThrow("changed");
     expect(await findJonesCompletedStage(root, handle, receipt)).toBe(winner.directory);
+    // Versions before stale-index retirement reject any other name in these directories.
+    expect(await NodeFSP.readdir(NodePath.join(root, "completed"))).toEqual([`${handle}.json`]);
+    expect((await NodeFSP.readdir(root)).toSorted()).toEqual(["attempts", "completed"]);
   }));

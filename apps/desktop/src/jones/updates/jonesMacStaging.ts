@@ -228,19 +228,6 @@ async function requireNoIncompleteMacAttempts(root: string): Promise<void> {
         const indexes = await NodeFSP.readdir(path);
         if (indexes.length > 1000) throw new Error("Too many Mac completion indexes.");
         for (const index of indexes) {
-          if (index === "lock.sqlite") {
-            const lock = await NodeFSP.lstat(NodePath.join(path, index));
-            if (
-              !lock.isFile() ||
-              lock.uid !== rootInfo.uid ||
-              lock.dev !== rootInfo.dev ||
-              lock.nlink !== 1 ||
-              (lock.mode & 0o077) !== 0 ||
-              lock.size !== 0
-            )
-              throw new Error("Unknown Mac completion lock.");
-            continue;
-          }
           if (!/^[a-f0-9]{64}\.json$/.test(index)) throw new Error("Unknown Mac completion index.");
           const handle = index.slice(0, -5);
           const completed = await inspectJonesStageIndex(root, handle);

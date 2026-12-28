@@ -447,6 +447,10 @@
       "types": "./src/jones/installPlan/model.ts",
       "default": "./src/jones/installPlan/model.ts"
     },
+    "./jones/install-plan/recovery-duty": {
+      "types": "./src/jones/installPlan/recoveryDuty.ts",
+      "default": "./src/jones/installPlan/recoveryDuty.ts"
+    },
     "./jones/updates/action-journal": {
       "types": "./src/jones/updates/actionJournal.ts",
       "default": "./src/jones/updates/actionJournal.ts"
