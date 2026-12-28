@@ -988,7 +988,7 @@ function useSidebarThreads(input: {
         allSections.snoozeNow,
       ),
     profileMarksKey: profileFilter.marksKey,
-    profileMarks: profileFilter.marks,
+    profileGroupAttentionThreads: classified,
     workstreamStatusFilters,
     // Menus offer every Workstream, so work can move out of the selected profile.
     visibleWorkstreamState: workstreamSnooze.visibleState,
@@ -1903,7 +1903,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     readWorkstreamOrderRoster,
     snoozedWorkstreams,
     profileMarksKey,
-    profileMarks,
+    profileGroupAttentionThreads,
     workstreamStatusFilters,
     visibleWorkstreamState,
     settledVisibleCount,
@@ -2017,7 +2017,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const profileWorkstreamsFor = useAllWorkstreamProfiles({
     profiles: sidebarProfiles,
-    marks: profileMarks,
+    attentionThreads: profileGroupAttentionThreads,
     filterKey:
       statusFilter === "all" && namedFilters.length === 0
         ? null

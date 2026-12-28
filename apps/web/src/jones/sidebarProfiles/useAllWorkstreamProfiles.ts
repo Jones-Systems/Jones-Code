@@ -1,9 +1,11 @@
 import type { SidebarProfilesState } from "@t3tools/client-runtime/jones/sidebarProfiles";
+import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { SidebarProfile } from "@t3tools/contracts/jones/sidebarProfiles";
 import * as Schema from "effect/Schema";
 import { useEffectEvent, useLayoutEffect, useState } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import type { ProfileMark, ProfileMarks } from "./filter";
+import { profileMarks, type ProfileMark } from "./filter";
 import { profileColors } from "./presentation";
 
 const COLLAPSED_PROFILE_GROUPS = "jones:sidebar:collapsed-profile-groups";
@@ -26,14 +28,14 @@ export interface AllWorkstreamProfiles {
 
 export function useAllWorkstreamProfiles({
   profiles,
-  marks,
+  attentionThreads,
   filterKey,
   routeKey,
   routedWorkstreamId,
   revealRoutes,
 }: {
   readonly profiles: SidebarProfilesState;
-  readonly marks: ProfileMarks;
+  readonly attentionThreads: Readonly<Record<"input" | "done", readonly EnvironmentThreadShell[]>>;
   readonly filterKey: string | null;
   readonly routeKey: string | null;
   readonly routedWorkstreamId: string | undefined;
@@ -98,18 +100,31 @@ export function useAllWorkstreamProfiles({
   return (
     workstreams: readonly {
       readonly workstream: { readonly id: string };
-      readonly threads: readonly unknown[];
+      readonly threads: readonly EnvironmentThreadShell[];
     }[],
   ): AllWorkstreamProfiles | undefined => {
     if (profiles.profiles.length === 0) return undefined;
     const byProfile = new Map<string, string[]>();
+    const closedProfileByThread = new Map<string, string>();
     for (const { workstream, threads } of workstreams) {
       const id = profileIdByWorkstreamId.get(workstream.id);
       if (id === undefined || (filterKey !== null && threads.length === 0)) continue;
       const ids = byProfile.get(id);
       if (ids === undefined) byProfile.set(id, [workstream.id]);
       else ids.push(workstream.id);
+      // Only rows inside a displayed Workstream contribute to a closed heading.
+      if (closed.includes(id)) {
+        for (const thread of threads) closedProfileByThread.set(personalThreadKey(thread), id);
+      }
     }
+    const marks =
+      closedProfileByThread.size === 0
+        ? {}
+        : profileMarks(
+            (thread) => closedProfileByThread.get(personalThreadKey(thread)) ?? null,
+            attentionThreads.input,
+            attentionThreads.done,
+          );
     const colors = profileColors(profiles.profiles);
     return {
       groups: profiles.profiles.flatMap((profile) => {

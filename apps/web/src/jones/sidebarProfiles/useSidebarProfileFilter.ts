@@ -98,7 +98,6 @@ export function useSidebarProfileFilter(input: {
     : new Map<string, number>();
   return {
     profileId,
-    marks,
     marksKey,
     splitThreads,
     counts,

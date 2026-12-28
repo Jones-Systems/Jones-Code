@@ -492,6 +492,40 @@ describe("sidebar profiles", () => {
     await expect.element(home).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("marks closed headings only for input in their Workstreams", async () => {
+    const threads = ROSTER.map((thread) => {
+      if (thread.id !== "t-work" && thread.id !== "t-garden") return thread;
+      const waiting = threadWithQuestion(thread.id, "Ready?");
+      const request = waiting.runtimeRequests![0]!;
+      return {
+        ...waiting,
+        title: thread.title,
+        pendingRuntimeRequest: {
+          id: request.id,
+          kind: "user_input" as const,
+          createdAt: request.createdAt,
+        },
+      };
+    });
+    await using _app = await openApp({ server: fakeProfileServer(ENVIRONMENT_ID, SEED), threads });
+    const work = page.getByRole("button", { name: "Work", exact: true });
+    const home = page.getByRole("button", { name: "Home", exact: true });
+    for (const heading of [work, home]) {
+      heading.element().focus();
+      await userEvent.keyboard("{Space}");
+      await expect.element(heading).toHaveAttribute("aria-expanded", "false");
+    }
+
+    await showsOnly(["Work loose"], ["Garden task"]);
+    const inputMark = '[data-profile-mark="input"]';
+    for (const profile of ["Work", "Home"]) {
+      await expect.element(circle(profile)).toHaveAccessibleName(/1 needs you/);
+      expect(circle(profile).element().querySelector(inputMark)).not.toBeNull();
+    }
+    expect(work.element().querySelector(inputMark)).toBeNull();
+    expect(home.element().querySelector(inputMark)).not.toBeNull();
+  });
+
   it("accepts same-profile drops and refuses a Workstream dragged to another profile", async () => {
     const server = fakeProfileServer(ENVIRONMENT_ID, {
       ...SEED,

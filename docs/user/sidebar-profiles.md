@@ -5,9 +5,10 @@ above the environment pills switch between profiles. **All** shows Unassigned th
 Workstreams grouped in profile order. Click anywhere on a profile heading to expand or collapse
 its Workstreams. This device remembers which headings you close.
 
-When a profile is closed, its heading shows if threads need you or have finished. Opening one
-of its threads opens the profile group. Search can find threads in closed groups, and status
-filters open groups with matching Workstreams while you filter.
+When a profile is closed, its heading shows if threads in its Workstreams need you or have
+finished. The profile circle also counts loose threads in that profile. Opening a thread in a
+closed group opens the group. Search can find threads in closed groups, and status filters open
+groups with matching Workstreams while you filter.
 
 ## Create and edit a profile
 
