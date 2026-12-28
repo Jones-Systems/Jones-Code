@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { act, render as renderTest, type Screen } from "../../../test/render";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -24,6 +24,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { expect, it, vi } from "vite-plus/test";
 import "~/index.css";
+import { AddProviderInstanceDialog } from "./AddProviderInstanceWizard";
 import { SortableProviderRows } from "./SortableProviderRows";
 import { AppRouteModal } from "~/components/AppRouteModal";
 import { AddCodexAccountDialog } from "~/components/settings/AddCodexAccountDialog";
@@ -49,6 +50,15 @@ vi.mock("~/state/session", async (original) => ({
 vi.mock("~/state/use-atom-command", async (original) => ({
   ...(await original<typeof import("~/state/use-atom-command")>()),
   useAtomCommand: () => state.persist,
+}));
+vi.mock("~/state/query", async (original) => ({
+  ...(await original<typeof import("~/state/query")>()),
+  useEnvironmentQuery: (() => ({
+    data: { agents: [] },
+    isPending: false,
+    error: null,
+    refresh: vi.fn(),
+  })) as never,
 }));
 vi.mock("~/components/ui/toast", async (original) => ({
   ...(await original<typeof import("~/components/ui/toast")>()),
@@ -407,4 +417,69 @@ it("adds a ChatGPT account without dropping one another device added meanwhile",
     "Added on the phone",
     "ChatGPT - Personal",
   ]);
+});
+
+it("adds a local ACP command through Show more, Set up manually, and Command in the wizard", async () => {
+  state.canManage = true;
+  state.instances = {};
+  state.persist.mockReset().mockResolvedValue(AsyncResult.success(DEFAULT_SERVER_SETTINGS));
+  const onOpenChange = vi.fn();
+
+  await using _screen = await renderTest(
+    <AddProviderInstanceDialog
+      open
+      environmentId={EnvironmentId.make("local-acp-env")}
+      environmentLabel="Local environment"
+      onOpenChange={onOpenChange}
+    />,
+    { router: false },
+  );
+
+  const dialog = page.getByRole("dialog", { name: "Add provider", exact: true });
+  await expect.element(dialog).toBeVisible();
+
+  await dialog.getByRole("button", { name: "Show more", exact: true }).click();
+  await dialog.getByRole("button", { name: "Set up manually", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Run a local command", exact: true }).click();
+
+  await userEvent.fill(dialog.getByLabelText("Command", { exact: true }), "/usr/bin/node");
+  await userEvent.tab();
+
+  const args = ["/harness/acp-stub-agent.mjs", "--state-dir", "/scratch/tmp/je06"];
+  for (const [index, value] of args.entries()) {
+    await dialog.getByRole("button", { name: "Add argument", exact: true }).click();
+    await userEvent.fill(dialog.getByLabelText(`Argument ${index + 1}`, { exact: true }), value);
+    await userEvent.tab();
+  }
+
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await userEvent.fill(dialog.getByLabelText("Label", { exact: true }), "JE06 Local");
+  const instanceId = (
+    dialog.getByLabelText("Instance ID", { exact: true }).element() as HTMLInputElement
+  ).value;
+  expect(instanceId).toBe("acpRegistry_je06_local");
+
+  await dialog.getByRole("button", { name: "Add instance", exact: true }).click();
+  await vi.waitFor(() => expect(state.persist).toHaveBeenCalledOnce());
+  expect(state.persist).toHaveBeenCalledWith({
+    environmentId: EnvironmentId.make("local-acp-env"),
+    input: {
+      patch: {},
+      providerInstanceMutation: {
+        operation: "create",
+        instanceId: ProviderInstanceId.make("acpRegistry_je06_local"),
+        instance: {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          enabled: true,
+          displayName: "JE06 Local",
+          config: {
+            source: "local",
+            commandPath: "/usr/bin/node",
+            commandArgs: args,
+          },
+        },
+      },
+    },
+  });
+  expect(onOpenChange).toHaveBeenCalledWith(false);
 });
