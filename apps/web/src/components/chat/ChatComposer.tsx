@@ -279,6 +279,7 @@ import {
   insertInlineContextReference,
   inlineContextReferenceReplacement,
   leadingBoundary,
+  stripInlineContextReferences,
 } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import {
   attachmentContextRecord,
@@ -4164,12 +4165,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const readComposerEnterState = useStableCallback((): ComposerEnterState => ({
     ownsEnter: voiceInputActive || composerMenuOpen || isStashMenuOpen,
     awaitsApproval: incomingPendingApproval !== null,
-    hasDraft:
+    hasTextOrHeldSend:
       composerSendHeld ||
-      promptRef.current.trim().length > 0 ||
-      composerDraftHasUserContent(getComposerDraft(composerDraftTarget)) ||
-      countPreparingComposerImages(attachmentTargetKey) > 0 ||
-      pendingDraftWork.has(attachmentTargetKey),
+      /\S/.test(stripInlineContextReferences(promptRef.current)) ||
+      /\S/.test(stripInlineContextReferences(getComposerDraft(composerDraftTarget)?.prompt ?? "")),
   }));
   const superwhisperTarget =
     typeof composerDraftTarget === "string"

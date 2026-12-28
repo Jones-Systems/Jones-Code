@@ -1,5 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { AnyRouter } from "@tanstack/react-router";
@@ -25,6 +29,12 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { prepareTurnAttachments } from "../../components/chat/chatViewSend";
+import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
+import {
+  addPreparingComposerImages,
+  joinPreparedImagesToDraft,
+  removePreparingComposerImages,
+} from "../../components/chat/preparingComposerImages";
 import { toastManager } from "../../components/ui/toast";
 import { trackPendingDraftCheckout } from "../../lib/draftWorkspaceDefaults";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -57,6 +67,7 @@ import {
   projectFixture,
   providerId,
   remoteId,
+  screenshotFixture,
 } from "./superwhisperTestFixtures";
 
 vi.mock("../../state/environments", async (original) => ({
@@ -201,6 +212,97 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
+
+it.each(["importing", "compressing", "uploading"] as const)(
+  "sends the transcript and screenshot together when the screenshot is %s",
+  async (stage) => {
+    const threadId = ThreadId.make(`screenshot-${stage}`);
+    const ref = scopeThreadRef(localId, threadId);
+    const key = scopedThreadKey(ref);
+    const target = { kind: "thread", ...ref } as const;
+    const store = useComposerDraftStore.getState();
+    const projection = makeThreadProjectionFixture().thread;
+    vi.mocked(readThreadShell).mockReturnValue(
+      presentThreadShell(localId, {
+        ...projection,
+        id: threadId,
+        latestRunId: null,
+        activeRunId: null,
+        status: "completed",
+        itemCount: 0,
+        visibleItemCount: 0,
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: null,
+        latestUserMessageAt: null,
+        hasActionableProposedPlan: false,
+      }),
+    );
+    const image = screenshotFixture(threadId);
+    const uploaded = {
+      type: image.type,
+      id: `${image.id}-uploaded`,
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: image.sizeBytes,
+    };
+    if (stage === "importing") pendingDraftWork.begin(key);
+    if (stage === "compressing") addPreparingComposerImages(key, [{ ...image, hidden: false }]);
+    if (stage === "uploading") store.addImage(ref, image);
+
+    const waitingForImport = Promise.withResolvers<void>();
+    const wait = pendingDraftWork.wait.bind(pendingDraftWork);
+    using _wait = vi.spyOn(pendingDraftWork, "wait").mockImplementation((...args) => {
+      const result = wait(...args);
+      if (result) waitingForImport.resolve();
+      return result;
+    });
+    const uploadRequested = Promise.withResolvers<void>();
+    const uploadFinished = Promise.withResolvers<void>();
+    vi.mocked(prepareTurnAttachments).mockImplementation(async ({ attachments }) => {
+      uploadRequested.resolve();
+      await uploadFinished.promise;
+      return attachments.map(() => uploaded);
+    });
+    const options = createOptions(ref);
+    const delivery = deliveryFixture(target, `screenshot-${stage}`);
+    const sending = dispatchSuperwhisperTranscript(delivery, options);
+    try {
+      if (stage === "importing") {
+        await Promise.race([waitingForImport.promise, uploadRequested.promise, sending]);
+        expect(prepareTurnAttachments).not.toHaveBeenCalled();
+        store.addImage(ref, image);
+        pendingDraftWork.end(key);
+      }
+      if (stage === "compressing") {
+        await vi.waitFor(() => expect(store.getComposerDraft(ref)?.prompt).toBe(delivery.text));
+        expect(options.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+        joinPreparedImagesToDraft(() => store.addImage(ref, image));
+        removePreparingComposerImages(key, new Set([image.id]));
+      }
+      await Promise.race([uploadRequested.promise, sending]);
+      expect(prepareTurnAttachments).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ draftTarget: ref, attachments: [image] }),
+      );
+      expect(options.sendTurn).not.toHaveBeenCalled();
+      uploadFinished.resolve();
+      await sending;
+      expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          input: expect.objectContaining({
+            threadId,
+            message: expect.objectContaining({ text: delivery.text, attachments: [uploaded] }),
+          }),
+        }),
+      );
+      expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+    } finally {
+      if (stage === "importing" && pendingDraftWork.has(key)) pendingDraftWork.end(key);
+      if (stage === "compressing") removePreparingComposerImages(key, new Set([image.id]));
+      uploadFinished.resolve();
+      await sending;
+    }
+  },
+);
 
 it.each([localId, remoteId])(
   "launches with changes made after arming on %s",

@@ -14,6 +14,7 @@ import { msg } from "gt-react";
 import {
   checkoutPullRequestUrlToLink,
   composerDraftHasUserContent,
+  composerTargetKey,
   flushComposerDraftStorage,
   resolveComposerDraftKey,
   resolveLiveComposerDraftTarget,
@@ -24,6 +25,11 @@ import {
 } from "../../composerDraftStore";
 import { restoreComposerDraft } from "../../components/chat/chatViewSend";
 import { composerDraftContentChanged } from "../../components/chat/composerSend.logic";
+import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
+import {
+  composerAttachmentCancelGeneration,
+  holdComposerSend,
+} from "../../components/chat/preparingComposerImages";
 import { stackedThreadToast, toastManager } from "../../components/ui/toast";
 import { m } from "../i18n/messages";
 import { releaseDraftAttachments } from "../../lib/attachmentUploadQueue";
@@ -162,6 +168,30 @@ function restoreClearedComposer(
 const draftChangedError = () =>
   new Error(m(msg("The draft changed while preparing this message. Review it and send again.")));
 
+function notifyDiscardedDraft() {
+  toastManager.add(
+    stackedThreadToast({
+      type: "warning",
+      title: m(msg("Superwhisper draft was discarded")),
+      description: m(msg("No message was sent. The recording is still available in Superwhisper.")),
+    }),
+  );
+}
+
+async function waitForDraftWork(key: string, blocked: () => boolean): Promise<boolean> {
+  const generation = composerAttachmentCancelGeneration(key);
+  const controller = new AbortController();
+  const unsubscribe = useSuperwhisperStore.subscribe(() => {
+    if (blocked()) controller.abort();
+  });
+  try {
+    await pendingDraftWork.wait(key, controller.signal);
+    return composerAttachmentCancelGeneration(key) === generation;
+  } finally {
+    unsubscribe();
+  }
+}
+
 function assertDraftUnchanged(
   draft: ComposerThreadDraftState,
   current: ComposerThreadDraftState | null,
@@ -243,15 +273,7 @@ async function sendTranscript(
   const originalTarget = composerTargetForSuperwhisper(delivery.target);
   const initialTarget = resolveTarget(originalTarget);
   if (initialTarget === null) {
-    toastManager.add(
-      stackedThreadToast({
-        type: "warning",
-        title: m(msg("Superwhisper draft was discarded")),
-        description: m(
-          msg("No message was sent. The recording is still available in Superwhisper."),
-        ),
-      }),
-    );
+    notifyDiscardedDraft();
     return;
   }
   let target = initialTarget;
@@ -292,6 +314,20 @@ async function sendTranscript(
       }),
     );
     return;
+  }
+  // An imported image can have a chip before it has bytes. Let imports finish before
+  // taking the draft snapshot. A replay of a previous send may have an unrelated draft.
+  const draftKey = composerTargetKey(target);
+  let draftWorkReady = true;
+  if (readDeliveryRecord(delivery).step === "waiting" && pendingDraftWork.has(draftKey)) {
+    draftWorkReady = await waitForDraftWork(draftKey, blocked);
+    if (blocked()) return;
+    const live = resolveTarget(originalTarget);
+    if (live === null) {
+      notifyDiscardedDraft();
+      return;
+    }
+    target = live;
   }
   const removed = typeof target === "string" ? null : await readRemovedThread(target);
   if (blocked()) return;
@@ -354,8 +390,10 @@ async function sendTranscript(
       });
     }
   }
-  const draft = alone ? transcriptAlone(stored, delivery.text) : store.getComposerDraft(target);
-  if (!draft) return;
+  const transcriptDraft = alone
+    ? transcriptAlone(stored, delivery.text)
+    : store.getComposerDraft(target);
+  if (!transcriptDraft) return;
   if (removed === "archived") {
     toastManager.add(
       superwhisperTargetToast({
@@ -393,12 +431,22 @@ async function sendTranscript(
   };
 
   let recoveryTarget: ComposerThreadTarget = target;
+  let draft = transcriptDraft;
   let recover: ((error: unknown) => void) | undefined;
   let submitted: ComposerThreadDraftState | undefined;
   let accepted = false;
   /** Takes the transcript back out of the draft, if a failed send turns out to have arrived. */
   let removeKept: (() => void) | undefined;
   try {
+    if (!draftWorkReady) throw draftChangedError();
+    const heldForImages = alone ? null : holdComposerSend(target);
+    if (heldForImages) {
+      const result = await heldForImages;
+      if (blocked() || leftToHandSend()) return;
+      const readyDraft = store.getComposerDraft(target);
+      if (result.status !== "ready" || !readyDraft) throw draftChangedError();
+      draft = readyDraft;
+    }
     if (typeof target === "string") {
       const settled = await readPendingWorkspaceDefault(target);
       if (blocked()) return;

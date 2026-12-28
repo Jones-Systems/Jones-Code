@@ -1,11 +1,18 @@
 /* oxlint-disable t3code/no-untranslated-copy -- test-only button text */
 import { RouterContextProvider } from "@tanstack/react-router";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { DesktopSuperwhisperBridge } from "@t3tools/contracts/jones/superwhisper";
 import type { UserInputQuestion } from "@t3tools/contracts/providerRuntime";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Effect from "effect/Effect";
 import { useState, type ReactNode } from "react";
 import { expect, vi } from "vite-plus/test";
 import { page, userEvent, type Locator } from "vite-plus/test/browser";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { releaseAttachmentUpload, useAttachmentUploadStore } from "~/lib/attachmentUploadQueue";
+import { imageContextReference } from "~/lib/composerContextRecords";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import * as fake from "../../../test/fakeEnvironment";
 import { act, render, stubGlobal } from "../../../test/render";
@@ -17,7 +24,7 @@ import {
 } from "../questionAnswer/questionAppFixtures";
 import { SuperwhisperCoordinator } from "./SuperwhisperCoordinator";
 import { useSuperwhisperStore } from "./superwhisperStore";
-import { armFixture, bridgeFixture } from "./superwhisperTestFixtures";
+import { armFixture, bridgeFixture, screenshotFixture } from "./superwhisperTestFixtures";
 
 type FakeThread = fake.FakeThread;
 export type Detect = NonNullable<DesktopSuperwhisperBridge["detectRecording"]>;
@@ -78,6 +85,36 @@ export async function pick(names: ReadonlyArray<string>, focused = names[0]!) {
 }
 /** Lets React and an answered check finish, so a wrong capture or send would have happened. */
 export const settle = () => act(async () => {});
+
+/** A screenshot that has joined the draft and finished uploading. */
+export async function addScreenshot(app: App, { inline = false } = {}) {
+  const ref = scopeThreadRef(fake.ENVIRONMENT_ID, app.thread.id);
+  const image = screenshotFixture(`${app.thread.id}-screenshot`);
+  const attachmentId = `${image.id}-uploaded`;
+  const assetUrls = fake.answerRpc(WS_METHODS.assetsCreateUrl, () =>
+    Effect.succeed({ relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 }),
+  );
+  const store = useComposerDraftStore.getState();
+  app.defer(async () => {
+    assetUrls[Symbol.dispose]();
+    await act(() => {
+      store.clearComposerContent(ref);
+      releaseAttachmentUpload(image.id);
+    });
+  });
+  await act(() => {
+    useAttachmentUploadStore.setState(({ uploadsByImageId }) => ({
+      uploadsByImageId: {
+        ...uploadsByImageId,
+        [image.id]: { status: "ready", environmentId: ref.environmentId, attachmentId },
+      },
+    }));
+    store.addImage(ref, image);
+    if (inline) store.setPrompt(ref, formatInlineContextReference(imageContextReference(image)));
+  });
+  await visible(button("Remove screenshot.png"));
+  return attachmentId;
+}
 
 /** Everything that reached the server and that an owner could mind. */
 export const sent = () =>

@@ -79,8 +79,8 @@ export interface ComposerEnterState {
   /** Dictation or one of the composer's own menus takes Enter. */
   readonly ownsEnter: boolean;
   readonly awaitsApproval: boolean;
-  /** Text, attachments, or a message still on its way out. */
-  readonly hasDraft: boolean;
+  /** Typed text or a send held for attachments. Attachments alone can take a transcript. */
+  readonly hasTextOrHeldSend: boolean;
 }
 
 /**
@@ -259,7 +259,7 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
     const composer = readComposer();
     // Dictation and the composer's menus never take Enter from a focused button.
     if (composer.ownsEnter && place !== "option" && place !== "control") return null;
-    if (place === "composer" && (composer.hasDraft || disabled)) return null;
+    if (place === "composer" && (composer.hasTextOrHeldSend || disabled)) return null;
 
     const threadKey = resolveSuperwhisperTargetKey(target);
     const card = place === "composer" ? null : form.querySelector(QUESTION_CARD_SELECTOR);
@@ -295,7 +295,7 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       };
     }
     if (disabled) return blocked("unavailable");
-    if (composer.hasDraft) return blocked("draft");
+    if (composer.hasTextOrHeldSend) return blocked("draft");
     return {
       kind: "attach",
       id: threadKey,

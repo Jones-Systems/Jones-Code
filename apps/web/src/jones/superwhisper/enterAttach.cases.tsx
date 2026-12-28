@@ -2,20 +2,25 @@
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { userInputDraftKey } from "@t3tools/client-runtime/state/thread-requests";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  addPreparingComposerImages,
+  getPreparingComposerImages,
+  removePreparingComposerImages,
+} from "~/components/chat/preparingComposerImages";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { usePendingUserInputAnswers } from "~/questionAttachments";
 import { useRightPanelStore } from "~/rightPanelStore";
-import { ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
+import { dispatchedCommands, ENVIRONMENT_ID, type FakeThread } from "../../../test/fakeEnvironment";
 import { act } from "../../../test/render";
 import { makeQuestion } from "../questionAnswer/questionAppFixtures";
 import type { RespondToUserInput } from "../questionAnswer/submitUserInputResponse";
 import * as enter from "./enterAppFixtures";
 import { finishQuestionFill } from "./finishQuestionFill";
 import { useSuperwhisperStore } from "./superwhisperStore";
-import { armFixture, deliveryFixture } from "./superwhisperTestFixtures";
+import { armFixture, deliveryFixture, screenshotFixture } from "./superwhisperTestFixtures";
 
 const { button, click, keys, multi, newThread, openRecording, pick, single, text } = enter;
 const { holdEnter, inAnswer, inComposer, onMessages, pressEnter, startApp, visible } = enter;
@@ -63,6 +68,64 @@ it.each<[string, FakeThread, enter.Go, string, typeof holdEnter?]>([
   await enter.expectEnter(app, [arms], press && { press });
   // A narrow, collapsed composer has no idle button, but it shows the capture.
   if (arms === "thread") await visible(enter.waiting());
+});
+
+it.each([
+  ["in the message box", inComposer, false],
+  ["in the message box with an inline image chip", inComposer, true],
+  ["on the messages", onMessages, false],
+] as const)(
+  "Enter %s attaches a recording to a screenshot-only draft",
+  async (_place, go, inline) => {
+    const detect = enter.recording();
+    await using app = await openRecording([newThread()], detect);
+    await enter.addScreenshot(app, { inline });
+    await go(app);
+    if (go === inComposer && !inline) await keys("   ");
+    await pressEnter();
+    await vi.waitFor(() => {
+      expect(enter.sent()).toEqual([]);
+      expect(detect).toHaveBeenCalledOnce();
+    });
+    await visible(enter.waiting());
+    await enter.expectEnter(app, ["thread"]);
+    await visible(button("Remove screenshot.png"));
+    expect(enter.sent()).toEqual([]);
+  },
+);
+
+it.each([
+  ["after finding no recording", enter.noRecording, "", 1],
+  ["with typed text during a recording", enter.recording, "Use this screenshot", 0],
+] as const)("Enter sends a screenshot once %s", async (_case, recording, prompt, checks) => {
+  const detect = recording();
+  await using app = await openRecording([newThread()], detect);
+  const attachmentId = await enter.addScreenshot(app);
+  await inComposer();
+  if (prompt) await keys(prompt);
+  await holdEnter();
+  await vi.waitFor(() => expect(enter.sent()).toEqual(["message.dispatch"]));
+  await enter.settle();
+  expect(enter.sent()).toEqual(["message.dispatch"]);
+  expect(dispatchedCommands().find(({ type }) => type === "message.dispatch")).toMatchObject({
+    attachments: [{ id: attachmentId, type: "image", name: "screenshot.png" }],
+    ...(prompt ? { text: prompt } : {}),
+  });
+  await app.armed();
+  expect(detect).toHaveBeenCalledTimes(checks);
+});
+
+it("Enter attaches the recording while a screenshot is still compressing", async () => {
+  await using app = await openRecording([newThread()]);
+  const key = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, app.thread.id));
+  const image = { ...screenshotFixture(`${app.thread.id}-preparing`), hidden: false };
+  app.defer(async () => {
+    await act(() => removePreparingComposerImages(key, new Set([image.id])));
+  });
+  await act(() => addPreparingComposerImages(key, [image]));
+  await inComposer();
+  await enter.expectEnter(app, ["thread"]);
+  expect(getPreparingComposerImages(key)).toEqual([image]);
 });
 
 it("Enter does not cancel a capture that is still starting", async () => {

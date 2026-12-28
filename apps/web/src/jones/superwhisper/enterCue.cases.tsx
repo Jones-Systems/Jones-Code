@@ -21,6 +21,10 @@ const clickedButton = /^A button had focus, so Enter did nothing\./;
 const alreadyRecording = /^This thread already has a recording\. It can take another once/;
 const failing = () => vi.fn<enter.Detect>(async () => Promise.reject(new Error("Unreadable")));
 const stalling = () => vi.fn<enter.Detect>(() => new Promise(() => {}));
+const inComposerWithScreenshot: enter.Go = async (app) => {
+  await enter.addScreenshot(app);
+  await inComposer();
+};
 
 function awaitingApproval(): FakeThread {
   const asking = newThread(single(1));
@@ -149,6 +153,7 @@ const advance = (state: "bound" | "stabilizing" | "delivering") =>
 
 it.each([
   ["in the message box", inComposer, "bound"],
+  ["in the message box with a screenshot", inComposerWithScreenshot, "bound"],
   ["in the message box", inComposer, "stabilizing"],
   ["on the messages", onMessages, "delivering"],
 ] as const)(
@@ -321,12 +326,14 @@ const twoMulti = () => newThread(multi(1), multi(2));
 it.each([
   ["fails", "resumes the thread", failing, enter.interruptedThread(), enter.atResume],
   ["stalls", "resumes the thread", stalling, enter.interruptedThread(), enter.atResume],
+  ["fails", "sends a screenshot", failing, newThread(), inComposerWithScreenshot],
+  ["stalls", "sends a screenshot", stalling, newThread(), inComposerWithScreenshot],
   ["fails", "sends from the answer box", failing, newThread(multi(1)), typeNoAnswer],
   ["stalls", "sends from the answer box", stalling, newThread(multi(1)), typeNoAnswer],
   ["fails", "presses the Send that Continue became", failing, twoMulti(), toSend],
 ] as const)("a check that %s never %s", async (_name, _effect, check, thread, go) => {
   await using app = await openRecording([thread], check());
-  await go();
+  await go(app);
   await enter.expectEnter(app, [], { notice: /^Nothing was sent\./, press: holdEnter });
 });
 
