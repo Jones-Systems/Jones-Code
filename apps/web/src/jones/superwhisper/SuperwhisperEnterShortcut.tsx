@@ -12,9 +12,12 @@ import {
   TYPE_TO_FOCUS_EDITABLE_SELECTOR,
   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
 } from "../../components/chat/composerFocusRedirect";
+import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
 import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
 import { getTerminalFocusOwner } from "../../lib/terminalFocus";
 import { armSuperwhisperTarget } from "./armSuperwhisperTarget";
+import type { ComposerEnterDraft } from "./composerEnterDraft";
+import { startComposerEnterPair, watchComposerEnterEdits } from "./composerEnterPair";
 import { isFocusFromKeyboard, trackKeyboardFocus } from "./keyboardFocus";
 import { showSuperwhisperEnterCue, type SuperwhisperEnterBlock } from "./superwhisperEnterCue";
 import {
@@ -31,6 +34,7 @@ const CHECK_TIMEOUT_MS = 1_000;
 const PANE_SELECTOR = "[data-side-chat-pane]";
 const QUESTION_CARD_SELECTOR = "[data-question-answer-card]";
 const ANSWER_FIELD_SELECTOR = `${QUESTION_CARD_SELECTOR} textarea`;
+const COMPOSER_EDITOR_SELECTOR = '[data-testid="composer-editor"]';
 // Shows other threads' questions, so nothing in it stands for the thread being read.
 const DOCK_SELECTOR = '[data-slot="attention-dock"]';
 const ANSWER_OPTION_SELECTOR = `${QUESTION_CARD_SELECTOR} [role="group"] button[aria-pressed]:not([data-question-capture])`;
@@ -69,7 +73,7 @@ const ENTER_OWNER_SELECTOR = [
   ),
 ].join(",");
 
-/** Enter presses handed back to the focused element after a check found no recording. */
+/** Enter presses handed back to the focused element for its ordinary key action. */
 const replayed = new WeakSet<Event>();
 /** The Enter now held down was taken here, so its repeats must not press what has focus. */
 let tookHeldEnter = false;
@@ -79,8 +83,9 @@ export interface ComposerEnterState {
   /** Dictation or one of the composer's own menus takes Enter. */
   readonly ownsEnter: boolean;
   readonly awaitsApproval: boolean;
-  /** Text, attachments, or a message still on its way out. */
-  readonly hasDraft: boolean;
+  /** Typed text or a send held for attachments. Attachments alone can take a transcript. */
+  readonly hasTextOrHeldSend: boolean;
+  readonly itemDraft: ComposerEnterDraft | null;
 }
 
 /**
@@ -90,19 +95,22 @@ export interface ComposerEnterState {
 type EnterPlace = "composer" | "answer" | "option" | "control" | "page";
 
 /** What that Enter does while a recording runs. `id` changes with the open thread or question. */
-type EnterAction =
+type EnterAction = { readonly itemDraft: ComposerEnterDraft | null } & (
   | {
       readonly kind: "attach";
       readonly id: string;
       readonly captureKey: string;
-      readonly attach: () => void;
+      readonly attach: (keepCapture?: Promise<boolean>) => void;
     }
   /**
    * The recording already goes where this Enter would send it. Once the capture has `taken` one,
    * the one running now can also be the next, which goes nowhere.
    */
   | { readonly kind: "attached"; readonly id: string; readonly taken: boolean }
-  | { readonly kind: "blocked"; readonly id: string; readonly block: SuperwhisperEnterBlock };
+  | { readonly kind: "blocked"; readonly id: string; readonly block: SuperwhisperEnterBlock }
+);
+
+type ComposerEnterPair = ReturnType<typeof startComposerEnterPair>;
 
 function isPlainEnter(event: KeyboardEvent): boolean {
   return (
@@ -229,11 +237,11 @@ interface EnterShortcutProps {
   /** The composer cannot take a new message. */
   readonly disabled: boolean;
   readonly readComposer: () => ComposerEnterState;
+  readonly submitItems: () => void;
 }
 
-// The desktop check is asynchronous, so an Enter that would press or send something is held, then
-// handed back only once the desktop says nothing is recording. This belongs to the form, not to the
-// waveform button, which narrow windows leave out.
+// The desktop check is asynchronous, so the form holds Enter until it knows what the key does.
+// This also works in narrow windows that leave out the waveform button.
 export function SuperwhisperEnterShortcut(props: EnterShortcutProps) {
   const supported = useSuperwhisperSupported();
   // Every Mac is supported. Without a recordings folder there is no recorder to check.
@@ -242,7 +250,13 @@ export function SuperwhisperEnterShortcut(props: EnterShortcutProps) {
   return supported && installed && !hidden ? <EnterShortcutListener {...props} /> : null;
 }
 
-function EnterShortcutListener({ target, formRef, disabled, readComposer }: EnterShortcutProps) {
+function EnterShortcutListener({
+  target,
+  formRef,
+  disabled,
+  readComposer,
+  submitItems,
+}: EnterShortcutProps) {
   const view = useOwnerWindow();
   const router = useRouter();
 
@@ -259,8 +273,11 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
     const composer = readComposer();
     // Dictation and the composer's menus never take Enter from a focused button.
     if (composer.ownsEnter && place !== "option" && place !== "control") return null;
-    if (place === "composer" && (composer.hasDraft || disabled)) return null;
+    if (place === "composer" && (composer.hasTextOrHeldSend || disabled)) return null;
 
+    const layerOpen = isLayerOpen(view.document);
+    const itemDraft =
+      place === "composer" && !composer.awaitsApproval && !layerOpen ? composer.itemDraft : null;
     const threadKey = resolveSuperwhisperTargetKey(target);
     const card = place === "composer" ? null : form.querySelector(QUESTION_CARD_SELECTOR);
     // The card's own button knows the open question, and is absent if that takes no written answer.
@@ -273,15 +290,16 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       kind: "blocked",
       id: `${threadKey} ${block}`,
       block,
+      itemDraft,
     });
     if (place !== "control" && isCaptureActive(key)) {
-      return { kind: "attached", id: key, taken: hasTakenRecording(key) };
+      return { kind: "attached", id: key, taken: hasTakenRecording(key), itemDraft };
     }
     if (isCaptureActive(key) || isThreadCaptureActive(target, threadKey)) {
       return blocked("attached");
     }
     if (composer.awaitsApproval) return blocked("approval");
-    if (isLayerOpen(view.document)) return blocked("layer");
+    if (layerOpen) return blocked("layer");
     if (place === "control") return blocked("control");
     if (card?.querySelector('[data-pending-user-input-toggle="collapsed"]')) {
       return blocked("minimized");
@@ -292,20 +310,23 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
         id: `${key} ${questionId}`,
         captureKey: key,
         attach: () => recorder.click(),
+        itemDraft,
       };
     }
     if (disabled) return blocked("unavailable");
-    if (composer.hasDraft) return blocked("draft");
+    if (composer.hasTextOrHeldSend) return blocked("draft");
     return {
       kind: "attach",
       id: threadKey,
       captureKey: threadKey,
-      attach: () => void armSuperwhisperTarget(target, router),
+      attach: (keepCapture) => void armSuperwhisperTarget(target, router, keepCapture),
+      itemDraft,
     };
   });
   const showCue = useEffectEvent((block: SuperwhisperEnterBlock) =>
     showSuperwhisperEnterCue(block, target),
   );
+  const sendItems = useEffectEvent(submitItems);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to Enter in the window that shows this composer
   useEffect(() => {
@@ -314,6 +335,8 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
     const { signal } = controller;
     let checking = false;
     let lastPressed: Element | null = null;
+    let composerPair: ComposerEnterPair | null = null;
+    const sendingItems = new Set<string>();
 
     const settle = async (
       detect: Detect,
@@ -322,6 +345,7 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       onNoRecording?: () => void,
       /** For a clicked button: what Enter does beside it, on the page. */
       readBeside?: () => EnterAction | null,
+      itemPress?: ComposerEnterPair,
     ) => {
       const isSame = (left: EnterAction, right: EnterAction | null | undefined) =>
         left.kind === right?.kind && left.id === right.id;
@@ -329,6 +353,7 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       checking = true;
       const recording = await checkRecording(detect, readBeside !== undefined);
       checking = false;
+      if (itemPress?.cancelled) return;
       let current = signal.aborted ? null : read();
       if (!current || !isSame(current, action)) return;
       if (recording === "stopped") {
@@ -336,13 +361,14 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
         const now = readBeside?.();
         if (now && isSame(now, beside)) current = now;
       }
-      if (recording === "none" || recording === "taken") onNoRecording?.();
+      if (recording === "taken" || (recording === "none" && !itemPress)) onNoRecording?.();
+      else if (recording === "none" && (current.kind !== "attach" || !current.itemDraft)) return;
       else if (recording === "unknown") showCue("unknown");
       else if (current.kind === "blocked") showCue(current.block);
       else if (current.kind === "attached") showCue("attached");
       else {
-        const takesRecording = !isCaptureInLine();
-        current.attach();
+        const takesRecording = recording !== "none" && !isCaptureInLine();
+        current.attach(itemPress?.keepCapture);
         if (takesRecording) firstInLine = current.captureKey;
       }
     };
@@ -364,10 +390,7 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
         if (target.matches(ANSWER_FIELD_SELECTOR)) {
           return (target as HTMLTextAreaElement).value.trim() === "" ? "answer" : null;
         }
-        if (
-          target.closest('[data-testid="composer-editor"]') &&
-          !target.closest("textarea, input, button")
-        )
+        if (target.closest(COMPOSER_EDITOR_SELECTOR) && !target.closest("textarea, input, button"))
           return "composer";
       }
       if (
@@ -407,12 +430,52 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       tookHeldEnter = true;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (checking || event.repeat) return;
+      if (event.repeat) return;
+
+      const editor = action.itemDraft && target.closest(COMPOSER_EDITOR_SELECTOR);
+      let itemPress: ComposerEnterPair | undefined;
+      const { itemDraft } = action;
+      if (editor && itemDraft) {
+        if (sendingItems.has(itemDraft.key)) return;
+        if (composerPair?.sendWith(editor, itemDraft)) {
+          composerPair = null;
+          if (!pendingDraftWork.has(itemDraft.key)) sendItems();
+          else {
+            sendingItems.add(itemDraft.key);
+            const watch = watchComposerEnterEdits(itemDraft);
+            // A thread chip is visible before its excerpt is ready for the normal send path.
+            void pendingDraftWork.wait(itemDraft.key, signal)?.then(() => {
+              sendingItems.delete(itemDraft.key);
+              if (
+                watch() !== "ready" ||
+                signal.aborted ||
+                !editor.contains(view.document.activeElement)
+              )
+                return;
+              const current = read()?.itemDraft;
+              if (current?.key === itemDraft.key && current.prompt === itemDraft.prompt) {
+                sendItems();
+              }
+            });
+          }
+          return;
+        }
+        itemPress = composerPair = startComposerEnterPair(view, editor, itemDraft);
+      }
+
+      if (checking) return;
       if (action.kind !== "attached") {
         const press = () => replayEnter(target, event, isControl);
         const readBeside = () => (target.closest(DOCK_SELECTOR) ? null : readEnter("page"));
-        void settle(detect, action, read, press, place === "control" ? readBeside : undefined);
-      } else if (action.taken) void settle(detect, action, read);
+        void settle(
+          detect,
+          action,
+          read,
+          press,
+          place === "control" ? readBeside : undefined,
+          itemPress,
+        );
+      } else if (action.taken) void settle(detect, action, read, undefined, undefined, itemPress);
     };
 
     // Bubbling lets the focused element handle Enter first.
@@ -442,11 +505,27 @@ function EnterShortcutListener({ target, formRef, disabled, readComposer }: Ente
       lastPressed = event.target;
     };
 
+    const onFocusOut = (event: FocusEvent) => {
+      if (!isElementOfAnyWindow(event.target) || !composerPair?.editor.contains(event.target))
+        return;
+      if (
+        isElementOfAnyWindow(event.relatedTarget) &&
+        composerPair.editor.contains(event.relatedTarget)
+      )
+        return;
+      composerPair.close();
+      composerPair = null;
+    };
+
     view.addEventListener("keydown", onHeldKeyDown, { capture: true, signal });
     view.addEventListener("keydown", onPageKeyDown, { signal });
     view.addEventListener("keyup", onKeyUp, { capture: true, signal });
     view.addEventListener("pointerdown", onPointerDown, { capture: true, signal });
-    return () => controller.abort();
+    view.addEventListener("focusout", onFocusOut, { capture: true, signal });
+    return () => {
+      composerPair?.close();
+      controller.abort();
+    };
   }, [view, formRef]);
 
   return null;

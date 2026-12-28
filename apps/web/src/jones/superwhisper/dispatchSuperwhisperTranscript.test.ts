@@ -1,7 +1,12 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { formatInlineContextReference } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import type { AnyRouter } from "@tanstack/react-router";
 import {
   MessageId,
@@ -10,11 +15,17 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { COMPOSER_CONTEXT_KINDS } from "@t3tools/contracts/composerContext";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import { WORKSPACE_MISSING_ERROR_CODE } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  threadContextRecord,
+  workstreamContextRecord,
+} from "@t3tools/shared/composerContextReferences";
+import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -25,7 +36,14 @@ import {
   useComposerDraftStore,
 } from "../../composerDraftStore";
 import { prepareTurnAttachments } from "../../components/chat/chatViewSend";
+import { pendingDraftWork } from "../../components/chat/pendingDraftWork";
+import {
+  addPreparingComposerImages,
+  joinPreparedImagesToDraft,
+  removePreparingComposerImages,
+} from "../../components/chat/preparingComposerImages";
 import { toastManager } from "../../components/ui/toast";
+import { fileContextReference } from "../../lib/composerContextRecords";
 import { trackPendingDraftCheckout } from "../../lib/draftWorkspaceDefaults";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readProject, readThreadShell } from "../../state/entities";
@@ -37,6 +55,7 @@ import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
 import { pendingSends } from "../pendingSends/store";
 import { armSuperwhisperTarget, cancelSuperwhisperArm } from "./armSuperwhisperTarget";
 import { recordDeliveryStep } from "./captureRecords";
+import { readComposerEnterDraft } from "./composerEnterDraft";
 import {
   clearComposerCursor,
   insertSuperwhisperTranscript,
@@ -53,10 +72,12 @@ import {
   bridgeFixture,
   createdAt,
   deliveryFixture,
+  fileFixture,
   localId,
   projectFixture,
   providerId,
   remoteId,
+  screenshotFixture,
 } from "./superwhisperTestFixtures";
 
 vi.mock("../../state/environments", async (original) => ({
@@ -200,6 +221,212 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+describe("composer draft classification for Enter", () => {
+  const ref = scopeThreadRef(localId, ThreadId.make("enter-draft-classification"));
+  const pr = "https://github.com/Jones-Systems/Jones-Code/pull/2258";
+  const issue = "https://github.com/Jones-Systems/Jones-Code/issues/1";
+  const fileMention = serializeComposerFileLink("src/notes.txt");
+  const chip = (kind: (typeof COMPOSER_CONTEXT_KINDS)[number]) =>
+    formatInlineContextReference({ kind, contextId: `${kind}_enter`, label: "Context chip" });
+
+  it.each(COMPOSER_CONTEXT_KINDS)("classifies an inline %s chip", (kind) => {
+    const result = readComposerEnterDraft(ref, chip(kind), false);
+    expect(result.hasTextOrHeldSend).toBe(kind === "skill");
+    expect(result.itemDraft !== null).toBe(kind !== "skill");
+  });
+
+  it.each([
+    fileMention,
+    serializeComposerFileLink("project notes/"),
+    pr,
+    `<${pr}>`,
+    `[Release PR](${pr})`,
+    issue,
+    `[Issue](${issue})`,
+    `${chip("thread")}; ${fileMention} | ${pr}, ${chip("response")}`,
+  ])("treats %s as draft items", (prompt) => {
+    expect(readComposerEnterDraft(ref, prompt, false)).toEqual({
+      hasTextOrHeldSend: false,
+      itemDraft: expect.objectContaining({ prompt }),
+    });
+  });
+
+  it.each([
+    "/review",
+    "$review ",
+    `${chip("thread")} /review`,
+    `${pr} $review`,
+    `Check ${fileMention}`,
+    `Use [this PR](${pr})`,
+    `\`${pr}\``,
+    "https://example.test/requirements",
+  ])("keeps %s as typed text", (prompt) => {
+    expect(readComposerEnterDraft(ref, prompt, false)).toEqual({
+      hasTextOrHeldSend: true,
+      itemDraft: null,
+    });
+  });
+
+  it("distinguishes an empty prompt, a non-inline attachment, and a held send", () => {
+    const store = useComposerDraftStore.getState();
+    expect(readComposerEnterDraft(ref, "  ", false)).toEqual({
+      hasTextOrHeldSend: false,
+      itemDraft: null,
+    });
+    store.addFiles(ref, [fileFixture("non-inline")], { appendReference: false });
+    try {
+      expect(readComposerEnterDraft(ref, "  ", false).itemDraft).not.toBeNull();
+      expect(readComposerEnterDraft(ref, "  ", true)).toEqual({
+        hasTextOrHeldSend: true,
+        itemDraft: null,
+      });
+    } finally {
+      store.clearComposerContent(ref);
+    }
+  });
+});
+
+it.each(["importing", "compressing", "uploading"] as const)(
+  "sends the transcript and screenshot together when the screenshot is %s",
+  async (stage) => {
+    const threadId = ThreadId.make(`screenshot-${stage}`);
+    const ref = scopeThreadRef(localId, threadId);
+    const key = scopedThreadKey(ref);
+    const target = { kind: "thread", ...ref } as const;
+    const store = useComposerDraftStore.getState();
+    const projection = makeThreadProjectionFixture().thread;
+    vi.mocked(readThreadShell).mockReturnValue(
+      presentThreadShell(localId, {
+        ...projection,
+        id: threadId,
+        latestRunId: null,
+        activeRunId: null,
+        status: "completed",
+        itemCount: 0,
+        visibleItemCount: 0,
+        pendingRuntimeRequest: null,
+        latestVisibleMessage: null,
+        latestUserMessageAt: null,
+        hasActionableProposedPlan: false,
+      }),
+    );
+    const image = screenshotFixture(threadId);
+    const uploaded = {
+      type: image.type,
+      id: `${image.id}-uploaded`,
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: image.sizeBytes,
+    };
+    if (stage === "importing") pendingDraftWork.begin(key);
+    if (stage === "compressing") addPreparingComposerImages(key, [{ ...image, hidden: false }]);
+    if (stage === "uploading") store.addImage(ref, image);
+
+    const waitingForImport = Promise.withResolvers<void>();
+    const wait = pendingDraftWork.wait.bind(pendingDraftWork);
+    using _wait = vi.spyOn(pendingDraftWork, "wait").mockImplementation((...args) => {
+      const result = wait(...args);
+      if (result) waitingForImport.resolve();
+      return result;
+    });
+    const uploadRequested = Promise.withResolvers<void>();
+    const uploadFinished = Promise.withResolvers<void>();
+    vi.mocked(prepareTurnAttachments).mockImplementation(async ({ attachments }) => {
+      uploadRequested.resolve();
+      await uploadFinished.promise;
+      return attachments.map(() => uploaded);
+    });
+    const options = createOptions(ref);
+    const delivery = deliveryFixture(target, `screenshot-${stage}`);
+    const sending = dispatchSuperwhisperTranscript(delivery, options);
+    try {
+      if (stage === "importing") {
+        await Promise.race([waitingForImport.promise, uploadRequested.promise, sending]);
+        expect(prepareTurnAttachments).not.toHaveBeenCalled();
+        store.addImage(ref, image);
+        pendingDraftWork.end(key);
+      }
+      if (stage === "compressing") {
+        await vi.waitFor(() => expect(store.getComposerDraft(ref)?.prompt).toBe(delivery.text));
+        expect(options.bridge.acknowledgeDelivery).not.toHaveBeenCalled();
+        joinPreparedImagesToDraft(() => store.addImage(ref, image));
+        removePreparingComposerImages(key, new Set([image.id]));
+      }
+      await Promise.race([uploadRequested.promise, sending]);
+      expect(prepareTurnAttachments).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ draftTarget: ref, attachments: [image] }),
+      );
+      expect(options.sendTurn).not.toHaveBeenCalled();
+      uploadFinished.resolve();
+      await sending;
+      expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          input: expect.objectContaining({
+            threadId,
+            message: expect.objectContaining({ text: delivery.text, attachments: [uploaded] }),
+          }),
+        }),
+      );
+      expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
+    } finally {
+      if (stage === "importing" && pendingDraftWork.has(key)) pendingDraftWork.end(key);
+      if (stage === "compressing") removePreparingComposerImages(key, new Set([image.id]));
+      uploadFinished.resolve();
+      await sending;
+    }
+  },
+);
+
+it("sends the transcript with a thread chip, a workstream chip, a PR link, and a file", async () => {
+  const { store, draftId, threadId, target } = newDraft();
+  const thread = threadContextRecord(
+    scopeThreadRef(localId, ThreadId.make("linked-thread")),
+    "Linked thread",
+  );
+  const workstream = workstreamContextRecord("linked-workstream", "Release workstream");
+  const file = fileFixture("release-notes");
+  const pullRequest = "[Release PR](https://github.com/Jones-Systems/Jones-Code/pull/2258)";
+  const mentions = [thread, workstream, fileContextReference(file)].map(
+    formatInlineContextReference,
+  );
+  store.addThreadContexts(draftId, [thread], { appendReference: false });
+  store.addWorkstreamContexts(draftId, [workstream], { appendReference: false });
+  store.addFiles(draftId, [file], { appendReference: false });
+  store.setPrompt(draftId, [...mentions, pullRequest].join("\n"));
+  const { id: _id, file: _bytes, ...fileMetadata } = file;
+  const uploaded = { ...fileMetadata, id: "uploaded-release-notes" };
+  vi.mocked(prepareTurnAttachments).mockResolvedValueOnce([uploaded]);
+  const options = createOptions();
+  const delivery = deliveryFixture(target, "linked-draft-items");
+
+  await dispatchSuperwhisperTranscript(delivery, options);
+
+  expect(prepareTurnAttachments).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ draftTarget: draftId, attachments: [file] }),
+  );
+  expect(options.sendTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      input: expect.objectContaining({
+        threadId,
+        message: expect.objectContaining({
+          attachments: [uploaded],
+          context: expect.objectContaining({
+            records: [
+              expect.objectContaining(thread),
+              expect.objectContaining(workstream),
+              expect.objectContaining({ kind: "file", attachmentId: uploaded.id }),
+            ],
+          }),
+        }),
+      }),
+    }),
+  );
+  const message = options.sendTurn.mock.calls[0]![0].input.message;
+  for (const text of [delivery.text, ...mentions, pullRequest])
+    expect(message.text).toContain(text);
+  expect(options.bridge.acknowledgeDelivery).toHaveBeenCalledOnce();
 });
 
 it.each([localId, remoteId])(
