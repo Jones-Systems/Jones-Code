@@ -5213,6 +5213,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     bandRef: shortcutBandRef,
     accountGroupRef: accountShortcutGroupRef,
     contentKey: providerInstanceEntries,
+    onOverlayHeightChange: onComposerOverlayHeightChange,
     eligible:
       !isComposerApprovalState &&
       pendingUserInputs.length === 0 &&
