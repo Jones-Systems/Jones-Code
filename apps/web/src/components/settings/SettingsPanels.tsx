@@ -4,7 +4,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { TelemetrySettings } from "./TelemetrySettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
-import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
+import { useSidebarButtons } from "../../jones/navigation/useSidebarButtons";
 import {
   DEFAULT_RESIZE_IMAGE_ATTACHMENTS,
   useResizeImageAttachments,
@@ -563,7 +563,7 @@ export function useSettingsRestore(onRestored?: () => void) {
   const messages = useMessages();
   const projectOrder = useUiStateStore((state) => state.projectOrder);
   const environmentOrder = useUiStateStore((state) => state.environmentOrder);
-  const [hiddenNavigationEntries, setHiddenNavigationEntries] = useHiddenNavigationEntries();
+  const sidebarButtons = useSidebarButtons();
   const boardAppearance = useBoardAppearanceRestore();
   const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
   const {
@@ -585,7 +585,7 @@ export function useSettingsRestore(onRestored?: () => void) {
   const isBackgroundActivityDirty = hasChangedBackgroundActivitySettings(settings);
 
   const changedSettingLabels = [
-    ...(hiddenNavigationEntries.length > 0 ? [gt`Navigation entries`] : []),
+    ...(sidebarButtons.isDefault ? [] : [gt`Sidebar buttons`]),
     ...(boardAppearance.dirty ? [gt`Thread board appearance`] : []),
     ...(theme !== "system" ? [gt`Theme`] : []),
     ...(!followSystem ? [gt`Follow system`] : []),
@@ -920,7 +920,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       pullRequestLinksOpenInApp: DEFAULT_UNIFIED_SETTINGS.pullRequestLinksOpenInApp,
       enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
     });
-    setHiddenNavigationEntries([]);
+    if (!sidebarButtons.isDefault) sidebarButtons.reset();
     boardAppearance.restore();
     setResizeImageAttachments(DEFAULT_RESIZE_IMAGE_ATTACHMENTS);
     onRestored?.();

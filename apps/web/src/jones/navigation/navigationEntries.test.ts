@@ -1,38 +1,68 @@
+import { DEFAULT_SIDEBAR_BUTTONS } from "@t3tools/contracts/jones/sidebarButtons";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   HIDEABLE_NAVIGATION_ENTRIES,
-  JONES_SIDEBAR_NAVIGATION_ENTRIES,
-  isNavigationEntryShown,
-  navigationEntryForPath,
+  isDefaultSidebarLayout,
+  placeSidebarButton,
+  resolveSidebarButtons,
+  shiftSidebarButton,
 } from "./navigationEntries";
 
-describe("Jones navigation entries", () => {
-  it("keeps upstream ids decodable and offers every Jones sidebar destination", () => {
-    expect(HIDEABLE_NAVIGATION_ENTRIES.slice(0, 3)).toEqual(["pullRequests", "issues", "usage"]);
-    for (const entry of JONES_SIDEBAR_NAVIGATION_ENTRIES) {
-      expect(HIDEABLE_NAVIGATION_ENTRIES).toContain(entry);
-    }
-    // The Jones sidebar has no Issues or retired Conversation Library links, so settings must not offer no-op toggles.
-    expect(JONES_SIDEBAR_NAVIGATION_ENTRIES).not.toContain("issues");
-    expect(JONES_SIDEBAR_NAVIGATION_ENTRIES).not.toContain("conversations");
-    // Legacy stored hidden-entries lists with "conversations" remain decodable.
-    expect(HIDEABLE_NAVIGATION_ENTRIES).toContain("conversations");
+describe("Jones sidebar buttons", () => {
+  it("keeps every id the old per-device hidden list may contain decodable", () => {
+    expect(HIDEABLE_NAVIGATION_ENTRIES).toEqual([
+      "pullRequests",
+      "issues",
+      "usage",
+      "workQueue",
+      "requests",
+      "conversations",
+    ]);
   });
 
-  it("maps each hideable sidebar route to its entry and never maps Settings", () => {
-    expect(navigationEntryForPath("/pull-requests")).toBe("pullRequests");
-    expect(navigationEntryForPath("/usage")).toBe("usage");
-    expect(navigationEntryForPath("/work-queue")).toBe("workQueue");
-    expect(navigationEntryForPath("/requests")).toBe("requests");
-    expect(navigationEntryForPath("/conversations")).toBeNull();
-    expect(navigationEntryForPath("/settings")).toBeNull();
+  it("keeps the saved order, drops unknown and repeated ids, and places unnamed buttons", () => {
+    expect(
+      resolveSidebarButtons(
+        { bar: ["wrapped", "usage", "future"], more: ["usage", "requests"], hidden: ["prompts"] },
+        ["requests"],
+      ),
+    ).toEqual({
+      bar: ["wrapped", "usage", "pullRequests", "uiVariations"],
+      more: ["requests"],
+      hidden: ["prompts"],
+    });
   });
 
-  it("hides a hidden entry unless it is the open page, and always shows Settings", () => {
-    expect(isNavigationEntryShown("workQueue", ["workQueue"], false)).toBe(false);
-    expect(isNavigationEntryShown("workQueue", ["workQueue"], true)).toBe(true);
-    expect(isNavigationEntryShown("requests", ["workQueue"], false)).toBe(true);
-    expect(isNavigationEntryShown(null, ["pullRequests", "usage", "workQueue"], false)).toBe(true);
+  it("keeps buttons hidden on this device hidden until the shared setting changes", () => {
+    const layout = resolveSidebarButtons(DEFAULT_SIDEBAR_BUTTONS, [
+      "workQueue",
+      "usage",
+      "issues",
+      "conversations",
+    ]);
+    expect(layout).toEqual({
+      bar: ["pullRequests", "uiVariations"],
+      more: ["requests", "wrapped"],
+      hidden: ["prompts", "usage"],
+    });
+    expect(isDefaultSidebarLayout(layout)).toBe(false);
+    expect(isDefaultSidebarLayout(resolveSidebarButtons(DEFAULT_SIDEBAR_BUTTONS, []))).toBe(true);
+  });
+
+  it("moves a button to another place and reorders it within one", () => {
+    const moved = placeSidebarButton(DEFAULT_SIDEBAR_BUTTONS, "requests", "bar");
+    expect(moved).toEqual({
+      bar: ["pullRequests", "usage", "uiVariations", "requests"],
+      more: ["prompts", "wrapped"],
+      hidden: [],
+    });
+    expect(shiftSidebarButton(moved, "bar", 3, -1).bar).toEqual([
+      "pullRequests",
+      "usage",
+      "requests",
+      "uiVariations",
+    ]);
+    expect(shiftSidebarButton(moved, "more", 0, 1).more).toEqual(["wrapped", "prompts"]);
   });
 });

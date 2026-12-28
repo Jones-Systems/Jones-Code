@@ -46,6 +46,20 @@ Database changes follow the [Jones database boundary](docs/operations/contributo
 never change upstream schema, ledgers or rows; keep Jones metadata in sparse
 Jones-owned tables keyed by upstream IDs, without references to upstream tables.
 
+### Settings ship with CLI access
+
+A new Jones Code setting, toggle or saved choice ships with a way for agents to
+read and change it from the CLI, in the same PR. Save it as a server setting
+marked `read_write` in `AgentSettingsPolicy.ts`, which gives it `t3 settings`
+and the MCP settings tools, or give it its own command. A choice saved only on
+one device is out of the CLI's reach, so it counts as leaving CLI access out.
+
+Leave CLI access out only where it would be substantially dangerous or
+irresponsible, such as credentials or an agent approving its own permissions.
+Ask M Jones first, every time, and say why. Never leave it out silently. The
+[steps](docs/operations/contributor-guidance.md#give-settings-cli-access) are in
+contributor guidance.
+
 ## Boundaries that apply throughout
 
 - Execution belongs to the server environment that owns the workspace:
