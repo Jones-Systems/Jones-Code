@@ -14,6 +14,7 @@
     "apps/web/src/jones/composer/WorkstreamRadioItems.tsx",
     "apps/web/src/jones/composer/composerWorkstreamStyle.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.ts",
+    "apps/web/src/jones/composer/workstreamGroups.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.test.ts",
     "apps/web/src/jones/workstreams/personalSnooze.ts",
     "apps/web/src/jones/workstreams/personalSnooze.test.ts",

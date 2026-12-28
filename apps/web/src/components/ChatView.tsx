@@ -60,7 +60,6 @@ import {
 import { NewThreadProfilePicker } from "../jones/sidebarProfiles/NewThreadProfilePicker";
 import {
   chooseDraftWorkstream,
-  readDraftProfileId,
   startedThreadProfileId,
 } from "../jones/sidebarProfiles/draftProfile";
 import { assignNewThreadProfile } from "../jones/sidebarProfiles/newThreadProfile";
@@ -4769,15 +4768,10 @@ export default function ChatView(props: ChatViewProps) {
                                     isLocalDraftThread &&
                                     !draftThread?.promotedTo ? (
                                     <>
-                                      <NewThreadProfilePicker
+                                      <NewThreadWorkstreamPicker
                                         draftId={draftId}
                                         environmentId={environmentId}
-                                        disabled={isSendBusy || isEnvironmentChanging}
-                                      />
-                                      <NewThreadWorkstreamPicker
-                                        environmentId={environmentId}
                                         value={newThreadWorkstreamId}
-                                        readProfileId={() => readDraftProfileId(draftId)}
                                         onChange={(id) => chooseDraftWorkstream(draftId, id)}
                                         alwaysShow={newThreadAlwaysShow}
                                         onAlwaysShowChange={(alwaysShow) =>
@@ -4785,6 +4779,11 @@ export default function ChatView(props: ChatViewProps) {
                                             .getState()
                                             .setNewThreadAlwaysShow(draftId, alwaysShow)
                                         }
+                                        disabled={isSendBusy || isEnvironmentChanging}
+                                      />
+                                      <NewThreadProfilePicker
+                                        draftId={draftId}
+                                        environmentId={environmentId}
                                         disabled={isSendBusy || isEnvironmentChanging}
                                       />
                                     </>

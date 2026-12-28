@@ -176,6 +176,7 @@ function DraftPicker({
   const draft = useComposerDraftStore((store) => store.getDraftSession(draftId));
   return (
     <NewThreadWorkstreamPicker
+      draftId={draftId}
       environmentId={targetEnvironmentId}
       value={draft?.newThreadWorkstreamId ?? null}
       disabled={disabled}
@@ -1100,6 +1101,7 @@ it("renders the normal workstream menu structure with inline icons, checkmarks, 
   const onChange = vi.fn();
   await using _screen = await render(
     <NewThreadWorkstreamPicker
+      draftId={draftId}
       environmentId={environmentId}
       value={null}
       onChange={onChange}
@@ -1118,8 +1120,8 @@ it("renders the normal workstream menu structure with inline icons, checkmarks, 
   ];
   expect(items.map((el) => el.textContent?.trim())).toEqual([
     "Search or create Workstream…",
-    "Install Flow Work",
     "FMApp Flow Setup",
+    "Install Flow Work",
     "Long Running Work",
     "Unassigned",
   ]);
