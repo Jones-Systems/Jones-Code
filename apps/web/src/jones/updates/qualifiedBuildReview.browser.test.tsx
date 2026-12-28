@@ -267,6 +267,11 @@ describe("bottom-right qualified build review through the real bulk handoff", ()
       const settings = screen.getByRole("button", { name: "Settings" }).element();
       const navigationTop = settings.getBoundingClientRect().top;
       expect(variations.element().getBoundingClientRect().top).toBe(navigationTop);
+      const more = screen.getByRole("button", { name: "More, requests need review" }).element();
+      expect(more.getBoundingClientRect().top).toBe(navigationTop);
+      expect(more.getBoundingClientRect().left).toBeGreaterThanOrEqual(
+        variations.element().getBoundingClientRect().right,
+      );
       const bounds = footer.getBoundingClientRect();
       for (const [index, rect] of buttons.entries()) {
         expect(rect.left).toBeGreaterThanOrEqual(bounds.left);

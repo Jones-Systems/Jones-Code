@@ -235,8 +235,8 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu({
               );
             },
           )}
-          {menuDestinations.length > 0 ? <SidebarMoreMenu destinations={menuDestinations} /> : null}
           <SidebarUiVariationsButton />
+          {menuDestinations.length > 0 ? <SidebarMoreMenu destinations={menuDestinations} /> : null}
         </SidebarMenu>
         <SidebarMenu className="w-auto max-w-full flex-auto flex-row flex-wrap items-center justify-end empty:hidden [&>li]:min-w-8">
           <SidebarThreadUndoNotice />
