@@ -321,7 +321,6 @@
         "apps/desktop/src/window/DesktopWindow.test.ts",
         "apps/web/src/jones/superwhisper/draftRetention.test.ts",
         "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
-        "apps/web/src/jones/superwhisper/composerEnterDraft.test.ts",
         "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx",
         "apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx",
         "apps/desktop/src/jones/superwhisper/recordingTimeline.test.ts",

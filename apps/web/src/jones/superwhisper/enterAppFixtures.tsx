@@ -159,7 +159,7 @@ export async function addWorkstream(app: App) {
   await visible(composer().getByText(record.label));
 }
 
-export const pullRequestUrl = "https://github.com/Jones-Systems/Jones-Code/pull/2258";
+const pullRequestUrl = "https://github.com/Jones-Systems/Jones-Code/pull/2258";
 
 export async function pastePullRequest(_app: App) {
   await inComposer();

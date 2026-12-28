@@ -15,6 +15,7 @@ import {
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { COMPOSER_CONTEXT_KINDS } from "@t3tools/contracts/composerContext";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
 import { WORKSPACE_MISSING_ERROR_CODE } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -24,6 +25,7 @@ import {
   threadContextRecord,
   workstreamContextRecord,
 } from "@t3tools/shared/composerContextReferences";
+import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -53,6 +55,7 @@ import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
 import { pendingSends } from "../pendingSends/store";
 import { armSuperwhisperTarget, cancelSuperwhisperArm } from "./armSuperwhisperTarget";
 import { recordDeliveryStep } from "./captureRecords";
+import { readComposerEnterDraft } from "./composerEnterDraft";
 import {
   clearComposerCursor,
   insertSuperwhisperTranscript,
@@ -218,6 +221,71 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+});
+
+describe("composer draft classification for Enter", () => {
+  const ref = scopeThreadRef(localId, ThreadId.make("enter-draft-classification"));
+  const pr = "https://github.com/Jones-Systems/Jones-Code/pull/2258";
+  const issue = "https://github.com/Jones-Systems/Jones-Code/issues/1";
+  const fileMention = serializeComposerFileLink("src/notes.txt");
+  const chip = (kind: (typeof COMPOSER_CONTEXT_KINDS)[number]) =>
+    formatInlineContextReference({ kind, contextId: `${kind}_enter`, label: "Context chip" });
+
+  it.each(COMPOSER_CONTEXT_KINDS)("classifies an inline %s chip", (kind) => {
+    const result = readComposerEnterDraft(ref, chip(kind), false);
+    expect(result.hasTextOrHeldSend).toBe(kind === "skill");
+    expect(result.itemDraft !== null).toBe(kind !== "skill");
+  });
+
+  it.each([
+    fileMention,
+    serializeComposerFileLink("project notes/"),
+    pr,
+    `<${pr}>`,
+    `[Release PR](${pr})`,
+    issue,
+    `[Issue](${issue})`,
+    `${chip("thread")}; ${fileMention} | ${pr}, ${chip("response")}`,
+  ])("treats %s as draft items", (prompt) => {
+    expect(readComposerEnterDraft(ref, prompt, false)).toEqual({
+      hasTextOrHeldSend: false,
+      itemDraft: expect.objectContaining({ prompt }),
+    });
+  });
+
+  it.each([
+    "/review",
+    "$review ",
+    `${chip("thread")} /review`,
+    `${pr} $review`,
+    `Check ${fileMention}`,
+    `Use [this PR](${pr})`,
+    `\`${pr}\``,
+    "https://example.test/requirements",
+  ])("keeps %s as typed text", (prompt) => {
+    expect(readComposerEnterDraft(ref, prompt, false)).toEqual({
+      hasTextOrHeldSend: true,
+      itemDraft: null,
+    });
+  });
+
+  it("distinguishes an empty prompt, a non-inline attachment, and a held send", () => {
+    const store = useComposerDraftStore.getState();
+    expect(readComposerEnterDraft(ref, "  ", false)).toEqual({
+      hasTextOrHeldSend: false,
+      itemDraft: null,
+    });
+    store.addFiles(ref, [fileFixture("non-inline")], { appendReference: false });
+    try {
+      expect(readComposerEnterDraft(ref, "  ", false).itemDraft).not.toBeNull();
+      expect(readComposerEnterDraft(ref, "  ", true)).toEqual({
+        hasTextOrHeldSend: true,
+        itemDraft: null,
+      });
+    } finally {
+      store.clearComposerContent(ref);
+    }
+  });
 });
 
 it.each(["importing", "compressing", "uploading"] as const)(
