@@ -257,7 +257,7 @@ composer when it is empty, and is discarded otherwise.
 
 ## Review external voice prompts
 
-On web and desktop, open **Prompts** from the sidebar. Prompts collects work from
+On web and desktop, open **More → Prompts** in the sidebar. Prompts collects work from
 your voice source and from work queues on the servers you are connected to. It
 does not record audio. Choose a source from the header when more than one server
 has prompts. Pending and Queued show counts once their sources report. A `+`
