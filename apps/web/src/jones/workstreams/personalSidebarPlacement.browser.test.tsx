@@ -1131,36 +1131,43 @@ it("saves keyless Unassigned order in a profile and keeps the other profile's or
   );
 });
 
-it("leaves a keyless sibling in another profile untouched when its status is filtered out", async () => {
-  const working = threadWithHistory("4-home", 1);
-  sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, JSON.stringify("hide-working"));
-  using _status = {
-    [Symbol.dispose]() {
-      sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
-    },
-  };
-  await withSidebar(
-    {
-      threads: [
-        ...["1-work", "2-home", "3-work"].map((id) => makeThread(id)),
-        { ...working, runs: [{ ...working.runs[0]!, status: "running", completedAt: null }] },
-      ],
-      assignments: {},
-      profiles: workAndHome,
-    },
-    async ({ finishDrop }) => {
-      await vi.waitFor(() => expect(rows(null)).toEqual(["1-work", "2-home", "3-work"]));
-      await selectProfile("Work");
-      await vi.waitFor(() => expect(rows(null)).toEqual(["1-work", "3-work"]));
+it.each(["All", "Work"] as const)(
+  "saves order on %s past a keyless sibling that a status filter hides",
+  async (profile) => {
+    const working = threadWithHistory("4-home", 1);
+    sessionStorage.setItem(THREAD_STATUS_FILTER_SESSION_KEY, JSON.stringify("hide-working"));
+    using _status = {
+      [Symbol.dispose]() {
+        sessionStorage.removeItem(THREAD_STATUS_FILTER_SESSION_KEY);
+      },
+    };
+    await withSidebar(
+      {
+        threads: [
+          makeThread("1-work"),
+          makeThread("2-home"),
+          makeThread("3-work"),
+          { ...working, runs: [{ ...working.runs[0]!, status: "running", completedAt: null }] },
+        ],
+        assignments: {},
+        profiles: workAndHome,
+      },
+      async ({ finishDrop, replaySavedOrder }) => {
+        await vi.waitFor(() => expect(rows(null)).toEqual(["1-work", "2-home", "3-work"]));
+        await selectProfile(profile);
+        if (profile === "Work")
+          await vi.waitFor(() => expect(rows(null)).toEqual(["1-work", "3-work"]));
 
-      expect(await dropAt(row("1-work"), row("3-work"), true)).toBe(true);
-      expect(await finishDrop()).toBe(false);
-      expect(positionNotice().elements()).toHaveLength(1);
-      expect(activeWrites()).toEqual([]);
-      expect(rows(null)).toEqual(["1-work", "3-work"]);
-    },
-  );
-});
+        expect(await dropAt(row("1-work"), row("3-work"), true)).toBe(true);
+        expect(await finishDrop()).toBe(true);
+        expect(positionNotice().elements()).toHaveLength(0);
+        await replaySavedOrder();
+        await selectProfile("All");
+        await vi.waitFor(() => expect(rows(null)).toEqual(["2-home", "3-work", "1-work"]));
+      },
+    );
+  },
+);
 
 it.each(["All", "Work"] as const)("saves keyless Unassigned pin order on %s", async (profile) => {
   const original = ["1-work", "2-home", "3-work", "4-home"];
