@@ -1861,7 +1861,9 @@ function InstallStatusPlan({
                 ) : null}
                 <DetailCallout tone={calloutTone(laptopSummary.tone)}>
                   {/* A verified build supersedes an earlier attempt; its message stays in details. */}
-                  {laptopOperation?.result?.message && laptopPhase !== "verified" ? (
+                  {laptopOperation?.result?.message &&
+                  laptopPhase !== "verified" &&
+                  laptopOperation.result.message !== laptopSummary.detail ? (
                     <p>{laptopOperation.result.message}</p>
                   ) : null}
                   {!view.archived && gateIssue !== undefined ? <p>{gateIssue.reason}</p> : null}
