@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { useSyncExternalStore } from "react";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
@@ -224,7 +224,7 @@ const openReview = async () => {
 };
 
 describe("bottom-right qualified build review through the real bulk handoff", () => {
-  it("keeps variations, the requests count, account and update actions separate at sidebar widths", async () => {
+  it("keeps the More menu, variations, account and update actions separate at sidebar widths", async () => {
     using f = fixture();
     using _bridge = stubGlobal("desktopBridge", {
       ...f.bridge,
@@ -259,12 +259,14 @@ describe("bottom-right qualified build review through the real bulk handoff", ()
     const footer = screen.getByTestId("footer").element() as HTMLElement;
     for (const width of [222, 192, 340]) {
       footer.style.width = `${width}px`;
-      const badge = screen.getByText("123+?").element();
-      expect(badge.scrollWidth).toBeLessThanOrEqual(badge.clientWidth);
       const buttons = Array.from(footer.querySelectorAll("button"), (button) =>
         button.getBoundingClientRect(),
       );
-      expect(buttons.length).toBeGreaterThanOrEqual(8);
+      expect(buttons.length).toBe(7);
+      // The navigation icons never wrap, even at the narrowest sidebar.
+      const settings = screen.getByRole("button", { name: "Settings" }).element();
+      const navigationTop = settings.getBoundingClientRect().top;
+      expect(variations.element().getBoundingClientRect().top).toBe(navigationTop);
       const bounds = footer.getBoundingClientRect();
       for (const [index, rect] of buttons.entries()) {
         expect(rect.left).toBeGreaterThanOrEqual(bounds.left);
@@ -279,10 +281,33 @@ describe("bottom-right qualified build review through the real bulk handoff", ()
         }
       }
     }
+    // Without an account button, the update action shares that row too.
+    screen.getByRole("button", { name: "Account" }).element().remove();
+    for (const width of [192, 222]) {
+      footer.style.width = `${width}px`;
+      const rows = new Set(
+        Array.from(footer.querySelectorAll("button"), (button) => {
+          const { top, height } = button.getBoundingClientRect();
+          return Math.round(top + height / 2);
+        }),
+      );
+      expect(rows.size).toBe(1);
+    }
     await variations.click();
     await expect
       .element(page.getByRole("button", { name: "Manage UI variations in Settings" }))
       .toBeVisible();
+    await userEvent.keyboard("{Escape}");
+
+    for (const name of ["Requests", "Prompts", "Wrapped 2026"]) {
+      expect(screen.getByRole("button", { name }).query()).toBeNull();
+    }
+    await screen.getByRole("button", { name: "More, requests need review" }).click();
+    await expect.element(page.getByRole("menuitem", { name: /^Requests/ })).toBeVisible();
+    await expect.element(page.getByRole("menuitem", { name: "Prompts" })).toBeVisible();
+    await expect.element(page.getByRole("menuitem", { name: "Wrapped 2026" })).toBeVisible();
+    const badge = page.getByText("123+?").element();
+    expect(badge.scrollWidth).toBeLessThanOrEqual(badge.clientWidth);
   });
 
   it("reviews first, retains the alternate identity, and latches repeated combined/providers clicks", async () => {

@@ -211,7 +211,7 @@ the model used by a conversation.
 
 Passing requests run as ordinary Jones Code tasks with the receiving
 workspace's normal tools, permissions and provider settings. A request that
-needs review waits for your decision. Open **Requests** from the sidebar or a
+needs review waits for your decision. Open **More → Requests** in the sidebar or a
 request notification, expand the request, then **Approve** or
 **Deny**. An approval releases that exact request. For an ordinary message or
 new task you can also approve that thread's later messages for a period of time.
