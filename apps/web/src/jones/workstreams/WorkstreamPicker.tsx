@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import {
   openPersonalWorkstreams,
   personalThreadKey,
@@ -18,6 +18,7 @@ import {
 } from "../../components/ui/dialog";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { Separator } from "../../components/ui/separator";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { showPersonalFailure } from "./personalNotifications";
 import { assignPersonalThreads } from "./personalThreadAssignmentMenu";
@@ -159,14 +160,15 @@ export function WorkstreamPicker({
 
 export function DraftWorkstreamPicker({
   controller,
-  workstreams,
+  groups,
   canCreate,
   nameIconProjects = [],
   onSelect,
   onClose,
 }: {
   controller: Pick<PersonalWorkstreamsController, "create">;
-  workstreams: readonly PersonalWorkstreamView[];
+  /** Shown in order, with a divider between groups. */
+  groups: readonly (readonly PersonalWorkstreamView[])[];
   canCreate: boolean;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   onSelect: (workstreamId: string | null) => void;
@@ -216,27 +218,35 @@ export function DraftWorkstreamPicker({
           maxLength={160}
         />
         <div className="grid gap-1 py-3">
-          {workstreams
-            .filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
-            .map((item) => {
-              const iconProject = findWorkstreamNameIconProject(nameIconProjects, item);
-              return (
-                <Button
-                  key={item.id}
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => {
-                    onSelect(item.id);
-                    onClose();
-                  }}
-                >
-                  {iconProject ? (
-                    <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
-                  ) : null}
-                  {item.name}
-                </Button>
-              );
-            })}
+          {groups
+            .map((group) =>
+              group.filter((item) => item.name.toLowerCase().includes(query.toLowerCase())),
+            )
+            .filter((group) => group.length > 0)
+            .map((group, index) => (
+              <Fragment key={group[0]!.id}>
+                {index > 0 ? <Separator className="my-1" /> : null}
+                {group.map((item) => {
+                  const iconProject = findWorkstreamNameIconProject(nameIconProjects, item);
+                  return (
+                    <Button
+                      key={item.id}
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => {
+                        onSelect(item.id);
+                        onClose();
+                      }}
+                    >
+                      {iconProject ? (
+                        <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
+                      ) : null}
+                      {item.name}
+                    </Button>
+                  );
+                })}
+              </Fragment>
+            ))}
           <Button
             variant="ghost"
             disabled={busy}

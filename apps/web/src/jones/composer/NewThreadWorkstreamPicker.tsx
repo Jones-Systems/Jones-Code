@@ -1,8 +1,9 @@
 import { LayersIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { useGT } from "gt-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { threadProfileId } from "@t3tools/client-runtime/jones/sidebarProfiles";
 import {
   environmentSupportsPersonalAlwaysShow,
   isPersonalThreadAlwaysShow,
@@ -13,6 +14,7 @@ import {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
+import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
 import { ComposerControl } from "../../components/chat/ComposerControl";
 import { useComposerMenuProps } from "../../components/chat/composerEventScope";
 import {
@@ -29,6 +31,9 @@ import { Separator } from "../../components/ui/separator";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { cn } from "../../lib/utils";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { readDraftProfileId } from "../sidebarProfiles/draftProfile";
+import { draftProfileId } from "../sidebarProfiles/filter";
+import { useSidebarProfiles } from "../sidebarProfiles/state";
 import { createWorkstreamsIn } from "../sidebarProfiles/workstreamMembership";
 import { togglePersonalThreadAlwaysShow } from "../workstreams/personalAlwaysShowAction";
 import { assignPersonalThread } from "../workstreams/personalThreadAssignmentMenu";
@@ -39,6 +44,7 @@ import {
   useWorkstreamNameIconProjects,
 } from "../workstreams/workstreamNameIconMenuImages";
 import { availableComposerWorkstreams } from "./newThreadWorkstream";
+import { groupComposerWorkstreams } from "./workstreamGroups";
 import { WorkstreamRadioItems } from "./WorkstreamRadioItems";
 import {
   useComposerWorkstreamStyle,
@@ -48,25 +54,27 @@ import {
 const NO_WORKSTREAM = "";
 
 export function NewThreadWorkstreamPicker({
+  draftId,
   environmentId,
   value,
   onChange,
   alwaysShow,
   onAlwaysShowChange,
-  readProfileId,
   disabled,
 }: {
+  /** The draft's sidebar profile leads the list, and a Workstream created here joins it. */
+  draftId: DraftId;
   environmentId: EnvironmentId;
   value: string | null;
   onChange: (value: string | null) => void;
   alwaysShow: boolean;
   onAlwaysShowChange: (alwaysShow: boolean) => void;
-  /** The draft's sidebar profile, which a Workstream created here joins. */
-  readProfileId?: () => string | null;
   disabled: boolean;
 }) {
   const gt = useGT();
   const { state, controller } = usePersonalWorkstreams();
+  const profiles = useSidebarProfiles();
+  const draft = useComposerDraftStore((store) => store.draftThreadsByThreadKey[draftId]);
   const style = useComposerWorkstreamStyle();
   const environment = state.environments.find((entry) => entry.environmentId === environmentId);
   const canAssign = environment?.confirmed === true && environment.status === "ready";
@@ -77,7 +85,8 @@ export function NewThreadWorkstreamPicker({
   return (
     <WorkstreamPickerPill
       state={state}
-      controller={readProfileId ? createWorkstreamsIn(controller, readProfileId) : controller}
+      controller={createWorkstreamsIn(controller, () => readDraftProfileId(draftId))}
+      profileId={draft ? draftProfileId(profiles, draft) : null}
       value={value}
       radioValue={value ?? NO_WORKSTREAM}
       onChange={onChange}
@@ -109,6 +118,7 @@ export function ThreadWorkstreamPicker({
   const gt = useGT();
   const { state, controller } = usePersonalWorkstreams();
   const style = useComposerWorkstreamStyle();
+  const profiles = useSidebarProfiles();
   const threadKey = personalThreadKey(thread);
   const savedWorkstreamId = state.assignmentsByThreadKey.get(threadKey)?.workstreamId ?? null;
   const value = visiblePersonalWorkstreamId(state, thread);
@@ -143,6 +153,7 @@ export function ThreadWorkstreamPicker({
     <WorkstreamPickerPill
       state={state}
       controller={controller}
+      profileId={threadProfileId(profiles, state, thread)}
       thread={thread}
       canOperate={canOperate}
       value={value}
@@ -213,6 +224,7 @@ function AlwaysShowControl({
 function WorkstreamPickerPill({
   state,
   controller,
+  profileId,
   thread,
   canOperate = true,
   value,
@@ -228,6 +240,8 @@ function WorkstreamPickerPill({
 }: {
   state: ReturnType<typeof usePersonalWorkstreams>["state"];
   controller: ReturnType<typeof usePersonalWorkstreams>["controller"];
+  /** The profile whose Workstreams come first. */
+  profileId: string | null;
   thread?: PersonalThreadRef;
   canOperate?: boolean;
   value: string | null;
@@ -249,6 +263,8 @@ function WorkstreamPickerPill({
   const options = canAssign
     ? availableComposerWorkstreams(openPersonalWorkstreams(state), menuOpenedAt)
     : [];
+  const { profileIdByWorkstreamId } = useSidebarProfiles();
+  const groups = groupComposerWorkstreams(options, profileIdByWorkstreamId, profileId);
 
   const selected = state.workstreams.find(({ id }) => id === value);
   const selectedIconProject = findWorkstreamNameIconProject(nameIconProjects, selected);
@@ -292,7 +308,12 @@ function WorkstreamPickerPill({
           <span className="min-w-0 flex-1 truncate">{gt`Search or create Workstream…`}</span>
         </MenuItem>
         <MenuRadioGroup value={radioValue} onValueChange={(id) => onChange(id || null)}>
-          <WorkstreamRadioItems workstreams={options} nameIconProjects={nameIconProjects} />
+          {groups.map((group, index) => (
+            <Fragment key={group[0]!.id}>
+              {index > 0 ? <MenuSeparator /> : null}
+              <WorkstreamRadioItems workstreams={group} nameIconProjects={nameIconProjects} />
+            </Fragment>
+          ))}
           <MenuSeparator />
           <MenuRadioItem value={NO_WORKSTREAM} closeOnClick>
             <span className="flex min-w-0 items-center gap-2">
@@ -343,7 +364,7 @@ function WorkstreamPickerPill({
         ) : (
           <DraftWorkstreamPicker
             controller={controller}
-            workstreams={options}
+            groups={groups}
             canCreate={state.canCreate}
             nameIconProjects={nameIconProjects}
             onSelect={onChange}

@@ -5,7 +5,9 @@ import { ComposerContextLabel } from "../../components/ComposerContextLabel";
 import { ComposerControl } from "../../components/chat/ComposerControl";
 import { useComposerMenuProps } from "../../components/chat/composerEventScope";
 import { Menu, MenuPopup, MenuTrigger } from "../../components/ui/menu";
+import { Separator } from "../../components/ui/separator";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";
+import { useComposerWorkstreamStyle } from "../composer/composerWorkstreamStyle";
 import { draftProfileId } from "./filter";
 import { chooseDraftProfile } from "./draftProfile";
 import { ProfileRadioItems } from "./ProfileRadioItems";
@@ -26,6 +28,7 @@ export function NewThreadProfilePicker({
   const gt = useGT();
   const composerMenuProps = useComposerMenuProps();
   const profiles = useSidebarProfiles();
+  const style = useComposerWorkstreamStyle();
   const draft = useComposerDraftStore((store) => store.draftThreadsByThreadKey[draftId]);
   if (profiles.profiles.length === 0 || !draft) return null;
   const value = draftProfileId(profiles, draft);
@@ -39,34 +42,39 @@ export function NewThreadProfilePicker({
   const profile = profiles.profiles.find((profile) => profile.id === value);
   const name = profile?.name;
   return (
-    <Menu>
-      <MenuTrigger
-        render={
-          <ComposerControl
-            size="sm"
-            className="h-7 gap-1.5 px-2 text-xs font-normal text-foreground/85 hover:bg-accent hover:text-foreground sm:text-xs [&_[data-composer-label]]:leading-none"
+    <>
+      {style === "subtle" ? (
+        <Separator orientation="vertical" className="mx-0.5 h-3.5!" data-composer-context-control />
+      ) : null}
+      <Menu>
+        <MenuTrigger
+          render={
+            <ComposerControl
+              size="sm"
+              className="h-7 gap-1.5 px-2 text-xs font-normal text-foreground/85 hover:bg-accent hover:text-foreground sm:text-xs [&_[data-composer-label]]:leading-none"
+            />
+          }
+          className="min-w-0 shrink justify-start"
+          aria-label={name ? gt`Profile for new thread: ${{ name }}` : gt`Profile for new thread`}
+          disabled={disabled || !canChoose}
+          data-composer-context-control
+          data-new-thread-profile
+        >
+          {profile ? (
+            <ProfileSwatch color={colors.get(profile.id)!} icon={profile.icon} />
+          ) : (
+            <CircleUserRoundIcon aria-hidden className="size-3.5 shrink-0 text-inherit" />
+          )}
+          <ComposerContextLabel>{name ?? gt`No profile`}</ComposerContextLabel>
+        </MenuTrigger>
+        <MenuPopup align="start" {...composerMenuProps}>
+          <ProfileRadioItems
+            profiles={profiles.profiles}
+            value={value}
+            onChange={(id) => chooseDraftProfile(draftId, id)}
           />
-        }
-        className="min-w-0 shrink justify-start"
-        aria-label={name ? gt`Profile for new thread: ${{ name }}` : gt`Profile for new thread`}
-        disabled={disabled || !canChoose}
-        data-composer-context-control
-        data-new-thread-profile
-      >
-        {profile ? (
-          <ProfileSwatch color={colors.get(profile.id)!} icon={profile.icon} />
-        ) : (
-          <CircleUserRoundIcon aria-hidden className="size-3.5 shrink-0 text-inherit" />
-        )}
-        <ComposerContextLabel>{name ?? gt`No profile`}</ComposerContextLabel>
-      </MenuTrigger>
-      <MenuPopup align="start" {...composerMenuProps}>
-        <ProfileRadioItems
-          profiles={profiles.profiles}
-          value={value}
-          onChange={(id) => chooseDraftProfile(draftId, id)}
-        />
-      </MenuPopup>
-    </Menu>
+        </MenuPopup>
+      </Menu>
+    </>
   );
 }
