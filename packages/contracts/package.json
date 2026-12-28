@@ -103,6 +103,7 @@
     "./jones/settlementOrigins": "./src/jones/settlementOrigins.ts",
     "./jones/settlementRestore": "./src/jones/settlementRestore.ts",
     "./jones/shellDestinationFence": "./src/jones/shellDestinationFence.ts",
+    "./jones/sidebarButtons": "./src/jones/sidebarButtons.ts",
     "./jones/sidebarProfiles": "./src/jones/sidebarProfiles.ts",
     "./jones/slotPool": "./src/jones/slotPool.ts",
     "./jones/storageCleanupReport": "./src/jones/storageCleanupReport.ts",

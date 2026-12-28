@@ -936,7 +936,7 @@ describe("sidebar profiles", () => {
     await vi.waitFor(() => expect(server.profileOf("thread", second)).toBe("home"));
   });
 
-  it("puts the profile right of the Workstream and lists that profile's Workstreams first", async () => {
+  it("browses and searches profile Workstreams without moving a draft until a choice is made", async () => {
     const own = [
       { id: "release", name: "Release", threads: ["t-release"] },
       { id: "garden", name: "Garden", threads: ["t-garden"] },
@@ -948,27 +948,26 @@ describe("sidebar profiles", () => {
     }));
     const server = fakeProfileServer(ENVIRONMENT_ID, {
       ...SEED,
-      workstreams: { ...SEED.workstreams, zebra: "work", apple: "work", "beta-10": "home" },
+      workstreams: {
+        ...SEED.workstreams,
+        zebra: "work",
+        apple: "work",
+        "beta-2": "work",
+        "beta-10": "home",
+      },
     });
     await using _app = await openApp({ server, workstreams: [...own, ...extra] });
     const workstream = () => page.getByRole("button", { name: /^Workstream(:| for new thread)/ });
-    /** The rows between the search row and Unassigned, with each divider as a dash. */
-    const choices = async () => {
-      await userEvent.click(workstream());
-      await expect.element(page.getByRole("menuitemradio", { name: "Unassigned" })).toBeVisible();
-      const group = page
-        .getByRole("menuitemradio", { name: "Unassigned" })
-        .element().parentElement!;
-      const rows = [...group.querySelectorAll('[role="menuitemradio"], [role="separator"]')].map(
-        (row) => (row.getAttribute("role") === "separator" ? "-" : row.textContent!.trim()),
-      );
-      expect(rows.splice(-2)).toEqual(["-", "Unassigned"]);
-      return rows;
-    };
-    const chooseProfile = async (name: string) => {
-      await userEvent.click(picker());
-      await userEvent.click(page.getByRole("menuitemradio", { name, exact: true }));
-    };
+    const popup = page.getByRole("dialog", { name: "Choose Workstream" });
+    const profiles = popup.getByRole("group", { name: "Profiles" });
+    const profile = (name: string) => profiles.getByRole("button", { name, exact: true });
+    const option = (name: string) => popup.getByRole("option", { name, exact: true });
+    const search = popup.getByRole("textbox", { name: "Search Workstreams" });
+    const choices = () =>
+      popup
+        .getByRole("option")
+        .elements()
+        .map((row) => row.getAttribute("aria-label"));
     await userEvent.click(circle("Work"));
     await userEvent.click(page.getByRole("button", { name: /^New thread/ }).first());
     await expect.element(picker()).toHaveAccessibleName("Profile for new thread: Work");
@@ -976,42 +975,59 @@ describe("sidebar profiles", () => {
       picker().element().getBoundingClientRect().left,
     );
 
-    expect(await choices()).toEqual([
-      "apple",
-      "Release",
-      "Zebra",
-      "-",
-      "Beta 2",
-      "Beta 10",
-      "Garden",
-      "Mango",
-    ]);
-    // A Workstream below the divider is a normal choice, and brings its profile along.
-    await userEvent.click(page.getByRole("menuitemradio", { name: "Garden" }));
-    await expect.element(picker()).toHaveAccessibleName("Profile for new thread: Home");
-    expect(await choices()).toEqual([
-      "Beta 2",
-      "Beta 10",
-      "Garden",
-      "Mango",
-      "-",
-      "apple",
-      "Release",
-      "Zebra",
-    ]);
-    await userEvent.keyboard("{Escape}");
+    await userEvent.click(workstream());
+    await expect.element(search).toHaveFocus();
+    expect(
+      profiles
+        .getByRole("button")
+        .elements()
+        .map((row) => row.getAttribute("aria-label")),
+    ).toEqual(["Work", "Home"]);
+    await expect.element(profile("Work")).toHaveAttribute("aria-pressed", "true");
+    await expect.element(profile("Work")).toHaveAccessibleDescription("Open Workstreams 4");
+    expect(choices()).toEqual(["apple", "Beta 2", "Release", "Zebra", "Unassigned"]);
 
-    await chooseProfile("No profile");
+    await userEvent.keyboard("{ArrowLeft}{ArrowDown}");
+    await expect.element(profile("Home")).toHaveFocus();
+    await expect.element(profile("Work")).toHaveAttribute("aria-pressed", "true");
+    await userEvent.keyboard("{Enter}{ArrowRight}{ArrowDown}");
+    await expect.element(option("Garden")).toHaveFocus();
+    expect(choices()).toEqual(["Beta 10", "Garden", "Mango", "Unassigned"]);
+    await expect.element(picker()).toHaveAccessibleName("Profile for new thread: Work");
+    expect(selected()).toBe("Show Work");
+
+    await search.fill("beta");
+    expect(choices()).toEqual(["Beta 2", "Beta 10", "Unassigned"]);
+    await expect.element(option("Beta 2")).toHaveAccessibleDescription("Work");
+    await expect.element(option("Beta 10")).toHaveAccessibleDescription("Home");
+    await search.fill("Mango");
+    expect(choices()).toEqual(["Mango", "Unassigned"]);
+    await expect.element(option("Mango")).toHaveAccessibleDescription("Home");
+    await search.fill("");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    await expect.element(picker()).toHaveAccessibleName("Profile for new thread: Home");
+    expect(selected()).toBe("Show Work");
+    await userEvent.click(workstream());
+    await expect.element(profile("Home")).toHaveAttribute("aria-pressed", "true");
+    await expect.element(option("Garden")).toHaveAttribute("aria-selected", "true");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(workstream()).toHaveFocus();
+
+    await userEvent.click(picker());
+    await userEvent.click(page.getByRole("menuitemradio", { name: "No profile", exact: true }));
     await expect.element(workstream()).toHaveAccessibleName("Workstream for new thread");
-    expect(await choices()).toEqual([
-      "apple",
-      "Beta 2",
-      "Beta 10",
-      "Garden",
-      "Mango",
-      "Release",
-      "Zebra",
-    ]);
+    await userEvent.click(workstream());
+    await expect.element(profile("Work")).toHaveAttribute("aria-pressed", "true");
+    expect(choices()).toEqual(["apple", "Beta 2", "Release", "Zebra", "Unassigned"]);
+
+    await userEvent.click(profile("Home"));
+    await expect.element(profile("Home")).toHaveAttribute("aria-pressed", "true");
+    await expect.element(picker()).toHaveAccessibleName("Profile for new thread");
+    await search.fill("Fresh Workstream");
+    await userEvent.click(popup.getByRole("button", { name: "Create “Fresh Workstream”" }));
+    await expect.element(workstream()).toHaveAccessibleName("Workstream: Fresh Workstream");
+    await vi.waitFor(() => expect(server.workstreamsIn("home")).toHaveLength(3));
+    await expect.element(picker()).toHaveAccessibleName("Profile for new thread: Home");
   });
 
   it("creates a Workstream in the selected profile, which the form follows until one is picked", async () => {

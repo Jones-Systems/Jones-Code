@@ -28,6 +28,7 @@ NodeTest.test("the committed registry declares the supported scenes and titles",
       "dispatcherMains",
       "sidebarAllWorkstreams",
       "sidebarProfileIcons",
+      "composerWorkstreamPicker",
     ],
   );
   NodeAssert.deepEqual(
@@ -45,6 +46,7 @@ NodeTest.test("the committed registry declares the supported scenes and titles",
       "Watched mains in the Dispatcher card",
       "All Workstreams by profile",
       "Sidebar profile icons",
+      "Composer Workstream picker",
     ],
   );
   for (const scenario of registry.scenarios) {

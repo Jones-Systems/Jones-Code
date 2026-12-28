@@ -18,6 +18,24 @@ import {
   useSuperwhisperStore,
 } from "./superwhisperStore";
 
+const enterStarts = new Map<symbol, Promise<boolean>>();
+const enterDeliveries = new Map<string, Promise<boolean>>();
+
+export function superwhisperEnterDeliveryDecision(armId: string): Promise<boolean> | undefined {
+  return enterDeliveries.get(armId);
+}
+
+function holdEnterDelivery(armId: string, keepCapture: Promise<boolean>) {
+  enterDeliveries.set(
+    armId,
+    keepCapture.then((keep) => {
+      if (keep) enterDeliveries.delete(armId);
+      else void cancelSuperwhisperArm(armId);
+      return keep;
+    }),
+  );
+}
+
 // The desktop can announce the cancellable arm before its setup call returns.
 export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = false) {
   const store = useSuperwhisperStore.getState();
@@ -29,6 +47,12 @@ export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = fa
   if (pending.phase === "cancel-requested") {
     void cancelSuperwhisperArm(arm.armId);
   } else if (pending.phase === "starting") {
+    const keepCapture = enterStarts.get(pending.id);
+    // A new setup announces its arm before it can deliver. A reply can return a capture
+    // that already existed, so it cannot confer ownership on the Enter press.
+    if (keepCapture && !snapshot && arm.state === "armed" && arm.reason === null) {
+      holdEnterDelivery(arm.armId, keepCapture);
+    }
     store.clearPending(key, pending.id);
   }
 }
@@ -49,13 +73,18 @@ export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router?: An
   else if (store.armsById[armId]?.state !== "delivering") void cancelSuperwhisperArm(armId);
 }
 
-export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?: AnyRouter) {
+export async function armSuperwhisperTarget(
+  target: SuperwhisperTarget,
+  router?: AnyRouter,
+  keepCapture?: Promise<boolean>,
+) {
   const bridge = getDesktopSuperwhisperBridge();
   if (!bridge) return;
   const targetKey = resolveSuperwhisperTargetKey(target);
   const store = useSuperwhisperStore.getState();
   if (store.pendingByTarget[targetKey] || store.armIdByTargetKey[targetKey]) return;
   const id = Symbol();
+  if (keepCapture) enterStarts.set(id, keepCapture);
   store.setPending(targetKey, { id, phase: "starting" });
   try {
     if (target.kind === "draft") {
@@ -73,6 +102,7 @@ export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?:
       }),
     );
   } finally {
+    enterStarts.delete(id);
     store.clearPending(targetKey, id);
     discardUnboundQuestionMarks(targetKey);
   }
@@ -96,6 +126,7 @@ export async function cancelSuperwhisperArm(armId: string) {
     if (result.cancelled || !result.arm) {
       const { state } = useSuperwhisperStore.getState().armsById[armId] ?? arm;
       store.removeArm(armId, "cancelled");
+      enterDeliveries.delete(armId);
       if (state === "stabilizing" || state === "delivering") {
         toastManager.add(
           stackedThreadToast({

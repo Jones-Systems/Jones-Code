@@ -35,8 +35,10 @@ and its loose threads appear in **All**.
 - A new Workstream uses the selected profile. From **All**, the **New Workstream** form starts on
   the fallback profile. You can choose another profile in the form.
 - A new thread starts in the selected profile. Change it to the right of the Workstream picker before
-  you send. The Workstream picker lists that profile's Workstreams first, then all others below a
-  divider. Choosing one of the others switches the new thread to its profile.
+  you send. The Workstream picker shows the profile's Workstreams under the Workstream button.
+  Browse other profiles on the left or type to search across profiles. Choosing a Workstream switches
+  the new thread to that Workstream's profile. A Workstream created from the draft picker joins the
+  profile shown in the picker.
   If you switch profiles while the new thread is still empty, it follows you.
 
 A thread with a Workstream uses the Workstream's profile. When profiles exist, a Workstream without

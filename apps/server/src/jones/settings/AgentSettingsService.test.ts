@@ -381,8 +381,8 @@ it.effect(
       Effect.gen(function* () {
         const agent = yield* Agent.AgentSettingsService;
         const list = yield* agent.read({});
-        expect(list.entries).toHaveLength(90);
-        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(83);
+        expect(list.entries).toHaveLength(91);
+        expect((yield* agent.read({ writableOnly: true })).entries).toHaveLength(84);
         for (const [key, access] of Object.entries(agentSettingsPolicy)) {
           if (access === "read_write") continue;
           const code = access === "read_only" ? "read_only" : "excluded_setting";
@@ -417,6 +417,39 @@ it.effect(
         );
       }),
     ),
+);
+
+it.effect("replaces the sidebar button layout and refuses an incomplete or repeated one", () =>
+  withSettings(
+    Effect.gen(function* () {
+      const agent = yield* Agent.AgentSettingsService;
+      const sidebarButtons = {
+        bar: ["prompts", "usage"],
+        more: ["requests"],
+        hidden: ["wrapped"],
+      };
+      const saved = yield* agent.update({ set: { sidebarButtons } });
+      expect(saved.entries).toMatchObject([
+        { access: "read_write", state: "overridden", value: sidebarButtons },
+      ]);
+      for (const refused of [
+        { hidden: ["usage"] },
+        { bar: ["usage"], more: ["usage"], hidden: [] },
+        { bar: ["settings"], more: [], hidden: [] },
+      ]) {
+        const error = yield* agent.update({ set: { sidebarButtons: refused } }).pipe(Effect.flip);
+        expect(error.code).toBe("invalid_value");
+      }
+      expect(values(yield* agent.read({ keys: ["sidebarButtons"] }))).toEqual({ sidebarButtons });
+      expect(values(yield* agent.update({ reset: ["sidebarButtons"] }))).toEqual({
+        sidebarButtons: {
+          bar: ["pullRequests", "usage", "uiVariations"],
+          more: ["requests", "prompts", "wrapped"],
+          hidden: [],
+        },
+      });
+    }),
+  ),
 );
 
 it.effect("resets every classified writable environment key through the validated patch path", () =>
