@@ -46,12 +46,13 @@ async function capturePicker(
   });
   await ctx.waitForVisible(trigger, { label: "the composer Workstream button" });
   await userEvent.click(trigger);
+  const options = "[data-composer-workstream-options]";
   const column = await ctx.waitForVisible(
-    ctx.side === "before" ? '[data-slot="menu-popup"]' : "[data-composer-workstream-options]",
+    ctx.side === "before" ? `${options}, [data-slot="menu-popup"]` : options,
     { label: "the Workstream list" },
   );
   await ctx.settle();
-  if (ctx.side === "after") {
+  if (column.matches(options)) {
     const actual = column.getBoundingClientRect();
     const anchor = trigger.element().getBoundingClientRect();
     if (Math.abs(actual.left - anchor.left) > 2) {

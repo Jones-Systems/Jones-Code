@@ -19,7 +19,7 @@ import {
   type DraftId,
 } from "../../composerDraftStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { personalWorkstreamsController } from "../../state/workstreamsPersonal";
+import { workstreamsController } from "../../state/workstreamsPersonalController";
 import { randomUUID, writerOrigin } from "../workstreams/writerIdentity";
 
 export const SELECTED_SIDEBAR_PROFILE_KEY = "jones:sidebar:profile";
@@ -103,9 +103,9 @@ const activeSidebarProfileAtom = Atom.make((get): SidebarProfile | null => {
 const resolvedSidebarProfilesAtom = Atom.make((get) =>
   resolveWorkstreamProfiles(
     get(sidebarProfilesController.state),
-    get(personalWorkstreamsController.state).workstreams,
+    get(workstreamsController.state).workstreams,
   ),
-);
+).pipe(Atom.keepAlive);
 
 export const readSidebarProfiles = (): SidebarProfilesState =>
   appAtomRegistry.get(resolvedSidebarProfilesAtom);

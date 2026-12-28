@@ -12,15 +12,10 @@ export function groupComposerWorkstreams(
   const sorted = workstreams.toSorted(byName);
   const byProfile = new Map(profiles.map(({ id }) => [id, [] as PersonalWorkstreamView[]]));
   const names = new Map(profiles.map(({ id, name }) => [id, name]));
-  const last = profiles.at(-1);
-  const fallback = last && byProfile.get(last.id);
 
-  // Older profile snapshots leave these Workstreams in All. Keep them reachable here.
   for (const workstream of sorted) {
-    const membership = profileIdByWorkstreamId.get(workstream.id);
-    ((membership === undefined ? undefined : byProfile.get(membership)) ?? fallback)?.push(
-      workstream,
-    );
+    const profileId = profileIdByWorkstreamId.get(workstream.id);
+    if (profileId !== undefined) byProfile.get(profileId)?.push(workstream);
   }
 
   return { sorted, byProfile, names };

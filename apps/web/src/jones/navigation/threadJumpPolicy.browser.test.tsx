@@ -1030,6 +1030,42 @@ describe("sidebar profiles", () => {
     await expect.element(picker()).toHaveAccessibleName("Profile for new thread: Home");
   });
 
+  it("shows a Workstream without a membership under Other in the composer", async () => {
+    const server = fakeProfileServer(ENVIRONMENT_ID, {
+      ...SEED,
+      profiles: [
+        ...PROFILES,
+        fakeProfile("other", "Other", "a2"),
+        fakeProfile("later", "Later", "a3"),
+      ],
+    });
+    await using _app = await openApp({
+      server,
+      workstreams: [
+        { id: "release", name: "Release", threads: ["t-release"] },
+        { id: "reading", name: "Reading list", threads: [] },
+      ],
+    });
+    await userEvent.click(circle("Work"));
+    await userEvent.click(page.getByRole("button", { name: /^New thread/ }).first());
+    await userEvent.click(page.getByRole("button", { name: "Workstream for new thread" }));
+
+    const popup = page.getByRole("dialog", { name: "Choose Workstream" });
+    const other = popup.getByRole("button", { name: "Other", exact: true });
+    const later = popup.getByRole("button", { name: "Later", exact: true });
+    const reading = popup.getByRole("option", { name: "Reading list", exact: true });
+    await expect.element(other).toHaveAccessibleDescription("Open Workstreams 1");
+    await expect.element(later).toHaveAccessibleDescription("Open Workstreams 0");
+    await userEvent.click(other);
+    await expect.element(reading).toBeVisible();
+
+    await popup.getByRole("textbox", { name: "Search Workstreams" }).fill("Reading");
+    await expect.element(reading).toHaveAccessibleDescription("Other");
+    await userEvent.click(reading);
+    await expect.element(picker()).toHaveAccessibleName("Profile for new thread: Other");
+    expect(server.profileOf("workstream", "reading")).toBeNull();
+  });
+
   it("creates a Workstream in the selected profile, which the form follows until one is picked", async () => {
     const server = fakeProfileServer(ENVIRONMENT_ID, SEED);
     await using _app = await openApp({ server });

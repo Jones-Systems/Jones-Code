@@ -382,8 +382,6 @@ export function ComposerWorkstreamMenu({
                         workstream,
                       );
                       const profileId = profileIdByWorkstreamId.get(workstream.id);
-                      const profileName =
-                        profileId === undefined ? undefined : names.get(profileId);
                       return (
                         <WorkstreamPickerOption
                           key={workstream.id}
@@ -395,9 +393,7 @@ export function ComposerWorkstreamMenu({
                             ) : null
                           }
                           profileName={
-                            searching && profiles.length > 0
-                              ? (profileName ?? gt`No profile`)
-                              : undefined
+                            searching && profileId !== undefined ? names.get(profileId) : undefined
                           }
                           disabled={disabled || creating}
                           onSelect={() => choose(workstream.id)}
